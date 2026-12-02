@@ -45,7 +45,7 @@ jobs:
 
       # cachix/install-nix-action v31.11.5, pinned by commit. Installs Nix only: no binary
       # cache and no secrets.
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
 
       - name: Build
         run: nix build -L --no-update-lock-file
