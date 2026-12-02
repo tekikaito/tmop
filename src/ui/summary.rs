@@ -309,8 +309,7 @@ impl App {
         let net = net_total(fd.hist);
         let net_peak = net.max().max(1024.0 * 100.0);
         let frac = |f: f32| (f / 100.0).clamp(0.0, 1.0);
-        // Under the CPU: the CPU's and the board's readings, not a GPU's.
-        let temp = s.thermal.board_max_c().map(|c| self.temp(c));
+        let temp = s.thermal.cpu.as_ref().map(|(_, c)| self.temp(*c));
         let ghz = s.cpu.current_mhz.filter(|_| self.caps.clocks).map(|m| format!("{:.2} GHz", m as f32 / 1000.0));
         let cpu_footer = match (ghz, temp) {
             (Some(g), Some(t)) => format!("{g} \u{b7} {t}"),
@@ -427,15 +426,29 @@ impl App {
                 one: None,
             },
         ];
-        // Between Memory and Network, where the Disk and GPU cards have always been.
-        cards.splice(2..2, disk_cards.into_iter().chain(gpu_cards));
-        let cols = (((w + GAP_X) / (200.0 + GAP_X)).floor() as usize).clamp(1, cards.len());
+        cards.extend(gpu_cards);
+        cards.extend(disk_cards);
+        let groups: Vec<_> = [(Device::Cpu, "CPU"), (Device::Memory, "Memory"), (Device::Gpu, "GPUs"), (Device::Disk, "Disks"), (Device::Network, "Network")]
+            .into_iter().map(|(device, name)| (name, cards.iter().filter(|c| c.device == device).collect::<Vec<_>>()))
+            .filter(|(_, group)| !group.is_empty()).collect();
+        let cols = (((w + GAP_X) / (200.0 + GAP_X)).floor() as usize).clamp(1, groups.len());
         let cw = (w - GAP_X * (cols - 1) as f32) / cols as f32;
-        let rows = cards.len().div_ceil(cols);
-        for (i, c) in cards.iter().enumerate() {
-            let (col, row) = (i % cols, i / cols);
-            let r = Rect::from_min_size(pos2(x + col as f32 * (cw + GAP_X), y + row as f32 * (RESOURCE_CARD_H + GAP_X)), vec2(cw, RESOURCE_CARD_H));
-            let resp = ui.interact(r, ui.scope_id().with(("res", &c.label)), Sense::click());
+        let mut next_y = y;
+        let mut layout = Vec::new();
+        for band in groups.chunks(cols) {
+            let rows = band.iter().map(|(_, group)| group.len()).max().unwrap_or(0);
+            for (col, (name, group)) in band.iter().enumerate() {
+                let left = x + col as f32 * (cw + GAP_X);
+                widgets::tracked_text(&p, pos2(left + 4.0, next_y), Align2::LEFT_TOP, &name.to_uppercase(), theme::semibold(11.0), pal.text_faint, 0.14);
+                for (row, card) in group.iter().enumerate() {
+                    let top = next_y + 24.0 + row as f32 * (RESOURCE_CARD_H + GAP_X);
+                    layout.push((*card, Rect::from_min_size(pos2(left, top), vec2(cw, RESOURCE_CARD_H))));
+                }
+            }
+            next_y += 24.0 + rows as f32 * (RESOURCE_CARD_H + GAP_X);
+        }
+        for (c, r) in layout {
+            let resp = ui.interact(r, ui.scope_id().with(("res", c.device.key(), &c.one, &c.label)), Sense::click());
             if c.device == Device::Gpu {
                 kit::context_menu(&resp, |ui| {
                     if let Some(m) = gpu_menu(ui, fd, self.perf.gpu_activity) {
@@ -482,7 +495,7 @@ impl App {
                 });
             }
         }
-        rows as f32 * RESOURCE_CARD_H + (rows - 1) as f32 * GAP_X
+        next_y - y - GAP_X
     }
 
     // ------------------------------------------------------------------ top consumers and timeline

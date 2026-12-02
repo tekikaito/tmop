@@ -1,6 +1,5 @@
 //! Performance page: a card per device on the left; on the right the selected device's graph and
-//! facts, the other resources as a strip and, for the CPU, the logical processors and the apps
-//! using the most.
+//! facts, with process rankings for CPU and memory samples.
 
 use super::disk_drives::{self, disk_menu, drive_subtitle};
 use super::gpu_activity::{adapter_title, gpu_menu, GpuMenu};
@@ -12,6 +11,7 @@ use super::theme::{self, lighten, mix, with_alpha, Palette};
 use super::widgets::{self, draw_graph, Button, ButtonSize, Graph, GraphLine, Icon};
 use super::{App, Device, FrameData};
 use crate::docker::model::{Container, EngineStatus};
+use crate::metrics::process_history::{RateRankings, RankedProcess, VISIBLE_PROCESSES};
 use crate::metrics::{Clock, DiskDrive, History, SampleStamps, GpuAdapter, GpuTempKind, Series, SOURCES};
 use crate::process::{format_bytes, format_rate};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense, Shape, Stroke};
@@ -33,12 +33,9 @@ const DEVICE_FOOTER_H: f32 = 48.0;
 const TOP_SPAN_SECS: f32 = 60.0;
 /// Width kept free at the right of the CPU graph for the exploded CPU and its labels.
 const FIGURE_W: f32 = 410.0;
-/// Narrowest tile of the strip of other devices in which a value ("13.7 / 31.1 GB", both network
-/// rates) still fits beside its label; in narrower tiles it goes below it.
-const STRIP_INLINE_MIN_W: f32 = 240.0;
-/// Narrowest tile of the stacked strip: the longest value ("down 9.6 up 1.7 KB/s") still fits.
-const STRIP_STACKED_MIN_W: f32 = 140.0;
-
+const PROCESS_ROW_H: f32 = 16.0;
+const PROCESS_GROUP_H: f32 = VISIBLE_PROCESSES as f32 * PROCESS_ROW_H + 24.0;
+const PROCESS_HISTORY_H: f32 = 74.0 + 2.0 * PROCESS_GROUP_H;
 /// How the per-core block of the CPU page shows the logical processors.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CoreView {
@@ -65,19 +62,6 @@ pub struct PerfState {
     pub gpu_activity: bool,
     pub gpu_overview_table: TableState,
     pub gpu_table: Option<TableState>,
-    /// The highest temperature seen since TMOP started (°C) and when (`HH:MM`, local time).
-    pub thermal_peak: Option<(f32, String)>,
-}
-
-impl PerfState {
-    /// Records `now_c` (the hottest sensor of a sample) when it is a new peak.
-    pub fn note_temperature(&mut self, now_c: Option<f32>) {
-        let Some(t) = now_c.filter(|t| t.is_finite()) else { return };
-        if self.thermal_peak.as_ref().is_none_or(|(peak, _)| t > *peak) {
-            let (_, _, _, h, m, _) = crate::platform::local_time();
-            self.thermal_peak = Some((t, format!("{h:02}:{m:02}")));
-        }
-    }
 }
 
 /// Docker series copied from the backend for the Performance page.
@@ -98,7 +82,7 @@ impl Default for DockerPerfCache {
     }
 }
 
-/// How a device appears in the list and the strip.
+/// How a device appears in the sidebar.
 struct DevView<'a> {
     value: String,
     lines: Vec<(&'a Series, Color32, (f32, f32))>,
@@ -238,7 +222,9 @@ impl App {
                 let top = ui.cursor().min;
                 let w = ui.available_width();
                 let mut y = top.y;
-                y += self.detail(ui, fd, top.x, y, w, area.width() >= 1100.0, &mut act) + GAP;
+                let figure = area.width() >= 1100.0;
+                let (height, cpu_hover) = self.detail(ui, fd, top.x, y, w, figure, &mut act);
+                y += height + GAP;
                 if self.device == Device::Gpu && self.perf.gpu_activity {
                     let (h, opened) = self.gpu_activity(ui, fd, top.x, y, w);
                     y += h + GAP;
@@ -246,9 +232,8 @@ impl App {
                         act = Some(Act::Select(pid, created));
                     }
                 }
-                y += self.other_resources(ui, fd, top.x, y, w, &mut act) + GAP;
                 if self.device == Device::Cpu {
-                    y += self.cpu_bottom(ui, fd, top.x, y, w, &groups, &mut act) + GAP;
+                    y += self.cpu_bottom(ui, fd, top.x, y, w, figure, &groups, cpu_hover, &mut act) + GAP;
                     y += self.cpu_facts(ui, fd, top.x, y, w);
                 }
                 ui.allocate_rect(Rect::from_min_size(top, vec2(w, y - top.y)), Sense::hover());
@@ -274,6 +259,8 @@ impl App {
             Some(Act::View(v)) => self.perf.core_view = v,
             Some(Act::Select(pid, created)) => {
                 self.selected = Some((pid, created));
+                self.proc.reveal = self.selected;
+                self.proc.details = false;
                 self.page = super::Page::Processes;
             }
             Some(Act::SortCpu) => {
@@ -394,6 +381,7 @@ impl App {
         let title_y = if card_h < DEVICE_CARD_H { 15.0 } else { 19.0 };
         let selected_gpu = self.selected_adapter(fd).map(|(i, _)| i);
         let selected_disk = self.selected_drive(fd).map(|(i, _)| i);
+        let (age, pinned) = SampleTimeline::new(fd.hist, self.device).current(ui);
         for (d, one) in entries {
             let gpu = one.filter(|_| d == Device::Gpu);
             let adapter = gpu.map(|i| &fd.snap.gpu.adapters[i]);
@@ -448,6 +436,9 @@ impl App {
                 widgets::sparkline_unsynced(&p, spark, &view.lines, 0.12);
             } else {
                 widgets::sparkline_timed(&p, spark, &view.lines, 0.12, view.dashed_second, fd.hist.sample_clock());
+                if let Some(age) = age {
+                    preview_cursor(&p, fd, spark, &view.lines, age, pinned);
+                }
             }
             if resp.clicked() {
                 *act = Some(match (adapter, drive) {
@@ -470,8 +461,26 @@ impl App {
     // ------------------------------------------------------------------ detail card
 
     /// The selected device's card. Returns its height.
+    fn performance_plot_context<'a>(&self, fd: &'a FrameData<'_>, graph_width: f32) -> PlotCtx<'a> {
+        let gs = &self.settings.graphs;
+        PlotCtx {
+            pal: &fd.pal,
+            timeline: (self.device != Device::Docker).then(|| SampleTimeline::new(fd.hist, self.device)),
+            reference_width: Some((graph_width - 36.0).max(40.0)),
+            smooth: gs.smooth_curves,
+            bloom: fd.bloom,
+            neutral: !gs.color_keyed,
+            regions: widgets::regions_for(gs.history_multiplier, gs.compressed_time),
+            px_per_update: gs.pixels_per_update.clamp(2, 64) as f32,
+            interval: self.interval(),
+            phase: fd.phase,
+            glide: fd.glide,
+            clock: fd.hist.sample_clock(),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn detail(&self, ui: &mut egui::Ui, fd: &FrameData<'_>, x: f32, y: f32, w: f32, figure: bool, act: &mut Option<Act>) -> f32 {
+    fn detail(&self, ui: &mut egui::Ui, fd: &FrameData<'_>, x: f32, y: f32, w: f32, figure: bool, act: &mut Option<Act>) -> (f32, Option<PlotHover>) {
         let pal = fd.pal;
         let p = ui.painter().clone();
         let slot = p.add(Shape::Noop);
@@ -479,9 +488,9 @@ impl App {
         let gw = if figure { iw - FIGURE_W } else { iw };
         let mut cy = y + 20.0;
         let iv = self.interval();
-        let gs = &self.settings.graphs;
-        let pc = PlotCtx { pal: &pal, smooth: gs.smooth_curves, bloom: fd.bloom, neutral: !gs.color_keyed, regions: widgets::regions_for(gs.history_multiplier, gs.compressed_time), px_per_update: gs.pixels_per_update.clamp(2, 64) as f32, interval: iv, phase: fd.phase, glide: fd.glide, clock: fd.hist.sample_clock() };
+        let pc = self.performance_plot_context(fd, gw);
         let s = fd.snap;
+        let mut cpu_hover = None;
         match self.device {
             Device::Cpu => {
                 let det = self.pro.cpu_details.clone().unwrap_or_default();
@@ -499,7 +508,7 @@ impl App {
                 let readout = |age: usize| format!("{} \u{b7} {:.0}% \u{b7} {:.0}%", pc.ago(age), at(&fd.hist.cpu, age), at(&fd.hist.kernel, age));
                 let (ph, hover) = plot(ui, &pc, "cpu", ix, cy, gw, 200.0, 36.0, &percent_labels(), &lines, &readout);
                 if figure {
-                    let temp = s.thermal.cpu.as_ref().map(|c| c.1).or_else(|| s.thermal.board_max_c()).map(|t| self.temp(t)).unwrap_or_else(|| "\u{2014}".to_string());
+                    let temp = s.thermal.cpu.as_ref().map(|c| self.temp(c.1)).unwrap_or_else(|| "\u{2014}".to_string());
                     let ghz = s.cpu.current_mhz.filter(|_| self.caps.clocks).map(|m| format!(" \u{b7} {:.2} GHz", m as f32 / 1000.0)).unwrap_or_default();
                     let l3 = if det.l3 > 0 { format!(" \u{b7} L3 {}", format_bytes(det.l3 as f64)) } else { String::new() };
                     let die = format!("{}C / {}T{ghz}{l3}", det.cores, threads);
@@ -509,8 +518,9 @@ impl App {
                     figure_at(&p, &pal, Exploded::Cpu, ix + gw, cy, 200.0, &[("Temperature", temp), ("Cores", die), ("Clock speed", substrate), ("Sockets", socket)]);
                 }
                 cy += ph + 10.0;
-                legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[("Total", accent, false), ("Kernel time", pal.text_faint, true)], hover.as_deref(), ix + gw);
+                legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[("Total", accent, false), ("Kernel time", pal.text_faint, true)], hover.as_ref(), ix + gw);
                 cy += 24.0;
+                cpu_hover = hover;
             }
             Device::Memory => {
                 let used = s.memory.total.saturating_sub(s.memory.available);
@@ -527,37 +537,9 @@ impl App {
                     figure_at(&p, &pal, Exploded::Memory, ix + gw, cy, 200.0, &labels);
                 }
                 cy += ph + 10.0;
-                legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[("In use", c, false)], hover.as_deref(), ix + gw);
+                legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[("In use", c, false)], hover.as_ref(), ix + gw);
                 cy += 24.0;
-                // In use / cached / free.
-                let cached = s.memory.cached.min(s.memory.available);
-                let free = s.memory.available.saturating_sub(cached);
-                let bar = Rect::from_min_size(pos2(ix, cy + 6.0), vec2(iw, 14.0));
-                widgets::share_bar(&p, bar, &[(used as f32, c), (cached as f32, with_alpha(c, 0.45)), (free as f32, with_alpha(pal.text, 0.12))], 2.0);
-                let parts = [
-                    (format!("In use {}", format_bytes(used as f64)), c),
-                    (format!("Cached {}", format_bytes(cached as f64)), with_alpha(c, 0.45)),
-                    (format!("Free {}", format_bytes(free as f64)), with_alpha(pal.text, 0.25)),
-                ];
-                let items: Vec<(&str, Color32)> = parts.iter().map(|(t, c)| (t.as_str(), *c)).collect();
-                widgets::legend(&p, pos2(ix, bar.bottom() + 16.0), &items, theme::ui(12.0));
-                cy = bar.bottom() + 34.0;
-                let mut facts = vec![("In use".to_string(), format_bytes(used as f64)), ("Available".to_string(), format_bytes(s.memory.available as f64))];
-                if let (Some(u), Some(l)) = (s.memory.commit_used, s.memory.commit_limit) {
-                    facts.push(("Committed".to_string(), format!("{} / {}", format_bytes(u as f64), format_bytes(l as f64))));
-                }
-                facts.push(("Cached".to_string(), format_bytes(s.memory.cached as f64)));
-                if let Some(mhz) = crate::pro::smbios::memory_speed_mhz() {
-                    facts.push(("Speed".to_string(), crate::pro::smbios::format_speed(mhz)));
-                }
-                let swap = crate::platform::swap_word();
-                if let Some(total) = s.memory.swap_total {
-                    facts.push((swap.to_string(), format_bytes(total as f64)));
-                }
-                if let Some(used) = s.memory.swap_used {
-                    facts.push((format!("{swap} in use"), format_bytes(used as f64)));
-                }
-                cy += dl(&p, &pal, ix, cy, iw, &facts);
+                cy += memory_panels(ui, fd, pos2(ix, cy), iw, hover.as_ref(), act);
             }
             Device::Gpu => {
                 let c = fd.metric("gpu");
@@ -598,7 +580,8 @@ impl App {
                 cy += head(&p, &pal, ix, cy, iw, &hd) + 10.0;
                 let lines = [PlotLine::new(series, c, (0.0, 100.0))];
                 let readout = |age: usize| format!("{} \u{b7} {:.0}%", pc.ago(age), at(series, age));
-                let (ph, hover) = plot(ui, &pc, "gpu", ix, cy, gw, 200.0, 36.0, &percent_labels(), &lines, &readout);
+                let plot_id = one.map_or_else(|| "gpu".to_string(), |(_, a)| format!("gpu-{}", a.id));
+                let (ph, hover) = plot(ui, &pc, &plot_id, ix, cy, gw, 200.0, 36.0, &percent_labels(), &lines, &readout);
                 if figure {
                     let g = &s.gpu;
                     let on = |v: String| dash_or(g.available.then_some(v));
@@ -617,20 +600,22 @@ impl App {
                     figure_at(&p, &pal, Exploded::Gpu, ix + gw, cy, 200.0, &labels);
                 }
                 cy += ph + 10.0;
-                legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[("Utilization", c, false)], hover.as_deref(), ix + gw);
+                legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[("Utilization", c, false)], hover.as_ref(), ix + gw);
                 cy += 30.0;
+                let lower = pos2(ix, cy);
+                let left_w = detail_left_width(iw);
                 if !s.gpu.available {
                     p.text(pos2(ix, cy), Align2::LEFT_TOP, SOURCES.no_gpu, theme::ui(12.0), theme::status(&pal).warn);
                     cy += 22.0;
                 } else if let Some(note) = s.gpu.note.as_deref().filter(|_| one.is_none_or(|(_, a)| a.partial)) {
                     // The one place that says what the figures leave out.
-                    cy += widgets::text_wrapped(&p, pos2(ix, cy), note, theme::ui(12.0), pal.text_faint, iw, 3).height() + 8.0;
+                    cy += widgets::text_wrapped(&p, pos2(ix, cy), note, theme::ui(12.0), pal.text_faint, left_w, 3).height() + 8.0;
                 }
-                for (e, v) in engines.iter().take(6) {
-                    widgets::text_fit(&p, pos2(ix, cy + 8.0), Align2::LEFT_CENTER, e, theme::ui(12.0), pal.text_dim, 130.0);
-                    widgets::bar(&p, Rect::from_min_size(pos2(ix + 140.0, cy + 6.5), vec2((iw - 140.0 - 60.0).max(20.0), 3.0)), v / 100.0, c);
-                    p.text(pos2(ix + iw, cy + 8.0), Align2::RIGHT_CENTER, format!("{v:.0}%"), theme::mono(12.0), pal.text_table());
-                    cy += 24.0;
+                if let Some(adapter) = one.map(|(_, a)| a).or_else(|| (shown.len() == 1).then(|| shown[0])) {
+                    cy += draw_gpu_charts(ui, &pc, fd, pos2(ix, cy), left_w, adapter);
+                } else if shown.len() > 1 {
+                    let hint = "Right-click GPU and choose Show GPUs separately to see each card's engine and memory history.";
+                    cy += widgets::text_wrapped(&p, pos2(ix, cy), hint, theme::ui(12.0), pal.text_dim, left_w, 3).height() + 12.0;
                 }
                 let mut facts = vec![("Utilization".to_string(), format!("{util:.1}%")), ("Dedicated memory".to_string(), dash_or(gpu_memory(dedicated, ded_total)))];
                 // Only where the system reports it (Windows, amdgpu): a dash would read as "none".
@@ -643,14 +628,18 @@ impl App {
                 // Each temperature a source reports, named by what it measures and where it came
                 // from; with several GPUs grouped, by GPU too. None reported: no row.
                 facts.extend(gpu_temp_facts(&shown, one.is_none() && shown.len() > 1, |t| self.temp(t)));
-                cy += dl(&p, &pal, ix, cy + 4.0, iw, &facts) + 4.0;
+                cy += dl(&p, &pal, ix, cy + 4.0, left_w, &facts) + 4.0;
                 if let Some((_, a)) = one {
                     let sensors = vec![
                         ("Power".to_string(), dash_or(a.power_w.map(|w| format!("{w:.0} W")))),
                         ("Clock".to_string(), dash_or(a.clock_mhz.map(|m| format!("{m} MHz")))),
                     ];
-                    cy += dl(&p, &pal, ix, cy + 12.0, iw, &sensors) + 12.0;
+                    cy += dl(&p, &pal, ix, cy + 12.0, left_w, &sensors) + 12.0;
                 }
+                let panel = related_panel(lower, iw, left_w, cy);
+                let linked = linked_hover(&pc, ui);
+                draw_gpu_rankings(ui, fd, panel, linked.as_ref().or(hover.as_ref()), one.map(|(_, a)| a.id.as_str()), self.caps.proc.gpu, act);
+                cy = cy.max(panel.bottom());
             }
             Device::Disk => {
                 let c = fd.metric("disk");
@@ -680,7 +669,7 @@ impl App {
                 cy += head(&p, &pal, ix, cy, iw, &hd) + 10.0;
                 let lines = [PlotLine::new(h_active, c, (0.0, 100.0))];
                 let readout = |age: usize| format!("{} \u{b7} {:.0}%", pc.ago(age), at(h_active, age));
-                let (ph, hover) = plot(ui, &pc, "disk", ix, cy, gw, 150.0, 36.0, &percent_labels(), &lines, &readout);
+                let (ph, active_hover) = plot(ui, &pc, "disk", ix, cy, gw, 150.0, 36.0, &percent_labels(), &lines, &readout);
                 if figure {
                     let which = match one {
                         Some((d, _)) => ("Disk", d.name.clone()),
@@ -690,14 +679,16 @@ impl App {
                     figure_at(&p, &pal, Exploded::Disk, ix + gw, cy, 194.0, &labels);
                 }
                 cy += ph + 10.0;
-                legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[("Active time", c, false)], hover.as_deref(), ix + gw);
+                legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[("Active time", c, false)], active_hover.as_ref(), ix + gw);
                 cy += 34.0;
+                let lower = pos2(ix, cy);
+                let left_w = detail_left_width(iw);
                 let m = widgets::eased(ui.ctx(), "perf-disk-rate", h_read.max().max(h_write.max()).max(1024.0 * 1024.0));
                 let lines = [PlotLine::new(h_read, c, (0.0, m)), PlotLine::new(h_write, write, (0.0, m))];
                 let readout = |age: usize| format!("{} \u{b7} R {} \u{b7} W {}", pc.ago(age), format_rate(at(h_read, age) as f64), format_rate(at(h_write, age) as f64));
-                let (ph, hover) = plot(ui, &pc, "disk-rate", ix, cy, iw, 130.0, 64.0, &rate_labels(m), &lines, &readout);
+                let (ph, rate_hover) = plot(ui, &pc, "disk-rate", ix, cy, left_w, 130.0, 64.0, &rate_labels(m), &lines, &readout);
                 cy += ph + 10.0;
-                legend_row(&p, &pal, ix + 64.0, cy + 12.0, &[("Read", c, false), ("Write", write, false)], hover.as_deref(), ix + iw);
+                legend_row(&p, &pal, ix + 64.0, cy + 12.0, &[("Read", c, false), ("Write", write, false)], rate_hover.as_ref(), ix + left_w);
                 cy += 24.0;
                 let mut facts = vec![("Active time".to_string(), format!("{active:.1}%")), ("Read speed".to_string(), format_rate(read_bps)), ("Write speed".to_string(), format_rate(write_bps))];
                 // Only when the disk reports one.
@@ -712,7 +703,10 @@ impl App {
                 if let Some(space) = space {
                     facts.push(("Storage used".to_string(), disk_drives::space_text(space)));
                 }
-                cy += dl(&p, &pal, ix, cy, iw, &facts);
+                cy += dl(&p, &pal, ix, cy, left_w, &facts);
+                let panel = related_panel(lower, iw, left_w, cy);
+                draw_disk_rankings(ui, fd, panel, rate_hover.as_ref().or(active_hover.as_ref()), act);
+                cy = cy.max(panel.bottom());
             }
             Device::Network => {
                 let c = fd.metric("network");
@@ -730,58 +724,53 @@ impl App {
                     figure_at(&p, &pal, Exploded::Network, ix + gw, cy, 200.0, &labels);
                 }
                 cy += ph + 10.0;
-                legend_row(&p, &pal, ix + 64.0, cy + 12.0, &[("Receive", c, false), ("Send", c, true)], hover.as_deref(), ix + gw);
+                legend_row(&p, &pal, ix + 64.0, cy + 12.0, &[("Receive", c, false), ("Send", c, true)], hover.as_ref(), ix + gw);
                 cy += 24.0;
+                let lower = pos2(ix, cy);
+                let left_w = detail_left_width(iw);
                 let facts = vec![
                     ("Receive".to_string(), format_rate(s.network.rx_bps)),
                     ("Send".to_string(), format_rate(s.network.tx_bps)),
                     ("Link speed".to_string(), link_speed_text(s.network.link_bps)),
                     ("Utilization".to_string(), link_use_text(s.network.link_bps, s.network.utilization_pct)),
                 ];
-                cy += dl(&p, &pal, ix, cy, iw, &facts);
+                cy += dl(&p, &pal, ix, cy, left_w, &facts);
+                let panel = related_panel(lower, iw, left_w, cy);
+                draw_network_rankings(ui, fd, panel, hover.as_ref(), act);
+                cy = cy.max(panel.bottom());
             }
             Device::Thermal => {
-                let c = fd.metric("thermal");
-                let src = if s.thermal.sources.is_empty() { SOURCES.thermal.to_string() } else { s.thermal.sources.clone() };
-                let value = match s.thermal.max_c() {
-                    Some(t) => split_unit(&self.temp(t)),
-                    None => ("\u{2014}".to_string(), String::new()),
-                };
-                // Which reading the headline is: "GPU · WDDM", "CPU · PawnIO", "TZ00 · ACPI zone".
-                let hottest = s.thermal.hottest();
-                let side = hottest.as_ref().map(|h| format!("{} \u{b7} {}", h.what, h.source)).unwrap_or_default();
-                let hd = Head { title: "Thermals", sub: src, value, side };
+                let sensors = &fd.hist.thermal_sensors;
+                let count = sensors.values().filter(|h| h.values.last().is_finite()).count();
+                let hd = Head { title: "Thermals", sub: s.thermal.sources.clone(), value: (count.to_string(), "sensors".into()), side: String::new() };
                 cy += head(&p, &pal, ix, cy, iw, &hd) + 10.0;
-                let lines = [PlotLine::new(&fd.hist.thermal, c, (0.0, THERMAL_MAX_C))];
-                let readout = |age: usize| format!("{} \u{b7} {}", pc.ago(age), temp_or_none(at(&fd.hist.thermal, age), |t| self.temp(t)));
-                let labels = thermal_axis_labels(self.settings.fahrenheit());
-                let (ph, hover) = plot(ui, &pc, "thermal", ix, cy, gw, 200.0, 36.0, &labels, &lines, &readout);
-                if figure {
-                    let th = &s.thermal;
-                    let zones = th.zones.len();
-                    let labels = [
-                        ("Hottest now", dash_or(hottest.as_ref().map(|h| format!("{} {}", h.what, self.temp(h.c))))),
-                        ("Peak since start", dash_or(self.perf.thermal_peak.as_ref().map(|(t, at)| format!("{} at {at}", self.temp(*t))))),
-                        ("CPU", dash_or(th.cpu.as_ref().map(|(l, c)| format!("{l} {}", self.temp(*c))))),
-                        ("Zones", dash_or((zones > 0).then(|| format!("{zones} thermal zone{}", if zones == 1 { "" } else { "s" })))),
-                    ];
-                    figure_at(&p, &pal, Exploded::Thermal, ix + gw, cy, 200.0, &labels);
-                }
-                cy += ph + 10.0;
-                legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[("Hottest sensor", c, false)], hover.as_deref(), ix + gw);
-                cy += 30.0;
-                if s.thermal.max_c().is_none() && s.thermal.gpu.is_empty() {
-                    // Wraps inside the card (the hint is long); more than three lines end in an ellipsis.
+                let lower = pos2(ix, cy);
+                let left_w = detail_left_width(iw);
+                if sensors.is_empty() {
                     let hint = format!("No temperature source available. {}.", SOURCES.thermal_hint);
-                    cy += widgets::text_wrapped(&p, pos2(ix, cy), &hint, theme::ui(12.0), theme::status(&pal).warn, iw, 3).height() + 8.0;
+                    cy += widgets::text_wrapped(&p, lower, &hint, theme::ui(12.0), theme::status(&pal).warn, left_w, 3).height() + 8.0;
                 } else {
-                    let mut facts: Vec<(String, String)> = s.thermal.cpu.iter().map(|(l, c)| (l.clone(), self.temp(*c))).collect();
-                    // Every GPU reading is listed; only the GPU's own (not hot spot or memory)
-                    // counts toward the hottest figure above.
-                    facts.extend(s.thermal.gpu.iter().map(|g| (g.label.clone(), self.temp(g.c))));
-                    facts.extend(s.thermal.zones.iter().map(|(z, c)| (z.clone(), self.temp(*c))));
-                    cy += dl(&p, &pal, ix, cy, iw, &facts);
+                    let charts: Vec<_> = sensors.iter().map(|(id, sensor)| {
+                        MiniChart { id, label: &sensor.label, series: &sensor.values, upper: THERMAL_MAX_C }
+                    }).collect();
+                    cy += mini_chart_grid(ui, &pc, Rect::from_min_size(lower, vec2(left_w, 0.0)), &charts, 3, fd.metric("thermal"), |t| self.temp(t));
                 }
+                let hover = linked_hover(&pc, ui);
+                legend_row(&p, &pal, ix, cy + 12.0, &[], hover.as_ref(), ix + left_w);
+                cy += 30.0;
+                if !sensors.is_empty() {
+                    let age = hover.as_ref().map_or(0, |hit| hit.age);
+                    let facts: Vec<_> = sensors.values().map(|sensor| {
+                        let measured = sample_at(&sensor.values, age);
+                        let reading = temp_or_none(measured.unwrap_or(f32::NAN), |t| self.temp(t));
+                        let value = if hover.is_none() && measured.is_some() { format!("{reading} \u{b7} {}", sensor.source) } else { reading };
+                        (sensor.label.clone(), value)
+                    }).collect();
+                    cy += dl(&p, &pal, ix, cy, left_w, &facts);
+                }
+                let panel = related_panel(lower, iw, left_w, cy);
+                draw_thermal_context(ui, fd, panel, hover.as_ref(), act);
+                cy = cy.max(panel.bottom());
             }
             Device::Docker => {
                 let t = self.docker.ui.snap.totals;
@@ -810,7 +799,7 @@ impl App {
                 }
                 cy += ph + 10.0;
                 let scale = format!("Memory (scale {})", format_bytes(mem_max as f64));
-                legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[("CPU", c, false), (scale.as_str(), mem_c, false)], hover.as_deref(), ix + gw);
+                legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[("CPU", c, false), (scale.as_str(), mem_c, false)], hover.as_ref(), ix + gw);
                 cy += 24.0;
                 let facts = vec![
                     ("Containers".to_string(), format!("{} / {}", t.running, t.containers)),
@@ -837,64 +826,14 @@ impl App {
             self.docker_cards(ui, area, fd);
             h += GAP + area.height();
         }
-        h
-    }
-
-    // ------------------------------------------------------------------ other resources
-
-    /// The devices other than the selected one as a strip of mini graphs. Returns its height.
-    fn other_resources(&self, ui: &mut egui::Ui, fd: &FrameData<'_>, x: f32, y: f32, w: f32, act: &mut Option<Act>) -> f32 {
-        let pal = fd.pal;
-        let p = ui.painter().clone();
-        let others: Vec<Device> = Device::ALL.into_iter().filter(|d| *d != self.device && self.device_listed(*d)).collect();
-        if others.is_empty() {
-            return 0.0;
-        }
-        // Label and value share the first line only where the longest pair ("NETWORK" and both
-        // rates) fits; in narrower tiles the value gets a line of its own instead of running
-        // into the label. The width decides for the whole strip, so the tiles stay alike and the
-        // layout does not flip when a value grows by a digit.
-        let stacked = strip_stacked(w, others.len());
-        let tile_h = if stacked { 90.0 } else { 80.0 };
-        // Tiles that would be too narrow for their values go on further rows (balanced).
-        let mut tiles = Vec::new();
-        let mut row_y = y;
-        for n in strip_rows(w, others.len(), stacked) {
-            tiles.extend(kit::tile_strip(&p, Rect::from_min_size(pos2(x, row_y), vec2(w, tile_h)), &pal, n));
-            row_y += tile_h + 8.0;
-        }
-        let strip_h = row_y - 8.0 - y;
-        for (d, t) in others.iter().zip(tiles) {
-            let resp = ui.interact(t, ui.scope_id().with(("other", d.key())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            if resp.hovered() {
-                p.rect_filled(t, 0.0, pal.raise(0.03));
-            }
-            let view = self.dev_view(*d, fd);
-            widgets::tracked_text(&p, pos2(t.left() + 14.0, t.top() + 10.0), Align2::LEFT_TOP, &d.title().to_uppercase(), theme::ui(11.0), pal.text_faint, 0.14);
-            let spark = if stacked {
-                widgets::text_fit(&p, pos2(t.left() + 14.0, t.top() + 27.0), Align2::LEFT_TOP, &view.value, theme::mono(12.0), pal.text, t.width() - 28.0);
-                Rect::from_min_size(pos2(t.left() + 14.0, t.top() + 46.0), vec2(t.width() - 28.0, 34.0))
-            } else {
-                widgets::text_fit(&p, pos2(t.right() - 14.0, t.top() + 9.0), Align2::RIGHT_TOP, &view.value, theme::mono(12.0), pal.text, t.width() * 0.6);
-                Rect::from_min_size(pos2(t.left() + 14.0, t.top() + 28.0), vec2(t.width() - 28.0, 40.0))
-            };
-            if *d == Device::Docker {
-                widgets::sparkline_unsynced(&p, spark, &view.lines, 0.12);
-            } else {
-                widgets::sparkline_timed(&p, spark, &view.lines, 0.12, view.dashed_second, fd.hist.sample_clock());
-            }
-            if resp.clicked() {
-                *act = Some(Act::Device(*d));
-            }
-        }
-        strip_h
+        (h, cpu_hover)
     }
 
     // ------------------------------------------------------------------ CPU: processors and consumers
 
     /// "Logical processors" and "Top CPU consumers" side by side. Returns the height.
     #[allow(clippy::too_many_arguments)]
-    fn cpu_bottom(&self, ui: &mut egui::Ui, fd: &FrameData<'_>, x: f32, y: f32, w: f32, groups: &[AppGroup], act: &mut Option<Act>) -> f32 {
+    fn cpu_bottom(&self, ui: &mut egui::Ui, fd: &FrameData<'_>, x: f32, y: f32, w: f32, figure: bool, groups: &[AppGroup], cursor: Option<PlotHover>, act: &mut Option<Act>) -> f32 {
         let pal = fd.pal;
         let p = ui.painter().clone();
         let s = fd.snap;
@@ -905,7 +844,7 @@ impl App {
         // Facts under the cores.
         let facts: Vec<(String, String)> = [
             self.caps.clocks.then(|| ("Speed".to_string(), s.cpu.current_mhz.map(|m| format!("{:.2} GHz", m as f32 / 1000.0)).unwrap_or_else(|| "N/A".into()))),
-            self.caps.thermal.then(|| ("Temp".to_string(), s.thermal.cpu.as_ref().map(|c| c.1).or_else(|| s.thermal.board_max_c()).map(|t| self.temp(t)).unwrap_or_else(|| "\u{2014}".into()))),
+            self.caps.thermal.then(|| ("Temp".to_string(), s.thermal.cpu.as_ref().map(|c| self.temp(c.1)).unwrap_or_else(|| "\u{2014}".into()))),
             Some(("Processes".to_string(), s.process_count.to_string())),
             Some(("Threads".to_string(), s.thread_count.to_string())),
             s.handle_count.map(|h| (SOURCES.handles.to_string(), h.to_string())),
@@ -927,13 +866,19 @@ impl App {
         // The busiest apps, already in the calm order of `Steady`.
         let mut order: Vec<&AppGroup> = groups.iter().collect();
         order.truncate(5);
-        let right_natural = 40.0 + order.len().max(1) as f32 * 32.0 + 14.0 + 18.0 + 18.0;
+        let right_natural = 58.0 + VISIBLE_PROCESSES as f32 * 20.0;
         let h = if wide { left_h.max(right_natural) } else { left_h };
 
         let left = Rect::from_min_size(pos2(x, y), vec2(lw, h));
-        // What a core's sparkline (the cell less its 1 px inset) shows of the history.
+        let pc = self.performance_plot_context(fd, w - 48.0 - if figure { FIGURE_W } else { 0.0 });
+        // Match the window of the core charts, including when a pin expands it.
         let spark_w = (c_w - 6.0 * (cols - 1) as f32) / cols as f32 - 2.0;
-        let span = span_text(fd.hist.per_core.first().map_or(samples_secs(0, iv), |s| widgets::spark_secs(spark_w, s, fd.hist.sample_clock(), iv)));
+        let span = span_text(fd.hist.per_core.first().and_then(|s| {
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(spark_w.max(1.0), 1.0));
+            let axis = widgets::TimeAxis::new(rect.right(), rect.width(), pc.spacing(ui, rect, s.capacity), pc.regions);
+            let updates = axis.age_at(rect.width());
+            pc.clock.map(|clock| clock.span(s.values.len(), updates) as f32).or_else(|| iv.map(|iv| updates.min(s.values.len().saturating_sub(1) as f32) * iv.as_secs_f32()))
+        }));
         let c = kit::section_card(&p, left, &pal, &format!("Logical processors \u{b7} last {span}"), "");
         // View toggle and fold button at the right of the heading.
         let mut tx = left.right() - 22.0;
@@ -968,25 +913,31 @@ impl App {
         }
         let mut cy = c.top();
         if show_cores {
+            let selected = pc.timeline.and_then(|t| t.current(ui).0);
             let cw = (c.width() - 6.0 * (cols - 1) as f32) / cols as f32;
             for (i, series) in fd.hist.per_core.iter().enumerate() {
                 let (col, row) = (i % cols, i / cols);
                 let cell = Rect::from_min_size(pos2(c.left() + col as f32 * (cw + 6.0), cy + row as f32 * 62.0), vec2(cw, 56.0));
-                let pct = fd.smooth.per_core.get(i).copied().unwrap_or_else(|| series.last());
-                let f = (pct / 100.0).clamp(0.0, 1.0);
+                let pct = match selected {
+                    Some(age) => sample_at(series, age),
+                    None => Some(fd.smooth.per_core.get(i).copied().unwrap_or_else(|| series.last())),
+                };
+                let f = (pct.unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+                let value = pct.map_or_else(|| "\u{2014}".to_string(), |v| format!("{v:.0}%"));
                 match self.perf.core_view {
                     CoreView::Graphs => {
                         p.rect_filled(cell, 4.0, pal.well());
-                        widgets::sparkline_timed(&p, Rect::from_min_max(pos2(cell.left() + 1.0, cell.top() + 18.0), cell.max - vec2(1.0, 1.0)), &[(series, pal.accent, (0.0, 100.0))], 0.2, false, fd.hist.sample_clock());
+                        let trace = Rect::from_min_max(pos2(cell.left() + 1.0, cell.top() + 18.0), cell.max - vec2(1.0, 1.0));
+                        compact_history(ui, &pc, ui.scope_id().with(("CPU core", i)), trace, PlotLine::new(series, pal.accent, (0.0, 100.0)));
                         p.rect_stroke(cell, 4.0, Stroke::new(1.0_f32, pal.row_rule()), egui::StrokeKind::Outside);
                         p.text(cell.left_top() + vec2(6.0, 5.0), Align2::LEFT_TOP, i.to_string(), theme::mono(10.0), pal.text_faint);
-                        p.text(cell.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, format!("{pct:.0}%"), theme::mono(11.0), pal.text_dim);
+                        p.text(cell.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, &value, theme::mono(11.0), pal.text_dim);
                     }
                     CoreView::Heatmap => {
                         p.rect_filled(cell, 4.0, mix(pal.well(), pal.accent, f));
                         p.rect_stroke(cell, 4.0, Stroke::new(1.0_f32, pal.row_rule()), egui::StrokeKind::Outside);
                         let ink = if f > 0.55 { pal.body } else { pal.text };
-                        p.text(cell.center(), Align2::CENTER_CENTER, format!("{pct:.0}%"), theme::mono(11.0), ink);
+                        p.text(cell.center(), Align2::CENTER_CENTER, value, theme::mono(11.0), ink);
                     }
                 }
             }
@@ -996,6 +947,16 @@ impl App {
 
         // Top CPU consumers.
         let right = if wide { Rect::from_min_size(pos2(x + lw + GAP, y), vec2(rw, h)) } else { Rect::from_min_size(pos2(x, y + h + GAP), vec2(rw, right_natural)) };
+        let linked = SampleTimeline::new(fd.hist, Device::Cpu).current(ui);
+        if let Some(hit) = linked.0.map(|age| PlotHover { age, pinned: linked.1, text: String::new() }).or(cursor) {
+            let content = kit::section_card(&p, right, &pal, "Top CPU consumers", hit.label());
+            if let Some(sample) = fd.hist.process_rankings_at(hit.age) {
+                draw_ranked_rows(ui, fd, content, &sample.cpu, "CPU", "No measured CPU use", 20.0, cpu_text, act);
+            } else {
+                kit::empty_state(&p, content, &pal, "Process data unavailable for this sample");
+            }
+            return if wide { h } else { h + GAP + right_natural };
+        }
         let cap = self.spark_cap();
         let clock = self.perf.top_times.clock();
         let samples = self.perf.top_spark.values().map(|s| s.values.len()).max().unwrap_or(0);
@@ -1079,6 +1040,7 @@ impl App {
             ("L3 cache", format_bytes(det.l3 as f64)),
         ])
         // Fast Startup is a Windows setting; other OSes report None and get no row.
+        .chain(s.thermal.cpu.as_ref().map(|(_, c)| ("Temperature", self.temp(*c))))
         .chain((cfg!(windows) || det.fast_startup.is_some()).then(|| ("Fast Startup", yes_no(det.fast_startup))))
         .map(|(k, v)| (k.to_string(), v, false, None))
         .collect();
@@ -1170,6 +1132,8 @@ fn head(p: &egui::Painter, pal: &Palette, x: f32, y: f32, w: f32, h: &Head<'_>) 
 /// How a [`plot`] is set up.
 struct PlotCtx<'a> {
     pal: &'a Palette,
+    timeline: Option<SampleTimeline>,
+    reference_width: Option<f32>,
     /// Smooth the curves (`graphs.smoothCurves`).
     smooth: bool,
     /// Glow of the traces (the appearance bloom, 0 = none).
@@ -1200,12 +1164,30 @@ impl PlotCtx<'_> {
             None => ago(self.interval, age),
         }
     }
+
+    fn spacing(&self, ui: &egui::Ui, rect: Rect, capacity: usize) -> f32 {
+        let ppu = if self.regions > 1 {
+            self.px_per_update * rect.width() / self.reference_width.unwrap_or(rect.width())
+        } else {
+            rect.width() / (capacity.max(2) - 1) as f32
+        };
+        let ppu = ppu.max(widgets::MIN_PX_PER_UPDATE);
+        if let Some((Some(age), true)) = self.timeline.map(|timeline| timeline.current(ui)) {
+            // Keep a retained pin visible when it outlives a chart's normal visible span.
+            let updates = self.clock.map_or(age as f32, |c| c.age(age));
+            let visible = widgets::TimeAxis::new(rect.right(), rect.width(), ppu, self.regions).age_at(rect.width() * 0.96);
+            if updates > visible {
+                return (ppu * visible / updates).max(widgets::MIN_PX_PER_UPDATE);
+            }
+        }
+        ppu
+    }
 }
 
 /// A history graph with y labels, time labels and a readout on hover. `gutter` is the width
 /// of the y labels. Returns the height used and the hover readout.
 #[allow(clippy::too_many_arguments)]
-fn plot(ui: &mut egui::Ui, cx: &PlotCtx<'_>, id: &str, x: f32, y: f32, w: f32, h: f32, gutter: f32, ylabels: &[String; 5], lines: &[PlotLine<'_>], readout: &dyn Fn(usize) -> String) -> (f32, Option<String>) {
+fn plot(ui: &mut egui::Ui, cx: &PlotCtx<'_>, id: &str, x: f32, y: f32, w: f32, h: f32, gutter: f32, ylabels: &[String; 5], lines: &[PlotLine<'_>], readout: &dyn Fn(usize) -> String) -> (f32, Option<PlotHover>) {
     let pal = cx.pal;
     let p = ui.painter().clone();
     let gr = Rect::from_min_size(pos2(x + gutter, y), vec2((w - gutter).max(40.0), h));
@@ -1218,8 +1200,7 @@ fn plot(ui: &mut egui::Ui, cx: &PlotCtx<'_>, id: &str, x: f32, y: f32, w: f32, h
     let cap = lines.first().map_or(2, |l| l.series.capacity).max(2);
     // Uniform time fits the whole history across the width; compressed time keeps the configured
     // px per update in the live part and squeezes the older history into the rest.
-    let (regions, ppu) = if cx.regions > 1 { (cx.regions, cx.px_per_update) } else { (1, gr.width() / (cap - 1) as f32) };
-    let ppu = ppu.max(widgets::MIN_PX_PER_UPDATE);
+    let (regions, ppu) = (cx.regions, cx.spacing(ui, gr, cap));
     let axis = widgets::TimeAxis::new(gr.right(), gr.width(), ppu, regions);
     for (i, l) in lines.iter().enumerate() {
         let color = if cx.neutral { widgets::neutral_graph_color(i) } else { l.color };
@@ -1255,47 +1236,487 @@ fn plot(ui: &mut egui::Ui, cx: &PlotCtx<'_>, id: &str, x: f32, y: f32, w: f32, h
             p.text(pos2(lx, label_y), anchor, text, theme::mono(10.0), pal.text_faint);
         }
     }
-    // Cursor.
-    let resp = ui.interact(gr, ui.scope_id().with(("plot", id)), Sense::hover());
-    let mut text = None;
-    if let Some(pos) = resp.hover_pos().filter(|_| !lines.is_empty()) {
-        // The samples sit where draw_graph put them this frame (shifted by the glide).
-        let offset = if cx.glide && n >= 2 { cx.phase.clamp(0.0, 1.0) - 1.0 } else { cx.phase.clamp(0.0, 1.0) };
-        let u = axis.age_at(gr.right() - pos.x) - offset;
-        // The sample nearest the pointer and its position in updates: by time, or one apart.
-        let hit = match clock {
-            Some(c) => c.nearest(u, n).map(|age| (age, c.age(age))),
-            None => Some(u.round().max(0.0) as usize).filter(|a| *a < n).map(|a| (a, a as f32)),
-        };
-        if let Some((age, at_u)) = hit {
-            let cx = axis.x_of(at_u + offset).min(gr.right());
-            p.line_segment([pos2(cx, gr.top()), pos2(cx, gr.bottom())], Stroke::new(1.0_f32, pal.raise(0.3)));
+    let hover = lines.first().and_then(|first| {
+        let cursor = chart_cursor(ui, cx, ui.scope_id().with(("plot", id)), gr, axis, first.series)?;
+        if cursor.x >= gr.left() {
+            cursor_line(&p, pal, gr, cursor.x);
             for l in lines {
-                // A sample without a reading (NaN) has no point on the trace.
-                if let Some(v) = l.series.values.len().checked_sub(1 + age).and_then(|i| l.series.values.get(i)).filter(|v| !v.is_nan()) {
-                    let (lo, hi) = l.range;
-                    let ty = gr.bottom() - ((v - lo) / if hi > lo { hi - lo } else { 1.0 }).clamp(0.0, 1.0) * gr.height();
-                    p.circle_filled(pos2(cx, ty), 3.5, l.color);
-                    p.circle_stroke(pos2(cx, ty), 3.5, Stroke::new(1.0_f32, pal.card));
-                }
+                mark_sample(&p, pal, gr, &cursor, l);
             }
-            text = Some(readout(age));
+        }
+        let text = if cursor.age < n { readout(cursor.age) } else { format!("{} \u{b7} No sample", cx.ago(cursor.age)) };
+        Some(PlotHover { age: cursor.age, text, pinned: cursor.pinned })
+    });
+    (h + 6.0 + 14.0, hover)
+}
+
+struct ChartCursor {
+    age: usize,
+    x: f32,
+    pinned: bool,
+}
+
+fn chart_cursor(ui: &egui::Ui, cx: &PlotCtx<'_>, id: egui::Id, gr: Rect, axis: widgets::TimeAxis, series: &Series) -> Option<ChartCursor> {
+    let n = series.values.len();
+    let clock = cx.clock.filter(|c| c.covers(n));
+    let resp = ui.interact(gr, id, Sense::click());
+    let offset = if cx.glide && n >= 2 { cx.phase.clamp(0.0, 1.0) - 1.0 } else { cx.phase.clamp(0.0, 1.0) };
+    let hit = resp.hover_pos().or(resp.interact_pointer_pos()).filter(|pos| gr.contains(*pos)).and_then(|pos| {
+        let u = axis.age_at(gr.right() - pos.x) - offset;
+        match clock {
+            Some(c) => c.nearest(u, n),
+            None => Some(u.round().max(0.0) as usize).filter(|a| *a < n),
+        }
+    });
+    let (age, pinned) = match cx.timeline {
+        Some(timeline) => timeline.select(ui, id, gr, hit, resp.clicked()),
+        None => plot_selection(ui, id.with("sample pin"), series.pushed, n, hit, resp.clicked()),
+    };
+    age.map(|age| {
+        let at_u = clock.map_or(age as f32, |c| c.age(age));
+        ChartCursor { age, x: axis.x_of(at_u + offset).min(gr.right()), pinned }
+    })
+}
+
+fn cursor_line(p: &egui::Painter, pal: &Palette, rect: Rect, x: f32) {
+    p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, pal.raise(0.3)));
+}
+
+fn mark_sample(p: &egui::Painter, pal: &Palette, rect: Rect, cursor: &ChartCursor, line: &PlotLine<'_>) {
+    if let Some(value) = sample_at(line.series, cursor.age) {
+        let (lo, hi) = line.range;
+        let y = rect.bottom() - ((value - lo) / (hi - lo).max(f32::EPSILON)).clamp(0.0, 1.0) * rect.height();
+        let pos = pos2(cursor.x, y);
+        p.circle_filled(pos, 3.5, line.color);
+        p.circle_stroke(pos, 3.5, Stroke::new(1.0, pal.card));
+    }
+}
+
+fn sample_at(series: &Series, age: usize) -> Option<f32> {
+    let i = series.values.len().checked_sub(age + 1)?;
+    series.values.get(i).copied().filter(|v| v.is_finite())
+}
+
+#[derive(Clone, Copy)]
+struct SampleTimeline {
+    device: Device,
+    newest: u64,
+    len: usize,
+}
+
+#[derive(Clone, Copy)]
+struct HoveredSample {
+    sample: u64,
+    device: Device,
+    chart: egui::Id,
+    area: Rect,
+    frame: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct TimelineSelection {
+    pin: Option<u64>,
+    hover: Option<HoveredSample>,
+}
+
+impl SampleTimeline {
+    fn new(history: &History, device: Device) -> Self {
+        Self { device, newest: history.cpu.pushed.saturating_sub(1), len: history.cpu.values.len() }
+    }
+
+    fn age(self, sample: u64) -> Option<usize> {
+        self.newest.checked_sub(sample).filter(|age| *age < self.len as u64).map(|age| age as usize)
+    }
+
+    fn id() -> egui::Id {
+        egui::Id::unique("performance sample selection")
+    }
+
+    fn current(self, ui: &egui::Ui) -> (Option<usize>, bool) {
+        let frame = ui.ctx().cumulative_frame_nr();
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        let state = ui.data(|d| d.get_temp::<TimelineSelection>(Self::id())).unwrap_or_default();
+        self.resolve(state, frame, pointer)
+    }
+
+    fn resolve(self, state: TimelineSelection, frame: u64, pointer: Option<egui::Pos2>) -> (Option<usize>, bool) {
+        if let Some(age) = state.pin.and_then(|sample| self.age(sample)) {
+            return (Some(age), true);
+        }
+        let age = state.hover.filter(|h| h.device == self.device && frame.saturating_sub(h.frame) <= 1 && pointer.is_some_and(|pos| h.area.contains(pos)))
+            .and_then(|h| self.age(h.sample));
+        (age, false)
+    }
+
+    fn select(self, ui: &egui::Ui, chart: egui::Id, area: Rect, hit: Option<usize>, clicked: bool) -> (Option<usize>, bool) {
+        let frame = ui.ctx().cumulative_frame_nr();
+        let (pointer, clear) = ui.input(|i| (i.pointer.hover_pos(), i.key_pressed(egui::Key::Escape)));
+        let result = ui.data_mut(|data| {
+            let mut state = data.get_temp::<TimelineSelection>(Self::id()).unwrap_or_default();
+            let before = self.resolve(state, frame, pointer);
+            let sample = hit.and_then(|age| self.newest.checked_sub(age as u64));
+            if let Some(sample) = sample {
+                state.hover = Some(HoveredSample { sample, device: self.device, chart, area, frame });
+            } else if state.hover.is_some_and(|h| h.chart == chart) {
+                state.hover = None;
+            }
+            state.pin = if clear {
+                None
+            } else if let Some(sample) = sample.filter(|_| clicked) {
+                (state.pin != Some(sample)).then_some(sample)
+            } else {
+                state.pin.filter(|sample| self.age(*sample).is_some())
+            };
+            let after = self.resolve(state, frame, pointer);
+            data.insert_temp(Self::id(), state);
+            (after, before != after)
+        });
+        if result.1 {
+            // A chart drawn earlier in this frame picks up the new shared cursor on repaint.
+            ui.ctx().request_repaint();
+        }
+        result.0
+    }
+}
+
+struct PlotHover {
+    age: usize,
+    text: String,
+    pinned: bool,
+}
+
+impl PlotHover {
+    fn label(&self) -> &'static str {
+        if self.pinned { "Pinned" } else { "At cursor" }
+    }
+}
+
+fn plot_selection(ui: &egui::Ui, id: egui::Id, pushed: u64, len: usize, hit: Option<usize>, clicked: bool) -> (Option<usize>, bool) {
+    let newest = pushed.saturating_sub(1);
+    let clear = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let pinned = ui.data_mut(|data| {
+        let pin = data.get_temp::<u64>(id);
+        let id_at_cursor = hit.map(|age| newest.saturating_sub(age as u64));
+        let next = if clear {
+            None
+        } else if clicked && id_at_cursor.is_some() {
+            id_at_cursor.filter(|sample| Some(*sample) != pin)
+        } else {
+            pin.filter(|sample| newest.checked_sub(*sample).is_some_and(|age| age < len as u64))
+        };
+        if let Some(sample) = next {
+            data.insert_temp(id, sample);
+        } else {
+            data.remove::<u64>(id);
+        }
+        next
+    });
+    (pinned.map(|sample| (newest - sample) as usize).or(hit), pinned.is_some())
+}
+
+fn memory_panels(ui: &egui::Ui, fd: &FrameData<'_>, origin: egui::Pos2, w: f32, hover: Option<&PlotHover>, act: &mut Option<Act>) -> f32 {
+    let p = ui.painter();
+    let pal = &fd.pal;
+    let m = &fd.snap.memory;
+    let used = m.total.saturating_sub(m.available);
+    let cached = m.cached.min(m.available);
+    let free = m.available.saturating_sub(cached);
+    let left_w = detail_left_width(w);
+    let c = fd.metric("memory");
+    let mut y = origin.y;
+    for (label, bytes, color) in [("In use", used, c), ("Cached", cached, with_alpha(c, 0.62)), ("Free", free, with_alpha(pal.text, 0.35))] {
+        p.text(pos2(origin.x, y), Align2::LEFT_TOP, label, theme::ui(12.0), pal.text_dim);
+        p.text(pos2(origin.x + left_w, y), Align2::RIGHT_TOP, format_bytes(bytes as f64), theme::mono(12.0), pal.text);
+        let bar = Rect::from_min_size(pos2(origin.x, y + 17.0), vec2(left_w, 8.0));
+        widgets::bar(p, bar, bytes as f32 / m.total.max(1) as f32, color);
+        y += 34.0;
+    }
+    let mut facts = vec![("In use".to_string(), format_bytes(used as f64)), ("Available".to_string(), format_bytes(m.available as f64))];
+    if let (Some(u), Some(l)) = (m.commit_used, m.commit_limit) {
+        facts.push(("Committed".to_string(), format!("{} / {}", format_bytes(u as f64), format_bytes(l as f64))));
+    }
+    facts.push(("Cached".to_string(), format_bytes(m.cached as f64)));
+    if let Some(mhz) = crate::pro::smbios::memory_speed_mhz() {
+        facts.push(("Speed".to_string(), crate::pro::smbios::format_speed(mhz)));
+    }
+    let swap = crate::platform::swap_word();
+    if let Some(total) = m.swap_total {
+        facts.push((swap.to_string(), format_bytes(total as f64)));
+    }
+    if let Some(used) = m.swap_used {
+        facts.push((format!("{swap} in use"), format_bytes(used as f64)));
+    }
+    let cols = ((left_w + 12.0) / 114.0).floor().clamp(1.0, 4.0) as usize;
+    y += dl_grid(p, pal, pos2(origin.x, y), left_w, &facts, cols);
+
+    let rankings = related_panel(origin, w, left_w, y);
+    draw_memory_rankings(ui, fd, rankings, hover, act);
+    y.max(rankings.bottom()) - origin.y
+}
+
+fn detail_left_width(w: f32) -> f32 {
+    if w >= 760.0 { (w - GAP) * 0.62 } else { w }
+}
+
+fn related_panel(origin: egui::Pos2, w: f32, left_w: f32, left_bottom: f32) -> Rect {
+    if left_w < w {
+        Rect::from_min_size(pos2(origin.x + left_w + GAP, origin.y), vec2(w - left_w - GAP, PROCESS_HISTORY_H))
+    } else {
+        Rect::from_min_size(pos2(origin.x, left_bottom + GAP), vec2(w, PROCESS_HISTORY_H))
+    }
+}
+
+struct MiniChart<'a> {
+    id: &'a str,
+    label: &'a str,
+    series: &'a Series,
+    upper: f32,
+}
+
+fn draw_gpu_charts(ui: &egui::Ui, pc: &PlotCtx<'_>, fd: &FrameData<'_>, origin: egui::Pos2, width: f32, adapter: &GpuAdapter) -> f32 {
+    let p = ui.painter();
+    let Some(history) = fd.hist.gpu_adapter_history(&adapter.id) else { return 0.0 };
+    let mut engine_charts: Vec<_> = history.engines.iter().map(|(label, series)| {
+        MiniChart { id: label, label, series, upper: 100.0 }
+    }).collect();
+    engine_charts.sort_by_key(|c| match c.label.split(" \u{b7} ").next().unwrap_or(c.label) {
+        "3D" => 0,
+        "Video decode" => 1,
+        "Video encode" => 2,
+        "Video processing" => 3,
+        _ => 4,
+    });
+    let memory_charts: Vec<_> = [
+        ("Dedicated GPU memory", &history.dedicated, adapter.dedicated_used, adapter.dedicated_total),
+        ("Shared GPU memory", &history.shared, adapter.shared_used, adapter.shared_total),
+    ].into_iter().filter_map(|(label, series, current, total)| {
+        current?;
+        let upper = (total.unwrap_or(0) as f32).max(series.max()).max(1.0);
+        Some(MiniChart { id: label, label, series, upper })
+    }).collect();
+
+    let mut height = 0.0;
+    for (title, charts, max_cols, bytes) in [("GPU engines", engine_charts.as_slice(), 3, false), ("GPU memory", memory_charts.as_slice(), 2, true)] {
+        if charts.is_empty() {
+            continue;
+        }
+        let y = origin.y + height;
+        p.text(pos2(origin.x, y), Align2::LEFT_TOP, title, theme::semibold(12.0), fd.pal.text_dim);
+        let format = |v| if bytes { format_bytes(v as f64) } else { format!("{v:.1}%") };
+        height += 22.0 + mini_chart_grid(ui, pc, Rect::from_min_size(pos2(origin.x, y + 22.0), vec2(width, 0.0)), charts, max_cols, fd.metric("gpu"), format);
+    }
+    height
+}
+
+fn mini_chart_grid(ui: &egui::Ui, pc: &PlotCtx<'_>, area: Rect, charts: &[MiniChart<'_>], max_cols: usize, color: Color32, format: impl Fn(f32) -> String) -> f32 {
+    const CELL_H: f32 = 74.0;
+    const CELL_GAP: f32 = 8.0;
+    let (p, pal, width) = (ui.painter(), pc.pal, area.width());
+    let cols = ((width + CELL_GAP) / 204.0).floor().max(1.0) as usize;
+    let cols = cols.min(max_cols).min(charts.len());
+    let cell_w = (width - CELL_GAP * (cols - 1) as f32) / cols as f32;
+    let age = pc.timeline.and_then(|t| t.current(ui).0).unwrap_or(0);
+    for (i, chart) in charts.iter().enumerate() {
+        let (col, row) = (i % cols, i / cols);
+        let offset = vec2(col as f32 * (cell_w + CELL_GAP), row as f32 * (CELL_H + CELL_GAP));
+        let cell = Rect::from_min_size(area.min + offset, vec2(cell_w, CELL_H));
+        p.rect_filled(cell, 6.0, pal.well());
+        p.rect_stroke(cell, 6.0, Stroke::new(1.0, pal.row_rule()), egui::StrokeKind::Outside);
+        let text = sample_at(chart.series, age).map_or_else(|| "\u{2014}".to_string(), &format);
+        let value = p.text(cell.right_top() + vec2(-8.0, 7.0), Align2::RIGHT_TOP, text, theme::mono(11.0), pal.text);
+        widgets::text_fit(p, cell.left_top() + vec2(8.0, 7.0), Align2::LEFT_TOP, chart.label, theme::ui(11.0), pal.text_dim, (value.left() - cell.left() - 18.0).max(0.0));
+        let trace = Rect::from_min_max(cell.left_top() + vec2(8.0, 25.0), cell.right_bottom() - vec2(8.0, 7.0));
+        compact_history(ui, pc, ui.scope_id().with(("device chart", chart.id)), trace, PlotLine::new(chart.series, color, (0.0, chart.upper)));
+    }
+    charts.len().div_ceil(cols) as f32 * (CELL_H + CELL_GAP)
+}
+
+fn compact_history(ui: &egui::Ui, pc: &PlotCtx<'_>, id: egui::Id, trace: Rect, line: PlotLine<'_>) {
+    let p = ui.painter();
+    let mut graph = Graph::new(vec![GraphLine { series: line.series, color: line.color, range: line.range }]);
+    graph.regions = pc.regions;
+    graph.px_per_update = pc.spacing(ui, trace, line.series.capacity);
+    graph.smooth = pc.smooth;
+    graph.bloom = 0.0;
+    graph.markers = false;
+    graph.line_width = 1.4;
+    graph.fill = 0.18;
+    graph.phase = pc.phase;
+    graph.glide = pc.glide;
+    graph.clock = pc.clock;
+    draw_graph(p, trace, &graph);
+    let axis = widgets::TimeAxis::new(trace.right(), trace.width(), graph.px_per_update, graph.regions);
+    if let Some(cursor) = chart_cursor(ui, pc, id, trace, axis, line.series).filter(|cursor| cursor.x >= trace.left()) {
+        cursor_line(p, pc.pal, trace, cursor.x);
+        mark_sample(p, pc.pal, trace, &cursor, &line);
+    }
+}
+
+fn linked_hover(pc: &PlotCtx<'_>, ui: &egui::Ui) -> Option<PlotHover> {
+    let (age, pinned) = pc.timeline?.current(ui);
+    age.map(|age| PlotHover { age, pinned, text: pc.ago(age) })
+}
+
+fn preview_cursor(p: &egui::Painter, fd: &FrameData<'_>, rect: Rect, lines: &[(&Series, Color32, (f32, f32))], age: usize, pinned: bool) {
+    let Some(capacity) = lines.iter().map(|(s, _, _)| s.capacity.max(s.values.len())).max() else { return };
+    let ppu = widgets::spark_px(rect.width(), capacity);
+    let (phase, glide) = widgets::spark_glide();
+    let offset = if glide { phase.clamp(0.0, 1.0) - 1.0 } else { phase.clamp(0.0, 1.0) };
+    let at_u = fd.hist.sample_clock().map_or(age as f32, |clock| clock.age(age));
+    let x = widgets::TimeAxis::new(rect.right(), rect.width(), ppu, 1).x_of(at_u + offset).min(rect.right());
+    if x >= rect.left() {
+        cursor_line(p, &fd.pal, rect, x);
+        let cursor = ChartCursor { age, x, pinned };
+        for &(s, color, range) in lines {
+            mark_sample(p, &fd.pal, rect, &cursor, &PlotLine::new(s, color, range));
         }
     }
-    (h + 6.0 + 14.0, text)
+}
+
+fn draw_gpu_rankings(ui: &egui::Ui, fd: &FrameData<'_>, panel: Rect, hover: Option<&PlotHover>, adapter: Option<&str>, available: bool, act: &mut Option<Act>) {
+    let p = ui.painter();
+    let content = kit::section_card(p, panel, &fd.pal, "GPU by process", hover.map_or("Latest", PlotHover::label));
+    let sample = fd.hist.process_rankings_at(hover.map_or(0, |hit| hit.age));
+    let Some(sample) = sample.filter(|_| available) else {
+        panel_message(p, fd, content, "Per-process GPU measurements are unavailable for this sample");
+        return;
+    };
+    let card = adapter.and_then(|id| sample.gpu_adapters.iter().find_map(|(key, data)| (key == id).then_some(data)));
+    let utilization = match adapter {
+        None => Some(sample.gpu.as_slice()),
+        Some(_) => card.and_then(|data| data.utilization.as_deref()),
+    };
+    let top = rank_group(p, fd, content, 0, "GPU usage");
+    let empty = if utilization.is_some() { "No measured GPU use by listed processes" } else { "Per-process GPU usage unavailable for this sample" };
+    draw_ranked_rows(ui, fd, top, utilization.unwrap_or_default(), "GPU usage", empty, PROCESS_ROW_H, cpu_text, act);
+    let memory = rank_group(p, fd, content, 1, "Dedicated GPU memory");
+    let empty = if adapter.is_none() { "Select a separate GPU for per-card memory" } else { "No dedicated memory reported for these processes" };
+    draw_ranked_rows(ui, fd, memory, card.map_or(&[][..], |data| data.dedicated.as_slice()), "GPU memory", empty, PROCESS_ROW_H, |bytes| format_bytes(bytes as f64), act);
+}
+
+fn draw_disk_rankings(ui: &egui::Ui, fd: &FrameData<'_>, panel: Rect, hover: Option<&PlotHover>, act: &mut Option<Act>) {
+    let p = ui.painter();
+    let content = kit::section_card(p, panel, &fd.pal, "Process I/O", hover.map_or("Latest", PlotHover::label));
+    let Some(sample) = fd.hist.process_rankings_at(hover.map_or(0, |hit| hit.age)) else {
+        panel_message(p, fd, content, "Process I/O measurements are unavailable for this sample");
+        return;
+    };
+    let note = if cfg!(windows) { "All devices, including non-disk transfers" } else { "Across all drives" };
+    let note_height = widgets::text_wrapped(p, content.min, note, theme::ui(11.0), fd.pal.text_faint, content.width(), 2).height();
+    let groups = Rect::from_min_max(content.min + vec2(0.0, note_height + 5.0), content.max);
+    draw_rate_groups(ui, fd, groups, &sample.io, ["Read transfers", "Write transfers"], act);
+}
+
+fn draw_network_rankings(ui: &egui::Ui, fd: &FrameData<'_>, panel: Rect, hover: Option<&PlotHover>, act: &mut Option<Act>) {
+    let p = ui.painter();
+    let content = kit::section_card(p, panel, &fd.pal, "Network by process", hover.map_or("Latest", PlotHover::label));
+    if let Some(rates) = fd.hist.process_rankings_at(hover.map_or(0, |hit| hit.age)).and_then(|sample| sample.network.as_ref()) {
+        draw_rate_groups(ui, fd, content, rates, ["Receive", "Send"], act);
+    } else {
+        let reason = if hover.is_none() { crate::process::netio::state().reason() } else { None };
+        panel_message(p, fd, content, reason.as_deref().unwrap_or("No per-process network measurements were recorded for this sample"));
+    }
+}
+
+fn draw_rate_groups(ui: &egui::Ui, fd: &FrameData<'_>, content: Rect, rates: &RateRankings, labels: [&str; 2], act: &mut Option<Act>) {
+    let p = ui.painter();
+    for (i, (rows, title)) in [(&rates.read, labels[0]), (&rates.write, labels[1])].into_iter().enumerate() {
+        let area = rank_group(p, fd, content, i, title);
+        draw_ranked_rows(ui, fd, area, rows, title, "No measured transfers", PROCESS_ROW_H, format_rate, act);
+    }
+}
+
+fn draw_thermal_context(ui: &egui::Ui, fd: &FrameData<'_>, panel: Rect, hover: Option<&PlotHover>, act: &mut Option<Act>) {
+    let p = ui.painter();
+    let content = kit::section_card(p, panel, &fd.pal, "Activity at the same time", hover.map_or("Latest", PlotHover::label));
+    let Some(sample) = fd.hist.process_rankings_at(hover.map_or(0, |hit| hit.age)) else {
+        panel_message(p, fd, content, "No process measurements for this sample");
+        return;
+    };
+    let cpu = rank_group(p, fd, content, 0, "CPU usage");
+    draw_ranked_rows(ui, fd, cpu, &sample.cpu, "Thermal CPU usage", "No measured CPU use", PROCESS_ROW_H, cpu_text, act);
+    let gpu = rank_group(p, fd, content, 1, "GPU usage");
+    draw_ranked_rows(ui, fd, gpu, &sample.gpu, "Thermal GPU usage", "No measured GPU use", PROCESS_ROW_H, cpu_text, act);
+}
+
+fn panel_message(p: &egui::Painter, fd: &FrameData<'_>, content: Rect, text: &str) {
+    widgets::text_wrapped(p, content.min, text, theme::ui(11.0), fd.pal.text_faint, content.width(), 3);
+}
+
+fn rank_group(p: &egui::Painter, fd: &FrameData<'_>, content: Rect, i: usize, title: &str) -> Rect {
+    let y = content.top() + i as f32 * PROCESS_GROUP_H;
+    widgets::text_fit(p, pos2(content.left(), y), Align2::LEFT_TOP, title, theme::semibold(11.0), fd.pal.text_faint, content.width());
+    Rect::from_min_max(pos2(content.left(), y + 18.0), content.max)
+}
+
+fn draw_memory_rankings(ui: &egui::Ui, fd: &FrameData<'_>, rect: Rect, hover: Option<&PlotHover>, act: &mut Option<Act>) {
+    let p = ui.painter();
+    let pal = &fd.pal;
+    let content = kit::section_card(p, rect, pal, "Memory by process", hover.map_or("Latest", PlotHover::label));
+    let Some(sample) = fd.hist.process_rankings_at(hover.map_or(0, |hit| hit.age)) else {
+        kit::empty_state(p, content, pal, "Process data unavailable for this sample");
+        return;
+    };
+    let used = rank_group(p, fd, content, 0, "Largest memory users");
+    draw_ranked_rows(ui, fd, used, &sample.memory, "Memory use", "No measured memory use", PROCESS_ROW_H, |bytes| format_bytes(bytes as f64), act);
+    let increases = rank_group(p, fd, content, 1, "Largest increases since the previous sample");
+    let (rows, empty) = match &sample.memory_growth {
+        Some(rows) => (rows.as_slice(), "No measured increases"),
+        None => (&[][..], "No comparable previous sample"),
+    };
+    draw_ranked_rows(ui, fd, increases, rows, "Memory growth", empty, PROCESS_ROW_H, |bytes| format!("+{}", format_bytes(bytes as f64)), act);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_ranked_rows<T: Copy>(ui: &egui::Ui, fd: &FrameData<'_>, area: Rect, rows: &[RankedProcess<T>], group: &str, empty: &str, row_h: f32, format: impl Fn(T) -> String, act: &mut Option<Act>) {
+    let p = ui.painter();
+    let pal = &fd.pal;
+    let me = std::process::id();
+    let mut visible = rows.iter().filter(|r| fd.show_self || r.pid != me).take(VISIBLE_PROCESSES).peekable();
+    if visible.peek().is_none() {
+        widgets::text_fit(p, area.left_top(), Align2::LEFT_TOP, empty, theme::ui(11.0), pal.text_faint, area.width());
+    }
+    for (i, row) in visible.enumerate() {
+        let y = area.top() + row_h * (i as f32 + 0.5);
+        let key = (row.pid, row.create_time);
+        let rect = Rect::from_min_size(pos2(area.left(), y - row_h * 0.5), vec2(area.width(), row_h));
+        let resp = ui.interact(rect, ui.scope_id().with(("ranked-process", group, key)), Sense::click());
+        if resp.hovered() || resp.clicked() {
+            let live = row.create_time != 0 && fd.rows.iter().any(|r| (r.pid, r.create_time) == key);
+            if live {
+                p.rect_filled(rect, 4.0, pal.raise(0.05));
+                if resp.clicked() {
+                    *act = Some(Act::Select(key.0, key.1));
+                }
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Select in Processes");
+            } else {
+                let message = if row.create_time == 0 { "The original process identity is unavailable" } else { "This process has exited" };
+                if resp.clicked() {
+                    kit::report(ui.ctx(), message.to_string());
+                }
+                resp.on_hover_text(message);
+            }
+        }
+        let value = p.text(pos2(area.right(), y), Align2::RIGHT_CENTER, format(row.value), theme::mono(11.0), pal.text);
+        let pid = p.text(pos2(area.left(), y), Align2::LEFT_CENTER, row.pid.to_string(), theme::mono(10.0), pal.text_faint);
+        let name_x = (area.left() + 44.0).max(pid.right() + 8.0);
+        widgets::text_fit(p, pos2(name_x, y), Align2::LEFT_CENTER, &row.name, theme::ui(12.0), pal.text, (value.left() - name_x - 10.0).max(0.0));
+    }
 }
 
 /// Legend of the plot's lines at the left and the hover readout at the right.
 #[allow(clippy::too_many_arguments)]
-fn legend_row(p: &egui::Painter, pal: &Palette, x: f32, cy: f32, items: &[(&str, Color32, bool)], readout: Option<&str>, right: f32) {
+fn legend_row(p: &egui::Painter, pal: &Palette, x: f32, cy: f32, items: &[(&str, Color32, bool)], hover: Option<&PlotHover>, right: f32) {
     // The readout box, if any; legend items it would cover give way while it shows.
-    let boxed = readout.map(|t| {
-        let w = widgets::text_width(p, t, theme::mono(12.0)) + 16.0;
+    let boxed = hover.map(|hit| {
+        let hint = if hit.pinned { "Esc to clear" } else { "Click to pin" };
+        let t = format!("{} \u{b7} {hint}", hit.text);
+        let w = (widgets::text_width(p, &t, theme::mono(12.0)) + 16.0).min((right - x).max(16.0));
         (t, Rect::from_min_size(pos2(right - w, cy - 12.0), vec2(w, 24.0)))
     });
     let mut lx = x;
     for (label, color, dashed) in items {
-        if boxed.is_some_and(|(_, r)| lx + 22.0 + widgets::text_width(p, label, theme::ui(12.0)) > r.left() - 12.0) {
+        if boxed.as_ref().is_some_and(|(_, r)| lx + 22.0 + widgets::text_width(p, label, theme::ui(12.0)) > r.left() - 12.0) {
             break;
         }
         let a = pos2(lx, cy);
@@ -1311,7 +1732,7 @@ fn legend_row(p: &egui::Painter, pal: &Palette, x: f32, cy: f32, items: &[(&str,
     if let Some((t, r)) = boxed {
         p.rect_filled(r, 4.0, pal.raise(0.06));
         p.rect_stroke(r, 4.0, Stroke::new(1.0_f32, pal.raise(0.08)), egui::StrokeKind::Outside);
-        p.text(r.center(), Align2::CENTER_CENTER, t, theme::mono(12.0), pal.text);
+        widgets::text_fit(p, r.center(), Align2::CENTER_CENTER, &t, theme::mono(12.0), pal.text, r.width() - 12.0);
     }
 }
 
@@ -1324,16 +1745,20 @@ fn dl_columns(w: f32, label_ws: &[f32]) -> usize {
 
 /// Label / value facts in auto-fitting columns under a hairline. Returns the height used.
 fn dl(p: &egui::Painter, pal: &Palette, x: f32, y: f32, w: f32, items: &[(String, String)]) -> f32 {
-    p.line_segment([pos2(x, y + 0.5), pos2(x + w, y + 0.5)], Stroke::new(1.0_f32, pal.row_rule()));
-    let labels: Vec<String> = items.iter().map(|(k, _)| k.to_uppercase()).collect();
-    let label_ws: Vec<f32> = labels.iter().map(|l| widgets::tracked_width(p, l, theme::ui(11.0), 0.12)).collect();
+    let label_ws: Vec<f32> = items.iter().map(|(k, _)| widgets::tracked_width(p, &k.to_uppercase(), theme::ui(11.0), 0.12)).collect();
     let cols = dl_columns(w, &label_ws);
+    dl_grid(p, pal, pos2(x, y), w, items, cols)
+}
+
+fn dl_grid(p: &egui::Painter, pal: &Palette, origin: egui::Pos2, w: f32, items: &[(String, String)], cols: usize) -> f32 {
+    let (x, y) = (origin.x, origin.y);
+    p.line_segment([pos2(x, y + 0.5), pos2(x + w, y + 0.5)], Stroke::new(1.0_f32, pal.row_rule()));
     let cw = (w - 12.0 * (cols - 1) as f32) / cols as f32;
-    for (i, (label, (_, v))) in labels.iter().zip(items).enumerate() {
+    for (i, (label, v)) in items.iter().enumerate() {
         let (c, r) = (i % cols, i / cols);
         let ix = x + c as f32 * (cw + 12.0);
         let iy = y + 14.0 + r as f32 * 48.0;
-        widgets::tracked_text(p, pos2(ix, iy), Align2::LEFT_TOP, label, theme::ui(11.0), pal.text_faint, 0.12);
+        widgets::tracked_text(p, pos2(ix, iy), Align2::LEFT_TOP, &label.to_uppercase(), theme::ui(11.0), pal.text_faint, 0.12);
         widgets::text_fit(p, pos2(ix, iy + 15.0), Align2::LEFT_TOP, v, theme::light(17.0), pal.text, cw);
     }
     let rows = items.len().div_ceil(cols).max(1);
@@ -1514,23 +1939,6 @@ fn device_card_h(avail: f32, n: usize) -> f32 {
     ((avail - DEVICE_FOOTER_H) / n - 6.0).floor().clamp(DEVICE_CARD_MIN_H, DEVICE_CARD_H)
 }
 
-/// Whether a strip `w` wide with `tiles` tiles puts each value below its label.
-fn strip_stacked(w: f32, tiles: usize) -> bool {
-    w / (tiles.max(1) as f32) < STRIP_INLINE_MIN_W
-}
-
-/// Tiles per row of the strip of other devices: one row while the tiles stay at least
-/// `STRIP_STACKED_MIN_W` wide (or sit inline), else as few rows as the width allows, filled evenly.
-fn strip_rows(w: f32, tiles: usize, stacked: bool) -> Vec<usize> {
-    if tiles == 0 {
-        return Vec::new();
-    }
-    let cols = if stacked { (((w + 1.0) / (STRIP_STACKED_MIN_W + 1.0)).floor() as usize).clamp(1, tiles) } else { tiles };
-    let rows = tiles.div_ceil(cols);
-    let per = tiles.div_ceil(rows);
-    (0..rows).map(|i| per.min(tiles - i * per)).collect()
-}
-
 /// "\u{2193}1.2 \u{2191}0.2 MB/s": both rates in the unit of the larger.
 fn rate_pair(rx: f64, tx: f64) -> String {
     const U: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
@@ -1543,39 +1951,10 @@ fn rate_pair(rx: f64, tx: f64) -> String {
     format!("\u{2193}{:.1} \u{2191}{:.1} {}/s", rx / scale, tx / scale, U[i])
 }
 
-/// The Thermals chart's vertical axis, top to bottom: the gridlines (quarters of the °C range) in
-/// the temperature unit, "120°" ... "0°" or "248°" ... "32°".
-fn thermal_axis_labels(fahrenheit: bool) -> [String; 5] {
-    std::array::from_fn(|i| {
-        let c = THERMAL_MAX_C * (4 - i) as f32 / 4.0;
-        format!("{:.0}\u{b0}", if fahrenheit { super::to_fahrenheit(c) } else { c })
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn thermal_axis_labels_follow_the_unit() {
-        assert_eq!(thermal_axis_labels(false), ["120\u{b0}", "90\u{b0}", "60\u{b0}", "30\u{b0}", "0\u{b0}"]);
-        assert_eq!(thermal_axis_labels(true), ["248\u{b0}", "194\u{b0}", "140\u{b0}", "86\u{b0}", "32\u{b0}"]);
-    }
-
-    #[test]
-    fn thermal_peak_keeps_the_highest_reading() {
-        let mut p = PerfState::default();
-        p.note_temperature(None);
-        assert!(p.thermal_peak.is_none());
-        for t in [47.0, 58.5, 51.0, f32::NAN] {
-            p.note_temperature(Some(t));
-        }
-        assert_eq!(p.thermal_peak.as_ref().map(|(t, _)| *t), Some(58.5));
-        assert_eq!(p.thermal_peak.as_ref().map(|(_, at)| at.len()), Some(5), "HH:MM");
-    }
-
-    /// Runs `add` in a few frames of a headless context; the pointer rests at (320, 120) from the
-    /// second frame on.
     fn frames(mut add: impl FnMut(&mut egui::Ui)) {
         let ctx = egui::Context::default();
         theme::DARK.apply(&ctx);
@@ -1591,8 +1970,6 @@ mod tests {
         }
     }
 
-    /// After a switch from 1 s to 2 s sampling the readout names the real age of the sample under
-    /// the pointer, and that sample is the one drawn there (#201).
     #[test]
     fn the_hover_readout_follows_the_sample_times() {
         let pal = theme::DARK;
@@ -1605,17 +1982,123 @@ mod tests {
             h.push_at(&snap, t, iv);
         }
         let mut texts = Vec::new();
+        let mut ages = Vec::new();
         frames(|ui| {
             for clock in [h.sample_clock(), None] {
-                let cx = PlotCtx { pal: &pal, smooth: true, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: two, phase: 0.0, glide: false, clock };
+                let cx = PlotCtx { pal: &pal, timeline: None, reference_width: None, smooth: true, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: two, phase: 0.0, glide: false, clock };
                 let lines = [PlotLine::new(&h.cpu, pal.accent, (0.0, 100.0))];
                 // 300 px left of the right edge is 31.4 updates of 2 s: 62.8 s back, the sample at 6 s.
                 let (_, text) = plot(ui, &cx, "timed", 20.0, 20.0, 600.0, 200.0, 36.0, &percent_labels(), &lines, &|age| format!("{} \u{b7} {:.0}", cx.ago(age), at(&h.cpu, age)));
-                texts.extend(text);
+                if let Some(hit) = text {
+                    ages.push(hit.age);
+                    texts.push(hit.text);
+                }
             }
         });
         assert_eq!(texts.first().map(String::as_str), Some("\u{2212}1:03 \u{b7} 6"), "{texts:?}");
         assert_eq!(texts.get(1).map(String::as_str), Some("\u{2212}1:02 \u{b7} 18"), "without times: 31 samples back, counted at 2 s");
+        assert_eq!(ages.iter().take(2).copied().collect::<Vec<_>>(), [43, 31], "rankings use the same sample index as the chart readout");
+    }
+
+    #[test]
+    fn a_click_holds_the_same_sample_as_new_values_arrive() {
+        let ctx = egui::Context::default();
+        let pal = theme::DARK;
+        let mut history = Series::new(60);
+        for value in 0..60 {
+            history.push(value as f32);
+        }
+        let render = |events, history: &Series| {
+            let mut selected = None;
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let cx = PlotCtx { pal: &pal, timeline: None, reference_width: None, smooth: false, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: None, phase: 0.0, glide: false, clock: None };
+                    let lines = [PlotLine::new(history, pal.accent, (0.0, 100.0))];
+                    let (_, hit) = plot(ui, &cx, "pin-test", 20.0, 20.0, 600.0, 200.0, 36.0, &percent_labels(), &lines, &|age| at(history, age).to_string());
+                    selected = hit.map(|h| (h.text, h.pinned));
+                });
+            }).drop_without_applying_deltas();
+            selected
+        };
+        let point = pos2(320.0, 120.0);
+        let button = |pressed| egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        render(vec![], &history);
+        let (label, pinned) = render(vec![egui::Event::PointerMoved(point)], &history).unwrap();
+        assert!(!pinned);
+        render(vec![button(true)], &history);
+        assert_eq!(render(vec![button(false)], &history), Some((label.clone(), true)));
+        history.push(60.0);
+        assert_eq!(render(vec![egui::Event::PointerMoved(pos2(650.0, 250.0))], &history), Some((label.clone(), true)));
+        let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        assert_eq!(render(vec![escape], &history), None);
+
+        render(vec![egui::Event::PointerMoved(point), button(true)], &history);
+        assert!(render(vec![button(false)], &history).unwrap().1);
+        for _ in 0..60 {
+            history.push(0.0);
+        }
+        assert_eq!(render(vec![egui::Event::PointerGone], &history), None, "an evicted sample cannot select a replacement");
+    }
+
+    #[test]
+    fn performance_pin_follows_the_sample_across_devices_and_charts() {
+        let mut history = History::new(8);
+        for _ in 0..5 {
+            history.push(&crate::metrics::Snapshot::default());
+        }
+        let ctx = egui::Context::default();
+        let chart = egui::Id::unique("cpu chart");
+        let area = Rect::from_min_size(pos2(20.0, 20.0), vec2(80.0, 60.0));
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let cpu = SampleTimeline::new(&history, Device::Cpu);
+            assert_eq!(cpu.select(ui, chart, area, Some(2), true), (Some(2), true));
+            let gpu = SampleTimeline::new(&history, Device::Gpu);
+            assert_eq!(gpu.select(ui, egui::Id::unique("new GPU engine"), area, None, false), (Some(2), true));
+        }).drop_without_applying_deltas();
+        history.push_at(&crate::metrics::Snapshot::default(), 30.0, Some(Duration::from_secs(2)));
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let disk = SampleTimeline::new(&history, Device::Disk);
+            assert_eq!(disk.current(ui), (Some(3), true));
+            assert_eq!(disk.select(ui, egui::Id::unique("disk throughput"), area, None, false), (Some(3), true));
+        }).drop_without_applying_deltas();
+        let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        ctx.run_ui(egui::RawInput { events: vec![escape], ..Default::default() }, |ui| {
+            let thermal = SampleTimeline::new(&history, Device::Thermal);
+            assert_eq!(thermal.select(ui, egui::Id::unique("GPU temperature"), area, None, false), (None, false));
+            assert_eq!(SampleTimeline::new(&history, Device::Memory).current(ui), (None, false));
+        }).drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn clicking_a_ranked_row_selects_only_the_original_live_process() {
+        let snap = crate::metrics::Snapshot::default();
+        let hist = History::new(4);
+        let smooth = crate::ui::Smooth::default();
+        let row = RankedProcess { pid: 42, create_time: 100, name: "worker".into(), value: 6.0 };
+        let area = Rect::from_min_size(pos2(20.0, 20.0), vec2(320.0, 60.0));
+        let point = area.left_top() + vec2(60.0, 10.0);
+        for live_time in [100, 200] {
+            let ctx = egui::Context::default();
+            let live = [crate::process::ProcessRow { pid: 42, create_time: live_time, ..Default::default() }];
+            let fd = FrameData {
+                snap: &snap, hist: &hist, rows: &live, smooth: &smooth, pal: theme::DARK, metric_colors: Default::default(),
+                bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: true, lasting: Default::default(), gpus_separated: false, disks_separated: false,
+            };
+            let button = |pressed| egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            let mut act = None;
+            for events in [vec![], vec![egui::Event::PointerMoved(point)], vec![button(true)], vec![button(false)]] {
+                ctx.run_ui(egui::RawInput { events, ..Default::default() }, |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        draw_ranked_rows(ui, &fd, area, std::slice::from_ref(&row), "CPU", "No measured CPU use", 20.0, cpu_text, &mut act);
+                    });
+                }).drop_without_applying_deltas();
+            }
+            if live_time == row.create_time {
+                assert!(matches!(act, Some(Act::Select(42, 100))));
+            } else {
+                assert!(act.is_none(), "the new holder of a reused PID cannot be selected");
+            }
+        }
     }
 
     #[test]
@@ -1632,12 +2115,12 @@ mod tests {
             let p = ui.painter().clone();
             let head = Head { title: "Intel(R) Core(TM) Ultra 9 285K Processor", sub: "8 cores".into(), value: ("23".into(), "%".into()), side: "8% kernel".into() };
             assert_eq!(super::head(&p, &pal, 20.0, 20.0, 600.0, &head), 48.0);
-            let cx = PlotCtx { pal: &pal, smooth: true, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: Some(Duration::from_secs(1)), phase: 0.0, glide: false, clock: None };
+            let cx = PlotCtx { pal: &pal, timeline: None, reference_width: None, smooth: true, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: Some(Duration::from_secs(1)), phase: 0.0, glide: false, clock: None };
             let lines = [PlotLine::new(&a, pal.accent, (0.0, 100.0)), PlotLine::new(&b, pal.text_faint, (0.0, 100.0)).dashed(pal.text_faint)];
             let (h, text) = plot(ui, &cx, "t", 20.0, 20.0, 600.0, 200.0, 36.0, &percent_labels(), &lines, &|age| ago(cx.interval, age));
             assert_eq!(h, 220.0);
             hovered |= text.is_some();
-            legend_row(&p, &pal, 56.0, 240.0, &[("Total", pal.accent, false), ("Kernel", pal.text_faint, true)], text.as_deref(), 620.0);
+            legend_row(&p, &pal, 56.0, 240.0, &[("Total", pal.accent, false), ("Kernel", pal.text_faint, true)], text.as_ref(), 620.0);
             let facts = vec![("A".to_string(), "1".to_string()), ("B".to_string(), "2".to_string())];
             assert!(dl(&p, &pal, 20.0, 260.0, 600.0, &facts) > 0.0);
             spark_fixed(&p, Rect::from_min_size(pos2(20.0, 340.0), vec2(84.0, 20.0)), &a, pal.accent, (0.0, 100.0), 60, 0.0, true, None);
@@ -1660,11 +2143,11 @@ mod tests {
         assert_eq!(never.max(), 0.0, "an absent reading does not count as a value");
         let mut texts = Vec::new();
         frames(|ui| {
-            let cx = PlotCtx { pal: &pal, smooth: true, bloom: 0.5, neutral: false, regions: 1, px_per_update: 16.0, interval: Some(Duration::from_secs(1)), phase: 0.0, glide: false, clock: None };
+            let cx = PlotCtx { pal: &pal, timeline: None, reference_width: None, smooth: true, bloom: 0.5, neutral: false, regions: 1, px_per_update: 16.0, interval: Some(Duration::from_secs(1)), phase: 0.0, glide: false, clock: None };
             for s in [&never, &late, &gappy] {
                 let lines = [PlotLine::new(s, pal.accent, (0.0, 110.0))];
                 let (_, text) = plot(ui, &cx, "gap", 20.0, 20.0, 600.0, 200.0, 36.0, &percent_labels(), &lines, &|age| temp_or_none(at(s, age), |t| format!("{t:.0}")));
-                texts.extend(text);
+                texts.extend(text.map(|hit| hit.text));
             }
         });
         assert!(texts.iter().any(|t| t == "no reading"), "{texts:?}");
@@ -1675,7 +2158,7 @@ mod tests {
         let pal = theme::LIGHT;
         let empty = Series::new(4);
         frames(|ui| {
-            let cx = PlotCtx { pal: &pal, smooth: false, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: None, phase: 0.0, glide: false, clock: None };
+            let cx = PlotCtx { pal: &pal, timeline: None, reference_width: None, smooth: false, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: None, phase: 0.0, glide: false, clock: None };
             let lines = [PlotLine::new(&empty, pal.accent, (0.0, 100.0))];
             let (_, text) = plot(ui, &cx, "empty", 20.0, 20.0, 300.0, 100.0, 36.0, &percent_labels(), &lines, &|_| String::new());
             assert!(text.is_none());
@@ -1687,26 +2170,6 @@ mod tests {
         assert_eq!(bytes_pair(19 << 30, 32 << 30), "19.0 / 32.0 GB");
         assert_eq!(rate_pair(1.2 * 1024.0 * 1024.0, 0.2 * 1024.0 * 1024.0), "\u{2193}1.2 \u{2191}0.2 MB/s");
         assert_eq!(rate_pair(0.0, 0.0), "\u{2193}0.0 \u{2191}0.0 B/s");
-    }
-
-    /// The strip stacks label and value when its tiles are too narrow for both on one line.
-    #[test]
-    fn narrow_strip_tiles_stack_the_value() {
-        assert!(strip_stacked(945.0, 5), "the default window: 189 px tiles");
-        assert!(!strip_stacked(1500.0, 5));
-        assert!(!strip_stacked(945.0, 3));
-        assert!(!strip_stacked(300.0, 0), "no tiles, nothing to stack");
-    }
-
-    #[test]
-    fn a_narrow_strip_wraps_onto_rows_of_usable_tiles() {
-        // 6 other devices in 520 px: 3 per row, not 6 tiles of 86 px.
-        assert_eq!(strip_rows(520.0, 6, true), vec![3, 3]);
-        assert_eq!(strip_rows(520.0, 5, true), vec![3, 2]);
-        assert_eq!(strip_rows(945.0, 5, true), vec![5], "the default window keeps one row");
-        assert_eq!(strip_rows(1500.0, 5, false), vec![5]);
-        assert_eq!(strip_rows(100.0, 3, true), vec![1, 1, 1]);
-        assert!(strip_rows(500.0, 0, true).is_empty());
     }
 
     #[test]

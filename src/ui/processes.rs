@@ -103,6 +103,8 @@ pub struct ProcState {
     pub view: usize,
     /// The details view of the selected process replaces the list.
     pub details: bool,
+    /// The row to reveal and scroll to on entry from another page.
+    pub(super) reveal: Option<(u32, i64)>,
     /// Details tab: 0 Summary, 1 Network.
     pub details_tab: usize,
     /// CPU, memory, disk and GPU history of the selected process.
@@ -600,7 +602,11 @@ fn build_model(rows: &[ProcessRow], k: &ModelKey) -> Model {
 /// shortcuts act on the selection only then: a selected process inside a closed group, or hidden by
 /// the search or a tab, stays selected but is not one the user can see.
 fn row_listed(entries: &[Entry], rows: &[ProcessRow], k: (u32, i64)) -> bool {
-    entries.iter().any(|e| matches!(e, Entry::Row { idx, .. } if (rows[*idx].pid, rows[*idx].create_time) == k))
+    row_position(entries, rows, k).is_some()
+}
+
+fn row_position(entries: &[Entry], rows: &[ProcessRow], key: (u32, i64)) -> Option<usize> {
+    entries.iter().position(|e| matches!(e, Entry::Row { idx, .. } if (rows[*idx].pid, rows[*idx].create_time) == key))
 }
 
 /// The process an action on `k` (the selection, a context-menu pick, a double click) goes to: a
@@ -914,6 +920,7 @@ impl App {
         }
         let mut requested: Option<(Action, ProcessRow)> = None;
         let sel_row = action_target(fd.rows, self.selected).cloned();
+        let reveal = self.proc.reveal.take().filter(|&key| action_target(fd.rows, Some(key)).is_some());
         if self.proc.details {
             match &sel_row {
                 Some(r) => {
@@ -935,7 +942,7 @@ impl App {
         let f = self.filter.to_lowercase();
         let rows: &[ProcessRow] = &shown_rows;
         let (col, desc) = self.sort;
-        let view = self.proc.view.min(VIEWS.len() - 1);
+        let mut view = self.proc.view.min(VIEWS.len() - 1);
         let key = ModelKey {
             seq: fd.snap.seq,
             live_n,
@@ -950,7 +957,17 @@ impl App {
             show_all: self.proc.show_all.clone(),
             collapsed: self.proc.collapsed.clone(),
         };
-        let model = cached_model(&mut self.proc.model, key, |k| build_model(rows, k));
+        let mut model = cached_model(&mut self.proc.model, key, |k| build_model(rows, k));
+        if let (Some((pid, _)), Some((key, _))) = (reveal.filter(|&target| !row_listed(&model.built.entries, rows, target)), self.proc.model.as_ref()) {
+            // Searching by PID surfaces children of closed groups and targets hidden by a tab.
+            self.filter = pid.to_string();
+            self.proc.view = 0;
+            view = 0;
+            let mut key = key.clone();
+            key.filter.clone_from(&self.filter);
+            key.view = view;
+            model = cached_model(&mut self.proc.model, key, |k| build_model(rows, k));
+        }
         let Model { visible, live_apps, live_bg, counts, tree_rows, built, filtering, .. } = &*model;
         let (live_apps, live_bg, counts, filtering) = (*live_apps, *live_bg, *counts, *filtering);
         let groups = model.groups();
@@ -1136,13 +1153,13 @@ impl App {
         // shown and scroll it into view; Right opens the selected group and Left closes it. In the
         // tree, Left on a leaf or a closed node goes to the parent and Right on an open one to
         // its first child.
-        let mut scroll_to = None;
+        let mut scroll_to = reveal.and_then(|target| row_position(&built.entries, rows, target));
         if self.pending.is_none() && table::keys_free(ui.ctx()) {
             let row_key = |e: &Entry| match e {
                 Entry::Row { idx, .. } => Some((rows[*idx].pid, rows[*idx].create_time)),
                 _ => None,
             };
-            let at = self.selected.and_then(|s| built.entries.iter().position(|e| row_key(e) == Some(s)));
+            let at = self.selected.and_then(|key| row_position(&built.entries, rows, key));
             if let Some(nav) = table::nav_key(ui.ctx()) {
                 let shown: Vec<usize> = (0..built.entries.len()).filter(|i| row_key(&built.entries[*i]).is_some()).collect();
                 let current = at.and_then(|a| shown.iter().position(|i| *i == a));

@@ -253,17 +253,17 @@ pub fn disk_firmware(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// One engine reading: (pid, adapter, engine type, %).
+/// One engine reading: (pid, adapter, engine name including its node when known, %).
 pub type EngineUse = (u32, String, String, f64);
 
-/// System GPU % = busiest (adapter, engine type) summed over processes; per-process GPU % = that
-/// process's busiest engine type. The engines listed are the busiest adapter's.
+/// System GPU % = busiest (adapter, engine) summed over processes; per-process GPU % = that
+/// process's busiest engine across adapters. The engines listed are the busiest adapter's.
 pub fn fold_gpu(items: impl IntoIterator<Item = EngineUse>) -> (GpuSample, HashMap<u32, f32>) {
     let mut by_engine: HashMap<(String, String), f64> = HashMap::new();
-    let mut by_pid: HashMap<u32, HashMap<String, f64>> = HashMap::new();
+    let mut by_pid: HashMap<u32, HashMap<(String, String), f64>> = HashMap::new();
     for (pid, adapter, eng, v) in items {
-        *by_engine.entry((adapter, eng.clone())).or_default() += v;
-        *by_pid.entry(pid).or_default().entry(eng).or_default() += v;
+        *by_engine.entry((adapter.clone(), eng.clone())).or_default() += v;
+        *by_pid.entry(pid).or_default().entry((adapter, eng)).or_default() += v;
     }
     let mut gpu = GpuSample { available: true, ..Default::default() };
     let busiest = by_engine.iter().max_by(|a, b| a.1.total_cmp(b.1)).map(|((l, _), _)| l.clone());
@@ -311,8 +311,8 @@ pub struct GpuMemory {
 
 /// Each known GPU with its engines and memory, and each process on each GPU. Same arithmetic as
 /// [`fold_gpu`], one adapter at a time. Readings of adapters not in `known`, of pid 0 and of
-/// processes that use nothing are left out; `with_processes` false leaves all processes out.
-pub fn fold_adapters(known: &[KnownAdapter], engines: &[EngineUse], mem: &GpuMemory, with_processes: bool) -> (Vec<GpuAdapter>, Vec<GpuProcessUsage>) {
+/// processes that use nothing are left out of the process list.
+pub fn fold_adapters(known: &[KnownAdapter], engines: &[EngineUse], mem: &GpuMemory) -> (Vec<GpuAdapter>, Vec<GpuProcessUsage>) {
     // One card can be listed twice (an indirect display's second LUID); only its real LUID has
     // counters. Without any counters there is nothing to tell them apart by, so all stay.
     let counted = |id: &String| engines.iter().any(|u| u.1 == *id) || mem.adapter_dedicated.contains_key(id);
@@ -328,8 +328,10 @@ pub fn fold_adapters(known: &[KnownAdapter], engines: &[EngineUse], mem: &GpuMem
         .iter()
         .map(|(id, name, total, shared_total)| {
             let mut by_engine: HashMap<String, f64> = HashMap::new();
-            for (_, _, e, v) in engines.iter().filter(|u| u.1 == *id) {
+            let mut process_utilization_available = false;
+            for (pid, _, e, v) in engines.iter().filter(|u| u.1 == *id) {
                 *by_engine.entry(e.clone()).or_default() += v;
+                process_utilization_available |= *pid != 0 && v.is_finite() && *v >= 0.0;
             }
             let engines = sorted(&by_engine);
             GpuAdapter {
@@ -337,6 +339,7 @@ pub fn fold_adapters(known: &[KnownAdapter], engines: &[EngineUse], mem: &GpuMem
                 name: name.clone(),
                 utilization_pct: busiest(&engines),
                 engines,
+                process_utilization_available,
                 dedicated_used: mem.adapter_dedicated.get(id).copied(),
                 dedicated_total: total.filter(|t| *t > 0),
                 shared_used: mem.adapter_shared.as_ref().and_then(|m| m.get(id).copied()),
@@ -345,25 +348,25 @@ pub fn fold_adapters(known: &[KnownAdapter], engines: &[EngineUse], mem: &GpuMem
             }
         })
         .collect();
+    let mut by_key: HashMap<(u32, String), HashMap<String, f64>> = HashMap::new();
+    for (pid, adapter, engine, value) in engines {
+        if *pid != 0 && value.is_finite() && *value > 0.0 {
+            *by_key.entry((*pid, adapter.clone())).or_default().entry(engine.clone()).or_default() += value;
+        }
+    }
+    for key in mem.process.iter().flat_map(|m| m.keys()) {
+        by_key.entry(key.clone()).or_default();
+    }
     let mut processes = Vec::new();
-    if with_processes {
-        let mut by_key: HashMap<(u32, String), HashMap<String, f64>> = HashMap::new();
-        for (pid, a, e, v) in engines {
-            *by_key.entry((*pid, a.clone())).or_default().entry(e.clone()).or_default() += v;
-        }
-        for key in mem.process.iter().flat_map(|m| m.keys()) {
-            by_key.entry(key.clone()).or_default();
-        }
-        for (key, by_engine) in by_key {
-            let (pid, gpu_id) = key.clone();
-            let m = mem.process.as_ref().and_then(|m| m.get(&key));
-            let mut engines = sorted(&by_engine);
-            engines.sort_by(|a, b| b.1.total_cmp(&a.1));
-            let utilization_pct = busiest(&engines);
-            let idle = utilization_pct < 0.05 && m.is_none_or(|m| m.0 == 0 && m.1 == 0);
-            if pid != 0 && !idle && known.iter().any(|k| k.0 == gpu_id) {
-                processes.push(GpuProcessUsage { pid, gpu_id, utilization_pct, engines, dedicated: m.map(|m| m.0), shared: m.map(|m| m.1) });
-            }
+    for (key, by_engine) in by_key {
+        let m = mem.process.as_ref().and_then(|m| m.get(&key));
+        let (pid, gpu_id) = key;
+        let mut engines = sorted(&by_engine);
+        engines.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let utilization_pct = busiest(&engines);
+        let idle = utilization_pct < 0.05 && m.is_none_or(|m| m.0 == 0 && m.1 == 0);
+        if pid != 0 && !idle && known.iter().any(|k| k.0 == gpu_id) {
+            processes.push(GpuProcessUsage { pid, gpu_id, utilization_pct, engines, dedicated: m.map(|m| m.0), shared: m.map(|m| m.1) });
         }
     }
     (adapters, processes)
@@ -657,7 +660,7 @@ mod tests {
             adapter_shared: None,
             process: Some([((1, "a".to_string()), (5, 2)), ((4, "b".to_string()), (8, 0)), ((5, "b".to_string()), (0, 0))].into()),
         };
-        let (adapters, mut procs) = fold_adapters(&known, &uses, &mem, true);
+        let (adapters, mut procs) = fold_adapters(&known, &uses, &mem);
         assert_eq!(adapters[0].utilization_pct, 100.0, "summed over processes, capped");
         assert_eq!((adapters[0].dedicated_used, adapters[0].dedicated_total, adapters[0].shared_used), (Some(7), Some(24), None));
         assert_eq!((adapters[1].utilization_pct, adapters[1].dedicated_used), (30.0, None));
@@ -669,7 +672,9 @@ mod tests {
         assert_eq!(procs[0].engines[0].0, "3D", "busiest engine first");
         assert_eq!((procs[0].dedicated, procs[0].shared), (Some(5), Some(2)));
         assert_eq!(procs[1].dedicated, None, "no memory row is unknown, not zero");
-        assert!(fold_adapters(&known, &uses, &mem, false).1.is_empty());
+        let (_, utilization_only) = fold_adapters(&known, &uses, &GpuMemory::default());
+        assert_eq!(utilization_only.len(), 3, "engine readings alone identify active processes on both GPUs");
+        assert!(utilization_only.iter().all(|p| p.dedicated.is_none() && p.shared.is_none()));
     }
 
     #[test]
@@ -679,8 +684,8 @@ mod tests {
         let uses = [(1, "real".to_string(), "3D".to_string(), 5.0)];
         let mem = GpuMemory { adapter_dedicated: [("idle".to_string(), 1)].into(), ..Default::default() };
         let ids = |a: Vec<GpuAdapter>| a.into_iter().map(|a| a.id).collect::<Vec<_>>();
-        assert_eq!(ids(fold_adapters(&known, &uses, &mem, false).0), ["real", "idle"]);
-        assert_eq!(ids(fold_adapters(&known, &[], &GpuMemory::default(), false).0), ["real", "idle", "ghost"], "no counters at all");
+        assert_eq!(ids(fold_adapters(&known, &uses, &mem).0), ["real", "idle"]);
+        assert_eq!(ids(fold_adapters(&known, &[], &GpuMemory::default()).0), ["real", "idle", "ghost"], "no counters at all");
     }
 
     #[test]

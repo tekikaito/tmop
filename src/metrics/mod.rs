@@ -35,6 +35,7 @@ pub mod hwinfo;
 mod drm_clients;
 pub mod pawnio;
 pub mod procfs;
+pub mod process_history;
 #[cfg(any(windows, target_os = "linux"))]
 mod nvml;
 pub mod mac_parse;
@@ -50,7 +51,8 @@ pub use imp::{probe, Collector, SOURCES};
 pub use imp::query_processor_performance;
 
 use crate::process::ProcessRow;
-use std::collections::VecDeque;
+use process_history::{ProcessRankings, RankingSampler};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -174,8 +176,8 @@ pub struct GpuSample {
     pub engines: Vec<(String, f32)>,
     /// Each GPU on its own; the fields above stay the grouped view.
     pub adapters: Vec<GpuAdapter>,
-    /// What each process uses of each GPU (Windows, while [`gpu_detail`] is on); a process on two
-    /// GPUs has an entry for each.
+    /// What each process uses of each GPU (Windows). A process on two GPUs has an entry for each.
+    /// The optional memory fields are sampled while [`gpu_detail`] is on.
     pub processes: Vec<GpuProcessUsage>,
     /// One plain sentence about what the figures leave out, when they do (Linux Intel GPUs:
     /// other users' programs). Shown on the Performance GPU card and by `--dump` only.
@@ -192,6 +194,8 @@ pub struct GpuAdapter {
     pub utilization_pct: f32,
     /// (engine type, %).
     pub engines: Vec<(String, f32)>,
+    /// The sampler received per-process engine counters for this adapter, even if they were idle.
+    pub process_utilization_available: bool,
     pub dedicated_used: Option<u64>,
     pub dedicated_total: Option<u64>,
     pub shared_used: Option<u64>,
@@ -497,6 +501,51 @@ pub struct DiskSeries {
     pub write: Series,
 }
 
+/// The graphs of one GPU, including separate histories for the engines the driver reports.
+#[derive(Clone, Debug)]
+pub struct GpuAdapterHistory {
+    pub utilization: Series,
+    pub engines: BTreeMap<String, Series>,
+    pub dedicated: Series,
+    pub shared: Series,
+}
+
+impl GpuAdapterHistory {
+    fn new(capacity: usize) -> Self {
+        Self { utilization: Series::new(capacity), engines: BTreeMap::new(), dedicated: Series::new(capacity), shared: Series::new(capacity) }
+    }
+
+    fn push(&mut self, adapter: Option<&GpuAdapter>) {
+        self.utilization.push(adapter.map_or(0.0, |a| a.utilization_pct));
+        self.dedicated.push(adapter.and_then(|a| a.dedicated_used).map_or(f32::NAN, |bytes| bytes as f32));
+        self.shared.push(adapter.and_then(|a| a.shared_used).map_or(f32::NAN, |bytes| bytes as f32));
+        let engines = adapter.map_or(&[][..], |a| a.engines.as_slice());
+        let capacity = self.utilization.capacity;
+        for (name, _) in engines {
+            if !self.engines.contains_key(name) {
+                self.engines.insert(name.clone(), Series::new(capacity));
+            }
+        }
+        for (name, history) in &mut self.engines {
+            history.push(engines.iter().find_map(|(engine, pct)| (engine == name).then_some(*pct)).unwrap_or(f32::NAN));
+        }
+    }
+
+    fn resize(&mut self, capacity: usize) {
+        for series in [&mut self.utilization, &mut self.dedicated, &mut self.shared].into_iter().chain(self.engines.values_mut()) {
+            series.resize(capacity);
+        }
+    }
+}
+
+/// A single device temperature, tracked independently of the other sensors.
+#[derive(Clone, Debug)]
+pub struct ThermalHistory {
+    pub label: String,
+    pub source: String,
+    pub values: Series,
+}
+
 #[derive(Clone, Debug)]
 pub struct History {
     pub cpu: Series,
@@ -512,9 +561,11 @@ pub struct History {
     pub net_rx: Series,
     pub net_tx: Series,
     pub gpu: Series,
-    /// Utilisation of each GPU, keyed by [`GpuAdapter::id`].
-    pub gpu_adapters: Vec<(String, Series)>,
+    /// Graphs of each GPU, keyed by [`GpuAdapter::id`].
+    pub gpu_adapters: Vec<(String, GpuAdapterHistory)>,
     pub thermal: Series,
+    /// Per-device readings keyed by sensor identity, independent of the reporting provider.
+    pub thermal_sensors: BTreeMap<String, ThermalHistory>,
     /// Average core clock in MHz.
     pub clock: Series,
     /// Fastest core clock in MHz (0 where the OS reports no per-core clocks).
@@ -525,6 +576,8 @@ pub struct History {
     /// sample, so the newest value of each lines up with the newest stamp, the one before with
     /// the stamp before, and so on; a series that started later is just shorter.
     pub times: VecDeque<Stamp>,
+    /// Process rankings, aligned with `times` and the aggregate CPU and memory values.
+    process_rankings: VecDeque<Option<Arc<ProcessRankings>>>,
     /// The sampling interval of the newest sample taken while not paused, in seconds (0 before
     /// the first). Graphs count their px-per-update scale in it.
     pub step: f32,
@@ -731,10 +784,12 @@ impl History {
             gpu: s(),
             gpu_adapters: Vec::new(),
             thermal: s(),
+            thermal_sensors: BTreeMap::new(),
             clock: s(),
             clock_max: s(),
             memory_bytes: s(),
             times: VecDeque::with_capacity(capacity),
+            process_rankings: VecDeque::with_capacity(capacity),
             step: 0.0,
             last_interval: None,
         }
@@ -758,16 +813,28 @@ impl History {
     /// Adds a sample taken at `t` seconds (a monotonic clock) while sampling every `interval`
     /// (`None`: paused, a refresh).
     pub fn push_at(&mut self, snap: &Snapshot, t: f64, interval: Option<Duration>) {
+        self.push_sample(snap, t, interval, |_| None);
+    }
+
+    fn push_sample(&mut self, snap: &Snapshot, t: f64, interval: Option<Duration>, rank: impl FnOnce(bool) -> Option<Arc<ProcessRankings>>) {
         let gap = self.times.back().is_some_and(|b| is_gap(t - b.t, self.last_interval, interval));
         self.push_values(snap);
         if self.times.len() >= self.capacity() {
             self.times.pop_front();
+            self.process_rankings.pop_front();
         }
         self.times.push_back(Stamp { t, gap });
+        self.process_rankings.push_back(rank(gap));
         self.last_interval = interval;
         if let Some(iv) = interval {
             self.step = iv.as_secs_f32();
         }
+    }
+
+    /// Process rankings for the graph sample `age` steps back from the newest.
+    pub fn process_rankings_at(&self, age: usize) -> Option<&ProcessRankings> {
+        let i = self.process_rankings.len().checked_sub(age.checked_add(1)?)?;
+        self.process_rankings.get(i)?.as_deref()
     }
 
     fn push_values(&mut self, snap: &Snapshot) {
@@ -808,17 +875,61 @@ impl History {
         // A GPU that vanishes (eGPU, driver reset) keeps its history, reading 0, for when it returns.
         for a in &snap.gpu.adapters {
             if !self.gpu_adapters.iter().any(|(id, _)| *id == a.id) {
-                self.gpu_adapters.push((a.id.clone(), Series::new(cap)));
+                self.gpu_adapters.push((a.id.clone(), GpuAdapterHistory::new(cap)));
             }
         }
         for (id, s) in &mut self.gpu_adapters {
-            s.push(snap.gpu.adapters.iter().find(|a| a.id == *id).map_or(0.0, |a| a.utilization_pct));
+            s.push(snap.gpu.adapters.iter().find(|a| a.id == *id));
         }
         // No reading is a gap (NaN), not 0 °C: graphs leave it out and the readout says so.
         self.thermal.push(snap.thermal.max_c().unwrap_or(f32::NAN));
+        self.push_thermal_sensors(snap);
         self.clock.push(snap.cpu.current_mhz.unwrap_or(0) as f32);
         self.clock_max.push(snap.cpu.per_core_mhz.iter().copied().max().unwrap_or(0) as f32);
         self.memory_bytes.push(snap.memory.total.saturating_sub(snap.memory.available) as f32);
+    }
+
+    fn push_thermal_sensors(&mut self, snap: &Snapshot) {
+        let capacity = self.capacity();
+        let latest = self.thermal.pushed;
+        let mut readings = BTreeMap::new();
+        if let Some((name, c)) = &snap.thermal.cpu {
+            let source = snap.thermal.cpu_source.as_deref().unwrap_or(SOURCES.sensor);
+            readings.insert("cpu".to_string(), (name.clone(), source, *c));
+        }
+        for (name, c) in &snap.thermal.zones {
+            readings.insert(format!("zone:{name}"), (name.clone(), SOURCES.sensor, *c));
+        }
+        for (index, a) in snap.gpu.adapters.iter().enumerate() {
+            for t in &a.temps {
+                let base = if a.name.is_empty() { "GPU" } else { &a.name };
+                let twin = snap.gpu.adapters.iter().filter(|other| other.name == a.name).count() > 1;
+                let label = if twin { format!("{base} #{}", index + 1) } else { base.to_string() };
+                let label = if t.kind == GpuTempKind::Gpu { label } else { format!("{label} \u{b7} {}", t.kind.label()) };
+                readings.insert(format!("gpu:{}:{}", a.id, t.kind.label()), (label, t.source, t.c));
+            }
+        }
+        for (id, (label, source, c)) in readings {
+            if !c.is_finite() {
+                continue;
+            }
+            let history = self.thermal_sensors.entry(id).or_insert_with(|| {
+                let mut values = Series::new(capacity);
+                values.pushed = latest - 1;
+                ThermalHistory { label: label.clone(), source: source.into(), values }
+            });
+            history.label = label;
+            if history.source != source {
+                history.source = source.into();
+            }
+            history.values.push(c);
+        }
+        for history in self.thermal_sensors.values_mut() {
+            // A sensor that did not report for this frame has a gap, never a fabricated zero.
+            if history.values.pushed < latest {
+                history.values.push(f32::NAN);
+            }
+        }
     }
 
     pub fn resize(&mut self, capacity: usize) {
@@ -839,8 +950,14 @@ impl History {
         ] {
             s.resize(capacity);
         }
-        for s in self.per_core.iter_mut().chain(self.per_core_kernel.iter_mut()).chain(self.gpu_adapters.iter_mut().map(|(_, s)| s)) {
+        for s in self.per_core.iter_mut().chain(self.per_core_kernel.iter_mut()) {
             s.resize(capacity);
+        }
+        for (_, gpu) in &mut self.gpu_adapters {
+            gpu.resize(capacity);
+        }
+        for sensor in self.thermal_sensors.values_mut() {
+            sensor.values.resize(capacity);
         }
         for (_, d) in &mut self.disk_drives {
             for s in [&mut d.active, &mut d.read, &mut d.write] {
@@ -849,6 +966,7 @@ impl History {
         }
         while self.times.len() > self.cpu.capacity {
             self.times.pop_front();
+            self.process_rankings.pop_front();
         }
     }
 
@@ -859,6 +977,10 @@ impl History {
 
     /// The utilisation history of GPU `id`.
     pub fn gpu_adapter(&self, id: &str) -> Option<&Series> {
+        self.gpu_adapter_history(id).map(|g| &g.utilization)
+    }
+
+    pub fn gpu_adapter_history(&self, id: &str) -> Option<&GpuAdapterHistory> {
         self.gpu_adapters.iter().find(|(i, _)| i == id).map(|(_, s)| s)
     }
 }
@@ -952,6 +1074,7 @@ impl Sampler {
                     let mut last: Option<Instant> = None;
                     // The history's clock (#201): seconds since the thread started.
                     let epoch = Instant::now();
+                    let mut rankings = RankingSampler::default();
                     let since_last = |last: Option<Instant>| last.map_or(Duration::MAX, |t| t.elapsed());
                     while !stop.load(Ordering::Relaxed) {
                         let ms = interval_ms.load(Ordering::Relaxed);
@@ -972,7 +1095,7 @@ impl Sampler {
                             if let Ok(mut g) = shared.lock() {
                                 // Copy-on-write: clones only if a frame still holds the old one.
                                 let interval = (ms > 0).then(|| Duration::from_millis(ms));
-                                Arc::make_mut(&mut g.history).push_at(&snap, at.duration_since(epoch).as_secs_f64(), interval);
+                                Arc::make_mut(&mut g.history).push_sample(&snap, at.duration_since(epoch).as_secs_f64(), interval, |gap| rankings.sample(&snap, &procs, gap));
                                 g.latest = snap.clone();
                                 g.processes = procs.clone();
                             }
@@ -1010,6 +1133,73 @@ impl Drop for Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_rankings_follow_samples_through_exit_gaps_and_resize() {
+        let mut history = History::new(3);
+        let mut ranker = RankingSampler::default();
+        let interval = Some(Duration::from_secs(1));
+        let process = |pid, create_time, name: &str, cpu_pct, private_working_set| ProcessRow {
+            pid, create_time, name: name.into(), cpu_pct, private_working_set, ..ProcessRow::default()
+        };
+        let mut sample_at = |t, cpu, memory, rows: &[ProcessRow]| {
+            let mut snapshot = Snapshot::default();
+            snapshot.cpu.total_pct = cpu;
+            snapshot.memory.used_pct = memory;
+            history.push_sample(&snapshot, t, interval, |gap| ranker.sample(&snapshot, rows, gap));
+        };
+        sample_at(0.0, 1.0, 40.0, &[process(10, 100, "worker", 1.0, 200), process(20, 200, "steady", 0.0, 1000)]);
+        sample_at(1.0, 30.0, 50.0, &[process(10, 100, "worker", 29.0, 700), process(20, 200, "steady", 1.0, 1010)]);
+        sample_at(2.0, 1.0, 45.0, &[process(10, 300, "replacement", 0.0, 300), process(20, 200, "steady", 1.0, 1010)]);
+        sample_at(10.0, 1.0, 40.0, &[process(20, 200, "steady", 1.0, 1200)]);
+
+        let spike = history.process_rankings_at(2).unwrap();
+        assert_eq!(history.cpu.values[0], 30.0);
+        assert_eq!(history.memory.values[0], 50.0);
+        assert_eq!(spike.cpu[0].name, "worker");
+        assert_eq!(spike.memory[0].name, "steady");
+        let growth = &spike.memory_growth.as_ref().unwrap()[0];
+        assert_eq!((growth.name.as_str(), growth.value), ("worker", 500));
+        let next = &history.process_rankings_at(1).unwrap().memory_growth.as_ref().unwrap()[0];
+        assert_eq!((next.name.as_str(), next.value), ("replacement", 300), "the reused PID starts a distinct process");
+        assert!(history.process_rankings_at(0).unwrap().memory_growth.is_none(), "a gap has no comparable baseline");
+        assert!(history.process_rankings_at(3).is_none(), "capacity evicts the same sample from all histories");
+
+        history.resize(2);
+        assert!(history.process_rankings_at(2).is_none());
+        assert_eq!(history.process_rankings_at(0).unwrap().cpu[0].name, "steady");
+        history.push(&Snapshot::default());
+        assert!(history.process_rankings_at(0).is_none(), "a preview sample must not borrow another sample's rankings");
+        assert_eq!(history.process_rankings_at(1).unwrap().cpu[0].name, "steady");
+    }
+
+    #[test]
+    fn per_adapter_gpu_history_keeps_utilization_without_optional_memory_counters() {
+        let card = |id: &str| (id.into(), id.into(), None, None);
+        let known = [card("busy"), card("idle"), card("unreported")];
+        let engines = [(42, "busy".into(), "Video decode".into(), 31.0), (45, "idle".into(), "3D".into(), 0.0)];
+        // The last card has an adapter-level memory reading, but no per-process engine counters.
+        let mem = common::GpuMemory { adapter_dedicated: [("unreported".into(), 10)].into(), ..Default::default() };
+        let (adapters, processes) = common::fold_adapters(&known, &engines, &mem);
+        let snap = Snapshot { gpu: GpuSample { adapters, processes, ..Default::default() }, ..Default::default() };
+        let rows = [ProcessRow { pid: 42, name: "player".into(), ..Default::default() }];
+        let mut history = History::new(4);
+        let mut sampler = RankingSampler::default();
+        let step = Some(Duration::from_secs(1));
+        history.push_sample(&snap, 0.0, step, |gap| sampler.sample(&snap, &rows, gap));
+        let next = Snapshot::default();
+        history.push_sample(&next, 1.0, step, |gap| sampler.sample(&next, &rows, gap));
+
+        let saved = history.process_rankings_at(1).unwrap();
+        let busy = &saved.gpu_adapters.iter().find(|(id, _)| id == "busy").unwrap().1;
+        let ranked = &busy.utilization.as_ref().unwrap()[0];
+        assert_eq!((ranked.pid, ranked.value), (42, 31.0));
+        assert!(busy.dedicated.is_empty());
+        let idle = &saved.gpu_adapters.iter().find(|(id, _)| id == "idle").unwrap().1;
+        assert!(idle.utilization.as_ref().unwrap().is_empty());
+        assert!(saved.gpu_adapters.iter().all(|(id, _)| id != "unreported"));
+        assert!(history.process_rankings_at(0).unwrap().gpu_adapters.is_empty());
+    }
 
     #[test]
     fn the_sampler_sleeps_until_the_next_sample_is_due() {
@@ -1213,6 +1403,52 @@ mod tests {
         assert!(h.gpu_adapter("c").is_none());
         h.resize(1);
         assert_eq!(h.gpu_adapter("b").unwrap().capacity, 2);
+    }
+
+    #[test]
+    fn gpu_engine_and_memory_histories_stay_with_their_own_adapter() {
+        let a = |id: &str, pct, dedicated, shared| GpuAdapter {
+            id: id.into(), engines: vec![("Video encode".into(), pct), ("Copy 1".into(), 0.0)], dedicated_used: dedicated, shared_used: shared, ..Default::default()
+        };
+        let snap = |adapters| Snapshot { gpu: GpuSample { adapters, ..Default::default() }, ..Default::default() };
+        let mut h = History::new(4);
+        h.push(&snap(vec![a("a", 10.0, Some(1024), None), a("b", 40.0, Some(4096), Some(300))]));
+        h.push(&snap(vec![a("b", 2.0, Some(5120), Some(700))]));
+
+        let a = h.gpu_adapter_history("a").unwrap();
+        let b = h.gpu_adapter_history("b").unwrap();
+        assert_eq!(a.engines["Video encode"].values[0], 10.0);
+        assert!(a.engines["Video encode"].last().is_nan());
+        assert!(a.shared.values.iter().all(|v| v.is_nan()));
+        assert_eq!(b.engines["Video encode"].values, [40.0, 2.0]);
+        assert_eq!(b.engines["Copy 1"].values, [0.0, 0.0]);
+        assert_eq!(b.dedicated.values, [4096.0, 5120.0]);
+        assert_eq!(b.shared.values, [300.0, 700.0]);
+        h.resize(2);
+        assert_eq!(h.gpu_adapter_history("b").unwrap().engines["Video encode"].capacity, 2);
+    }
+
+    #[test]
+    fn temperature_histories_keep_device_identity_across_source_changes_and_gaps() {
+        let adapter = |id: &str, source: &'static str, c| {
+            let mut a = GpuAdapter { id: id.into(), name: "Same model".into(), ..Default::default() };
+            a.offer_temp(GpuTempKind::Gpu, c, source);
+            a
+        };
+        let mut snap = Snapshot::default();
+        let mut h = History::new(8);
+        h.push(&snap);
+        snap.gpu.adapters = vec![adapter("a", "WDDM", 45.0), adapter("b", "WDDM", 54.0)];
+        h.push(&snap);
+        snap.gpu.adapters = vec![adapter("a", "NVML", 52.0)];
+        h.push(&snap);
+        let a = &h.thermal_sensors["gpu:a:GPU"];
+        let b = &h.thermal_sensors["gpu:b:GPU"];
+        assert_eq!(a.values.values, [45.0, 52.0]);
+        assert_eq!(a.source, "NVML");
+        assert_eq!(b.values.values[0], 54.0);
+        assert!(b.values.last().is_nan());
+        assert_eq!((a.values.pushed, b.values.pushed), (3, 3));
     }
 
     #[test]

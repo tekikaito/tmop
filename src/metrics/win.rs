@@ -35,7 +35,7 @@ fn ft(f: FILETIME) -> u64 {
 pub const SOURCES: Sources = Sources {
     disk: "Active time (all physical disks)",
     network: "Throughput (GetIfTable2, all adapters)",
-    gpu: "Busiest engine of the busiest adapter (PDH GPU Engine counters)",
+    gpu: "Busiest engine across all adapters (PDH GPU Engine counters)",
     no_gpu: "No GPU Engine performance counters were reported.",
     thermal: "ACPI thermal zones (firmware sensors, not the CPU package)",
     thermal_hint: WINDOWS_THERMAL_HINT,
@@ -547,8 +547,8 @@ impl Collector {
         }
     }
 
-    /// Each GPU and, while [`gpu_detail`] is on, its processes and sensors. WDDM's counters are the
-    /// base for every vendor; NVML only adds what they lack.
+    /// GPU and per-process utilization from the existing WDDM sample. Optional process memory
+    /// counters and NVIDIA sensor queries are requested only while [`gpu_detail`] is on.
     fn gpu_adapters(&mut self, snap: &mut Snapshot, engines: &[(String, f64)], gpu_mem: &[(String, f64)], gpu_shared: Option<Vec<(String, f64)>>) {
         // Re-listed now and then: LUIDs change with a driver reset or an eGPU.
         if self.dxgi.as_ref().is_none_or(|d| d.0.elapsed() >= DXGI_PERIOD) {
@@ -572,7 +572,7 @@ impl Collector {
                 mem.process = Some(process_memory(&pdh.array("process_dedicated"), &pdh.array("process_shared")));
             }
         }
-        let uses: Vec<EngineUse> = engines.iter().filter_map(|(name, v)| parse_gpu_instance(name).map(|(pid, luid, eng)| (pid, luid.to_ascii_lowercase(), eng, *v))).collect();
+        let uses: Vec<EngineUse> = engines.iter().filter_map(|(name, v)| parse_gpu_instance(name).map(|(pid, luid, eng)| (pid, luid, eng, *v))).collect();
         let listed = self.dxgi.as_ref().map(|d| d.1.as_slice()).unwrap_or_default();
         // Without DXGI the counters still say which GPUs exist, unnamed.
         let fallback: Vec<KnownAdapter>;
@@ -585,7 +585,7 @@ impl Collector {
         } else {
             listed
         };
-        let (mut adapters, processes) = fold_adapters(known, &uses, &mem, detail);
+        let (mut adapters, processes) = fold_adapters(known, &uses, &mem);
         if detail {
             let nvml = self.nvml.get_or_insert_with(Nvml::load);
             if let Some(n) = nvml {
@@ -903,11 +903,25 @@ pub(crate) fn per_core_perf_mhz(items: &[(String, f64)], base_mhz: u32, n: usize
 
 /// Parses `pid_1234_luid_0x..._0x..._phys_0_eng_3_engtype_3D` instance names.
 pub(crate) fn parse_gpu_instance(name: &str) -> Option<(u32, String, String)> {
-    let pid: u32 = name.strip_prefix("pid_")?.split('_').next()?.parse().ok()?;
-    let luid_start = name.find("luid_")? + 5;
-    let luid: String = name[luid_start..].split('_').take(2).collect::<Vec<_>>().join("_");
-    let engtype = name.rsplit_once("engtype_")?.1.to_string();
-    Some((pid, luid, engtype))
+    let (pid, adapter) = name.strip_prefix("pid_")?.split_once("_luid_")?;
+    let (luid, physical) = adapter.split_once("_phys_")?;
+    let (physical, node) = physical.split_once("_eng_")?;
+    let (node, kind) = node.split_once("_engtype_")?;
+    let (pid, physical, node): (u32, u32, u32) = (pid.parse().ok()?, physical.parse().ok()?, node.parse().ok()?);
+    let kind = match kind {
+        "" => return None,
+        "VideoDecode" => "Video decode",
+        "VideoEncode" => "Video encode",
+        "VideoProcessing" => "Video processing",
+        "LegacyOverlay" => "Legacy overlay",
+        kind => kind,
+    };
+    let label = match (physical, node) {
+        (0, 0) => kind.to_string(),
+        (0, node) => format!("{kind} \u{b7} {node}"),
+        (physical, node) => format!("{kind} \u{b7} {physical}:{node}"),
+    };
+    Some((pid, luid.to_ascii_lowercase(), label))
 }
 
 /// Pid (when the name has one) and lowercase LUID of a `GPU Process Memory` (`pid_1_luid_...`) or
@@ -1029,16 +1043,21 @@ mod tests {
     #[test]
     fn gpu_instance_parsing_and_aggregation() {
         let n = "pid_1234_luid_0x00000000_0x0000D1B5_phys_0_eng_3_engtype_3D";
-        assert_eq!(parse_gpu_instance(n), Some((1234, "0x00000000_0x0000D1B5".into(), "3D".into())));
+        assert_eq!(parse_gpu_instance(n), Some((1234, "0x00000000_0x0000d1b5".into(), "3D \u{b7} 3".into())));
         let items = vec![
             (n.to_string(), 30.0),
             ("pid_1_luid_0x00000000_0x0000D1B5_phys_0_eng_3_engtype_3D".into(), 25.0),
             ("pid_1_luid_0x00000000_0x0000D1B5_phys_0_eng_5_engtype_VideoDecode".into(), 40.0),
+            ("pid_1_luid_0x00000000_0x0000D1B5_phys_0_eng_6_engtype_3D".into(), 50.0),
+            ("pid_1_luid_0x00000000_0x0000E1B5_phys_0_eng_6_engtype_3D".into(), 37.0),
+            ("pid_1_luid_0x00000000_0x0000D1B5_phys_0_eng_9_engtype_VideoEncode".into(), 0.0),
         ];
         let (g, per) = aggregate_gpu(&items);
         assert!((g.utilization_pct - 55.0).abs() < 0.01);
-        assert_eq!(per[&1], 40.0);
+        assert_eq!(per[&1], 50.0);
         assert_eq!(per[&1234], 30.0);
+        assert!(g.engines.contains(&("Video decode \u{b7} 5".into(), 40.0)));
+        assert!(g.engines.contains(&("Video encode \u{b7} 9".into(), 0.0)));
     }
 
     /// Every GPU DXGI lists can be asked, by the LUID its id carries; a reading is a plausible

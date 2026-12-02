@@ -1386,7 +1386,6 @@ impl App {
             };
             self.last_sample_t = t;
             self.pro.inv.history.update(rows, dt, interval);
-            self.perf.note_temperature(snap.thermal.max_c());
         }
     }
 
@@ -1553,9 +1552,8 @@ impl App {
         if crate::metrics::pawnio::set_enabled(self.caps.pawnio && self.settings.general.pawnio_cpu_temperature) {
             self.sampler.refresh();
         }
-        // The network counters run while the Processes table shows their column (a popout-only
-        // TMOP has no table).
-        crate::process::netio::set_wanted(!self.popout_only && !self.tray_ui.vis.hidden && self.caps.proc.network && self.column_visible(Column::Network));
+        let network_page = self.page == Page::Performance && self.device == Device::Network;
+        crate::process::netio::set_wanted(!self.popout_only && !self.tray_ui.vis.hidden && self.caps.proc.network && (network_page || self.column_visible(Column::Network)));
         // What a part of a page had to tell the user (a file manager that would not open).
         if let Some(message) = kit::take_report(ctx) {
             self.status = message;
