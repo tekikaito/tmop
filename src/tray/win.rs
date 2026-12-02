@@ -44,7 +44,7 @@ impl Tray {
         }
         {
             let (tx, wake) = (tx.clone(), wake.clone());
-            MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+            MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
                 let event = match e.id.as_ref() {
                     OPEN_ID => Event::Open,
                     EXIT_ID => Event::Exit,
@@ -53,7 +53,7 @@ impl Tray {
                 if tx.send(event).is_ok() {
                     wake();
                 }
-            }));
+            })));
         }
         GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
             if e.state == HotKeyState::Pressed && tx.send(Event::Shortcut).is_ok() {
