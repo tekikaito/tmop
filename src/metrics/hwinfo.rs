@@ -1,5 +1,6 @@
 //! Optional HWiNFO shared-memory source (`Global\HWiNFO_SENS_SM2`) for the CPU package temperature
-//! and the GPUs' temperatures (GPU, hot spot, memory, memory junction).
+//! and the GPUs' temperatures (GPU, hot spot, memory, memory junction), and the CPU package power
+//! where Windows reports none itself.
 //!
 //! Needs "Shared Memory Support" enabled in HWiNFO. The parser is pure so it is unit-tested on a
 //! synthetic buffer; element sizes come from the header so newer layouts with appended fields parse.
@@ -129,6 +130,29 @@ fn is_celsius(unit: &str) -> bool {
 pub fn cpu_temp(readings: &[Reading]) -> Option<(String, f32)> {
     let temps: Vec<(&str, f32)> = readings.iter().filter(|r| r.kind == KIND_TEMP && is_celsius(&r.unit) && r.value.is_finite()).map(|r| (r.label.as_str(), r.value as f32)).collect();
     super::common::pick_cpu_temp(&temps, &super::common::HWINFO_CPU_LABELS).map(|(l, c)| (l.to_string(), c))
+}
+
+const KIND_POWER: u32 = 5;
+
+/// The CPU package power in watts: HWiNFO's own "CPU Package Power" reading (a renamed one still
+/// counts) in W of each "CPU [#N]" sensor, added up over the processors, each once. `None` without
+/// one; a negative or implausible value is no reading.
+pub fn cpu_package_power(readings: &[Reading]) -> Option<f32> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut sum = None;
+    for r in readings.iter().filter(|r| r.kind == KIND_POWER && r.unit.trim() == "W" && r.label_orig.trim().eq_ignore_ascii_case("CPU Package Power")) {
+        if !r.value.is_finite() || !(0.0..=1000.0).contains(&r.value) {
+            continue;
+        }
+        // "CPU [#0]: AMD Ryzen 7 9800X3D: Enhanced" -> "CPU [#0]"; a CPU has several sensors.
+        let Some(cpu) = r.sensor_orig.split(':').next().filter(|s| s.trim_start().get(..3).is_some_and(|p| p.eq_ignore_ascii_case("cpu"))) else { continue };
+        if seen.contains(&cpu) {
+            continue;
+        }
+        seen.push(cpu);
+        sum = Some(sum.unwrap_or(0.0) + r.value as f32);
+    }
+    sum
 }
 
 #[cfg(windows)]
@@ -298,6 +322,28 @@ mod tests {
         // Non-ASCII labels (byte 3 inside a multibyte char) must not panic.
         assert_eq!(cpu_temp(&[t("\u{422}\u{435}\u{43c}\u{43f}\u{435}\u{440}\u{430}\u{442}\u{443}\u{440}\u{430} GPU", "\u{b0}C", 1)]), None);
         assert_eq!(cpu_temp(&[t("\u{422}\u{435}\u{43c}", "\u{b0}C", 1), t("CPU Core 3", "\u{b0}C", 1)]).map(|c| c.0), Some("CPU Core 3".into()));
+    }
+
+    #[test]
+    fn cpu_package_power_by_hwinfo_label_once_per_processor() {
+        let b = synth_named(
+            &[
+                (5, 0, "CPU Package Power", b"W", 61.5),
+                (5, 0, "CPU Core Power", b"W", 40.0),
+                (5, 1, "CPU Package Power", b"W", 62.0),
+                (1, 0, "CPU Package Power", "\u{b0}C".as_bytes(), 70.0),
+                (5, 2, "Pkg|CPU Package Power", b"W", 48.0),
+                (5, 3, "GPU Package Power", b"W", 200.0),
+                (5, 4, "CPU Package Power", b"W", 30.0),
+            ],
+            &[("CPU [#0]: AMD Ryzen 7 9800X3D: Enhanced", ""), ("CPU [#0]: AMD Ryzen 7 9800X3D: C-State Residency", ""), ("CPU [#1]: AMD EPYC: Enhanced", "Second"), ("GPU [#0]: NVIDIA", ""), ("ACPI: Embedded", "")],
+        );
+        let r = parse(&b).unwrap();
+        // CPU #0 once, CPU #1 under its renamed label; not the core, the GPU, a temperature or a non-CPU sensor.
+        assert_eq!(cpu_package_power(&r), Some(61.5 + 48.0));
+        assert_eq!(cpu_package_power(&r[1..2]), None);
+        let neg = Reading { sensor_orig: "CPU [#0]: Intel".into(), label_orig: "CPU Package Power".into(), unit: "W".into(), kind: 5, value: -1.0, ..Default::default() };
+        assert_eq!(cpu_package_power(&[neg]), None);
     }
 
     #[cfg(windows)]

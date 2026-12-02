@@ -11,6 +11,7 @@
 //! * Thermal: hwmon (`k10temp`, `zenpower`, `coretemp` for the CPU) and `thermal_zone*`. A GPU
 //!   driver's hwmon chip (amdgpu edge / junction / mem, xe pkg / vram, i915 package) gives that
 //!   GPU its temperatures, matched by PCI device; NVML gives NVIDIA's.
+//! * CPU package power: powercap `intel-rapl:<N>/energy_uj` (`package-<N>`), where readable.
 //! * Uptime `/proc/uptime`, open files `/proc/sys/fs/file-nr`, threads `/proc/loadavg`.
 //!
 //! Process rows come from the Linux process enumerator ([`crate::process::Enumerator`]); the
@@ -155,6 +156,12 @@ pub struct Collector {
     /// (Intel and amdgpu).
     drm: super::drm_clients::DrmClients,
     procs: Enumerator,
+    /// The powercap package zones this process may read (#216), listed at the first sample;
+    /// empty where powercap is root-only (the default since 2020) or missing.
+    rapl: Option<Vec<super::cpu_power::PowercapZone>>,
+    rapl_meter: super::cpu_power::EnergyMeter,
+    /// The clock the energy readings are timed by.
+    epoch: Instant,
 }
 
 /// A card's id: its DRM directory name (`card0`).
@@ -192,6 +199,9 @@ impl Collector {
             nvidia_last: None,
             drm: super::drm_clients::DrmClients::new("/"),
             procs: Enumerator::new(),
+            rapl: None,
+            rapl_meter: Default::default(),
+            epoch: Instant::now(),
         }
     }
 
@@ -200,6 +210,7 @@ impl Collector {
         let mut snap = Snapshot { seq: self.seq, ..Default::default() };
         snap.uptime = read("/proc/uptime").and_then(|u| procfs::parse_uptime(&u)).unwrap_or_default();
         self.cpu(&mut snap);
+        self.cpu_power(&mut snap);
         match read("/proc/meminfo").and_then(|m| procfs::parse_meminfo(&m)) {
             Some(m) => snap.memory = m,
             None => snap.errors.push("/proc/meminfo unreadable".into()),
@@ -281,6 +292,17 @@ impl Collector {
         c.max_mhz = self.freq_max.map(|k| (k / 1000) as u32).filter(|m| *m > 0);
         c.base_mhz = self.freq_base.map(|k| (k / 1000) as u32).filter(|m| *m > 0);
         c.boost_mhz = c.max_mhz.filter(|m| c.base_mhz.is_some_and(|b| *m > b));
+    }
+
+    /// The CPU package power from powercap, where this process may read it.
+    fn cpu_power(&mut self, snap: &mut Snapshot) {
+        use super::cpu_power::{powercap_readings, powercap_zones, CpuPower, SOURCE_POWERCAP};
+        let zones = self.rapl.get_or_insert_with(|| powercap_zones(Path::new("/sys/class/powercap")));
+        if zones.is_empty() {
+            return;
+        }
+        let readings = powercap_readings(zones, self.epoch.elapsed().as_secs_f64());
+        snap.cpu.power = self.rapl_meter.update(&readings).map(|(watts, packages)| CpuPower { watts, packages, source: SOURCE_POWERCAP });
     }
 
     fn disk(&mut self, snap: &mut Snapshot) {

@@ -14,7 +14,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub const CSV_HEADER: &str = "time,cpu_pct,kernel_pct,clock_mhz,memory_pct,memory_used_bytes,disk_active_pct,disk_read_bps,disk_write_bps,net_rx_bps,net_tx_bps,gpu_pct,temperature_c,processes,top_processes,docker_running,docker_cpu_pct,docker_memory_bytes";
+pub const CSV_HEADER: &str = "time,cpu_pct,kernel_pct,clock_mhz,memory_pct,memory_used_bytes,disk_active_pct,disk_read_bps,disk_write_bps,net_rx_bps,net_tx_bps,gpu_pct,temperature_c,processes,top_processes,docker_running,docker_cpu_pct,docker_memory_bytes,cpu_package_w";
 
 /// One recorded sample.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -42,6 +42,8 @@ pub struct Record {
     pub docker_cpu: f32,
     /// Summed memory of the running containers, in bytes.
     pub docker_mem: u64,
+    /// CPU package power in watts, where the system reports it (#216); an empty field otherwise.
+    pub cpu_power_w: Option<f32>,
 }
 
 impl Record {
@@ -65,13 +67,14 @@ impl Record {
             temp_c: s.thermal.max_c(),
             processes: s.process_count,
             top,
+            cpu_power_w: s.cpu.power.as_ref().map(|p| p.watts),
             ..Default::default()
         }
     }
 
     pub fn to_csv(&self) -> String {
         format!(
-            "{},{:.2},{:.2},{},{:.2},{},{:.2},{:.0},{:.0},{:.0},{:.0},{:.2},{},{},{},{},{:.2},{}",
+            "{},{:.2},{:.2},{},{:.2},{},{:.2},{:.0},{:.0},{:.0},{:.0},{:.2},{},{},{},{},{:.2},{},{}",
             self.time,
             self.cpu,
             self.kernel,
@@ -89,12 +92,13 @@ impl Record {
             self.top,
             self.docker_running,
             self.docker_cpu,
-            self.docker_mem
+            self.docker_mem,
+            self.cpu_power_w.map(|w| format!("{w:.1}")).unwrap_or_default()
         )
     }
 
     /// Parses a CSV row. Rows written before the Docker columns were added (15 fields) parse
-    /// with zero Docker totals.
+    /// with zero Docker totals, and those before the CPU power column (18) without power.
     pub fn from_csv(line: &str) -> Option<Self> {
         let f: Vec<&str> = line.split(',').collect();
         if f.len() < 14 {
@@ -119,6 +123,7 @@ impl Record {
             docker_running: f.get(15).and_then(|s| s.parse().ok()).unwrap_or(0),
             docker_cpu: f.get(16).and_then(|s| s.parse().ok()).unwrap_or(0.0),
             docker_mem: f.get(17).and_then(|s| s.parse().ok()).unwrap_or(0),
+            cpu_power_w: f.get(18).and_then(|s| s.trim().parse().ok()),
         })
     }
 }
@@ -415,8 +420,14 @@ mod tests {
         assert_eq!(back.docker_running, 3);
         assert_eq!(back.docker_cpu, 42.5);
         assert_eq!(back.docker_mem, 512 * 1024 * 1024);
-        assert_eq!(CSV_HEADER.split(',').count(), 18);
-        assert_eq!(r.to_csv().split(',').count(), 18);
+        assert_eq!(back.cpu_power_w, None, "no power reported: an empty field");
+        assert_eq!(CSV_HEADER.split(',').count(), 19);
+        assert_eq!(r.to_csv().split(',').count(), 19);
+        r.cpu_power_w = Some(37.26);
+        assert_eq!(Record::from_csv(&r.to_csv()).unwrap().cpu_power_w, Some(37.3));
+        // A row of a recording made before the column (18 fields) parses without power.
+        let old = r.to_csv().split(',').take(18).collect::<Vec<_>>().join(",");
+        assert_eq!(Record::from_csv(&old).map(|o| (o.docker_mem, o.cpu_power_w)), Some((512 * 1024 * 1024, None)));
     }
 
     #[test]

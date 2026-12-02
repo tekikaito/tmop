@@ -12,7 +12,7 @@ use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
-    PdhGetFormattedCounterValue, PdhOpenQueryW, PDH_FMT, PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_HCOUNTER, PDH_HQUERY,
+    PdhGetFormattedCounterValue, PdhGetRawCounterArrayW, PdhOpenQueryW, PDH_FMT, PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_HCOUNTER, PDH_HQUERY, PDH_RAW_COUNTER_ITEM_W,
 };
 
 /// PDH_FMT_DOUBLE | PDH_FMT_NOCAP100
@@ -147,6 +147,31 @@ impl Pdh {
         }
         out
     }
+
+    /// Each instance's raw first value (a counter's own integer, not scaled or averaged).
+    fn raw_array(&self, key: &str) -> Vec<(String, i64)> {
+        let Some(&c) = self.counters.get(key) else { return Vec::new() };
+        let (mut size, mut count) = (0u32, 0u32);
+        // SAFETY: a size query without a buffer.
+        let st = unsafe { PdhGetRawCounterArrayW(c, &mut size, &mut count, None) };
+        if st != PDH_MORE_DATA || size == 0 {
+            return Vec::new();
+        }
+        // u64 backing keeps the item structs aligned.
+        let mut buf = vec![0u64; (size as usize).div_ceil(8) + 1];
+        let items = buf.as_mut_ptr() as *mut PDH_RAW_COUNTER_ITEM_W;
+        // SAFETY: the buffer holds `size` bytes as PDH asked for.
+        if unsafe { PdhGetRawCounterArrayW(c, &mut size, &mut count, Some(items)) } != 0 {
+            return Vec::new();
+        }
+        (0..count as usize)
+            .filter_map(|i| {
+                // SAFETY: PDH wrote `count` items; the names point into the same buffer.
+                let it = unsafe { &*items.add(i) };
+                (it.RawValue.CStatus <= 1).then(|| (unsafe { it.szName.to_string() }.unwrap_or_default(), it.RawValue.FirstValue))
+            })
+            .collect()
+    }
 }
 
 impl Drop for Pdh {
@@ -206,6 +231,12 @@ pub struct Collector {
     pdh_disk_proven: bool,
     disk_models: DiskModels,
     disk_spaces: DiskSpaces,
+    /// The processor driver's energy meter (#216): a query of its own, dropped for good on a
+    /// system without a RAPL package channel (Windows 10, most VMs), so it costs nothing there.
+    rapl: Option<Pdh>,
+    rapl_meter: super::cpu_power::EnergyMeter,
+    /// The meter has had a package channel.
+    rapl_seen: bool,
 }
 
 /// How often the physical disks are listed again (one plugged in or removed).
@@ -488,6 +519,8 @@ struct HwinfoCache {
     cpu: Option<(String, f32)>,
     /// Its GPU temperatures, matched to the GPUs by name in [`Collector::gpu_adapters`].
     gpu: Vec<super::hwinfo::GpuReading>,
+    /// Its CPU package power (W), for where Windows has no energy meter.
+    cpu_power: Option<f32>,
     status: String,
     running: bool,
 }
@@ -534,7 +567,7 @@ impl Collector {
             pdh,
             procs: Enumerator::new(),
             reg_mhz: registry_base_mhz(),
-            hwinfo: HwinfoCache { at: None, cpu: None, gpu: Vec::new(), status: "not running".into(), running: false },
+            hwinfo: HwinfoCache { at: None, cpu: None, gpu: Vec::new(), cpu_power: None, status: "not running".into(), running: false },
             dxgi: None,
             gpu_detail_pdh: None,
             nvml: None,
@@ -544,7 +577,30 @@ impl Collector {
             pdh_disk_proven: false,
             disk_models: DiskModels::default(),
             disk_spaces: DiskSpaces::default(),
+            // Raw counters: energy in pWh and the meter's time in ms (English names work on any
+            // display language).
+            rapl: Pdh::new(&[("energy", r"\Energy Meter(*)\Energy"), ("time", r"\Energy Meter(*)\Time")]).filter(|p| p.counters.len() == 2),
+            rapl_meter: Default::default(),
+            rapl_seen: false,
         }
+    }
+
+    /// The CPU package power: the energy meter's, else (only where there is no meter) HWiNFO's.
+    fn cpu_power(&mut self, snap: &mut Snapshot) {
+        use super::cpu_power::{windows_readings, CpuPower, SOURCE_HWINFO, SOURCE_WINDOWS};
+        if let Some(pdh) = &self.rapl {
+            super::cost::time(super::cost::Part::Pdh, || pdh.collect());
+            let readings = windows_readings(&pdh.raw_array("energy"), &pdh.raw_array("time"));
+            if readings.is_empty() && !self.rapl_seen {
+                // No package channel the first time: none to come.
+                self.rapl = None;
+            } else {
+                self.rapl_seen = true;
+                snap.cpu.power = self.rapl_meter.update(&readings).map(|(watts, packages)| CpuPower { watts, packages, source: SOURCE_WINDOWS });
+                return;
+            }
+        }
+        snap.cpu.power = self.hwinfo.cpu_power.map(|watts| CpuPower { watts, packages: Vec::new(), source: SOURCE_HWINFO });
     }
 
     /// Each GPU and, while [`gpu_detail`] is on, its processes and sensors. WDDM's counters are the
@@ -703,6 +759,7 @@ impl Collector {
             snap.cpu.current_mhz = snap.cpu.base_mhz.or(snap.cpu.current_mhz);
         }
         self.thermal(&mut snap);
+        self.cpu_power(&mut snap);
         if let Some((engines, gpu_mem, gpu_shared)) = gpu_counters {
             super::cost::time(super::cost::Part::Gpu, || self.gpu_adapters(&mut snap, &engines, &gpu_mem, gpu_shared));
         }
@@ -798,8 +855,10 @@ impl Collector {
             self.hwinfo.running = true;
             self.hwinfo.cpu = None;
             self.hwinfo.gpu.clear();
+            self.hwinfo.cpu_power = None;
             match super::hwinfo::read() {
                 Ok(r) => {
+                    self.hwinfo.cpu_power = super::hwinfo::cpu_package_power(&r);
                     self.hwinfo.gpu = super::hwinfo::gpu_temps(&r);
                     match super::hwinfo::cpu_temp(&r) {
                         Some(t) => {
@@ -1068,6 +1127,25 @@ mod tests {
             println!("{} {}: {:?}", a.id, a.name, a.temps);
             assert!(a.temps.iter().all(|t| t.source == "WDDM" || t.source == "HWiNFO"), "{:?}", a.temps);
             assert!(a.temps.iter().all(|t| t.c > 0.0 && t.c <= 200.0));
+        }
+    }
+
+    /// Where the processor driver has an energy meter (Windows 11, RAPL), the second sample has a
+    /// plausible package power from it; elsewhere the query is dropped. Prints what this machine
+    /// reports (`--nocapture`).
+    #[test]
+    fn cpu_package_power_where_windows_reports_it() {
+        let mut c = Collector::new();
+        let (first, _) = c.collect();
+        std::thread::sleep(Duration::from_millis(500));
+        let (s, _) = c.collect();
+        println!("meter {} power {:?}", c.rapl.is_some(), s.cpu.power);
+        if c.rapl.is_some() {
+            assert!(first.cpu.power.is_none(), "no value from a single reading");
+            let p = s.cpu.power.expect("a value from two readings");
+            assert_eq!(p.source, crate::metrics::cpu_power::SOURCE_WINDOWS);
+            assert!(p.watts > 0.0 && p.watts < 1000.0, "{p:?}");
+            assert!(!p.packages.is_empty());
         }
     }
 
