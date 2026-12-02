@@ -19,6 +19,8 @@ use super::widgets::ScrollArea029 as _;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+mod hard_faults;
+
 /// Top of the Thermals chart range in degrees C. A multiple of 4, so the quarter-step axis labels
 /// are whole numbers (0, 30, 60, 90, 120), and above any plausible reading.
 const THERMAL_MAX_C: f32 = 120.0;
@@ -542,6 +544,7 @@ impl App {
                 let items: Vec<(&str, Color32)> = parts.iter().map(|(t, c)| (t.as_str(), *c)).collect();
                 widgets::legend(&p, pos2(ix, bar.bottom() + 16.0), &items, theme::ui(12.0));
                 cy = bar.bottom() + 34.0;
+                cy += hard_faults::section(ui, &pc, fd, ix, cy, iw);
                 let mut facts = vec![("In use".to_string(), format_bytes(used as f64)), ("Available".to_string(), format_bytes(s.memory.available as f64))];
                 if let (Some(u), Some(l)) = (s.memory.commit_used, s.memory.commit_limit) {
                     facts.push(("Committed".to_string(), format!("{} / {}", format_bytes(u as f64), format_bytes(l as f64))));
@@ -557,6 +560,7 @@ impl App {
                 if let Some(used) = s.memory.swap_used {
                     facts.push((format!("{swap} in use"), format_bytes(used as f64)));
                 }
+                facts.extend(hard_faults::fact(fd));
                 cy += dl(&p, &pal, ix, cy, iw, &facts);
             }
             Device::Gpu => {

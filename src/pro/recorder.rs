@@ -14,7 +14,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub const CSV_HEADER: &str = "time,cpu_pct,kernel_pct,clock_mhz,memory_pct,memory_used_bytes,disk_active_pct,disk_read_bps,disk_write_bps,net_rx_bps,net_tx_bps,gpu_pct,temperature_c,processes,top_processes,docker_running,docker_cpu_pct,docker_memory_bytes";
+pub const CSV_HEADER: &str = "time,cpu_pct,kernel_pct,clock_mhz,memory_pct,memory_used_bytes,disk_active_pct,disk_read_bps,disk_write_bps,net_rx_bps,net_tx_bps,gpu_pct,temperature_c,processes,top_processes,docker_running,docker_cpu_pct,docker_memory_bytes,hard_faults_per_s";
 
 /// One recorded sample.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -42,6 +42,9 @@ pub struct Record {
     pub docker_cpu: f32,
     /// Summed memory of the running containers, in bytes.
     pub docker_mem: u64,
+    /// Hard faults per second (pages read back from disk; see [`crate::metrics::faults`]); `None`
+    /// without a figure. The last column, so files written before it still load.
+    pub hard_faults: Option<f32>,
 }
 
 impl Record {
@@ -63,6 +66,7 @@ impl Record {
             net_tx: s.network.tx_bps,
             gpu: s.gpu.utilization_pct,
             temp_c: s.thermal.max_c(),
+            hard_faults: s.memory.hard_faults,
             processes: s.process_count,
             top,
             ..Default::default()
@@ -71,7 +75,7 @@ impl Record {
 
     pub fn to_csv(&self) -> String {
         format!(
-            "{},{:.2},{:.2},{},{:.2},{},{:.2},{:.0},{:.0},{:.0},{:.0},{:.2},{},{},{},{},{:.2},{}",
+            "{},{:.2},{:.2},{},{:.2},{},{:.2},{:.0},{:.0},{:.0},{:.0},{:.2},{},{},{},{},{:.2},{},{}",
             self.time,
             self.cpu,
             self.kernel,
@@ -89,12 +93,13 @@ impl Record {
             self.top,
             self.docker_running,
             self.docker_cpu,
-            self.docker_mem
+            self.docker_mem,
+            self.hard_faults.map(|r| format!("{r:.1}")).unwrap_or_default()
         )
     }
 
     /// Parses a CSV row. Rows written before the Docker columns were added (15 fields) parse
-    /// with zero Docker totals.
+    /// with zero Docker totals, rows from before the hard-fault column without hard faults.
     pub fn from_csv(line: &str) -> Option<Self> {
         let f: Vec<&str> = line.split(',').collect();
         if f.len() < 14 {
@@ -119,6 +124,7 @@ impl Record {
             docker_running: f.get(15).and_then(|s| s.parse().ok()).unwrap_or(0),
             docker_cpu: f.get(16).and_then(|s| s.parse().ok()).unwrap_or(0.0),
             docker_mem: f.get(17).and_then(|s| s.parse().ok()).unwrap_or(0),
+            hard_faults: f.get(18).and_then(|s| s.parse().ok()),
         })
     }
 }
@@ -408,6 +414,7 @@ mod tests {
         r.docker_running = 3;
         r.docker_cpu = 42.5;
         r.docker_mem = 512 * 1024 * 1024;
+        r.hard_faults = Some(12.25);
         let back = Record::from_csv(&r.to_csv()).unwrap();
         assert_eq!(back.cpu, 12.5);
         assert_eq!(back.mem_used, 600);
@@ -415,8 +422,12 @@ mod tests {
         assert_eq!(back.docker_running, 3);
         assert_eq!(back.docker_cpu, 42.5);
         assert_eq!(back.docker_mem, 512 * 1024 * 1024);
-        assert_eq!(CSV_HEADER.split(',').count(), 18);
-        assert_eq!(r.to_csv().split(',').count(), 18);
+        assert_eq!(back.hard_faults, Some(12.2), "one decimal");
+        let mut none = r.clone();
+        none.hard_faults = None;
+        assert_eq!(Record::from_csv(&none.to_csv()).unwrap().hard_faults, None, "no figure: an empty field");
+        assert_eq!(CSV_HEADER.split(',').count(), 19);
+        assert_eq!(r.to_csv().split(',').count(), 19);
     }
 
     #[test]
@@ -427,6 +438,9 @@ mod tests {
         assert_eq!(r.processes, 120);
         assert_eq!(r.top, "a 1.0%|b 2.0%");
         assert_eq!((r.docker_running, r.docker_cpu, r.docker_mem), (0, 0.0, 0));
+        assert_eq!(r.hard_faults, None);
+        let before_faults = format!("{legacy},2,7.50,100");
+        assert_eq!(Record::from_csv(&before_faults).map(|r| (r.docker_running, r.hard_faults)), Some((2, None)), "18 fields");
     }
 
     #[test]

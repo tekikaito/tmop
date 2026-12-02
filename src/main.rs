@@ -110,6 +110,9 @@ fn dump(out: &mut dyn Write) -> io::Result<()> {
     if !cfg!(windows) {
         writeln!(out, "Swap     {} / {} bytes  commit {} / {}", opt(s.memory.swap_used), opt(s.memory.swap_total), opt(s.memory.commit_used), opt(s.memory.commit_limit))?;
     }
+    if let Some(f) = tmop::metrics::SOURCES.hard_faults {
+        writeln!(out, "Faults   {} {}", f.label.to_lowercase(), opt(s.memory.hard_faults.map(|r| format!("{r:.1}/s"))))?;
+    }
     writeln!(out, "Disk     {:5.1}%  read {:.0} B/s  write {:.0} B/s", s.disk.active_pct, s.disk.read_bps, s.disk.write_bps)?;
     for d in &s.disk.drives {
         let space = d.space.map(|(used, total)| format!("  {used} / {total} bytes")).unwrap_or_default();

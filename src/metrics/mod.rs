@@ -13,7 +13,8 @@
 //! Windows sources:
 //! * CPU total/kernel: `GetSystemTimes`; per logical CPU: `NtQuerySystemInformation`
 //!   (`SystemProcessorPerformanceInformation`); clock: `CallNtPowerInformation(ProcessorInformation)`.
-//! * Memory: `GlobalMemoryStatusEx`.
+//! * Memory: `GlobalMemoryStatusEx`; hard faults: `NtQuerySystemInformation`
+//!   (`SystemPerformanceInformation`, `PageReadIoCount`; see [`faults`]).
 //! * Disk: PDH `\PhysicalDisk(_Total)\...` (aggregated over all disks) and `\PhysicalDisk(*)\...`
 //!   (each disk); the disks' own counters while PDH's are missing or stay at zero.
 //! * Network: `GetIfTable2` octet deltas.
@@ -30,6 +31,7 @@
 pub mod common;
 pub mod cost;
 pub mod drm_fdinfo;
+pub mod faults;
 pub mod hwinfo;
 #[cfg(target_os = "linux")]
 mod drm_clients;
@@ -104,6 +106,10 @@ pub struct MemorySample {
     pub swap_total: Option<u64>,
     /// Page file / swap bytes in use, when known.
     pub swap_used: Option<u64>,
+    /// Hard faults per second since the sample before ([`faults`]; [`Sources::hard_faults`] says
+    /// what exactly is counted). None on the first sample, where the system has no such counter
+    /// and when it could not be read.
+    pub hard_faults: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -371,6 +377,9 @@ pub struct Sources {
     pub sensor: &'static str,
     /// What `Snapshot::handle_count` counts: "Handles" or "Open files".
     pub handles: &'static str,
+    /// What [`MemorySample::hard_faults`] counts; `None` where the backend has no such counter
+    /// (the UI then shows no hard-fault graph).
+    pub hard_faults: Option<faults::FaultSource>,
 }
 
 /// What this machine's metrics backend reports; [`crate::platform::Caps::get`] narrows its
@@ -521,6 +530,8 @@ pub struct History {
     pub clock_max: Series,
     /// Used physical memory in bytes.
     pub memory_bytes: Series,
+    /// Hard faults per second ([`MemorySample::hard_faults`]); NaN for a sample without a rate.
+    pub hard_faults: Series,
     /// When each sample was taken, oldest first (#201). Every series above is pushed once per
     /// sample, so the newest value of each lines up with the newest stamp, the one before with
     /// the stamp before, and so on; a series that started later is just shorter.
@@ -734,6 +745,7 @@ impl History {
             clock: s(),
             clock_max: s(),
             memory_bytes: s(),
+            hard_faults: s(),
             times: VecDeque::with_capacity(capacity),
             step: 0.0,
             last_interval: None,
@@ -819,6 +831,8 @@ impl History {
         self.clock.push(snap.cpu.current_mhz.unwrap_or(0) as f32);
         self.clock_max.push(snap.cpu.per_core_mhz.iter().copied().max().unwrap_or(0) as f32);
         self.memory_bytes.push(snap.memory.total.saturating_sub(snap.memory.available) as f32);
+        // No rate (the first sample, a reset) is a gap, not 0 and not a jump.
+        self.hard_faults.push(snap.memory.hard_faults.unwrap_or(f32::NAN));
     }
 
     pub fn resize(&mut self, capacity: usize) {
@@ -836,6 +850,7 @@ impl History {
             &mut self.clock,
             &mut self.clock_max,
             &mut self.memory_bytes,
+            &mut self.hard_faults,
         ] {
             s.resize(capacity);
         }
