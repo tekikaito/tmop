@@ -14,7 +14,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub const CSV_HEADER: &str = "time,cpu_pct,kernel_pct,clock_mhz,memory_pct,memory_used_bytes,disk_active_pct,disk_read_bps,disk_write_bps,net_rx_bps,net_tx_bps,gpu_pct,temperature_c,processes,top_processes,docker_running,docker_cpu_pct,docker_memory_bytes,cpu_package_w";
+pub const CSV_HEADER: &str = "time,cpu_pct,kernel_pct,clock_mhz,memory_pct,memory_used_bytes,disk_active_pct,disk_read_bps,disk_write_bps,net_rx_bps,net_tx_bps,gpu_pct,temperature_c,processes,top_processes,docker_running,docker_cpu_pct,docker_memory_bytes,hard_faults_per_s,cpu_package_w";
 
 /// One recorded sample.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -42,7 +42,11 @@ pub struct Record {
     pub docker_cpu: f32,
     /// Summed memory of the running containers, in bytes.
     pub docker_mem: u64,
+    /// Hard faults per second (pages read back from disk; see [`crate::metrics::faults`]); `None`
+    /// without a figure. After the Docker columns, so files written before it still load.
+    pub hard_faults: Option<f32>,
     /// CPU package power in watts, where the system reports it (#216); an empty field otherwise.
+    /// The last column, after the hard faults.
     pub cpu_power_w: Option<f32>,
 }
 
@@ -65,6 +69,7 @@ impl Record {
             net_tx: s.network.tx_bps,
             gpu: s.gpu.utilization_pct,
             temp_c: s.thermal.max_c(),
+            hard_faults: s.memory.hard_faults,
             processes: s.process_count,
             top,
             cpu_power_w: s.cpu.power.as_ref().map(|p| p.watts),
@@ -74,7 +79,7 @@ impl Record {
 
     pub fn to_csv(&self) -> String {
         format!(
-            "{},{:.2},{:.2},{},{:.2},{},{:.2},{:.0},{:.0},{:.0},{:.0},{:.2},{},{},{},{},{:.2},{},{}",
+            "{},{:.2},{:.2},{},{:.2},{},{:.2},{:.0},{:.0},{:.0},{:.0},{:.2},{},{},{},{},{:.2},{},{},{}",
             self.time,
             self.cpu,
             self.kernel,
@@ -93,12 +98,14 @@ impl Record {
             self.docker_running,
             self.docker_cpu,
             self.docker_mem,
+            self.hard_faults.map(|r| format!("{r:.1}")).unwrap_or_default(),
             self.cpu_power_w.map(|w| format!("{w:.1}")).unwrap_or_default()
         )
     }
 
     /// Parses a CSV row. Rows written before the Docker columns were added (15 fields) parse
-    /// with zero Docker totals, and those before the CPU power column (18) without power.
+    /// with zero Docker totals, rows from before the hard-fault column (18) without hard faults,
+    /// and those from before the CPU power column (19) without power.
     pub fn from_csv(line: &str) -> Option<Self> {
         let f: Vec<&str> = line.split(',').collect();
         if f.len() < 14 {
@@ -123,7 +130,8 @@ impl Record {
             docker_running: f.get(15).and_then(|s| s.parse().ok()).unwrap_or(0),
             docker_cpu: f.get(16).and_then(|s| s.parse().ok()).unwrap_or(0.0),
             docker_mem: f.get(17).and_then(|s| s.parse().ok()).unwrap_or(0),
-            cpu_power_w: f.get(18).and_then(|s| s.trim().parse().ok()),
+            hard_faults: f.get(18).and_then(|s| s.trim().parse().ok()),
+            cpu_power_w: f.get(19).and_then(|s| s.trim().parse().ok()),
         })
     }
 }
@@ -413,6 +421,7 @@ mod tests {
         r.docker_running = 3;
         r.docker_cpu = 42.5;
         r.docker_mem = 512 * 1024 * 1024;
+        r.hard_faults = Some(12.25);
         let back = Record::from_csv(&r.to_csv()).unwrap();
         assert_eq!(back.cpu, 12.5);
         assert_eq!(back.mem_used, 600);
@@ -420,14 +429,23 @@ mod tests {
         assert_eq!(back.docker_running, 3);
         assert_eq!(back.docker_cpu, 42.5);
         assert_eq!(back.docker_mem, 512 * 1024 * 1024);
+        assert_eq!(back.hard_faults, Some(12.2), "one decimal");
+        let mut none = r.clone();
+        none.hard_faults = None;
+        assert_eq!(Record::from_csv(&none.to_csv()).unwrap().hard_faults, None, "no figure: an empty field");
         assert_eq!(back.cpu_power_w, None, "no power reported: an empty field");
-        assert_eq!(CSV_HEADER.split(',').count(), 19);
-        assert_eq!(r.to_csv().split(',').count(), 19);
+        assert_eq!(CSV_HEADER.split(',').count(), 20);
+        assert!(CSV_HEADER.ends_with(",docker_memory_bytes,hard_faults_per_s,cpu_package_w"));
+        assert_eq!(r.to_csv().split(',').count(), 20);
         r.cpu_power_w = Some(37.26);
-        assert_eq!(Record::from_csv(&r.to_csv()).unwrap().cpu_power_w, Some(37.3));
-        // A row of a recording made before the column (18 fields) parses without power.
-        let old = r.to_csv().split(',').take(18).collect::<Vec<_>>().join(",");
-        assert_eq!(Record::from_csv(&old).map(|o| (o.docker_mem, o.cpu_power_w)), Some((512 * 1024 * 1024, None)));
+        // 20 fields: hard faults and power, each in its own column.
+        assert_eq!(Record::from_csv(&r.to_csv()).map(|o| (o.hard_faults, o.cpu_power_w)), Some((Some(12.2), Some(37.3))));
+        // 19 fields (a recording from before the power column): hard faults, no power.
+        let before_power = r.to_csv().split(',').take(19).collect::<Vec<_>>().join(",");
+        assert_eq!(Record::from_csv(&before_power).map(|o| (o.hard_faults, o.cpu_power_w)), Some((Some(12.2), None)));
+        // 18 fields (before the hard-fault column): neither.
+        let before_faults = r.to_csv().split(',').take(18).collect::<Vec<_>>().join(",");
+        assert_eq!(Record::from_csv(&before_faults).map(|o| (o.docker_mem, o.hard_faults, o.cpu_power_w)), Some((512 * 1024 * 1024, None, None)));
     }
 
     #[test]
@@ -438,6 +456,9 @@ mod tests {
         assert_eq!(r.processes, 120);
         assert_eq!(r.top, "a 1.0%|b 2.0%");
         assert_eq!((r.docker_running, r.docker_cpu, r.docker_mem), (0, 0.0, 0));
+        assert_eq!(r.hard_faults, None);
+        let before_faults = format!("{legacy},2,7.50,100");
+        assert_eq!(Record::from_csv(&before_faults).map(|r| (r.docker_running, r.hard_faults)), Some((2, None)), "18 fields");
     }
 
     #[test]

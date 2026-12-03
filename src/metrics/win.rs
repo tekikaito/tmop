@@ -41,6 +41,10 @@ pub const SOURCES: Sources = Sources {
     thermal_hint: WINDOWS_THERMAL_HINT,
     sensor: "ACPI zone",
     handles: "Handles",
+    hard_faults: Some(super::faults::FaultSource {
+        label: "Hard faults",
+        about: "A hard fault is a page a program needed that was no longer in memory, so Windows read it back from disk (the page file or the program's own files). Many at once mean memory is short. Counted as disk reads per second (one read can bring in several pages), the figure Performance Monitor shows as Memory\\Page Reads/sec.",
+    }),
 };
 
 /// Windows reports clocks, and the thermal card always has ACPI zones or the PawnIO/HWiNFO hint.
@@ -77,6 +81,32 @@ pub fn query_processor_performance(size: usize) -> Result<Vec<u8>, String> {
         return Ok(buf);
     }
     Err("SystemProcessorPerformanceInformation kept growing".into())
+}
+
+const SYSTEM_PERFORMANCE_INFORMATION_CLASS: u32 = 2;
+
+/// `SYSTEM_PERFORMANCE_INFORMATION` as the system fills it, with the number of bytes filled.
+/// The structure has grown over Windows versions (about 350 bytes on Windows 10 and 11); the
+/// buffer is larger, as the call takes any length of at least the structure's.
+fn query_performance_information() -> Option<(Vec<u8>, usize)> {
+    // u64 backing keeps the buffer aligned for the kernel's probe.
+    let mut buf = vec![0u64; 128];
+    let len = buf.len() * 8;
+    let mut filled = 0u32;
+    // SAFETY: buf is writable for len bytes; filled receives the length written.
+    let st = unsafe { NtQuerySystemInformation(SYSTEM_PERFORMANCE_INFORMATION_CLASS, buf.as_mut_ptr().cast(), len as u32, &mut filled) };
+    if st.0 < 0 {
+        return None;
+    }
+    let bytes = buf.iter().flat_map(|w| w.to_ne_bytes()).collect();
+    Some((bytes, (filled as usize).min(len)))
+}
+
+/// The system's count of disk reads made to resolve hard faults since boot (`PageReadIoCount`):
+/// one syscall that copies a few hundred bytes, no PDH query, no elevation.
+fn page_read_ios() -> Option<u64> {
+    let (buf, len) = query_performance_information()?;
+    super::faults::perf_info_u32(&buf, len, super::faults::PERF_PAGE_READ_IO_COUNT).map(u64::from)
 }
 
 /// A PDH query with named counters.
@@ -239,6 +269,8 @@ pub struct Collector {
     rapl_seen: bool,
     /// Samples so far in which the meter had no package channel, before it ever had one.
     rapl_misses: u32,
+    /// Disk reads for hard faults, for their rate.
+    page_reads: super::faults::CounterRate,
 }
 
 /// Samples without a package channel after which the energy meter is given up: more than one, so
@@ -590,6 +622,7 @@ impl Collector {
             rapl_meter: Default::default(),
             rapl_seen: false,
             rapl_misses: 0,
+            page_reads: Default::default(),
         }
     }
 
@@ -923,6 +956,7 @@ impl Collector {
         } else {
             snap.errors.push("GlobalMemoryStatusEx failed".into());
         }
+        snap.memory.hard_faults = self.page_reads.update(Instant::now(), page_read_ios()).map(|r| r as f32);
     }
 
     fn network(&mut self, snap: &mut Snapshot) {
@@ -1095,6 +1129,26 @@ pub(crate) fn aggregate_gpu(items: &[(String, f64)]) -> (GpuSample, HashMap<u32,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The offsets read from SYSTEM_PERFORMANCE_INFORMATION are the structure's: its commit
+    /// charge (`CommittedPages`) matches GlobalMemoryStatusEx's, and the page-read counters
+    /// count up from boot, with pages read (`PageReadCount`, just before) at least the reads.
+    #[test]
+    fn performance_information_lines_up_with_the_memory_status() {
+        let (buf, len) = query_performance_information().expect("SystemPerformanceInformation");
+        assert!(len >= faults::PERF_PAGE_READ_IO_COUNT + 4, "filled {len} bytes");
+        let mut si = SYSTEM_INFO::default();
+        unsafe { GetSystemInfo(&mut si) };
+        let committed = faults::perf_info_u32(&buf, len, faults::PERF_COMMITTED_PAGES).unwrap() as f64 * si.dwPageSize as f64;
+        let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        unsafe { GlobalMemoryStatusEx(&mut m) }.unwrap();
+        let status = m.ullTotalPageFile.saturating_sub(m.ullAvailPageFile) as f64;
+        assert!((committed - status).abs() < status * 0.05, "committed {committed} vs {status}");
+        let reads = faults::perf_info_u32(&buf, len, faults::PERF_PAGE_READ_IO_COUNT).unwrap();
+        let pages = faults::perf_info_u32(&buf, len, faults::PERF_PAGE_READ_IO_COUNT - 4).unwrap();
+        assert!(pages >= reads, "pages {pages} vs reads {reads}");
+        assert!(page_read_ios().is_some());
+    }
 
     #[test]
     fn gpu_instance_parsing_and_aggregation() {
