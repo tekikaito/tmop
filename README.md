@@ -71,6 +71,7 @@ curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
 - **Start, stop or restart a service:** on *Services*, select it and press *Start*, *Stop* or *Restart* above the list, or right-click it. Only what the service's state allows is offered: a service that does not accept Stop, or (macOS) a KeepAlive job that launchd would start again at once, is greyed out with the reason. Stop and Restart ask first and name the running services that stop with it (Windows). TMOP then reads the service again and shows what the system says, or the system's error. It never asks for more rights: without administrator (Windows) or root (Linux system units, macOS daemons) the buttons are greyed out.
 - **Find what is using a file:** if a file cannot be moved or deleted because it is open, choose *Find what's using a file…* in the *More* menu (the dots) or on *Processes*, then type, browse to or drop the file. TMOP lists the programs that have it open, each with *Show in Processes* and *End task*. Only files are checked; on Linux and macOS without administrator rights only your own processes are.
 - **Find out what fills your disk:** go to *Disk Space* and start a scan.
+- **Watch how much power the CPU draws:** *Power & Freq* shows a *CPU package power* graph in watts under the clock history, on the same time axis, so you can see when the clock drops along with the power. It is the processor's own estimate (RAPL), as the system reports it; where the system reports none, the card is not there (see the table below).
 - **Check your laptop battery's health:** *Power & Freq* shows a *Battery health* tile with the full charge against the design capacity (in percent and Wh) and the cycle count, where the system reports them.
 - **See which programs start with your computer, which apps are installed** and a lot more in the
   menu on the left.
@@ -263,6 +264,7 @@ showing zeros.
 | Temperatures (*Thermals*) | ✔ | ✔ | — |
 | GPU temperature (*Performance → GPU*, *Thermals*) | GPU temperature where the graphics driver reports one to Windows (WDDM 2.4 or newer, the figure Task Manager shows) (on a laptop, not while the card is idle and drives no display); NVIDIA also through NVML while the GPU detail is open; hot spot and memory (junction) temperatures only from HWiNFO with *Shared Memory Support* on | AMD (amdgpu: GPU, hot spot, memory), Intel (xe: GPU package and memory; i915: GPU package, on cards that report it), NVIDIA (NVML: GPU) | — |
 | Power & Freq | ✔ power plans | Battery, governor, power profile | Battery and power settings |
+| CPU package power (*Power & Freq*) | Windows 11 where the processor driver reports it (confirmed on one AMD Ryzen desktop; Intel not checked yet; Windows 10 most likely has no such meter), else from HWiNFO with *Shared Memory Support* on | Only where the powercap energy counters are readable (root only by default since 2020) | — |
 | Processes: end task, end tree, suspend, priority | ✔ | ✔ (raising priority needs root; no *Realtime*) | ✔ (no *Realtime*) |
 | Processes: *Tree view* (parent and child processes) | ✔ | ✔ | ✔ |
 | Processes: *Run new task* | ✔ opens programs, documents and addresses like the Run dialog | ✔ programs, started without a shell | ✔ programs, started without a shell |
@@ -467,6 +469,11 @@ command also expects the fork's GitHub Pages site with `install.sh`).
   is idle and drives no display is not asked, so it can power down; it shows its last reading for
   30 s, then none. Hot spot and memory junction temperatures are not part
   of that report; TMOP shows them when HWiNFO runs with *Shared Memory Support* on.
+- **CPU package power:** on Windows 11 TMOP reads the energy meter Windows' own processor driver
+  keeps (the counter set *Energy Meter*, RAPL), without administrator rights or extra programs. Where
+  Windows has none, it uses HWiNFO's *CPU Package Power* when HWiNFO runs with *Shared Memory
+  Support* on. On Linux it reads `/sys/class/powercap/intel-rapl:*/energy_uj` when TMOP may (by default
+  only root may). The figure is the processor's estimate, not a measurement at the wall.
 - Otherwise, run TMOP as your normal user. On Linux and macOS some details (other users' processes, socket
   owners, protected folders, on Linux the Intel graphics usage of other users' programs) need root or, on macOS, *Full Disk Access*; TMOP says so where it
   matters. After updating TMOP on macOS, remove it from *Full Disk Access* and add it again:
