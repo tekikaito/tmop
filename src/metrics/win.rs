@@ -237,7 +237,14 @@ pub struct Collector {
     rapl_meter: super::cpu_power::EnergyMeter,
     /// The meter has had a package channel.
     rapl_seen: bool,
+    /// Samples so far in which the meter had no package channel, before it ever had one.
+    rapl_misses: u32,
 }
+
+/// Samples without a package channel after which the energy meter is given up: more than one, so
+/// a single empty first read (the meter's provider still starting at logon) cannot switch the
+/// power off for good on a machine that has it.
+const RAPL_TRIES: u32 = 5;
 
 /// How often the physical disks are listed again (one plugged in or removed).
 const DISK_LIST_PERIOD: Duration = Duration::from_secs(30);
@@ -582,6 +589,7 @@ impl Collector {
             rapl: Pdh::new(&[("energy", r"\Energy Meter(*)\Energy"), ("time", r"\Energy Meter(*)\Time")]).filter(|p| p.counters.len() == 2),
             rapl_meter: Default::default(),
             rapl_seen: false,
+            rapl_misses: 0,
         }
     }
 
@@ -592,8 +600,11 @@ impl Collector {
             super::cost::time(super::cost::Part::Pdh, || pdh.collect());
             let readings = windows_readings(&pdh.raw_array("energy"), &pdh.raw_array("time"));
             if readings.is_empty() && !self.rapl_seen {
-                // No package channel the first time: none to come.
-                self.rapl = None;
+                // No package channel in the first few samples: none to come.
+                self.rapl_misses += 1;
+                if self.rapl_misses >= RAPL_TRIES {
+                    self.rapl = None;
+                }
             } else {
                 self.rapl_seen = true;
                 snap.cpu.power = self.rapl_meter.update(&readings).map(|(watts, packages)| CpuPower { watts, packages, source: SOURCE_WINDOWS });
@@ -1131,16 +1142,22 @@ mod tests {
     }
 
     /// Where the processor driver has an energy meter (Windows 11, RAPL), the second sample has a
-    /// plausible package power from it; elsewhere the query is dropped. Prints what this machine
-    /// reports (`--nocapture`).
+    /// plausible package power from it; elsewhere the query is dropped after [`RAPL_TRIES`]
+    /// samples. Prints what this machine reports (`--nocapture`).
     #[test]
     fn cpu_package_power_where_windows_reports_it() {
         let mut c = Collector::new();
         let (first, _) = c.collect();
+        let seen_first = c.rapl_seen;
         std::thread::sleep(Duration::from_millis(500));
         let (s, _) = c.collect();
-        println!("meter {} power {:?}", c.rapl.is_some(), s.cpu.power);
-        if c.rapl.is_some() {
+        println!("meter {} power {:?}", c.rapl_seen, s.cpu.power);
+        if !c.rapl_seen {
+            for _ in 2..RAPL_TRIES {
+                c.collect();
+            }
+            assert!(c.rapl_seen || c.rapl.is_none(), "given up without a package channel");
+        } else if seen_first {
             assert!(first.cpu.power.is_none(), "no value from a single reading");
             let p = s.cpu.power.expect("a value from two readings");
             assert_eq!(p.source, crate::metrics::cpu_power::SOURCE_WINDOWS);

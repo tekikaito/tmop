@@ -113,7 +113,7 @@ fn dump(out: &mut dyn Write) -> io::Result<()> {
         }
         None => writeln!(out, "Power    CPU package not reported")?,
     }
-    writeln!(out, "Memory   {:5.1}%  {} / {} bytes",s.memory.used_pct, s.memory.total.saturating_sub(s.memory.available), s.memory.total)?;
+    writeln!(out, "Memory   {:5.1}%  {} / {} bytes", s.memory.used_pct, s.memory.total.saturating_sub(s.memory.available), s.memory.total)?;
     if !cfg!(windows) {
         writeln!(out, "Swap     {} / {} bytes  commit {} / {}", opt(s.memory.swap_used), opt(s.memory.swap_total), opt(s.memory.commit_used), opt(s.memory.commit_limit))?;
     }
