@@ -13,6 +13,7 @@ pub const SOURCES: Sources = Sources {
     thermal_hint: "No temperature source is supported on this system",
     sensor: "sensor",
     handles: "Open files",
+    hard_faults: None,
 };
 
 pub fn probe() -> Probe {

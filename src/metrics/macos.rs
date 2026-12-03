@@ -5,7 +5,7 @@
 //!   Macs report a static `hw.cpufrequency` / `hw.cpufrequency_max`; Apple Silicon has no public
 //!   clock, so the clock fields stay None.
 //! * Memory: `hw.memsize`, `host_statistics64(HOST_VM_INFO64)` counted like Activity Monitor,
-//!   `vm.swapusage`. No commit charge (None).
+//!   `vm.swapusage`. No commit charge (None). Page-ins: `pageins` of the same call, as a rate.
 //! * Disk: IOKit `IOBlockStorageDriver` "Statistics" (bytes and service time).
 //! * Network: `NET_RT_IFLIST2` sysctl (64-bit `if_data64` counters) over the up, physical
 //!   interfaces.
@@ -36,6 +36,10 @@ pub const SOURCES: Sources = Sources {
     thermal_hint: "macOS offers no public temperature sensors",
     sensor: "sensor",
     handles: "Open files",
+    hard_faults: Some(super::faults::FaultSource {
+        label: "Page-ins",
+        about: "Pages macOS read back from disk into memory because a program needed them (memory that was paged out, or the program's own files). Many at once mean memory is short. Pages per second, from pageins in vm_statistics64 (vm_stat's Pageins).",
+    }),
 };
 
 /// Clocks only on Intel Macs (`hw.cpufrequency`); no public temperature sensors.
@@ -422,6 +426,8 @@ pub struct Collector {
     page: u64,
     prev_cores: Vec<[u32; 4]>,
     prev_net: Option<NetMark>,
+    /// Pages read in (`pageins`), for their rate.
+    pageins: super::faults::CounterRate,
     prev_disk: Option<(Instant, HashMap<u64, DiskCounters>)>,
     /// The model of each disk listed, by registry entry ID.
     disk_models: HashMap<u64, String>,
@@ -452,6 +458,7 @@ impl Collector {
             page: if page == 0 { 4096 } else { page },
             prev_cores: Vec::new(),
             prev_net: None,
+            pageins: Default::default(),
             prev_disk: None,
             disk_models: HashMap::new(),
             keys: Keys::new(),
@@ -540,13 +547,15 @@ impl Collector {
         self.prev_cores = loads;
     }
 
-    fn memory(&self, snap: &mut Snapshot) {
+    fn memory(&mut self, snap: &mut Snapshot) {
         let mut vm = ffi::vm_statistics64::default();
         let mut count = ffi::HOST_VM_INFO64_REV1_COUNT;
         // SAFETY: vm is writable for `count` integers; the kernel lowers count to what it wrote.
         let kr = unsafe { ffi::host_statistics64(self.host.0, ffi::HOST_VM_INFO64, (&mut vm as *mut ffi::vm_statistics64).cast(), &mut count) };
         let total = self.mem_total;
         let mut m = MemorySample { total, ..Default::default() };
+        let pageins = (kr == ffi::KERN_SUCCESS).then_some(vm.pageins);
+        m.hard_faults = self.pageins.update(Instant::now(), pageins).map(|r| r as f32);
         if kr == ffi::KERN_SUCCESS && total > 0 {
             let v = VmCounts {
                 free: vm.free_count as u64,

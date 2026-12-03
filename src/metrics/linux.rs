@@ -3,7 +3,7 @@
 //!
 //! * CPU: `/proc/stat` (`cpu`, `cpuN`); clocks from cpufreq (`scaling_cur_freq`, `cpuinfo_max_freq`,
 //!   `base_frequency` / `amd_pstate_nominal_freq`), else `/proc/cpuinfo` "cpu MHz" (static).
-//! * Memory: `/proc/meminfo`. Disk: `/proc/diskstats`, whole physical disks (`/sys/block`).
+//! * Memory: `/proc/meminfo`; hard faults: `pgmajfault` in `/proc/vmstat`. Disk: `/proc/diskstats`, whole physical disks (`/sys/block`).
 //! * Network: `/sys/class/net/<if>/statistics`, up interfaces backed by a device.
 //! * GPU: amdgpu sysfs (`gpu_busy_percent`, `mem_info_vram_used`), Intel i915 / xe DRM client
 //!   stats in `/proc/<pid>/fdinfo` ([`super::drm_clients`], which also gives the Processes
@@ -35,6 +35,10 @@ pub const SOURCES: Sources = Sources {
     thermal_hint: "Load the k10temp or coretemp module (lm-sensors) for a CPU temperature",
     sensor: "hwmon",
     handles: "Open files",
+    hard_faults: Some(super::faults::FaultSource {
+        label: "Hard faults",
+        about: "A hard fault is a page a program needed that was not in memory, so Linux had to read it back from disk (swap or the program's own files). Many at once mean memory is short. Major faults per second, from pgmajfault in /proc/vmstat.",
+    }),
 };
 
 const CPU_DIR: &str = "/sys/devices/system/cpu";
@@ -155,6 +159,8 @@ pub struct Collector {
     /// (Intel and amdgpu).
     drm: super::drm_clients::DrmClients,
     procs: Enumerator,
+    /// Major faults (`pgmajfault`), for their rate.
+    majfault: super::faults::CounterRate,
 }
 
 /// A card's id: its DRM directory name (`card0`).
@@ -192,6 +198,7 @@ impl Collector {
             nvidia_last: None,
             drm: super::drm_clients::DrmClients::new("/"),
             procs: Enumerator::new(),
+            majfault: Default::default(),
         }
     }
 
@@ -204,6 +211,8 @@ impl Collector {
             Some(m) => snap.memory = m,
             None => snap.errors.push("/proc/meminfo unreadable".into()),
         }
+        let majfault = read("/proc/vmstat").and_then(|v| super::faults::vmstat_pgmajfault(&v));
+        snap.memory.hard_faults = self.majfault.update(Instant::now(), majfault).map(|r| r as f32);
         self.disk(&mut snap);
         self.network(&mut snap);
         let drm = self.drm.read(Instant::now());
