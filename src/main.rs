@@ -106,6 +106,13 @@ fn dump(out: &mut dyn Write) -> io::Result<()> {
         let diag: String = s.cpu.diag.iter().map(|(k, v)| format!("  {k} {v}")).collect();
         writeln!(out, "Clock    base {} MHz  max {}  boost {}  live {}{diag}", opt(s.cpu.base_mhz), opt(s.cpu.max_mhz), opt(s.cpu.boost_mhz), s.cpu.clock_live)?;
     }
+    match &s.cpu.power {
+        Some(p) => {
+            let packages: String = p.packages.iter().map(|(n, w)| format!("  package {n} {w:.1} W")).collect();
+            writeln!(out, "Power    CPU package {:.1} W{packages}  [{}]", p.watts, p.source)?;
+        }
+        None => writeln!(out, "Power    CPU package not reported")?,
+    }
     writeln!(out, "Memory   {:5.1}%  {} / {} bytes", s.memory.used_pct, s.memory.total.saturating_sub(s.memory.available), s.memory.total)?;
     if !cfg!(windows) {
         writeln!(out, "Swap     {} / {} bytes  commit {} / {}", opt(s.memory.swap_used), opt(s.memory.swap_total), opt(s.memory.commit_used), opt(s.memory.commit_limit))?;

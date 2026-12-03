@@ -1,4 +1,4 @@
-//! Power & Freq page: clocks, battery and the active power plan.
+//! Power & Freq page: clocks, CPU package power, battery and the active power plan.
 
 use super::hardware::Iso;
 use super::kit::{empty_state, hsplit, section_card, stat_tile, vsplit, StatTile};
@@ -6,6 +6,7 @@ use super::pro_pages::{fmt_span, list_row, page_layout, swatch_legend, tile_rect
 use super::theme::{self, with_alpha};
 use super::widgets::{self, draw_graph, tracked_text, Graph, GraphLine, Icon, ScrollArea029 as _};
 use super::{App, FrameData};
+use crate::metrics::cpu_power::{CpuPower, SOURCE_HWINFO, SOURCE_POWERCAP, SOURCE_WINDOWS};
 use crate::metrics::Series;
 use crate::platform::Os;
 use crate::pro::power::{Battery, PowerInfo};
@@ -63,7 +64,7 @@ impl App {
         ));
         let (_, tiles_h) = tile_rects(area, tiles.len(), TILE_W);
         // A window too low for the cards scrolls instead of squeezing them to nothing.
-        let content_h = area.height().max(min_content_height(tiles_h, clocks));
+        let content_h = area.height().max(min_content_height(tiles_h, clocks, fd.hist.has_cpu_power()));
         ui.scope_builder(egui::UiBuilder::new().max_rect(area).id_salt("power-scroll"), |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
                 let (area, _) = ui.allocate_exact_size(vec2(area.width(), content_h), Sense::hover());
@@ -100,10 +101,19 @@ impl App {
         // Clock history and per-core clocks, then policy and plans.
         let rest = Rect::from_min_max(pos2(area.left(), area.top() + tiles_h + 14.0), area.max);
         let low_h = (rest.height() * 0.45).clamp(LOW_MIN_H, 300.0);
+        // The CPU package power (#216) where the system reports it: under the clock history, on
+        // the same time axis, so a clock that drops with the power is easy to see.
+        let power = fd.hist.has_cpu_power();
         let low_row = if clocks {
             let rows = vsplit(rest, &[-1.0, low_h], 14.0);
             let mid = hsplit(rows[0], &[3.0, 2.0], 14.0);
-            self.clock_history(ui, mid[0], fd, base);
+            if power {
+                let left = vsplit(mid[0], &[-1.0, -1.0], 14.0);
+                self.clock_history(ui, left[0], fd, base);
+                cpu_power_card(ui, left[1], fd, self.settings.graphs.smooth_curves);
+            } else {
+                self.clock_history(ui, mid[0], fd, base);
+            }
             let n = fd.smooth.per_core_mhz.len();
             // Without a reported maximum the bars scale to the fastest core seen.
             let scale = bar_scale(max, &fd.smooth.per_core_mhz);
@@ -122,6 +132,10 @@ impl App {
                 Some(scale) if n > 0 => self.core_bars(ui, content, fd, scale),
                 _ => empty_state(&p, content, &pal, "This system does not report per-core clocks"),
             }
+            rows[1]
+        } else if power {
+            let rows = vsplit(rest, &[-1.0, low_h], 14.0);
+            cpu_power_card(ui, rows[0], fd, self.settings.graphs.smooth_curves);
             rows[1]
         } else {
             Rect::from_min_size(rest.min, vec2(rest.width(), low_h))
@@ -308,10 +322,89 @@ impl App {
 const MID_MIN_H: f32 = 170.0;
 const LOW_MIN_H: f32 = 262.0;
 
+/// Least height of the CPU package power card.
+const POWER_MIN_H: f32 = 150.0;
+
 /// The page height that fits all cards: the tiles, then the clock row (where the OS has clocks)
+/// with the CPU package power card under the clock history (where the system reports the power),
 /// and the policy row, with the 14 px gaps.
-fn min_content_height(tiles_h: f32, clocks: bool) -> f32 {
-    tiles_h + 14.0 + if clocks { MID_MIN_H + 14.0 } else { 0.0 } + LOW_MIN_H
+fn min_content_height(tiles_h: f32, clocks: bool, power: bool) -> f32 {
+    let mid = match (clocks, power) {
+        // The clock history and the power card share the left column half and half.
+        (true, true) => 2.0 * POWER_MIN_H + 14.0 + 14.0,
+        (true, false) => MID_MIN_H + 14.0,
+        (false, true) => POWER_MIN_H + 14.0,
+        (false, false) => 0.0,
+    };
+    tiles_h + 14.0 + mid + LOW_MIN_H
+}
+
+/// The "CPU package power" card: watts over the history, on the clock history's time axis, with
+/// where the figure comes from. Drawn only where the history has a reading.
+fn cpu_power_card(ui: &egui::Ui, rect: Rect, fd: &FrameData<'_>, smooth: bool) {
+    let pal = fd.pal;
+    let p = ui.painter().clone();
+    let series = &fd.hist.cpu_power;
+    let n = series.values.len();
+    let now = fd.snap.cpu.power.as_ref();
+    let right = now.map_or_else(|| "\u{2014}".to_string(), |w| format!("{:.1} W", w.watts));
+    let content = section_card(&p, rect, &pal, "CPU package power", &right);
+    ui.interact(rect, ui.scope_id().with("cpu-power-card"), Sense::hover()).on_hover_text(power_tooltip(now));
+    let graph = Rect::from_min_max(pos2(content.left() + 38.0, content.top() + 4.0), pos2(content.right(), content.bottom() - 28.0));
+    if n < 2 || graph.height() < 20.0 {
+        empty_state(&p, content, &pal, "Collecting samples\u{2026}");
+        return;
+    }
+    let hi = series.max().max(10.0);
+    let step = power_step(hi);
+    let top = widgets::eased(ui.ctx(), "cpu-power-top", (hi / step).ceil() * step);
+    let lines = (top / step).round().max(1.0) as usize;
+    for k in 0..=lines {
+        let y = graph.bottom() - graph.height() * (k as f32 * step / top).min(1.0);
+        if k > 0 {
+            p.hline(graph.x_range(), y, egui::Stroke::new(1.0_f32, pal.grid));
+        }
+        p.text(pos2(graph.left() - 8.0, y), Align2::RIGHT_CENTER, format!("{:.0}", k as f32 * step), theme::mono(10.0), pal.text_faint);
+    }
+    let color = fd.metric("cpu");
+    let mut g = Graph::new(vec![GraphLine { series, color, range: (0.0, top) }]);
+    g.regions = 1;
+    // The clock history's scale, so both cards line up in time.
+    g.px_per_update = graph.width() / (series.capacity.max(n).max(2) - 1) as f32;
+    g.bloom = 0.0;
+    g.markers = false;
+    g.smooth = smooth;
+    g.line_width = 1.8;
+    g.fill = 0.12;
+    (g.phase, g.glide) = (fd.phase, fd.glide);
+    g.clock = fd.hist.sample_clock();
+    draw_graph(&p, graph, &g);
+    let packages = now.filter(|w| w.packages.len() > 1).map(|w| w.packages.iter().map(|(k, v)| format!("CPU {k} {v:.1} W")).collect::<Vec<_>>().join(" \u{b7} "));
+    let label = packages.unwrap_or_else(|| "Package (W)".to_string());
+    swatch_legend(&p, &pal, pos2(graph.left(), content.bottom() - 8.0), &[(label.as_str(), Swatch::Line(color))]);
+    if let Some(w) = now {
+        let source = format!("Source: {}", w.source);
+        let room = graph.width() - widgets::text_width(&p, &label, theme::ui(12.0)) - 60.0;
+        if room > 80.0 {
+            widgets::text_fit(&p, pos2(graph.right(), content.bottom() - 8.0), Align2::RIGHT_CENTER, &source, theme::ui(11.0), pal.text_faint, room);
+        }
+    }
+}
+
+/// The gridline step of the power axis: 2 to 5 lines up to `hi` watts.
+fn power_step(hi: f32) -> f32 {
+    [5.0, 10.0, 20.0, 25.0, 50.0, 100.0, 200.0, 250.0, 500.0].into_iter().find(|s| hi / s <= 5.0).unwrap_or(1000.0)
+}
+
+/// What the power card says on hover: what the figure is and who reports it.
+fn power_tooltip(now: Option<&CpuPower>) -> String {
+    let by = match now.map(|w| w.source) {
+        Some(SOURCE_WINDOWS) => "as Windows' processor driver reports it",
+        Some(SOURCE_POWERCAP) => "as the Linux kernel reports it (powercap)",
+        Some(SOURCE_HWINFO) => "as HWiNFO reports it",
+        _ => "as the system reports it",
+    };
+    format!("The power the CPU package draws: the processor's own estimate (RAPL), {by}. Not measured at the wall or the power supply.")
 }
 
 /// The "Fastest core" tile's sub line. A base clock of 0 is "not reported", never "0.00 GHz".
@@ -443,7 +536,44 @@ mod tests {
         assert_eq!(bar_scale(0.0, &[0.0, 0.0]), None);
         assert_eq!(bar_scale(0.0, &[2100.0, 2400.0]), Some(2400.0));
         assert_eq!(bar_scale(3000.0, &[2100.0]), Some(3000.0));
-        assert!(min_content_height(205.0, true) > min_content_height(205.0, false));
+        assert!(min_content_height(205.0, true, false) > min_content_height(205.0, false, false));
+        assert!(min_content_height(205.0, true, true) > min_content_height(205.0, true, false), "room for the power card");
+        assert!(min_content_height(205.0, false, true) > min_content_height(205.0, false, false));
+    }
+
+    #[test]
+    fn power_axis_and_tooltip() {
+        assert_eq!([4.0, 10.0, 24.9, 34.6, 88.0, 120.0, 230.0, 480.0, 900.0, 4000.0].map(power_step), [5.0, 5.0, 5.0, 10.0, 20.0, 25.0, 50.0, 100.0, 200.0, 1000.0]);
+        let w = |source| CpuPower { watts: 30.0, packages: vec![(0, 30.0)], source };
+        assert!(power_tooltip(Some(&w(SOURCE_WINDOWS))).contains("Windows' processor driver"));
+        assert!(power_tooltip(Some(&w(SOURCE_POWERCAP))).contains("Linux kernel"));
+        assert!(power_tooltip(Some(&w(SOURCE_HWINFO))).contains("HWiNFO"));
+        assert!(power_tooltip(None).contains("RAPL"));
+    }
+
+    /// The card draws headless with no samples, with gaps, one package and two.
+    #[test]
+    fn cpu_power_card_draws() {
+        use crate::metrics::{History, Snapshot};
+        let ctx = egui::Context::default();
+        let pal = theme::DARK;
+        pal.apply(&ctx);
+        theme::install_fonts(&ctx, None);
+        let smooth = super::super::Smooth::default();
+        let mut hist = History::new(32);
+        let mut snap = Snapshot::default();
+        for i in 0..12 {
+            snap.cpu.power = (i % 5 != 2).then(|| CpuPower { watts: 20.0 + i as f32, packages: if i > 8 { vec![(0, 10.0), (1, 10.0 + i as f32)] } else { vec![(0, 20.0 + i as f32)] }, source: SOURCE_WINDOWS });
+            hist.push(&snap);
+            for (w, h) in [(560.0, 150.0), (300.0, 60.0)] {
+                let fd = FrameData { snap: &snap, hist: &hist, rows: &[], smooth: &smooth, pal, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+                ctx.run_ui(egui::RawInput::default(), |root| {
+                    egui::CentralPanel::default().show(root, |ui| cpu_power_card(ui, Rect::from_min_size(pos2(10.0, 10.0), vec2(w, h)), &fd, i % 2 == 0));
+                })
+                .drop_without_applying_deltas();
+            }
+        }
+        assert!(hist.has_cpu_power());
     }
 
     #[test]

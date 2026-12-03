@@ -26,10 +26,13 @@
 //! * Thermal: PDH `\Thermal Zone Information(*)\Temperature` (ACPI firmware zones, Kelvin); CPU
 //!   temperature from the PawnIO driver when switched on in Settings ([`pawnio`]), else from
 //!   HWiNFO's shared memory ([`hwinfo`]).
+//! * CPU package power: PDH `\Energy Meter(RAPL_Package*_PKG)\Energy` and `\Time` (Windows 11's
+//!   processor driver), else HWiNFO's "CPU Package Power" ([`cpu_power`]).
 //! * Processes: `NtQuerySystemInformation(SystemProcessInformation)`.
 
 pub mod common;
 pub mod cost;
+pub mod cpu_power;
 pub mod drm_fdinfo;
 pub mod faults;
 pub mod hwinfo;
@@ -89,6 +92,8 @@ pub struct CpuSample {
     pub per_core_mhz: Vec<u32>,
     /// Brand string ("AMD Ryzen 7 ..."), empty when unknown.
     pub name: String,
+    /// Package power (#216), where the system reports it; see [`cpu_power`].
+    pub power: Option<cpu_power::CpuPower>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -533,6 +538,8 @@ pub struct History {
     pub clock_max: Series,
     /// Used physical memory in bytes.
     pub memory_bytes: Series,
+    /// CPU package power in watts (#216); a sample without a reading is NaN, a gap.
+    pub cpu_power: Series,
     /// Hard faults per second ([`MemorySample::hard_faults`]); NaN for a sample without a rate.
     pub hard_faults: Series,
     /// When each sample was taken, oldest first (#201). Every series above is pushed once per
@@ -748,6 +755,7 @@ impl History {
             clock: s(),
             clock_max: s(),
             memory_bytes: s(),
+            cpu_power: s(),
             hard_faults: s(),
             times: VecDeque::with_capacity(capacity),
             step: 0.0,
@@ -834,8 +842,15 @@ impl History {
         self.clock.push(snap.cpu.current_mhz.unwrap_or(0) as f32);
         self.clock_max.push(snap.cpu.per_core_mhz.iter().copied().max().unwrap_or(0) as f32);
         self.memory_bytes.push(snap.memory.total.saturating_sub(snap.memory.available) as f32);
+        self.cpu_power.push(snap.cpu.power.as_ref().map_or(f32::NAN, |p| p.watts));
         // No rate (the first sample, a reset) is a gap, not 0 and not a jump.
         self.hard_faults.push(snap.memory.hard_faults.unwrap_or(f32::NAN));
+    }
+
+    /// Whether the CPU package power was read at least once in the history: the power card shows
+    /// only then.
+    pub fn has_cpu_power(&self) -> bool {
+        self.cpu_power.values.iter().any(|w| w.is_finite())
     }
 
     pub fn resize(&mut self, capacity: usize) {
@@ -853,6 +868,7 @@ impl History {
             &mut self.clock,
             &mut self.clock_max,
             &mut self.memory_bytes,
+            &mut self.cpu_power,
             &mut self.hard_faults,
         ] {
             s.resize(capacity);
@@ -1093,6 +1109,22 @@ mod tests {
             h.push_at(&Snapshot::default(), *t, *iv);
         }
         h
+    }
+
+    /// No reading is a gap, not 0 W; the card shows once a reading is in the history.
+    #[test]
+    fn cpu_power_history_keeps_gaps() {
+        let mut h = History::new(4);
+        h.push(&Snapshot::default());
+        assert!(!h.has_cpu_power(), "no reading yet");
+        let mut s = Snapshot::default();
+        s.cpu.power = Some(cpu_power::CpuPower { watts: 42.5, packages: vec![(0, 42.5)], source: cpu_power::SOURCE_WINDOWS });
+        h.push(&s);
+        assert!(h.has_cpu_power());
+        assert!(h.cpu_power.values[0].is_nan() && h.cpu_power.last() == 42.5);
+        assert_eq!(h.cpu_power.values.len(), h.times.len(), "placed by the sample times");
+        h.resize(1);
+        assert_eq!(h.cpu_power.values.len(), 2, "resized with the others (at least 2)");
     }
 
     #[test]
