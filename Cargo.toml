@@ -26,7 +26,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # glow only, no wgpu. In 0.37 the clipboard and links (Context::open_url) support that eframe 0.29 always
 # had are features of their own; system_fonts stays off, TMOP loads its fonts itself.
 eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "glow", "clipboard", "links"] }
-egui_extras = { version = "0.37.0", default-features = false }
+egui_extras = { version = "0.38.0", default-features = false }
 png = "0.18"
 # Checks an installed font parses before egui gets it (egui panics on one it cannot parse).
 ab_glyph = "0.2"
