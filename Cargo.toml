@@ -108,7 +108,7 @@ libc = "0.2"
 # wgpu crates to Cargo.lock through weak `egui-wgpu?/...` features, cargo#10801). They make
 # `with_app_id` reach Wayland and X11 window types work; winit itself already has both backends.
 [target.'cfg(target_os = "linux")'.dependencies]
-egui-winit = { version = "0.37.0", default-features = false, features = ["x11", "wayland"] }
+egui-winit = { version = "0.38.0", default-features = false, features = ["x11", "wayland"] }
 # The OpenGL backends for the window, for the same reason: eframe's glow feature gives glutin only
 # EGL (and WGL), and its x11/wayland features are what add the rest. Without `wayland` glutin cannot
 # make an EGL surface for a Wayland window ("provided native window is not supported", #224); without
