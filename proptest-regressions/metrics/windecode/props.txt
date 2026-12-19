@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5bed986b1362a5f9e4e8e4dc309fb4c8e3b0ed0db7ac6d9657bb6a2b632b7aab # shrinks to idle = 0.0, read = 0.0, pct = 0.0, size = 0, zones = [1e300]
+cc 5bed986b1362a5f9e4e8e4dc309fb4c8e3b0ed0db7ac6d9657bb6a2b632b7aab # shrinks to status = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], perf = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 146, 89, 138, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 130, 173, 72, 85, 246, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 76, 119, 81, 166, 21, 208, 234, 176, 0, 0, 0, 0, 0, 0, 0, 128, 228, 31, 67, 76, 126, 0, 0, 0, 91, 240, 58, 0, 232, 219, 41, 121]
+cc 5178c1a51eaca4a3bc22bdcf759e70fada986ab52426b4ae439ef0cc59217fe3 # shrinks to items = [("pid_0_luid_0x00000000_0x00000002_phys_0_eng_0_engtype_3D", 1e300), ("pid_0_luid_0x00000000_0x00000002_phys_0_eng_0_engtype_3D", 78.25744610476505)]
+cc 4c04fceb14d45479140e2c614cc3be9952c4ac8b666234fbff29325adf6cab3e # shrinks to items = [("pid_0_luid_0x00000000_0x00000000_phys_0_eng_0_engtype_3D", -inf)]

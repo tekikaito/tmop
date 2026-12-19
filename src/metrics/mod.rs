@@ -51,6 +51,8 @@ pub mod mac_parse;
 #[cfg(test)]
 pub(crate) mod props;
 pub mod sample_time;
+/// The decoding half of the Windows readers: bytes in, values out, no system call (#244).
+pub mod windecode;
 
 #[cfg_attr(windows, path = "win.rs")]
 #[cfg_attr(target_os = "linux", path = "linux.rs")]

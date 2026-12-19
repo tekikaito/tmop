@@ -238,6 +238,49 @@ text in the same commit.
 cargo test --locked --lib -- metrics::reading dump:: pro::recorder pro::power alerts:: ui::processes::props   # the readings
 ```
 
+## Reader fixtures
+
+A reader is split in two (#244): the system call, which stays in the OS-specific file, and a pure
+decoder that turns what the call returned (bytes, a structure, text) into TMOP's values, with no
+system call and no `unsafe`. The decoder is tested on input captured from a real machine, on
+hand-written input for hardware that machine lacks, and on generated and truncated input.
+
+| Reader | Decoder | Captured input |
+|---|---|---|
+| Windows: PDH counters (GPU engines and memory, disks, processors, energy meter, page file, thermal zones), processor times and clocks, memory, disk counters, volume extents, disk model, network table, GPU temperature | `src/metrics/windecode.rs` | `tests/fixtures/windows/*.bin`, Windows 11 (see the README there); thermal zones, an Intel GPU, processor groups and a SATA disk hand-written in the tests |
+| Windows: the process list (`SystemProcessInformation`) | `src/process/windecode.rs` | `tests/fixtures/windows/system_process_information.bin`; a suspended process hand-written |
+| Linux: `/proc` and `/sys` files | `src/metrics/procfs.rs`, `src/process/procfs.rs`, `src/metrics/drm_fdinfo.rs` | text in the tests |
+| macOS: mach CPU ticks, `vm_statistics64`, route messages, IOKit disk and GPU statistics, sysctl values, plists | `src/metrics/mac_parse.rs`, `src/pro/plist.rs` | values and text in the tests |
+
+A captured file holds no personal data: user and machine names, serial numbers, hardware
+addresses, paths with a user name and the names of the user's programs are replaced by neutral
+values of the same shape, and the fixture's README says what was changed. Input written by hand
+says so in its test's comment.
+
+Rule 53, written out at the top of `src/metrics/windecode.rs`: a decoder given input that is
+not what the system would write (cut short, a count or pointer past the end, NaN, infinite,
+negative or too large values) gives no reading or leaves the item out; it never panics, never
+overflows and never makes the bad value into 0 or a figure outside its range.
+`metrics::windecode::props` and `process::windecode::props` check it with generated input,
+`every_capture_cut_short` with each captured buffer cut at many lengths. The decoders deny
+`unsafe` code, so there is nothing for Miri to check in them; only the system calls use `unsafe`.
+
+On Windows, `decoders_read_what_the_typed_structures_read` decodes this machine's live buffers
+and compares with what the `windows` crate's typed structures read, and `the_offsets_are_the_sdks`
+checks the metrics decoders' offsets against those structures. The process list has no such
+structure in the `windows` crate: `the_decoder_reads_the_live_buffer_as_the_typed_walk_did` and
+`the_offsets_are_the_structures` compare it with a `SYSTEM_PROCESS_INFORMATION` declared by hand
+in the tests (the reader's declaration from before #244), not with the SDK.
+
+The captured files must not describe the machine beyond what the tests need; the capture tests
+scrub them (`windecode::fixture::scrub_*`: neutral strings and model figures, time stamps moved
+to 2020-01-01) and `fixtures_hold_no_machine_data` checks the result. How to capture the files
+again: `tests/fixtures/README.md`.
+
+```sh
+cargo test --locked --lib -- windecode   # the decoders, their fixtures and rule 53
+```
+
 ## Measuring coverage
 
 CI measures it (`.github/workflows/coverage.yml`): the same tests as `cargo test --locked`, on

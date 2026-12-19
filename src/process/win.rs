@@ -76,71 +76,6 @@ fn windowed_pids() -> HashMap<u32, bool> {
     map
 }
 
-/// x64 SYSTEM_THREAD_INFORMATION is 80 bytes; ThreadState at +68, WaitReason at +72.
-const THREAD_INFO_SIZE: usize = 80;
-
-/// True when every thread is waiting with the Suspended wait reason.
-fn all_threads_suspended(buf: &[u8], first_thread: usize, n: usize) -> bool {
-    if n == 0 {
-        return false;
-    }
-    for i in 0..n {
-        let o = first_thread + i * THREAD_INFO_SIZE;
-        if o + THREAD_INFO_SIZE > buf.len() {
-            return false;
-        }
-        let u = |off: usize| u32::from_ne_bytes([buf[o + off], buf[o + off + 1], buf[o + off + 2], buf[o + off + 3]]);
-        if u(68) != 5 || u(72) != 5 {
-            return false;
-        }
-    }
-    true
-}
-
-/// x64 SYSTEM_PROCESS_INFORMATION (fixed part, 256 bytes).
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct SystemProcessInformation {
-    next_entry_offset: u32,
-    number_of_threads: u32,
-    working_set_private_size: i64,
-    hard_fault_count: u32,
-    number_of_threads_high_watermark: u32,
-    cycle_time: u64,
-    create_time: i64,
-    user_time: i64,
-    kernel_time: i64,
-    image_name_length: u16,
-    image_name_maximum_length: u16,
-    image_name_buffer: *const u16,
-    base_priority: i32,
-    unique_process_id: usize,
-    inherited_from_unique_process_id: usize,
-    handle_count: u32,
-    session_id: u32,
-    unique_process_key: usize,
-    peak_virtual_size: usize,
-    virtual_size: usize,
-    page_fault_count: u32,
-    peak_working_set_size: usize,
-    working_set_size: usize,
-    quota_peak_paged_pool_usage: usize,
-    quota_paged_pool_usage: usize,
-    quota_peak_non_paged_pool_usage: usize,
-    quota_non_paged_pool_usage: usize,
-    pagefile_usage: usize,
-    peak_pagefile_usage: usize,
-    private_page_count: usize,
-    read_operation_count: i64,
-    write_operation_count: i64,
-    other_operation_count: i64,
-    read_transfer_count: i64,
-    write_transfer_count: i64,
-    other_transfer_count: i64,
-}
-
-const _: () = assert!(std::mem::size_of::<SystemProcessInformation>() == 256);
-
 #[derive(Clone, Copy)]
 struct Prev {
     create_time: i64,
@@ -186,38 +121,14 @@ impl Enumerator {
         let mut rows = Vec::with_capacity(512);
         let mut next_prev = HashMap::with_capacity(512);
         let mut totals = Totals { processes: 0, threads: 0, handles: 0 };
-        let mut offset = 0usize;
-        let mut guard = 0;
         let efficiency = super::efficiency_marks();
         let windowed = windowed_pids();
         // Per-process network bytes only while the counting session runs (not elevated: none).
         let net_on = super::netio::state() == super::netio::State::Running;
         let net_totals = super::netio::totals();
-        loop {
-            guard += 1;
-            if guard > 100_000 || offset + std::mem::size_of::<SystemProcessInformation>() > buf.len() {
-                break;
-            }
-            // SAFETY: bounds checked above; read_unaligned tolerates any alignment.
-            let spi: SystemProcessInformation = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(offset).cast()) };
-            let pid = spi.unique_process_id as u32;
-            let name = if spi.image_name_buffer.is_null() || spi.image_name_length == 0 {
-                if pid == 0 { "System Idle Process".to_string() } else { format!("Process {pid}") }
-            } else {
-                // The name buffer points into `buf`.
-                let len = (spi.image_name_length / 2) as usize;
-                let start = spi.image_name_buffer as usize;
-                let base = buf.as_ptr() as usize;
-                if start >= base && start + len * 2 <= base + buf.len() {
-                    let s = unsafe { std::slice::from_raw_parts(spi.image_name_buffer, len) };
-                    String::from_utf16_lossy(s)
-                } else {
-                    format!("Process {pid}")
-                }
-            };
-            let cpu_time = (spi.user_time.max(0) + spi.kernel_time.max(0)) as u64;
-            let read = (spi.read_transfer_count.max(0) + spi.other_transfer_count.max(0) / 2) as u64;
-            let write = (spi.write_transfer_count.max(0) + spi.other_transfer_count.max(0) / 2) as u64;
+        for spi in super::windecode::decode_processes(&buf, buf.as_ptr() as usize) {
+            let pid = spi.pid;
+            let (cpu_time, read, write) = (spi.cpu_time, spi.read, spi.write);
             let net = net_totals.get(&pid).copied().unwrap_or_default();
             // The last reading of the same process (a reused PID is another process); a process
             // not in the last enumeration started since, its counters from 0 (rule 46).
@@ -230,19 +141,18 @@ impl Enumerator {
             let net_send_bps = super::counter_rate(p.map(|p| p.net.sent), net.sent, elapsed_s).filter(|_| net_on);
             let net_recv_bps = super::counter_rate(p.map(|p| p.net.received), net.received, elapsed_s).filter(|_| net_on);
             next_prev.insert(pid, Prev { create_time: spi.create_time, cpu_time, read, write, net });
-            let threads_at = offset + std::mem::size_of::<SystemProcessInformation>();
-            let suspended = pid > 4 && all_threads_suspended(&buf, threads_at, spi.number_of_threads as usize);
+            let suspended = spi.suspended;
             let hung = windowed.get(&pid).copied().unwrap_or(false);
             totals.processes += 1;
-            totals.threads += spi.number_of_threads as usize;
-            totals.handles += spi.handle_count as usize;
+            totals.threads += spi.threads as usize;
+            totals.handles += spi.handles as usize;
             let key = (pid, spi.create_time);
             let descriptions = &mut self.descriptions;
             let id = self.identity_cache.entry(key).or_insert_with(|| resolve_identity(pid, descriptions)).clone();
             rows.push(ProcessRow {
                 pid,
-                parent_pid: spi.inherited_from_unique_process_id as u32,
-                name,
+                parent_pid: spi.parent_pid,
+                name: spi.name,
                 user: id.user,
                 path: id.path,
                 command_line: id.command_line,
@@ -254,16 +164,16 @@ impl Enumerator {
                 net_send_bps,
                 net_recv_bps,
                 // NtQuerySystemInformation reports these for every process, protected ones too.
-                peak_working_set: Some(spi.peak_working_set_size as u64),
-                page_faults: Some(spi.page_fault_count),
-                threads: Some(spi.number_of_threads),
-                handles: Some(spi.handle_count),
+                peak_working_set: Some(spi.peak_working_set),
+                page_faults: Some(spi.page_faults),
+                threads: Some(spi.threads),
+                handles: Some(spi.handles),
                 session_id: spi.session_id,
                 base_priority: spi.base_priority,
                 priority: None,
-                private_working_set: Some(spi.working_set_private_size.max(0) as u64),
-                working_set: Some(spi.working_set_size as u64),
-                commit: Some(spi.pagefile_usage as u64),
+                private_working_set: Some(spi.private_working_set),
+                working_set: Some(spi.working_set),
+                commit: Some(spi.commit),
                 cpu_pct,
                 cpu_time: Some(cpu_time),
                 io_bps: read_bps.zip(write_bps).map(|(r, w)| r + w),
@@ -276,10 +186,6 @@ impl Enumerator {
                 // Set by the sampler from the CPU package power (#226).
                 power_w: None,
             });
-            if spi.next_entry_offset == 0 {
-                break;
-            }
-            offset += spi.next_entry_offset as usize;
         }
         // Forget identities of exited processes.
         self.identity_cache.retain(|k, _| next_prev.get(&k.0).map(|p| p.create_time == k.1).unwrap_or(false));
@@ -824,5 +730,73 @@ pub(super) mod tests {
                 assert!(left.is_empty(), "a failed dump leaves no file: {left:?}");
             }
         }
+    }
+
+    /// The process list decoder reads what the typed `SYSTEM_PROCESS_INFORMATION` read before #244,
+    /// on this machine's own buffer: pids, names, counters and thread totals of every record.
+    #[test]
+    fn the_decoder_reads_the_live_buffer_as_the_typed_walk_did() {
+        let buf = query_system_information(SYSTEM_PROCESS_INFORMATION_CLASS, 1 << 20).unwrap();
+        let typed = super::super::windecode::tests::typed_walk(&buf);
+        let decoded: Vec<_> = super::super::windecode::decode_processes(&buf, buf.as_ptr() as usize).collect();
+        assert!(decoded.len() > 20, "{} processes", decoded.len());
+        assert_eq!(decoded, typed);
+    }
+
+    /// Writes a trimmed process list of this machine as a fixture (#244). Not run by `cargo test`;
+    /// to capture again (Windows, not elevated):
+    ///
+    /// ```sh
+    /// TMOP_CAPTURE_FIXTURES=tests/fixtures/windows cargo test --lib -- --ignored --exact process::win::tests::capture_process_fixture
+    /// ```
+    ///
+    /// The first records as the system wrote them, up to one ending the chain; the image names of
+    /// programs that are not part of Windows replaced by `appNN.exe`, the threads' start addresses
+    /// zeroed. Read the file before committing it.
+    #[test]
+    #[ignore = "writes a fixture file; run by hand to capture it again"]
+    fn capture_process_fixture() {
+        use super::super::windecode::{decode_processes, IMAGE_NAME_BUFFER, IMAGE_NAME_LENGTH, NEXT_ENTRY_OFFSET};
+        const KEEP: usize = 40;
+        let dir = std::path::PathBuf::from(std::env::var("TMOP_CAPTURE_FIXTURES").expect("TMOP_CAPTURE_FIXTURES names the output folder"));
+        let buf = query_system_information(SYSTEM_PROCESS_INFORMATION_CLASS, 1 << 20).unwrap();
+        let base = buf.as_ptr() as usize;
+        let all: Vec<_> = decode_processes(&buf, base).collect();
+        // The offsets of the first KEEP records.
+        let mut offsets = vec![0usize];
+        while offsets.len() < KEEP {
+            let at = *offsets.last().unwrap();
+            let next = crate::metrics::windecode::u32_at(&buf, at + NEXT_ENTRY_OFFSET).unwrap() as usize;
+            assert!(next != 0);
+            offsets.push(at + next);
+        }
+        let last = *offsets.last().unwrap();
+        let end = last + crate::metrics::windecode::u32_at(&buf, last).unwrap() as usize;
+        let mut out = buf[..end].to_vec();
+        out[last..last + 4].fill(0);
+        for (k, &at) in offsets.iter().enumerate() {
+            if crate::metrics::windecode::fixture::WINDOWS_PROGRAMS.contains(&all[k].name.as_str()) || all[k].name.starts_with("Process ") || all[k].pid == 0 {
+                continue;
+            }
+            let len = crate::metrics::windecode::u16_at(&out, at + IMAGE_NAME_LENGTH).unwrap() as usize;
+            let start = crate::metrics::windecode::u64_at(&out, at + IMAGE_NAME_BUFFER).unwrap() as usize - base;
+            let fake: Vec<u8> = format!("app{k:02}.exe").encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+            let n = fake.len().min(len);
+            out[start..start + len].fill(0);
+            out[start..start + n].copy_from_slice(&fake[..n]);
+            out[at + IMAGE_NAME_LENGTH..at + IMAGE_NAME_LENGTH + 2].copy_from_slice(&(n as u16).to_le_bytes());
+        }
+        // Create times shifted to a neutral date, thread start addresses zeroed, name lengths made
+        // to match the (replaced) names.
+        crate::metrics::windecode::fixture::scrub_processes(&mut out);
+        let trimmed: Vec<_> = decode_processes(&out, base).collect();
+        assert_eq!(trimmed.len(), KEEP);
+        assert!(trimmed.iter().all(|r| !r.name.starts_with("Process ") || r.pid == 0), "a name outside the kept bytes");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("system_process_information.bin"), crate::metrics::windecode::fixture::write(base, 0, &out)).unwrap();
+        for r in &trimmed {
+            println!("{:>6} {:>6} {:<28} threads {:>4} suspended {}", r.pid, r.parent_pid, r.name, r.threads, r.suspended);
+        }
+        println!("{} bytes", out.len());
     }
 }

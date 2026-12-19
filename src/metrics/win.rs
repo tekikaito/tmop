@@ -1,7 +1,8 @@
 //! Windows metric collection.
 
-use super::clock::{clock_base, clock_mhz, perf_mhz};
-use super::common::{cpu_brand, deci_celsius, descriptor_text, disk_deltas, disk_firmware, disk_model, fold_adapters, fold_gpu, gpu_sources, gpu_thermal, merge_sensors, offer_hwinfo_temps, parse_luid, wddm_poll, group_disks, TempPoll, net_delta, pdh_disks, tick_delta_pct, volumes_storage, windows_drive, DiskCounters, DiskUse, EngineUse, GpuMemory, KnownAdapter, NetMark, Storage, Ticks};
+use super::clock::{clock_base, clock_mhz};
+use super::windecode::{self, adapter_memory, aggregate_gpu, per_core_perf_mhz, process_memory};
+use super::common::{cpu_brand, disk_deltas, fold_adapters, gpu_sources, gpu_thermal, merge_sensors, offer_hwinfo_temps, parse_luid, wddm_poll, group_disks, TempPoll, net_delta, pdh_disks, tick_delta_pct, volumes_storage, windows_drive, DiskCounters, DiskUse, EngineUse, GpuMemory, KnownAdapter, NetMark, Storage, Ticks};
 use super::nvml::Nvml;
 use super::*;
 use crate::process::{Enumerator, ProcessRow};
@@ -9,7 +10,6 @@ use std::collections::{HashMap, HashSet};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
-use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
     PdhGetFormattedCounterValue, PdhGetRawCounterArrayW, PdhOpenQueryW, PDH_FMT, PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_HCOUNTER, PDH_HQUERY, PDH_RAW_COUNTER_ITEM_W,
@@ -22,7 +22,6 @@ use windows::Win32::System::SystemInformation::{GetSystemInfo, GetTickCount64, G
 use windows::Win32::System::Threading::GetSystemTimes;
 
 const PDH_MORE_DATA: u32 = 0x8000_07D2;
-const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -147,64 +146,103 @@ impl Pdh {
     fn value(&self, key: &str) -> Option<f64> {
         let c = *self.counters.get(key)?;
         let mut v = PDH_FMT_COUNTERVALUE::default();
+        // SAFETY: writes the value struct passed.
         let st = unsafe { PdhGetFormattedCounterValue(c, FMT, None, &mut v) };
-        if st != 0 || v.CStatus > 1 {
-            return None;
-        }
-        Some(unsafe { v.Anonymous.doubleValue })
+        // SAFETY: PDH_FMT_DOUBLE fills the double of the union.
+        windecode::counter_value(st, v.CStatus, unsafe { v.Anonymous.doubleValue })
     }
 
-    fn array(&self, key: &str) -> Vec<(String, f64)> {
-        let Some(&c) = self.counters.get(key) else { return Vec::new() };
-        let mut size = 0u32;
-        let mut count = 0u32;
+    /// The buffer `PdhGetFormattedCounterArrayW` (`PDH_FMT_DOUBLE`) filled and its item count;
+    /// `None` when there is no such counter or the call fails.
+    fn fmt_buffer(&self, key: &str) -> Option<(Vec<u64>, usize)> {
+        let &c = self.counters.get(key)?;
+        let (mut size, mut count) = (0u32, 0u32);
+        // SAFETY: a size query without a buffer.
         let st = unsafe { PdhGetFormattedCounterArrayW(c, FMT, &mut size, &mut count, None) };
         if st != PDH_MORE_DATA || size == 0 {
-            return Vec::new();
+            return None;
         }
         // u64 backing keeps the item structs aligned.
         let mut buf = vec![0u64; (size as usize).div_ceil(8) + 1];
-        let items = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
-        let st = unsafe { PdhGetFormattedCounterArrayW(c, FMT, &mut size, &mut count, Some(items)) };
-        if st != 0 {
-            return Vec::new();
-        }
-        let mut out = Vec::with_capacity(count as usize);
-        for i in 0..count as usize {
-            let it = unsafe { &*items.add(i) };
-            if it.FmtValue.CStatus > 1 {
-                continue;
-            }
-            let name = unsafe { it.szName.to_string() }.unwrap_or_default();
-            out.push((name, unsafe { it.FmtValue.Anonymous.doubleValue }));
-        }
-        out
+        // SAFETY: the buffer holds at least `size` bytes, as PDH asked for.
+        let st = unsafe { PdhGetFormattedCounterArrayW(c, FMT, &mut size, &mut count, Some(buf.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>())) };
+        (st == 0).then_some((buf, count as usize))
     }
 
-    /// Each instance's raw first value (a counter's own integer, not scaled or averaged).
-    fn raw_array(&self, key: &str) -> Vec<(String, i64)> {
-        let Some(&c) = self.counters.get(key) else { return Vec::new() };
+    fn array(&self, key: &str) -> Vec<(String, f64)> {
+        self.fmt_buffer(key).map_or_else(Vec::new, |(buf, count)| windecode::decode_fmt_array(as_bytes(&buf), buf.as_ptr() as usize, count))
+    }
+
+    /// The buffer `PdhGetRawCounterArrayW` filled and its item count.
+    fn raw_buffer(&self, key: &str) -> Option<(Vec<u64>, usize)> {
+        let &c = self.counters.get(key)?;
         let (mut size, mut count) = (0u32, 0u32);
         // SAFETY: a size query without a buffer.
         let st = unsafe { PdhGetRawCounterArrayW(c, &mut size, &mut count, None) };
         if st != PDH_MORE_DATA || size == 0 {
-            return Vec::new();
+            return None;
         }
         // u64 backing keeps the item structs aligned.
         let mut buf = vec![0u64; (size as usize).div_ceil(8) + 1];
-        let items = buf.as_mut_ptr() as *mut PDH_RAW_COUNTER_ITEM_W;
-        // SAFETY: the buffer holds `size` bytes as PDH asked for.
-        if unsafe { PdhGetRawCounterArrayW(c, &mut size, &mut count, Some(items)) } != 0 {
-            return Vec::new();
-        }
-        (0..count as usize)
-            .filter_map(|i| {
-                // SAFETY: PDH wrote `count` items; the names point into the same buffer.
-                let it = unsafe { &*items.add(i) };
-                (it.RawValue.CStatus <= 1).then(|| (unsafe { it.szName.to_string() }.unwrap_or_default(), it.RawValue.FirstValue))
-            })
-            .collect()
+        // SAFETY: the buffer holds at least `size` bytes, as PDH asked for.
+        let st = unsafe { PdhGetRawCounterArrayW(c, &mut size, &mut count, Some(buf.as_mut_ptr().cast::<PDH_RAW_COUNTER_ITEM_W>())) };
+        (st == 0).then_some((buf, count as usize))
     }
+
+    /// Each instance's raw first value (a counter's own integer, not scaled or averaged).
+    fn raw_array(&self, key: &str) -> Vec<(String, i64)> {
+        self.raw_buffer(key).map_or_else(Vec::new, |(buf, count)| windecode::decode_raw_array(as_bytes(&buf), buf.as_ptr() as usize, count))
+    }
+}
+
+/// The bytes of a buffer a system call filled (kept as `u64`s for alignment).
+fn as_bytes(buf: &[u64]) -> &[u8] {
+    // SAFETY: any initialised u64 is readable as 8 bytes; the slice covers exactly `buf`.
+    unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), std::mem::size_of_val(buf)) }
+}
+
+/// `CallNtPowerInformation(ProcessorInformation)` for `logical` processors: the
+/// `PROCESSOR_POWER_INFORMATION` array as filled, `None` when the call fails.
+fn processor_power(logical: usize) -> Option<Vec<u64>> {
+    if logical == 0 {
+        return None;
+    }
+    // An entry is 24 bytes, so `len` is a whole number of u64s (which keep the entries aligned).
+    let len = windecode::PROCESSOR_POWER * logical;
+    let mut buf = vec![0u64; len / 8];
+    // SAFETY: the output buffer is writable for `len` bytes.
+    let st = unsafe { CallNtPowerInformation(ProcessorInformation, None, 0, Some(buf.as_mut_ptr().cast()), len as u32) };
+    (st.0 >= 0).then_some(buf)
+}
+
+/// `GlobalMemoryStatusEx`: the `MEMORYSTATUSEX` as filled, `None` when the call fails.
+fn memory_status() -> Option<[u64; windecode::MEMORY_STATUS / 8]> {
+    let mut m = [0u64; windecode::MEMORY_STATUS / 8];
+    // dwLength, the first u32 (little-endian), is the structure's size.
+    m[0] = windecode::MEMORY_STATUS as u64;
+    // SAFETY: the buffer is a MEMORYSTATUSEX in size and alignment, with its length set.
+    unsafe { GlobalMemoryStatusEx(m.as_mut_ptr().cast::<MEMORYSTATUSEX>()) }.ok()?;
+    Some(m)
+}
+
+/// `GetPerformanceInfo`: the `PERFORMANCE_INFORMATION` as filled, `None` when the call fails.
+fn performance_info() -> Option<[u64; windecode::PERFORMANCE_INFORMATION / 8]> {
+    use windows::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
+    let mut p = [0u64; windecode::PERFORMANCE_INFORMATION / 8];
+    // cb, the first u32 (little-endian), is the structure's size.
+    p[0] = windecode::PERFORMANCE_INFORMATION as u64;
+    // SAFETY: the buffer is a PERFORMANCE_INFORMATION in size and alignment, sized as cb says.
+    unsafe { GetPerformanceInfo(p.as_mut_ptr().cast::<PERFORMANCE_INFORMATION>(), windecode::PERFORMANCE_INFORMATION as u32) }.ok()?;
+    Some(p)
+}
+
+/// The bytes of a `MIB_IF_TABLE2`: its count and that many rows.
+///
+/// # Safety
+/// `table` must be a table `GetIfTable2` returned and not yet freed.
+unsafe fn if_table_bytes<'a>(table: *const MIB_IF_TABLE2) -> &'a [u8] {
+    let n = (*table).NumEntries as usize;
+    std::slice::from_raw_parts(table.cast::<u8>(), windecode::IF_TABLE_FIRST + n * windecode::IF_ROW)
 }
 
 impl Drop for Pdh {
@@ -215,33 +253,11 @@ impl Drop for Pdh {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct ProcessorPerformance {
-    idle: i64,
-    kernel: i64, // includes idle
-    user: i64,
-    dpc: i64,
-    interrupt: i64,
-    interrupt_count: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct ProcessorPowerInformation {
-    number: u32,
-    max_mhz: u32,
-    current_mhz: u32,
-    mhz_limit: u32,
-    max_idle_state: u32,
-    current_idle_state: u32,
-}
-
 pub struct Collector {
     seq: u64,
     logical: usize,
     prev_sys: Option<Ticks>,
-    prev_cores: Vec<ProcessorPerformance>,
+    prev_cores: Vec<Ticks>,
     prev_net: Option<NetMark<u64>>,
     pdh: Option<Pdh>,
     procs: Enumerator,
@@ -364,14 +380,20 @@ impl Drop for DiskIoctl {
     }
 }
 
-fn read_disk(h: windows::Win32::Foundation::HANDLE) -> Option<DiskCounters> {
-    use windows::Win32::System::Ioctl::{DISK_PERFORMANCE, IOCTL_DISK_PERFORMANCE};
+/// The `DISK_PERFORMANCE` reply of a disk (`IOCTL_DISK_PERFORMANCE`), as the structure's bytes.
+fn disk_performance(h: windows::Win32::Foundation::HANDLE) -> Option<[u64; windecode::DISK_PERFORMANCE / 8]> {
+    use windows::Win32::System::Ioctl::IOCTL_DISK_PERFORMANCE;
     use windows::Win32::System::IO::DeviceIoControl;
-    let mut d = DISK_PERFORMANCE::default();
+    // u64 backing keeps the structure aligned.
+    let mut d = [0u64; windecode::DISK_PERFORMANCE / 8];
     let mut ret = 0u32;
-    // SAFETY: the output buffer is the struct the control code fills.
-    unsafe { DeviceIoControl(h, IOCTL_DISK_PERFORMANCE, None, 0, Some(&mut d as *mut _ as *mut std::ffi::c_void), std::mem::size_of::<DISK_PERFORMANCE>() as u32, Some(&mut ret), None) }.ok()?;
-    Some(DiskCounters { read: d.BytesRead.max(0) as u64, written: d.BytesWritten.max(0) as u64, idle: d.IdleTime, query: d.QueryTime })
+    // SAFETY: the output buffer is writable for the structure's size, which the control code fills.
+    unsafe { DeviceIoControl(h, IOCTL_DISK_PERFORMANCE, None, 0, Some(d.as_mut_ptr().cast()), std::mem::size_of_val(&d) as u32, Some(&mut ret), None) }.ok()?;
+    Some(d)
+}
+
+fn read_disk(h: windows::Win32::Foundation::HANDLE) -> Option<DiskCounters> {
+    windecode::decode_disk_performance(as_bytes(&disk_performance(h)?))
 }
 
 /// The drive letters on each physical disk, as (disk number, "C: D:"): what PDH puts in its
@@ -407,9 +429,7 @@ fn disk_volumes() -> Vec<(u32, String)> {
         if !ok {
             continue;
         }
-        let count = (buf[0] as u32 as usize).min(EXTENTS);
-        for e in 0..count {
-            let disk = buf[1 + e * 3] as u32;
+        for disk in windecode::decode_volume_extents(as_bytes(&buf)) {
             let text = format!("{letter}:");
             match out.iter_mut().find(|(n, _)| *n == disk) {
                 Some((_, v)) if v.split(' ').any(|l| l == text) => {}
@@ -427,7 +447,7 @@ fn disk_volumes() -> Vec<(u32, String)> {
 /// The model and firmware revision the disk itself reports (`IOCTL_STORAGE_QUERY_PROPERTY`), the model as Task Manager shows
 /// under the disk's name; each empty when it cannot be asked.
 fn storage_model(disk: u32) -> (String, String) {
-    use windows::Win32::System::Ioctl::{PropertyStandardQuery, StorageDeviceProperty, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_QUERY};
+    use windows::Win32::System::Ioctl::{PropertyStandardQuery, StorageDeviceProperty, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_PROPERTY_QUERY};
     use windows::Win32::System::IO::DeviceIoControl;
     let Some(h) = open_device(&format!(r"\\.\PhysicalDrive{disk}")) else { return Default::default() };
     let query = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceProperty, QueryType: PropertyStandardQuery, ..Default::default() };
@@ -440,15 +460,10 @@ fn storage_model(disk: u32) -> (String, String) {
     }
     .is_ok();
     close_device(h);
-    let len = (ret as usize).min(std::mem::size_of_val(&buf));
-    if !ok || len < std::mem::size_of::<STORAGE_DEVICE_DESCRIPTOR>() {
+    if !ok {
         return Default::default();
     }
-    // SAFETY: the buffer is aligned and at least a descriptor long; only `len` bytes are read.
-    let (d, bytes) = unsafe { (&*(buf.as_ptr() as *const STORAGE_DEVICE_DESCRIPTOR), std::slice::from_raw_parts(buf.as_ptr() as *const u8, len)) };
-    // An offset of 0 means the device has no such string.
-    let text = |offset: u32| descriptor_text(bytes, offset);
-    (disk_model(&text(d.VendorIdOffset), &text(d.ProductIdOffset)), disk_firmware(&text(d.ProductRevisionOffset)))
+    windecode::decode_storage_descriptor(&as_bytes(&buf)[..(ret as usize).min(std::mem::size_of_val(&buf))])
 }
 
 /// Each disk's model, asked of the disks now and then rather than with every sample.
@@ -534,9 +549,13 @@ const DXGI_PERIOD: Duration = Duration::from_secs(30);
 /// fails (older drivers). Called only when [`wddm_poll`] says so: the documentation does not say
 /// whether opening and asking an adapter wakes one that is powered down.
 fn wddm_temperature(high: i32, low: u32) -> Option<f32> {
-    use windows::Wdk::Graphics::Direct3D::{
-        D3DKMTCloseAdapter, D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, D3DKMT_ADAPTER_PERFDATA, D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO, KMTQAITYPE_ADAPTERPERFDATA,
-    };
+    windecode::decode_adapter_perfdata(as_bytes(&adapter_perfdata(high, low)?))
+}
+
+/// The `D3DKMT_ADAPTER_PERFDATA` the driver of the GPU with LUID (`high`, `low`) fills, as the
+/// structure's bytes; `None` when the adapter cannot be opened or asked.
+fn adapter_perfdata(high: i32, low: u32) -> Option<[u64; windecode::ADAPTER_PERFDATA / 8]> {
+    use windows::Wdk::Graphics::Direct3D::{D3DKMTCloseAdapter, D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO, KMTQAITYPE_ADAPTERPERFDATA};
     use windows::Win32::Foundation::LUID;
     let mut open = D3DKMT_OPENADAPTERFROMLUID { AdapterLuid: LUID { LowPart: low, HighPart: high }, hAdapter: 0 };
     // SAFETY: the structures are the windows crate's (Microsoft's metadata of d3dkmthk.h), the
@@ -545,17 +564,13 @@ fn wddm_temperature(high: i32, low: u32) -> Option<f32> {
         if D3DKMTOpenAdapterFromLuid(&mut open).is_err() {
             return None;
         }
-        // Physical adapter 0: a linked adapter's first GPU.
-        let mut perf = D3DKMT_ADAPTER_PERFDATA { PhysicalAdapterIndex: 0, ..Default::default() };
-        let mut q = D3DKMT_QUERYADAPTERINFO {
-            hAdapter: open.hAdapter,
-            Type: KMTQAITYPE_ADAPTERPERFDATA,
-            pPrivateDriverData: (&mut perf as *mut D3DKMT_ADAPTER_PERFDATA).cast(),
-            PrivateDriverDataSize: std::mem::size_of::<D3DKMT_ADAPTER_PERFDATA>() as u32,
-        };
+        // Physical adapter 0 (`PhysicalAdapterIndex`, the first u32): a linked adapter's first GPU.
+        // u64 backing keeps the structure aligned.
+        let mut perf = [0u64; windecode::ADAPTER_PERFDATA / 8];
+        let mut q = D3DKMT_QUERYADAPTERINFO { hAdapter: open.hAdapter, Type: KMTQAITYPE_ADAPTERPERFDATA, pPrivateDriverData: perf.as_mut_ptr().cast(), PrivateDriverDataSize: std::mem::size_of_val(&perf) as u32 };
         let ok = D3DKMTQueryAdapterInfo(&mut q).is_ok();
         let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: open.hAdapter });
-        ok.then(|| deci_celsius(perf.Temperature)).flatten()
+        ok.then_some(perf)
     }
 }
 
@@ -681,7 +696,7 @@ impl Collector {
                 mem.process = Some(process_memory(&pdh.array("process_dedicated"), &pdh.array("process_shared")));
             }
         }
-        let uses: Vec<EngineUse> = engines.iter().filter_map(|(name, v)| parse_gpu_instance(name).map(|(pid, luid, eng)| (pid, luid.to_ascii_lowercase(), eng, *v))).collect();
+        let uses: Vec<EngineUse> = windecode::engine_uses(engines).map(|(pid, luid, eng, v)| (pid, luid.to_ascii_lowercase(), eng, v)).collect();
         let listed = self.dxgi.as_ref().map(|d| d.1.as_slice()).unwrap_or_default();
         // Without DXGI the counters still say which GPUs exist, unnamed.
         let fallback: Vec<KnownAdapter>;
@@ -761,12 +776,10 @@ impl Collector {
         if let Some(pdh) = &self.pdh {
             super::cost::time(super::cost::Part::Pdh, || pdh.collect());
             // Disk
-            if let (Some(idle), Some(read), Some(write)) = (pdh.value("disk_idle"), pdh.value("disk_read"), pdh.value("disk_write")) {
-                pdh_disk = Some(((100.0 - idle).clamp(0.0, 100.0) as f32, read, write));
-            }
+            pdh_disk = windecode::pdh_disk_total(pdh.value("disk_idle"), pdh.value("disk_read"), pdh.value("disk_write"));
             pdh_disks_each = pdh_disks(&pdh.array("disk_idle_each"), &pdh.array("disk_read_each"), &pdh.array("disk_write_each"));
             let pagefile_size = snap.memory.swap_total.unwrap_or(0);
-            snap.memory.swap_used = pdh.value("pagefile").map(|pct| (pct / 100.0 * pagefile_size as f64) as u64);
+            snap.memory.swap_used = windecode::pagefile_used(pdh.value("pagefile"), pagefile_size);
             // GPU
             let engines = pdh.array("gpu_engine");
             if !engines.is_empty() {
@@ -780,12 +793,7 @@ impl Collector {
             let gpu_shared = pdh.counters.contains_key("gpu_shared").then(|| pdh.array("gpu_shared"));
             gpu_counters = Some((engines, gpu_mem, gpu_shared));
             // Thermal (Kelvin -> Celsius); zones read 0 when the sensor is not implemented.
-            snap.thermal.zones = pdh
-                .array("thermal")
-                .into_iter()
-                .filter(|(_, k)| *k > 200.0)
-                .map(|(n, k)| (n, (k - 273.15) as f32))
-                .collect();
+            snap.thermal.zones = windecode::thermal_zones(pdh.array("thermal"));
             // CPU clock: live MHz = base * % Processor Performance.
             snap.cpu.perf_pct = pdh.value("cpu_perf_total");
             snap.cpu.pdh_freq_mhz = pdh.value("cpu_freq").filter(|f| *f > 0.0).map(|f| f.round() as u32);
@@ -847,15 +855,11 @@ impl Collector {
             self.prev_sys = Some(cur);
         }
         // Per logical processor (processor group 0 only).
-        let entry = std::mem::size_of::<ProcessorPerformance>();
-        if let Ok(buf) = query_processor_performance(entry * self.logical) {
-            let n = buf.len() / entry;
-            let cores: Vec<ProcessorPerformance> =
-                (0..n).map(|i| unsafe { std::ptr::read_unaligned(buf.as_ptr().add(i * entry).cast()) }).collect();
+        if let Ok(buf) = query_processor_performance(windecode::PROCESSOR_PERFORMANCE * self.logical) {
+            let cores = windecode::decode_processor_performance(&buf);
             // A core without a share (the first sample, a counter that went back) has no reading.
-            let ticks = |c: &ProcessorPerformance| Ticks { idle: c.idle as u64, kernel: c.kernel as u64, user: c.user as u64 };
             let shares: Vec<Option<(f32, f32)>> = if self.prev_cores.len() == cores.len() {
-                cores.iter().zip(&self.prev_cores).map(|(c, p)| tick_delta_pct(ticks(p), ticks(c))).collect()
+                cores.iter().zip(&self.prev_cores).map(|(c, p)| tick_delta_pct(*p, *c)).collect()
             } else {
                 vec![None; cores.len()]
             };
@@ -865,19 +869,9 @@ impl Collector {
         }
         // The clock limits. Its `CurrentMhz` stays at the base clock, so it is no current clock
         // (#243, rule 38); that comes from the performance counter in `collect`.
-        let mut ppi = vec![ProcessorPowerInformation::default(); self.logical];
-        let st = unsafe {
-            CallNtPowerInformation(
-                ProcessorInformation,
-                None,
-                0,
-                Some(ppi.as_mut_ptr().cast()),
-                (ppi.len() * std::mem::size_of::<ProcessorPowerInformation>()) as u32,
-            )
-        };
-        if st.0 >= 0 && !ppi.is_empty() {
-            snap.cpu.max_mhz = ppi.iter().map(|p| p.max_mhz).max();
-            snap.cpu.mhz_limit = ppi.iter().map(|p| p.mhz_limit).max();
+        if let Some((max, limit)) = processor_power(self.logical).and_then(|b| windecode::decode_processor_power(as_bytes(&b))) {
+            snap.cpu.max_mhz = Some(max);
+            snap.cpu.mhz_limit = Some(limit);
         }
         snap.cpu.name = cpu_brand();
     }
@@ -946,22 +940,17 @@ impl Collector {
     }
 
     fn memory(&mut self, snap: &mut Snapshot) {
-        let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-        if unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok() {
-            snap.memory.total = m.ullTotalPhys;
-            snap.memory.available = m.ullAvailPhys;
-            snap.memory.used_pct = (m.ullTotalPhys > 0).then(|| ((m.ullTotalPhys - m.ullAvailPhys) as f64 / m.ullTotalPhys as f64 * 100.0) as f32);
-            snap.memory.commit_limit = Some(m.ullTotalPageFile);
-            snap.memory.commit_used = Some(m.ullTotalPageFile.saturating_sub(m.ullAvailPageFile));
+        let perf = performance_info();
+        if let Some(m) = memory_status().and_then(|m| windecode::decode_memory(as_bytes(&m), perf.as_ref().map(|p| as_bytes(p)))) {
+            snap.memory.total = m.total;
+            snap.memory.available = m.available;
+            snap.memory.used_pct = m.used_pct;
+            snap.memory.commit_limit = Some(m.commit_limit);
+            snap.memory.commit_used = Some(m.commit_used);
             // The commit limit is physical memory plus the page files.
-            snap.memory.swap_total = Some(m.ullTotalPageFile.saturating_sub(m.ullTotalPhys));
-            let mut pi = windows::Win32::System::ProcessStatus::PERFORMANCE_INFORMATION {
-                cb: std::mem::size_of::<windows::Win32::System::ProcessStatus::PERFORMANCE_INFORMATION>() as u32,
-                ..Default::default()
-            };
-            // SAFETY: the struct is sized as declared in cb.
-            if unsafe { windows::Win32::System::ProcessStatus::GetPerformanceInfo(&mut pi, pi.cb) }.is_ok() {
-                snap.memory.cached = (pi.SystemCache as u64) * (pi.PageSize as u64);
+            snap.memory.swap_total = Some(m.swap_total);
+            if let Some(c) = m.cached {
+                snap.memory.cached = c;
             }
         } else {
             snap.errors.push("GlobalMemoryStatusEx failed".into());
@@ -979,84 +968,16 @@ impl Collector {
             return;
         }
         // Each interface by its LUID, which stays the same while it exists (see `net_delta`).
-        let (mut ifs, mut link) = (Vec::new(), 0u64);
-        unsafe {
-            let n = (*table).NumEntries as usize;
-            let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), n);
-            for r in rows {
-                let hardware = r.InterfaceAndOperStatusFlags._bitfield & 1 != 0;
-                if !hardware || r.Type == IF_TYPE_SOFTWARE_LOOPBACK || r.OperStatus != IfOperStatusUp {
-                    continue;
-                }
-                ifs.push((r.InterfaceLuid.Value, r.InOctets, r.OutOctets));
-                link = link.saturating_add(r.ReceiveLinkSpeed.max(r.TransmitLinkSpeed));
-            }
+        // SAFETY: the table GetIfTable2 returned, read before it is freed (once).
+        let (ifs, link) = unsafe {
+            let decoded = windecode::decode_if_table(if_table_bytes(table));
             FreeMibTable(table as *const _);
-        }
+            decoded
+        };
         let now = Instant::now();
         snap.network = net_delta(self.prev_net.as_ref(), now, &ifs, link);
         self.prev_net = Some((now, ifs));
     }
-}
-
-/// Per-core MHz from `Processor Information(*)` instances (`"group,index"`), group 0 only to
-/// match the logical-processor count; `None` unless each of the `n` cores has a reading.
-pub(crate) fn per_core_perf_mhz(items: &[(String, f64)], base_mhz: u32, n: usize) -> Option<Vec<u32>> {
-    if n == 0 {
-        return None;
-    }
-    let mut out = vec![None; n];
-    for (name, pct) in items {
-        let Some(("0", idx)) = name.split_once(',') else { continue };
-        let Ok(i) = idx.parse::<usize>() else { continue };
-        if let Some(slot) = out.get_mut(i) {
-            *slot = perf_mhz(base_mhz, *pct);
-        }
-    }
-    out.into_iter().collect()
-}
-
-/// Parses `pid_1234_luid_0x..._0x..._phys_0_eng_3_engtype_3D` instance names.
-pub(crate) fn parse_gpu_instance(name: &str) -> Option<(u32, String, String)> {
-    let pid: u32 = name.strip_prefix("pid_")?.split('_').next()?.parse().ok()?;
-    let luid_start = name.find("luid_")? + 5;
-    let luid: String = name[luid_start..].split('_').take(2).collect::<Vec<_>>().join("_");
-    let engtype = name.rsplit_once("engtype_")?.1.to_string();
-    Some((pid, luid, engtype))
-}
-
-/// Pid (when the name has one) and lowercase LUID of a `GPU Process Memory` (`pid_1_luid_...`) or
-/// `GPU Adapter Memory` (`luid_...`) instance, as [`dxgi_adapters`] writes the LUID.
-fn parse_gpu_memory_instance(name: &str) -> Option<(Option<u32>, String)> {
-    let pid = name.strip_prefix("pid_").and_then(|n| n.split('_').next()?.parse().ok());
-    let luid_start = name.find("luid_")? + 5;
-    let luid = name[luid_start..].split('_').take(2).collect::<Vec<_>>().join("_").to_ascii_lowercase();
-    Some((pid, luid))
-}
-
-/// A memory counter's values summed by adapter (physical GPUs of a linked adapter count as one).
-fn adapter_memory(items: &[(String, f64)]) -> HashMap<String, u64> {
-    let mut out: HashMap<String, u64> = HashMap::new();
-    for (name, v) in items {
-        if let Some((None, luid)) = parse_gpu_memory_instance(name) {
-            *out.entry(luid).or_default() += *v as u64;
-        }
-    }
-    out
-}
-
-/// `GPU Process Memory` dedicated and shared values as (pid, adapter) -> (dedicated, shared).
-fn process_memory(dedicated: &[(String, f64)], shared: &[(String, f64)]) -> HashMap<(u32, String), (u64, u64)> {
-    let mut out: HashMap<(u32, String), (u64, u64)> = HashMap::new();
-    for (items, is_shared) in [(dedicated, false), (shared, true)] {
-        for (name, v) in items {
-            if let Some((Some(pid), luid)) = parse_gpu_memory_instance(name) {
-                let e = out.entry((pid, luid)).or_default();
-                *(if is_shared { &mut e.1 } else { &mut e.0 }) += *v as u64;
-            }
-        }
-    }
-    out
 }
 
 /// The hardware GPUs DXGI lists, in its order, and the ids of those with an output (a display)
@@ -1132,10 +1053,6 @@ fn display_driver_memory() -> Vec<(String, u64)> {
         .collect()
 }
 
-/// The PDH `GPU Engine(*)` instances folded by [`fold_gpu`] (unparsable names are skipped).
-pub(crate) fn aggregate_gpu(items: &[(String, f64)]) -> (GpuSample, HashMap<u32, f32>) {
-    fold_gpu(items.iter().filter_map(|(name, v)| parse_gpu_instance(name).map(|(pid, luid, eng)| (pid, luid, eng, *v))))
-}
 
 #[cfg(test)]
 mod tests {
@@ -1161,20 +1078,6 @@ mod tests {
         assert!(matches!(page_reads(), (Some(_), Some(_))));
     }
 
-    #[test]
-    fn gpu_instance_parsing_and_aggregation() {
-        let n = "pid_1234_luid_0x00000000_0x0000D1B5_phys_0_eng_3_engtype_3D";
-        assert_eq!(parse_gpu_instance(n), Some((1234, "0x00000000_0x0000D1B5".into(), "3D".into())));
-        let items = vec![
-            (n.to_string(), 30.0),
-            ("pid_1_luid_0x00000000_0x0000D1B5_phys_0_eng_3_engtype_3D".into(), 25.0),
-            ("pid_1_luid_0x00000000_0x0000D1B5_phys_0_eng_5_engtype_VideoDecode".into(), 40.0),
-        ];
-        let (g, per) = aggregate_gpu(&items);
-        assert!((g.utilization_pct.unwrap() - 55.0).abs() < 0.01);
-        assert_eq!(per[&1], 40.0);
-        assert_eq!(per[&1234], 30.0);
-    }
 
     /// Every GPU DXGI lists can be asked, by the LUID its id carries; a reading is a plausible
     /// temperature or none. Prints what this machine reports (`--nocapture`).
@@ -1231,37 +1134,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn gpu_memory_instances_fold_by_lowercase_luid() {
-        let adapter = [("luid_0x00000000_0x0000D1B5_phys_0".to_string(), 10.0), ("luid_0x00000000_0x0000D1B5_phys_1".to_string(), 5.0), ("pid_7_luid_0x00000000_0x0000D1B5_phys_0".to_string(), 99.0)];
-        assert_eq!(adapter_memory(&adapter)["0x00000000_0x0000d1b5"], 15);
-        let dedicated = [("pid_7_luid_0x00000000_0x0000D1B5_phys_0".to_string(), 3.0), ("luid_0x00000000_0x0000D1B5_phys_0".to_string(), 99.0), ("nonsense".to_string(), 1.0)];
-        let shared = [("pid_7_luid_0x00000000_0x0000D1B5_phys_0".to_string(), 4.0), ("pid_8_luid_0x00000000_0x0000AAAA_phys_0".to_string(), 2.0)];
-        let m = process_memory(&dedicated, &shared);
-        assert_eq!(m[&(7, "0x00000000_0x0000d1b5".to_string())], (3, 4));
-        assert_eq!(m[&(8, "0x00000000_0x0000aaaa".to_string())], (0, 2));
-        assert_eq!(m.len(), 2);
-    }
 
-    #[test]
-    fn clock_from_processor_performance() {
-        assert_eq!(perf_mhz(3000, 100.0), Some(3000));
-        assert_eq!(perf_mhz(3000, 150.0), Some(4500));
-        assert_eq!(perf_mhz(3000, 1e9), Some(30000));
-        assert_eq!(perf_mhz(0, 150.0), None);
-        assert_eq!(perf_mhz(3000, 0.0), None);
-        assert_eq!(perf_mhz(3000, f64::NAN), None);
-        let items = vec![
-            ("_Total".to_string(), 120.0),
-            ("0,_Total".into(), 120.0),
-            ("0,1".into(), 110.0),
-            ("0,0".into(), 130.0),
-            ("1,0".into(), 90.0),
-        ];
-        assert_eq!(per_core_perf_mhz(&items, 2000, 2), Some(vec![2600, 2200]));
-        assert_eq!(per_core_perf_mhz(&items, 2000, 3), None);
-        assert_eq!(per_core_perf_mhz(&items, 2000, 0), None);
-    }
 
     /// Both sources of per-disk figures on this machine: PDH's instances and the disks read
     /// directly name the same disks with the same drive letters, and the collector lists them.
@@ -1297,7 +1170,7 @@ mod tests {
     /// one entry per logical processor reaches the per-core graphs.
     #[test]
     fn processor_performance_per_core() {
-        let e = std::mem::size_of::<ProcessorPerformance>();
+        let e = windecode::PROCESSOR_PERFORMANCE;
         let mut c = Collector::new();
         let buf = query_processor_performance(e * c.logical).unwrap();
         assert_eq!(buf.len(), e * c.logical);
@@ -1306,5 +1179,242 @@ mod tests {
         let (s, _) = c.collect();
         assert_eq!(s.cpu.per_core_pct.len(), s.cpu.logical_count);
         assert_eq!(s.cpu.per_core_kernel_pct.len(), s.cpu.logical_count);
+    }
+
+    /// The decoders read what the typed structures of the `windows` crate read, on this machine's
+    /// own buffers: the PDH item arrays as the reader read them before #244 (item by item through
+    /// `PDH_FMT_COUNTERVALUE_ITEM_W` and `PDH_RAW_COUNTER_ITEM_W`) and the interface table row by
+    /// row through `MIB_IF_ROW2`.
+    #[test]
+    fn decoders_read_what_the_typed_structures_read() {
+        let pdh = Pdh::new(&[("gpu_engine", r"\GPU Engine(*)\Utilization Percentage"), ("cpu_perf", r"\Processor Information(*)\% Processor Performance")]).expect("PDH");
+        std::thread::sleep(Duration::from_millis(200));
+        pdh.collect();
+        for key in ["gpu_engine", "cpu_perf"] {
+            let Some((buf, count)) = pdh.fmt_buffer(key) else { continue };
+            let items = buf.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W;
+            let typed: Vec<(String, f64)> = (0..count)
+                .filter_map(|i| {
+                    // SAFETY: PDH wrote `count` items into `buf`; the names point into it.
+                    let it = unsafe { &*items.add(i) };
+                    (it.FmtValue.CStatus <= 1).then(|| (unsafe { it.szName.to_string() }.unwrap_or_default(), unsafe { it.FmtValue.Anonymous.doubleValue }))
+                })
+                .collect();
+            let decoded = windecode::decode_fmt_array(as_bytes(&buf), buf.as_ptr() as usize, count);
+            assert_eq!(decoded, typed, "{key}");
+            assert!(!decoded.is_empty() || key == "gpu_engine", "{key}");
+        }
+        let rapl = Pdh::new(&[("energy", r"\Energy Meter(*)\Energy")]).expect("PDH");
+        rapl.collect();
+        if let Some((buf, count)) = rapl.raw_buffer("energy") {
+            let items = buf.as_ptr() as *const PDH_RAW_COUNTER_ITEM_W;
+            let typed: Vec<(String, i64)> = (0..count)
+                .filter_map(|i| {
+                    // SAFETY: as above.
+                    let it = unsafe { &*items.add(i) };
+                    (it.RawValue.CStatus <= 1).then(|| (unsafe { it.szName.to_string() }.unwrap_or_default(), it.RawValue.FirstValue))
+                })
+                .collect();
+            assert_eq!(windecode::decode_raw_array(as_bytes(&buf), buf.as_ptr() as usize, count), typed);
+        }
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        // SAFETY: the table is read before it is freed, once.
+        unsafe {
+            GetIfTable2(&mut table).ok().unwrap();
+            let n = (*table).NumEntries as usize;
+            let mut typed = Vec::new();
+            let mut link = 0u64;
+            for r in std::slice::from_raw_parts((*table).Table.as_ptr(), n) {
+                let hardware = r.InterfaceAndOperStatusFlags._bitfield & 1 != 0;
+                if !hardware || r.Type == 24 || r.OperStatus != windows::Win32::NetworkManagement::Ndis::IfOperStatusUp {
+                    continue;
+                }
+                typed.push((r.InterfaceLuid.Value, r.InOctets, r.OutOctets));
+                link = link.saturating_add(r.ReceiveLinkSpeed.max(r.TransmitLinkSpeed));
+            }
+            let decoded = windecode::decode_if_table(if_table_bytes(table));
+            FreeMibTable(table as *const _);
+            assert_eq!(decoded, (typed, link));
+        }
+        let m = windecode::decode_memory(as_bytes(&memory_status().unwrap()), performance_info().as_ref().map(|p| as_bytes(p))).unwrap();
+        let mut typed = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        unsafe { GlobalMemoryStatusEx(&mut typed) }.unwrap();
+        assert_eq!((m.total, m.commit_limit), (typed.ullTotalPhys, typed.ullTotalPageFile));
+        assert!(m.cached.is_some_and(|c| c > 0 && c < m.total));
+    }
+
+    /// Writes this machine's raw buffers as fixtures (#244). Not run by `cargo test`; to capture
+    /// again (Windows, not elevated):
+    ///
+    /// ```sh
+    /// TMOP_CAPTURE_FIXTURES=tests/fixtures/windows cargo test --lib -- --ignored --exact metrics::imp::tests::capture_fixtures
+    /// ```
+    ///
+    /// What could name the machine or its user is replaced (see `tests/fixtures/README.md`): the
+    /// disk's serial number, the network interfaces' GUIDs, names and hardware addresses; the
+    /// interface table keeps the counted interfaces and a few others. Read every file before
+    /// committing it.
+    #[test]
+    #[ignore = "writes fixture files; run by hand to capture them again"]
+    fn capture_fixtures() {
+        let dir = std::path::PathBuf::from(std::env::var("TMOP_CAPTURE_FIXTURES").expect("TMOP_CAPTURE_FIXTURES names the output folder"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = |name: &str, base: usize, count: usize, bytes: &[u8]| {
+            std::fs::write(dir.join(name), windecode::fixture::write(base, count, bytes)).unwrap();
+            println!("{name}: {} bytes, count {count}", bytes.len());
+        };
+        let pdh = Pdh::new(&[
+            ("gpu_engine", r"\GPU Engine(*)\Utilization Percentage"),
+            ("gpu_mem", r"\GPU Adapter Memory(*)\Dedicated Usage"),
+            ("gpu_shared", r"\GPU Adapter Memory(*)\Shared Usage"),
+            ("process_dedicated", r"\GPU Process Memory(*)\Dedicated Usage"),
+            ("cpu_perf", r"\Processor Information(*)\% Processor Performance"),
+            ("disk_idle_each", r"\PhysicalDisk(*)\% Idle Time"),
+            ("disk_read_each", r"\PhysicalDisk(*)\Disk Read Bytes/sec"),
+            ("thermal", r"\Thermal Zone Information(*)\Temperature"),
+        ])
+        .expect("PDH");
+        std::thread::sleep(Duration::from_millis(1000));
+        pdh.collect();
+        for (key, file) in [
+            ("gpu_engine", "pdh_gpu_engine.bin"),
+            ("gpu_mem", "pdh_gpu_adapter_dedicated.bin"),
+            ("gpu_shared", "pdh_gpu_adapter_shared.bin"),
+            ("process_dedicated", "pdh_gpu_process_dedicated.bin"),
+            ("cpu_perf", "pdh_processor_performance.bin"),
+            ("disk_idle_each", "pdh_disk_idle.bin"),
+            ("disk_read_each", "pdh_disk_read.bin"),
+            ("thermal", "pdh_thermal_zone.bin"),
+        ] {
+            match pdh.fmt_buffer(key) {
+                // Hundreds of engine instances: per adapter and engine type the busiest two
+                // processes and every one at work, each item and its name as captured, the
+                // strings packed after the items (the pointers rewritten for the same base).
+                Some((buf, count)) if key == "gpu_engine" => {
+                    let (bytes, base) = (as_bytes(&buf), buf.as_ptr() as usize);
+                    let mut items: Vec<(usize, String, f64)> = (0..count)
+                        .filter_map(|i| {
+                            let at = i * windecode::PDH_FMT_ITEM;
+                            let name = windecode::wide_z(bytes, base, windecode::u64_at(bytes, at)? as usize).and_then(windecode::utf16)?;
+                            Some((i, name, f64::from_le_bytes(bytes[at + 16..at + 24].try_into().ok()?)))
+                        })
+                        .collect();
+                    items.sort_by(|a, b| b.2.total_cmp(&a.2));
+                    let mut per: HashMap<(String, String), usize> = HashMap::new();
+                    items.retain(|(_, name, v)| {
+                        let Some((_, luid, eng)) = windecode::parse_gpu_instance(name) else { return false };
+                        let n = per.entry((luid, eng)).or_default();
+                        *n += 1;
+                        *n <= 2 || *v > 0.0
+                    });
+                    items.sort_by_key(|i| i.0);
+                    let mut out = vec![0u8; items.len() * windecode::PDH_FMT_ITEM];
+                    for (k, (i, name, _)) in items.iter().enumerate() {
+                        let (from, to) = (i * windecode::PDH_FMT_ITEM, k * windecode::PDH_FMT_ITEM);
+                        out[to..to + windecode::PDH_FMT_ITEM].copy_from_slice(&bytes[from..from + windecode::PDH_FMT_ITEM]);
+                        let ptr = (base + out.len()) as u64;
+                        out[to..to + 8].copy_from_slice(&ptr.to_le_bytes());
+                        out.extend(name.encode_utf16().chain([0]).flat_map(|u| u.to_le_bytes()));
+                    }
+                    save(file, base, items.len(), &out);
+                }
+                Some((buf, count)) => save(file, buf.as_ptr() as usize, count, as_bytes(&buf)),
+                None => println!("{file}: no such counter here"),
+            }
+        }
+        let rapl = Pdh::new(&[("energy", r"\Energy Meter(*)\Energy")]).expect("PDH");
+        rapl.collect();
+        if let Some((buf, count)) = rapl.raw_buffer("energy") {
+            let mut b = as_bytes(&buf).to_vec();
+            windecode::fixture::scrub_pdh_raw_times(&mut b, count);
+            save("pdh_energy_meter_raw.bin", buf.as_ptr() as usize, count, &b);
+        }
+        let mut si = SYSTEM_INFO::default();
+        unsafe { GetSystemInfo(&mut si) };
+        let logical = si.dwNumberOfProcessors as usize;
+        save("processor_performance.bin", 0, 0, &query_processor_performance(windecode::PROCESSOR_PERFORMANCE * logical).unwrap());
+        let mut power = as_bytes(&processor_power(logical).unwrap()).to_vec();
+        windecode::fixture::scrub_processor_power(&mut power);
+        save("processor_power.bin", 0, 0, &power);
+        save("memory_status.bin", 0, 0, as_bytes(&memory_status().unwrap()));
+        save("performance_information.bin", 0, 0, as_bytes(&performance_info().unwrap()));
+        let h = open_device(r"\\.\PhysicalDrive0").expect("disk 0");
+        let perf = disk_performance(h);
+        close_device(h);
+        let mut perf = as_bytes(&perf.unwrap()).to_vec();
+        windecode::fixture::scrub_disk_performance(&mut perf);
+        save("disk_performance.bin", 0, 0, &perf);
+        // The storage descriptor, its strings made neutral, serial number and raw properties blanked.
+        {
+            use windows::Win32::System::Ioctl::{PropertyStandardQuery, StorageDeviceProperty, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_PROPERTY_QUERY};
+            use windows::Win32::System::IO::DeviceIoControl;
+            let h = open_device(r"\\.\PhysicalDrive0").unwrap();
+            let query = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceProperty, QueryType: PropertyStandardQuery, ..Default::default() };
+            let mut buf = [0u64; 128];
+            let mut ret = 0u32;
+            unsafe { DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, Some(&query as *const _ as *const std::ffi::c_void), std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32, Some(buf.as_mut_ptr().cast()), std::mem::size_of_val(&buf) as u32, Some(&mut ret), None) }.unwrap();
+            close_device(h);
+            let mut b = as_bytes(&buf)[..ret as usize].to_vec();
+            windecode::fixture::scrub_storage_descriptor(&mut b);
+            save("storage_device_descriptor.bin", 0, 0, &b);
+        }
+        // The extents of C:.
+        {
+            use windows::Win32::System::IO::DeviceIoControl;
+            let h = open_device(r"\\.\C:").unwrap();
+            let mut buf = [0u64; 1 + 16 * 3];
+            let mut ret = 0u32;
+            unsafe { DeviceIoControl(h, 0x0056_0000, None, 0, Some(buf.as_mut_ptr().cast()), std::mem::size_of_val(&buf) as u32, Some(&mut ret), None) }.unwrap();
+            close_device(h);
+            save("volume_disk_extents.bin", 0, 0, &as_bytes(&buf)[..ret as usize]);
+        }
+        // The interface table: the counted interfaces and up to four others, scrubbed.
+        {
+            let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+            let all = unsafe {
+                GetIfTable2(&mut table).ok().unwrap();
+                let b = if_table_bytes(table).to_vec();
+                FreeMibTable(table as *const _);
+                b
+            };
+            let rows: Vec<&[u8]> = all[windecode::IF_TABLE_FIRST..].as_chunks::<{ windecode::IF_ROW }>().0.iter().map(|r| &r[..]).collect();
+            let counted = |r: &[u8]| windecode::decode_if_table(&[&[1u8, 0, 0, 0, 0, 0, 0, 0][..], r].concat()).0.len() == 1;
+            let mut keep: Vec<&[u8]> = rows.iter().copied().filter(|r| counted(r)).collect();
+            keep.extend(rows.iter().copied().filter(|r| !counted(r)).take(4));
+            let mut out = Vec::new();
+            out.extend((keep.len() as u32).to_le_bytes());
+            out.extend([0u8; 4]);
+            for (i, r) in keep.iter().enumerate() {
+                let mut r = r.to_vec();
+                let wide = |s: String, n: usize| {
+                    let mut v: Vec<u8> = s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+                    v.resize(n, 0);
+                    v
+                };
+                r[12..28].fill(0); // InterfaceGuid
+                r[28..542].copy_from_slice(&wide(format!("Interface {i}"), 514)); // Alias
+                r[542..1056].copy_from_slice(&wide(format!("Network adapter {i}"), 514)); // Description
+                for mac in [1060..1092, 1092..1124] {
+                    let len = windecode::u32_at(&r, 1056).unwrap().min(32) as usize;
+                    let mut fake = [0u8; 32];
+                    if len > 0 {
+                        fake[0] = 0x02;
+                        fake[len - 1] = i as u8 + 1;
+                    }
+                    r[mac].copy_from_slice(&fake);
+                }
+                r[1168..1184].fill(0); // NetworkGuid
+                out.extend(r);
+            }
+            save("if_table.bin", 0, 0, &out);
+        }
+        for (i, (id, _, _, _)) in dxgi_adapters().0.iter().enumerate() {
+            let (high, low) = parse_luid(id).unwrap();
+            if let Some(p) = adapter_perfdata(high, low) {
+                let mut p = as_bytes(&p).to_vec();
+                windecode::fixture::scrub_adapter_perfdata(&mut p);
+                save(&format!("adapter_perfdata_{i}.bin"), 0, 0, &p);
+            }
+        }
     }
 }

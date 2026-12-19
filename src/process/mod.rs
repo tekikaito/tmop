@@ -19,6 +19,8 @@ pub mod highlight;
 pub mod netio;
 pub mod power;
 mod procfs;
+/// The decoding half of the Windows process list: bytes in, records out, no system call (#244).
+pub mod windecode;
 pub mod tree;
 #[cfg(windows)]
 mod win;

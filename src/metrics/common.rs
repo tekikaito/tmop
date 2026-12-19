@@ -177,12 +177,14 @@ pub fn parse_disk_instance(name: &str) -> Option<(u32, &str)> {
 }
 
 /// PDH's `PhysicalDisk(*)` idle time, read rate and write rate joined by instance into one
-/// reading per disk, in disk order. A disk without an idle reading is left out.
+/// reading per disk, in disk order. A disk without an idle reading, or with one that is not a
+/// number, is left out.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn pdh_disks(idle: &[(String, f64)], read: &[(String, f64)], write: &[(String, f64)]) -> Vec<DiskUse> {
     let of = |items: &[(String, f64)], name: &str| items.iter().find(|(n, _)| n == name).map_or(0.0, |(_, v)| v.max(0.0));
     let mut out: Vec<DiskUse> = idle
         .iter()
+        .filter(|(_, idle)| idle.is_finite())
         .filter_map(|(name, idle)| {
             let (number, volumes) = parse_disk_instance(name)?;
             Some((number, volumes.to_string(), (100.0 - idle).clamp(0.0, 100.0) as f32, of(read, name), of(write, name)))
@@ -298,7 +300,8 @@ pub type EngineUse = (u32, String, String, f64);
 /// System GPU % = busiest (adapter, engine type) summed over processes; per-process GPU % = that
 /// process's busiest engine type on its busiest GPU (Linux counts it so too: a process busy on
 /// two GPUs is not their sum, #243 rule 47). The engines listed are the busiest adapter's. No engine
-/// reading at all is no utilisation (`None`), never 0 (#243, rule 42).
+/// reading at all is no utilisation (`None`), never 0 (#243, rule 42). The readings come from
+/// `windecode::engine_uses`, which leaves out values that are not a share.
 pub fn fold_gpu(items: impl IntoIterator<Item = EngineUse>) -> (GpuSample, HashMap<u32, f32>) {
     let mut by_engine: HashMap<(String, String), f64> = HashMap::new();
     let mut by_pid: HashMap<u32, HashMap<(String, String), f64>> = HashMap::new();

@@ -39,6 +39,11 @@ cargo clippy --locked --all-targets -- -D warnings
 
 - How the tests are organised, how to run them and measure coverage: [TESTING.md](TESTING.md).
 - Keep a pull request to one change, and say what it does and why.
+- A new reader (anything that asks the system for a figure) comes with a pure decode function,
+  separate from the system call, and a test that feeds it input captured from a real system
+  (or, for hardware you do not have, input written from the documentation and marked so), plus
+  cut-short and malformed input. Reviewers check for it. See "Reader fixtures" in
+  [TESTING.md](TESTING.md).
 - TMOP runs on Windows, Linux and macOS. Where a system can't provide something, TMOP hides it
   instead of showing zeros; please keep to that.
 - Wording shown to users is plain, direct English.
