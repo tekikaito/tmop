@@ -72,7 +72,7 @@ pub fn read() -> Result<Vec<App>, String> {
                 for mut a in parse::parse_snap_list(&text) {
                     let file = Path::new("/var/lib/snapd/snaps").join(format!("{}.snap", a.key));
                     if let Ok(m) = std::fs::metadata(&file) {
-                        a.size = m.len();
+                        a.size = Some(m.len());
                         a.install_date = mdate(&file);
                     }
                     let dir = Path::new("/snap").join(&a.name);
