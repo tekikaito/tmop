@@ -341,39 +341,19 @@ impl App {
 
     /// How `d` shows in the list and the strip: its value and the lines of its sparkline.
     fn dev_view<'a>(&'a self, d: Device, fd: &FrameData<'a>) -> DevView<'a> {
-        let s = fd.snap;
         let c = fd.metric(d.key());
+        let value = dev_value(d, fd.snap, &|t| self.temp(t), self.docker.ui.snap.totals.running);
         match d {
-            Device::Cpu => {
-                // Only a live clock; the base clock is no reading of the speed (#243, rule 38).
-                let ghz = s.cpu.clock().value().map(|m| format!(" \u{b7} {}", ghz(m))).unwrap_or_default();
-                DevView { value: format!("{}{ghz}", s.cpu.total().text(pct0)), lines: vec![(&fd.hist.cpu, c, (0.0, 100.0))], dashed_second: false }
-            }
-            Device::Memory => DevView {
-                value: s.memory.in_use().text(|u| bytes_pair(u, s.memory.total)),
-                lines: vec![(&fd.hist.memory, c, (0.0, 100.0))],
-                dashed_second: false,
-            },
-            Device::Gpu => DevView {
-                value: s.gpu.utilization().text(pct0),
-                lines: vec![(&fd.hist.gpu, c, (0.0, 100.0))],
-                dashed_second: false,
-            },
-            Device::Disk => DevView { value: s.disk.active().text(pct0), lines: vec![(&fd.hist.disk, c, (0.0, 100.0))], dashed_second: false },
+            Device::Cpu => DevView { value, lines: vec![(&fd.hist.cpu, c, (0.0, 100.0))], dashed_second: false },
+            Device::Memory => DevView { value, lines: vec![(&fd.hist.memory, c, (0.0, 100.0))], dashed_second: false },
+            Device::Gpu => DevView { value, lines: vec![(&fd.hist.gpu, c, (0.0, 100.0))], dashed_second: false },
+            Device::Disk => DevView { value, lines: vec![(&fd.hist.disk, c, (0.0, 100.0))], dashed_second: false },
             Device::Network => {
                 let peak = fd.hist.net_rx.max().max(fd.hist.net_tx.max()).max(1024.0);
-                let value = match (s.network.rx().value(), s.network.tx().value()) {
-                    (Some(rx), Some(tx)) => rate_pair(rx, tx),
-                    _ => NONE_TEXT.to_string(),
-                };
                 DevView { value, lines: vec![(&fd.hist.net_rx, c, (0.0, peak)), (&fd.hist.net_tx, c, (0.0, peak))], dashed_second: true }
             }
-            Device::Thermal => DevView {
-                value: s.thermal.max_c().map(|t| format!("{}{}", self.temp(t), held_mark(s.thermal.hottest().is_some_and(|h| h.held && h.c == t)))).unwrap_or_else(|| NONE_TEXT.to_string()),
-                lines: vec![(&fd.hist.thermal, c, (0.0, THERMAL_MAX_C))],
-                dashed_second: false,
-            },
-            Device::Docker => DevView { value: format!("{} running", self.docker.ui.snap.totals.running), lines: vec![(&self.perf_docker.totals_cpu, c, (0.0, 100.0))], dashed_second: false },
+            Device::Thermal => DevView { value, lines: vec![(&fd.hist.thermal, c, (0.0, THERMAL_MAX_C))], dashed_second: false },
+            Device::Docker => DevView { value, lines: vec![(&self.perf_docker.totals_cpu, c, (0.0, 100.0))], dashed_second: false },
         }
     }
 
@@ -1613,6 +1593,40 @@ fn thermal_facts(t: &crate::metrics::ThermalSample, temp: impl Fn(f32) -> String
     facts
 }
 
+/// The figure on a device's card in the list, and in its tile in the strip of other devices
+/// (a separated GPU or disk shows its own utilisation or active time instead):
+/// * CPU: the busy share, then " · " and the current clock only where a live clock is read; the
+///   base clock is never shown as the speed (rule 38). "— · 4.20 GHz" when only the clock is read.
+/// * Memory: in use and physical memory as a pair in the unit of the total ("19.0 / 31.1 GB",
+///   [`bytes_pair`]); "—" without a reading of the share in use (the placeholder, a failed read;
+///   rule 51).
+/// * GPU and disk: the utilisation or active time as a whole percent.
+/// * Network: receive and send as a pair in the unit of the larger ([`rate_pair`]); "—" unless
+///   both rates are read (the first sample, rule 39), never a pair with a 0 standing in.
+/// * Thermals: the hottest reading in the chosen unit (`temp`), with " · held" after it when
+///   that reading is a GPU's held temperature (rule 44); "—" without any temperature.
+/// * Docker: the number of running containers.
+///
+/// Every "—" is [`NONE_TEXT`] with no unit (rules 33 and 50).
+fn dev_value(d: Device, s: &crate::metrics::Snapshot, temp: &dyn Fn(f32) -> String, docker_running: usize) -> String {
+    match d {
+        Device::Cpu => {
+            // Only a live clock; the base clock is no reading of the speed (#243, rule 38).
+            let ghz = s.cpu.clock().value().map(|m| format!(" \u{b7} {}", ghz(m))).unwrap_or_default();
+            format!("{}{ghz}", s.cpu.total().text(pct0))
+        }
+        Device::Memory => s.memory.in_use().text(|u| bytes_pair(u, s.memory.total)),
+        Device::Gpu => s.gpu.utilization().text(pct0),
+        Device::Disk => s.disk.active().text(pct0),
+        Device::Network => match (s.network.rx().value(), s.network.tx().value()) {
+            (Some(rx), Some(tx)) => rate_pair(rx, tx),
+            _ => NONE_TEXT.to_string(),
+        },
+        Device::Thermal => s.thermal.max_c().map(|t| format!("{}{}", temp(t), held_mark(s.thermal.hottest().is_some_and(|h| h.held && h.c == t)))).unwrap_or_else(|| NONE_TEXT.to_string()),
+        Device::Docker => format!("{docker_running} running"),
+    }
+}
+
 /// What follows a held reading (a GPU's last one, rule 44): " \u{b7} held"; nothing for one read now.
 fn held_mark(held: bool) -> &'static str {
     if held {
@@ -1719,6 +1733,112 @@ fn memory_split(m: &crate::metrics::MemorySample) -> ([Reading<u64>; 3], widgets
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn celsius(c: f32) -> String {
+        format!("{c:.0} \u{b0}C")
+    }
+
+    /// The figure on each device card (#301): a dash and no unit for no reading (rules 33, 50,
+    /// 51), a live clock only (rule 38), both network rates or none (rule 39), the held mark on a
+    /// held hottest temperature only (rule 44).
+    #[test]
+    fn device_card_values() {
+        use crate::metrics::{GpuTempKind, GpuThermal, Snapshot};
+        let none = NONE_TEXT.to_string();
+        let value = |d: Device, s: &Snapshot| dev_value(d, s, &celsius, 0);
+        // The placeholder before the first sample: nothing read, nothing shown as a number.
+        let s = Snapshot::default();
+        assert_eq!(Device::ALL.map(|d| value(d, &s)), [none.clone(), none.clone(), none.clone(), none.clone(), none.clone(), none.clone(), "0 running".to_string()]);
+
+        // CPU: the share, then a live clock where there is one.
+        let mut s = Snapshot::default();
+        s.cpu.total_pct = Some(12.4);
+        assert_eq!(value(Device::Cpu, &s), "12%");
+        s.cpu.current_mhz = Some(4200);
+        assert_eq!(value(Device::Cpu, &s), "12% \u{b7} 4.20 GHz");
+        s.cpu.current_mhz = Some(0);
+        s.cpu.base_mhz = Some(3400);
+        s.cpu.max_mhz = Some(5000);
+        assert_eq!(value(Device::Cpu, &s), "12%", "a clock of 0 is none; the base and maximum are never the speed");
+        s.cpu.current_mhz = Some(4200);
+        s.cpu.total_pct = None;
+        assert_eq!(value(Device::Cpu, &s), format!("{none} \u{b7} 4.20 GHz"), "the first sample: no share yet, the clock is live");
+        s.cpu.total_pct = Some(f32::NAN);
+        s.cpu.current_mhz = None;
+        assert_eq!(value(Device::Cpu, &s), none, "NaN is no reading");
+        s.cpu.total_pct = Some(99.6);
+        s.cpu.current_mhz = Some(u32::MAX);
+        assert_eq!(value(Device::Cpu, &s), "100% \u{b7} 4294967.50 GHz");
+
+        // Memory: in use and the total in the total's unit; no share read, no pair.
+        let gb = 1u64 << 30;
+        let mut s = Snapshot::default();
+        s.memory.total = 16 * gb;
+        s.memory.available = 4 * gb;
+        assert_eq!(value(Device::Memory, &s), none, "physical memory known, the use not read: no 0 B, no pair");
+        s.memory.used_pct = Some(75.0);
+        assert_eq!(value(Device::Memory, &s), "12.0 / 16.0 GB");
+        s.memory.available = 16 * gb;
+        assert_eq!(value(Device::Memory, &s), "0.0 / 16.0 GB", "nothing in use is a reading");
+        s.memory.available = 20 * gb;
+        assert_eq!(value(Device::Memory, &s), "0.0 / 16.0 GB", "more available than installed never goes below 0");
+        s.memory.total = u64::MAX;
+        s.memory.available = 0;
+        assert_eq!(value(Device::Memory, &s), "16777216.0 / 16777216.0 TB");
+
+        // GPU and disk: a whole percent, 0 included; none is a dash.
+        let mut s = Snapshot::default();
+        s.gpu.utilization_pct = Some(0.0);
+        s.disk.active_pct = Some(0.4);
+        assert_eq!((value(Device::Gpu, &s), value(Device::Disk, &s)), ("0%".to_string(), "0%".to_string()));
+        s.gpu.utilization_pct = Some(37.5);
+        s.disk.active_pct = Some(100.0);
+        assert_eq!((value(Device::Gpu, &s), value(Device::Disk, &s)), ("38%".to_string(), "100%".to_string()));
+        s.gpu.utilization_pct = Some(f32::INFINITY);
+        s.disk.active_pct = None;
+        assert_eq!((value(Device::Gpu, &s), value(Device::Disk, &s)), (none.clone(), none.clone()));
+
+        // Network: both rates in the unit of the larger, or a dash.
+        let mut s = Snapshot::default();
+        s.network.rx_bps = Some(1.2 * 1024.0 * 1024.0);
+        assert_eq!(value(Device::Network, &s), none, "receive alone is no pair");
+        s.network.tx_bps = Some(200.0 * 1024.0);
+        assert_eq!(value(Device::Network, &s), "\u{2193}1.2 \u{2191}0.2 MB/s");
+        s.network.rx_bps = None;
+        assert_eq!(value(Device::Network, &s), none, "send alone is no pair");
+        s.network.rx_bps = Some(0.0);
+        s.network.tx_bps = Some(0.0);
+        assert_eq!(value(Device::Network, &s), "\u{2193}0.0 \u{2191}0.0 B/s", "an idle link is a reading");
+        s.network.rx_bps = Some(f64::NAN);
+        assert_eq!(value(Device::Network, &s), none);
+
+        // Thermals: the hottest, marked only when it is a held GPU temperature.
+        let gpu = |c: f32, held: bool, kind: GpuTempKind| GpuThermal { label: "Graphics X".into(), kind, c, source: "test", held };
+        let mut s = Snapshot::default();
+        s.thermal.cpu = Some(("Package".into(), 61.0));
+        assert_eq!(value(Device::Thermal, &s), "61 \u{b0}C");
+        s.thermal.gpu = vec![gpu(70.0, true, GpuTempKind::Gpu)];
+        assert_eq!(value(Device::Thermal, &s), "70 \u{b0}C \u{b7} held");
+        s.thermal.gpu = vec![gpu(70.0, false, GpuTempKind::Gpu)];
+        assert_eq!(value(Device::Thermal, &s), "70 \u{b0}C", "read now: no mark");
+        s.thermal.gpu = vec![gpu(50.0, true, GpuTempKind::Gpu)];
+        assert_eq!(value(Device::Thermal, &s), "61 \u{b0}C", "a held GPU that is not the hottest marks nothing");
+        s.thermal.gpu = vec![gpu(61.0, true, GpuTempKind::Gpu)];
+        assert_eq!(value(Device::Thermal, &s), "61 \u{b0}C", "a tie goes to the CPU, read now");
+        s.thermal.gpu = vec![gpu(95.0, true, GpuTempKind::HotSpot)];
+        assert_eq!(value(Device::Thermal, &s), "61 \u{b0}C", "a hot spot is not the headline");
+        s.thermal.cpu = None;
+        s.thermal.gpu = vec![gpu(40.0, true, GpuTempKind::Gpu)];
+        s.thermal.zones = vec![("Zone".into(), 45.0)];
+        assert_eq!(value(Device::Thermal, &s), "45 \u{b0}C");
+        s.thermal.zones.clear();
+        assert_eq!(dev_value(Device::Thermal, &s, &|c| format!("{:.0} \u{b0}F", super::super::to_fahrenheit(c)), 0), "104 \u{b0}F \u{b7} held", "the unit is the caller's");
+        s.thermal.gpu.clear();
+        assert_eq!(value(Device::Thermal, &s), none);
+
+        // Docker: the running containers.
+        assert_eq!(dev_value(Device::Docker, &s, &celsius, 3), "3 running");
+    }
 
     /// The memory bar (#306 and its review): the figures are readings only where they were read,
     /// and the bar never shows a part larger than its share of physical memory.
