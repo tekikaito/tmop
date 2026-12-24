@@ -560,12 +560,10 @@ impl App {
                 cy += ph + 10.0;
                 legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[("In use", c, false)], hover.as_deref(), ix + gw);
                 cy += 24.0;
-                // In use / cached / free.
-                let cached = s.memory.cached_bytes().value().map(|c| c.min(s.memory.available));
-                let free = Reading::measured(s.memory.available_bytes().value().zip(cached).map(|(a, c)| a.saturating_sub(c)));
-                let cached = Reading::measured(cached);
+                // In use / cached / free, each a reading only where it was read (#306).
+                let ([used, cached, free], fill) = memory_split(&s.memory);
                 let bar = Rect::from_min_size(pos2(ix, cy + 6.0), vec2(iw, 14.0));
-                widgets::share_bar(&p, bar, &[(used.bar(), c), (cached.bar(), with_alpha(c, 0.45)), (free.bar(), with_alpha(pal.text, 0.12))], 2.0);
+                widgets::share_bar_rest(&p, bar, &[(fill.weights[0], c), (fill.weights[1], with_alpha(c, 0.45)), (fill.weights[2], with_alpha(pal.text, 0.12))], fill.rest, 2.0);
                 let parts = [(format!("In use {}", bytes(used)), c), (format!("Cached {}", bytes(cached)), with_alpha(c, 0.45)), (format!("Free {}", bytes(free)), with_alpha(pal.text, 0.25))];
                 let items: Vec<(&str, Color32)> = parts.iter().map(|(t, c)| (t.as_str(), *c)).collect();
                 widgets::legend(&p, pos2(ix, bar.bottom() + 16.0), &items, theme::ui(12.0));
@@ -1706,9 +1704,51 @@ fn thermal_axis_labels(fahrenheit: bool) -> [String; 5] {
     })
 }
 
+/// The Performance page's memory bar: in use, cache and free as readings (none where they were
+/// not read, never "0 B": [`crate::metrics::MemorySample::cache_and_free`], #306) and the bar's
+/// weights against physical memory ([`widgets::BarFill`]): empty without a reading of it, the
+/// stretch of a part without a reading left empty, so in use or the cache never looks larger
+/// than it is.
+fn memory_split(m: &crate::metrics::MemorySample) -> ([Reading<u64>; 3], widgets::BarFill) {
+    let (cached, free) = m.cache_and_free();
+    let parts = [m.in_use(), cached, free];
+    let fill = widgets::BarFill::of(&parts.map(|r| r.value().map(|v| v as f64)), m.total_bytes().value().map(|t| t as f64));
+    (parts, fill)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The memory bar (#306 and its review): the figures are readings only where they were read,
+    /// and the bar never shows a part larger than its share of physical memory.
+    #[test]
+    fn the_memory_bar() {
+        use crate::metrics::MemorySample;
+        let split = |m: &MemorySample| {
+            let (r, fill) = memory_split(m);
+            (r.map(|r| r.value()), fill.weights, fill.rest)
+        };
+        // Everything read: the three fill the bar, as before.
+        let read = MemorySample { total: 1000, available: 400, cached: Some(100), used_pct: Some(60.0), ..Default::default() };
+        assert_eq!(split(&read), ([Some(600), Some(100), Some(300)], vec![600.0, 100.0, 300.0], 0.0));
+        // The cache more than available: capped, free 0.
+        let over = MemorySample { cached: Some(900), ..read.clone() };
+        assert_eq!(split(&over), ([Some(600), Some(400), Some(0)], vec![600.0, 400.0, 0.0], 0.0));
+        // (a) The cache read failed (Windows GetPerformanceInfo alone): in use keeps its 60 %, the
+        // rest stays empty, never a bar of 100 % in use.
+        let no_cache = MemorySample { cached: None, ..read.clone() };
+        assert_eq!(split(&no_cache), ([Some(600), None, None], vec![600.0, 0.0, 0.0], 400.0));
+        // (b) Values the decoder rejected (Windows): the cache as read, at its share of the total,
+        // never a bar of 100 % cached.
+        let rejected = MemorySample { total: 1000, available: 4000, cached: Some(300), used_pct: None, ..Default::default() };
+        assert_eq!(split(&rejected), ([None, Some(300), None], vec![0.0, 300.0, 0.0], 700.0));
+        // Linux `MemTotal: 0`: no total, so an empty bar.
+        let no_total = MemorySample { total: 0, available: 0, cached: Some(300), used_pct: None, ..Default::default() };
+        assert_eq!(split(&no_total), ([None, Some(300), None], vec![0.0, 0.0, 0.0], 0.0));
+        // The first sample: nothing read, an empty bar.
+        assert_eq!(split(&MemorySample::default()), ([None, None, None], vec![0.0, 0.0, 0.0], 0.0));
+    }
 
     /// The GPU card's memory row (#243): none reported is a dash, never "0 B" (rule 42); unified
     /// memory is labelled so and shows the shared figure, never "Dedicated memory" (rule 43).

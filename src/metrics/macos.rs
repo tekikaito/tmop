@@ -570,7 +570,7 @@ impl Collector {
             };
             let (available, cached) = memory_figures(total, self.page, &v);
             m.available = available;
-            m.cached = cached;
+            m.cached = Some(cached);
             m.used_pct = Some(((total - available) as f64 / total as f64 * 100.0) as f32);
         } else {
             snap.errors.push(format!("host_statistics64(HOST_VM_INFO64) failed: {kr}"));

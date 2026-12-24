@@ -171,8 +171,10 @@ pub struct MemorySample {
     /// `CommitLimit`). None where the OS has no such figure (macOS).
     pub commit_used: Option<u64>,
     pub commit_limit: Option<u64>,
-    /// File cache.
-    pub cached: u64,
+    /// File cache; `None` when it was not read (the placeholder, a failed read, Windows when
+    /// `GetPerformanceInfo` did not answer, Linux without a `Cached` line), never 0 for "no
+    /// reading" (#306). Shown through [`MemorySample::cache_and_free`].
+    pub cached: Option<u64>,
     /// Size of the page file (Windows) or swap, when known.
     pub swap_total: Option<u64>,
     /// Page file / swap bytes in use, when known.
@@ -204,15 +206,38 @@ impl MemorySample {
         reading::Reading::measured(self.used_pct.map(|_| self.available))
     }
 
-    /// The file cache.
+    /// The file cache, as read: a reading of its own, apart from the share in use (#306).
     pub fn cached_bytes(&self) -> reading::Reading<u64> {
-        reading::Reading::measured(self.used_pct.map(|_| self.cached))
+        reading::Reading::measured(self.cached)
+    }
+
+    /// The cache and the free memory as a bar of in use / cache / free shows them
+    /// ([`cache_and_free`]).
+    pub fn cache_and_free(&self) -> (reading::Reading<u64>, reading::Reading<u64>) {
+        let (cache, free) = cache_and_free(self.cached, self.available_bytes().value());
+        (reading::Reading::measured(cache), reading::Reading::measured(free))
     }
 
     /// Physical memory (known even where the use could not be read, as on macOS).
     pub fn total_bytes(&self) -> reading::Reading<u64> {
         reading::Reading::measured((self.total > 0).then_some(self.total))
     }
+}
+
+/// The cache and the free memory from the cache and the available memory, each a reading or
+/// none (#306, rules 33 and 34): the cache counts at most what is available when that is known
+/// (part of the available memory is cache), and free is the available memory that is not cache,
+/// so the two never count the same bytes twice. Free needs both readings: without the cache it
+/// is not known how much of the available memory is free, and without the available memory
+/// there is nothing to take the cache from. The cache stays a reading when only the available
+/// memory has none.
+pub fn cache_and_free(cached: Option<u64>, available: Option<u64>) -> (Option<u64>, Option<u64>) {
+    let cache = match available {
+        Some(a) => cached.map(|c| c.min(a)),
+        None => cached,
+    };
+    let free = available.zip(cache).map(|(a, c)| a.saturating_sub(c));
+    (cache, free)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2054,8 +2079,31 @@ mod tests {
         h.push(&s);
         assert!(h.memory.values.back().is_some_and(|v| v.is_nan()) && h.memory_bytes.values.back().is_some_and(|v| v.is_nan()));
         // A read memory: the figures follow the share and the totals.
-        let m = MemorySample { total: 16 << 30, available: 4 << 30, cached: 2 << 30, used_pct: Some(75.0), ..Default::default() };
+        let m = MemorySample { total: 16 << 30, available: 4 << 30, cached: Some(2 << 30), used_pct: Some(75.0), ..Default::default() };
         assert_eq!((m.in_use().value(), m.available_bytes().value(), m.cached_bytes().value()), (Some(12 << 30), Some(4 << 30), Some(2 << 30)));
+        assert_eq!((m.cache_and_free().0.value(), m.cache_and_free().1.value()), (Some(2 << 30), Some(2 << 30)));
+    }
+
+    /// #306: the cache and the free memory are readings only where they were read. Free needs the
+    /// available memory and the cache; the cache counts at most what is available.
+    #[test]
+    fn cache_and_free_only_from_readings() {
+        assert_eq!(cache_and_free(Some(300), Some(1000)), (Some(300), Some(700)));
+        assert_eq!(cache_and_free(Some(5000), Some(1000)), (Some(1000), Some(0)), "the cache never above what is available; free memory of 0 is a reading");
+        assert_eq!(cache_and_free(Some(0), Some(1000)), (Some(0), Some(1000)), "a cache of 0 is a reading");
+        assert_eq!(cache_and_free(None, Some(1000)), (None, None), "cache not read: neither");
+        assert_eq!(cache_and_free(Some(300), None), (Some(300), None), "memory not read: the cache stays, free has none");
+        assert_eq!(cache_and_free(None, None), (None, None));
+        assert_eq!(cache_and_free(Some(0), Some(u64::MAX)), (Some(0), Some(u64::MAX)));
+        // Through the snapshot: a failed memory read (Windows starts each sample from the default)
+        // and values the decoder rejected (no share in use) leave the raw `available` unused.
+        let failed = MemorySample::default();
+        assert_eq!((failed.cache_and_free().0.value(), failed.cache_and_free().1.value(), failed.total_bytes().value()), (None, None, None));
+        let rejected = MemorySample { total: 1000, available: 4000, cached: Some(300), used_pct: None, ..Default::default() };
+        assert_eq!((rejected.cache_and_free().0.value(), rejected.cache_and_free().1.value()), (Some(300), None));
+        assert_eq!(rejected.cached_bytes().value(), Some(300), "the cache is a reading of its own, not tied to the share in use");
+        let no_cache = MemorySample { total: 1000, available: 400, cached: None, used_pct: Some(60.0), ..Default::default() };
+        assert_eq!((no_cache.cached_bytes().value(), no_cache.cache_and_free().1.value(), no_cache.available_bytes().value()), (None, None, Some(400)));
     }
 
     /// Rule 44: a held temperature stays marked through the thermal rows to the hottest reading,

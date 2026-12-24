@@ -111,6 +111,11 @@ fn memory_status_captured() {
     assert!((m.used_pct.unwrap() - 47.021187).abs() < 1e-4);
     // Without GetPerformanceInfo's answer there is no cache figure; a short status is no reading.
     assert_eq!(decode_memory(&bytes_of("memory_status.bin"), None).unwrap().cached, None);
+    // #306: an answer of GetPerformanceInfo cut short is no cache reading either; the memory
+    // figures stay readings.
+    let short = decode_memory(&bytes_of("memory_status.bin"), Some(&bytes_of("performance_information.bin")[..PERFORMANCE_INFORMATION - 1])).unwrap();
+    assert_eq!((short.cached, short.total, short.available), (None, 33346146304, 17666392064));
+    assert!(short.used_pct.is_some());
     assert_eq!(decode_memory(&bytes_of("memory_status.bin")[..63], None), None);
 }
 

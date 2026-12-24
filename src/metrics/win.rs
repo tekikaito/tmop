@@ -954,9 +954,8 @@ impl Collector {
             snap.memory.commit_used = Some(m.commit_used);
             // The commit limit is physical memory plus the page files.
             snap.memory.swap_total = Some(m.swap_total);
-            if let Some(c) = m.cached {
-                snap.memory.cached = c;
-            }
+            // No reading when GetPerformanceInfo did not answer (#306), never 0.
+            snap.memory.cached = m.cached;
         } else {
             snap.errors.push("GlobalMemoryStatusEx failed".into());
         }
