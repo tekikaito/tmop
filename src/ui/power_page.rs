@@ -699,6 +699,9 @@ mod tests {
         let plans = |names: &[&str]| names.iter().enumerate().map(|(k, n)| (format!("guid-{k}"), n.to_string(), k == 0)).collect::<Vec<_>>();
         let info = PowerInfo { scheme_name: "Balanced".into(), schemes: plans(&["Balanced", "Quiet"]), ..Default::default() };
         assert_eq!(scheme_tile(Some(&info), "plans"), ("Balanced".to_string(), "2 plans installed".to_string()));
+        // One scheme is counted, not "none offered" (its wording is a recorded fault, not locked in).
+        let one = scheme_tile(Some(&PowerInfo { schemes: plans(&["Balanced"]), ..info.clone() }), "plans").1;
+        assert!(one.starts_with("1 ") && one.ends_with(" installed"), "{one}");
         assert_eq!(scheme_tile(Some(&PowerInfo { schemes: Vec::new(), ..info.clone() }), "modes"), ("Balanced".to_string(), "No modes offered".to_string()));
         assert_eq!(scheme_tile(Some(&PowerInfo { scheme_name: String::new(), ..info.clone() }), "plans"), (none.clone(), "2 plans installed".to_string()), "no name: a dash");
         assert_eq!(scheme_tile(None, "plans"), (none, "Reading power policy\u{2026}".to_string()));

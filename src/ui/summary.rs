@@ -1701,8 +1701,9 @@ mod tests {
         // A group of 0 (cannot be built from rows) says nothing about processes; 2 is plural.
         assert_eq!(sentence_text(&doing_sentence(Some(&app("Mail", 0, 1.0, 1.0, 1.0)), Some(Bottleneck::Cpu))), "Mail is using 1% of the processor.");
         assert_eq!(sentence_text(&doing_sentence(Some(&app("Mail", 2, 1.0, 1.0, 1.0)), Some(Bottleneck::Cpu))), "Mail is using 1% of the processor across 2 processes.");
-        // No app behind it.
-        for b in [None, Some(Bottleneck::Memory), Some(Bottleneck::Cpu), Some(Bottleneck::Disk)] {
+        // No app behind it. (Under memory or disk pressure this sentence is a recorded fault, see
+        // `doing_sentence`; it is not locked in here.)
+        for b in [None, Some(Bottleneck::Cpu)] {
             assert_eq!(doing_sentence(None, b), [("No app is using noticeable processor time right now.".to_string(), Light)]);
         }
         // Very large figures stay text.
