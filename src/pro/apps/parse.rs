@@ -233,6 +233,7 @@ Version: 9
         assert_eq!((a.install_date.as_str(), a.size, a.scope), ("2023-11-14", Some(139_206_656), "pacman"));
         assert!(parse_pacman_desc("%VERSION%\n1\n").is_none());
         assert_eq!(parse_pacman_desc("%NAME%\nx\n").unwrap().size, None, "no %SIZE%: no size");
+        assert_eq!(parse_pacman_desc("%NAME%\nx\n\n%SIZE%\n0\n").unwrap().size, Some(0), "a %SIZE% of 0 is a reading");
     }
 
     #[test]
@@ -242,6 +243,7 @@ Version: 9
         assert_eq!((f[0].name.as_str(), f[0].key.as_str(), f[0].scope, f[0].size), ("Firefox", "org.mozilla.firefox", "Flatpak", Some(265_100_000)));
         assert_eq!((f[1].scope, f[1].publisher.as_str()), ("Flatpak (user)", "flathub"));
         assert_eq!(parse_flatpak("X\torg.x.X\t1\tflathub\tsystem\n")[0].size, None, "no size column: no size");
+        assert_eq!(parse_flatpak("X\torg.x.X\t1\tflathub\tsystem\t0\u{a0}bytes\n")[0].size, Some(0), "a size of 0 is a reading");
         assert_eq!(parse_flatpak("X\torg.x.X\t1\tflathub\tsystem\t?\n")[0].size, None, "a size that does not parse: no size");
         let s = parse_snap_list("Name      Version        Rev    Tracking         Publisher   Notes\ncore22    20240809       1586   latest/stable    canonical\u{2713}  base\nfirefox   131.0-1        4955   latest/stable/…  mozilla**   -\nlocal     0.1            x1     -                -           -\n");
         assert_eq!(s.len(), 3);

@@ -127,8 +127,9 @@ fn size_text(size: Option<u64>) -> String {
 
 /// The "Reported size" and "Largest" tiles: the sum of the sizes the sources gave (`None` when
 /// no app has one, never "0 B"; apps without a size add nothing, as the tile says it sums the
-/// reported sizes) and the app with the largest size (the last of equal ones), with that size;
-/// apps without a size are never the largest.
+/// reported sizes) and the app with the largest size, with that size; of apps with an equal
+/// largest size the last in the list is named (the list comes sorted by name, so the one last
+/// by name); apps without a size are never the largest.
 fn size_figures(apps: &[InstalledApp]) -> (Option<u64>, Option<(&InstalledApp, u64)>) {
     let sized = || apps.iter().filter_map(|a| a.size.map(|s| (a, s)));
     let total = sized().map(|(_, s)| s).reduce(u64::saturating_add);
@@ -202,6 +203,9 @@ mod tests {
         assert_eq!(size_text(size_figures(&none).0), NONE_TEXT);
         assert_eq!(size_figures(&[app("z", Some(0))]), (Some(0), Some((&app("z", Some(0)), 0))), "sizes of 0 that were given add up to 0");
         assert_eq!(size_figures(&[]).0, None);
+        // Equal largest sizes: the last in the list is named.
+        let tie = [app("first", Some(7)), app("middle", Some(2)), app("last", Some(7)), app("none", None)];
+        assert_eq!(size_figures(&tie).1.map(|(a, s)| (a.name.as_str(), s)), Some(("last", 7)));
     }
 
     #[test]
