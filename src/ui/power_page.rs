@@ -446,27 +446,36 @@ fn fastest_tile(fastest: Option<(usize, u32)>, max: f32) -> (String, Option<f32>
     (value, bar)
 }
 
+/// "1 plan", "2 plans": `n` and the word `plural`, which loses its trailing "s" for exactly one
+/// (0 and 2 or more keep the plural, as "0 plans" would).
+fn counted(n: usize, plural: &str) -> String {
+    if n == 1 {
+        format!("1 {}", plural.strip_suffix('s').unwrap_or(plural))
+    } else {
+        format!("{n} {plural}")
+    }
+}
+
 /// The power scheme tile's value and sub line (`schemes` is the plural, "plans"): the active
 /// scheme's name, "—" while there is none (nothing read yet, or the system names none); under it
-/// "N plans installed", "No plans offered" for an empty list, and "Reading power policy…" while
-/// nothing was read.
+/// "N plans installed" with the word in the singular for exactly one ("1 plan installed", #318),
+/// "No plans offered" for an empty list, and "Reading power policy…" while nothing was read.
 ///
 /// Recorded fault (#301, not changed here): a read that failed gives no [`PowerInfo`] either,
 /// so after an error the tile keeps saying "Reading power policy…" while the policy card shows
-/// the error. With one scheme installed the sub line reads "1 plans installed" (the plural is
-/// not chosen by the count).
+/// the error.
 fn scheme_tile(info: Option<&PowerInfo>, schemes: &str) -> (String, String) {
     let value = info.map(|i| i.scheme_name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| crate::metrics::reading::NONE_TEXT.into());
-    let sub = info.map(|i| if i.schemes.is_empty() { format!("No {schemes} offered") } else { format!("{} {schemes} installed", i.schemes.len()) }).unwrap_or_else(|| LOADING.into());
+    let sub = info.map(|i| if i.schemes.is_empty() { format!("No {schemes} offered") } else { format!("{} installed", counted(i.schemes.len(), schemes)) }).unwrap_or_else(|| LOADING.into());
     (value, sub)
 }
 
 /// The text at the right of the "Per-core clock" heading: nothing without cores; "N cores · max
-/// X GHz" where a maximum is reported, the bars have a scale and it `fits` beside the title; else
+/// X GHz" ("1 core" for exactly one) where a maximum is reported, the bars have a scale and it `fits` beside the title; else
 /// "N cores" where that fits; else nothing.
 fn per_core_header(n: usize, scale: Option<f32>, max: f32, fits: impl Fn(&str) -> bool) -> String {
-    let long = format!("{n} cores \u{b7} max {:.1} GHz", max / 1000.0);
-    let short = format!("{n} cores");
+    let short = counted(n, "cores");
+    let long = format!("{short} \u{b7} max {:.1} GHz", max / 1000.0);
     match (n, scale) {
         (0, _) => String::new(),
         (_, Some(_)) if max > 0.0 && fits(&long) => long,
@@ -737,11 +746,29 @@ mod tests {
         let info = PowerInfo { scheme_name: "Balanced".into(), schemes: plans(&["Balanced", "Quiet"]), ..Default::default() };
         assert_eq!(scheme_tile(Some(&info), "plans"), ("Balanced".to_string(), "2 plans installed".to_string()));
         // One scheme is counted, not "none offered" (its wording is a recorded fault, not locked in).
-        let one = scheme_tile(Some(&PowerInfo { schemes: plans(&["Balanced"]), ..info.clone() }), "plans").1;
-        assert!(one.starts_with("1 ") && one.ends_with(" installed"), "{one}");
+        let one = |word: &str| scheme_tile(Some(&PowerInfo { schemes: plans(&["Balanced"]), ..info.clone() }), word).1;
+        assert_eq!(one("plans"), "1 plan installed", "one scheme: the singular (#318)");
+        assert_eq!(one("modes"), "1 mode installed");
+        assert_eq!(one("profiles"), "1 profile installed");
         assert_eq!(scheme_tile(Some(&PowerInfo { schemes: Vec::new(), ..info.clone() }), "modes"), ("Balanced".to_string(), "No modes offered".to_string()));
         assert_eq!(scheme_tile(Some(&PowerInfo { scheme_name: String::new(), ..info.clone() }), "plans"), (none.clone(), "2 plans installed".to_string()), "no name: a dash");
         assert_eq!(scheme_tile(None, "plans"), (none, "Reading power policy\u{2026}".to_string()));
+    }
+
+    /// "1 plan", "N plans" (#318): the singular for exactly one, the plural for 0 and 2 or more.
+    #[test]
+    fn counted_words() {
+        assert_eq!(counted(0, "plans"), "0 plans");
+        assert_eq!(counted(1, "plans"), "1 plan");
+        assert_eq!(counted(2, "plans"), "2 plans");
+        assert_eq!(counted(11, "cores"), "11 cores");
+        assert_eq!(counted(1, "cores"), "1 core");
+        assert_eq!(counted(1, "modes"), "1 mode");
+        assert_eq!(counted(1, "profiles"), "1 profile");
+        assert_eq!(counted(1, "x"), "1 x", "a word without a plural s is kept");
+        // The OS's own words: the singular is the last word of the scheme's name.
+        let (name, plural) = crate::pro::power::scheme_words();
+        assert_eq!(counted(1, plural), format!("1 {}", name.rsplit(' ').next().unwrap().to_lowercase()));
     }
 
     /// The text beside "Per-core clock" (#301): the long form only with a maximum, a scale and
@@ -757,7 +784,8 @@ mod tests {
         assert_eq!(per_core_header(8, Some(5000.0), 5000.0, short_only), "8 cores", "no room for the long form");
         assert_eq!(per_core_header(8, Some(5000.0), 5000.0, no_room), "");
         assert_eq!(per_core_header(0, Some(5000.0), 5000.0, all), "", "no cores, nothing");
-        assert_eq!(per_core_header(1, Some(5000.0), f32::NAN, all), "1 cores", "a NaN maximum is none");
+        assert_eq!(per_core_header(1, Some(5000.0), f32::NAN, all), "1 core", "a NaN maximum is none; one core is singular (#318)");
+        assert_eq!(per_core_header(1, Some(5000.0), 5000.0, all), "1 core \u{b7} max 5.0 GHz");
         assert_eq!(per_core_header(256, Some(5000.0), 5049.0, all), "256 cores \u{b7} max 5.0 GHz");
     }
 
