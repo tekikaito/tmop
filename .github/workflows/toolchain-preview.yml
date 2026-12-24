@@ -1,0 +1,152 @@
+name: Toolchain preview
+
+# Clippy and a test build of `main` with the BETA toolchain (#300, part of #247). CI uses `stable`,
+# so a new Rust release can turn every branch red on the day it comes out (Rust 1.101, #295). This
+# run finds the new findings about six weeks earlier. It never gates a pull request: it has no
+# pull_request trigger. A failure fails this run and opens, or comments on, ONE issue (label
+# `toolchain-preview`); when it passes again the open issue gets a comment, a person closes it.
+#
+# Scheduled workflows run only from the default branch, and GitHub disables them after 60 days
+# without repository activity (see TESTING.md).
+on:
+  schedule:
+    - cron: '23 4 * * 3'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  preview:
+    name: Beta (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The same runners as the gating jobs in ci.yml (22.04 for the Linux build, no -dev packages).
+          - name: Linux
+            os: ubuntu-22.04
+          - name: Windows
+            os: windows-latest
+          - name: macOS
+            os: macos-15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@beta
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: toolchain-preview-${{ matrix.name }}
+
+      # Both commands always run and keep their output in files, whatever the first one does; the
+      # last step then fails the job. The text is the human output of rustc (no colors).
+      - name: Clippy and test build
+        env:
+          PLATFORM: ${{ matrix.name }}
+        run: |
+          mkdir -p preview
+          echo "$PLATFORM" > preview/platform.txt
+          rustc --version | tee preview/version.txt
+          cargo --version
+          set +e
+          cargo clippy --locked --all-targets -- -D warnings > preview/clippy.txt 2>&1
+          clippy=$?
+          cat preview/clippy.txt
+          cargo test --locked --no-run > preview/build.txt 2>&1
+          build=$?
+          cat preview/build.txt
+          echo "clippy=$clippy build=$build" > preview/status.txt
+          echo "clippy exit $clippy, test build exit $build"
+
+      - name: Keep the output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: toolchain-preview-${{ matrix.name }}
+          path: preview
+          if-no-files-found: warn
+
+      - name: Fail when there are findings
+        run: |
+          status=$(cat preview/status.txt)
+          [ "$status" = "clippy=0 build=0" ] || { echo "::error::$status"; exit 1; }
+
+  # One issue for all weeks: comment on the open one, open it only when there is none. Only from
+  # the default branch and only on schedule or manual dispatch; a trial on another branch prints
+  # what it would have posted and posts nothing.
+  report:
+    name: Open or update the issue
+    needs: preview
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: Beta toolchain preview found problems
+      LABEL: toolchain-preview
+    steps:
+      - uses: actions/checkout@v7
+
+      # With one matching artifact the files land directly in reports/, with several each gets its
+      # own folder; scripts/toolchain-preview-text.sh handles both. A job that never uploaded
+      # leaves no folder and counts as failed there.
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: toolchain-preview-*
+          path: reports
+
+      - name: Compose the text
+        id: text
+        run: |
+          mkdir -p reports
+          state=$(scripts/toolchain-preview-text.sh status reports)
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          if [ "$state" = failed ]; then
+            scripts/toolchain-preview-text.sh text reports > issue.md
+          else
+            scripts/toolchain-preview-text.sh pass reports > issue.md
+          fi
+          cat issue.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or comment (default branch, schedule or manual run only)
+        env:
+          STATE: ${{ steps.text.outputs.state }}
+          LIVE: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        run: |
+          open=$(gh issue list --state open --label "$LABEL" --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty' || true)
+          if [ "$LIVE" != true ]; then
+            echo "Dry run ($GITHUB_EVENT_NAME on $GITHUB_REF, state $STATE): nothing is posted."
+            echo "::notice::Dry run, no issue posted"
+            if [ "$STATE" = passed ] && [ -z "$open" ]; then echo "--- nothing: all passed and no issue is open"; exit 0; fi
+            if [ -n "$open" ]; then echo "--- a comment on #$open:"; else echo "--- a new issue '$TITLE' with label $LABEL:"; fi
+            cat issue.md
+            exit 0
+          fi
+          if [ "$STATE" = failed ]; then
+            if [ -n "$open" ]; then
+              gh issue comment "$open" --body-file issue.md
+            else
+              gh label create "$LABEL" --color FBCA04 --description "Found by the beta toolchain preview run" 2>/dev/null || true
+              gh issue create --title "$TITLE" --label "$LABEL" --body-file issue.md
+            fi
+          elif [ -n "$open" ]; then
+            gh issue comment "$open" --body-file issue.md
+          else
+            echo "All passed and no issue is open: nothing to do."
+          fi

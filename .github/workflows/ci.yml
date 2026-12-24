@@ -72,6 +72,10 @@ jobs:
       - name: Check the nightly issue text script
         run: scripts/test-nightly-issue-text.sh
 
+      # The text of the beta toolchain preview issue, on sample Clippy output (#300).
+      - name: Check the toolchain preview text script
+        run: scripts/test-toolchain-preview-text.sh
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
