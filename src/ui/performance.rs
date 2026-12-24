@@ -215,16 +215,7 @@ impl App {
     }
 
     pub fn performance_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
-        // Still connecting is not a reason to leave the page; a disabled or unreachable engine is.
-        let gone = match self.device {
-            Device::Docker => !self.docker_visible() || self.docker.last_status == EngineStatus::Unreachable,
-            Device::Thermal => !self.caps.thermal,
-            Device::Gpu => !fd.gpu_shown(),
-            _ => false,
-        };
-        if gone {
-            self.device = Device::Cpu;
-        }
+        self.device = page_device(self.device, self.docker_visible(), self.docker.last_status, self.caps.thermal, fd.gpu_shown());
         if self.device == Device::Cpu {
             if self.pro.cpu_details.is_none() {
                 self.pro.cpu_details = Some(crate::pro::inventory::cpu_details());
@@ -359,24 +350,14 @@ impl App {
 
     /// The GPU the page shows on its own, when they are separated: with its position in the list.
     fn selected_adapter<'a>(&self, fd: &FrameData<'a>) -> Option<(usize, &'a GpuAdapter)> {
-        if !fd.gpus_separated {
-            return None;
-        }
         let adapters = &fd.snap.gpu.adapters;
-        let chosen = self.perf.gpu_selected.as_ref().and_then(|id| adapters.iter().position(|a| a.id == *id));
-        let i = chosen.unwrap_or(0);
-        adapters.get(i).map(|a| (i, a))
+        shown_one(fd.gpus_separated, adapters.iter().map(|a| a.id.as_str()), self.perf.gpu_selected.as_deref()).map(|i| (i, &adapters[i]))
     }
 
     /// The disk the page shows on its own, when they are separated: with its position in the list.
     fn selected_drive<'a>(&self, fd: &FrameData<'a>) -> Option<(usize, &'a DiskDrive)> {
-        if !fd.disks_separated {
-            return None;
-        }
         let drives = &fd.snap.disk.drives;
-        let chosen = self.perf.disk_selected.as_ref().and_then(|id| drives.iter().position(|d| d.id == *id));
-        let i = chosen.unwrap_or(0);
-        drives.get(i).map(|d| (i, d))
+        shown_one(fd.disks_separated, drives.iter().map(|d| d.id.as_str()), self.perf.disk_selected.as_deref()).map(|i| (i, &drives[i]))
     }
 
     /// The device cards, the preview span and the Refresh button.
@@ -1593,6 +1574,41 @@ fn thermal_facts(t: &crate::metrics::ThermalSample, temp: impl Fn(f32) -> String
     facts
 }
 
+/// Which device the Performance page shows: the selected one while it is there, else the CPU.
+/// Docker leaves when the Docker page is turned off or the engine is unreachable, but not while
+/// TMOP is still connecting to it (its status unknown or connecting), so a slow start does not
+/// throw the user off the page. Thermals leave where this machine has no temperature source,
+/// the GPU where none is shown ([`FrameData::gpu_shown`], rule 42). CPU, memory, disk and network
+/// are always there.
+fn page_device(d: Device, docker_visible: bool, docker: EngineStatus, thermal: bool, gpu_shown: bool) -> Device {
+    // Still connecting is not a reason to leave the page; a disabled or unreachable engine is.
+    let gone = match d {
+        Device::Docker => !docker_visible || docker == EngineStatus::Unreachable,
+        Device::Thermal => !thermal,
+        Device::Gpu => !gpu_shown,
+        _ => false,
+    };
+    if gone {
+        Device::Cpu
+    } else {
+        d
+    }
+}
+
+/// Which of the GPUs or disks (their ids in list order) the page shows on its own, by position:
+/// none unless they are shown separately (the grouped figures then); the selected one while it
+/// is in the list; the first when none was selected or the selected one is gone (unplugged, a
+/// GPU that left the list), so a gone device's name never stays above another one's figures;
+/// none when the list is empty.
+fn shown_one<'a>(separated: bool, mut ids: impl Iterator<Item = &'a str> + Clone, selected: Option<&str>) -> Option<usize> {
+    if !separated {
+        return None;
+    }
+    let chosen = selected.and_then(|id| ids.clone().position(|i| i == id));
+    let i = chosen.unwrap_or(0);
+    ids.nth(i).map(|_| i)
+}
+
 /// The figure on a device's card in the list, and in its tile in the strip of other devices
 /// (a separated GPU or disk shows its own utilisation or active time instead):
 /// * CPU: the busy share, then " · " and the current clock only where a live clock is read; the
@@ -1838,6 +1854,52 @@ mod tests {
 
         // Docker: the running containers.
         assert_eq!(dev_value(Device::Docker, &s, &celsius, 3), "3 running");
+    }
+
+    /// Which GPU or disk is shown on its own (#301): the selected one while it is listed, the
+    /// first when it is gone or none was selected, none when they are grouped or there is none.
+    #[test]
+    fn the_shown_gpu_or_disk() {
+        let ids = ["gpu-a", "gpu-b", "gpu-c"];
+        let one = |separated: bool, ids: &[&str], selected: Option<&str>| shown_one(separated, ids.iter().copied(), selected);
+        assert_eq!(one(true, &ids, Some("gpu-b")), Some(1));
+        assert_eq!(one(true, &ids, Some("gpu-c")), Some(2), "the last one");
+        assert_eq!(one(true, &ids, Some("gpu-a")), Some(0));
+        assert_eq!(one(true, &ids, None), Some(0), "nothing selected: the first");
+        assert_eq!(one(true, &ids, Some("gpu-gone")), Some(0), "the selected one is gone: the first, never a stale position");
+        assert_eq!(one(true, &ids, Some("")), Some(0));
+        assert_eq!(one(true, &ids, Some("GPU-B")), Some(0), "ids are compared exactly");
+        assert_eq!(one(false, &ids, Some("gpu-b")), None, "grouped: no single device");
+        assert_eq!(one(true, &[], Some("gpu-b")), None, "an empty list shows none");
+        assert_eq!(one(true, &[], None), None);
+        assert_eq!(one(true, &["disk-1", "disk-1"], Some("disk-1")), Some(0), "two equal ids: the first");
+        // After the selected one went away, a list that has it again shows it again.
+        assert_eq!(one(true, &["gpu-c", "gpu-a"], Some("gpu-a")), Some(1), "by id, not by the old position");
+    }
+
+    /// The device the page shows (#301): the selected one while it is there, else the CPU; a
+    /// Docker engine that is still connecting keeps its page.
+    #[test]
+    fn the_page_falls_back_to_the_cpu() {
+        use EngineStatus::{Connected, Connecting, Unknown, Unreachable};
+        let all = [Unknown, Connecting, Connected, Unreachable];
+        // CPU, memory, disk and network stay whatever else is true.
+        for d in [Device::Cpu, Device::Memory, Device::Disk, Device::Network] {
+            for st in all {
+                assert_eq!(page_device(d, false, st, false, false), d);
+            }
+        }
+        for st in [Unknown, Connecting, Connected] {
+            assert_eq!(page_device(Device::Docker, true, st, true, true), Device::Docker, "{st:?}: the page stays");
+            assert_eq!(page_device(Device::Docker, false, st, true, true), Device::Cpu, "{st:?}: the Docker page is turned off");
+        }
+        assert_eq!(page_device(Device::Docker, true, Unreachable, true, true), Device::Cpu, "an unreachable engine");
+        assert_eq!(page_device(Device::Thermal, true, Connected, true, true), Device::Thermal);
+        assert_eq!(page_device(Device::Thermal, true, Connected, false, true), Device::Cpu, "no temperature source");
+        assert_eq!(page_device(Device::Thermal, true, Unreachable, true, false), Device::Thermal, "other devices change nothing");
+        assert_eq!(page_device(Device::Gpu, true, Connected, true, true), Device::Gpu);
+        assert_eq!(page_device(Device::Gpu, true, Connected, true, false), Device::Cpu, "no GPU shown (rule 42)");
+        assert_eq!(page_device(Device::Gpu, false, Unreachable, false, true), Device::Gpu);
     }
 
     /// The memory bar (#306 and its review): the figures are readings only where they were read,
