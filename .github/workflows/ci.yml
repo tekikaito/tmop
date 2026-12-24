@@ -76,6 +76,12 @@ jobs:
       - name: Check the toolchain preview text script
         run: scripts/test-toolchain-preview-text.sh
 
+      # Text files are stored with LF; a CRLF file shows as one line here (#311).
+      - name: Check the line endings of tracked files
+        run: scripts/check-line-endings.sh
+      - name: Check the line ending check script
+        run: scripts/test-check-line-endings.sh
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
