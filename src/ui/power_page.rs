@@ -39,31 +39,27 @@ impl App {
         let battery = info.as_ref().and_then(|i| i.battery.clone());
         let ac = info.as_ref().and_then(|i| i.ac_online);
 
-        // Key values.
-        let ghz = |mhz: f32| format!("{:.2} GHz", mhz / 1000.0);
-        let fastest_mhz = fastest.map(|f| f.1 as f32).unwrap_or(0.0);
         // The battery tile draws its own icon and (coloured) sub line.
         let mut tiles = battery_tiles(battery.as_ref(), ac);
         // No clock tiles or cards where the OS reports no clocks (Apple Silicon).
         let clocks = self.caps.clocks;
         if clocks {
-            let mut clock = StatTile::new("Clock", cur.text(crate::metrics::reading::ghz), "Average of all logical processors");
-            if let Some(cur) = cur.value().filter(|_| max > 0.0) {
-                clock = clock.bar((cur as f32 / max).min(1.0), pal.accent);
+            let (value, bar) = clock_tile(cur, max);
+            let mut clock = StatTile::new("Clock", value, "Average of all logical processors");
+            if let Some(frac) = bar {
+                clock = clock.bar(frac, pal.accent);
             }
             tiles.push(clock);
-            let mut core = StatTile::new("Fastest core", if fastest.is_some() { ghz(fastest_mhz) } else { crate::metrics::reading::NONE_TEXT.into() }, fastest_sub(fastest.map(|f| f.0), base as u32));
-            if max > 0.0 && fastest_mhz > 0.0 {
-                core = core.bar((fastest_mhz / max).min(1.0), st.warn);
+            let (value, bar) = fastest_tile(fastest, max);
+            let mut core = StatTile::new("Fastest core", value, fastest_sub(fastest.map(|f| f.0), base as u32));
+            if let Some(frac) = bar {
+                core = core.bar(frac, st.warn);
             }
             tiles.push(core);
         }
         let (scheme, schemes) = crate::pro::power::scheme_words();
-        tiles.push(StatTile::new(
-            scheme,
-            info.as_ref().map(|i| i.scheme_name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| crate::metrics::reading::NONE_TEXT.into()),
-            info.as_ref().map(|i| if i.schemes.is_empty() { format!("No {schemes} offered") } else { format!("{} {schemes} installed", i.schemes.len()) }).unwrap_or_else(|| "Reading power policy\u{2026}".into()),
-        ));
+        let (value, sub) = scheme_tile(info.as_ref(), schemes);
+        tiles.push(StatTile::new(scheme, value, sub));
         let (_, tiles_h) = tile_rects(area, tiles.len(), TILE_W);
         // A window too low for the cards scrolls instead of squeezing them to nothing.
         let content_h = area.height().max(min_content_height(tiles_h, clocks, fd.hist.has_cpu_power()));
@@ -114,14 +110,7 @@ impl App {
             let scale = bar_scale(max, &fd.smooth.per_core_mhz);
             // The title and the right-hand text share the card's width: the long form only where it fits.
             let fits = |s: &str| widgets::text_width(&p, "PER-CORE CLOCK", theme::semibold(11.0)) * 1.3 + widgets::text_width(&p, s, theme::mono(12.0)) + 44.0 + 24.0 <= mid[1].width();
-            let long = format!("{n} cores \u{b7} max {:.1} GHz", max / 1000.0);
-            let short = format!("{n} cores");
-            let right = match (n, scale) {
-                (0, _) => String::new(),
-                (_, Some(_)) if max > 0.0 && fits(&long) => long,
-                _ if fits(&short) => short,
-                _ => String::new(),
-            };
+            let right = per_core_header(n, scale, max, fits);
             let content = section_card(&p, mid[1], &pal, "Per-core clock", &right);
             match scale {
                 Some(scale) if n > 0 => self.core_bars(ui, content, fd, scale),
@@ -143,30 +132,27 @@ impl App {
             _ => "Processor power policy",
         };
         let content = section_card(&p, low[0], &pal, policy_title, info.as_ref().map(|i| i.scheme_name.as_str()).unwrap_or(""));
-        match &info {
-            Some(i) if !i.policy.is_empty() => {
-                // One value column when the OS does not split by power source.
-                let split = i.policy.iter().any(|r| !r.dc.is_empty());
+        match policy_card(info.as_ref(), self.pro.power.error()) {
+            PolicyCard::Table { rows, split } => {
                 let x_dc = content.right();
                 // The value columns are as wide as their widest text; the setting names get
                 // what is left and are cut with an ellipsis, never drawn into a value.
                 let text_w = |text: &str, font: egui::FontId| p.layout_no_wrap(text.to_string(), font, pal.text_table()).size().x;
-                let col_w = |f: &dyn Fn(&crate::pro::power::PolicyRow) -> &str, head: &str| i.policy.iter().map(|r| text_w(f(r), theme::mono(12.0))).fold(head.len() as f32 * 8.0, f32::max);
-                let dc_w = if split { col_w(&|r| r.dc.as_str(), "On battery") } else { 0.0 };
-                let ac_w = col_w(&|r| r.ac.as_str(), if split { "Plugged in" } else { "Current" });
+                let col_w = |f: &dyn Fn(&crate::pro::power::PolicyRow) -> &str, head: &str| rows.iter().map(|r| text_w(f(r), theme::mono(12.0))).fold(head.len() as f32 * 8.0, f32::max);
+                let (ac_head, dc_head) = policy_heads(split);
+                let dc_w = dc_head.map_or(0.0, |h| col_w(&|r| r.dc.as_str(), h));
+                let ac_w = col_w(&|r| r.ac.as_str(), ac_head);
                 let x_ac = if split { x_dc - dc_w - 24.0 } else { x_dc };
                 let name_w = (x_ac - ac_w - 16.0 - content.left()).max(40.0);
                 let head = |x: f32, anchor: Align2, text: &str| {
                     tracked_text(&p, pos2(x, content.top() + 10.0), anchor, &text.to_uppercase(), theme::semibold(11.0), pal.text_faint, 0.08);
                 };
                 head(content.left(), Align2::LEFT_CENTER, "Setting");
-                if split {
-                    head(x_ac, Align2::RIGHT_CENTER, "Plugged in");
-                    head(x_dc, Align2::RIGHT_CENTER, "On battery");
-                } else {
-                    head(x_ac, Align2::RIGHT_CENTER, "Current");
+                head(x_ac, Align2::RIGHT_CENTER, ac_head);
+                if let Some(h) = dc_head {
+                    head(x_dc, Align2::RIGHT_CENTER, h);
                 }
-                for (k, row) in i.policy.iter().enumerate() {
+                for (k, row) in rows.iter().enumerate() {
                     let top = content.top() + 24.0 + k as f32 * 30.0;
                     if top + 30.0 > content.bottom() + 1.0 {
                         break;
@@ -180,9 +166,7 @@ impl App {
                     }
                 }
             }
-            // The read finished with no policy rows: say so instead of loading for ever.
-            Some(_) => empty_state(&p, content, &pal, policy_empty_text()),
-            None => empty_state(&p, content, &pal, self.pro.power.error().unwrap_or("Reading power policy\u{2026}")),
+            PolicyCard::Text(text) => empty_state(&p, content, &pal, text),
         }
 
         let content = section_card(&p, low[1], &pal, &format!("{scheme}s"), "");
@@ -440,6 +424,87 @@ fn bar_scale(max_mhz: f32, clocks: &[f32]) -> Option<f32> {
     (seen > 0.0).then_some(seen)
 }
 
+/// The "Clock" tile's value and bar: the current clock (an eased live reading; "—" without one,
+/// never the base clock, rule 38) and, only where both the clock and the reported maximum are
+/// known, a bar of the clock against the maximum, at most full.
+fn clock_tile(cur: Reading<u32>, max: f32) -> (String, Option<f32>) {
+    let value = cur.text(crate::metrics::reading::ghz);
+    let bar = cur.value().filter(|_| max > 0.0).map(|cur| (cur as f32 / max).min(1.0));
+    (value, bar)
+}
+
+/// The "Fastest core" tile's value and bar: the fastest core's clock ([`fastest_core`]; "—"
+/// when no core has one, rule 50) and, only where a maximum is reported, a bar of it against the
+/// maximum, at most full.
+fn fastest_tile(fastest: Option<(usize, u32)>, max: f32) -> (String, Option<f32>) {
+    let mhz = fastest.map(|f| f.1 as f32).unwrap_or(0.0);
+    let value = if fastest.is_some() { format!("{:.2} GHz", mhz / 1000.0) } else { crate::metrics::reading::NONE_TEXT.into() };
+    let bar = (max > 0.0 && mhz > 0.0).then_some((mhz / max).min(1.0));
+    (value, bar)
+}
+
+/// The power scheme tile's value and sub line (`schemes` is the plural, "plans"): the active
+/// scheme's name, "—" while there is none (nothing read yet, or the system names none); under it
+/// "N plans installed", "No plans offered" for an empty list, and "Reading power policy…" while
+/// nothing was read.
+///
+/// Recorded fault (#301, not changed here): a read that failed gives no [`PowerInfo`] either,
+/// so after an error the tile keeps saying "Reading power policy…" while the policy card shows
+/// the error. With one scheme installed the sub line reads "1 plans installed" (the plural is
+/// not chosen by the count).
+fn scheme_tile(info: Option<&PowerInfo>, schemes: &str) -> (String, String) {
+    let value = info.map(|i| i.scheme_name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| crate::metrics::reading::NONE_TEXT.into());
+    let sub = info.map(|i| if i.schemes.is_empty() { format!("No {schemes} offered") } else { format!("{} {schemes} installed", i.schemes.len()) }).unwrap_or_else(|| "Reading power policy\u{2026}".into());
+    (value, sub)
+}
+
+/// The text at the right of the "Per-core clock" heading: nothing without cores; "N cores · max
+/// X GHz" where a maximum is reported, the bars have a scale and it `fits` beside the title; else
+/// "N cores" where that fits; else nothing.
+fn per_core_header(n: usize, scale: Option<f32>, max: f32, fits: impl Fn(&str) -> bool) -> String {
+    let long = format!("{n} cores \u{b7} max {:.1} GHz", max / 1000.0);
+    let short = format!("{n} cores");
+    match (n, scale) {
+        (0, _) => String::new(),
+        (_, Some(_)) if max > 0.0 && fits(&long) => long,
+        _ if fits(&short) => short,
+        _ => String::new(),
+    }
+}
+
+/// What the policy card shows.
+#[derive(Debug, PartialEq)]
+enum PolicyCard<'a> {
+    /// The policy rows, with a second value column ("On battery") when `split`.
+    Table { rows: &'a [crate::pro::power::PolicyRow], split: bool },
+    /// A line in place of the table.
+    Text(&'a str),
+}
+
+/// The policy card: the table where the read gave policy rows, two value columns only when some
+/// row has an "On battery" value (the OS splits by power source; Linux does not); when the read
+/// finished without rows, that the system does not report them ([`policy_empty_text`]), never a
+/// loading text for ever; before a read finished, the error of a failed read or "Reading power
+/// policy…".
+fn policy_card<'a>(info: Option<&'a PowerInfo>, error: Option<&'a str>) -> PolicyCard<'a> {
+    match info {
+        Some(i) if !i.policy.is_empty() => PolicyCard::Table { rows: &i.policy, split: i.policy.iter().any(|r| !r.dc.is_empty()) },
+        // The read finished with no policy rows: say so instead of loading for ever.
+        Some(_) => PolicyCard::Text(policy_empty_text()),
+        None => PolicyCard::Text(error.unwrap_or("Reading power policy\u{2026}")),
+    }
+}
+
+/// The value columns' headings of the policy table: "Plugged in" and "On battery" when split,
+/// else one column, "Current".
+fn policy_heads(split: bool) -> (&'static str, Option<&'static str>) {
+    if split {
+        ("Plugged in", Some("On battery"))
+    } else {
+        ("Current", None)
+    }
+}
+
 /// What the policy card says when the read finished without any policy rows.
 fn policy_empty_text() -> &'static str {
     match crate::platform::OS {
@@ -603,6 +668,79 @@ mod tests {
             }
         }
         assert!(hist.has_cpu_power());
+    }
+
+    /// The Clock and Fastest core tiles (#301): a dash for no reading, a bar only where the
+    /// maximum is known, never more than full.
+    #[test]
+    fn clock_tiles() {
+        let none = crate::metrics::reading::NONE_TEXT.to_string();
+        let cur = |m: Option<u32>| Reading::measured(m);
+        assert_eq!(clock_tile(cur(Some(2500)), 5000.0), ("2.50 GHz".to_string(), Some(0.5)));
+        assert_eq!(clock_tile(cur(Some(2500)), 0.0), ("2.50 GHz".to_string(), None), "no maximum reported: no bar");
+        assert_eq!(clock_tile(cur(Some(5200)), 5000.0), ("5.20 GHz".to_string(), Some(1.0)), "above the maximum: a full bar, not more");
+        assert_eq!(clock_tile(cur(None), 5000.0), (none.clone(), None), "no live clock: a dash and no bar (rule 38)");
+        assert_eq!(clock_tile(cur(Some(2500)), f32::NAN), ("2.50 GHz".to_string(), None), "a NaN maximum is none");
+        assert_eq!(clock_tile(cur(Some(2500)), -1.0), ("2.50 GHz".to_string(), None));
+        assert_eq!(clock_tile(cur(Some(u32::MAX)), 1.0), ("4294967.50 GHz".to_string(), Some(1.0)));
+        assert_eq!(fastest_tile(Some((3, 4200)), 5000.0), ("4.20 GHz".to_string(), Some(0.84)));
+        assert_eq!(fastest_tile(Some((3, 4200)), 0.0), ("4.20 GHz".to_string(), None), "no maximum reported: no bar");
+        assert_eq!(fastest_tile(Some((0, 6000)), 5000.0), ("6.00 GHz".to_string(), Some(1.0)));
+        assert_eq!(fastest_tile(None, 5000.0), (none.clone(), None), "no core has a clock (rule 50)");
+        assert_eq!(fastest_tile(None, 0.0), (none, None));
+        assert_eq!(fastest_tile(Some((1, 4200)), f32::NAN), ("4.20 GHz".to_string(), None));
+    }
+
+    /// The power scheme tile (#301): the active scheme's name or a dash, and how many are
+    /// installed, none offered, or that the read is still running.
+    #[test]
+    fn the_scheme_tile() {
+        let none = crate::metrics::reading::NONE_TEXT.to_string();
+        let plans = |names: &[&str]| names.iter().enumerate().map(|(k, n)| (format!("guid-{k}"), n.to_string(), k == 0)).collect::<Vec<_>>();
+        let info = PowerInfo { scheme_name: "Balanced".into(), schemes: plans(&["Balanced", "Quiet"]), ..Default::default() };
+        assert_eq!(scheme_tile(Some(&info), "plans"), ("Balanced".to_string(), "2 plans installed".to_string()));
+        // One scheme is counted, not "none offered" (its wording is a recorded fault, not locked in).
+        let one = scheme_tile(Some(&PowerInfo { schemes: plans(&["Balanced"]), ..info.clone() }), "plans").1;
+        assert!(one.starts_with("1 ") && one.ends_with(" installed"), "{one}");
+        assert_eq!(scheme_tile(Some(&PowerInfo { schemes: Vec::new(), ..info.clone() }), "modes"), ("Balanced".to_string(), "No modes offered".to_string()));
+        assert_eq!(scheme_tile(Some(&PowerInfo { scheme_name: String::new(), ..info.clone() }), "plans"), (none.clone(), "2 plans installed".to_string()), "no name: a dash");
+        assert_eq!(scheme_tile(None, "plans"), (none, "Reading power policy\u{2026}".to_string()));
+    }
+
+    /// The text beside "Per-core clock" (#301): the long form only with a maximum, a scale and
+    /// room; the short one where it fits; nothing without cores or room.
+    #[test]
+    fn the_per_core_header() {
+        let all = |_: &str| true;
+        let no_room = |_: &str| false;
+        let short_only = |s: &str| s.len() <= 10;
+        assert_eq!(per_core_header(8, Some(5000.0), 5000.0, all), "8 cores \u{b7} max 5.0 GHz");
+        assert_eq!(per_core_header(8, Some(4200.0), 0.0, all), "8 cores", "no maximum reported: the short form");
+        assert_eq!(per_core_header(8, None, 5000.0, all), "8 cores", "no bars: the short form");
+        assert_eq!(per_core_header(8, Some(5000.0), 5000.0, short_only), "8 cores", "no room for the long form");
+        assert_eq!(per_core_header(8, Some(5000.0), 5000.0, no_room), "");
+        assert_eq!(per_core_header(0, Some(5000.0), 5000.0, all), "", "no cores, nothing");
+        assert_eq!(per_core_header(1, Some(5000.0), f32::NAN, all), "1 cores", "a NaN maximum is none");
+        assert_eq!(per_core_header(256, Some(5000.0), 5049.0, all), "256 cores \u{b7} max 5.0 GHz");
+    }
+
+    /// The policy card (#301): the table with one or two value columns, the "not reported" line
+    /// after a read without rows, the error, or the loading line.
+    #[test]
+    fn the_policy_card() {
+        use crate::pro::power::PolicyRow;
+        let row = |dc: &str| PolicyRow { name: "Maximum processor state", ac: "100%".into(), dc: dc.into() };
+        let both = PowerInfo { policy: vec![row(""), row("80%")], ..Default::default() };
+        assert_eq!(policy_card(Some(&both), None), PolicyCard::Table { rows: &both.policy, split: true }, "one row with a battery value splits the table");
+        let one = PowerInfo { policy: vec![row(""), row("")], ..Default::default() };
+        assert_eq!(policy_card(Some(&one), Some("ignored")), PolicyCard::Table { rows: &one.policy, split: false }, "one value per setting (Linux): one column");
+        let empty = PowerInfo::default();
+        assert_eq!(policy_card(Some(&empty), None), PolicyCard::Text(policy_empty_text()), "read, no rows: not loading for ever");
+        assert!(policy_empty_text().starts_with("Not reported by this system"));
+        assert_eq!(policy_card(None, Some("Access is denied.")), PolicyCard::Text("Access is denied."), "a failed read says why");
+        assert_eq!(policy_card(None, None), PolicyCard::Text("Reading power policy\u{2026}"));
+        assert_eq!(policy_heads(true), ("Plugged in", Some("On battery")));
+        assert_eq!(policy_heads(false), ("Current", None));
     }
 
     #[test]
