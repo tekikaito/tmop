@@ -2619,7 +2619,7 @@ mod tests {
         assert_eq!(up.last().map(String::as_str), Some("rustc"));
         rows.push(row(42, 0, 42, "gone"));
         let with_ghost = build_model(&rows, &ModelKey { exited: vec![(42, 42)], ..k.clone() });
-        assert!(names(&with_ghost, &rows).contains(&"gone".to_string()));
+        assert!(names(&with_ghost, &rows).iter().any(|n| n == "gone"));
         assert_eq!(with_ghost.counts[0], build_model(&rows[..6], &k).counts[0]);
     }
 

@@ -119,4 +119,114 @@ check "a long output is cut with exit 0, quiet, under the byte limit, valid UTF-
 check "a long output says it was cut" 'grep -q "cut here" "$work/big.out"'
 big_default=$(run text "$work/big")
 check "the default cap on findings keeps it short and says how many more" '[[ "$big_default" == *"more (see the artifact)"* ]]'
+# Real output of the beta run of 2026-12-24 (#304, rustc 1.102.0-beta.2), cut down to the two
+# findings. Windows writes the paths with backslashes; the Clippy link names the lint, and the
+# note "implied by `-D warnings`" appears only at the first finding.
+real_dir() { # platform, sample file
+  mkdir -p "$work/real/$1"
+  echo "$1" > "$work/real/$1/platform.txt"
+  echo "rustc 1.102.0-beta.2 (9cbec9cd6 2026-12-23)" > "$work/real/$1/version.txt"
+  echo "clippy=101 build=0" > "$work/real/$1/status.txt"
+  cp "$2" "$work/real/$1/clippy.txt"; : > "$work/real/$1/build.txt"
+}
+cat > "$work/real-linux.txt" <<'LINUX'
+error: unnecessary use of `.to_string()`
+    --> src/ui/disk_cleanup.rs:1111:40
+     |
+1111 |         assert!(!ids(c.vol_list(true)).contains(&"DownloadsFolder".to_string()));
+     |                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: for further information visit https://clippy.rust-lang.org/beta/index.html#unnecessary_to_owned
+     = note: `-D clippy::unnecessary-to-owned` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::unnecessary_to_owned)]`
+help: use an iterator instead of `.contains(_)` to avoid cloning via `.to_string()`
+     |
+1111 -         assert!(!ids(c.vol_list(true)).contains(&"DownloadsFolder".to_string()));
+1111 +         assert!(!ids(c.vol_list(true)).iter().any(|i: &String| i == "DownloadsFolder"));
+     |
+
+error: unnecessary use of `.to_string()`
+    --> src/ui/processes.rs:2622:43
+     |
+2622 |         assert!(names(&with_ghost, &rows).contains(&"gone".to_string()));
+     |                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: for further information visit https://clippy.rust-lang.org/beta/index.html#unnecessary_to_owned
+help: use an iterator instead of `.contains(_)` to avoid cloning via `.to_string()`
+     |
+2622 -         assert!(names(&with_ghost, &rows).contains(&"gone".to_string()));
+2622 +         assert!(names(&with_ghost, &rows).iter().any(|i: &String| i == "gone"));
+     |
+
+error: could not compile `tmop` (lib test) due to 2 previous errors
+LINUX
+cat > "$work/real-windows.txt" <<'WINDOWS'
+error: unnecessary use of `.to_string()`
+    --> src\ui\disk_cleanup.rs:1111:40
+     |
+1111 |         assert!(!ids(c.vol_list(true)).contains(&"DownloadsFolder".to_string()));
+     |                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: for further information visit https://clippy.rust-lang.org/beta/index.html#unnecessary_to_owned
+     = note: `-D clippy::unnecessary-to-owned` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::unnecessary_to_owned)]`
+help: use an iterator instead of `.contains(_)` to avoid cloning via `.to_string()`
+     |
+1111 -         assert!(!ids(c.vol_list(true)).contains(&"DownloadsFolder".to_string()));
+1111 +         assert!(!ids(c.vol_list(true)).iter().any(|i: &String| i == "DownloadsFolder"));
+     |
+
+error: unnecessary use of `.to_string()`
+    --> src\ui\processes.rs:2622:43
+     |
+2622 |         assert!(names(&with_ghost, &rows).contains(&"gone".to_string()));
+     |                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: for further information visit https://clippy.rust-lang.org/beta/index.html#unnecessary_to_owned
+help: use an iterator instead of `.contains(_)` to avoid cloning via `.to_string()`
+     |
+2622 -         assert!(names(&with_ghost, &rows).contains(&"gone".to_string()));
+2622 +         assert!(names(&with_ghost, &rows).iter().any(|i: &String| i == "gone"));
+     |
+
+error: could not compile `tmop` (lib test) due to 2 previous errors
+WINDOWS
+real_dir Linux "$work/real-linux.txt"; real_dir macOS "$work/real-linux.txt"; real_dir Windows "$work/real-windows.txt"
+real=$(run text "$work/real")
+check "real output: Linux, Windows and macOS form one group" '[[ "$real" == *"### Linux, Windows, macOS"* && "$real" != *"### Windows"$'"'\n'"'* ]]'
+check "real output: backslashes in paths become slashes" '[[ "$real" != *"\\"* && "$real" == *"src/ui/processes.rs:2622"* ]]'
+check "real output: 2 distinct findings, not 4" '[[ "$real" == *"2 distinct finding(s)"* ]]'
+check "real output: lint of the finding with the implied-by note" '[[ "$real" == *"\`clippy::unnecessary_to_owned\` at \`src/ui/disk_cleanup.rs:1111\`"* ]]'
+check "real output: lint of the finding without that note" '[[ "$real" == *"\`clippy::unnecessary_to_owned\` at \`src/ui/processes.rs:2622\`"* ]]'
+check "real output: no wrong lint name" '[[ "$real" != *"no lint name"* && "$real" != *"\`warnings\`"* ]]'
+
+# Other ways rustc names a lint (made-up samples in the format of rustc): "-D name implied by", the
+# "#[warn(name)] on by default" note, and a finding with no lint name at all.
+mkdir -p "$work/other"
+printf '%s\n' "Linux" > "$work/other/platform.txt"; echo "rustc 1.102.0" > "$work/other/version.txt"
+echo "clippy=101 build=0" > "$work/other/status.txt"; : > "$work/other/build.txt"
+cat > "$work/other/clippy.txt" <<'OTHER'
+error: unused variable: `x`
+ --> src\a.rs:3:9
+  |
+3 |     let x = 1;
+  |         ^ help: if this is intentional, prefix it with an underscore: `_x`
+  |
+  = note: `-D unused-variables` implied by `-D warnings`
+  = help: to override `-D warnings` add `#[allow(unused_variables)]`
+
+warning: unused import: `std::fmt`
+ --> src/b.rs:1:5
+  |
+  = note: `#[warn(unused_imports)]` on by default
+
+error: some message without any note
+ --> src/c.rs:9:1
+
+error: could not compile `tmop` (lib) due to 3 previous errors
+OTHER
+other=$(PLATFORMS=Linux run text "$work/other")
+check "a rustc lint is named from the -D note, with underscores" '[[ "$other" == *"\`unused_variables\` at \`src/a.rs:3\`"* ]]'
+check "a rustc lint is named from the #[warn(...)] note" '[[ "$other" == *"\`unused_imports\` at \`src/b.rs:1\`"* ]]'
+check "a finding without a lint name prints none" '[[ "$other" == *"- at \`src/c.rs:9\`: some message without any note"* && "$other" != *"no lint name"* ]]'
 exit $fail
