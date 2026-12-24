@@ -317,7 +317,7 @@ TMOP says so in a few fixed ways instead of showing 0:
 
 | You see | It means |
 |---|---|
-| **—** | No reading. The system gave no value this time: right after start, a counter that could not be read, another user's process TMOP may not read, a sensor that is not there. A bar or meter beside it stays empty. A figure that was read and is 0 shows as 0: an app that read and wrote nothing shows 0 B/s, not —. |
+| **—** | No reading. The system gave no value this time: right after start, a counter that could not be read, another user's process TMOP may not read, a sensor that is not there. A bar or meter beside it stays empty. In the Summary's Top consumers and in the Processes, Users and App history tables, a figure that was read and is 0 shows as 0: an app that read and wrote nothing shows 0 B/s, not —. |
 | **No reading** | The same, under a figure or in a status line. Running text names what is missing, for example "The disk has no reading." |
 | **Taking the first readings** / **Reading the processes…** | TMOP has just started. CPU, disk and network use need two samples, so they show from the second one on. |
 | **(est.)** | An estimate, not a measurement: the CPU package power (the processor's own model, not measured at the wall), the power of each process, a battery's time left and its health. |

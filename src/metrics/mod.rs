@@ -2101,6 +2101,7 @@ mod tests {
         assert_eq!((failed.cache_and_free().0.value(), failed.cache_and_free().1.value(), failed.total_bytes().value()), (None, None, None));
         let rejected = MemorySample { total: 1000, available: 4000, cached: Some(300), used_pct: None, ..Default::default() };
         assert_eq!((rejected.cache_and_free().0.value(), rejected.cache_and_free().1.value()), (Some(300), None));
+        assert_eq!(rejected.cached_bytes().value(), Some(300), "the cache is a reading of its own, not tied to the share in use");
         let no_cache = MemorySample { total: 1000, available: 400, cached: None, used_pct: Some(60.0), ..Default::default() };
         assert_eq!((no_cache.cached_bytes().value(), no_cache.cache_and_free().1.value(), no_cache.available_bytes().value()), (None, None, Some(400)));
     }

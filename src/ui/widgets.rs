@@ -1239,20 +1239,66 @@ pub fn bar(p: &egui::Painter, rect: Rect, frac: f32, color: Color32) {
     }
 }
 
-/// A bar of segments sized by their weights, `gap` px apart, each fully rounded.
+/// A bar of segments sized by their weights, `gap` px apart, each fully rounded. The segments
+/// fill the whole width.
 pub fn share_bar(p: &egui::Painter, rect: Rect, parts: &[(f32, Color32)], gap: f32) {
-    let parts: Vec<&(f32, Color32)> = parts.iter().filter(|(w, _)| *w > 0.0).collect();
-    let total: f32 = parts.iter().map(|(w, _)| *w).sum();
-    if parts.is_empty() || total <= 0.0 {
-        return;
+    share_bar_rest(p, rect, parts, 0.0, gap);
+}
+
+/// [`share_bar`] with an empty stretch of weight `rest` after the segments: nothing is painted
+/// there, so the segments take only their share of the width ([`BarFill`]).
+pub fn share_bar_rest(p: &egui::Painter, rect: Rect, parts: &[(f32, Color32)], rest: f32, gap: f32) {
+    let weights: Vec<f32> = parts.iter().map(|(w, _)| *w).collect();
+    for ((x, sw), i) in share_spans(rect.width(), &weights, rest, gap) {
+        let r = Rect::from_min_size(pos2(rect.left() + x, rect.top()), vec2(sw, rect.height()));
+        p.rect_filled(r, (rect.height() / 2.0).min(sw / 2.0), parts[i].1);
     }
-    let avail = (rect.width() - gap * (parts.len() - 1) as f32).max(0.0);
-    let mut x = rect.left();
-    for (w, c) in parts {
+}
+
+/// Where the segments of a share bar `width` px wide go: (left edge, width) from the bar's left
+/// and the index of the weight, for each weight above 0, in order, `gap` px apart, each at least
+/// 2 px. An empty stretch of weight `rest` (when above 0) follows them as one more segment that
+/// is not listed, so the listed ones take only their share of the width.
+pub fn share_spans(width: f32, weights: &[f32], rest: f32, gap: f32) -> Vec<((f32, f32), usize)> {
+    let parts: Vec<(usize, f32)> = weights.iter().copied().enumerate().filter(|(_, w)| *w > 0.0).collect();
+    let rest = if rest > 0.0 { rest } else { 0.0 };
+    let total: f32 = parts.iter().map(|(_, w)| *w).sum::<f32>() + rest;
+    if parts.is_empty() || total <= 0.0 {
+        return Vec::new();
+    }
+    let n = parts.len() + usize::from(rest > 0.0);
+    let avail = (width - gap * (n - 1) as f32).max(0.0);
+    let mut x = 0.0;
+    let mut out = Vec::with_capacity(parts.len());
+    for (i, w) in parts {
         let sw = (avail * w / total).max(2.0);
-        let r = Rect::from_min_size(pos2(x, rect.top()), vec2(sw, rect.height()));
-        p.rect_filled(r, (rect.height() / 2.0).min(sw / 2.0), *c);
+        out.push(((x, sw), i));
         x += sw + gap;
+    }
+    out
+}
+
+/// The weights of a bar of the parts of a whole (memory by who holds it, in use / cache / free)
+/// and the empty stretch after them (#306 review). With the whole not a reading the bar is empty
+/// (no weights above 0). With every part a reading the parts fill the bar, scaled to their sum as
+/// always. With some part not a reading, the parts that have one keep their share of the whole
+/// and the rest of the whole stays empty, so no part looks larger than it is; when they add up
+/// to more than the whole they fill the bar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BarFill {
+    pub weights: Vec<f32>,
+    pub rest: f32,
+}
+
+impl BarFill {
+    pub fn of(parts: &[Option<f64>], whole: Option<f64>) -> Self {
+        let Some(whole) = whole.filter(|w| w.is_finite() && *w > 0.0) else {
+            return BarFill { weights: vec![0.0; parts.len()], rest: 0.0 };
+        };
+        let value = |v: &Option<f64>| v.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+        let known: f64 = parts.iter().map(value).sum();
+        let rest = if parts.iter().all(Option::is_some) { 0.0 } else { (whole - known).max(0.0) };
+        BarFill { weights: parts.iter().map(|v| value(v) as f32).collect(), rest: rest as f32 }
     }
 }
 
@@ -1954,6 +2000,34 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A share bar without an empty stretch fills its width exactly as before; with one, the
+    /// segments end before the stretch and keep their share of the whole width.
+    #[test]
+    fn share_bar_spans() {
+        // No rest: weights of 1, 0 and 3 over 100 px; the 0 is left out, one 4 px gap: 96 px.
+        assert_eq!(share_spans(100.0, &[1.0, 0.0, 3.0], 0.0, 4.0), vec![((0.0, 24.0), 0), ((28.0, 72.0), 2)]);
+        // A rest of 4 (as much as the parts): the parts take half of what is shared, the rest is
+        // not listed and nothing is drawn there.
+        assert_eq!(share_spans(100.0, &[1.0, 3.0], 4.0, 4.0), vec![((0.0, 11.5), 0), ((15.5, 34.5), 1)]);
+        assert_eq!(share_spans(100.0, &[0.0, 0.0], 5.0, 4.0), vec![], "only a rest: nothing drawn");
+        assert_eq!(share_spans(100.0, &[], 0.0, 4.0), vec![]);
+        assert_eq!(share_spans(100.0, &[2.0], -1.0, 0.0), vec![((0.0, 100.0), 0)], "a negative rest is none");
+    }
+
+    /// The weights of a bar of parts of a whole (#306 review).
+    #[test]
+    fn bar_fill_never_overstates() {
+        let fill = |parts: &[Option<f64>], whole| { let f = BarFill::of(parts, whole); (f.weights, f.rest) };
+        assert_eq!(fill(&[Some(600.0), Some(100.0), Some(300.0)], Some(1000.0)), (vec![600.0, 100.0, 300.0], 0.0), "all read: the parts fill the bar");
+        assert_eq!(fill(&[Some(600.0), Some(100.0), Some(200.0)], Some(1000.0)), (vec![600.0, 100.0, 200.0], 0.0), "all read: scaled to their sum, as before");
+        assert_eq!(fill(&[Some(600.0), None, None], Some(1000.0)), (vec![600.0, 0.0, 0.0], 400.0), "a part not read: its stretch stays empty");
+        assert_eq!(fill(&[Some(900.0), None, Some(300.0)], Some(1000.0)), (vec![900.0, 0.0, 300.0], 0.0), "more than the whole: they fill the bar");
+        assert_eq!(fill(&[Some(600.0), Some(100.0)], None), (vec![0.0, 0.0], 0.0), "no whole: an empty bar");
+        assert_eq!(fill(&[Some(600.0)], Some(0.0)), (vec![0.0], 0.0));
+        assert_eq!(fill(&[None, None], Some(1000.0)), (vec![0.0, 0.0], 1000.0));
+        assert_eq!(fill(&[Some(f64::NAN), None], Some(10.0)), (vec![0.0, 0.0], 10.0), "a value that is not finite counts as none");
+    }
     use crate::metrics::{History, Series, Snapshot};
     use std::time::Duration;
 
