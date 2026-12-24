@@ -12,7 +12,7 @@
 # artifact matched, the files lie directly in REPORTS_DIR. A platform from $PLATFORMS (default
 # "Linux Windows macOS") without a report counts as failed.
 #
-# Findings are read from the human output of rustc: the lint name, file:line and the first line of
+# Findings are read from the human output of rustc: the lint name (none is printed when the output has none), file:line and the first line of
 # the message. They are de-duplicated, and platforms with the very same findings are named
 # together. The text stays under $ISSUE_MAX_BYTES (default 60000; GitHub allows 65536 characters).
 # Environment (all optional): GITHUB_RUN_ID, GITHUB_SERVER_URL, GITHUB_REPOSITORY.
@@ -36,12 +36,13 @@ for f in "$dir"/*/platform.txt "$dir"/platform.txt; do
   [ -n "$name" ] && printf '%s\n' "$(dirname "$f")" > "$work/dir.$name"
 done
 
-# findings FILE: "lint<TAB>file:line<TAB>message" for every error or warning block.
+# findings FILE: "lint<TAB>file:line<TAB>message" for every error or warning block. The lint is
+# "-" when the output names none. Backslashes in the path become "/" (Windows reports src\ui\x.rs).
 findings() {
   sed 's/\x1b\[[0-9;]*m//g; s/\r$//' "$1" | awk '
     function flush() {
       if (msg != "") {
-        if (lint == "") lint = code != "" ? code : "(no lint name)"
+        if (lint == "") lint = code != "" ? code : "-"
         if (loc == "") loc = "(no location)"
         if (length(msg) > 200) msg = substr(msg, 1, 197) "..."
         print lint "\t" loc "\t" msg
@@ -57,9 +58,13 @@ findings() {
       msg = line
       next
     }
-    msg != "" && loc == "" && /^ *--> / { l = $0; sub(/^ *--> /, "", l); n = split(l, p, ":"); loc = (n >= 3) ? p[1] ":" p[2] : l; next }
-    msg != "" && /`-D [a-z_:-]+` implied by/ { l = $0; sub(/.*`-D /, "", l); sub(/`.*/, "", l); gsub(/-/, "_", l); lint = l; next }
-    msg != "" && lint == "" && /rust-clippy\/.*index\.html#/ { l = $0; sub(/.*index\.html#/, "", l); lint = "clippy::" l; next }
+    msg != "" && loc == "" && /^ *--> / { l = $0; sub(/^ *--> /, "", l); n = split(l, p, ":"); loc = (n >= 3) ? p[1] ":" p[2] : l; gsub(/\\/, "/", loc); next }
+    # The lint name, first one found wins: the Clippy link (index.html#name), the first "-D name"
+    # of "`-D name` implied by `-D warnings`" (never "warnings" itself) or "#[warn(name)]" /
+    # "#[deny(name)]" of a rustc lint. Dashes become underscores.
+    msg != "" && lint == "" && /clippy.*index\.html#[a-z_0-9]+/ { l = $0; sub(/.*index\.html#/, "", l); sub(/[^a-z_0-9].*/, "", l); lint = "clippy::" l; next }
+    msg != "" && lint == "" && /`-D [a-z_:0-9-]+` implied by/ { l = $0; sub(/^[^`]*`-D /, "", l); sub(/`.*/, "", l); if (l != "warnings") { gsub(/-/, "_", l); lint = l }; next }
+    msg != "" && lint == "" && /`#\[(warn|deny|forbid)\([a-z_:0-9]+\)\]`/ { l = $0; sub(/^[^`]*`#\[[a-z]+\(/, "", l); sub(/\).*/, "", l); lint = l; next }
     END { flush() }
   '
 }
@@ -144,7 +149,7 @@ for p in $failed_list; do
     while IFS=$'\t' read -r lint loc msg; do
       n=$((n + 1))
       if [ "$n" -gt "$max_findings" ]; then body+="- ... and $((count - max_findings)) more (see the artifact)"$'\n'; break; fi
-      body+="- \`$lint\` at \`$loc\`: $msg"$'\n'
+      if [ "$lint" = "-" ]; then body+="- at \`$loc\`: $msg"$'\n'; else body+="- \`$lint\` at \`$loc\`: $msg"$'\n'; fi
     done < "$work/f.$p"
   fi
 done

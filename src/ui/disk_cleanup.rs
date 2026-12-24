@@ -1108,7 +1108,7 @@ mod tests {
         // Administrator-only handlers are listed (greyed) but not selectable until elevated.
         assert_eq!(ids(c.vol_list(false)), vec!["D3D Shader Cache", "Recycle Bin", "Temporary Files", "Update Cleanup"]);
         assert_eq!(ids(c.selected_vols(false)), vec!["D3D Shader Cache", "Recycle Bin", "Temporary Files"]);
-        assert!(!ids(c.vol_list(true)).contains(&"DownloadsFolder".to_string()));
+        assert!(!ids(c.vol_list(true)).iter().any(|i| i == "DownloadsFolder"));
         c.vol_checked.insert("Temporary Files".into(), false);
         assert_eq!(ids(c.selected_vols(true)), vec!["D3D Shader Cache", "Recycle Bin"]);
     }
