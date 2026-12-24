@@ -53,7 +53,7 @@ pub fn supply(attr: Attr) -> Supply {
             "Full" | "Not charging" => Some(0),
             _ => None,
         };
-        let seconds_left = num("time_to_empty_now").filter(|s| *s > 0).map(|s| s as u32).or_else(|| match (status.as_str(), now, watts) {
+        let seconds_left = num("time_to_empty_now").filter(|s| *s > 0).map(|s| s as u32).or(match (status.as_str(), now, watts) {
             ("Discharging", Some(e), Some(w)) if w > 0.05 => Some((e / w * 3600.0) as u32),
             _ => None,
         });
