@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks scripts/nightly-issue-text.sh on sample report folders (#277): one platform in a folder,
-# one platform directly in the folder, two platforms, a very long report, no report.
+# one platform directly in the folder, two platforms, a very long report (also several MB, cut under
+# the byte limit without a broken pipe, #293), no report.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tool="$here/nightly-issue-text.sh"
@@ -42,4 +43,32 @@ check "a long report is cut under the limit" '[ "$(printf "%s" "$long" | wc -c)"
 check "a long report says it was cut and where the rest is" '[[ "$long" == *"cut here"* && "$long" == *"property-failure-"* ]]'
 check "a cut report keeps its code fences closed" '[ $(( $(printf "%s\n" "$long" | grep -c "^\`\`\`") % 2 )) -eq 0 ]'
 check "no report gives a pointer to the run" '[[ "$none" == *"No report file"* ]]'
+
+# A cut must not give the writer a broken pipe, must stay under the limit in bytes and must not end
+# in half a character (#293). The report is a few MB, far more than a pipe holds, so a writer is
+# certainly still writing when the reader has what it needs. Repeated, as it depends on timing.
+# The runner starts jobs with SIGPIPE ignored; there the broken pipe is an error message, not a silent kill.
+mkdir -p "$work/huge/property-report-Linux"
+report Linux 1 > "$work/huge/property-report-Linux/property-report.md"
+{
+  echo '```'
+  for ((i = 0; i < 40000; i++)); do echo "line $i with umlauts äöüß, a euro €, and an emoji 😀 to cut inside"; done
+  echo '```'
+} >> "$work/huge/property-report-Linux/property-report.md"
+check "the huge report is a few MB" '[ "$(wc -c < "$work/huge/property-report-Linux/property-report.md")" -gt 2000000 ]'
+cut_ok=1; cut_log=""
+for round in 1 2 3 4 5 6 7 8; do
+  for limit in 60000 60001 60002 60003; do
+    # SIGPIPE ignored, as when started by the Actions runner: a closed pipe then shows as a write error
+    ( trap "" PIPE; ISSUE_MAX_BYTES=$limit GITHUB_RUN_ID=7 exec "$tool" "$work/huge" ) > "$work/huge.out" 2> "$work/huge.err"
+    rc=$?
+    size=$(wc -c < "$work/huge.out")
+    [ "$rc" -eq 0 ] || { cut_ok=0; cut_log="rc=$rc"; }
+    [ ! -s "$work/huge.err" ] || { cut_ok=0; cut_log="stderr: $(head -n 1 "$work/huge.err")"; }
+    [ "$size" -le "$limit" ] || { cut_ok=0; cut_log="size=$size>$limit"; }
+    perl -MEncode -e 'local $/; $d = <STDIN>; Encode::decode("UTF-8", $d, Encode::FB_CROAK)' < "$work/huge.out" 2>/dev/null || { cut_ok=0; cut_log="invalid UTF-8 at limit $limit"; }
+  done
+done
+check "a huge report is cut with exit 0, no error output, under the byte limit, valid UTF-8 (${cut_log# })" '[ "$cut_ok" -eq 1 ]'
+check "a huge report still says it was cut" 'grep -q "cut here" "$work/huge.out"'
 exit $fail

@@ -74,7 +74,8 @@ run "$home" --uninstall > "$work/out4"
 [ ! -e "$home/.local/share/tmop/installed-files" ] || fail "uninstall left the manifest"
 [ -f "$home/.config/tmop/settings.json" ] || fail "uninstall removed the settings"
 [ -f "$home/.local/share/applications/other.desktop" ] || fail "uninstall removed a file it did not install"
-run "$home" --uninstall | grep -q 'not installed by this script' || fail "a second uninstall should find nothing"
+run "$home" --uninstall > "$work/out5"
+grep -q 'not installed by this script' "$work/out5" || fail "a second uninstall should find nothing"
 ok "uninstall"
 
 # 5. XDG_DATA_HOME and a home path with a space, quote and dollar sign: the Exec line escapes them.

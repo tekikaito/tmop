@@ -63,7 +63,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends xvfb x11-utils libxkbcommon-x11-0
           Xvfb :99 -screen 0 1024x768x24 >/dev/null 2>&1 &
           for _ in $(seq 50); do xdpyinfo -display :99 >/dev/null 2>&1 && break; sleep 0.1; done
-          xdpyinfo -display :99 | grep -q X-Resource
+          # grep -q closes a pipe at the first match, and with pipefail xdpyinfo could still be writing (#293).
+          xdpyinfo -display :99 > "$RUNNER_TEMP/xdpyinfo.txt"
+          grep -q X-Resource "$RUNNER_TEMP/xdpyinfo.txt"
           echo "TMOP_TEST_X11_DISPLAY=:99" >> "$GITHUB_ENV"
 
       # The same run as `cargo test --locked` in the CI workflow (default features, all targets),

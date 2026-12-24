@@ -124,7 +124,8 @@ ln -s tmop.png "$appdir/.DirIcon"
 # lack it (the AppImage catalog's test machine among them). So the AppImage brings it and the
 # libraries it needs that aren't on the AppImage excludelist; AppRun puts usr/lib on the path.
 for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
-    path=$(/sbin/ldconfig -p | awk -v lib="$lib" -v arch="$ldconfig_arch" '$1 == lib && index($0, arch) { print $NF; exit }')
+    # no "exit" in awk and no early-closing reader: with pipefail ldconfig would get a broken pipe (#293)
+    path=$(/sbin/ldconfig -p | awk -v lib="$lib" -v arch="$ldconfig_arch" '$1 == lib && index($0, arch) && !found { print $NF; found = 1 }')
     [ -n "$path" ] || { echo "no $lib for $machine; install libxkbcommon-x11-0" >&2; exit 1; }
     install -Dm644 "$(readlink -f "$path")" "$appdir/usr/lib/$lib"
 done
