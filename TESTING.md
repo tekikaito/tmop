@@ -158,6 +158,12 @@ be started by hand (Actions, Nightly properties, Run workflow) with a seed and a
   schedule takes effect when it is on `main`), and GitHub disables them after 60 days without
   repository activity: if nightly runs stop, open the Actions tab and enable the workflow again.
 
+### Beta toolchain preview
+
+CI builds with the `stable` toolchain, so a new Rust release can turn `main` red on the day it comes out. The workflow `.github/workflows/toolchain-preview.yml` runs `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked --no-run` with the `beta` toolchain on Linux, Windows and macOS every Wednesday (04:23 UTC) and on request (Actions, Toolchain preview, Run workflow). It never gates a pull request.
+
+When it finds something, one issue titled "Beta toolchain preview found problems" (label `toolchain-preview`) is opened, or, when one is open already, gets a comment. It names the toolchain version and lists per platform the lint, the file and line and the message. When the run passes again the open issue gets a comment saying so; a person closes it. Fix the findings on `main` before the next stable release. The full output is in the artifacts `toolchain-preview-*` of the run. The text is composed by `scripts/toolchain-preview-text.sh`, checked by `scripts/test-toolchain-preview-text.sh` in the Linux CI job.
+
 ## Graphs
 
 Every graph turns stored samples into screen points through one pure module,
