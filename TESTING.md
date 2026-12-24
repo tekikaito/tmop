@@ -315,11 +315,30 @@ for the normal case and the edges (no reading, empty lists, each variant, the th
 first batch (#301) covers the Summary page (`src/ui/summary.rs`: the resource levels, the hero's
 button, the CPU and GPU card footers, the Top consumers columns and cells, "Where the memory
 went", the tile status lines) and the GPU activity overview (`src/ui/gpu_activity.rs`: its sort
-order and memory cell). Each test group was checked against small deliberate faults in the code
-(see #303). Tests that only run drawing code to raise the coverage figure are not wanted.
+order and memory cell). The second batch adds:
+
+- the Performance page (`src/ui/performance.rs`): the figure on each device card (`dev_value`:
+  the CPU share with a live clock only, the memory pair, both network rates or a dash, the hottest
+  temperature with the held mark, the running containers), which GPU or disk is shown on its own
+  when the selected one is gone (`shown_one`), and when the page falls back to the CPU
+  (`page_device`);
+- "What is my PC doing?" on the Summary page (`doing_sentence`, `doing_hot`, `doing_second`,
+  `doing_buttons`: the sentence per bottleneck, "across N processes", the colour of its figure,
+  the line under it and the buttons) and the Top consumers CPU bar and empty text
+  (`consumer_bar`, `consumers_empty`);
+- the Power & Freq page (`src/ui/power_page.rs`): the Clock and Fastest core tiles with a bar
+  only where a maximum is known (`clock_tile`, `fastest_tile`), the scheme tile (`scheme_tile`),
+  the text beside "Per-core clock" (`per_core_header`), and the policy card's table with one or
+  two value columns, "not reported", the error or loading (`policy_card`, `policy_heads`).
+
+A doc comment that says "Recorded fault" describes behaviour that looks wrong against the rules
+and is kept as it is until its own issue; the tests do not lock it in. Each test group was checked
+against small deliberate faults in the code (see #303 and the second batch's pull request), and
+each refactor against the code it replaced on many generated inputs. Tests that only run drawing
+code to raise the coverage figure are not wanted.
 
 ```sh
-cargo test --locked --lib -- ui::summary ui::gpu_activity
+cargo test --locked --lib -- ui::summary ui::gpu_activity ui::performance ui::power_page
 ```
 
 ## Reader fixtures
