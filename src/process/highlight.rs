@@ -62,7 +62,7 @@ fn step(since: Instant, now: Instant, hold: Duration) -> u32 {
 /// (1.0 in the first step, `1 / STEPS` in the last), or `None` when it is over.
 pub fn left(since: Instant, now: Instant, hold: Duration) -> Option<f32> {
     let k = step(since, now, hold);
-    (k < STEPS).then(|| 1.0 - k as f32 / STEPS as f32)
+    (k < STEPS).then_some(1.0 - k as f32 / STEPS as f32)
 }
 
 /// How long from `now` until the highlight that started at `since` next changes (a step boundary,

@@ -169,7 +169,7 @@ pub fn group_disks(disks: &[DiskUse]) -> Option<(f32, f64, f64)> {
     let busy: f64 = disks.iter().map(|d| d.2 as f64).sum();
     let read: f64 = disks.iter().map(|d| d.3).sum::<Option<f64>>()?;
     let write: f64 = disks.iter().map(|d| d.4).sum::<Option<f64>>()?;
-    (!disks.is_empty()).then(|| ((busy / disks.len() as f64) as f32, read, write))
+    (!disks.is_empty()).then_some(((busy / disks.len() as f64) as f32, read, write))
 }
 
 /// Disk number and volumes of a PDH `PhysicalDisk` instance: "0 C: D:" is disk 0 with "C: D:",
@@ -444,7 +444,7 @@ pub fn merge_sensors(adapters: &mut [GpuAdapter], devs: &[GpuDev]) {
 /// WDDM's `D3DKMT_ADAPTER_PERFDATA::Temperature` ("1 = 0.1C") as °C. 0 is what a driver that
 /// fills nothing leaves (integrated GPUs), so it is no reading; nor is anything above 200 °C.
 pub fn deci_celsius(v: u32) -> Option<f32> {
-    (v > 0 && v <= 2000).then(|| v as f32 / 10.0)
+    (v > 0 && v <= 2000).then_some(v as f32 / 10.0)
 }
 
 /// How long a GPU's last WDDM temperature stands in while the GPU is idle and so not asked.
