@@ -67,21 +67,28 @@ pub fn engines_text(p: &GpuProcessUsage) -> String {
 }
 
 /// The order of two GPUs in the overview by column `col` (1 utilisation, 2 dedicated memory in
-/// use, 3 temperature, 4 power, 5 clock, else the name, case ignored). A GPU without a reading
-/// compares below every GPU with one, a reading of 0 included. So it is listed after every reading
-/// only in a descending sort: `TableState::sort` reverses the comparison for a descending sort and
-/// uses it as it is for an ascending one, which lists no reading first (#308; rule 48 wants it
-/// last in both directions).
-fn overview_order(a: &GpuAdapter, b: &GpuAdapter, col: usize) -> std::cmp::Ordering {
+/// use, 3 temperature, 4 power, 5 clock, else the name, case ignored). `TableState::sort` uses it
+/// as it is for an ascending sort (`desc` false) and reverses it for a descending one (`desc`
+/// true), so a GPU without a reading compares above every reading, a reading of 0 included, in an
+/// ascending sort and below every reading in a descending one: after the reversal it is last
+/// either way (rule 48). Two GPUs without a reading tie.
+fn overview_order(a: &GpuAdapter, b: &GpuAdapter, col: usize, desc: bool) -> std::cmp::Ordering {
     match col {
-        // No reading compares below every reading (see above and #308).
-        1 => a.utilization_pct.unwrap_or(-1.0).total_cmp(&b.utilization_pct.unwrap_or(-1.0)),
-        2 => a.dedicated_used.cmp(&b.dedicated_used),
-        3 => a.temperature_c.unwrap_or(f32::MIN).total_cmp(&b.temperature_c.unwrap_or(f32::MIN)),
-        4 => a.power_w.unwrap_or(f32::MIN).total_cmp(&b.power_w.unwrap_or(f32::MIN)),
-        5 => a.clock_mhz.cmp(&b.clock_mhz),
+        1 => table::cmp_opt(a.utilization_pct, b.utilization_pct, desc, f32::total_cmp),
+        2 => table::cmp_opt(a.dedicated_used, b.dedicated_used, desc, u64::cmp),
+        3 => table::cmp_opt(a.temperature_c, b.temperature_c, desc, f32::total_cmp),
+        4 => table::cmp_opt(a.power_w, b.power_w, desc, f32::total_cmp),
+        5 => table::cmp_opt(a.clock_mhz, b.clock_mhz, desc, u32::cmp),
         _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
     }
+}
+
+/// The indices of `adapters` in the order the overview lists them: the final order for the
+/// column and direction of `state`.
+fn overview_sorted(adapters: &[GpuAdapter], state: &TableState) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..adapters.len()).collect();
+    state.sort(adapters, &mut order, |a, b, col| overview_order(a, b, col, state.desc));
+    order
 }
 
 /// The overview's memory cell. Unified memory (Apple Silicon) is the unified memory in use, never
@@ -108,7 +115,9 @@ struct Line<'a> {
     created: Option<i64>,
 }
 
-fn compare(a: &Line<'_>, b: &Line<'_>, col: usize) -> std::cmp::Ordering {
+/// The order of two process lines by column `col`. Memory in use without a reading comes after
+/// every figure in both directions (rule 48; `desc` as for [`overview_order`]).
+fn compare(a: &Line<'_>, b: &Line<'_>, col: usize, desc: bool) -> std::cmp::Ordering {
     let (ua, ub) = (a.usage, b.usage);
     match col {
         0 => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
@@ -116,9 +125,16 @@ fn compare(a: &Line<'_>, b: &Line<'_>, col: usize) -> std::cmp::Ordering {
         2 => a.gpu.cmp(&b.gpu),
         UTILIZATION_COL => ua.utilization_pct.total_cmp(&ub.utilization_pct),
         4 => engines_text(ua).cmp(&engines_text(ub)),
-        5 => ua.dedicated.cmp(&ub.dedicated),
-        _ => ua.shared.cmp(&ub.shared),
+        5 => table::cmp_opt(ua.dedicated, ub.dedicated, desc, u64::cmp),
+        _ => table::cmp_opt(ua.shared, ub.shared, desc, u64::cmp),
     }
+}
+
+/// The indices of `lines` in the order the process table lists them (the final order).
+fn lines_sorted(lines: &[Line<'_>], state: &TableState) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..lines.len()).collect();
+    state.sort(lines, &mut order, |a, b, col| compare(a, b, col, state.desc));
+    order
 }
 
 impl App {
@@ -155,8 +171,7 @@ impl App {
 
         let narrow = c.width() < NARROW_BELOW;
         let index: HashMap<&str, usize> = s.adapters.iter().enumerate().map(|(i, a)| (a.id.as_str(), i)).collect();
-        let mut order: Vec<usize> = (0..s.adapters.len()).collect();
-        self.perf.gpu_overview_table.sort(&s.adapters, &mut order, overview_order);
+        let order = overview_sorted(&s.adapters, &self.perf.gpu_overview_table);
         let overview =Rect::from_min_size(c.min, vec2(c.width(), overview_h));
         let temps: Vec<String> = s.adapters.iter().map(|a| a.temperature().text(|t| self.temp(t))).collect();
         let cell = |i: usize, col: usize| {
@@ -191,9 +206,8 @@ impl App {
                 Line { usage: u, name: row.map_or_else(|| format!("Process {}", u.pid), |r| r.0.to_string()), gpu, created: row.map(|r| r.1) }
             })
             .collect();
-        let mut order: Vec<usize> = (0..lines.len()).collect();
         let state = self.perf.gpu_table.get_or_insert_with(|| TableState::sorted_by(UTILIZATION_COL, true));
-        state.sort(&lines, &mut order, compare);
+        let order = lines_sorted(&lines, state);
         let bytes = |v: Option<u64>| opt(v, |b| format_bytes(b as f64));
         let cell = |i: usize, col: usize| {
             let l = &lines[i];
@@ -229,26 +243,50 @@ mod tests {
         assert_eq!(engines_text(&p), DASH);
     }
 
-    /// In the overview a GPU without a reading sorts below one with a reading of 0, in every
-    /// figure column, and the readings sort by value.
+    /// The overview lists a GPU without a reading after every GPU with one (0 included), in every
+    /// figure column and in both directions; readings sort by value, ties keep their order (rule 48,
+    /// #308).
     #[test]
-    fn overview_sorts_no_reading_below_zero() {
-        use std::cmp::Ordering::{Greater, Less};
-        let gpu = |v: Option<u32>| GpuAdapter { utilization_pct: v.map(|v| v as f32), dedicated_used: v.map(u64::from), temperature_c: v.map(|v| v as f32), power_w: v.map(|v| v as f32), clock_mhz: v, ..Default::default() };
-        let (none, zero, five) = (gpu(None), gpu(Some(0)), gpu(Some(5)));
+    fn overview_lists_no_reading_last_both_ways() {
+        // Index: 0 none, 1 reading 5, 2 reading 0, 3 none, 4 reading 9, 5 reading 5 (ties with 1).
+        let values = [None, Some(5), Some(0), None, Some(9), Some(5)];
+        let gpus: Vec<GpuAdapter> = values
+            .iter()
+            .map(|v: &Option<u32>| GpuAdapter { utilization_pct: v.map(|v| v as f32), dedicated_used: v.map(u64::from), temperature_c: v.map(|v| v as f32), power_w: v.map(|v| v as f32), clock_mhz: *v, ..Default::default() })
+            .collect();
         for col in 1..=5 {
-            assert_eq!(overview_order(&none, &zero, col), Less, "column {col}: no reading below 0");
-            assert_eq!(overview_order(&zero, &none, col), Greater, "column {col}");
-            assert_eq!(overview_order(&zero, &five, col), Less, "column {col}: by value");
-            assert_eq!(overview_order(&five, &zero, col), Greater, "column {col}");
+            let asc = overview_sorted(&gpus, &TableState::sorted_by(col, false));
+            assert_eq!(asc, [2, 1, 5, 4, 0, 3], "column {col} ascending");
+            let desc = overview_sorted(&gpus, &TableState::sorted_by(col, true));
+            assert_eq!(desc, [4, 1, 5, 2, 0, 3], "column {col} descending");
         }
-        // Very large readings still sort above smaller ones.
+        // All without a reading: unchanged. All with a reading: plain by value.
+        let none = vec![GpuAdapter::default(); 3];
+        for desc in [false, true] {
+            assert_eq!(overview_sorted(&none, &TableState::sorted_by(1, desc)), [0, 1, 2]);
+        }
+        // A single GPU, or none.
+        assert_eq!(overview_sorted(&gpus[..1], &TableState::sorted_by(3, false)), [0]);
+        assert!(overview_sorted(&[], &TableState::sorted_by(3, true)).is_empty());
+    }
+
+    /// Very large readings sort above smaller ones, and names sort ignoring case in both
+    /// directions (a name is always a value).
+    #[test]
+    fn overview_sorts_by_value_and_name() {
+        use std::cmp::Ordering::{Greater, Less};
+        let five = GpuAdapter { temperature_c: Some(5.0), power_w: Some(5.0), ..Default::default() };
         let hot = GpuAdapter { temperature_c: Some(f32::MAX), power_w: Some(1e9), ..Default::default() };
-        assert_eq!(overview_order(&hot, &five, 3), Greater);
-        assert_eq!(overview_order(&hot, &five, 4), Greater);
+        assert_eq!(overview_order(&hot, &five, 3, false), Greater);
+        assert_eq!(overview_order(&hot, &five, 4, false), Greater);
         let name = |n: &str| GpuAdapter { name: n.into(), ..Default::default() };
-        assert_eq!(overview_order(&name("b"), &name("A"), 0), Greater, "names ignore case");
-        assert_eq!(overview_order(&name("a"), &name("B"), 0), Less);
+        for desc in [false, true] {
+            assert_eq!(overview_order(&name("b"), &name("A"), 0, desc), Greater, "names ignore case");
+            assert_eq!(overview_order(&name("a"), &name("B"), 0, desc), Less);
+        }
+        let names = [name("b"), name(""), name("A")];
+        assert_eq!(overview_sorted(&names, &TableState::sorted_by(0, false)), [1, 2, 0]);
+        assert_eq!(overview_sorted(&names, &TableState::sorted_by(0, true)), [0, 2, 1]);
     }
 
     /// The overview's memory cell: unified memory as such, used / total where both are known,
@@ -274,10 +312,19 @@ mod tests {
         assert_eq!(overview_memory(&u, false), DASH);
     }
 
+    /// In the process table memory in use without a reading comes after every figure (0
+    /// included) in both directions, in both memory columns (rule 48).
     #[test]
-    fn unknown_memory_sorts_below_known() {
-        let (a, b) = (GpuProcessUsage { dedicated: None, ..Default::default() }, GpuProcessUsage { dedicated: Some(0), ..Default::default() });
-        let line = |u| Line { usage: u, name: String::new(), gpu: String::new(), created: None };
-        assert_eq!(compare(&line(&a), &line(&b), 5), std::cmp::Ordering::Less);
+    fn unknown_memory_sorts_last_both_ways() {
+        // Index: 0 none, 1 = 7, 2 = 0, 3 none, 4 = 9, 5 = 7 (ties with 1).
+        let usages: Vec<GpuProcessUsage> = [None, Some(7), Some(0), None, Some(9), Some(7)]
+            .iter()
+            .map(|v: &Option<u64>| GpuProcessUsage { dedicated: *v, shared: *v, ..Default::default() })
+            .collect();
+        let lines: Vec<Line<'_>> = usages.iter().map(|u| Line { usage: u, name: String::new(), gpu: String::new(), created: None }).collect();
+        for col in [5, 6] {
+            assert_eq!(lines_sorted(&lines, &TableState::sorted_by(col, false)), [2, 1, 5, 4, 0, 3], "column {col} ascending");
+            assert_eq!(lines_sorted(&lines, &TableState::sorted_by(col, true)), [4, 1, 5, 2, 0, 3], "column {col} descending");
+        }
     }
 }

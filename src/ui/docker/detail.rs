@@ -1075,12 +1075,13 @@ fn graph_cell(app: &App, ui: &egui::Ui, rect: Rect, fd: &FrameData<'_>, title: &
     widgets::draw_graph(&p, area, &g);
 }
 
-fn cmp_entry(a: &Entry, b: &Entry, col: usize) -> Ordering {
+fn cmp_entry(a: &Entry, b: &Entry, col: usize, desc: bool) -> Ordering {
     match col {
         0 => cmp_str(&a.name, &b.name),
-        1 => a.size.cmp(&b.size),
-        2 => cmp_str(a.mode.as_deref().unwrap_or(""), b.mode.as_deref().unwrap_or("")),
-        3 => cmp_str(a.modified.as_deref().unwrap_or(""), b.modified.as_deref().unwrap_or("")),
+        // No size, mode or time (the listing gave none, rule 69) lists last in both directions (rule 48).
+        1 => table::cmp_opt(a.size, b.size, desc, u64::cmp),
+        2 => table::cmp_opt(a.mode.as_deref(), b.mode.as_deref(), desc, |x, y| cmp_str(x, y)),
+        3 => table::cmp_opt(a.modified.as_deref(), b.modified.as_deref(), desc, |x, y| cmp_str(x, y)),
         _ => cmp_str(a.link_target.as_deref().unwrap_or(""), b.link_target.as_deref().unwrap_or("")),
     }
 }
@@ -1286,7 +1287,8 @@ fn files_tab(
 
     let entries = &state.entries;
     let mut order: Vec<usize> = (0..entries.len()).collect();
-    state.table.sort(entries, &mut order, cmp_entry);
+    let desc = state.table.desc;
+    state.table.sort(entries, &mut order, |a, b, col| cmp_entry(a, b, col, desc));
     let key_of = |i: usize| entries[i].path.clone();
     let cell_of = |i: usize, col: usize| {
         let e = &entries[i];
@@ -1333,6 +1335,33 @@ fn files_tab(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file without a size, mode or time lists after every entry with one in both directions
+    /// (rule 48); ties keep their order. Index: 0 none, 1 = 5, 2 = 0, 3 none, 4 = 9, 5 = 5.
+    #[test]
+    fn entries_list_no_reading_last_both_ways() {
+        let entries: Vec<Entry> = [None, Some(5u64), Some(0), None, Some(9), Some(5)]
+            .iter()
+            .map(|v| Entry {
+                name: String::new(),
+                path: String::new(),
+                is_dir: false,
+                is_symlink: false,
+                size: *v,
+                mode: v.map(|v| format!("m{v}")),
+                modified: v.map(|v| format!("2026-01-0{v}")),
+                link_target: None,
+            })
+            .collect();
+        for col in [1, 2, 3] {
+            for (desc, want) in [(false, [2, 1, 5, 4, 0, 3]), (true, [4, 1, 5, 2, 0, 3])] {
+                let mut order: Vec<usize> = (0..entries.len()).collect();
+                TableState::sorted_by(col, desc).sort(&entries, &mut order, |a, b, c| cmp_entry(a, b, c, desc));
+                assert_eq!(order, want, "column {col}, desc {desc}");
+            }
+        }
+    }
+
     use crate::ui::theme::DARK;
 
     #[test]

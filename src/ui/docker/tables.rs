@@ -304,6 +304,44 @@ fn container_acts(snap: &Snap, c: Option<&Container>) -> Vec<Act> {
     ]
 }
 
+/// The order of two containers by column `col` (`desc` as for `table::cmp_opt`: no reading last
+/// in both directions, rule 48). `figure(container, col)` gives the CPU (3), memory (4) or network
+/// (5) figure, `None` without a reading. A container without a creation time lists last as well.
+fn container_order(a: &Container, b: &Container, col: usize, desc: bool, figure: &dyn Fn(&Container, usize) -> Option<f64>) -> Ordering {
+    match col {
+        0 => cmp_str(&a.name, &b.name),
+        1 => a.state.label().cmp(b.state.label()),
+        2 => cmp_str(&a.image, &b.image),
+        3..=5 => table::cmp_opt(figure(a, col), figure(b, col), desc, |x, y| cmp_f(*x, *y)),
+        6 => cmp_str(&ports_text(a), &ports_text(b)),
+        7 => table::cmp_opt(a.created, b.created, desc, i64::cmp),
+        _ => cmp_str(a.stack.as_deref().unwrap_or(""), b.stack.as_deref().unwrap_or("")),
+    }
+}
+
+/// The order of two images by column `col`; an unknown number of containers (3) lists last in both directions.
+fn image_order(a: &Image, b: &Image, col: usize, desc: bool) -> Ordering {
+    match col {
+        0 => cmp_str(&a.display_name(), &b.display_name()),
+        1 => cmp_str(&a.short_id, &b.short_id),
+        2 => a.size.cmp(&b.size),
+        3 => table::cmp_opt(a.container_count().value(), b.container_count().value(), desc, u64::cmp),
+        _ => a.created.cmp(&b.created),
+    }
+}
+
+/// The order of two volumes by column `col`; an unknown size (3) or user count (4) lists last in both directions.
+fn volume_order(a: &Volume, b: &Volume, col: usize, desc: bool) -> Ordering {
+    match col {
+        0 => cmp_str(&a.name, &b.name),
+        1 => cmp_str(&a.driver, &b.driver),
+        2 => cmp_str(&a.mountpoint, &b.mountpoint),
+        3 => table::cmp_opt(a.size, b.size, desc, u64::cmp),
+        4 => table::cmp_opt(a.ref_count, b.ref_count, desc, i64::cmp),
+        _ => cmp_str(a.stack.as_deref().unwrap_or(""), b.stack.as_deref().unwrap_or("")),
+    }
+}
+
 fn containers(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect, pal: &Palette) -> Option<Intent> {
     let with_terminal = d.detail.terminals.container_ids();
     let DockerUi { snap, filter, containers: state, selected_container, .. } = d;
@@ -311,10 +349,11 @@ fn containers(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: 
     let now = now_unix();
     let f: &str = filter.as_str();
     let stat = |c: &Container| snap.stats_last.get(&c.id).copied();
-    // Sort keys: no reading (not running, or no figure yet) sorts below every value.
-    let cpu = |c: &Container| stat(c).filter(|_| c.state.is_running()).and_then(|s| s.cpu().value()).map_or(-1.0, f64::from);
-    let mem = |c: &Container| stat(c).filter(|_| c.state.is_running()).and_then(|s| s.mem_used().value()).map_or(-1.0, |v| v as f64);
-    let net = |c: &Container| stat(c).filter(|_| c.state.is_running()).and_then(|s| Some(s.net_rx().value()? + s.net_tx().value()?)).unwrap_or(-1.0);
+    // Sort keys: `None` for no reading (not running, or no figure yet), which lists last in both directions.
+    let desc = state.desc;
+    let cpu = |c: &Container| stat(c).filter(|_| c.state.is_running()).and_then(|s| s.cpu().value()).map(f64::from);
+    let mem = |c: &Container| stat(c).filter(|_| c.state.is_running()).and_then(|s| s.mem_used().value()).map(|v| v as f64);
+    let net = |c: &Container| stat(c).filter(|_| c.state.is_running()).and_then(|s| Some(s.net_rx().value()? + s.net_tx().value()?));
     let from_menu = draw_table(
         ui,
         rect,
@@ -329,17 +368,12 @@ fn containers(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: 
             let ports = ports_text(c);
             table::matches(f, &[c.name.as_str(), c.image.as_str(), c.state.label(), c.stack.as_deref().unwrap_or(""), ports.as_str()])
         },
-        |a, b, col| match col {
-            0 => cmp_str(&a.name, &b.name),
-            1 => a.state.label().cmp(b.state.label()),
-            2 => cmp_str(&a.image, &b.image),
-            3 => cmp_f(cpu(a), cpu(b)),
-            4 => cmp_f(mem(a), mem(b)),
-            5 => cmp_f(net(a), net(b)),
-            6 => cmp_str(&ports_text(a), &ports_text(b)),
-            // No creation time sorts below every time, as the figures above.
-            7 => a.created.unwrap_or(i64::MIN).cmp(&b.created.unwrap_or(i64::MIN)),
-            _ => cmp_str(a.stack.as_deref().unwrap_or(""), b.stack.as_deref().unwrap_or("")),
+        |a, b, col| {
+            container_order(a, b, col, desc, &|c, col| match col {
+                3 => cpu(c),
+                4 => mem(c),
+                _ => net(c),
+            })
         },
         |c| c.id.clone(),
         |c, col| {
@@ -474,6 +508,7 @@ fn image_acts(snap: &Snap, i: Option<&Image>) -> Vec<Act> {
 fn images(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect, pal: &Palette) -> Option<Intent> {
     let DockerUi { snap, filter, images: state, selected_image, .. } = d;
     let snap: &Snap = snap;
+    let desc = state.desc;
     let now = now_unix();
     let f: &str = filter.as_str();
     let from_menu = draw_table(
@@ -487,13 +522,7 @@ fn images(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect
         selected_image,
         &snap.images,
         |i| table::matches(f, &[i.display_name().as_str(), i.short_id.as_str()]),
-        |a, b, col| match col {
-            0 => cmp_str(&a.display_name(), &b.display_name()),
-            1 => cmp_str(&a.short_id, &b.short_id),
-            2 => a.size.cmp(&b.size),
-            3 => a.container_count().value().map_or(-1, |n| n as i64).cmp(&b.container_count().value().map_or(-1, |n| n as i64)),
-            _ => a.created.cmp(&b.created),
-        },
+        |a, b, col| image_order(a, b, col, desc),
         |i| i.id.clone(),
         |i, col| {
             let busy = busy_label(&snap.busy, &[i.id.as_str()]);
@@ -543,6 +572,7 @@ fn volume_acts(snap: &Snap, v: Option<&Volume>) -> Vec<Act> {
 fn volumes(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect, pal: &Palette) -> Option<Intent> {
     let DockerUi { snap, filter, volumes: state, selected_volume, .. } = d;
     let snap: &Snap = snap;
+    let desc = state.desc;
     let f: &str = filter.as_str();
     let from_menu = draw_table(
         ui,
@@ -555,14 +585,7 @@ fn volumes(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rec
         selected_volume,
         &snap.volumes,
         |v| table::matches(f, &[v.name.as_str(), v.driver.as_str(), v.mountpoint.as_str(), v.stack.as_deref().unwrap_or("")]),
-        |a, b, col| match col {
-            0 => cmp_str(&a.name, &b.name),
-            1 => cmp_str(&a.driver, &b.driver),
-            2 => cmp_str(&a.mountpoint, &b.mountpoint),
-            3 => a.size.cmp(&b.size),
-            4 => a.ref_count.cmp(&b.ref_count),
-            _ => cmp_str(a.stack.as_deref().unwrap_or(""), b.stack.as_deref().unwrap_or("")),
-        },
+        |a, b, col| volume_order(a, b, col, desc),
         |v| v.name.clone(),
         |v, col| {
             let busy = busy_label(&snap.busy, &[v.name.as_str()]);
@@ -685,5 +708,44 @@ mod tests {
             })
             .collect();
         assert_eq!(enabled, vec!["Run image...", "Prune stopped..."]);
+    }
+
+    /// Lists the indices of `items` as the table shows them for column `col` and direction `desc`.
+    fn listed<T>(items: &[T], col: usize, desc: bool, cmp: impl Fn(&T, &T, usize, bool) -> Ordering) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        TableState::sorted_by(col, desc).sort(items, &mut order, |a, b, col| cmp(a, b, col, desc));
+        order
+    }
+
+    /// No reading lists after every figure (0 included) in both directions (rule 48); ties keep
+    /// their order. Index: 0 none, 1 = 5, 2 = 0, 3 none, 4 = 9, 5 = 5.
+    const FIGS: [Option<u64>; 6] = [None, Some(5), Some(0), None, Some(9), Some(5)];
+
+    #[test]
+    fn volumes_list_no_reading_last_both_ways() {
+        let vols: Vec<Volume> = FIGS.iter().map(|v| Volume { size: *v, ref_count: v.map(|v| v as i64), ..Default::default() }).collect();
+        for col in [3, 4] {
+            assert_eq!(listed(&vols, col, false, volume_order), [2, 1, 5, 4, 0, 3], "column {col} ascending");
+            assert_eq!(listed(&vols, col, true, volume_order), [4, 1, 5, 2, 0, 3], "column {col} descending");
+        }
+    }
+
+    #[test]
+    fn images_list_unknown_container_count_last_both_ways() {
+        let images: Vec<Image> = FIGS.iter().map(|v| Image { containers: v.map_or(-1, |v| v as i64), ..Default::default() }).collect();
+        assert_eq!(listed(&images, 3, false, image_order), [2, 1, 5, 4, 0, 3]);
+        assert_eq!(listed(&images, 3, true, image_order), [4, 1, 5, 2, 0, 3]);
+    }
+
+    #[test]
+    fn containers_list_no_reading_last_both_ways() {
+        // The figure is the container's created time in the CPU/memory/network columns too.
+        let cs: Vec<Container> = FIGS.iter().map(|v| Container { created: v.map(|v| v as i64), ..Default::default() }).collect();
+        let figure = |c: &Container, _col: usize| c.created.map(|v| v as f64);
+        let order = |a: &Container, b: &Container, col: usize, desc: bool| container_order(a, b, col, desc, &figure);
+        for col in [3, 4, 5, 7] {
+            assert_eq!(listed(&cs, col, false, order), [2, 1, 5, 4, 0, 3], "column {col} ascending");
+            assert_eq!(listed(&cs, col, true, order), [4, 1, 5, 2, 0, 3], "column {col} descending");
+        }
     }
 }

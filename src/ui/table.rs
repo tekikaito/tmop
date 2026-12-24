@@ -847,6 +847,21 @@ pub fn cmp_str(a: &str, b: &str) -> std::cmp::Ordering {
     a.chars().flat_map(char::to_lowercase).cmp(b.chars().flat_map(char::to_lowercase))
 }
 
+/// The order of two optional figures in a table: no reading after every value in both directions
+/// (rule 48). `TableState::sort` reverses the comparison for a descending sort (`desc`), so a
+/// figure without a reading must compare above every value there and below every value in an
+/// ascending sort: after the reversal it is last either way. Use this instead of mapping no
+/// reading to a small number. Two figures without a reading tie.
+pub fn cmp_opt<T>(a: Option<T>, b: Option<T>, desc: bool, cmp: impl FnOnce(&T, &T) -> std::cmp::Ordering) -> std::cmp::Ordering {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    match (a, b) {
+        (Some(a), Some(b)) => cmp(&a, &b),
+        (None, None) => Equal,
+        (None, Some(_)) => if desc { Less } else { Greater },
+        (Some(_), None) => if desc { Greater } else { Less },
+    }
+}
+
 pub fn cmp_f(a: f64, b: f64) -> std::cmp::Ordering {
     a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal)
 }
@@ -1151,6 +1166,18 @@ mod tests {
         saved.clear();
         assert!(!frame(Vec::new(), &mut saved, &mut state));
         assert!(saved_order(&ctx, "t").is_empty());
+    }
+
+    /// `cmp_opt` through `TableState::sort`: no reading is last in both directions, equal figures
+    /// and several without a reading keep their order (rule 48).
+    #[test]
+    fn cmp_opt_lists_no_reading_last_both_ways() {
+        let items = [None, Some(5), Some(0), None, Some(9), Some(5)];
+        for (desc, want) in [(false, [2, 1, 5, 4, 0, 3]), (true, [4, 1, 5, 2, 0, 3])] {
+            let mut order: Vec<usize> = (0..items.len()).collect();
+            TableState::sorted_by(0, desc).sort(&items, &mut order, |a, b, _| cmp_opt(*a, *b, desc, i32::cmp));
+            assert_eq!(order, want, "desc {desc}");
+        }
     }
 
     #[test]
