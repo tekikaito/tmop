@@ -526,7 +526,7 @@ impl App {
             tracked_header(&p, pos2(e - 12.0, c.top() + 16.0), &title.to_uppercase(), Align2::RIGHT_CENTER, &pal);
         }
         if order.is_empty() {
-            kit::empty_state(&p, Rect::from_min_max(pos2(c.left(), c.top() + 32.0), c.max), &pal, if fd.snap.seq == 0 { super::processes::FIRST_LIST } else { "No processes" });
+            kit::empty_state(&p, Rect::from_min_max(pos2(c.left(), c.top() + 32.0), c.max), &pal, consumers_empty(fd.snap.seq));
             return;
         }
         // The whole CPU's share, the scale of the bars; no bars in a sample without one (#243).
@@ -554,8 +554,7 @@ impl App {
                 let (text, dim) = consumer_cell(title, g);
                 let color = if dim { pal.text_faint } else { pal.text_table() };
                 let tr = p.text(pos2(e - 12.0, cy), Align2::RIGHT_CENTER, text, theme::mono(12.0), color);
-                if let (0, Some(busy_total)) = (ci, busy_total) {
-                    let share = (g.cpu.bar() / busy_total.max(g.cpu.bar()).max(0.1)).clamp(0.0, 1.0);
+                if let (0, Some(share)) = (ci, consumer_bar(g.cpu, busy_total)) {
                     widgets::bar(&p, Rect::from_min_size(pos2(tr.left() - 10.0 - 60.0, cy - 1.5), vec2(60.0, 3.0)), share, pal.accent);
                 }
             }
@@ -913,6 +912,27 @@ fn consumer_cell(col: &str, g: &AppGroup) -> (String, bool) {
         "Disk" => cell(g.io_bps, &format_rate, true),
         "GPU" => cell(g.gpu, &|v| format!("{v:.0}%"), true),
         _ => (crate::metrics::reading::NONE_TEXT.to_string(), true),
+    }
+}
+
+/// The length of an app's CPU bar in Top consumers, 0 to 1: its CPU share against the whole
+/// CPU's share in this sample, or against its own share where that is larger (the sum of the
+/// processes' shares can come out a little above the whole), and against at least 0.1 %, so an
+/// idle sample does not make a trace a full bar. An app without a CPU reading has an empty bar
+/// (rule 33), a lower bound its known part. No bar at all (`None`) without a reading of the whole
+/// CPU's share (the first sample, #243).
+fn consumer_bar(cpu: Total, busy_total: Option<f32>) -> Option<f32> {
+    busy_total.map(|busy_total| (cpu.bar() / busy_total.max(cpu.bar()).max(0.1)).clamp(0.0, 1.0))
+}
+
+/// What Top consumers says when it has no app to list: before the first sample that the
+/// processes are being read ([`super::processes::FIRST_LIST`], rule 51), afterwards "No
+/// processes".
+fn consumers_empty(seq: u64) -> &'static str {
+    if seq == 0 {
+        super::processes::FIRST_LIST
+    } else {
+        "No processes"
     }
 }
 
@@ -1752,6 +1772,38 @@ mod tests {
         assert_eq!(b[1].0, "End Ozymandias Render Farm Cl\u{2026}\u{2026}");
         let exact = app(&"x".repeat(26), 1, 1.0, 1.0, 1.0);
         assert_eq!(doing_buttons(Some(&exact), Level::Good)[0].0, format!("See {}'s processes", "x".repeat(26)), "26 characters are not cut");
+    }
+
+    /// The CPU bar of a Top consumers row (#301): the app's share of the whole CPU's, full when
+    /// the app's sum is above the whole, against at least 0.1 %, empty for no reading, and no bar
+    /// without a reading of the whole CPU.
+    #[test]
+    fn top_consumer_cpu_bars() {
+        assert_eq!(consumer_bar(bytes(25.0), Some(50.0)), Some(0.5));
+        assert_eq!(consumer_bar(bytes(50.0), Some(50.0)), Some(1.0));
+        assert_eq!(consumer_bar(bytes(60.0), Some(50.0)), Some(1.0), "a sum above the whole is a full bar, not more");
+        assert_eq!(consumer_bar(bytes(0.0), Some(50.0)), Some(0.0));
+        assert_eq!(consumer_bar(bytes(0.05), Some(0.0)), Some(0.5), "an idle sample: against 0.1 %, so a trace is no full bar");
+        assert_eq!(consumer_bar(bytes(0.05), Some(0.08)), Some(0.5), "the floor also above a whole of 0");
+        assert_eq!(consumer_bar(bytes(0.2), Some(0.0)), Some(1.0), "above the floor: against itself");
+        assert_eq!(consumer_bar(bytes(0.0), Some(0.0)), Some(0.0));
+        assert_eq!(consumer_bar(Total::of(None), Some(50.0)), Some(0.0), "no reading: an empty bar (rule 33)");
+        assert_eq!(consumer_bar(Total::of(Some(f64::NAN)), Some(50.0)), Some(0.0), "NaN is no reading");
+        assert_eq!(consumer_bar(partial(10.0), Some(40.0)), Some(0.25), "a lower bound by its known part");
+        assert_eq!(consumer_bar(bytes(-5.0), Some(50.0)), Some(0.0), "never below empty");
+        assert_eq!(consumer_bar(bytes(1e30), Some(100.0)), Some(1.0), "very large");
+        for cpu in [bytes(25.0), Total::of(None), bytes(0.0)] {
+            assert_eq!(consumer_bar(cpu, None), None, "the first sample: no whole, no bars (#243)");
+        }
+    }
+
+    /// What Top consumers says without an app: the processes are being read before the first
+    /// sample (rule 51), "No processes" after it.
+    #[test]
+    fn top_consumers_empty_text() {
+        assert_eq!(consumers_empty(0), "Reading the processes\u{2026}");
+        assert_eq!(consumers_empty(1), "No processes");
+        assert_eq!(consumers_empty(u64::MAX), "No processes");
     }
 
     /// The status line under a tile says the level, then the time or the free memory.
