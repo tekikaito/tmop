@@ -332,7 +332,9 @@ order and memory cell). The second batch adds:
   two value columns, "not reported", the error or loading (`policy_card`, `policy_heads`).
 
 A doc comment that says "Recorded fault" describes behaviour that looks wrong against the rules
-and is kept as it is until its own issue; the tests do not lock it in. Each test group was checked
+and is kept as it is until its own issue. The tests either leave such a case out or, where an
+assertion covers it, say in its message that it is the recorded fault, so a fix changes that test
+knowingly. Each test group was checked
 against small deliberate faults in the code (see #303 and the second batch's pull request), and
 each refactor against the code it replaced on many generated inputs. Tests that only run drawing
 code to raise the coverage figure are not wanted.

@@ -1712,15 +1712,17 @@ mod tests {
         assert!(sentence_text(&doing_sentence(Some(&huge), Some(Bottleneck::Memory))).ends_with(" TB of memory."));
     }
 
-    /// The colour of the sentence's figure follows the memory level (#301; see the recorded
-    /// fault on `doing_hot`: only the memory cases are pinned here).
+    /// The colour of the sentence's figure follows the memory level (#301). The memory cases are
+    /// the rule; the case with the disk Critical is the recorded fault on `doing_hot` (the colour
+    /// follows the memory level whatever the bottleneck), pinned so that a fix changes this test
+    /// knowingly.
     #[test]
     fn the_doing_figure_colour() {
         use Level::{Critical, Elevated, Good};
         assert_eq!(doing_hot(&[Good, Critical, Good, Good]), Tone::Danger);
         assert_eq!(doing_hot(&[Critical, Critical, Critical, Critical]), Tone::Danger);
         assert_eq!(doing_hot(&[Good, Elevated, Good, Good]), Tone::Warn);
-        assert_eq!(doing_hot(&[Good, Elevated, Critical, Critical]), Tone::Warn, "the disk and the GPU do not set it");
+        assert_eq!(doing_hot(&[Good, Elevated, Critical, Critical]), Tone::Warn, "recorded fault, see the open issue on the 'What is my PC doing?' card: the disk is the Critical bottleneck, yet its figure is amber because the colour follows the memory level");
         assert_eq!(doing_hot(&[Good; 4]), Tone::Warn);
     }
 
