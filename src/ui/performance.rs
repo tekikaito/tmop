@@ -1704,24 +1704,16 @@ fn thermal_axis_labels(fahrenheit: bool) -> [String; 5] {
     })
 }
 
-/// The Performance page's memory bar: the legend's in use, cache and free as readings (none
-/// where they were not read, never "0 B", #306) and the bar's weights against physical memory
-/// ([`widgets::BarFill`]): empty without a reading of it, the stretch of a part without a reading
-/// left empty, so in use or the cache never looks larger than it is.
-///
-/// The legend's cache is the cache as read ([`crate::metrics::MemorySample::cached_bytes`]), the
-/// same figure as the page's "Cached" fact and the figure beside the graph, so the page states one
-/// cache figure (#313). The OS's cache can be larger than the available memory: on Windows
-/// `SystemCache` is the standby list plus the system working set, and the latter is in use; on
-/// Linux `Cached` counts shared memory and tmpfs, which `MemAvailable` leaves out. The bar
-/// splits physical memory once, so its cache stretch is the part of the cache inside the
-/// available memory ([`crate::metrics::MemorySample::cache_and_free`]); the rest of the cache is
-/// inside "In use", as the OS counts it. Free is the available memory that is not cache.
+/// The Performance page's memory bar: in use, cache and free as readings (none where they were
+/// not read, never "0 B": [`crate::metrics::MemorySample::cache_and_free`], #306) and the bar's
+/// weights against physical memory ([`widgets::BarFill`]): empty without a reading of it, the
+/// stretch of a part without a reading left empty, so in use or the cache never looks larger
+/// than it is.
 fn memory_split(m: &crate::metrics::MemorySample) -> ([Reading<u64>; 3], widgets::BarFill) {
     let (cached, free) = m.cache_and_free();
-    let stretches = [m.in_use(), cached, free];
-    let fill = widgets::BarFill::of(&stretches.map(|r| r.value().map(|v| v as f64)), m.total_bytes().value().map(|t| t as f64));
-    ([m.in_use(), m.cached_bytes(), free], fill)
+    let parts = [m.in_use(), cached, free];
+    let fill = widgets::BarFill::of(&parts.map(|r| r.value().map(|v| v as f64)), m.total_bytes().value().map(|t| t as f64));
+    (parts, fill)
 }
 
 #[cfg(test)]
@@ -1740,12 +1732,9 @@ mod tests {
         // Everything read: the three fill the bar, as before.
         let read = MemorySample { total: 1000, available: 400, cached: Some(100), used_pct: Some(60.0), ..Default::default() };
         assert_eq!(split(&read), ([Some(600), Some(100), Some(300)], vec![600.0, 100.0, 300.0], 0.0));
-        // The cache more than available (#313): the legend gives the cache as read, the same
-        // figure as the "Cached" fact (`cached_bytes`); its stretch is capped at what is
-        // available, so the bar still splits physical memory once; free 0.
+        // The cache more than available: capped, free 0.
         let over = MemorySample { cached: Some(900), ..read.clone() };
-        assert_eq!(split(&over), ([Some(600), Some(900), Some(0)], vec![600.0, 400.0, 0.0], 0.0));
-        assert_eq!(memory_split(&over).0[1].value(), over.cached_bytes().value(), "one cache figure on the page");
+        assert_eq!(split(&over), ([Some(600), Some(400), Some(0)], vec![600.0, 400.0, 0.0], 0.0));
         // (a) The cache read failed (Windows GetPerformanceInfo alone): in use keeps its 60 %, the
         // rest stays empty, never a bar of 100 % in use.
         let no_cache = MemorySample { cached: None, ..read.clone() };
