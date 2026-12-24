@@ -533,6 +533,8 @@ impl App {
                     facts.push(("Committed".to_string(), format!("{} / {}", format_bytes(u as f64), format_bytes(l as f64))));
                 }
                 facts.push(("Cached".to_string(), bytes(s.memory.cached_bytes())));
+                // The cache as read can be larger than the cache stretch of the bar above: say why.
+                let cached_at = cache_note_needed(&s.memory).then_some(facts.len() - 1);
                 if let Some(mhz) = crate::pro::smbios::memory_speed_mhz() {
                     facts.push(("Speed".to_string(), crate::pro::smbios::format_speed(mhz)));
                 }
@@ -552,6 +554,10 @@ impl App {
                 if let Some((i, about)) = pages {
                     let cell = dl_cell(ix, cy, iw, dl_layout(&p, iw, &facts), i);
                     ui.interact(cell, ui.scope_id().with("pages-read-about"), Sense::hover()).on_hover_text(about);
+                }
+                if let Some(i) = cached_at {
+                    let cell = dl_cell(ix, cy, iw, dl_layout(&p, iw, &facts), i);
+                    ui.interact(cell, ui.scope_id().with("cached-about"), Sense::hover()).on_hover_text(CACHE_NOTE);
                 }
                 cy += dl(&p, &pal, ix, cy, iw, &facts);
             }
@@ -1762,6 +1768,24 @@ fn cores_figure(cores: usize, threads: usize, clock_mhz: Option<u32>, l3: crate:
     format!("{cores}C / {threads}T{clock}{l3}")
 }
 
+/// The hover text of the "Cached" fact when the cache as read is larger than the cache part of
+/// the memory bar ([`cache_note_needed`]).
+const CACHE_NOTE: &str = "The cache as the system reports it. Part of it is memory in use, so it can be larger than the cached part of the bar.";
+
+/// Whether the Memory card's "Cached" fact needs [`CACHE_NOTE`] (#313). The fact (and the figure
+/// beside the graph) shows the cache as read (`cached_bytes`); the bar and its legend show it
+/// capped at the available memory (`cache_and_free`, [`memory_split`]). On Windows and Linux the
+/// cache as read can include memory in use, so it can be larger. Rule: the note is there exactly
+/// when both are readings and they differ; never when they are equal, never without a reading of
+/// the cache, and never when the available memory has no reading (the bar then shows the cache as
+/// read, so the two agree).
+fn cache_note_needed(m: &crate::metrics::MemorySample) -> bool {
+    match (m.cached_bytes().value(), m.cache_and_free().0.value()) {
+        (Some(read), Some(shown)) => read != shown,
+        _ => false,
+    }
+}
+
 /// The Performance page's memory bar: in use, cache and free as readings (none where they were
 /// not read, never "0 B": [`crate::metrics::MemorySample::cache_and_free`], #306) and the bar's
 /// weights against physical memory ([`widgets::BarFill`]): empty without a reading of it, the
@@ -2172,6 +2196,30 @@ mod tests {
         assert_eq!(8 / default, 1, "the hard faults start the second row");
         assert_eq!(wide, 9, "one row");
         assert_eq!((cell.left(), cell.top()), (dl_cell(0.0, 0.0, card(1320.0), default, 7).right() + 12.0, 62.0));
+    }
+
+    /// The "Cached" fact's hover text (#313): only when the cache as read is larger than the
+    /// cache part of the bar.
+    #[test]
+    fn cache_note_only_when_the_bar_shows_less() {
+        use crate::metrics::MemorySample;
+        const GB: u64 = 1 << 30;
+        let m = |cached: Option<u64>, available: u64, used_pct: Option<f32>| MemorySample { total: 16 * GB, available, used_pct, cached, ..Default::default() };
+        // Larger than available: the bar shows 4 GB, the fact 7 GB.
+        let larger = m(Some(7 * GB), 4 * GB, Some(75.0));
+        assert!(cache_note_needed(&larger));
+        let ([_, bar, _], _) = memory_split(&larger);
+        assert_eq!((larger.cached_bytes().value(), bar.value()), (Some(7 * GB), Some(4 * GB)));
+        assert!(cache_note_needed(&m(Some(4 * GB + 1), 4 * GB, Some(75.0))), "one byte larger");
+        // Equal or smaller: the bar shows the cache as read.
+        assert!(!cache_note_needed(&m(Some(4 * GB), 4 * GB, Some(75.0))), "equal");
+        assert!(!cache_note_needed(&m(Some(3 * GB), 4 * GB, Some(75.0))), "smaller");
+        assert!(!cache_note_needed(&m(Some(0), 4 * GB, Some(75.0))), "a read 0");
+        // No reading of the cache, of the available memory, or of either.
+        assert!(!cache_note_needed(&m(None, 4 * GB, Some(75.0))), "no cache reading");
+        assert!(!cache_note_needed(&m(Some(7 * GB), 4 * GB, None)), "no reading of available memory");
+        assert!(!cache_note_needed(&m(None, 4 * GB, None)), "neither");
+        assert!(!cache_note_needed(&MemorySample::default()), "the placeholder");
     }
 
     /// A cache level in the CPU details (#313): a size as itself, "None" for a level the system
