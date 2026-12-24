@@ -18,7 +18,8 @@ pub use macos::{read, sizes};
 /// Whether the list comes without sizes and [`sizes`] fills them in afterwards (macOS).
 pub const SIZES_LATER: bool = cfg!(target_os = "macos");
 
-/// Sizes of the install locations; nothing where `read` already has them.
+/// Sizes of the install locations; nothing where `read` already has them. A location whose size
+/// could not be read is left out, so its app keeps no size.
 #[cfg(not(target_os = "macos"))]
 pub fn sizes(_locations: Vec<String>) -> Result<Vec<(String, u64)>, String> {
     Ok(Vec::new())
@@ -30,7 +31,7 @@ pub fn apply_sizes(apps: &mut [App], sizes: &[(String, u64)]) -> usize {
     let mut n = 0;
     for a in apps.iter_mut() {
         if let Some(s) = by_location.get(a.location.as_str()) {
-            a.size = *s;
+            a.size = Some(*s);
             n += 1;
         }
     }
@@ -44,8 +45,15 @@ pub struct App {
     pub version: String,
     /// `YYYY-MM-DD` when the key carries an `InstallDate`.
     pub install_date: String,
-    /// Bytes (from `EstimatedSize`, which is in KiB).
-    pub size: u64,
+    /// Bytes, as the source gives them; `None` when it gives no size, never 0 for that (rules 33,
+    /// 34). Windows: `EstimatedSize` (KiB), none when the value is missing or 0 (no installed
+    /// program takes 0 bytes: an installer writes 0 when it gives no size). Linux: the package
+    /// database's size (dpkg `Installed-Size` in KiB, rpm `%{SIZE}`, pacman `%SIZE%`, Flatpak's
+    /// size column, a Snap's file), none when it is missing or not a number; a size of 0 given
+    /// there is a reading (a package without files). macOS: the allocated bytes of the bundle or
+    /// Cellar folder, filled in later by [`sizes`], none until then and when the folder cannot be
+    /// read.
+    pub size: Option<u64>,
     pub location: String,
     /// Where the entry comes from: "Machine (64-bit)", "Machine (32-bit)" or "User" on Windows;
     /// "dpkg", "rpm", "pacman", "Flatpak", "Flatpak (user)", "Snap" or "Desktop entry" on Linux;
@@ -89,7 +97,7 @@ pub fn read() -> Result<Vec<App>, String> {
                 publisher: k.string("Publisher").unwrap_or_default().trim().to_string(),
                 version: k.string("DisplayVersion").unwrap_or_default(),
                 install_date: k.string("InstallDate").map(|d| format_install_date(&d)).unwrap_or_default(),
-                size: k.u32("EstimatedSize").map(|kb| kb as u64 * 1024).unwrap_or(0),
+                size: estimated_size(k.u32("EstimatedSize")),
                 location: k.string("InstallLocation").unwrap_or_default().trim_matches('"').to_string(),
                 scope,
                 key: sub,
@@ -101,6 +109,13 @@ pub fn read() -> Result<Vec<App>, String> {
     }
     out.sort_by_key(|a| a.name.to_lowercase());
     Ok(out)
+}
+
+/// Bytes from a registry `EstimatedSize` (KiB): none when the value is missing or 0, which is
+/// what an installer writes when it gives no size (see [`App::size`]).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn estimated_size(kib: Option<u32>) -> Option<u64> {
+    kib.filter(|k| *k > 0).map(|k| u64::from(k) * 1024)
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -144,7 +159,18 @@ mod tests {
         let app = |loc: &str| App { location: loc.into(), ..Default::default() };
         let mut apps = vec![app("/Applications/A.app"), app("/Applications/B.app"), app("")];
         let n = apply_sizes(&mut apps, &[("/Applications/B.app".into(), 42), ("/x".into(), 7)]);
-        assert_eq!((n, apps[0].size, apps[1].size, apps[2].size), (1, 0, 42, 0));
+        assert_eq!((n, apps[0].size, apps[1].size, apps[2].size), (1, None, Some(42), None), "a location without a size keeps none");
+        let n = apply_sizes(&mut apps, &[("/Applications/A.app".into(), 0)]);
+        assert_eq!((n, apps[0].size), (1, Some(0)), "a size of 0 that was read is a reading");
+    }
+
+    /// `EstimatedSize`: KiB to bytes; missing or 0 is no size (the installer gave none).
+    #[test]
+    fn estimated_size_of_0_is_no_size() {
+        assert_eq!(estimated_size(Some(612)), Some(612 * 1024));
+        assert_eq!(estimated_size(Some(u32::MAX)), Some(u64::from(u32::MAX) * 1024), "no overflow");
+        assert_eq!(estimated_size(Some(0)), None);
+        assert_eq!(estimated_size(None), None);
     }
 
     #[test]

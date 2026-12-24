@@ -26,7 +26,7 @@ pub fn parse_dpkg_status(text: &str) -> Vec<App> {
                 "Status" => installed = v.split_whitespace().nth(2) == Some("installed"),
                 "Version" => a.version = v.to_string(),
                 "Maintainer" => a.publisher = person(v),
-                "Installed-Size" => a.size = v.parse::<u64>().unwrap_or(0) * 1024,
+                "Installed-Size" => a.size = v.parse::<u64>().ok().and_then(|k| k.checked_mul(1024)),
                 "Architecture" => arch = v,
                 _ => {}
             }
@@ -56,7 +56,7 @@ pub fn parse_rpm(text: &str) -> Vec<App> {
                 version: f[1].to_string(),
                 publisher: none(f[3]),
                 install_date: f[4].trim().parse::<u64>().map(crate::pro::inventory::unix_date).unwrap_or_default(),
-                size: f[5].trim().parse().unwrap_or(0),
+                size: f[5].trim().parse().ok(),
                 scope: "rpm",
                 key: format!("{}.{}", f[0], f[2]),
                 ..Default::default()
@@ -84,7 +84,7 @@ pub fn parse_pacman_desc(text: &str) -> Option<App> {
             "%VERSION%" => a.version = line.to_string(),
             "%PACKAGER%" => a.publisher = person(line),
             "%INSTALLDATE%" => a.install_date = line.parse::<u64>().map(crate::pro::inventory::unix_date).unwrap_or_default(),
-            "%SIZE%" => a.size = line.parse().unwrap_or(0),
+            "%SIZE%" => a.size = line.parse().ok(),
             _ => {}
         }
         if field != "%DESC%" {
@@ -110,7 +110,7 @@ pub fn parse_flatpak(text: &str) -> Vec<App> {
                 name: if f[0].is_empty() { f[1].to_string() } else { f[0].to_string() },
                 publisher: f[3].to_string(),
                 version: f[2].to_string(),
-                size: f.get(5).and_then(|s| sysfmt::parse_human_size(s)).unwrap_or(0),
+                size: f.get(5).and_then(|s| sysfmt::parse_human_size(s)),
                 scope: if f[4] == "user" { "Flatpak (user)" } else { "Flatpak" },
                 key: f[1].to_string(),
                 ..Default::default()
@@ -202,35 +202,49 @@ Version: 9
         assert_eq!(apps.len(), 3, "{apps:?}");
         assert_eq!(apps[0].name, "adduser");
         assert_eq!(apps[0].publisher, "Ubuntu Core Developers");
-        assert_eq!(apps[0].size, 612 * 1024);
+        assert_eq!(apps[0].size, Some(612 * 1024));
         assert_eq!((apps[0].key.as_str(), apps[0].scope), ("adduser", "dpkg"));
         assert_eq!((apps[1].version.as_str(), apps[1].key.as_str()), ("2.39-0ubuntu8.4", "libc6:amd64"));
         assert_eq!(apps[2].name, "held");
+        assert_eq!((apps[1].size, apps[2].size), (Some(13047 * 1024), None), "no Installed-Size: no size, never 0");
+        let zero = parse_dpkg_status("Package: meta\nStatus: install ok installed\nInstalled-Size: 0\n");
+        assert_eq!(zero[0].size, Some(0), "a size of 0 given by dpkg is a reading");
+        let bad = parse_dpkg_status("Package: odd\nStatus: install ok installed\nInstalled-Size: lots\n");
+        assert_eq!(bad[0].size, None, "not a number: no size");
+        let huge = parse_dpkg_status(&format!("Package: huge\nStatus: install ok installed\nInstalled-Size: {}\n", u64::MAX));
+        assert_eq!(huge[0].size, None, "too large to be bytes: no size, no overflow");
     }
 
     #[test]
     fn rpm_lines() {
         let out = parse_rpm("bash\t5.2.26-3.fc40\tx86_64\tFedora Project\t1700000000\t8301218\ngpg-pubkey\t1-2\t(none)\t(none)\t1\t0\nzlib\t1.3-1\tx86_64\t(none)\tx\t10\n");
         assert_eq!(out.len(), 2);
-        assert_eq!((out[0].name.as_str(), out[0].publisher.as_str(), out[0].install_date.as_str(), out[0].size), ("bash", "Fedora Project", "2023-11-14", 8301218));
+        assert_eq!((out[0].name.as_str(), out[0].publisher.as_str(), out[0].install_date.as_str(), out[0].size), ("bash", "Fedora Project", "2023-11-14", Some(8301218)));
         assert_eq!((out[1].publisher.as_str(), out[1].install_date.as_str()), ("", ""));
         assert!(RPM_FORMAT.matches('\t').count() == 5);
+        let sizes = parse_rpm("meta\t1-1\tnoarch\tV\t1\t0\nodd\t1-1\tnoarch\tV\t1\t(none)\n");
+        assert_eq!((sizes[0].size, sizes[1].size), (Some(0), None), "0 is a reading (a package without files); not a number is none");
     }
 
     #[test]
     fn pacman_desc() {
         let a = parse_pacman_desc("%NAME%\nlinux\n\n%VERSION%\n6.9.7.arch1-1\n\n%DESC%\nThe Linux kernel\nand modules\n\n%PACKAGER%\nJan Alexander Steffens (heftig) <heftig@archlinux.org>\n\n%INSTALLDATE%\n1700000000\n\n%SIZE%\n139206656\n").unwrap();
         assert_eq!((a.name.as_str(), a.version.as_str(), a.publisher.as_str()), ("linux", "6.9.7.arch1-1", "Jan Alexander Steffens (heftig)"));
-        assert_eq!((a.install_date.as_str(), a.size, a.scope), ("2023-11-14", 139_206_656, "pacman"));
+        assert_eq!((a.install_date.as_str(), a.size, a.scope), ("2023-11-14", Some(139_206_656), "pacman"));
         assert!(parse_pacman_desc("%VERSION%\n1\n").is_none());
+        assert_eq!(parse_pacman_desc("%NAME%\nx\n").unwrap().size, None, "no %SIZE%: no size");
+        assert_eq!(parse_pacman_desc("%NAME%\nx\n\n%SIZE%\n0\n").unwrap().size, Some(0), "a %SIZE% of 0 is a reading");
     }
 
     #[test]
     fn flatpak_and_snap() {
         let f = parse_flatpak("Firefox\torg.mozilla.firefox\t131.0\tflathub\tsystem\t265.1\u{a0}MB\nGIMP\torg.gimp.GIMP\t2.10\tflathub\tuser\t1.2 GB\n");
         assert_eq!(f.len(), 2);
-        assert_eq!((f[0].name.as_str(), f[0].key.as_str(), f[0].scope, f[0].size), ("Firefox", "org.mozilla.firefox", "Flatpak", 265_100_000));
+        assert_eq!((f[0].name.as_str(), f[0].key.as_str(), f[0].scope, f[0].size), ("Firefox", "org.mozilla.firefox", "Flatpak", Some(265_100_000)));
         assert_eq!((f[1].scope, f[1].publisher.as_str()), ("Flatpak (user)", "flathub"));
+        assert_eq!(parse_flatpak("X\torg.x.X\t1\tflathub\tsystem\n")[0].size, None, "no size column: no size");
+        assert_eq!(parse_flatpak("X\torg.x.X\t1\tflathub\tsystem\t0\u{a0}bytes\n")[0].size, Some(0), "a size of 0 is a reading");
+        assert_eq!(parse_flatpak("X\torg.x.X\t1\tflathub\tsystem\t?\n")[0].size, None, "a size that does not parse: no size");
         let s = parse_snap_list("Name      Version        Rev    Tracking         Publisher   Notes\ncore22    20240809       1586   latest/stable    canonical\u{2713}  base\nfirefox   131.0-1        4955   latest/stable/…  mozilla**   -\nlocal     0.1            x1     -                -           -\n");
         assert_eq!(s.len(), 3);
         assert_eq!((s[0].name.as_str(), s[0].publisher.as_str(), s[0].key.as_str()), ("core22", "canonical", "core22_1586"));

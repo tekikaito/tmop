@@ -12,9 +12,10 @@ fn mdate(path: &Path) -> String {
     std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| unix_date(d.as_secs())).unwrap_or_default()
 }
 
-/// Allocated bytes under `root`, not following symlinks.
-fn dir_size(root: &Path) -> u64 {
+/// Allocated bytes under `root`, not following symlinks; `None` when `root` itself cannot be read.
+fn dir_size(root: &Path) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
+    std::fs::read_dir(root).ok()?;
     let mut total = 0;
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -28,7 +29,7 @@ fn dir_size(root: &Path) -> u64 {
             }
         }
     }
-    total
+    Some(total)
 }
 
 /// `.app` bundles in `dir` and (one level down) in its plain folders, like `Utilities`.
@@ -52,7 +53,7 @@ fn bundles(dir: &Path) -> Vec<PathBuf> {
 /// every bundle and Cellar version takes minutes on a loaded machine (a CI runner) and the list
 /// must not wait for it.
 pub fn sizes(locations: Vec<String>) -> Result<Vec<(String, u64)>, String> {
-    Ok(locations.into_iter().map(|l| (dir_size(Path::new(&l)), l)).map(|(s, l)| (l, s)).collect::<Vec<_>>())
+    Ok(locations.into_iter().filter_map(|l| dir_size(Path::new(&l)).map(|s| (l, s))).collect::<Vec<_>>())
 }
 
 pub fn read() -> Result<Vec<App>, String> {
@@ -88,7 +89,7 @@ pub fn read() -> Result<Vec<App>, String> {
                 publisher: tap,
                 version: ver.file_name().to_string_lossy().into_owned(),
                 install_date: time.map(unix_date).unwrap_or_else(|| mdate(&ver.path())),
-                size: 0,
+                size: None,
                 location: ver.path().display().to_string(),
                 scope: "Homebrew",
                 key: name,

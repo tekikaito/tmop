@@ -492,17 +492,7 @@ impl App {
                     // Sorted order, rebuilt only when the data or sort changed.
                     if self.pro.disk_files_order.as_ref().map(|o| (o.0, o.1) != (col, asc)).unwrap_or(true) {
                         if let Some(files) = self.pro.disk_files.ok() {
-                            let mut v: Vec<usize> = (0..files.len()).collect();
-                            v.sort_by(|a, b| {
-                                let (a, b) = (&files[*a], &files[*b]);
-                                let o = match col {
-                                    FileCol::Name => cmp_str(&a.name, &b.name),
-                                    FileCol::Size => a.size.cmp(&b.size),
-                                    FileCol::Modified => a.modified.cmp(&b.modified),
-                                };
-                                if asc { o } else { o.reverse() }
-                            });
-                            self.pro.disk_files_order = Some((col, asc, v));
+                            self.pro.disk_files_order = Some((col, asc, sorted_dir_files(files, col, asc)));
                         }
                     }
                     let order: &[usize] = self.pro.disk_files_order.as_ref().map(|o| o.2.as_slice()).unwrap_or(&[]);
@@ -785,24 +775,50 @@ fn pct_text(frac: f64) -> String {
     }
 }
 
-/// Case-insensitive name order without allocating.
-fn cmp_name_nocase(a: &str, b: &str) -> std::cmp::Ordering {
-    a.chars().flat_map(char::to_lowercase).cmp(b.chars().flat_map(char::to_lowercase))
+/// What the Files tab sorts a file by: its name, its size (always known: the allocated bytes of a
+/// file that was listed) and its modified time (`None` when the system gives none or a bogus one
+/// before 1970, shown as no date).
+struct FileKey<'a> {
+    name: &'a str,
+    size: u64,
+    modified: Option<SystemTime>,
 }
 
-/// File indices below `base` in the requested order, and the biggest file size.
+/// The order of two files in both tables of the Files tab (the files directly in a folder, and
+/// every file below it), with the direction applied (`asc`). Names compare ignoring case, sizes
+/// and times by value; a file without a modified time is after every file with one in both
+/// directions (rule 48), never first in an ascending sort. Equal keys tie, so a stable sort keeps
+/// their order.
+fn file_order(a: &FileKey<'_>, b: &FileKey<'_>, col: FileCol, asc: bool) -> std::cmp::Ordering {
+    let o = match col {
+        FileCol::Name => cmp_str(a.name, b.name),
+        FileCol::Size => a.size.cmp(&b.size),
+        // `cmp_opt` puts no time last after the reversal below (`desc` = `!asc`).
+        FileCol::Modified => super::table::cmp_opt(a.modified, b.modified, !asc, SystemTime::cmp),
+    };
+    if asc { o } else { o.reverse() }
+}
+
+/// Indices of the files directly in a folder (the live listing) in the requested order
+/// ([`file_order`]).
+fn sorted_dir_files(files: &[diskspace::DirFile], col: FileCol, asc: bool) -> Vec<usize> {
+    fn key(f: &diskspace::DirFile) -> FileKey<'_> {
+        FileKey { name: &f.name, size: f.size, modified: f.modified }
+    }
+    let mut v: Vec<usize> = (0..files.len()).collect();
+    v.sort_by(|a, b| file_order(&key(&files[*a]), &key(&files[*b]), col, asc));
+    v
+}
+
+/// File indices below `base` in the requested order ([`file_order`]), and the biggest file size.
 fn sorted_files(t: &Tree, base: u32, col: FileCol, asc: bool) -> (Vec<u32>, u64) {
     let mut v: Vec<u32> = t.files_under(base).into_iter().map(|i| i as u32).collect();
     let biggest = v.iter().map(|i| t.files[*i as usize].size).max().unwrap_or(0);
-    v.sort_by(|a, b| {
-        let (a, b) = (&t.files[*a as usize], &t.files[*b as usize]);
-        let o = match col {
-            FileCol::Name => cmp_name_nocase(t.file_name(a), t.file_name(b)),
-            FileCol::Size => a.size.cmp(&b.size),
-            FileCol::Modified => a.mtime.cmp(&b.mtime),
-        };
-        if asc { o } else { o.reverse() }
-    });
+    let key = |i: u32| {
+        let f = &t.files[i as usize];
+        FileKey { name: t.file_name(f), size: f.size, modified: f.modified() }
+    };
+    v.sort_by(|a, b| file_order(&key(*a), &key(*b), col, asc));
     (v, biggest)
 }
 
@@ -842,6 +858,51 @@ mod tests {
                 assert_eq!(breadcrumb(ui, card, &pal, &tree, 2, 100.0), None);
             }
         });
+    }
+
+    /// Both tables of the Files tab, every column, both directions: names ignore case, sizes and
+    /// times sort by value, and a file without a modified time is last either way (rule 48); equal
+    /// keys keep their order.
+    #[test]
+    fn files_sort_without_a_time_last_both_ways() {
+        use crate::pro::diskspace::{DirFile, FileRec, Names, Node, ScanMethod, NO_PARENT};
+        let at = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(s);
+        // Index: 0 "b" 5 B no time, 1 "A" 0 B t=200, 2 "c" 9 B t=100, 3 "a" 5 B no time, 4 "D" 1 B t=200.
+        let rows: [(&str, u64, Option<u64>); 5] = [("b", 5, None), ("A", 0, Some(200)), ("c", 9, Some(100)), ("a", 5, None), ("D", 1, Some(200))];
+        let want = [
+            (FileCol::Name, true, vec![1, 3, 0, 2, 4]),
+            (FileCol::Name, false, vec![4, 2, 0, 1, 3]),
+            (FileCol::Size, true, vec![1, 4, 0, 3, 2]),
+            (FileCol::Size, false, vec![2, 0, 3, 4, 1]),
+            (FileCol::Modified, true, vec![2, 1, 4, 0, 3]),
+            (FileCol::Modified, false, vec![1, 4, 2, 0, 3]),
+        ];
+        // The files directly in a folder.
+        let dir: Vec<DirFile> = rows.iter().map(|(n, size, t)| DirFile { name: n.to_string(), size: *size, modified: t.map(at), hidden: false }).collect();
+        for (col, asc, order) in &want {
+            assert_eq!(sorted_dir_files(&dir, *col, *asc), *order, "folder: {col:?} asc {asc}");
+        }
+        // Every file below a folder, from the scan (a time of 0 ticks is no time).
+        let mut names = Names::default();
+        let files: Vec<FileRec> = rows
+            .iter()
+            .map(|(n, size, t)| {
+                let (name_off, name_len) = names.push(n);
+                FileRec { size: *size, mtime: t.map_or(0, |s| diskspace::system_to_filetime(at(s))), dir: 1, name_off, name_len, flags: 0 }
+            })
+            .collect();
+        let nodes = vec![Node { name: "root".into(), parent: NO_PARENT, children: vec![1], ..Default::default() }, Node { name: "sub".into(), parent: 0, ..Default::default() }];
+        let tree = Tree { root: PathBuf::from("root"), nodes, files, names, extensions: vec![], method: ScanMethod::Walker };
+        for (col, asc, order) in &want {
+            let (got, biggest) = sorted_files(&tree, 0, *col, *asc);
+            assert_eq!(got, order.iter().map(|i| *i as u32).collect::<Vec<_>>(), "below: {col:?} asc {asc}");
+            assert_eq!(biggest, 9);
+        }
+        // A FILETIME before 1970 is no time as well.
+        let mut old = tree.clone();
+        old.files[2].mtime = 1;
+        assert_eq!(sorted_files(&old, 0, FileCol::Modified, true).0, [1, 4, 0, 2, 3]);
+        assert_eq!(sorted_files(&old, 0, FileCol::Modified, false).0, [1, 4, 0, 2, 3]);
     }
 
     #[test]
