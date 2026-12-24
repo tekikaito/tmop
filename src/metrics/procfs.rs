@@ -38,7 +38,8 @@ pub fn parse_stat(text: &str) -> (Option<Ticks>, Vec<(u32, Ticks)>) {
 }
 
 /// `/proc/meminfo` (kB values). None without `MemTotal`. `MemAvailable` (kernel 3.14+) falls back to
-/// free + buffers + cached; cached = Cached + Buffers + SReclaimable (what `free` calls buff/cache).
+/// free + buffers + cached; cached = Cached + Buffers + SReclaimable (what `free` calls buff/cache),
+/// none without a `Cached` line (#306).
 pub fn parse_meminfo(text: &str) -> Option<MemorySample> {
     let text = without_bom(text);
     let get = |key: &str| {
@@ -48,8 +49,8 @@ pub fn parse_meminfo(text: &str) -> Option<MemorySample> {
         })
     };
     let total = get("MemTotal")?;
-    let (buffers, cached) = (get("Buffers").unwrap_or(0), get("Cached").unwrap_or(0));
-    let available = get("MemAvailable").unwrap_or_else(|| get("MemFree").unwrap_or(0) + buffers + cached).min(total);
+    let (buffers, cached) = (get("Buffers").unwrap_or(0), get("Cached"));
+    let available = get("MemAvailable").unwrap_or_else(|| get("MemFree").unwrap_or(0) + buffers + cached.unwrap_or(0)).min(total);
     let swap_total = get("SwapTotal");
     Some(MemorySample {
         total,
@@ -57,7 +58,8 @@ pub fn parse_meminfo(text: &str) -> Option<MemorySample> {
         used_pct: (total > 0).then(|| ((total - available) as f64 / total as f64 * 100.0) as f32),
         commit_used: get("Committed_AS"),
         commit_limit: get("CommitLimit"),
-        cached: cached + buffers + get("SReclaimable").unwrap_or(0),
+        // No `Cached` line: no cache reading, never 0 (#306).
+        cached: cached.map(|c| c + buffers + get("SReclaimable").unwrap_or(0)),
         swap_total,
         swap_used: swap_total.map(|t| t.saturating_sub(get("SwapFree").unwrap_or(t))),
         // A rate, from /proc/vmstat (see `faults`).
@@ -610,7 +612,7 @@ mod tests {
         let m = parse_meminfo(MEMINFO).unwrap();
         assert_eq!(m.total, 16303580 * 1024);
         assert_eq!(m.available, 13512300 * 1024);
-        assert_eq!(m.cached, (3570440 + 101236 + 211848) * 1024);
+        assert_eq!(m.cached, Some((3570440 + 101236 + 211848) * 1024));
         assert_eq!((m.swap_total, m.swap_used), (Some(4194304 * 1024), Some(100000 * 1024)));
         assert_eq!((m.commit_used, m.commit_limit), (Some(3866784 * 1024), Some(12346092 * 1024)));
         assert!(m.used_pct.is_some_and(|u| (u - 17.12).abs() < 0.01), "{:?}", m.used_pct);
@@ -619,6 +621,11 @@ mod tests {
         assert_eq!(m.available, 600 * 1024);
         assert_eq!((m.swap_total, m.swap_used, m.commit_used), (None, None, None));
         assert!(parse_meminfo("MemFree: 1 kB\n").is_none());
+        // #306: the cache not read, the memory read: no cache reading (never 0 B), the rest stays.
+        let m = parse_meminfo("MemTotal: 1000 kB\nMemFree: 200 kB\nMemAvailable: 600 kB\nBuffers: 100 kB\n").unwrap();
+        assert_eq!((m.cached, m.available, m.total), (None, 600 * 1024, 1000 * 1024));
+        assert!(m.used_pct.is_some_and(|u| (u - 40.0).abs() < 0.01));
+        assert_eq!(parse_meminfo("MemTotal: 1000 kB\nMemAvailable: 600 kB\nCached: 0 kB\n").unwrap().cached, Some(0), "a cache of 0 is a reading");
     }
 
     /// Two x86 processors of `/proc/cpuinfo`, hand-written (the model name is a made-up one).

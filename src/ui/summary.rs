@@ -708,7 +708,7 @@ impl App {
             (with_alpha(pal.text, 0.22), pal.text),
             (with_alpha(st.ok, 0.4), st.ok),
         ];
-        let parts: Vec<(String, Total, Color32, Color32)> = memory_parts(groups, s.memory.cached, s.memory.available).into_iter().zip(colors).map(|((label, bytes), (color, value_color))| (label, bytes, color, value_color)).collect();
+        let parts: Vec<(String, Total, Color32, Color32)> = memory_parts(groups, s.memory.cached, s.memory.available_bytes().value()).into_iter().zip(colors).map(|((label, bytes), (color, value_color))| (label, bytes, color, value_color)).collect();
         let inner_w = lw - 52.0;
         let gcols = (((inner_w + GAP_X) / (120.0 + GAP_X)).floor() as usize).clamp(1, parts.len());
         let grows = parts.len().div_ceil(gcols);
@@ -720,7 +720,7 @@ impl App {
         let left = Rect::from_min_size(pos2(x, y), vec2(lw, h));
         widgets::card(&p, left, &pal);
         widgets::tracked_text(&p, pos2(left.left() + 26.0, left.top() + 22.0), Align2::LEFT_TOP, "WHERE THE MEMORY WENT", theme::semibold(11.0), pal.text_faint, 0.16);
-        p.text(pos2(left.right() - 26.0, left.top() + 22.0), Align2::RIGHT_TOP, format!("{} installed", format_bytes(s.memory.total as f64)), theme::mono(12.0), pal.text_faint);
+        p.text(pos2(left.right() - 26.0, left.top() + 22.0), Align2::RIGHT_TOP, installed_text(s.memory.total_bytes()), theme::mono(12.0), pal.text_faint);
         let bar = Rect::from_min_size(pos2(left.left() + 26.0, left.top() + 22.0 + 13.0 + 16.0), vec2(inner_w, 14.0));
         let weights: Vec<(f32, Color32)> = parts.iter().map(|(_, b, c, _)| (b.bar(), *c)).collect();
         widgets::share_bar(&p, bar, &weights, 3.0);
@@ -944,30 +944,39 @@ fn consumer_cell(col: &str, g: &AppGroup) -> (String, bool) {
 }
 
 /// "Where the memory went", in this order: the app holding the most memory (an app with a
-/// reading, rule 46; "Largest app" when there is none), the other apps with a window, the
-/// processes without one (the OS group), the cache and the free memory. Each app is counted once:
-/// the largest is left out of the two sums, which are lower bounds, marked, when some member has
-/// no reading (rule 47), and a dash when no member has one. The cache is at most what is
-/// available, and free is the available memory that is not cache, so the five never count the
-/// same bytes twice. Current behaviour recorded as a fault in #306: the "Largest app"
-/// placeholder carries 0 B rather than no reading, and the cache and free figures are taken as
-/// they are, without checking that memory was read this sample.
-fn memory_parts(groups: &[AppGroup], cached: u64, available: u64) -> [(String, Total); 5] {
+/// reading, rule 46; "Largest app" with no reading, a dash, when there is none), the other apps
+/// with a window, the processes without one (the OS group), the cache and the free memory. Each
+/// app is counted once: the largest is left out of the two sums, which are lower bounds, marked,
+/// when some member has no reading (rule 47), and a dash when no member has one. The cache and
+/// free come from [`crate::metrics::cache_and_free`]: the cache is at most what is available,
+/// free is the available memory that is not cache, so the five never count the same bytes
+/// twice, and each is a dash where it was not read (`available` is `None` without a read of the
+/// memory: the placeholder, a failed read, values the decoder rejected) (#306, rules 33, 50, 51).
+/// The five are always there, so the card keeps its layout; a part without a reading shows "—"
+/// and an empty stretch of the bar, as "Other apps" does when no member has a reading.
+fn memory_parts(groups: &[AppGroup], cached: Option<u64>, available: Option<u64>) -> [(String, Total); 5] {
     let top = leader(groups, Some(Bottleneck::Memory));
     // Sums of what the processes' readings give: a lower bound, marked, when some process's
     // memory could not be read (rule 47).
     let held = |pred: &dyn Fn(&AppGroup) -> bool| groups.iter().filter(|g| top.is_none_or(|t| t.key != g.key) && pred(g)).map(|g| g.memory).sum::<Total>();
     let apps = held(&|g| g.has_window);
     let windows = held(&|g| !g.has_window);
-    let cached = cached.min(available);
-    let free = available.saturating_sub(cached);
+    let (cache, free) = crate::metrics::cache_and_free(cached, available);
     [
-        (top.map_or("Largest app".to_string(), |g| clip(&g.name, 22)), top.map_or(Total::of(Some(0.0)), |g| g.memory)),
+        (top.map_or("Largest app".to_string(), |g| clip(&g.name, 22)), top.map_or(Total::of(None), |g| g.memory)),
         ("Other apps".to_string(), apps),
         (crate::process::os_group().to_string(), windows),
-        ("Cache".to_string(), Total::of(Some(cached as f64))),
-        ("Free".to_string(), Total::of(Some(free as f64))),
+        ("Cache".to_string(), Total::of(cache.map(|c| c as f64))),
+        ("Free".to_string(), Total::of(free.map(|f| f as f64))),
     ]
+}
+
+/// The note at the top right of "Where the memory went": "16.0 GB installed", left out (empty)
+/// when physical memory was not read (the placeholder, a failed read), never "0 B installed"
+/// (#306, rule 51). Left out rather than "— installed", as the Performance page's "total physical
+/// memory" line and the Hardware page's "installed" caption do.
+fn installed_text(total: crate::metrics::reading::Reading<u64>) -> String {
+    total.value().map(|t| format!("{} installed", format_bytes(t as f64))).unwrap_or_default()
 }
 
 /// How a status line is coloured: quiet, warning or danger.
@@ -1406,7 +1415,7 @@ mod tests {
     #[test]
     fn where_the_memory_went() {
         let groups = [group("small", bytes(100.0), true), group("big", bytes(900.0), true), group("service", bytes(50.0), false), group("unread", partial(20.0), false), group("gone", Total::of(None), true)];
-        let parts = memory_parts(&groups, 300, 1000);
+        let parts = memory_parts(&groups, Some(300), Some(1000));
         let text: Vec<(String, String)> = parts.iter().map(|(l, t)| (l.clone(), t.text(format_bytes))).collect();
         assert_eq!(
             text,
@@ -1419,19 +1428,57 @@ mod tests {
             ],
             "the largest app is not counted again in Other apps; a member without a reading marks the sum"
         );
-        let cache_over = memory_parts(&groups, 5000, 1000);
+        let cache_over = memory_parts(&groups, Some(5000), Some(1000));
         assert_eq!((cache_over[3].1.value(), cache_over[4].1.value()), (Some(1000.0), Some(0.0)), "cache never above what is available");
-        let huge = memory_parts(&[], 0, u64::MAX);
+        let huge = memory_parts(&[], Some(0), Some(u64::MAX));
         assert_eq!(huge[4].1.value(), Some(u64::MAX as f64));
-        let windowless = memory_parts(&[group("svc", bytes(10.0), false), group("svc2", bytes(4.0), false)], 0, 0);
+        let windowless = memory_parts(&[group("svc", bytes(10.0), false), group("svc2", bytes(4.0), false)], Some(0), Some(0));
         assert_eq!(windowless[0].0, "svc", "the largest app may be one without a window");
         assert_eq!(windowless[1].1.value(), None, "no other app with a window: no reading, not 0");
         assert_eq!(windowless[2].1.text(format_bytes), "4 B");
-        let long = memory_parts(&[group("Microsoft Edge WebView2 Runtime", bytes(1.0), true)], 0, 0);
+        let long = memory_parts(&[group("Microsoft Edge WebView2 Runtime", bytes(1.0), true)], Some(0), Some(0));
         assert_eq!(long[0].0.chars().count(), 22);
-        let empty = memory_parts(&[], 0, 0);
+        let empty = memory_parts(&[], Some(0), Some(0));
         assert_eq!(empty[0].0, "Largest app");
         assert_eq!((empty[1].1.value(), empty[2].1.value()), (None, None));
+        assert_eq!((empty[3].1.text(format_bytes), empty[4].1.text(format_bytes)), ("0 B".to_string(), "0 B".to_string()), "a cache and free memory read as 0 are readings");
+    }
+
+    /// #306: each of the five cases of the issue shows "—" (or leaves the note out), never "0 B".
+    #[test]
+    fn where_the_memory_went_without_readings() {
+        let none = crate::metrics::reading::NONE_TEXT.to_string();
+        let texts = |parts: &[(String, Total); 5]| parts.iter().map(|(_, t)| t.text(format_bytes)).collect::<Vec<_>>();
+        let groups = [group("app", bytes(900.0), true), group("svc", bytes(50.0), false)];
+        // 1. No app has a memory reading (the process list not read yet, or no member read).
+        for g in [&[][..], &[group("unread", Total::of(None), true), group("unread2", Total::of(None), false)][..]] {
+            let parts = memory_parts(g, Some(300), Some(1000));
+            assert_eq!(parts[0].0, "Largest app");
+            assert_eq!(texts(&parts), [none.clone(), none.clone(), none.clone(), "300 B".to_string(), "700 B".to_string()], "no app with a reading: a dash, not 0 B");
+        }
+        // 2. Memory not read (the placeholder, a failed read; Windows starts every sample from the
+        //    default): the raw figures are 0, the accessor gives no reading.
+        let failed = crate::metrics::MemorySample::default();
+        let parts = memory_parts(&groups, failed.cached, failed.available_bytes().value());
+        assert_eq!(texts(&parts)[3..], [none.clone(), none.clone()], "no Cache 0 B, no Free 0 B");
+        assert_eq!(texts(&parts)[..3], ["900 B".to_string(), none.clone(), "50 B".to_string()], "the apps stay");
+        // 3. The decoder rejected the values (more available than installed): no share in use, so
+        //    the available memory is no reading; the cache, read on its own, stays one.
+        let rejected = crate::metrics::MemorySample { total: 1000, available: 4000, cached: Some(300), used_pct: None, ..Default::default() };
+        let parts = memory_parts(&groups, rejected.cached, rejected.available_bytes().value());
+        assert_eq!(texts(&parts)[3..], ["300 B".to_string(), none.clone()], "never Free 3.6 KB from a rejected value");
+        // 4. Only the cache read failed: no cache reading, so free (available minus cache) has none
+        //    either; the memory tile's "free" (the available memory) is not this figure.
+        let no_cache = crate::metrics::MemorySample { total: 1000, available: 400, cached: None, used_pct: Some(60.0), ..Default::default() };
+        let parts = memory_parts(&groups, no_cache.cached, no_cache.available_bytes().value());
+        assert_eq!(texts(&parts)[3..], [none.clone(), none.clone()], "no Cache 0 B, and no Free that counts the cache as free");
+        // 5. Physical memory not read: the "installed" note is left out, never "0 B installed".
+        assert_eq!(installed_text(failed.total_bytes()), "");
+        let read = crate::metrics::MemorySample { total: 16 << 30, ..Default::default() };
+        assert_eq!(installed_text(read.total_bytes()), "16.0 GB installed");
+        // A partial sum keeps its mark beside parts without a reading.
+        let parts = memory_parts(&[group("big", bytes(900.0), true), group("half", partial(20.0), true)], None, None);
+        assert_eq!(texts(&parts), ["900 B".to_string(), "\u{2265} 20 B".to_string(), none.clone(), none.clone(), none]);
     }
 
     /// The status line under a tile says the level, then the time or the free memory.

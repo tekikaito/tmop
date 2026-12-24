@@ -561,9 +561,8 @@ impl App {
                 legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[("In use", c, false)], hover.as_deref(), ix + gw);
                 cy += 24.0;
                 // In use / cached / free.
-                let cached = s.memory.cached_bytes().value().map(|c| c.min(s.memory.available));
-                let free = Reading::measured(s.memory.available_bytes().value().zip(cached).map(|(a, c)| a.saturating_sub(c)));
-                let cached = Reading::measured(cached);
+                // Each a reading only where it was read (#306), never "0 B".
+                let (cached, free) = s.memory.cache_and_free();
                 let bar = Rect::from_min_size(pos2(ix, cy + 6.0), vec2(iw, 14.0));
                 widgets::share_bar(&p, bar, &[(used.bar(), c), (cached.bar(), with_alpha(c, 0.45)), (free.bar(), with_alpha(pal.text, 0.12))], 2.0);
                 let parts = [(format!("In use {}", bytes(used)), c), (format!("Cached {}", bytes(cached)), with_alpha(c, 0.45)), (format!("Free {}", bytes(free)), with_alpha(pal.text, 0.25))];
