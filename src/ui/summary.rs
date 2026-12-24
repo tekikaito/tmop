@@ -929,16 +929,24 @@ fn consumer_columns(card_w: f32, proc_gpu: bool, gpu_shown: bool) -> Vec<(&'stat
     cols
 }
 
-/// One figure of a Top consumers row and whether it is dimmed. CPU and memory: the app's total,
-/// a lower bound ("≥") when some member has no reading, a dimmed dash when none has (rule 47).
-/// Current behaviour, recorded as a fault in #307: a disk rate below 1 B/s and a GPU share below
-/// 0.05 % show the dimmed no-reading dash instead of 0.
+/// One figure of a Top consumers row and whether it is dimmed. Each is the app's total, a lower
+/// bound ("≥") when some member has no reading, and the dimmed dash only when no member has one
+/// (rules 33 and 47). A reading shows its value, also when it is 0 (rules 34, 39, 42 and 46, #307):
+/// an app that read and wrote nothing shows "0 B/s", one that used no GPU "0%", in the same format
+/// as any other value of the column. Disk and GPU figures that show as 0 are dimmed, so the
+/// columns stay quiet where most apps do nothing; the dimming follows the text shown, so a value
+/// and the next smaller one never differ in more than their digits.
 fn consumer_cell(col: &str, g: &AppGroup) -> (String, bool) {
+    // The text, dimmed for no reading, or with `idle` also where the figure shows as 0.
+    let cell = |t: Total, fmt: &dyn Fn(f64) -> String, idle: bool| {
+        let dim = t.value().is_none_or(|v| idle && fmt(v) == fmt(0.0));
+        (t.text(fmt), dim)
+    };
     match col {
-        "CPU" => (g.cpu.text(|c| health::cpu_text(c as f32)), g.cpu.value().is_none()),
-        "Memory" => (g.memory.text(format_bytes), g.memory.value().is_none()),
-        "Disk" if g.io_bps.bar() >= 1.0 => (g.io_bps.text(format_rate), false),
-        "GPU" if g.gpu.bar() >= 0.05 => (g.gpu.text(|v| format!("{v:.0}%")), false),
+        "CPU" => cell(g.cpu, &|c| health::cpu_text(c as f32), false),
+        "Memory" => cell(g.memory, &format_bytes, false),
+        "Disk" => cell(g.io_bps, &format_rate, true),
+        "GPU" => cell(g.gpu, &|v| format!("{v:.0}%"), true),
         _ => (crate::metrics::reading::NONE_TEXT.to_string(), true),
     }
 }
@@ -1376,10 +1384,8 @@ mod tests {
         assert_eq!(consumer_columns(4000.0, true, true).iter().map(|c| c.1).sum::<f32>(), 150.0 + 92.0 + 92.0 + 64.0);
     }
 
-    /// The figures of a Top consumers row (rule 47): a dash for no reading, "≥" for a figure some
-    /// members lack. The dash for a disk below 1 B/s or a GPU below 0.05 % is current behaviour,
-    /// recorded as a fault in #307 (it should be 0, not the no-reading dash); these assertions
-    /// pin it until that is fixed.
+    /// The figures of a Top consumers row (rules 34 and 47, #307): a dash only for no reading, "≥"
+    /// for a figure some members lack, and an idle app's 0 printed as "0 B/s" and "0%", dimmed.
     #[test]
     fn top_consumer_cells() {
         let dash = (crate::metrics::reading::NONE_TEXT.to_string(), true);
@@ -1395,18 +1401,33 @@ mod tests {
         assert_eq!(consumer_cell("Memory", &g), ("\u{2265} 2.0 KB".to_string(), false));
         g.memory = Total::of(None);
         assert_eq!(consumer_cell("Memory", &g), dash);
+        assert_eq!(consumer_cell("Disk", &g), dash, "no member with a disk reading");
+        assert_eq!(consumer_cell("GPU", &g), dash, "no member with a GPU reading");
+        g.io_bps = bytes(0.0);
+        assert_eq!(consumer_cell("Disk", &g), ("0 B/s".to_string(), true), "an app that moved nothing: 0, dimmed, not the no-reading dash");
+        g.io_bps = bytes(0.4);
+        assert_eq!(consumer_cell("Disk", &g), ("0 B/s".to_string(), true));
         g.io_bps = bytes(0.99);
-        assert_eq!(consumer_cell("Disk", &g), dash, "below 1 B/s");
+        assert_eq!(consumer_cell("Disk", &g), ("1 B/s".to_string(), false), "shows as 1 B/s: not dimmed");
         g.io_bps = bytes(1.0);
         assert_eq!(consumer_cell("Disk", &g), ("1 B/s".to_string(), false));
+        g.io_bps = partial(0.0);
+        assert_eq!(consumer_cell("Disk", &g), ("\u{2265} 0 B/s".to_string(), true), "a lower bound of 0 keeps its mark");
         g.io_bps = partial(5.0 * 1024.0 * 1024.0);
         assert_eq!(consumer_cell("Disk", &g), ("\u{2265} 5.0 MB/s".to_string(), false));
+        g.gpu = bytes(0.0);
+        assert_eq!(consumer_cell("GPU", &g), ("0%".to_string(), true), "an app that used no GPU: 0%, dimmed");
         g.gpu = bytes(0.04);
-        assert_eq!(consumer_cell("GPU", &g), dash, "below 0.05 %");
+        assert_eq!(consumer_cell("GPU", &g), ("0%".to_string(), true));
         g.gpu = bytes(0.05);
-        assert_eq!(consumer_cell("GPU", &g), ("0%".to_string(), false), "at 0.05 %: a figure");
+        assert_eq!(consumer_cell("GPU", &g), ("0%".to_string(), true), "0.04 % and 0.05 % look the same");
+        g.gpu = bytes(0.6);
+        assert_eq!(consumer_cell("GPU", &g), ("1%".to_string(), false));
         g.gpu = bytes(37.0);
         assert_eq!(consumer_cell("GPU", &g), ("37%".to_string(), false));
+        g.cpu = bytes(0.0);
+        assert!(!consumer_cell("CPU", &g).1, "CPU and memory are dimmed only without a reading");
+        assert_ne!(consumer_cell("CPU", &g).0, crate::metrics::reading::NONE_TEXT);
         assert_eq!(consumer_cell("Network", &g), dash, "a column the row has no figure for");
     }
 
