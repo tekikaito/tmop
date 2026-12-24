@@ -18,4 +18,4 @@ Every file on a release page has a `.sha256` file next to it. The install comman
 you. To check by hand, compare the output of `sha256sum <file>` (Linux), `shasum -a 256 <file>`
 (macOS) or `Get-FileHash <file>` (PowerShell) with that file.
 
-TMOP's network use is described at the top of the [README](README.md).
+TMOP's network use is described in the Privacy section of the [README](README.md).

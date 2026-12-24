@@ -38,13 +38,14 @@ curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
 - **Free and open source.** Every feature is free, with no paid tier. GPL-3.0.
 - **One app on Windows, Linux and macOS.** A few things exist on one system only, or differ
   between them (see [Platforms](#platforms)). Where a system can't provide something, TMOP hides
-  it instead of showing zeros.
+  it, or shows "—" or "No reading", instead of showing zeros.
 - **More than processes and graphs.** Per-core CPU, memory (with hard faults: pages read back from disk), disk (each disk on its own if you
   like, with the temperature the drive reports on Windows and Linux), network and graphics card, with engines where the system reports them and its temperature (Windows and Linux; Intel, AMD and NVIDIA graphics on Linux); processes with
   end task, suspend and priority; services you can start and stop, startup apps you can turn on and off, installed apps, connections; table
   columns you can put in any order; a Disk Space scan with a treemap; benchmarks; a flight recorder; and a Docker page.
 - **Skinnable.** Skins, palettes and fonts change how it looks. Skins use the `.tmogskin`
-  format, and TMOP can take the place of Windows Task Manager (Ctrl+Shift+Esc, Windows only).
+  format. *Settings → Appearance → "Front-facing sidebar and summary icons"* swaps the isometric
+  icons for flat, front-facing ones. TMOP can also take the place of Windows Task Manager (Ctrl+Shift+Esc, Windows only).
 - **No installer, no telemetry.** TMOP is one program, and it sends no data (see
   [Privacy](#privacy)).
 
@@ -245,8 +246,8 @@ Confirm with your password and click **Open Anyway** once more. You only have to
 ## Platforms
 
 TMOP is the same app on Windows, Linux and macOS, but not every feature exists on all three: the
-table shows what differs. Where a system can't provide something, TMOP hides it instead of
-showing zeros.
+table shows what differs. Where a system can't provide something, TMOP hides it, or shows
+"—" or "No reading", instead of showing zeros.
 
 | On Linux | On macOS |
 |---|---|
@@ -279,7 +280,7 @@ showing zeros.
 | Processes: *Send signal* (one chosen signal) | — | ✔ | ✔ |
 | Processes: efficiency mode | ✔ | ✔ as idle scheduling | ✔ as *Background priority* |
 | Processes: other users' processes | ✔ as administrator | End or renice asks for your password (pkexec) | Some details need root |
-| Users, App history, System info, Benchmarks, Flight recorder | ✔ | ✔ | ✔ |
+| Users, App history, System info, Benchmarks, Flight Recorder | ✔ | ✔ | ✔ |
 | Startup apps: list | ✔ | Autostart entries and user services | Launch agents and daemons (no Login Items) |
 | Startup apps: *Enable* / *Disable* (the system's own switch; nothing is deleted) | ✔ (all-users entries need administrator) | Autostart entries, with `Hidden=true` (not systemd units) | With `launchctl` (daemons need root; applies from the next login) |
 | Services | ✔ | systemd units of the system and your own user units (`systemctl --user`, *Scope* column) | launchd jobs |
@@ -323,6 +324,7 @@ TMOP says so in a few fixed ways instead of showing 0:
 | **≥ 1.2 GB**, **at least** | A lower bound. A group of processes adds up only the members it could read. For GPU use, a group shows its busiest member; when the other members used the GPU too (more than traces), the real figure can be higher. |
 | **held** | The last reading of an idle GPU that TMOP reads only now and then, so it can power down. Thermals and the popout mark a held temperature, and the Summary and the popout mark a held GPU use. The header shows a held figure faint. |
 | **Asleep** | The GPU is powered down. TMOP leaves it asleep and shows no figures for it. |
+| A Docker figure with no reading | A figure the engine did not send, or a container whose stats stopped coming, shows **—**, not 0: for example a container's CPU or memory when it is not running, or an engine's counts and sizes. A Docker table or total leaves out a container whose stats stopped. |
 | A gap in a graph | No reading at that moment. The line breaks and does not drop to 0. |
 | A missing panel or column | This system never gives that figure, for example the Network column on Linux or the Session column on macOS. The panel or column is hidden, not filled with zeros. A column you chose that has no figures right now stays, and its header tells you why (on Windows, network use per process needs TMOP to run as administrator). |
 
@@ -359,9 +361,18 @@ the PC.
   is reported the same way and ends with exit code 2.
 - `tmop --dump` prints two samples of CPU, memory, disk, network, GPU and the biggest processes
   and exits. On Windows it prints into the console it was started from.
-- `tmop --page=<id>`, `--screenshot=<file.png>` and the other options are in `tmop --help`.
-- On Linux, TMOP without an X11 or Wayland session (no `DISPLAY` or `WAYLAND_DISPLAY`, for
-  example over plain SSH) says so in one line and exits with code 1.
+- `tmop --page=<id>`, `--record[=<folder>]`, `--record-seconds=<s>`, `--bench=<ids>`,
+  `--screenshot=<file.png>` and the other options are in `tmop --help`.
+- Environment variables:
+  - `TMOP_TITLEBAR` is `tmop` or `native`. On Linux under Wayland it decides who draws the
+    title bar: TMOP or the window manager. Without it, TMOP chooses by what the compositor offers.
+  - `TMOP_POPOUT_CORNERS` is `rounded` or `square`. It decides whether the pop-out window has
+    transparent rounded corners or fills its whole rectangle.
+  - The Docker page reads `DOCKER_HOST` (the engine to use), `DOCKER_CONTEXT` (the context to use)
+    and `DOCKER_CONFIG` (the folder with Docker's `config.json` and contexts), as the `docker`
+    command does.
+- On Linux, TMOP without an X11 or Wayland session (no `DISPLAY`, `WAYLAND_DISPLAY` or
+  `WAYLAND_SOCKET`, for example over plain SSH) says so in one line and exits with code 1.
 
 ## Keep TMOP in the notification area
 

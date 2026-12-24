@@ -1,8 +1,14 @@
 # winget manifests for TMOP
 
-Manifests for `tekikaito.TMOP` 0.14.1, **submitted** as
+Manifests for `tekikaito.TMOP`, **submitted** as
 [microsoft/winget-pkgs#485728](https://github.com/microsoft/winget-pkgs/pull/485728) (a pull request
-from the tekikaito account; status is on that page).
+from the tekikaito account; the current status is on that page).
+
+**Status.** The pull request was opened for an older version (the `PackageVersion` in the
+manifests in this folder). winget-pkgs' validation passed, and it is waiting for a moderator
+(as of 2026-12-24). TMOP is therefore **not yet installable with winget**; the README does not
+offer it. Until the package is accepted, the manifests here still describe that older version, not
+the newest release.
 
 | File | Manifest type |
 | --- | --- |
@@ -24,7 +30,7 @@ zip support since client 1.5, portable since 1.3, `PortableCommandAlias` only va
 winget unpacks the zip into `%LOCALAPPDATA%\Microsoft\WinGet\Packages\tekikaito.TMOP_...`, links
 `TMOP.exe` as the command `tmop` and registers it in *Settings > Apps* for uninstall.
 
-I chose the versioned zips (`TMOP-v0.14.1-windows-x64.zip`, `...-arm64.zip`) over the bare
+I chose the versioned zips (`TMOP-v<version>-windows-x64.zip`, `...-arm64.zip`) over the bare
 `TMOP-windows-x64.exe` because winget needs a URL whose file never changes (the hash is pinned),
 and the bare exe is published under a version-less name that is replaced by every release. The zip
 holds `TMOP.exe`, `LICENSE`, `README.md`, `Michroma-OFL.txt` and `PawnIO-Modules-LGPL-2.1.txt`
@@ -39,7 +45,7 @@ it can become a second package later.
   `winget-cli/schemas/JSON/manifests/v1.28.0/manifest.{version,installer,defaultLocale}.1.28.0.json`
   (checked with ajv; the only complaint was `ReleaseDate`, which the YAML library read as a date
   object instead of the string winget expects, a limitation of my checker).
-- `winget validate --manifest` (client 1.29) passes for 0.14.1 (an earlier draft had `Scope: user`,
+- `winget validate --manifest` (client 1.29) passes for the submitted version (an earlier draft had `Scope: user`,
   which validate warns about for portable installers; it was removed). **Not done:** a real
   `winget install --manifest`, Windows Sandbox. winget-pkgs' own validation pipeline runs on the PR.
 
@@ -65,11 +71,11 @@ Rules and checks are described in
    (If `winget validate` objects to this README sitting in the folder, copy the three `.yaml`
    files to a fresh folder and point it there.)
 
-2. Fork `microsoft/winget-pkgs`, clone your fork, create a branch such as `tekikaito.TMOP-0.14.1`
+2. Fork `microsoft/winget-pkgs`, clone your fork, create a branch such as `tekikaito.TMOP-<version>`
    and copy the three files to
 
    ```
-   manifests/t/tekikaito/TMOP/0.14.1/
+   manifests/t/tekikaito/TMOP/<version>/
    ```
 
    (partition `t` = first letter of the identifier, lower case; folder names are `Publisher/Package/version`).
@@ -82,7 +88,7 @@ Alternative to steps 2 and 3, with [wingetcreate](https://github.com/microsoft/w
 (`winget install wingetcreate`), which also fills hashes itself and opens the PR:
 
 ```powershell
-wingetcreate new https://github.com/tekikaito/tmop/releases/download/v0.14.1/TMOP-v0.14.1-windows-x64.zip https://github.com/tekikaito/tmop/releases/download/v0.14.1/TMOP-v0.14.1-windows-arm64.zip
+wingetcreate new https://github.com/tekikaito/tmop/releases/download/v<version>/TMOP-v<version>-windows-x64.zip https://github.com/tekikaito/tmop/releases/download/v<version>/TMOP-v<version>-windows-arm64.zip
 ```
 
 (then pick the nested `TMOP.exe` as portable and review each prompt against these files).
@@ -90,9 +96,9 @@ wingetcreate new https://github.com/tekikaito/tmop/releases/download/v0.14.1/TMO
 **Later releases**, once the package exists, one command per release:
 
 ```powershell
-wingetcreate update tekikaito.TMOP --version 0.14.2 `
-  --urls https://github.com/tekikaito/tmop/releases/download/v0.14.2/TMOP-v0.14.2-windows-x64.zip `
-         https://github.com/tekikaito/tmop/releases/download/v0.14.2/TMOP-v0.14.2-windows-arm64.zip `
+wingetcreate update tekikaito.TMOP --version <new version> `
+  --urls https://github.com/tekikaito/tmop/releases/download/v<new version>/TMOP-v<new version>-windows-x64.zip `
+         https://github.com/tekikaito/tmop/releases/download/v<new version>/TMOP-v<new version>-windows-arm64.zip `
   --submit
 ```
 
