@@ -599,57 +599,25 @@ impl App {
         let st = theme::status(&pal);
         let p = ui.painter().clone();
         let lead = leader(groups, v.health.bottleneck);
-        let hot = if v.levels[1] == Level::Critical { st.danger_text } else { st.warn };
+        let hot = match doing_hot(&v.levels) {
+            Tone::Danger => st.danger_text,
+            Tone::Warn | Tone::Faint => st.warn,
+        };
         let (pad_x, pad_y) = (32.0, 26.0);
         let text_w = (w - 2.0 * pad_x).min(860.0);
         let l = theme::light(22.0);
         let m = theme::semibold(22.0);
-        let procs = |g: &AppGroup| if g.count == 1 { "1 process".to_string() } else { format!("{} processes", g.count) };
-        let sentence = match lead {
-            Some(g) => match v.health.bottleneck {
-                Some(Bottleneck::Memory) => vec![
-                    (g.name.clone(), m.clone(), pal.text),
-                    (" is holding ".into(), l.clone(), pal.text),
-                    (g.memory.words(format_bytes), m.clone(), hot),
-                    (" of memory".into(), l.clone(), pal.text),
-                    (if g.count > 1 { format!(" across {}", procs(g)) } else { String::new() }, l.clone(), pal.text),
-                    (".".into(), l.clone(), pal.text),
-                ],
-                Some(Bottleneck::Cpu) => vec![
-                    (g.name.clone(), m.clone(), pal.text),
-                    (" is using ".into(), l.clone(), pal.text),
-                    (g.cpu.words(|c| format!("{c:.0}%")), m.clone(), hot),
-                    (" of the processor".into(), l.clone(), pal.text),
-                    (if g.count > 1 { format!(" across {}", procs(g)) } else { String::new() }, l.clone(), pal.text),
-                    (".".into(), l.clone(), pal.text),
-                ],
-                Some(Bottleneck::Disk) => vec![
-                    (g.name.clone(), m.clone(), pal.text),
-                    (" is reading and writing ".into(), l.clone(), pal.text),
-                    (g.io_bps.words(format_rate), m.clone(), hot),
-                    (if g.count > 1 { format!(" across {}", procs(g)) } else { String::new() }, l.clone(), pal.text),
-                    (".".into(), l.clone(), pal.text),
-                ],
-                None => vec![
-                    (g.name.clone(), m.clone(), pal.text),
-                    (" is the busiest app, using ".into(), l.clone(), pal.text),
-                    (g.cpu.words(|c| format!("{c:.0}%")), m.clone(), pal.text),
-                    (" of the processor and ".into(), l.clone(), pal.text),
-                    (g.memory.words(format_bytes), m.clone(), pal.text),
-                    (" of memory.".into(), l.clone(), pal.text),
-                ],
-            },
-            None => vec![("No app is using noticeable processor time right now.".into(), l.clone(), pal.text)],
-        };
+        let sentence: Vec<(String, FontId, Color32)> = doing_sentence(lead, v.health.bottleneck)
+            .into_iter()
+            .map(|(t, ink)| match ink {
+                Ink::Light => (t, l.clone(), pal.text),
+                Ink::Bold => (t, m.clone(), pal.text),
+                Ink::Hot => (t, m.clone(), hot),
+            })
+            .collect();
         let parts: Vec<(&str, FontId, Color32)> = sentence.iter().map(|(t, f, c)| (t.as_str(), f.clone(), *c)).collect();
         let big = rich(&p, &parts, text_w, 31.0);
-        let second = match v.health.bottleneck {
-            Some(Bottleneck::Memory) if v.levels[2] != Level::Good => Some(format!("Disk activity is also high ({}); with memory this full, {} may be {}.", fd.smooth.disk_share().text(pct0), crate::platform::os_subject(), crate::platform::paging_word())),
-            // Only of the inputs it has (#243, rule 41): "The disk has no reading." when one is
-            // missing, the first readings before the second sample.
-            None => Some(doing_note(fd.snap)),
-            _ => None,
-        };
+        let second = doing_second(v.health.bottleneck, v.levels[2], fd.smooth.disk_share(), fd.snap);
         let para = second.as_deref().map(|t| rich(&p, &[(t, theme::ui(15.0), pal.text_dim)], text_w.min(820.0), 22.5));
         let h = pad_y + 13.0 + 16.0 + big.size().y + para.as_ref().map_or(0.0, |g| 16.0 + g.size().y) + 20.0 + 44.0 + pad_y;
         let rect = Rect::from_min_size(pos2(x, y), vec2(w, h));
@@ -668,18 +636,11 @@ impl App {
         let row = Rect::from_min_size(pos2(rect.left() + pad_x, cy), vec2(rect.width() - 2.0 * pad_x, 44.0));
         kit::row_ui(ui, row, |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            if let Some(g) = lead {
-                let short = clip(&g.name, 26);
-                if Button::new(&format!("See {short}'s processes")).size(ButtonSize::Hero).show(ui, &pal).clicked() {
-                    *go = Some(Go::See(g.key.clone()));
+            for (label, ghost, action) in doing_buttons(lead, v.health.level) {
+                let button = if ghost { Button::ghost(&label) } else { Button::new(&label) };
+                if button.size(ButtonSize::Hero).show(ui, &pal).clicked() {
+                    *go = Some(action);
                 }
-                if v.health.level != Level::Good && Button::new(&format!("End {short}\u{2026}")).size(ButtonSize::Hero).show(ui, &pal).clicked() {
-                    *go = Some(Go::End(g.root));
-                }
-            }
-            let (label, action) = explain_close(v.health.level);
-            if Button::ghost(label).size(ButtonSize::Hero).show(ui, &pal).clicked() {
-                *go = Some(action);
             }
         });
         h
@@ -1024,6 +985,114 @@ fn tile_status(level: Level, gpu_asleep: bool, value: &str, free_text: &str, hel
         Level::Critical if !free_text.is_empty() => (format!("Critical \u{b7} {free_text}"), Tone::Danger, true),
         Level::Critical => (format!("Critical \u{b7} {}", age(held)), Tone::Danger, true),
     }
+}
+
+/// How a part of the "What is my PC doing?" sentence is set: light text, a semibold name or
+/// figure, or a semibold figure in the colour of the pressure ([`doing_hot`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ink {
+    Light,
+    Bold,
+    Hot,
+}
+
+/// The big sentence of "What is my PC doing?", in parts. With an app behind the pressure
+/// ([`leader`]): "<app> is holding <memory> of memory", "<app> is using <CPU> of the processor"
+/// or "<app> is reading and writing <rate>", the figure in the pressure colour, then " across N
+/// processes" for an app of more than one process, then ".". With nothing under pressure: "<app>
+/// is the busiest app, using <CPU> of the processor and <memory> of memory.", the figures
+/// semibold but not coloured. Each figure is the app's total in words: "at least" for a lower
+/// bound (rule 47), "—" for no reading (rule 50). Without such an app: "No app is using
+/// noticeable processor time right now." Empty parts are left in; the text layout skips them.
+///
+/// Recorded fault (#301, not changed here): under memory or disk pressure with no app that has a
+/// reading of that figure, the sentence still speaks of processor time.
+fn doing_sentence(lead: Option<&AppGroup>, b: Option<Bottleneck>) -> Vec<(String, Ink)> {
+    let procs = |g: &AppGroup| if g.count == 1 { "1 process".to_string() } else { format!("{} processes", g.count) };
+    match lead {
+        Some(g) => match b {
+            Some(Bottleneck::Memory) => vec![
+                (g.name.clone(), Ink::Bold),
+                (" is holding ".into(), Ink::Light),
+                (g.memory.words(format_bytes), Ink::Hot),
+                (" of memory".into(), Ink::Light),
+                (if g.count > 1 { format!(" across {}", procs(g)) } else { String::new() }, Ink::Light),
+                (".".into(), Ink::Light),
+            ],
+            Some(Bottleneck::Cpu) => vec![
+                (g.name.clone(), Ink::Bold),
+                (" is using ".into(), Ink::Light),
+                (g.cpu.words(|c| format!("{c:.0}%")), Ink::Hot),
+                (" of the processor".into(), Ink::Light),
+                (if g.count > 1 { format!(" across {}", procs(g)) } else { String::new() }, Ink::Light),
+                (".".into(), Ink::Light),
+            ],
+            Some(Bottleneck::Disk) => vec![
+                (g.name.clone(), Ink::Bold),
+                (" is reading and writing ".into(), Ink::Light),
+                (g.io_bps.words(format_rate), Ink::Hot),
+                (if g.count > 1 { format!(" across {}", procs(g)) } else { String::new() }, Ink::Light),
+                (".".into(), Ink::Light),
+            ],
+            None => vec![
+                (g.name.clone(), Ink::Bold),
+                (" is the busiest app, using ".into(), Ink::Light),
+                (g.cpu.words(|c| format!("{c:.0}%")), Ink::Bold),
+                (" of the processor and ".into(), Ink::Light),
+                (g.memory.words(format_bytes), Ink::Bold),
+                (" of memory.".into(), Ink::Light),
+            ],
+        },
+        None => vec![("No app is using noticeable processor time right now.".into(), Ink::Light)],
+    }
+}
+
+/// The colour of the figure in the "What is my PC doing?" sentence: danger when memory (the
+/// second of the levels CPU, memory, disk, GPU) is Critical, else warning.
+///
+/// Recorded fault (#301, not changed here): it looks at the memory level whatever the
+/// bottleneck, so a CPU or disk figure under Critical CPU or disk pressure is in the warning
+/// colour while memory is fine, and in the danger colour when memory is Critical and the CPU or
+/// disk is the bottleneck.
+fn doing_hot(levels: &[Level; 4]) -> Tone {
+    if levels[1] == Level::Critical {
+        Tone::Danger
+    } else {
+        Tone::Warn
+    }
+}
+
+/// The smaller line under the sentence. Under memory pressure with the disk not Good: "Disk
+/// activity is also high (<disk share>); with memory this full, <the OS> may be <paging>." With
+/// nothing under pressure: the verdict's closing sentence ([`doing_note`]), which speaks only of
+/// the readings it has (rule 41). Under CPU or disk pressure, or memory pressure with a quiet
+/// disk: no line. The disk share is the eased one the card shows ("—" without a reading).
+fn doing_second(b: Option<Bottleneck>, disk: Level, disk_share: crate::metrics::reading::Reading<f32>, s: &crate::metrics::Snapshot) -> Option<String> {
+    match b {
+        Some(Bottleneck::Memory) if disk != Level::Good => Some(format!("Disk activity is also high ({}); with memory this full, {} may be {}.", disk_share.text(pct0), crate::platform::os_subject(), crate::platform::paging_word())),
+        // Only of the inputs it has (#243, rule 41): "The disk has no reading." when one is
+        // missing, the first readings before the second sample.
+        None => Some(doing_note(s)),
+        _ => None,
+    }
+}
+
+/// The buttons of "What is my PC doing?", left to right, as (label, ghost, where a click leads):
+/// with an app behind it "See <app>'s processes" (Processes filtered by the app) and, when the
+/// verdict is not Good, "End <app>…" (ask to end its process tree), the name cut to 26
+/// characters; then always the quiet button of [`explain_close`] ("Hide" or "This is expected").
+fn doing_buttons(lead: Option<&AppGroup>, level: Level) -> Vec<(String, bool, Go)> {
+    let mut buttons = Vec::new();
+    if let Some(g) = lead {
+        let short = clip(&g.name, 26);
+        buttons.push((format!("See {short}'s processes"), false, Go::See(g.key.clone())));
+        if level != Level::Good {
+            buttons.push((format!("End {short}\u{2026}"), false, Go::End(g.root)));
+        }
+    }
+    let (label, action) = explain_close(level);
+    buttons.push((label.to_string(), true, action));
+    buttons
 }
 
 /// The "What is my PC doing?" card's closing sentence when nothing is under pressure: the same
@@ -1560,6 +1629,129 @@ mod tests {
         assert_eq!(fill(&groups, &rejected), (vec![900.0, 100.0, 50.0, 300.0, 0.0], 650.0));
         // The first sample, a failed read, Linux `MemTotal: 0`: no total, an empty bar.
         assert_eq!(fill(&groups, &crate::metrics::MemorySample::default()), (vec![0.0; 5], 0.0));
+    }
+
+    /// An app group for "What is my PC doing?" with all figures read.
+    fn app(name: &str, count: usize, cpu: f64, memory: f64, io: f64) -> AppGroup {
+        AppGroup { key: name.to_lowercase(), name: name.into(), count, cpu: bytes(cpu), memory: bytes(memory), io_bps: bytes(io), gpu: bytes(0.0), has_window: true, system: false, top: 4, root: 7, icon: None }
+    }
+
+    fn sentence_text(parts: &[(String, Ink)]) -> String {
+        parts.iter().map(|(t, _)| t.as_str()).collect()
+    }
+
+    /// The sentence of "What is my PC doing?" (#301): the app, its figure for the bottleneck in
+    /// the pressure colour, "across N processes" only for more than one, the busiest app's two
+    /// figures when nothing is under pressure, and the sentence without an app.
+    #[test]
+    fn the_doing_sentence() {
+        use Ink::{Bold, Hot, Light};
+        let gb = (1u64 << 30) as f64;
+        let one = app("Graphics Studio", 1, 42.4, gb, 5.0 * 1024.0 * 1024.0);
+        let many = app("Graphics Studio", 3, 42.6, 2.5 * gb, 512.0);
+        let inks = |parts: &[(String, Ink)]| parts.iter().map(|p| p.1).collect::<Vec<_>>();
+        let memory = doing_sentence(Some(&one), Some(Bottleneck::Memory));
+        assert_eq!(sentence_text(&memory), "Graphics Studio is holding 1.0 GB of memory.");
+        assert_eq!(inks(&memory), [Bold, Light, Hot, Light, Light, Light]);
+        assert_eq!(memory[2].0, "1.0 GB", "the figure alone carries the colour");
+        assert_eq!(sentence_text(&doing_sentence(Some(&many), Some(Bottleneck::Memory))), "Graphics Studio is holding 2.5 GB of memory across 3 processes.");
+        let cpu = doing_sentence(Some(&one), Some(Bottleneck::Cpu));
+        assert_eq!(sentence_text(&cpu), "Graphics Studio is using 42% of the processor.");
+        assert_eq!(inks(&cpu), [Bold, Light, Hot, Light, Light, Light]);
+        assert_eq!(cpu[2].0, "42%");
+        assert_eq!(sentence_text(&doing_sentence(Some(&many), Some(Bottleneck::Cpu))), "Graphics Studio is using 43% of the processor across 3 processes.");
+        let disk = doing_sentence(Some(&one), Some(Bottleneck::Disk));
+        assert_eq!(sentence_text(&disk), "Graphics Studio is reading and writing 5.0 MB/s.");
+        assert_eq!(inks(&disk), [Bold, Light, Hot, Light, Light]);
+        assert_eq!(disk[2].0, "5.0 MB/s");
+        assert_eq!(sentence_text(&doing_sentence(Some(&many), Some(Bottleneck::Disk))), "Graphics Studio is reading and writing 512 B/s across 3 processes.");
+        let calm = doing_sentence(Some(&many), None);
+        assert_eq!(sentence_text(&calm), "Graphics Studio is the busiest app, using 43% of the processor and 2.5 GB of memory.", "no \"across\" when nothing is under pressure");
+        assert_eq!(inks(&calm), [Bold, Light, Bold, Light, Bold, Light], "nothing in the pressure colour");
+        // Lower bounds and no reading in words (rules 47 and 50).
+        let mut partly = app("Mail", 2, 0.0, gb, 0.0);
+        partly.memory = partial(gb);
+        partly.cpu = partial(7.0);
+        assert_eq!(sentence_text(&doing_sentence(Some(&partly), Some(Bottleneck::Memory))), "Mail is holding at least 1.0 GB of memory across 2 processes.");
+        assert_eq!(sentence_text(&doing_sentence(Some(&partly), Some(Bottleneck::Cpu))), "Mail is using at least 7% of the processor across 2 processes.");
+        partly.memory = Total::of(None);
+        partly.io_bps = Total::of(None);
+        assert_eq!(sentence_text(&doing_sentence(Some(&partly), None)), "Mail is the busiest app, using at least 7% of the processor and \u{2014} of memory.");
+        assert_eq!(sentence_text(&doing_sentence(Some(&partly), Some(Bottleneck::Disk))), "Mail is reading and writing \u{2014} across 2 processes.");
+        // A group of 0 (cannot be built from rows) says nothing about processes; 2 is plural.
+        assert_eq!(sentence_text(&doing_sentence(Some(&app("Mail", 0, 1.0, 1.0, 1.0)), Some(Bottleneck::Cpu))), "Mail is using 1% of the processor.");
+        assert_eq!(sentence_text(&doing_sentence(Some(&app("Mail", 2, 1.0, 1.0, 1.0)), Some(Bottleneck::Cpu))), "Mail is using 1% of the processor across 2 processes.");
+        // No app behind it.
+        for b in [None, Some(Bottleneck::Memory), Some(Bottleneck::Cpu), Some(Bottleneck::Disk)] {
+            assert_eq!(doing_sentence(None, b), [("No app is using noticeable processor time right now.".to_string(), Light)]);
+        }
+        // Very large figures stay text.
+        let huge = app("Mail", 1, 1e9, 1e30, 1e30);
+        assert_eq!(sentence_text(&doing_sentence(Some(&huge), Some(Bottleneck::Cpu))), "Mail is using 1000000000% of the processor.");
+        assert!(sentence_text(&doing_sentence(Some(&huge), Some(Bottleneck::Memory))).ends_with(" TB of memory."));
+    }
+
+    /// The colour of the sentence's figure follows the memory level (#301; see the recorded
+    /// fault on `doing_hot`: only the memory cases are pinned here).
+    #[test]
+    fn the_doing_figure_colour() {
+        use Level::{Critical, Elevated, Good};
+        assert_eq!(doing_hot(&[Good, Critical, Good, Good]), Tone::Danger);
+        assert_eq!(doing_hot(&[Critical, Critical, Critical, Critical]), Tone::Danger);
+        assert_eq!(doing_hot(&[Good, Elevated, Good, Good]), Tone::Warn);
+        assert_eq!(doing_hot(&[Good, Elevated, Critical, Critical]), Tone::Warn, "the disk and the GPU do not set it");
+        assert_eq!(doing_hot(&[Good; 4]), Tone::Warn);
+    }
+
+    /// The line under the sentence (#301): the disk under memory pressure, the verdict's note
+    /// when nothing is under pressure (rule 41), nothing otherwise.
+    #[test]
+    fn the_doing_second_line() {
+        use crate::metrics::reading::Reading;
+        let mut s = crate::metrics::Snapshot { seq: 5, ..Default::default() };
+        s.cpu.total_pct = Some(10.0);
+        s.memory.used_pct = Some(30.0);
+        s.disk.active_pct = Some(2.0);
+        let share = Reading::measured(Some(84.6));
+        let disk_high = format!("Disk activity is also high (85%); with memory this full, {} may be {}.", crate::platform::os_subject(), crate::platform::paging_word());
+        assert_eq!(doing_second(Some(Bottleneck::Memory), Level::Elevated, share, &s), Some(disk_high.clone()));
+        assert_eq!(doing_second(Some(Bottleneck::Memory), Level::Critical, share, &s), Some(disk_high));
+        assert_eq!(doing_second(Some(Bottleneck::Memory), Level::Good, share, &s), None, "a quiet disk is not mentioned");
+        assert_eq!(doing_second(Some(Bottleneck::Memory), Level::Elevated, Reading::measured(None), &s).as_deref(), Some(format!("Disk activity is also high (\u{2014}); with memory this full, {} may be {}.", crate::platform::os_subject(), crate::platform::paging_word()).as_str()), "the eased share without a reading is a dash");
+        for disk in [Level::Good, Level::Elevated, Level::Critical] {
+            assert_eq!(doing_second(Some(Bottleneck::Cpu), disk, share, &s), None);
+            assert_eq!(doing_second(Some(Bottleneck::Disk), disk, share, &s), None);
+            assert_eq!(doing_second(None, disk, share, &s).as_deref(), Some("No resource is under pressure."));
+        }
+        s.disk.active_pct = None;
+        assert_eq!(doing_second(None, Level::Good, share, &s).as_deref(), Some("The disk has no reading."), "the note speaks of the readings it has");
+        s.seq = 1;
+        s.cpu.total_pct = None;
+        assert_eq!(doing_second(None, Level::Good, share, &s).as_deref(), Some("The CPU and the disk are measured from the next sample on."));
+    }
+
+    /// The buttons of "What is my PC doing?" (#301): See and, unless all is good, End for the
+    /// app behind it; the quiet button always, last.
+    #[test]
+    fn the_doing_buttons() {
+        let g = app("Graphics Studio", 3, 50.0, 1.0, 1.0);
+        let labels = |b: &[(String, bool, Go)]| b.iter().map(|(l, ghost, _)| (l.clone(), *ghost)).collect::<Vec<_>>();
+        let critical = doing_buttons(Some(&g), Level::Critical);
+        assert_eq!(labels(&critical), [("See Graphics Studio's processes".to_string(), false), ("End Graphics Studio\u{2026}".to_string(), false), ("This is expected".to_string(), true)]);
+        assert_eq!(critical.iter().map(|b| &b.2).collect::<Vec<_>>(), [&Go::See("graphics studio".into()), &Go::End(7), &Go::Dismiss], "See filters by the key, End takes the root row");
+        assert_eq!(labels(&doing_buttons(Some(&g), Level::Elevated)).len(), 3);
+        let good = doing_buttons(Some(&g), Level::Good);
+        assert_eq!(labels(&good), [("See Graphics Studio's processes".to_string(), false), ("Hide".to_string(), true)], "nothing to end when all is good");
+        assert_eq!(good[1].2, Go::ToggleExplain);
+        assert_eq!(doing_buttons(None, Level::Critical), [("This is expected".to_string(), true, Go::Dismiss)], "no app: only the quiet button");
+        assert_eq!(doing_buttons(None, Level::Good), [("Hide".to_string(), true, Go::ToggleExplain)]);
+        // A long name is cut to 26 characters, the ellipsis included.
+        let long = app("Ozymandias Render Farm Client Helper", 1, 1.0, 1.0, 1.0);
+        let b = doing_buttons(Some(&long), Level::Critical);
+        assert_eq!(b[0].0, "See Ozymandias Render Farm Cl\u{2026}'s processes");
+        assert_eq!(b[1].0, "End Ozymandias Render Farm Cl\u{2026}\u{2026}");
+        let exact = app(&"x".repeat(26), 1, 1.0, 1.0, 1.0);
+        assert_eq!(doing_buttons(Some(&exact), Level::Good)[0].0, format!("See {}'s processes", "x".repeat(26)), "26 characters are not cut");
     }
 
     /// The status line under a tile says the level, then the time or the free memory.
