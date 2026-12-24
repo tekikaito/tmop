@@ -39,6 +39,7 @@ cargo clippy --locked --all-targets -- -D warnings
 
 - How the tests are organised, how to run them and measure coverage: [TESTING.md](TESTING.md).
 - Keep a pull request to one change, and say what it does and why.
+- Files are stored with LF line endings, and CI checks it (`scripts/check-line-endings.sh`). If the check fails, convert the named files back to LF (for example with `dos2unix`) and commit again.
 - A new reader (anything that asks the system for a figure) comes with a pure decode function,
   separate from the system call, and a test that feeds it input captured from a real system
   (or, for hardware you do not have, input written from the documentation and marked so), plus
