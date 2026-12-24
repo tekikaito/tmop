@@ -126,12 +126,6 @@ jobs:
             timeout 120 target/debug/TMOP --screenshot="$RUNNER_TEMP/x11.png" --wait=1 --shot-home="$(mktemp -d)"
           test -s "$RUNNER_TEMP/x11.png"
 
-      # TEMPORARY (#296): run the Docker file tests many times; removed before review.
-      - name: Repeat docker_files (temporary)
-        env:
-          TMOP_TEST_REQUIRE_DOCKER: '1'
-        run: for i in $(seq 1 30); do echo "== run $i"; cargo test --locked --test docker_files || exit 1; done
-
       # The full suite, including the docker_* integration tests against the runner's engine.
       # The TMOP_TEST_REQUIRE_* variables turn a missing precondition into a failure instead of a
       # skip (src/testenv.rs); TMOP_TEST_REPORT collects what ran for the summary at the end.
