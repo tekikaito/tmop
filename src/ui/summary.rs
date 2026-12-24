@@ -597,7 +597,7 @@ impl App {
         let pal = fd.pal;
         let st = theme::status(&pal);
         let p = ui.painter().clone();
-        let lead = leader(groups, v.health.bottleneck);
+        let (lead, says) = doing_says(groups, v.health.bottleneck);
         let hot = match doing_hot(v.health.bottleneck, &v.levels) {
             Tone::Danger => st.danger_text,
             Tone::Warn => st.warn,
@@ -608,7 +608,7 @@ impl App {
         let text_w = (w - 2.0 * pad_x).min(860.0);
         let l = theme::light(22.0);
         let m = theme::semibold(22.0);
-        let sentence: Vec<(String, FontId, Color32)> = doing_sentence(lead, v.health.bottleneck)
+        let sentence: Vec<(String, FontId, Color32)> = says
             .into_iter()
             .map(|(t, ink)| match ink {
                 Ink::Light => (t, l.clone(), pal.text),
@@ -1024,12 +1024,17 @@ enum Ink {
 /// processes" for an app of more than one process, then ".". With nothing under pressure: "<app>
 /// is the busiest app, using <CPU> of the processor and <memory> of memory.", the figures
 /// semibold but not coloured. Each figure is the app's total in words: "at least" for a lower
-/// bound (rule 47), "—" for no reading (rule 50). Without such an app: "No app is using
-/// noticeable processor time right now." Empty parts are left in; the text layout skips them.
+/// bound (rule 47), "—" for no reading (rule 50). Empty parts are left in; the text layout skips
+/// them.
 ///
-/// Recorded fault (#301, not changed here): under memory or disk pressure with no app that has a
-/// reading of that figure, the sentence still speaks of processor time.
-fn doing_sentence(lead: Option<&AppGroup>, b: Option<Bottleneck>) -> Vec<(String, Ink)> {
+/// Without such an app the sentence speaks of the resource under pressure (#317), and `read`
+/// ([`doing_read`]) says whether some app has a reading of its figure. Under memory pressure:
+/// "No app is holding a noticeable amount of memory right now." when apps were read, "No app has
+/// a memory reading yet." when none was (no list yet, rule 51, or no memory figure could be read,
+/// rule 46). Under disk pressure: "No app is reading or writing a noticeable amount right now."
+/// or "No app has a disk reading yet." (the first sample after start has no per-app disk rates,
+/// rule 46). Under CPU pressure or none: "No app is using noticeable processor time right now."
+fn doing_sentence(lead: Option<&AppGroup>, b: Option<Bottleneck>, read: bool) -> Vec<(String, Ink)> {
     let procs = |g: &AppGroup| if g.count == 1 { "1 process".to_string() } else { format!("{} processes", g.count) };
     match lead {
         Some(g) => match b {
@@ -1065,8 +1070,42 @@ fn doing_sentence(lead: Option<&AppGroup>, b: Option<Bottleneck>) -> Vec<(String
                 (" of memory.".into(), Ink::Light),
             ],
         },
-        None => vec![("No app is using noticeable processor time right now.".into(), Ink::Light)],
+        None => {
+            let text = match (b, read) {
+                (Some(Bottleneck::Memory), true) => "No app is holding a noticeable amount of memory right now.",
+                (Some(Bottleneck::Memory), false) => "No app has a memory reading yet.",
+                (Some(Bottleneck::Disk), true) => "No app is reading or writing a noticeable amount right now.",
+                (Some(Bottleneck::Disk), false) => "No app has a disk reading yet.",
+                (Some(Bottleneck::Cpu) | None, _) => "No app is using noticeable processor time right now.",
+            };
+            vec![(text.into(), Ink::Light)]
+        }
     }
+}
+
+/// What "What is my PC doing?" says for these apps and the bottleneck `b`: the app behind it
+/// ([`leader`]), the one the buttons name ([`doing_buttons`]), and the sentence about it, or about
+/// the resource when there is none ([`doing_sentence`], [`doing_read`]).
+fn doing_says(groups: &[AppGroup], b: Option<Bottleneck>) -> (Option<&AppGroup>, Vec<(String, Ink)>) {
+    let lead = leader(groups, b);
+    (lead, doing_sentence(lead, b, doing_read(groups, b)))
+}
+
+/// The figure of an app the "What is my PC doing?" sentence is about for the bottleneck `b`: its
+/// memory, its disk rate, else (CPU pressure, or none) its CPU share.
+fn doing_figure(b: Option<Bottleneck>) -> fn(&AppGroup) -> Total {
+    match b {
+        Some(Bottleneck::Memory) => |g| g.memory,
+        Some(Bottleneck::Disk) => |g| g.io_bps,
+        _ => |g| g.cpu,
+    }
+}
+
+/// Some app has a reading of the figure [`doing_figure`] gives for `b` (rule 46): what
+/// [`doing_sentence`] says without an app behind the pressure depends on it.
+fn doing_read(groups: &[AppGroup], b: Option<Bottleneck>) -> bool {
+    let figure = doing_figure(b);
+    groups.iter().any(|g| figure(g).value().is_some())
 }
 
 /// The colour of the figure in the "What is my PC doing?" sentence: the level of the resource the
@@ -1678,46 +1717,119 @@ mod tests {
         let one = app("Graphics Studio", 1, 42.4, gb, 5.0 * 1024.0 * 1024.0);
         let many = app("Graphics Studio", 3, 42.6, 2.5 * gb, 512.0);
         let inks = |parts: &[(String, Ink)]| parts.iter().map(|p| p.1).collect::<Vec<_>>();
-        let memory = doing_sentence(Some(&one), Some(Bottleneck::Memory));
+        let memory = doing_sentence(Some(&one), Some(Bottleneck::Memory), true);
         assert_eq!(sentence_text(&memory), "Graphics Studio is holding 1.0 GB of memory.");
         assert_eq!(inks(&memory), [Bold, Light, Hot, Light, Light, Light]);
         assert_eq!(memory[2].0, "1.0 GB", "the figure alone carries the colour");
-        assert_eq!(sentence_text(&doing_sentence(Some(&many), Some(Bottleneck::Memory))), "Graphics Studio is holding 2.5 GB of memory across 3 processes.");
-        let cpu = doing_sentence(Some(&one), Some(Bottleneck::Cpu));
+        assert_eq!(sentence_text(&doing_sentence(Some(&many), Some(Bottleneck::Memory), true)), "Graphics Studio is holding 2.5 GB of memory across 3 processes.");
+        let cpu = doing_sentence(Some(&one), Some(Bottleneck::Cpu), true);
         assert_eq!(sentence_text(&cpu), "Graphics Studio is using 42% of the processor.");
         assert_eq!(inks(&cpu), [Bold, Light, Hot, Light, Light, Light]);
         assert_eq!(cpu[2].0, "42%");
-        assert_eq!(sentence_text(&doing_sentence(Some(&many), Some(Bottleneck::Cpu))), "Graphics Studio is using 43% of the processor across 3 processes.");
-        let disk = doing_sentence(Some(&one), Some(Bottleneck::Disk));
+        assert_eq!(sentence_text(&doing_sentence(Some(&many), Some(Bottleneck::Cpu), true)), "Graphics Studio is using 43% of the processor across 3 processes.");
+        let disk = doing_sentence(Some(&one), Some(Bottleneck::Disk), true);
         assert_eq!(sentence_text(&disk), "Graphics Studio is reading and writing 5.0 MB/s.");
         assert_eq!(inks(&disk), [Bold, Light, Hot, Light, Light]);
         assert_eq!(disk[2].0, "5.0 MB/s");
-        assert_eq!(sentence_text(&doing_sentence(Some(&many), Some(Bottleneck::Disk))), "Graphics Studio is reading and writing 512 B/s across 3 processes.");
-        let calm = doing_sentence(Some(&many), None);
+        assert_eq!(sentence_text(&doing_sentence(Some(&many), Some(Bottleneck::Disk), true)), "Graphics Studio is reading and writing 512 B/s across 3 processes.");
+        let calm = doing_sentence(Some(&many), None, true);
         assert_eq!(sentence_text(&calm), "Graphics Studio is the busiest app, using 43% of the processor and 2.5 GB of memory.", "no \"across\" when nothing is under pressure");
         assert_eq!(inks(&calm), [Bold, Light, Bold, Light, Bold, Light], "nothing in the pressure colour");
         // Lower bounds and no reading in words (rules 47 and 50).
         let mut partly = app("Mail", 2, 0.0, gb, 0.0);
         partly.memory = partial(gb);
         partly.cpu = partial(7.0);
-        assert_eq!(sentence_text(&doing_sentence(Some(&partly), Some(Bottleneck::Memory))), "Mail is holding at least 1.0 GB of memory across 2 processes.");
-        assert_eq!(sentence_text(&doing_sentence(Some(&partly), Some(Bottleneck::Cpu))), "Mail is using at least 7% of the processor across 2 processes.");
+        assert_eq!(sentence_text(&doing_sentence(Some(&partly), Some(Bottleneck::Memory), true)), "Mail is holding at least 1.0 GB of memory across 2 processes.");
+        assert_eq!(sentence_text(&doing_sentence(Some(&partly), Some(Bottleneck::Cpu), true)), "Mail is using at least 7% of the processor across 2 processes.");
         partly.memory = Total::of(None);
         partly.io_bps = Total::of(None);
-        assert_eq!(sentence_text(&doing_sentence(Some(&partly), None)), "Mail is the busiest app, using at least 7% of the processor and \u{2014} of memory.");
-        assert_eq!(sentence_text(&doing_sentence(Some(&partly), Some(Bottleneck::Disk))), "Mail is reading and writing \u{2014} across 2 processes.");
+        assert_eq!(sentence_text(&doing_sentence(Some(&partly), None, true)), "Mail is the busiest app, using at least 7% of the processor and \u{2014} of memory.");
+        assert_eq!(sentence_text(&doing_sentence(Some(&partly), Some(Bottleneck::Disk), true)), "Mail is reading and writing \u{2014} across 2 processes.");
         // A group of 0 (cannot be built from rows) says nothing about processes; 2 is plural.
-        assert_eq!(sentence_text(&doing_sentence(Some(&app("Mail", 0, 1.0, 1.0, 1.0)), Some(Bottleneck::Cpu))), "Mail is using 1% of the processor.");
-        assert_eq!(sentence_text(&doing_sentence(Some(&app("Mail", 2, 1.0, 1.0, 1.0)), Some(Bottleneck::Cpu))), "Mail is using 1% of the processor across 2 processes.");
-        // No app behind it. (Under memory or disk pressure this sentence is a recorded fault, see
-        // `doing_sentence`; it is not locked in here.)
-        for b in [None, Some(Bottleneck::Cpu)] {
-            assert_eq!(doing_sentence(None, b), [("No app is using noticeable processor time right now.".to_string(), Light)]);
+        assert_eq!(sentence_text(&doing_sentence(Some(&app("Mail", 0, 1.0, 1.0, 1.0)), Some(Bottleneck::Cpu), true)), "Mail is using 1% of the processor.");
+        assert_eq!(sentence_text(&doing_sentence(Some(&app("Mail", 2, 1.0, 1.0, 1.0)), Some(Bottleneck::Cpu), true)), "Mail is using 1% of the processor across 2 processes.");
+        // No app behind it: a sentence about the resource under pressure, which says whether apps
+        // were read (#317); the processor's for CPU pressure and for none, read or not.
+        for read in [true, false] {
+            for b in [None, Some(Bottleneck::Cpu)] {
+                assert_eq!(doing_sentence(None, b, read), [("No app is using noticeable processor time right now.".to_string(), Light)]);
+            }
+        }
+        assert_eq!(doing_sentence(None, Some(Bottleneck::Memory), true), [("No app is holding a noticeable amount of memory right now.".to_string(), Light)]);
+        assert_eq!(doing_sentence(None, Some(Bottleneck::Memory), false), [("No app has a memory reading yet.".to_string(), Light)]);
+        assert_eq!(doing_sentence(None, Some(Bottleneck::Disk), true), [("No app is reading or writing a noticeable amount right now.".to_string(), Light)]);
+        assert_eq!(doing_sentence(None, Some(Bottleneck::Disk), false), [("No app has a disk reading yet.".to_string(), Light)]);
+        // With an app behind it, whether others were read changes nothing.
+        for b in [None, Some(Bottleneck::Cpu), Some(Bottleneck::Memory), Some(Bottleneck::Disk)] {
+            assert_eq!(doing_sentence(Some(&many), b, false), doing_sentence(Some(&many), b, true), "{b:?}");
         }
         // Very large figures stay text.
         let huge = app("Mail", 1, 1e9, 1e30, 1e30);
-        assert_eq!(sentence_text(&doing_sentence(Some(&huge), Some(Bottleneck::Cpu))), "Mail is using 1000000000% of the processor.");
-        assert!(sentence_text(&doing_sentence(Some(&huge), Some(Bottleneck::Memory))).ends_with(" TB of memory."));
+        assert_eq!(sentence_text(&doing_sentence(Some(&huge), Some(Bottleneck::Cpu), true)), "Mail is using 1000000000% of the processor.");
+        assert!(sentence_text(&doing_sentence(Some(&huge), Some(Bottleneck::Memory), true)).ends_with(" TB of memory."));
+    }
+
+    /// The card as `doing_card` puts it together from the apps and the bottleneck
+    /// ([`doing_says`]): the sentence and the buttons' labels (under Critical pressure, or Good
+    /// with no bottleneck).
+    fn card(groups: &[AppGroup], b: Option<Bottleneck>) -> (String, Vec<String>) {
+        let (lead, says) = doing_says(groups, b);
+        let level = if b.is_some() { Level::Critical } else { Level::Good };
+        (sentence_text(&says), doing_buttons(lead, level).into_iter().map(|x| x.0).collect())
+    }
+
+    /// Which apps have a reading of the sentence's figure (#317, rule 46): memory, disk, else the
+    /// CPU, each on its own.
+    #[test]
+    fn the_doing_card_knows_what_was_read() {
+        let none = Total::of(None);
+        let mut g = app("Mail", 1, 1.0, 1.0, 1.0);
+        for b in [None, Some(Bottleneck::Cpu), Some(Bottleneck::Memory), Some(Bottleneck::Disk)] {
+            assert!(!doing_read(&[], b), "no list yet: nothing read ({b:?})");
+            assert!(doing_read(std::slice::from_ref(&g), b), "{b:?}");
+        }
+        g.io_bps = none;
+        assert!(!doing_read(std::slice::from_ref(&g), Some(Bottleneck::Disk)), "the first sample: no disk rates");
+        assert!(doing_read(std::slice::from_ref(&g), Some(Bottleneck::Memory)));
+        g.memory = none;
+        assert!(!doing_read(std::slice::from_ref(&g), Some(Bottleneck::Memory)));
+        assert!(doing_read(std::slice::from_ref(&g), Some(Bottleneck::Cpu)));
+        assert!(doing_read(std::slice::from_ref(&g), None));
+        g.cpu = none;
+        assert!(!doing_read(std::slice::from_ref(&g), Some(Bottleneck::Cpu)));
+        assert!(!doing_read(std::slice::from_ref(&g), None));
+        let mut other = app("Editor", 1, 1.0, 1.0, 1.0);
+        other.cpu = partial(0.0);
+        assert!(doing_read(&[g, other], None), "one app with a reading, even a lower bound of 0, is enough");
+    }
+
+    /// Without an app behind the pressure the card speaks of that resource and offers only the
+    /// quiet button (#317): on the first sample (no app read yet, rule 46) and with no app listed
+    /// yet, for every bottleneck.
+    #[test]
+    fn the_doing_card_without_an_app() {
+        let none = Total::of(None);
+        // The first sample: memory read, no rates yet (CPU share and disk rate).
+        let mut first = app("Graphics Studio", 2, 0.0, 1.0e9, 0.0);
+        first.cpu = none;
+        first.io_bps = none;
+        let first = [first];
+        let quiet = |b: Option<Bottleneck>| vec![if b.is_some() { "This is expected" } else { "Hide" }.to_string()];
+        let b = Some(Bottleneck::Disk);
+        assert_eq!(card(&first, b), ("No app has a disk reading yet.".to_string(), quiet(b)));
+        let b = Some(Bottleneck::Cpu);
+        assert_eq!(card(&first, b), ("No app is using noticeable processor time right now.".to_string(), quiet(b)));
+        assert_eq!(card(&first, None), ("No app is using noticeable processor time right now.".to_string(), quiet(None)));
+        let b = Some(Bottleneck::Memory);
+        assert_eq!(card(&first, b).0, "Graphics Studio is holding 953.7 MB of memory across 2 processes.", "memory is read on the first sample");
+        // No app listed yet, or none whose memory could be read.
+        let mut unread = first.clone();
+        unread[0].memory = none;
+        for groups in [&[][..], &unread[..]] {
+            assert_eq!(card(groups, b), ("No app has a memory reading yet.".to_string(), quiet(b)));
+            assert_eq!(card(groups, Some(Bottleneck::Disk)).0, "No app has a disk reading yet.");
+            assert_eq!(card(groups, Some(Bottleneck::Cpu)).0, "No app is using noticeable processor time right now.");
+        }
     }
 
     /// The colour of the sentence's figure follows the level of the bottleneck, the resource the
