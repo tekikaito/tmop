@@ -451,13 +451,30 @@ async fn list_with_exec(docker: &Docker, container_id: &str, path: &str) -> Resu
         }
     }
     let inspect = docker.inspect_exec(&created.id).await.map_err(|e| err_text(&e))?;
-    match inspect.exit_code {
-        Some(0) => Ok(Some(parse_ls(&String::from_utf8_lossy(&stdout), path))),
-        // 126 and 127: shell or `ls` could not be run in this image.
+    exec_listing(inspect.exit_code, &stdout, &stderr, path)
+}
+
+/// What an `ls` exec that ended with `exit_code` and wrote `stdout` and `stderr` means.
+///
+/// `Ok(None)`: `ls` could not be run (126, 127 or no exit code), so the archive API is tried.
+/// An error carries `ls`'s own message, or, when it wrote none, its exit code. A code above
+/// 128 is a signal: the engine kills an exec when its container is stopped or removed (#296).
+fn exec_listing(exit_code: Option<i64>, stdout: &[u8], stderr: &[u8], path: &str) -> Result<Option<Vec<Entry>>, String> {
+    match exit_code {
+        Some(0) => Ok(Some(parse_ls(&String::from_utf8_lossy(stdout), path))),
         None | Some(126) | Some(127) => Ok(None),
-        Some(_) => {
-            let message = String::from_utf8_lossy(&stderr).trim().to_string();
-            Err(if message.is_empty() { "Cannot list directory".to_string() } else { message })
+        Some(code) => {
+            let message = String::from_utf8_lossy(stderr).trim().to_string();
+            if !message.is_empty() {
+                Err(message)
+            } else if (129..=192).contains(&code) {
+                let signal = code - 128;
+                Err(format!(
+                    "Cannot list directory: ls was killed (exit code {code}, signal {signal}), most likely because the container was stopped or removed"
+                ))
+            } else {
+                Err(format!("Cannot list directory: ls ended with exit code {code} and no message"))
+            }
         }
     }
 }
@@ -831,6 +848,25 @@ drwxrwxrwt 1 root root 4096 2026-10-15 10:00 ..
 drwxr-xr-x 3 root root 4096 2026-10-14 08:30 Data Files
 lrwxrwxrwx 1 root root    7 2026-10-15 10:00 link -> hello.txt
 ";
+
+    #[test]
+    fn exec_listing_says_why_it_failed() {
+        // Success and "ls cannot run here" (the archive API is tried then).
+        let listed = exec_listing(Some(0), BUSYBOX.as_bytes(), b"", "/tmp").unwrap().unwrap();
+        assert_eq!(listed.len(), 3);
+        for code in [None, Some(126), Some(127)] {
+            assert_eq!(exec_listing(code, b"", b"", "/tmp"), Ok(None), "{code:?}");
+        }
+        // ls's own message is shown as it is.
+        let err = exec_listing(Some(1), b"", b"ls: /x: No such file or directory\n", "/x").unwrap_err();
+        assert_eq!(err, "ls: /x: No such file or directory");
+        // No message: the exit code is the reason. 137 is SIGKILL, which the engine sends when
+        // the container is removed under the exec (#296); partial output is not a listing.
+        let err = exec_listing(Some(137), b"total 0\n", b"", "/volume").unwrap_err();
+        assert!(err.starts_with("Cannot list directory: ls was killed (exit code 137, signal 9)"), "{err}");
+        let err = exec_listing(Some(2), b"", b" \n", "/volume").unwrap_err();
+        assert_eq!(err, "Cannot list directory: ls ended with exit code 2 and no message");
+    }
 
     #[test]
     fn parses_busybox_listing() {
