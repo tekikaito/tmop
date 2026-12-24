@@ -26,13 +26,15 @@ cask "tmop" do
     strategy :github_latest
   end
 
-  depends_on macos: ">= :big_sur"
+  depends_on :macos
 
   app "TMOP.app"
 
   # TMOP is not notarized; like the install command, start it without the "could not verify" prompt.
-  postflight do
-    system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{appdir}/TMOP.app"], must_succeed: false
+  postflight_steps do
+    run "/usr/bin/xattr",
+        args:         ["-dr", "com.apple.quarantine", "{{appdir}}/TMOP.app"],
+        must_succeed: false
   end
 
   zap trash: "~/Library/Application Support/TMOP"
