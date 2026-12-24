@@ -598,9 +598,11 @@ impl App {
         let st = theme::status(&pal);
         let p = ui.painter().clone();
         let lead = leader(groups, v.health.bottleneck);
-        let hot = match doing_hot(&v.levels) {
+        let hot = match doing_hot(v.health.bottleneck, &v.levels) {
             Tone::Danger => st.danger_text,
-            Tone::Warn | Tone::Faint => st.warn,
+            Tone::Warn => st.warn,
+            // Not under pressure: the figure in the text colour, as a bold one.
+            Tone::Faint => pal.text,
         };
         let (pad_x, pad_y) = (32.0, 26.0);
         let text_w = (w - 2.0 * pad_x).min(860.0);
@@ -1067,18 +1069,24 @@ fn doing_sentence(lead: Option<&AppGroup>, b: Option<Bottleneck>) -> Vec<(String
     }
 }
 
-/// The colour of the figure in the "What is my PC doing?" sentence: danger when memory (the
-/// second of the levels CPU, memory, disk, GPU) is Critical, else warning.
-///
-/// Recorded fault (#301, not changed here): it looks at the memory level whatever the
-/// bottleneck, so a CPU or disk figure under Critical CPU or disk pressure is in the warning
-/// colour while memory is fine, and in the danger colour when memory is Critical and the CPU or
-/// disk is the bottleneck.
-fn doing_hot(levels: &[Level; 4]) -> Tone {
-    if levels[1] == Level::Critical {
-        Tone::Danger
-    } else {
-        Tone::Warn
+/// The colour of the figure in the "What is my PC doing?" sentence: the level of the resource the
+/// sentence is about, the bottleneck `b` (the same one [`doing_sentence`] gets), out of `levels`
+/// (CPU, memory, disk, GPU, as [`resource_levels`] gives them): danger when it is Critical,
+/// warning when Elevated (#317). The verdict's bottleneck is the worst of CPU, memory and disk
+/// (memory wins a tie, [`health::health_with`]), so the figure has the verdict's colour. With no
+/// bottleneck, or one whose level is Good (which the verdict never gives), it is quiet: the
+/// figure is not coloured, and the calm sentence has no coloured figure anyway.
+fn doing_hot(b: Option<Bottleneck>, levels: &[Level; 4]) -> Tone {
+    let level = match b {
+        Some(Bottleneck::Cpu) => levels[0],
+        Some(Bottleneck::Memory) => levels[1],
+        Some(Bottleneck::Disk) => levels[2],
+        None => Level::Good,
+    };
+    match level {
+        Level::Critical => Tone::Danger,
+        Level::Elevated => Tone::Warn,
+        Level::Good => Tone::Faint,
     }
 }
 
@@ -1712,18 +1720,74 @@ mod tests {
         assert!(sentence_text(&doing_sentence(Some(&huge), Some(Bottleneck::Memory))).ends_with(" TB of memory."));
     }
 
-    /// The colour of the sentence's figure follows the memory level (#301). The memory cases are
-    /// the rule; the case with the disk Critical is the recorded fault on `doing_hot` (the colour
-    /// follows the memory level whatever the bottleneck), pinned so that a fix changes this test
-    /// knowingly.
+    /// The colour of the sentence's figure follows the level of the bottleneck, the resource the
+    /// sentence is about (#301, #317): danger for Critical, warning for Elevated, quiet otherwise.
     #[test]
     fn the_doing_figure_colour() {
         use Level::{Critical, Elevated, Good};
-        assert_eq!(doing_hot(&[Good, Critical, Good, Good]), Tone::Danger);
-        assert_eq!(doing_hot(&[Critical, Critical, Critical, Critical]), Tone::Danger);
-        assert_eq!(doing_hot(&[Good, Elevated, Good, Good]), Tone::Warn);
-        assert_eq!(doing_hot(&[Good, Elevated, Critical, Critical]), Tone::Warn, "recorded fault, see the open issue on the 'What is my PC doing?' card: the disk is the Critical bottleneck, yet its figure is amber because the colour follows the memory level");
-        assert_eq!(doing_hot(&[Good; 4]), Tone::Warn);
+        let (cpu, memory, disk) = (Some(Bottleneck::Cpu), Some(Bottleneck::Memory), Some(Bottleneck::Disk));
+        assert_eq!(doing_hot(memory, &[Good, Critical, Good, Good]), Tone::Danger);
+        assert_eq!(doing_hot(memory, &[Critical, Critical, Critical, Critical]), Tone::Danger);
+        assert_eq!(doing_hot(memory, &[Good, Elevated, Good, Good]), Tone::Warn);
+        assert_eq!(doing_hot(disk, &[Good, Elevated, Critical, Critical]), Tone::Danger, "the disk is the Critical bottleneck: its figure is red, whatever the memory");
+        assert_eq!(doing_hot(cpu, &[Critical, Good, Good, Good]), Tone::Danger, "the CPU is the Critical bottleneck");
+        assert_eq!(doing_hot(cpu, &[Elevated, Critical, Good, Good]), Tone::Warn, "a Critical memory does not colour an Elevated CPU's figure");
+        assert_eq!(doing_hot(disk, &[Good, Critical, Elevated, Good]), Tone::Warn);
+        assert_eq!(doing_hot(cpu, &[Good, Good, Good, Critical]), Tone::Faint, "the GPU is never the sentence's resource");
+        assert_eq!(doing_hot(None, &[Good; 4]), Tone::Faint);
+        assert_eq!(doing_hot(None, &[Critical; 4]), Tone::Faint, "no bottleneck: no coloured figure");
+        // Every bottleneck and every combination of levels: only the bottleneck's own level counts.
+        let all = [Good, Elevated, Critical];
+        for b in [None, cpu, memory, disk] {
+            for l in 0..81 {
+                let levels = [all[l % 3], all[l / 3 % 3], all[l / 9 % 3], all[l / 27 % 3]];
+                let own = match b {
+                    Some(Bottleneck::Cpu) => levels[0],
+                    Some(Bottleneck::Memory) => levels[1],
+                    Some(Bottleneck::Disk) => levels[2],
+                    None => Good,
+                };
+                let want = match own {
+                    Good => Tone::Faint,
+                    Elevated => Tone::Warn,
+                    Critical => Tone::Danger,
+                };
+                assert_eq!(doing_hot(b, &levels), want, "{b:?} {levels:?}");
+            }
+        }
+    }
+
+    /// The figure's colour and the verdict cannot disagree (#317): over readings on both sides of
+    /// every threshold, with CPU and disk pressure short and long, the figure has the colour of the
+    /// verdict's level, the bottleneck chosen as the verdict chooses it (memory wins a tie, then
+    /// the CPU).
+    #[test]
+    fn the_doing_figure_has_the_verdicts_colour() {
+        let short = health::Lasting::default();
+        let long = health::Lasting { cpu: health::CRITICAL_AFTER, disk: health::CRITICAL_AFTER, ..short };
+        let mut seen = std::collections::HashSet::new();
+        for cpu in [None, Some(10.0), Some(80.0), Some(95.0)] {
+            for memory in [None, Some(30.0), Some(75.0), Some(90.0)] {
+                for disk in [None, Some(2.0), Some(60.0), Some(90.0)] {
+                    for lasting in [short, long] {
+                        let mut s = crate::metrics::Snapshot { seq: 5, ..Default::default() };
+                        s.cpu.total_pct = cpu;
+                        s.memory.used_pct = memory;
+                        s.disk.active_pct = disk;
+                        s.gpu.utilization_pct = Some(99.0);
+                        let h = health::health_with(&s, None, lasting);
+                        let want = match h.level {
+                            Level::Critical => Tone::Danger,
+                            Level::Elevated => Tone::Warn,
+                            Level::Good => Tone::Faint,
+                        };
+                        assert_eq!(doing_hot(h.bottleneck, &resource_levels(&s, &lasting)), want, "{cpu:?} {memory:?} {disk:?} {lasting:?}");
+                        seen.insert(format!("{:?} {want:?}", h.bottleneck.map(noun)));
+                    }
+                }
+            }
+        }
+        assert_eq!(seen.len(), 7, "every bottleneck at both levels, and none: {seen:?}");
     }
 
     /// The line under the sentence (#301): the disk under memory pressure, the verdict's note
