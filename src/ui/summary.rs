@@ -931,7 +931,8 @@ fn consumer_columns(card_w: f32, proc_gpu: bool, gpu_shown: bool) -> Vec<(&'stat
 
 /// One figure of a Top consumers row and whether it is dimmed. CPU and memory: the app's total,
 /// a lower bound ("≥") when some member has no reading, a dimmed dash when none has (rule 47).
-/// Disk below 1 B/s and GPU below 0.05 % are a dimmed dash, so an idle app's column stays quiet.
+/// Current behaviour, recorded as a fault in #307: a disk rate below 1 B/s and a GPU share below
+/// 0.05 % show the dimmed no-reading dash instead of 0.
 fn consumer_cell(col: &str, g: &AppGroup) -> (String, bool) {
     match col {
         "CPU" => (g.cpu.text(|c| health::cpu_text(c as f32)), g.cpu.value().is_none()),
@@ -948,7 +949,9 @@ fn consumer_cell(col: &str, g: &AppGroup) -> (String, bool) {
 /// the largest is left out of the two sums, which are lower bounds, marked, when some member has
 /// no reading (rule 47), and a dash when no member has one. The cache is at most what is
 /// available, and free is the available memory that is not cache, so the five never count the
-/// same bytes twice.
+/// same bytes twice. Current behaviour recorded as a fault in #306: the "Largest app"
+/// placeholder carries 0 B rather than no reading, and the cache and free figures are taken as
+/// they are, without checking that memory was read this sample.
 fn memory_parts(groups: &[AppGroup], cached: u64, available: u64) -> [(String, Total); 5] {
     let top = leader(groups, Some(Bottleneck::Memory));
     // Sums of what the processes' readings give: a lower bound, marked, when some process's
@@ -1365,7 +1368,9 @@ mod tests {
     }
 
     /// The figures of a Top consumers row (rule 47): a dash for no reading, "≥" for a figure some
-    /// members lack, and a quiet dash for an idle disk or GPU column.
+    /// members lack. The dash for a disk below 1 B/s or a GPU below 0.05 % is current behaviour,
+    /// recorded as a fault in #307 (it should be 0, not the no-reading dash); these assertions
+    /// pin it until that is fixed.
     #[test]
     fn top_consumer_cells() {
         let dash = (crate::metrics::reading::NONE_TEXT.to_string(), true);

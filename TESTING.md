@@ -310,7 +310,7 @@ first batch (#301) covers the Summary page (`src/ui/summary.rs`: the resource le
 button, the CPU and GPU card footers, the Top consumers columns and cells, "Where the memory
 went", the tile status lines) and the GPU activity overview (`src/ui/gpu_activity.rs`: its sort
 order and memory cell). Each test group was checked against small deliberate faults in the code
-(see #301). Tests that only run drawing code to raise the coverage figure are not wanted.
+(see #303). Tests that only run drawing code to raise the coverage figure are not wanted.
 
 ```sh
 cargo test --locked --lib -- ui::summary ui::gpu_activity

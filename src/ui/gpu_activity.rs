@@ -68,11 +68,13 @@ pub fn engines_text(p: &GpuProcessUsage) -> String {
 
 /// The order of two GPUs in the overview by column `col` (1 utilisation, 2 dedicated memory in
 /// use, 3 temperature, 4 power, 5 clock, else the name, case ignored). A GPU without a reading
-/// sorts below every GPU with one, a reading of 0 included, so a missing figure is never ranked
-/// as a figure (#243).
+/// compares below every GPU with one, a reading of 0 included. So it is listed after every reading
+/// only in a descending sort: `TableState::sort` reverses the comparison for a descending sort and
+/// uses it as it is for an ascending one, which lists no reading first (#308; rule 48 wants it
+/// last in both directions).
 fn overview_order(a: &GpuAdapter, b: &GpuAdapter, col: usize) -> std::cmp::Ordering {
     match col {
-        // No reading sorts below every reading.
+        // No reading compares below every reading (see above and #308).
         1 => a.utilization_pct.unwrap_or(-1.0).total_cmp(&b.utilization_pct.unwrap_or(-1.0)),
         2 => a.dedicated_used.cmp(&b.dedicated_used),
         3 => a.temperature_c.unwrap_or(f32::MIN).total_cmp(&b.temperature_c.unwrap_or(f32::MIN)),
