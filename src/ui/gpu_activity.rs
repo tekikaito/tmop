@@ -66,6 +66,38 @@ pub fn engines_text(p: &GpuProcessUsage) -> String {
     }
 }
 
+/// The order of two GPUs in the overview by column `col` (1 utilisation, 2 dedicated memory in
+/// use, 3 temperature, 4 power, 5 clock, else the name, case ignored). A GPU without a reading
+/// sorts below every GPU with one, a reading of 0 included, so a missing figure is never ranked
+/// as a figure (#243).
+fn overview_order(a: &GpuAdapter, b: &GpuAdapter, col: usize) -> std::cmp::Ordering {
+    match col {
+        // No reading sorts below every reading.
+        1 => a.utilization_pct.unwrap_or(-1.0).total_cmp(&b.utilization_pct.unwrap_or(-1.0)),
+        2 => a.dedicated_used.cmp(&b.dedicated_used),
+        3 => a.temperature_c.unwrap_or(f32::MIN).total_cmp(&b.temperature_c.unwrap_or(f32::MIN)),
+        4 => a.power_w.unwrap_or(f32::MIN).total_cmp(&b.power_w.unwrap_or(f32::MIN)),
+        5 => a.clock_mhz.cmp(&b.clock_mhz),
+        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+    }
+}
+
+/// The overview's memory cell. Unified memory (Apple Silicon) is the unified memory in use, never
+/// a dedicated figure (rule 43); otherwise the dedicated memory in use, "used / total" where both
+/// are known and the table is wide, and a dash without a reading, never "0 B" (rule 42).
+fn overview_memory(a: &GpuAdapter, narrow: bool) -> String {
+    if a.unified {
+        return opt(a.shared_used, |u| format_bytes(u as f64));
+    }
+    if narrow {
+        return opt(a.dedicated_used, |u| format_bytes(u as f64));
+    }
+    match (a.dedicated_used, a.dedicated_total) {
+        (Some(u), Some(t)) => format!("{} / {}", format_bytes(u as f64), format_bytes(t as f64)),
+        (u, _) => opt(u, |u| format_bytes(u as f64)),
+    }
+}
+
 /// One line of the process table.
 struct Line<'a> {
     usage: &'a GpuProcessUsage,
@@ -122,15 +154,7 @@ impl App {
         let narrow = c.width() < NARROW_BELOW;
         let index: HashMap<&str, usize> = s.adapters.iter().enumerate().map(|(i, a)| (a.id.as_str(), i)).collect();
         let mut order: Vec<usize> = (0..s.adapters.len()).collect();
-        self.perf.gpu_overview_table.sort(&s.adapters, &mut order, |a, b, col| match col {
-            // No reading sorts below every reading.
-            1 => a.utilization_pct.unwrap_or(-1.0).total_cmp(&b.utilization_pct.unwrap_or(-1.0)),
-            2 => a.dedicated_used.cmp(&b.dedicated_used),
-            3 => a.temperature_c.unwrap_or(f32::MIN).total_cmp(&b.temperature_c.unwrap_or(f32::MIN)),
-            4 => a.power_w.unwrap_or(f32::MIN).total_cmp(&b.power_w.unwrap_or(f32::MIN)),
-            5 => a.clock_mhz.cmp(&b.clock_mhz),
-            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-        });
+        self.perf.gpu_overview_table.sort(&s.adapters, &mut order, overview_order);
         let overview =Rect::from_min_size(c.min, vec2(c.width(), overview_h));
         let temps: Vec<String> = s.adapters.iter().map(|a| a.temperature().text(|t| self.temp(t))).collect();
         let cell = |i: usize, col: usize| {
@@ -138,13 +162,7 @@ impl App {
             Cell::new(match col {
                 0 => adapter_title(i, a),
                 1 => a.utilization().text(pct0),
-                // Unified memory (Apple Silicon) in this column is that, never dedicated (rule 43).
-                2 if a.unified => opt(a.shared_used, |u| format_bytes(u as f64)),
-                2 if narrow => opt(a.dedicated_used, |u| format_bytes(u as f64)),
-                2 => match (a.dedicated_used, a.dedicated_total) {
-                    (Some(u), Some(t)) => format!("{} / {}", format_bytes(u as f64), format_bytes(t as f64)),
-                    (u, _) => opt(u, |u| format_bytes(u as f64)),
-                },
+                2 => overview_memory(a, narrow),
                 3 => temps[i].clone(),
                 4 => a.power().text(|w| format!("{w:.0} W")),
                 _ => a.clock().text(|m| format!("{m} MHz")),
@@ -207,6 +225,51 @@ mod tests {
         assert_eq!(engines_text(&p), "3D 85% \u{b7} Copy 2%");
         p.engines.clear();
         assert_eq!(engines_text(&p), DASH);
+    }
+
+    /// In the overview a GPU without a reading sorts below one with a reading of 0, in every
+    /// figure column, and the readings sort by value.
+    #[test]
+    fn overview_sorts_no_reading_below_zero() {
+        use std::cmp::Ordering::{Greater, Less};
+        let gpu = |v: Option<u32>| GpuAdapter { utilization_pct: v.map(|v| v as f32), dedicated_used: v.map(u64::from), temperature_c: v.map(|v| v as f32), power_w: v.map(|v| v as f32), clock_mhz: v, ..Default::default() };
+        let (none, zero, five) = (gpu(None), gpu(Some(0)), gpu(Some(5)));
+        for col in 1..=5 {
+            assert_eq!(overview_order(&none, &zero, col), Less, "column {col}: no reading below 0");
+            assert_eq!(overview_order(&zero, &none, col), Greater, "column {col}");
+            assert_eq!(overview_order(&zero, &five, col), Less, "column {col}: by value");
+            assert_eq!(overview_order(&five, &zero, col), Greater, "column {col}");
+        }
+        // Very large readings still sort above smaller ones.
+        let hot = GpuAdapter { temperature_c: Some(f32::MAX), power_w: Some(1e9), ..Default::default() };
+        assert_eq!(overview_order(&hot, &five, 3), Greater);
+        assert_eq!(overview_order(&hot, &five, 4), Greater);
+        let name = |n: &str| GpuAdapter { name: n.into(), ..Default::default() };
+        assert_eq!(overview_order(&name("b"), &name("A"), 0), Greater, "names ignore case");
+        assert_eq!(overview_order(&name("a"), &name("B"), 0), Less);
+    }
+
+    /// The overview's memory cell: unified memory as such, used / total where both are known,
+    /// a dash without a reading, never "0 B" (rules 42 and 43).
+    #[test]
+    fn overview_memory_cells() {
+        let gb = 1u64 << 30;
+        let mut a = GpuAdapter { dedicated_used: Some(gb), dedicated_total: Some(8 * gb), ..Default::default() };
+        assert_eq!(overview_memory(&a, false), "1.0 GB / 8.0 GB");
+        assert_eq!(overview_memory(&a, true), "1.0 GB", "narrow: in use only");
+        a.dedicated_total = None;
+        assert_eq!(overview_memory(&a, false), "1.0 GB");
+        a.dedicated_used = None;
+        a.dedicated_total = Some(8 * gb);
+        assert_eq!(overview_memory(&a, false), DASH, "a size alone is no figure of use");
+        assert_eq!(overview_memory(&a, true), DASH);
+        a.dedicated_used = Some(0);
+        assert_eq!(overview_memory(&a, false), "0 B / 8.0 GB", "a measured 0 is shown");
+        let mut u = GpuAdapter { unified: true, dedicated_used: Some(gb), dedicated_total: Some(8 * gb), shared_used: Some(3 * gb), ..Default::default() };
+        assert_eq!(overview_memory(&u, false), "3.0 GB", "unified memory in use, not a dedicated figure");
+        assert_eq!(overview_memory(&u, true), "3.0 GB");
+        u.shared_used = None;
+        assert_eq!(overview_memory(&u, false), DASH);
     }
 
     #[test]

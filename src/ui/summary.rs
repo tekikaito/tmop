@@ -40,6 +40,7 @@ pub struct SummaryState {
 }
 
 /// Where a click on the page leads, applied after the page is drawn.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 enum Go {
     Device(Device),
     /// Open Performance on this GPU.
@@ -113,13 +114,7 @@ impl App {
     /// stamps (rule 52), not by the frame clock.
     fn verdict(&mut self, fd: &FrameData<'_>, busiest: Option<(String, Total)>, now: Instant) -> Verdict {
         let s = fd.snap;
-        let levels = [
-            // No CPU share in this sample: nothing to say about the CPU (#243).
-            s.cpu.total().value().map_or(Level::Good, |c| health::settled(level_of(c, CPU_LEVELS), fd.lasting.cpu)),
-            s.memory.used().value().map_or(Level::Good, |m| level_of(m, MEMORY_LEVELS)),
-            s.disk.active().value().map_or(Level::Good, |d| health::settled(level_of(d, DISK_LEVELS), fd.lasting.disk)),
-            s.gpu.utilization().value().map_or(Level::Good, |g| level_of(g, GPU_LEVELS)),
-        ];
+        let levels = resource_levels(s, &fd.lasting);
         let st = &mut self.summary;
         let health = health::health_with(s, busiest, fd.lasting);
         if st.dismissed_until.is_some_and(|t| now >= t) {
@@ -189,10 +184,7 @@ impl App {
         let inner_w = w - 2.0 * pad_x;
         let key_color = level_color(&st, h.level);
         // What the button does.
-        let (label, primary) = match (v.pressure, h.bottleneck) {
-            (true, Some(b)) => (format!("Show {} users \u{2192}", noun(b)), true),
-            _ => ("What is my PC doing? \u{2192}".to_string(), false),
-        };
+        let (label, primary, action) = hero_action(v.pressure, h.bottleneck);
         let bw = widgets::text_width(&p, &label, theme::semibold(13.0)) + 40.0;
         let wide = inner_w - ring - 36.0 - bw - 36.0 >= 320.0;
         let text_w = if wide { inner_w - ring - 36.0 - bw - 36.0 } else { (inner_w - ring - 36.0).max(200.0) };
@@ -281,12 +273,7 @@ impl App {
             b.size(ButtonSize::Hero).show(ui, &pal).clicked()
         });
         if clicked {
-            *go = Some(match (primary, h.bottleneck) {
-                (true, Some(Bottleneck::Memory)) => Go::Sort(Column::Memory),
-                (true, Some(Bottleneck::Cpu)) => Go::Sort(Column::Cpu),
-                (true, Some(Bottleneck::Disk)) => Go::Sort(Column::Disk),
-                _ => Go::ToggleExplain,
-            });
+            *go = Some(action);
         }
         rect.height()
     }
@@ -305,22 +292,8 @@ impl App {
         // Under the CPU: the CPU's and the board's readings, not a GPU's.
         let temp = s.thermal.board_max_c().map(|c| self.temp(c));
         // The current clock, else the base clock marked as such (#243, rule 38).
-        let ghz = super::speed_text(s.cpu.clock(), s.cpu.base_mhz);
-        let cpu_footer = match (ghz, temp) {
-            (Some(g), Some(t)) => format!("{g} \u{b7} {t}"),
-            (Some(g), None) => g,
-            (None, Some(t)) => t,
-            (None, None) => crate::metrics::reading::NONE_TEXT.to_string(),
-        };
-        // The memory where it is reported, never "0 B"; else what the card has no reading of (#243).
-        let one_name = (s.gpu.adapters.len() == 1).then(|| s.gpu.adapters[0].name.clone());
-        let gpu_footer = gpu_memory_footer(s.gpu.dedicated_used, s.gpu.dedicated_total, s.gpu.shared_used, s.gpu.unified()).unwrap_or_else(|| match (s.gpu.known(), s.gpu.not_read_now()) {
-            (false, Some(GpuRead::Asleep)) => "Asleep".to_string(),
-            (false, _) => crate::metrics::reading::NONE_CAPTION.to_string(),
-            (true, _) => one_name.unwrap_or_else(|| crate::metrics::reading::NONE_TEXT.to_string()),
-        });
-        // The utilisation is a GPU's last reading, not one of now (#243, rule 44).
-        let gpu_footer = if s.gpu.utilization_held() { format!("Held \u{b7} {gpu_footer}") } else { gpu_footer };
+        let cpu_footer = cpu_footer(super::speed_text(s.cpu.clock(), s.cpu.base_mhz), temp);
+        let gpu_footer = gpu_footer(&s.gpu);
         // No reading: a dash and no unit (#243, rule 39).
         let (net_value, net_unit) = split_unit(&s.network.total().text(format_rate));
         let disk_value = fd.smooth.disk_share().text_unit(|v| format!("{v:.0}"), "%");
@@ -538,15 +511,7 @@ impl App {
         if lr.clicked() {
             *go = Some(Go::Processes);
         }
-        // Columns from the right: GPU, Disk, Memory, CPU; the narrow card drops the first two.
-        let mut cols: Vec<(&str, f32)> = vec![("CPU", 150.0), ("Memory", 92.0)];
-        if c.width() >= 520.0 {
-            cols.push(("Disk", 92.0));
-            // Only where the system has per-process GPU figures (#243), as on the Processes page.
-            if self.caps.proc.gpu && fd.gpu_shown() {
-                cols.push(("GPU", 64.0));
-            }
-        }
+        let cols = consumer_columns(c.width(), self.caps.proc.gpu, fd.gpu_shown());
         let table_w: f32 = cols.iter().map(|(_, w)| w).sum();
         let mut edges = Vec::new(); // right edge of each column
         let mut re = c.right();
@@ -586,14 +551,7 @@ impl App {
             let name = widgets::text_fit(&p, pos2(row.left() + 40.0, cy), Align2::LEFT_CENTER, &g.name, theme::semibold(13.0), pal.text, (app_w - 40.0 - sub_w - 20.0).max(40.0));
             p.text(pos2(name.right() + 8.0, cy), Align2::LEFT_CENTER, sub, theme::ui(12.0), pal.text_faint);
             for (ci, ((title, _), e)) in cols.iter().zip(&edges).enumerate() {
-                let (text, dim) = match *title {
-                    // A figure no member has is a dash, one some members lack a lower bound (rule 47).
-                    "CPU" => (g.cpu.text(|c| health::cpu_text(c as f32)), g.cpu.value().is_none()),
-                    "Memory" => (g.memory.text(format_bytes), g.memory.value().is_none()),
-                    "Disk" if g.io_bps.bar() >= 1.0 => (g.io_bps.text(format_rate), false),
-                    "GPU" if g.gpu.bar() >= 0.05 => (g.gpu.text(|v| format!("{v:.0}%")), false),
-                    _ => (crate::metrics::reading::NONE_TEXT.to_string(), true),
-                };
+                let (text, dim) = consumer_cell(title, g);
                 let color = if dim { pal.text_faint } else { pal.text_table() };
                 let tr = p.text(pos2(e - 12.0, cy), Align2::RIGHT_CENTER, text, theme::mono(12.0), color);
                 if let (0, Some(busy_total)) = (ci, busy_total) {
@@ -719,7 +677,7 @@ impl App {
                     *go = Some(Go::End(g.root));
                 }
             }
-            let (label, action) = if v.health.level == Level::Good { ("Hide", Go::ToggleExplain) } else { ("This is expected", Go::Dismiss) };
+            let (label, action) = explain_close(v.health.level);
             if Button::ghost(label).size(ButtonSize::Hero).show(ui, &pal).clicked() {
                 *go = Some(action);
             }
@@ -738,26 +696,19 @@ impl App {
         let (lw, rw) = if wide { ((w - GAP_X) * 0.6, (w - GAP_X) * 0.4) } else { (w, w) };
 
         // Memory by who holds it.
-        let top = leader(groups, Some(Bottleneck::Memory));
-        // Sums of what the processes' readings give: a lower bound, marked, when some process's
-        // memory could not be read (rule 47).
-        let held = |pred: &dyn Fn(&AppGroup) -> bool| groups.iter().filter(|g| top.is_none_or(|t| t.key != g.key) && pred(g)).map(|g| g.memory).sum::<Total>();
-        let apps = held(&|g| g.has_window);
-        let windows = held(&|g| !g.has_window);
-        let cached = s.memory.cached.min(s.memory.available);
-        let free = s.memory.available.saturating_sub(cached);
         let top_color = match v.levels[1] {
             Level::Critical => st.danger,
             Level::Elevated => st.warn,
             Level::Good => st.info,
         };
-        let parts = [
-            (top.map_or("Largest app".to_string(), |g| clip(&g.name, 22)), top.map_or(Total::of(Some(0.0)), |g| g.memory), top_color, pal.text),
-            ("Other apps".to_string(), apps, theme::darken_for(&pal, theme::INDIGO), pal.text),
-            (crate::process::os_group().to_string(), windows, theme::darken_for(&pal, theme::PURPLE), pal.text),
-            ("Cache".to_string(), Total::of(Some(cached as f64)), with_alpha(pal.text, 0.22), pal.text),
-            ("Free".to_string(), Total::of(Some(free as f64)), with_alpha(st.ok, 0.4), st.ok),
+        let colors = [
+            (top_color, pal.text),
+            (theme::darken_for(&pal, theme::INDIGO), pal.text),
+            (theme::darken_for(&pal, theme::PURPLE), pal.text),
+            (with_alpha(pal.text, 0.22), pal.text),
+            (with_alpha(st.ok, 0.4), st.ok),
         ];
+        let parts: Vec<(String, Total, Color32, Color32)> = memory_parts(groups, s.memory.cached, s.memory.available).into_iter().zip(colors).map(|((label, bytes), (color, value_color))| (label, bytes, color, value_color)).collect();
         let inner_w = lw - 52.0;
         let gcols = (((inner_w + GAP_X) / (120.0 + GAP_X)).floor() as usize).clamp(1, parts.len());
         let grows = parts.len().div_ceil(gcols);
@@ -836,14 +787,12 @@ impl App {
             if value != crate::metrics::reading::NONE_TEXT {
                 p.text(pos2(nr.right() + 3.0, nr.bottom() - 6.0), Align2::LEFT_BOTTOM, "%", theme::ui(15.0), pal.text_faint);
             }
-            let (line, color, bold) = match level {
-                Level::Good if *li == 3 && !s.gpu.known() && s.gpu.not_read_now() == Some(GpuRead::Asleep) => ("Asleep".to_string(), pal.text_faint, false),
-                // Nothing read this sample is not "Normal" (#243, rule 41).
-                Level::Good if value == crate::metrics::reading::NONE_TEXT => (crate::metrics::reading::NONE_CAPTION.to_string(), pal.text_faint, false),
-                Level::Good => ("Normal".to_string(), pal.text_faint, false),
-                Level::Elevated => (format!("Elevated \u{b7} {}", age(fd.lasting.at_level[*li])), st.warn, false),
-                Level::Critical if !free_text.is_empty() => (format!("Critical \u{b7} {free_text}"), st.danger_text, true),
-                Level::Critical => (format!("Critical \u{b7} {}", age(fd.lasting.at_level[*li])), st.danger_text, true),
+            let asleep = *li == 3 && !s.gpu.known() && s.gpu.not_read_now() == Some(GpuRead::Asleep);
+            let (line, tone, bold) = tile_status(level, asleep, value, free_text, fd.lasting.at_level[*li]);
+            let color = match tone {
+                Tone::Faint => pal.text_faint,
+                Tone::Warn => st.warn,
+                Tone::Danger => st.danger_text,
             };
             let ly = r.bottom() - 18.0 - 7.0;
             let mut lx = r.left() + 18.0;
@@ -889,6 +838,156 @@ fn read_mark(read: GpuRead) -> &'static str {
         GpuRead::Asleep => "Asleep \u{b7} ",
         GpuRead::Held => "Held \u{b7} ",
         GpuRead::Now | GpuRead::HeldTemps => "",
+    }
+}
+
+/// The level of each resource, in the order CPU, memory, disk, GPU: the colour of its ring, its
+/// legend entry and its tile. A resource without a reading in this sample is [`Level::Good`]: no
+/// reading is never a level (#243), and its tile then says "No reading", not "Normal"
+/// ([`tile_status`]). CPU and disk are Critical only once they have stayed there for
+/// [`health::CRITICAL_AFTER`], timed by sample stamps ([`health::settled`], rule 52); memory is
+/// Critical at once; the GPU has levels of its own but no wait.
+fn resource_levels(s: &crate::metrics::Snapshot, lasting: &health::Lasting) -> [Level; 4] {
+    [
+        // No CPU share in this sample: nothing to say about the CPU (#243).
+        s.cpu.total().value().map_or(Level::Good, |c| health::settled(level_of(c, CPU_LEVELS), lasting.cpu)),
+        s.memory.used().value().map_or(Level::Good, |m| level_of(m, MEMORY_LEVELS)),
+        s.disk.active().value().map_or(Level::Good, |d| health::settled(level_of(d, DISK_LEVELS), lasting.disk)),
+        s.gpu.utilization().value().map_or(Level::Good, |g| level_of(g, GPU_LEVELS)),
+    ]
+}
+
+/// The hero's button: its label, whether it is the primary (coloured) button, and where a click
+/// leads. Under pressure with a resource to blame it is "Show memory users →" (CPU, disk) and
+/// opens Processes sorted by that resource, busiest first; else "What is my PC doing? →", which
+/// opens or closes the explanation.
+fn hero_action(pressure: bool, bottleneck: Option<Bottleneck>) -> (String, bool, Go) {
+    match (pressure, bottleneck) {
+        (true, Some(b)) => {
+            let col = match b {
+                Bottleneck::Memory => Column::Memory,
+                Bottleneck::Cpu => Column::Cpu,
+                Bottleneck::Disk => Column::Disk,
+            };
+            (format!("Show {} users \u{2192}", noun(b)), true, Go::Sort(col))
+        }
+        _ => ("What is my PC doing? \u{2192}".to_string(), false, Go::ToggleExplain),
+    }
+}
+
+/// The quiet button at the end of "What is my PC doing?": with nothing wrong "Hide" closes the
+/// explanation; otherwise "This is expected" keeps the hero neutral for [`DISMISS`].
+fn explain_close(level: Level) -> (&'static str, Go) {
+    if level == Level::Good {
+        ("Hide", Go::ToggleExplain)
+    } else {
+        ("This is expected", Go::Dismiss)
+    }
+}
+
+/// The CPU card's footer: the clock and the temperature where there are readings of them, either
+/// alone when the other has none, and a dash with neither (#243).
+fn cpu_footer(clock: Option<String>, temp: Option<String>) -> String {
+    match (clock, temp) {
+        (Some(g), Some(t)) => format!("{g} \u{b7} {t}"),
+        (Some(g), None) => g,
+        (None, Some(t)) => t,
+        (None, None) => crate::metrics::reading::NONE_TEXT.to_string(),
+    }
+}
+
+/// The footer of the one GPU card for all GPUs: the memory where it is reported, never "0 B"
+/// ([`gpu_memory_footer`], rules 42 and 43); without memory figures "Asleep" for a sleeping GPU
+/// with no utilisation, "No reading" for any other GPU without a utilisation, and with a
+/// utilisation the name of the GPU when there is just one (a dash for several). "Held · " goes
+/// first when the utilisation shown is a GPU's last reading, not one of now (rule 44).
+fn gpu_footer(g: &crate::metrics::GpuSample) -> String {
+    let one_name = (g.adapters.len() == 1).then(|| g.adapters[0].name.clone());
+    let footer = gpu_memory_footer(g.dedicated_used, g.dedicated_total, g.shared_used, g.unified()).unwrap_or_else(|| match (g.known(), g.not_read_now()) {
+        (false, Some(GpuRead::Asleep)) => "Asleep".to_string(),
+        (false, _) => crate::metrics::reading::NONE_CAPTION.to_string(),
+        (true, _) => one_name.unwrap_or_else(|| crate::metrics::reading::NONE_TEXT.to_string()),
+    });
+    if g.utilization_held() {
+        format!("Held \u{b7} {footer}")
+    } else {
+        footer
+    }
+}
+
+/// The columns of Top consumers with their widths, left to right: CPU and Memory always; Disk on
+/// a card at least 520 points wide; GPU there too, but only where the system has per-process GPU
+/// figures and a GPU is shown at all (#243, rule 42), as on the Processes page.
+fn consumer_columns(card_w: f32, proc_gpu: bool, gpu_shown: bool) -> Vec<(&'static str, f32)> {
+    let mut cols = vec![("CPU", 150.0), ("Memory", 92.0)];
+    if card_w >= 520.0 {
+        cols.push(("Disk", 92.0));
+        if proc_gpu && gpu_shown {
+            cols.push(("GPU", 64.0));
+        }
+    }
+    cols
+}
+
+/// One figure of a Top consumers row and whether it is dimmed. CPU and memory: the app's total,
+/// a lower bound ("≥") when some member has no reading, a dimmed dash when none has (rule 47).
+/// Disk below 1 B/s and GPU below 0.05 % are a dimmed dash, so an idle app's column stays quiet.
+fn consumer_cell(col: &str, g: &AppGroup) -> (String, bool) {
+    match col {
+        "CPU" => (g.cpu.text(|c| health::cpu_text(c as f32)), g.cpu.value().is_none()),
+        "Memory" => (g.memory.text(format_bytes), g.memory.value().is_none()),
+        "Disk" if g.io_bps.bar() >= 1.0 => (g.io_bps.text(format_rate), false),
+        "GPU" if g.gpu.bar() >= 0.05 => (g.gpu.text(|v| format!("{v:.0}%")), false),
+        _ => (crate::metrics::reading::NONE_TEXT.to_string(), true),
+    }
+}
+
+/// "Where the memory went", in this order: the app holding the most memory (an app with a
+/// reading, rule 46; "Largest app" when there is none), the other apps with a window, the
+/// processes without one (the OS group), the cache and the free memory. Each app is counted once:
+/// the largest is left out of the two sums, which are lower bounds, marked, when some member has
+/// no reading (rule 47), and a dash when no member has one. The cache is at most what is
+/// available, and free is the available memory that is not cache, so the five never count the
+/// same bytes twice.
+fn memory_parts(groups: &[AppGroup], cached: u64, available: u64) -> [(String, Total); 5] {
+    let top = leader(groups, Some(Bottleneck::Memory));
+    // Sums of what the processes' readings give: a lower bound, marked, when some process's
+    // memory could not be read (rule 47).
+    let held = |pred: &dyn Fn(&AppGroup) -> bool| groups.iter().filter(|g| top.is_none_or(|t| t.key != g.key) && pred(g)).map(|g| g.memory).sum::<Total>();
+    let apps = held(&|g| g.has_window);
+    let windows = held(&|g| !g.has_window);
+    let cached = cached.min(available);
+    let free = available.saturating_sub(cached);
+    [
+        (top.map_or("Largest app".to_string(), |g| clip(&g.name, 22)), top.map_or(Total::of(Some(0.0)), |g| g.memory)),
+        ("Other apps".to_string(), apps),
+        (crate::process::os_group().to_string(), windows),
+        ("Cache".to_string(), Total::of(Some(cached as f64))),
+        ("Free".to_string(), Total::of(Some(free as f64))),
+    ]
+}
+
+/// How a status line is coloured: quiet, warning or danger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tone {
+    Faint,
+    Warn,
+    Danger,
+}
+
+/// The status line under a resource tile of the explanation, its tone and whether it is bold.
+/// Good: "Asleep" for a sleeping GPU, "No reading" when the tile shows a dash (nothing read is
+/// not "Normal", rule 41), else "Normal". Elevated: how long it has lasted, timed by sample
+/// stamps (rule 52). Critical, bold: the free memory where the tile has that figure, else how
+/// long it has lasted.
+fn tile_status(level: Level, gpu_asleep: bool, value: &str, free_text: &str, held: Duration) -> (String, Tone, bool) {
+    match level {
+        Level::Good if gpu_asleep => ("Asleep".to_string(), Tone::Faint, false),
+        Level::Good if value == crate::metrics::reading::NONE_TEXT => (crate::metrics::reading::NONE_CAPTION.to_string(), Tone::Faint, false),
+        Level::Good => ("Normal".to_string(), Tone::Faint, false),
+        Level::Elevated => (format!("Elevated \u{b7} {}", age(held)), Tone::Warn, false),
+        Level::Critical if !free_text.is_empty() => (format!("Critical \u{b7} {free_text}"), Tone::Danger, true),
+        Level::Critical => (format!("Critical \u{b7} {}", age(held)), Tone::Danger, true),
     }
 }
 
@@ -1134,5 +1233,214 @@ mod tests {
         assert_eq!(leader(&groups, Some(Bottleneck::Cpu)).map(|g| g.key.as_str()), Some("a"));
         assert_eq!(leader(&groups, None).map(|g| g.key.as_str()), Some("a"));
         assert!(leader(&[], None).is_none());
+    }
+
+    fn group(key: &str, memory: Total, has_window: bool) -> AppGroup {
+        let none = Total::of(None);
+        AppGroup { key: key.into(), name: key.into(), count: 1, cpu: none, memory, io_bps: none, gpu: none, has_window, system: false, top: 0, root: 0, icon: None }
+    }
+
+    fn bytes(v: f64) -> Total {
+        Total::of(Some(v))
+    }
+
+    /// A Total of two members, one of them without a reading: a lower bound (rule 47).
+    fn partial(v: f64) -> Total {
+        bytes(v).sum(Total::of(None))
+    }
+
+    /// The level of each resource comes from its own reading only; no reading is Good, never a
+    /// level; CPU and disk wait 30 s before Critical, memory and the GPU do not.
+    #[test]
+    fn resource_levels_follow_the_readings() {
+        use Level::{Critical, Elevated, Good};
+        let none = health::Lasting::default();
+        let mut s = crate::metrics::Snapshot::default();
+        assert_eq!(resource_levels(&s, &none), [Good; 4], "the placeholder has no readings");
+        s.cpu.total_pct = Some(79.9);
+        s.memory.used_pct = Some(74.9);
+        s.disk.active_pct = Some(59.9);
+        s.gpu.utilization_pct = Some(79.9);
+        assert_eq!(resource_levels(&s, &none), [Good; 4], "just below each first threshold");
+        s.cpu.total_pct = Some(80.0);
+        s.memory.used_pct = Some(75.0);
+        s.disk.active_pct = Some(60.0);
+        s.gpu.utilization_pct = Some(80.0);
+        assert_eq!(resource_levels(&s, &none), [Elevated; 4], "at each first threshold");
+        s.cpu.total_pct = Some(95.0);
+        s.memory.used_pct = Some(90.0);
+        s.disk.active_pct = Some(90.0);
+        s.gpu.utilization_pct = Some(95.0);
+        assert_eq!(resource_levels(&s, &none), [Elevated, Critical, Elevated, Critical], "CPU and disk not critical for long enough");
+        let just_short = health::Lasting { cpu: health::CRITICAL_AFTER - Duration::from_millis(1), disk: health::CRITICAL_AFTER - Duration::from_millis(1), ..none };
+        assert_eq!(resource_levels(&s, &just_short), [Elevated, Critical, Elevated, Critical]);
+        let cpu_long = health::Lasting { cpu: health::CRITICAL_AFTER, ..none };
+        assert_eq!(resource_levels(&s, &cpu_long), [Critical, Critical, Elevated, Critical], "the CPU's time counts for the CPU only");
+        let disk_long = health::Lasting { disk: health::CRITICAL_AFTER, ..none };
+        assert_eq!(resource_levels(&s, &disk_long), [Elevated, Critical, Critical, Critical], "the disk's time counts for the disk only");
+        s.cpu.total_pct = Some(f32::MAX);
+        s.memory.used_pct = Some(100.0);
+        assert_eq!(resource_levels(&s, &cpu_long)[..2], [Critical, Critical]);
+        // Each reading missing on its own leaves only its own resource Good.
+        let full = s.clone();
+        for i in 0..4 {
+            let mut t = full.clone();
+            match i {
+                0 => t.cpu.total_pct = None,
+                1 => t.memory.used_pct = None,
+                2 => t.disk.active_pct = None,
+                _ => t.gpu.utilization_pct = None,
+            }
+            let mut want = resource_levels(&full, &cpu_long);
+            want[i] = Good;
+            assert_eq!(resource_levels(&t, &cpu_long), want, "resource {i} without a reading");
+        }
+    }
+
+    /// The hero's button says where it leads, and leads there.
+    #[test]
+    fn the_hero_button_leads_where_it_says() {
+        for (b, label, col) in [(Bottleneck::Memory, "Show memory users \u{2192}", Column::Memory), (Bottleneck::Cpu, "Show CPU users \u{2192}", Column::Cpu), (Bottleneck::Disk, "Show disk users \u{2192}", Column::Disk)] {
+            assert_eq!(hero_action(true, Some(b)), (label.to_string(), true, Go::Sort(col)));
+            // Dismissed ("This is expected") or not critical: no call to act.
+            assert_eq!(hero_action(false, Some(b)), ("What is my PC doing? \u{2192}".to_string(), false, Go::ToggleExplain));
+        }
+        assert_eq!(hero_action(true, None), ("What is my PC doing? \u{2192}".to_string(), false, Go::ToggleExplain));
+        assert_eq!(hero_action(false, None).2, Go::ToggleExplain);
+        assert_eq!(explain_close(Level::Good), ("Hide", Go::ToggleExplain));
+        assert_eq!(explain_close(Level::Elevated), ("This is expected", Go::Dismiss));
+        assert_eq!(explain_close(Level::Critical), ("This is expected", Go::Dismiss));
+    }
+
+    #[test]
+    fn the_cpu_card_footer_shows_what_it_has() {
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(cpu_footer(s("4.20 GHz"), s("61 \u{b0}C")), "4.20 GHz \u{b7} 61 \u{b0}C");
+        assert_eq!(cpu_footer(s("4.20 GHz"), None), "4.20 GHz");
+        assert_eq!(cpu_footer(None, s("61 \u{b0}C")), "61 \u{b0}C");
+        assert_eq!(cpu_footer(None, None), crate::metrics::reading::NONE_TEXT);
+    }
+
+    /// The one GPU card's footer (#243): memory where reported, else what the card has no
+    /// reading of, the name only beside a reading, and "Held" before a held utilisation.
+    #[test]
+    fn the_gpu_card_footer() {
+        use crate::metrics::{GpuAdapter, GpuSample};
+        let adapter = |name: &str, util: Option<f32>, read: GpuRead| GpuAdapter { id: name.into(), name: name.into(), utilization_pct: util, read, ..Default::default() };
+        let mut g = GpuSample::default();
+        assert_eq!(gpu_footer(&g), "No reading", "nothing listed, nothing read");
+        g.adapters = vec![adapter("iGPU", None, GpuRead::Asleep)];
+        assert_eq!(gpu_footer(&g), "Asleep");
+        g.adapters = vec![adapter("iGPU", None, GpuRead::Now)];
+        assert_eq!(gpu_footer(&g), "No reading", "listed, not asleep, no utilisation");
+        g.adapters = vec![adapter("iGPU", Some(0.0), GpuRead::Now)];
+        g.utilization_pct = Some(0.0);
+        assert_eq!(gpu_footer(&g), "iGPU", "a measured 0 is a reading");
+        g.adapters.push(adapter("dGPU", None, GpuRead::Asleep));
+        assert_eq!(gpu_footer(&g), crate::metrics::reading::NONE_TEXT, "two GPUs: no single name; one awake is no sleep");
+        g.dedicated_used = Some(1 << 30);
+        g.dedicated_total = Some(8 << 30);
+        assert_eq!(Some(gpu_footer(&g)), gpu_memory_footer(Some(1 << 30), Some(8 << 30), None, false), "memory first");
+        // Held: the utilisation shown is a GPU's last reading.
+        let mut h = GpuSample { utilization_pct: Some(40.0), adapters: vec![adapter("dGPU", Some(40.0), GpuRead::Held)], ..Default::default() };
+        assert_eq!(gpu_footer(&h), "Held \u{b7} dGPU");
+        h.adapters.push(adapter("iGPU", Some(40.0), GpuRead::Now));
+        assert_eq!(gpu_footer(&h), crate::metrics::reading::NONE_TEXT, "another GPU read now shows the same figure: not held");
+        // Apple Silicon: unified memory, never VRAM.
+        let mut u = GpuSample { utilization_pct: Some(5.0), shared_used: Some(3 << 30), adapters: vec![GpuAdapter { unified: true, ..adapter("M2", Some(5.0), GpuRead::Now) }], ..Default::default() };
+        assert_eq!(gpu_footer(&u), "Unified 3.0 GB");
+        u.shared_used = None;
+        assert_eq!(gpu_footer(&u), "M2");
+    }
+
+    #[test]
+    fn top_consumer_columns() {
+        let names = |w: f32, proc_gpu: bool, shown: bool| consumer_columns(w, proc_gpu, shown).into_iter().map(|c| c.0).collect::<Vec<_>>();
+        assert_eq!(names(519.9, true, true), ["CPU", "Memory"], "narrow: no Disk, no GPU");
+        assert_eq!(names(520.0, false, true), ["CPU", "Memory", "Disk"]);
+        assert_eq!(names(520.0, true, false), ["CPU", "Memory", "Disk"], "no GPU shown: no GPU column");
+        assert_eq!(names(520.0, true, true), ["CPU", "Memory", "Disk", "GPU"]);
+        assert_eq!(names(0.0, false, false), ["CPU", "Memory"]);
+        assert_eq!(consumer_columns(4000.0, true, true).iter().map(|c| c.1).sum::<f32>(), 150.0 + 92.0 + 92.0 + 64.0);
+    }
+
+    /// The figures of a Top consumers row (rule 47): a dash for no reading, "≥" for a figure some
+    /// members lack, and a quiet dash for an idle disk or GPU column.
+    #[test]
+    fn top_consumer_cells() {
+        let dash = (crate::metrics::reading::NONE_TEXT.to_string(), true);
+        let mut g = group("a", bytes(2048.0), true);
+        g.cpu = bytes(9.5);
+        assert_eq!(consumer_cell("CPU", &g), ("9.5%".to_string(), false));
+        g.cpu = partial(9.5);
+        assert_eq!(consumer_cell("CPU", &g), ("\u{2265} 9.5%".to_string(), false));
+        g.cpu = Total::of(None);
+        assert_eq!(consumer_cell("CPU", &g), dash);
+        assert_eq!(consumer_cell("Memory", &g), ("2.0 KB".to_string(), false));
+        g.memory = partial(2048.0);
+        assert_eq!(consumer_cell("Memory", &g), ("\u{2265} 2.0 KB".to_string(), false));
+        g.memory = Total::of(None);
+        assert_eq!(consumer_cell("Memory", &g), dash);
+        g.io_bps = bytes(0.99);
+        assert_eq!(consumer_cell("Disk", &g), dash, "below 1 B/s");
+        g.io_bps = bytes(1.0);
+        assert_eq!(consumer_cell("Disk", &g), ("1 B/s".to_string(), false));
+        g.io_bps = partial(5.0 * 1024.0 * 1024.0);
+        assert_eq!(consumer_cell("Disk", &g), ("\u{2265} 5.0 MB/s".to_string(), false));
+        g.gpu = bytes(0.04);
+        assert_eq!(consumer_cell("GPU", &g), dash, "below 0.05 %");
+        g.gpu = bytes(0.05);
+        assert_eq!(consumer_cell("GPU", &g), ("0%".to_string(), false), "at 0.05 %: a figure");
+        g.gpu = bytes(37.0);
+        assert_eq!(consumer_cell("GPU", &g), ("37%".to_string(), false));
+        assert_eq!(consumer_cell("Network", &g), dash, "a column the row has no figure for");
+    }
+
+    /// "Where the memory went" counts each app once, keeps the lower-bound mark of a sum, and
+    /// never counts the cache as free.
+    #[test]
+    fn where_the_memory_went() {
+        let groups = [group("small", bytes(100.0), true), group("big", bytes(900.0), true), group("service", bytes(50.0), false), group("unread", partial(20.0), false), group("gone", Total::of(None), true)];
+        let parts = memory_parts(&groups, 300, 1000);
+        let text: Vec<(String, String)> = parts.iter().map(|(l, t)| (l.clone(), t.text(format_bytes))).collect();
+        assert_eq!(
+            text,
+            [
+                ("big".to_string(), "900 B".to_string()),
+                ("Other apps".to_string(), "\u{2265} 100 B".to_string()),
+                (crate::process::os_group().to_string(), "\u{2265} 70 B".to_string()),
+                ("Cache".to_string(), "300 B".to_string()),
+                ("Free".to_string(), "700 B".to_string()),
+            ],
+            "the largest app is not counted again in Other apps; a member without a reading marks the sum"
+        );
+        let cache_over = memory_parts(&groups, 5000, 1000);
+        assert_eq!((cache_over[3].1.value(), cache_over[4].1.value()), (Some(1000.0), Some(0.0)), "cache never above what is available");
+        let huge = memory_parts(&[], 0, u64::MAX);
+        assert_eq!(huge[4].1.value(), Some(u64::MAX as f64));
+        let windowless = memory_parts(&[group("svc", bytes(10.0), false), group("svc2", bytes(4.0), false)], 0, 0);
+        assert_eq!(windowless[0].0, "svc", "the largest app may be one without a window");
+        assert_eq!(windowless[1].1.value(), None, "no other app with a window: no reading, not 0");
+        assert_eq!(windowless[2].1.text(format_bytes), "4 B");
+        let long = memory_parts(&[group("Microsoft Edge WebView2 Runtime", bytes(1.0), true)], 0, 0);
+        assert_eq!(long[0].0.chars().count(), 22);
+        let empty = memory_parts(&[], 0, 0);
+        assert_eq!(empty[0].0, "Largest app");
+        assert_eq!((empty[1].1.value(), empty[2].1.value()), (None, None));
+    }
+
+    /// The status line under a tile says the level, then the time or the free memory.
+    #[test]
+    fn tile_status_lines() {
+        let none = crate::metrics::reading::NONE_TEXT;
+        let t = |level, asleep, value, free, secs| tile_status(level, asleep, value, free, Duration::from_secs(secs));
+        assert_eq!(t(Level::Good, false, "12", "", 0), ("Normal".to_string(), Tone::Faint, false));
+        assert_eq!(t(Level::Good, false, none, "", 0), ("No reading".to_string(), Tone::Faint, false));
+        assert_eq!(t(Level::Good, true, none, "", 0), ("Asleep".to_string(), Tone::Faint, false));
+        assert_eq!(t(Level::Elevated, false, "85", "", 59), ("Elevated \u{b7} 59 s".to_string(), Tone::Warn, false));
+        assert_eq!(t(Level::Elevated, true, "85", "2.0 GB free", 60), ("Elevated \u{b7} 1 min".to_string(), Tone::Warn, false), "asleep and free memory only change other levels");
+        assert_eq!(t(Level::Critical, false, "97", "", 0), ("Critical \u{b7} 0 s".to_string(), Tone::Danger, true));
+        assert_eq!(t(Level::Critical, false, "97", "", 3 * 3600 + 59), ("Critical \u{b7} 180 min".to_string(), Tone::Danger, true));
+        assert_eq!(t(Level::Critical, false, "93", "1.1 GB free", 120), ("Critical \u{b7} 1.1 GB free".to_string(), Tone::Danger, true));
     }
 }
