@@ -66,15 +66,23 @@ fn opt<T>(v: Option<T>, f: impl FnOnce(T) -> String) -> String {
 /// with "0%" ("3D 0%"), dimmed, in the same format as a busy one, never "—" (rules 34 and 42; as
 /// an idle app in the Summary's Top consumers, #307). Whether an engine counts as at work follows
 /// the text shown, so a figure that prints "0%" is never listed as busy. A reading of -0.0 shows
-/// as "0%".
+/// as "0%". Of idle engines with the same figure (all at 0, say) the first in the list is named,
+/// the one the busy case would list first, never the alphabetically last one.
+///
+/// An engine value that is not finite (NaN, infinite) or below 0 is no reading for that engine:
+/// it is left out, never shown as "3D -3%" or "3D NaN%" (rule 33). If no engine is left, the
+/// process has no engine reading ("—"). The readers filter such values already
+/// (`windecode::engine_uses`); this does not rely on it.
 pub fn engines_text(p: &GpuProcessUsage) -> Option<(String, bool)> {
     let pct = |v: f32| format!("{:.0}%", v + 0.0);
     let zero = pct(0.0);
-    let busy: Vec<String> = p.engines.iter().filter(|e| pct(e.1) != zero).map(|(e, v)| format!("{e} {}", pct(*v))).collect();
+    let read = || p.engines.iter().filter(|e| e.1.is_finite() && e.1 >= 0.0);
+    let busy: Vec<String> = read().filter(|e| pct(e.1) != zero).map(|(e, v)| format!("{e} {}", pct(*v))).collect();
     if !busy.is_empty() {
         return Some((busy.join(" \u{b7} "), false));
     }
-    p.engines.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|(e, v)| (format!("{e} {}", pct(*v)), true))
+    // The busiest; on a tie the first (`reduce` keeps the earlier of equal ones).
+    read().reduce(|best, e| if e.1 > best.1 { e } else { best }).map(|(e, v)| (format!("{e} {}", pct(*v)), true))
 }
 
 /// The order of two GPUs in the overview by column `col` (1 utilisation, 2 the memory in use the
@@ -137,8 +145,22 @@ struct Line<'a> {
 
 /// The order of two process lines by column `col`. Memory in use and engines without a reading
 /// come after every figure in both directions (rule 48; `desc` as for [`overview_order`]);
-/// engines with a reading sort by their text.
+/// engines with a reading sort by their text. Lines equal in that column fall back to the name
+/// (case ignored), then the PID, then the GPU's id (one process can use two GPUs), as the
+/// Processes page falls back to the name and PID: a total order, so equal lines (several idle
+/// processes with the same Engines text, say) keep a fixed order whatever order the system
+/// listed them in, and the table does not shuffle between samples (rule 48). The fallback is
+/// reversed with the rest in a descending sort, as on the Processes page.
 fn compare(a: &Line<'_>, b: &Line<'_>, col: usize, desc: bool) -> std::cmp::Ordering {
+    let (ua, ub) = (a.usage, b.usage);
+    compare_column(a, b, col, desc)
+        .then_with(|| table::cmp_str(&a.name, &b.name))
+        .then_with(|| ua.pid.cmp(&ub.pid))
+        .then_with(|| ua.gpu_id.cmp(&ub.gpu_id))
+}
+
+/// The order of two process lines by column `col` alone (see [`compare`]).
+fn compare_column(a: &Line<'_>, b: &Line<'_>, col: usize, desc: bool) -> std::cmp::Ordering {
     let (ua, ub) = (a.usage, b.usage);
     match col {
         0 => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
@@ -278,6 +300,56 @@ mod tests {
         assert_eq!(engines_text(&with(&[("3D", 0.5)])), idle("3D 0%"));
         assert_eq!(engines_text(&with(&[("3D", 0.51)])), busy("3D 1%"));
         assert_eq!(engines_text(&with(&[("3D", 12.0), ("Copy", 0.4)])), busy("3D 12%"), "an idle engine beside a busy one is left out");
+    }
+
+    /// A fully idle process names the busiest engine, and of equal ones the first in the list
+    /// (the one the busy case lists first), not the last.
+    #[test]
+    fn idle_engine_ties_name_the_first() {
+        let with = |e: &[(&str, f32)]| GpuProcessUsage { engines: e.iter().map(|(n, v)| (n.to_string(), *v)).collect(), ..Default::default() };
+        let idle = |t: &str| Some((t.to_string(), true));
+        assert_eq!(engines_text(&with(&[("3D", 0.0), ("Copy", 0.0), ("VideoProcessing", 0.0)])), idle("3D 0%"));
+        assert_eq!(engines_text(&with(&[("3D", 0.1), ("Copy", 0.3), ("VideoProcessing", 0.3)])), idle("Copy 0%"), "the busiest, then the first of equal ones");
+    }
+
+    /// An engine value that is negative or not finite is no reading for that engine: left out,
+    /// never printed; with none left the process has no engine reading (rule 33).
+    #[test]
+    fn bad_engine_values_are_no_reading() {
+        let with = |e: &[(&str, f32)]| GpuProcessUsage { engines: e.iter().map(|(n, v)| (n.to_string(), *v)).collect(), ..Default::default() };
+        assert_eq!(engines_text(&with(&[("3D", -3.0)])), None);
+        assert_eq!(engines_text(&with(&[("3D", f32::NAN), ("Copy", f32::INFINITY), ("Video", f32::NEG_INFINITY)])), None);
+        assert_eq!(engines_text(&with(&[("3D", f32::NAN), ("Copy", 4.0)])), Some(("Copy 4%".to_string(), false)), "the good engine stays");
+        assert_eq!(engines_text(&with(&[("3D", -3.0), ("Copy", 0.2)])), Some(("Copy 0%".to_string(), true)), "idle, the bad one left out");
+        assert_eq!(engines_text(&with(&[("3D", f32::INFINITY), ("Copy", 0.0)])), Some(("Copy 0%".to_string(), true)), "infinite is never the busiest");
+    }
+
+    /// Lines equal in the sorted column keep a fixed order whatever order they came in: name,
+    /// then PID, then GPU, in both directions and every column (rule 48).
+    #[test]
+    fn equal_lines_have_a_fixed_order() {
+        // Several idle processes with the same Engines text and equal figures; names, PIDs and GPUs differ.
+        let rows = [("beta", 30, "g1"), ("Alpha", 20, "g0"), ("alpha", 10, "g0"), ("beta", 30, "g0"), ("gamma", 5, "g1")];
+        let usages: Vec<GpuProcessUsage> = rows
+            .iter()
+            .map(|(_, pid, g)| GpuProcessUsage { pid: *pid, gpu_id: g.to_string(), utilization_pct: 0.0, engines: vec![("3D".into(), 0.0)], dedicated: Some(0), shared: None })
+            .collect();
+        let line = |i: usize| Line { usage: &usages[i], name: rows[i].0.to_string(), gpu: "GPU".to_string(), created: None };
+        let keys = |lines: &[Line<'_>], order: Vec<usize>| order.into_iter().map(|i| (lines[i].usage.pid, lines[i].usage.gpu_id.clone())).collect::<Vec<_>>();
+        let forward: Vec<Line<'_>> = (0..rows.len()).map(line).collect();
+        let backward: Vec<Line<'_>> = (0..rows.len()).rev().map(line).collect();
+        for col in [2, UTILIZATION_COL, 4, 5, 6] {
+            for desc in [false, true] {
+                let state = TableState::sorted_by(col, desc);
+                let (f, b) = (keys(&forward, lines_sorted(&forward, &state)), keys(&backward, lines_sorted(&backward, &state)));
+                assert_eq!(f, b, "column {col} desc {desc}: the input order must not matter");
+                let mut want = vec![(10, "g0".to_string()), (20, "g0".to_string()), (30, "g0".to_string()), (30, "g1".to_string()), (5, "g1".to_string())];
+                if desc {
+                    want.reverse();
+                }
+                assert_eq!(f, want, "column {col} desc {desc}");
+            }
+        }
     }
 
     /// The Engines column lists a process without an engine reading after every process with one
