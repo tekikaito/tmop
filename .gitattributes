@@ -1,2 +1,12 @@
-tests/fixtures/linux/** -text
-tests/fixtures/macos/** -text
+# Text files are stored with LF and checked out with LF on every system.
+* text=auto eol=lf
+
+# Fixtures must stay byte-exact: the decoder tests and the guard test read them.
+tests/fixtures/** -text
+
+# Real binary files.
+*.png binary
+*.gif binary
+*.ico binary
+*.ttf binary
+*.bin binary
