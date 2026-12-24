@@ -56,14 +56,25 @@ fn opt<T>(v: Option<T>, f: impl FnOnce(T) -> String) -> String {
     v.map_or_else(|| DASH.to_string(), f)
 }
 
-/// "3D 85% · Copy 2%": the engines at work, or a dash when all are idle.
-pub fn engines_text(p: &GpuProcessUsage) -> String {
-    let busy: Vec<String> = p.engines.iter().filter(|e| e.1 >= 0.5).map(|(e, v)| format!("{e} {v:.0}%")).collect();
-    if busy.is_empty() {
-        DASH.to_string()
-    } else {
-        busy.join(" \u{b7} ")
+/// The Engines cell of a process and whether it is dimmed, or `None` when the process has no
+/// engine reading at all (only its memory was read): the cell then shows "—" (rule 42) and sorts
+/// after every process with one in both directions (rule 48).
+///
+/// With engine readings, the engines whose figure shows as 1 % or more are listed in the order
+/// given (busiest first), each as "3D 85%", joined by " · ", not dimmed. When every engine shows
+/// as 0 % (all below 0.5 %), the process was read and is idle: the cell shows its busiest engine
+/// with "0%" ("3D 0%"), dimmed, in the same format as a busy one, never "—" (rules 34 and 42; as
+/// an idle app in the Summary's Top consumers, #307). Whether an engine counts as at work follows
+/// the text shown, so a figure that prints "0%" is never listed as busy. A reading of -0.0 shows
+/// as "0%".
+pub fn engines_text(p: &GpuProcessUsage) -> Option<(String, bool)> {
+    let pct = |v: f32| format!("{:.0}%", v + 0.0);
+    let zero = pct(0.0);
+    let busy: Vec<String> = p.engines.iter().filter(|e| pct(e.1) != zero).map(|(e, v)| format!("{e} {}", pct(*v))).collect();
+    if !busy.is_empty() {
+        return Some((busy.join(" \u{b7} "), false));
     }
+    p.engines.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|(e, v)| (format!("{e} {}", pct(*v)), true))
 }
 
 /// The order of two GPUs in the overview by column `col` (1 utilisation, 2 dedicated memory in
@@ -115,8 +126,9 @@ struct Line<'a> {
     created: Option<i64>,
 }
 
-/// The order of two process lines by column `col`. Memory in use without a reading comes after
-/// every figure in both directions (rule 48; `desc` as for [`overview_order`]).
+/// The order of two process lines by column `col`. Memory in use and engines without a reading
+/// come after every figure in both directions (rule 48; `desc` as for [`overview_order`]);
+/// engines with a reading sort by their text.
 fn compare(a: &Line<'_>, b: &Line<'_>, col: usize, desc: bool) -> std::cmp::Ordering {
     let (ua, ub) = (a.usage, b.usage);
     match col {
@@ -124,7 +136,7 @@ fn compare(a: &Line<'_>, b: &Line<'_>, col: usize, desc: bool) -> std::cmp::Orde
         1 => ua.pid.cmp(&ub.pid),
         2 => a.gpu.cmp(&b.gpu),
         UTILIZATION_COL => ua.utilization_pct.total_cmp(&ub.utilization_pct),
-        4 => engines_text(ua).cmp(&engines_text(ub)),
+        4 => table::cmp_opt(engines_text(ua).map(|e| e.0), engines_text(ub).map(|e| e.0), desc, String::cmp),
         5 => table::cmp_opt(ua.dedicated, ub.dedicated, desc, u64::cmp),
         _ => table::cmp_opt(ua.shared, ub.shared, desc, u64::cmp),
     }
@@ -211,15 +223,20 @@ impl App {
         let bytes = |v: Option<u64>| opt(v, |b| format_bytes(b as f64));
         let cell = |i: usize, col: usize| {
             let l = &lines[i];
-            Cell::new(match col {
+            let text = match col {
                 0 => l.name.clone(),
                 1 => l.usage.pid.to_string(),
                 2 => l.gpu.clone(),
                 UTILIZATION_COL => format!("{:.1}%", l.usage.utilization_pct),
-                4 => engines_text(l.usage),
+                4 => match engines_text(l.usage) {
+                    Some((t, true)) => return Cell::new(t).color(pal.text_faint),
+                    Some((t, false)) => t,
+                    None => DASH.to_string(),
+                },
                 5 => bytes(l.usage.dedicated),
                 _ => bytes(l.usage.shared),
-            })
+            };
+            Cell::new(text)
         };
         let key = |i: usize| format!("{}:{}", lines[i].usage.pid, lines[i].usage.gpu_id);
         let (cols, id) = if narrow { (&PROCESS_NARROW, "gpu-processes-narrow") } else { (&PROCESS_COLS, "gpu-processes") };
@@ -235,12 +252,37 @@ impl App {
 mod tests {
     use super::*;
 
+    /// The Engines cell: the engines at work; a read but idle process as its busiest engine at
+    /// "0%", dimmed; "—" (`None`) only without any engine reading (rules 34, 42).
     #[test]
     fn engine_text_lists_those_at_work() {
-        let mut p = GpuProcessUsage { engines: vec![("3D".into(), 85.0), ("Copy".into(), 2.4), ("VideoDecode".into(), 0.1)], ..Default::default() };
-        assert_eq!(engines_text(&p), "3D 85% \u{b7} Copy 2%");
-        p.engines.clear();
-        assert_eq!(engines_text(&p), DASH);
+        let with = |e: &[(&str, f32)]| GpuProcessUsage { engines: e.iter().map(|(n, v)| (n.to_string(), *v)).collect(), ..Default::default() };
+        let busy = |t: &str| Some((t.to_string(), false));
+        let idle = |t: &str| Some((t.to_string(), true));
+        assert_eq!(engines_text(&with(&[("3D", 85.0), ("Copy", 2.4), ("VideoDecode", 0.1)])), busy("3D 85% \u{b7} Copy 2%"));
+        assert_eq!(engines_text(&with(&[])), None, "no engine reading: the dash");
+        // Read and idle: the busiest engine at 0 %, dimmed, never the dash.
+        assert_eq!(engines_text(&with(&[("Copy", 0.1), ("3D", 0.4), ("VideoDecode", 0.0)])), idle("3D 0%"));
+        assert_eq!(engines_text(&with(&[("3D", 0.0)])), idle("3D 0%"), "a reading of 0");
+        assert_eq!(engines_text(&with(&[("3D", -0.0)])), idle("3D 0%"), "-0.0 is 0");
+        // The edge follows the text: 0.5 prints "0%" (idle), just above prints "1%" (at work).
+        assert_eq!(engines_text(&with(&[("3D", 0.5)])), idle("3D 0%"));
+        assert_eq!(engines_text(&with(&[("3D", 0.51)])), busy("3D 1%"));
+        assert_eq!(engines_text(&with(&[("3D", 12.0), ("Copy", 0.4)])), busy("3D 12%"), "an idle engine beside a busy one is left out");
+    }
+
+    /// The Engines column lists a process without an engine reading after every process with one
+    /// (an idle one included) in both directions; the others sort by their text (rule 48).
+    #[test]
+    fn no_engine_reading_sorts_last_both_ways() {
+        // Index: 0 none, 1 "3D 12%", 2 idle "3D 0%", 3 none, 4 "Copy 5%".
+        let usages: Vec<GpuProcessUsage> = [vec![], vec![("3D", 12.0)], vec![("3D", 0.1)], vec![], vec![("Copy", 5.0)]]
+            .into_iter()
+            .map(|e| GpuProcessUsage { engines: e.into_iter().map(|(n, v)| (n.to_string(), v)).collect(), ..Default::default() })
+            .collect();
+        let lines: Vec<Line<'_>> = usages.iter().map(|u| Line { usage: u, name: String::new(), gpu: String::new(), created: None }).collect();
+        assert_eq!(lines_sorted(&lines, &TableState::sorted_by(4, false)), [2, 1, 4, 0, 3]);
+        assert_eq!(lines_sorted(&lines, &TableState::sorted_by(4, true)), [4, 1, 2, 0, 3]);
     }
 
     /// The overview lists a GPU without a reading after every GPU with one (0 included), in every
