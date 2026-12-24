@@ -61,7 +61,7 @@ impl App {
             tiles.push(core);
         }
         let (scheme, schemes) = crate::pro::power::scheme_words();
-        let (value, sub) = scheme_tile(info.as_ref(), schemes);
+        let (value, sub) = scheme_tile(info.as_ref(), error.as_deref(), schemes);
         tiles.push(StatTile::new(scheme, value, sub));
         let (_, tiles_h) = tile_rects(area, tiles.len(), TILE_W);
         // A window too low for the cards scrolls instead of squeezing them to nothing.
@@ -456,17 +456,19 @@ fn counted(n: usize, plural: &str) -> String {
     }
 }
 
-/// The power scheme tile's value and sub line (`schemes` is the plural, "plans"): the active
-/// scheme's name, "—" while there is none (nothing read yet, or the system names none); under it
-/// "N plans installed" with the word in the singular for exactly one ("1 plan installed", #318),
-/// "No plans offered" for an empty list, and "Reading power policy…" while nothing was read.
-///
-/// Recorded fault (#301, not changed here): a read that failed gives no [`PowerInfo`] either,
-/// so after an error the tile keeps saying "Reading power policy…" while the policy card shows
-/// the error.
-fn scheme_tile(info: Option<&PowerInfo>, schemes: &str) -> (String, String) {
+/// The power scheme tile's value and sub line (`schemes` is the plural, "plans"; `error` is the
+/// failed read's error, if any): the active scheme's name, "—" while there is none (nothing read
+/// yet, a failed read, or the system names none); under it "N plans installed" ("1 plan
+/// installed" for exactly one), "No plans offered" for an empty list; where nothing was read,
+/// the error of a failed read, in the policy card's wording ([`policy_card`]), or "Reading power
+/// policy…" while the first read runs (#318).
+fn scheme_tile(info: Option<&PowerInfo>, error: Option<&str>, schemes: &str) -> (String, String) {
     let value = info.map(|i| i.scheme_name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| crate::metrics::reading::NONE_TEXT.into());
-    let sub = info.map(|i| if i.schemes.is_empty() { format!("No {schemes} offered") } else { format!("{} installed", counted(i.schemes.len(), schemes)) }).unwrap_or_else(|| LOADING.into());
+    let sub = match info {
+        Some(i) if i.schemes.is_empty() => format!("No {schemes} offered"),
+        Some(i) => format!("{} installed", counted(i.schemes.len(), schemes)),
+        None => error.unwrap_or(LOADING).to_string(),
+    };
     (value, sub)
 }
 
@@ -744,15 +746,23 @@ mod tests {
         let none = crate::metrics::reading::NONE_TEXT.to_string();
         let plans = |names: &[&str]| names.iter().enumerate().map(|(k, n)| (format!("guid-{k}"), n.to_string(), k == 0)).collect::<Vec<_>>();
         let info = PowerInfo { scheme_name: "Balanced".into(), schemes: plans(&["Balanced", "Quiet"]), ..Default::default() };
-        assert_eq!(scheme_tile(Some(&info), "plans"), ("Balanced".to_string(), "2 plans installed".to_string()));
+        assert_eq!(scheme_tile(Some(&info), None, "plans"), ("Balanced".to_string(), "2 plans installed".to_string()));
         // One scheme is counted, not "none offered" (its wording is a recorded fault, not locked in).
-        let one = |word: &str| scheme_tile(Some(&PowerInfo { schemes: plans(&["Balanced"]), ..info.clone() }), word).1;
+        let one = |word: &str| scheme_tile(Some(&PowerInfo { schemes: plans(&["Balanced"]), ..info.clone() }), None, word).1;
         assert_eq!(one("plans"), "1 plan installed", "one scheme: the singular (#318)");
         assert_eq!(one("modes"), "1 mode installed");
         assert_eq!(one("profiles"), "1 profile installed");
-        assert_eq!(scheme_tile(Some(&PowerInfo { schemes: Vec::new(), ..info.clone() }), "modes"), ("Balanced".to_string(), "No modes offered".to_string()));
-        assert_eq!(scheme_tile(Some(&PowerInfo { scheme_name: String::new(), ..info.clone() }), "plans"), (none.clone(), "2 plans installed".to_string()), "no name: a dash");
-        assert_eq!(scheme_tile(None, "plans"), (none, "Reading power policy\u{2026}".to_string()));
+        assert_eq!(scheme_tile(Some(&PowerInfo { schemes: Vec::new(), ..info.clone() }), None, "modes"), ("Balanced".to_string(), "No modes offered".to_string()));
+        assert_eq!(scheme_tile(Some(&PowerInfo { scheme_name: String::new(), ..info.clone() }), None, "plans"), (none.clone(), "2 plans installed".to_string()), "no name: a dash");
+        assert_eq!(scheme_tile(None, None, "plans"), (none.clone(), "Reading power policy\u{2026}".to_string()), "not read yet: loading");
+        // A failed read (#318): a dash and the error the policy card shows, not the loading text.
+        assert_eq!(scheme_tile(None, Some("pmset failed with exit code 1"), "modes"), (none.clone(), "pmset failed with exit code 1".to_string()));
+        assert_eq!(scheme_tile(None, Some("pmset failed with exit code 1"), "modes").1, match policy_card(None, Some("pmset failed with exit code 1")) {
+            PolicyCard::Text(t) => t,
+            PolicyCard::Table { .. } => unreachable!(),
+        }, "the same words as the policy card");
+        // A result wins over an error left from an earlier read.
+        assert_eq!(scheme_tile(Some(&info), Some("old"), "plans").1, "2 plans installed");
     }
 
     /// "1 plan", "N plans" (#318): the singular for exactly one, the plural for 0 and 2 or more.
