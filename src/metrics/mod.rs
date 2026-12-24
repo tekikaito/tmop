@@ -928,7 +928,7 @@ pub struct Clock<'a> {
 impl<'a> Clock<'a> {
     /// A clock over `times` counting updates of `step` seconds; `None` without either.
     pub fn new(times: &'a VecDeque<Stamp>, step: f32) -> Option<Self> {
-        (step > 0.0 && !times.is_empty()).then(|| Self { times, step: step as f64, per_sec: 1.0 / step as f64 })
+        (step > 0.0 && !times.is_empty()).then_some(Self { times, step: step as f64, per_sec: 1.0 / step as f64 })
     }
 
     /// Whether a series of `n` values pushed along with these stamps can be placed by them. A
