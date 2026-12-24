@@ -575,9 +575,10 @@ fn power_read<'a>(info: Option<&'a PowerInfo>, error: Option<&'a str>) -> PowerR
 /// "Power source" and, where the health is known, "Battery health". A charge the system does not
 /// report is a dash (#243, rule 49). Where nothing was read (not yet, or the read failed) the one
 /// "Power source" tile is "—" with the loading text or the error under it (rule 50), never
-/// "AC" (#318); with a reading but no battery it says "AC" for mains, "Battery" for off mains,
-/// and "—" for a source the system does not report (rule 49: unknown counts as mains only for
-/// the low-power mode), "No battery reported" under it.
+/// "AC" (#318). With a reading but no battery the tile says "Battery" for off mains and "AC"
+/// otherwise, also where the source is not reported: a PC without a battery runs on external
+/// power, and "No battery reported" under it shows what that rests on. "—" is for nothing read.
+/// With a battery and an unknown source the source is "—".
 fn battery_tiles(read: PowerRead<'_>) -> Vec<StatTile> {
     let (battery, ac) = match read {
         PowerRead::NotYet => return vec![StatTile::new("Power source", crate::metrics::reading::NONE_TEXT, LOADING)],
@@ -588,7 +589,7 @@ fn battery_tiles(read: PowerRead<'_>) -> Vec<StatTile> {
         let value = match ac {
             Some(true) => "AC",
             Some(false) => "Battery",
-            None => crate::metrics::reading::NONE_TEXT,
+            None => "AC",
         };
         return vec![StatTile::new("Power source", value, "No battery reported")];
     };
@@ -848,7 +849,7 @@ mod tests {
 
     /// The "Power source" tile per state (#318): before the first reading and after a failed one
     /// a dash with the loading text or the error, never "AC" (rule 50); with a reading the texts
-    /// of #243; a source the system does not report is a dash too (rule 49).
+    /// of #243; with a battery, an unknown source is a dash (rule 49); with none, "AC".
     #[test]
     fn the_power_source_tile_per_state() {
         let one = |r: PowerRead<'_>| {
@@ -862,7 +863,7 @@ mod tests {
         assert_eq!(one(PowerRead::Failed("pmset timed out after 5.0 s")), (none.clone(), "pmset timed out after 5.0 s".to_string()), "read failed: a dash and why");
         assert_eq!(one(read(None, Some(true))), ("AC".to_string(), "No battery reported".to_string()), "mains, no battery");
         assert_eq!(one(read(None, Some(false))), ("Battery".to_string(), "No battery reported".to_string()));
-        assert_eq!(one(read(None, None)), (none, "No battery reported".to_string()), "unknown source: no claim of mains");
+        assert_eq!(one(read(None, None)), ("AC".to_string(), "No battery reported".to_string()), "no battery, source not reported: AC (external power)");
         let b = Battery { percent: Some(82), charging: true, rate_mw: Some(41_200), remaining_mwh: Some(40_000), full_mwh: Some(50_000), ..Default::default() };
         let on_mains = battery_tiles(read(Some(&b), Some(true)));
         assert_eq!(labels(&on_mains), ["Battery", "Power source"]);
