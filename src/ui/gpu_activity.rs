@@ -77,8 +77,9 @@ pub fn engines_text(p: &GpuProcessUsage) -> Option<(String, bool)> {
     p.engines.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|(e, v)| (format!("{e} {}", pct(*v)), true))
 }
 
-/// The order of two GPUs in the overview by column `col` (1 utilisation, 2 dedicated memory in
-/// use, 3 temperature, 4 power, 5 clock, else the name, case ignored). `TableState::sort` uses it
+/// The order of two GPUs in the overview by column `col` (1 utilisation, 2 the memory in use the
+/// cell shows ([`overview_memory_used`]), 3 temperature, 4 power, 5 clock, else the name, case
+/// ignored). `TableState::sort` uses it
 /// as it is for an ascending sort (`desc` false) and reverses it for a descending one (`desc`
 /// true), so a GPU without a reading compares above every reading, a reading of 0 included, in an
 /// ascending sort and below every reading in a descending one: after the reversal it is last
@@ -86,7 +87,7 @@ pub fn engines_text(p: &GpuProcessUsage) -> Option<(String, bool)> {
 fn overview_order(a: &GpuAdapter, b: &GpuAdapter, col: usize, desc: bool) -> std::cmp::Ordering {
     match col {
         1 => table::cmp_opt(a.utilization_pct, b.utilization_pct, desc, f32::total_cmp),
-        2 => table::cmp_opt(a.dedicated_used, b.dedicated_used, desc, u64::cmp),
+        2 => table::cmp_opt(overview_memory_used(a), overview_memory_used(b), desc, u64::cmp),
         3 => table::cmp_opt(a.temperature_c, b.temperature_c, desc, f32::total_cmp),
         4 => table::cmp_opt(a.power_w, b.power_w, desc, f32::total_cmp),
         5 => table::cmp_opt(a.clock_mhz, b.clock_mhz, desc, u32::cmp),
@@ -102,18 +103,26 @@ fn overview_sorted(adapters: &[GpuAdapter], state: &TableState) -> Vec<usize> {
     order
 }
 
-/// The overview's memory cell. Unified memory (Apple Silicon) is the unified memory in use, never
-/// a dedicated figure (rule 43); otherwise the dedicated memory in use, "used / total" where both
-/// are known and the table is wide, and a dash without a reading, never "0 B" (rule 42).
-fn overview_memory(a: &GpuAdapter, narrow: bool) -> String {
+/// The memory in use the overview's memory column shows for a GPU, and sorts it by: for unified
+/// memory (Apple Silicon) the unified memory in use (the shared figure, never a dedicated one,
+/// rule 43), otherwise the dedicated memory in use; `None` without a reading (rule 42). The cell
+/// ([`overview_memory`]) and the sort ([`overview_order`]) both take it from here, so the column
+/// sorts by the figure it shows.
+fn overview_memory_used(a: &GpuAdapter) -> Option<u64> {
     if a.unified {
-        return opt(a.shared_used, |u| format_bytes(u as f64));
+        a.shared_used
+    } else {
+        a.dedicated_used
     }
-    if narrow {
-        return opt(a.dedicated_used, |u| format_bytes(u as f64));
-    }
-    match (a.dedicated_used, a.dedicated_total) {
-        (Some(u), Some(t)) => format!("{} / {}", format_bytes(u as f64), format_bytes(t as f64)),
+}
+
+/// The overview's memory cell: the memory in use of [`overview_memory_used`], "used / total"
+/// where the GPU is not unified, both are known and the table is wide, and a dash without a
+/// reading, never "0 B" (rule 42).
+fn overview_memory(a: &GpuAdapter, narrow: bool) -> String {
+    let used = overview_memory_used(a);
+    match (used, a.dedicated_total) {
+        (Some(u), Some(t)) if !a.unified && !narrow => format!("{} / {}", format_bytes(u as f64), format_bytes(t as f64)),
         (u, _) => opt(u, |u| format_bytes(u as f64)),
     }
 }
@@ -352,6 +361,23 @@ mod tests {
         assert_eq!(overview_memory(&u, true), "3.0 GB");
         u.shared_used = None;
         assert_eq!(overview_memory(&u, false), DASH);
+    }
+
+    /// On a GPU with unified memory the memory column shows the unified memory in use and sorts
+    /// by it, not by a dedicated figure the cell does not show; no reading last both ways.
+    #[test]
+    fn unified_memory_sorts_by_what_the_cell_shows() {
+        let gpu = |dedicated: Option<u64>, shared: Option<u64>| GpuAdapter { unified: true, dedicated_used: dedicated, shared_used: shared, ..Default::default() };
+        // Index: 0 shows 3, 1 shows 1, 2 no reading (a dedicated figure alone), 3 shows 2.
+        let gpus = [gpu(Some(1), Some(3)), gpu(Some(9), Some(1)), gpu(Some(5), None), gpu(None, Some(2))];
+        assert_eq!(gpus.iter().map(overview_memory_used).collect::<Vec<_>>(), [Some(3), Some(1), None, Some(2)]);
+        assert_eq!(gpus.iter().map(|g| overview_memory(g, false)).collect::<Vec<_>>(), ["3 B", "1 B", DASH, "2 B"]);
+        assert_eq!(overview_sorted(&gpus, &TableState::sorted_by(2, false)), [1, 3, 0, 2]);
+        assert_eq!(overview_sorted(&gpus, &TableState::sorted_by(2, true)), [0, 3, 1, 2]);
+        // Not unified: the dedicated figure, as the cell shows it.
+        let plain: Vec<GpuAdapter> = gpus.iter().map(|g| GpuAdapter { unified: false, ..g.clone() }).collect();
+        assert_eq!(overview_sorted(&plain, &TableState::sorted_by(2, false)), [0, 2, 1, 3]);
+        assert_eq!(overview_sorted(&plain, &TableState::sorted_by(2, true)), [1, 2, 0, 3]);
     }
 
     /// In the process table memory in use without a reading comes after every figure (0
