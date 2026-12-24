@@ -488,9 +488,7 @@ impl App {
                 let (ph, hover) = plot(ui, &pc, "cpu", ix, cy, gw, 200.0, 36.0, &percent_labels(), &lines, &readout);
                 if figure {
                     let temp = s.thermal.cpu.as_ref().map(|c| c.1).or_else(|| s.thermal.board_max_c()).map(|t| self.temp(t)).unwrap_or_else(|| NONE_TEXT.to_string());
-                    let ghz = s.cpu.clock().value().map(|m| format!(" \u{b7} {}", ghz(m))).unwrap_or_default();
-                    let l3 = if det.l3 > 0 { format!(" \u{b7} L3 {}", format_bytes(det.l3 as f64)) } else { String::new() };
-                    let die = format!("{}C / {}T{ghz}{l3}", det.cores, threads);
+                    let die = cores_figure(det.cores, threads, s.cpu.clock().value(), det.l3);
                     let ghz_of = |m: Option<u32>| m.map(|m| format!("{:.2} GHz", m as f32 / 1000.0)).unwrap_or_else(|| NONE_TEXT.to_string());
                     let substrate = format!("base {} \u{b7} boost {}", ghz_of(s.cpu.base_mhz), ghz_of(s.cpu.boost_mhz));
                     let socket = format!("{} socket{}", det.sockets.max(1), if det.sockets.max(1) == 1 { "" } else { "s" });
@@ -1089,12 +1087,12 @@ impl App {
         let p = ui.painter().clone();
         let s = fd.snap;
         // Until the details are read (and for a figure the system does not give), each is the
-        // dash: no CPU has 0 cores, 0 bytes of cache or 0 logical processors (#243, rule 50).
+        // dash: no CPU has 0 cores or 0 logical processors (#243, rule 50). A cache level the
+        // system lists none of says so ("None", #313: `cache_text`).
         let loaded = self.pro.cpu_details.is_some();
         let det = self.pro.cpu_details.clone().unwrap_or_default();
         let yes_no = |b: Option<bool>| b.map(|v| if v { "Yes" } else { "No" }.to_string()).unwrap_or_else(|| NONE_TEXT.into());
         let count = |n: u64| if n == 0 { NONE_TEXT.to_string() } else { n.to_string() };
-        let cache = |n: u64| if n == 0 { NONE_TEXT.to_string() } else { format_bytes(n as f64) };
         let plan = self.pro.power.ok().map(|i| i.scheme_name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| NONE_TEXT.into());
         let speed = |m: Option<u32>| Reading::measured(m).text(ghz);
         // The base and boost clocks are facts of their own: shown where known even without a live
@@ -1115,9 +1113,9 @@ impl App {
             ("Logical processors", count(s.cpu.logical_count as u64)),
             ("Virtual machine", yes_no(loaded.then_some(det.virtual_machine))),
             ("Virtualization", det.virtualization.map(|v| if v { "Enabled" } else { "Disabled" }.to_string()).unwrap_or_else(|| NONE_TEXT.into())),
-            ("L1 cache", cache(det.l1)),
-            ("L2 cache", cache(det.l2)),
-            ("L3 cache", cache(det.l3)),
+            ("L1 cache", cache_text(det.l1)),
+            ("L2 cache", cache_text(det.l2)),
+            ("L3 cache", cache_text(det.l3)),
         ])
         // Fast Startup is a Windows setting; other OSes report None and get no row.
         .chain((cfg!(windows) || det.fast_startup.is_some()).then(|| ("Fast Startup", yes_no(det.fast_startup))))
@@ -1734,6 +1732,36 @@ fn thermal_axis_labels(fahrenheit: bool) -> [String; 5] {
     })
 }
 
+/// A CPU details fact for one cache level (#313): a size as itself ("32 MB"), a level the system
+/// answered for and lists none of as [`CACHE_NONE`] (a processor without L3 is real, so this is
+/// the system's own answer, not a missing reading: rule 50), and no reading as the dash, never
+/// "0 B" (rules 33, 50). Before the details are read every level is no reading.
+fn cache_text(c: crate::pro::inventory::CacheSize) -> String {
+    use crate::pro::inventory::CacheSize;
+    match c {
+        CacheSize::Bytes(n) => format_bytes(n as f64),
+        CacheSize::HasNone => CACHE_NONE.to_string(),
+        CacheSize::NoReading => NONE_TEXT.to_string(),
+    }
+}
+
+/// The word for a cache level the processor has none of (as the Disk delete dialog's "None").
+const CACHE_NONE: &str = "None";
+
+/// The "Cores" figure beside the CPU graph: "8C / 16T", then the live clock and the L3 size where
+/// they are readings ("8C / 16T · 4.20 GHz · L3 32 MB"). Until both the cores and the threads are
+/// readings (0 means not read: the details are not read yet, or their read failed; no CPU has 0
+/// cores or threads) the figure is the dash, never "0C / 16T" (rules 33, 51). An L3 that is "has
+/// none" or no reading adds nothing (the CPU details say which).
+fn cores_figure(cores: usize, threads: usize, clock_mhz: Option<u32>, l3: crate::pro::inventory::CacheSize) -> String {
+    if cores == 0 || threads == 0 {
+        return NONE_TEXT.to_string();
+    }
+    let clock = clock_mhz.map(|m| format!(" \u{b7} {}", ghz(m))).unwrap_or_default();
+    let l3 = l3.bytes().map(|b| format!(" \u{b7} L3 {}", format_bytes(b as f64))).unwrap_or_default();
+    format!("{cores}C / {threads}T{clock}{l3}")
+}
+
 /// The Performance page's memory bar: in use, cache and free as readings (none where they were
 /// not read, never "0 B": [`crate::metrics::MemorySample::cache_and_free`], #306) and the bar's
 /// weights against physical memory ([`widgets::BarFill`]): empty without a reading of it, the
@@ -2144,6 +2172,33 @@ mod tests {
         assert_eq!(8 / default, 1, "the hard faults start the second row");
         assert_eq!(wide, 9, "one row");
         assert_eq!((cell.left(), cell.top()), (dl_cell(0.0, 0.0, card(1320.0), default, 7).right() + 12.0, 62.0));
+    }
+
+    /// A cache level in the CPU details (#313): a size as itself, "None" for a level the system
+    /// lists none of, the dash for no reading, never "0 B".
+    #[test]
+    fn cache_facts_tell_none_from_no_reading() {
+        use crate::pro::inventory::CacheSize;
+        assert_eq!(cache_text(CacheSize::Bytes(32 << 20)), "32.0 MB");
+        assert_eq!(cache_text(CacheSize::Bytes(48 << 10)), format_bytes((48u64 << 10) as f64));
+        assert_eq!(cache_text(CacheSize::HasNone), "None");
+        assert_eq!(cache_text(CacheSize::NoReading), NONE_TEXT);
+        assert_eq!(cache_text(crate::pro::inventory::CpuDetails::default().l3), NONE_TEXT, "before the details are read");
+    }
+
+    /// The "Cores" figure beside the CPU graph (#313): the dash until both cores and threads are
+    /// readings, the clock and the L3 size only where they are readings.
+    #[test]
+    fn cores_figure_waits_for_the_details() {
+        use crate::pro::inventory::CacheSize;
+        assert_eq!(cores_figure(0, 16, Some(4200), CacheSize::Bytes(32 << 20)), NONE_TEXT, "details not read yet");
+        assert_eq!(cores_figure(8, 0, Some(4200), CacheSize::Bytes(32 << 20)), NONE_TEXT);
+        assert_eq!(cores_figure(0, 0, None, CacheSize::NoReading), NONE_TEXT);
+        assert_eq!(cores_figure(8, 16, None, CacheSize::NoReading), "8C / 16T");
+        assert_eq!(cores_figure(8, 16, Some(4200), CacheSize::Bytes(32 << 20)), "8C / 16T \u{b7} 4.20 GHz \u{b7} L3 32.0 MB");
+        assert_eq!(cores_figure(8, 16, None, CacheSize::Bytes(32 << 20)), "8C / 16T \u{b7} L3 32.0 MB");
+        assert_eq!(cores_figure(4, 4, Some(2400), CacheSize::HasNone), "4C / 4T \u{b7} 2.40 GHz");
+        assert_eq!(cores_figure(4, 4, Some(2400), CacheSize::NoReading), "4C / 4T \u{b7} 2.40 GHz");
     }
 
     #[test]

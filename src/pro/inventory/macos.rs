@@ -112,7 +112,7 @@ pub fn system_info() -> Result<Sections, String> {
 
 pub fn cpu_details() -> CpuDetails {
     let logical = sysctl_u64("hw.logicalcpu").unwrap_or(0) as usize;
-    let (l1, l2, l3) = parse::mac_caches(&|k| sysctl_u64(k));
+    let [l1, l2, l3] = parse::mac_caches(&|k| sysctl_u64(k));
     CpuDetails {
         sockets: sysctl_u64("hw.packages").unwrap_or(1) as usize,
         cores: sysctl_u64("hw.physicalcpu").map(|c| c as usize).unwrap_or(logical),
