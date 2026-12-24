@@ -97,6 +97,26 @@ pub fn version_text() -> String {
     format!("tmop {}\n", env!("CARGO_PKG_VERSION"))
 }
 
+/// The ids `--page=` accepts, one per page, wrapped to continuation lines of the help text.
+fn page_ids_text() -> String {
+    const INDENT: &str = "                           ";
+    let mut out = String::new();
+    let mut line = String::from("start on one of: ");
+    let ids: Vec<&str> = crate::ui::Page::NAV.iter().chain([&crate::ui::Page::Settings]).map(|p| p.id()).collect();
+    for (i, id) in ids.iter().enumerate() {
+        let piece = if i + 1 < ids.len() { format!("{id}, ") } else { (*id).to_string() };
+        if INDENT.len() + line.len() + piece.trim_end().len() > 90 {
+            out.push_str(line.trim_end());
+            out.push('\n');
+            out.push_str(INDENT);
+            line.clear();
+        }
+        line.push_str(&piece);
+    }
+    out.push_str(&line);
+    out
+}
+
 /// The usage text: only the options meant for users.
 pub fn help_text() -> String {
     format!(
@@ -105,7 +125,8 @@ pub fn help_text() -> String {
 Usage: tmop [options]
 
 Options:
-  --page=<id>              start on summary, performance, processes, docker or settings
+  --page=<id>              {pages}
+                           (an unknown id starts on summary)
   --device=<id>            start on this device of the Performance page
   --disk-root=<path>       start on Disk Space and scan <path>
   --maximized              start with a maximized window
@@ -117,6 +138,13 @@ Options:
   --screenshot=<file.png>  render the window's own frame to a PNG and exit; with
                            --theme=dark|light, --settings-section=<name>, --wait=<s>,
                            --frames=<n> --every=<ms> and --shot-home=<dir>
+  --record[=<folder>]      start the flight recorder at launch; the CSV goes to <folder>,
+                           else to the recording folder of Settings
+  --record-seconds=<s>     with --record: stop after <s> seconds (default: record until
+                           stopped)
+  --bench=<ids>            run benchmarks at launch: all, or a comma-separated list of
+                           cpu-single, cpu-multi, mem-bandwidth, mem-latency, disk-write,
+                           disk-read, disk-random
   --restore-taskmgr        stop opening TMOP in place of Windows Task Manager (Windows)
   --tray, --hidden         start hidden in the notification area when Settings keeps TMOP
                            running there (Windows)
@@ -124,7 +152,8 @@ Options:
   -V, --version            print the version and exit
   -h, --help               print this text and exit
 ",
-        env!("CARGO_PKG_VERSION")
+        env!("CARGO_PKG_VERSION"),
+        pages = page_ids_text()
     )
 }
 
@@ -281,7 +310,25 @@ mod tests {
         for o in ["--dump", "--screenshot=<file.png>", "--version", "--help", "--page=<id>", "--tray", "--hidden", "--exit"] {
             assert!(help.contains(o), "{o}");
         }
+        for o in ["--record[=<folder>]", "--record-seconds=<s>", "--bench=<ids>"] {
+            assert!(help.contains(o), "{o}");
+        }
         assert!(unknown_text("--x").contains("--help"));
+    }
+
+    #[test]
+    fn help_lists_every_page_id_and_bench_id() {
+        use crate::ui::Page;
+        let help = help_text();
+        for page in Page::NAV.iter().chain([&Page::Settings]) {
+            let id = page.id();
+            assert_eq!(Page::from_id(id), *page, "{id} is not accepted by --page");
+            assert!(help.contains(id), "{id} missing from the help");
+        }
+        for t in crate::pro::bench::Test::ALL {
+            assert!(help.contains(t.id()), "{} missing from the help", t.id());
+        }
+        assert!(help.lines().all(|l| l.len() <= 92), "a help line is too wide");
     }
 
     #[test]

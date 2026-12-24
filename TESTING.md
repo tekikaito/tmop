@@ -5,7 +5,7 @@
 - **Pure unit tests.** Small `#[cfg(test)] mod tests` blocks at the bottom of the source file they
   test, for formatting, unit conversion, rate and percentage maths, settings and so on (for
   example `src/alerts.rs`, `src/settings.rs`, `src/metrics/cost.rs`). Most of the suite is this.
-- **Property tests.** Rules that must hold for every input, checked with generated inputs
+- **Property tests.** Rules that must hold for each of many generated inputs, checked
   ([proptest](https://docs.rs/proptest)); see [Property tests](#property-tests) below.
 - **Parser tests on captured output.** The text a system tool or file produces is pasted into the
   test as a string and parsed, so no real system is needed (for example `src/metrics/mac_parse.rs`,
@@ -127,8 +127,11 @@ test time on a laptop, the whole job under 15 minutes). It never gates a pull re
 be started by hand (Actions, Nightly properties, Run workflow) with a seed and a number of cases.
 
 - **Which tests.** `scripts/property-tests.sh` runs every test whose path contains `props::` (the
-  `props` modules: `metrics::props`, `metrics::reading::props`, `ui::graph_map::props`, `ui::health::props`) plus the
-  four property tests that sit in the `tests` module of `alerts.rs`, `pro/recorder.rs` and
+  `props` modules: `metrics::props`, `metrics::reading::props`, `metrics::windecode::props`,
+  `process::windecode::props`, `docker::props`, `ui::graph_map::props`, `ui::health::props`,
+  `ui::processes::props`, `metrics::nvml::props`, `metrics::pawnio::props`,
+  `pro::power::windecode::props`, `pro::drivers::windecode::props`) plus the six property tests
+  that sit in the `tests` module of `alerts.rs`, `docker/backend.rs`, `pro/recorder.rs` and
   `ui/mod.rs` (listed by name in the script). Put a new property test in a module named `props`
   and it is picked up; the script warns when a file with a `proptest!` block is not known to it.
 - **The seed** is printed in a banner at the top of the log and written to the job summary, with
@@ -215,7 +218,7 @@ bytes and a star count that is not there is no reading ("—"), a prune says onl
 stats stream that stalls (the gap rule's lateness) stops being the current value of the table,
 the tiles and the totals; a start or stop of a container already in that state is information; a
 recording is read on a worker with a "Loading" card. The time is passed in (the sample clock's
-seconds), so no test sleeps. The property tests are in `src/docker/props.rs`.
+seconds), so the Docker stats tests do not sleep. The property tests are in `src/docker/props.rs`.
 
 ```sh
 cargo test --locked --lib -- docker:: ui::docker pro::recorder recorder_page   # rules 66-72

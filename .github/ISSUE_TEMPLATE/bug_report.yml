@@ -32,10 +32,10 @@ body:
     id: install
     attributes:
       label: How did you install TMOP?
-      options: [Install command, Downloaded file by hand, Homebrew, AppImage, Built from source, Other]
+      options: [Install command, Downloaded file by hand, Scoop, Homebrew, .deb or .rpm package, AppImage, Nix, Built from source, Other]
   - type: textarea
     id: log
     attributes:
       label: Log or error message
-      description: "If TMOP does not start on Windows, paste %LOCALAPPDATA%\TMOP\startup-error.log."
+      description: 'If TMOP does not start on Windows, paste %LOCALAPPDATA%\TMOP\startup-error.log.'
       render: text

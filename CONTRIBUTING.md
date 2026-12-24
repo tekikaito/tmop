@@ -44,8 +44,8 @@ cargo clippy --locked --all-targets -- -D warnings
   (or, for hardware you do not have, input written from the documentation and marked so), plus
   cut-short and malformed input. Reviewers check for it. See "Reader fixtures" in
   [TESTING.md](TESTING.md).
-- TMOP runs on Windows, Linux and macOS. Where a system can't provide something, TMOP hides it
-  instead of showing zeros; please keep to that.
+- TMOP runs on Windows, Linux and macOS. Where a system can't provide something, TMOP hides it,
+  or shows "—" or "No reading", instead of showing zeros; please keep to that.
 - Wording shown to users is plain, direct English.
 - By contributing you agree that your work is released under the project's
   [GPL-3.0](LICENSE) license.
