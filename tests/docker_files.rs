@@ -8,20 +8,23 @@ use bollard::query_parameters::{
 };
 use bollard::Docker;
 use common::{engine, ensure_image, remove_container, suffix, TEST_IMAGE};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use tmop::docker::files::{self, Entry, Target};
 
-/// Removes test containers, volumes, helper containers created during the test and
+/// Removes test containers, the helper containers of the test's volumes, the volumes and
 /// local temporary paths, even when an assertion fails.
+///
+/// The tests of this file run in parallel on one engine, so a test touches only the helpers
+/// that mount its own volumes. Removing "every helper that appeared since the test began"
+/// killed the helper another test was listing through (#296).
 struct Cleanup {
     handle: tokio::runtime::Handle,
     docker: Docker,
     containers: Vec<String>,
     volumes: Vec<String>,
     paths: Vec<PathBuf>,
-    helpers_before: HashSet<String>,
 }
 
 impl Drop for Cleanup {
@@ -30,9 +33,8 @@ impl Drop for Cleanup {
         for name in &self.containers {
             self.handle.block_on(remove_container(&docker, name));
         }
-        let helpers = self.handle.block_on(helper_ids(&docker));
-        for id in helpers.difference(&self.helpers_before) {
-            self.handle.block_on(remove_container(&docker, id));
+        for id in self.handle.block_on(helpers_of(&docker, &self.volumes)) {
+            self.handle.block_on(remove_container(&docker, &id));
         }
         for name in &self.volumes {
             let opts = RemoveVolumeOptionsBuilder::default().force(true).build();
@@ -44,8 +46,9 @@ impl Drop for Cleanup {
     }
 }
 
-/// Ids of all containers carrying the helper label, running or not.
-async fn helper_ids(docker: &Docker) -> HashSet<String> {
+/// Ids of the containers carrying the helper label, running or not, that mount one of
+/// `volumes`. Helpers of other volumes belong to other tests (or to a TMOP) and are left alone.
+async fn helpers_of(docker: &Docker, volumes: &[String]) -> Vec<String> {
     let mut filters = HashMap::new();
     filters.insert("label".to_string(), vec!["tmop.helper=1".to_string()]);
     let opts = ListContainersOptionsBuilder::default().all(true).filters(&filters).build();
@@ -54,6 +57,7 @@ async fn helper_ids(docker: &Docker) -> HashSet<String> {
         .await
         .unwrap_or_default()
         .into_iter()
+        .filter(|c| volumes.iter().any(|v| files::mounts_volume(c, v)))
         .filter_map(|c| c.id)
         .collect()
 }
@@ -84,7 +88,6 @@ fn container_upload_list_download() {
         containers: vec![name.clone()],
         volumes: Vec::new(),
         paths: vec![base.clone()],
-        helpers_before: rt.block_on(helper_ids(&docker)),
     };
     let _ = &mut cleanup;
 
@@ -142,14 +145,12 @@ fn volume_export_import() {
     let id = suffix();
     let vol = format!("tmop-test-files-vol-{id}");
     let vol2 = format!("tmop-test-files-vol2-{id}");
-    let helpers_before = rt.block_on(helper_ids(&docker));
     let mut cleanup = Cleanup {
         handle: rt.handle().clone(),
         docker: docker.clone(),
         containers: Vec::new(),
         volumes: vec![vol.clone(), vol2.clone()],
         paths: vec![base.clone()],
-        helpers_before: helpers_before.clone(),
     };
 
     rt.block_on(async {
@@ -176,8 +177,8 @@ fn volume_export_import() {
         assert_eq!(find(&entries, "data.txt").size, Some(content.len() as u64));
     });
 
-    // Helper containers created by the run must be gone.
-    let leftover: Vec<String> = rt.block_on(helper_ids(&docker)).difference(&helpers_before).cloned().collect();
+    // Helper containers of the test's volumes must be gone.
+    let leftover = rt.block_on(helpers_of(&docker, &[vol.clone(), vol2.clone()]));
     assert!(leftover.is_empty(), "helper containers left behind: {leftover:?}");
 
     // Remove the volumes now, then check that they are really gone.
@@ -201,7 +202,6 @@ fn volume_removal_is_not_blocked_by_a_helper() {
         containers: Vec::new(),
         volumes: vec![vol.clone()],
         paths: Vec::new(),
-        helpers_before: rt.block_on(helper_ids(&docker)),
     };
 
     rt.block_on(async {
