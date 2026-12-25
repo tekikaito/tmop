@@ -490,6 +490,41 @@ again: `tests/fixtures/README.md`.
 cargo test --locked --lib -- windecode   # the decoders, their fixtures and rule 53
 ```
 
+## Findings (#336)
+
+Findings are short facts about real problems the PC recorded, each with a severity, a source, a
+first and last time and a count (`src/findings/`). Three rules, each written out at the top of its
+file:
+
+- Rule 57, the core (`src/findings/mod.rs`): a source that was not read is "not readable" with the
+  reason, or "not available on this system yet", and has no findings; nothing calls that "no
+  problems" (`Report::summary`, the Findings page's texts). Observations of the same rule about the
+  same subject from the same source are one finding (count saturating, first and last time, the
+  latest data); findings are ordered by severity, then the newest, then rule id and subject, the
+  same for any input order. The text is built by TMOP from the data.
+- Rule 58, the Windows Event Log (`src/findings/eventlog/mod.rs`): channels System and Application,
+  the last 7 days, at most 5000 events each, newest first. Only a provider and event id of the
+  fixed table becomes an observation; each row cites the Microsoft page it was checked against. A
+  channel that cannot be read is not readable with the reason (access denied, not there, any
+  other error, or a read that failed part way). An event whose XML is not what Windows writes is
+  skipped and counted, never a panic (rule 53): cut at every length, not well formed, too large,
+  too deep, hostile entities. The computer name and user id of an event are not kept.
+- Rule 59, the user's folder (`src/findings/privacy.rs`): each finding lists the user-profile
+  folders in its text and data (`C:\Users\<name>` with any drive or device prefix, `/home/<name>`,
+  `/Users/<name>`; not Public or Default), and `redacted_text` replaces every occurrence in any
+  case; where a name cannot be told from what follows, more is replaced, never less.
+
+The decoder and the rules are tested with made-up XML in the shape `EvtRender` writes
+(`src/findings/eventlog/tests.rs`); no event of a real PC is in the repository. On Windows one test
+reads the live log of the last day (`the_live_read_decodes_or_says_why_not`): it checks only that
+every event decodes or the channel says why it is not readable, and prints nothing it read. What
+the Findings page shows (`src/ui/findings_page.rs`: the subtitle, the source lines, the empty text,
+the Summary hero's link, when a read starts, the local times) are pure functions with tests.
+
+```sh
+cargo test --locked --lib -- findings   # rules 57-59 and the Findings page
+```
+
 ## Measuring coverage
 
 CI measures it (`.github/workflows/coverage.yml`): the same tests as `cargo test --locked`, on

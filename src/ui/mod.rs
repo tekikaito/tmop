@@ -16,6 +16,7 @@ pub mod gpu_activity;
 pub mod graph_map;
 pub mod drivers_page;
 pub mod elide;
+pub mod findings_page;
 mod flat_icons;
 pub mod hardware;
 pub mod health;
@@ -83,6 +84,8 @@ pub enum Page {
     Drivers,
     DiskSpace,
     Benchmarks,
+    /// Findings (#336): not in the rail, reached from the Summary hero.
+    Findings,
     Settings,
 }
 
@@ -124,6 +127,7 @@ impl Page {
             "drivers" | "kernel-modules" => Page::Drivers,
             "disk-space" => Page::DiskSpace,
             "benchmarks" => Page::Benchmarks,
+            "findings" => Page::Findings,
             "settings" => Page::Settings,
             _ => Page::Summary,
         }
@@ -167,6 +171,7 @@ impl Page {
             Page::Drivers => "drivers",
             Page::DiskSpace => "disk-space",
             Page::Benchmarks => "benchmarks",
+            Page::Findings => "findings",
             Page::Settings => "settings",
         }
     }
@@ -188,6 +193,7 @@ impl Page {
             Page::Drivers => crate::pro::drivers::DRIVERS_TITLE,
             Page::DiskSpace => "Disk Space",
             Page::Benchmarks => "Benchmarks",
+            Page::Findings => "Findings",
             Page::Settings => "Settings",
         }
     }
@@ -209,6 +215,7 @@ impl Page {
             Page::Drivers => Icon::Driver,
             Page::DiskSpace => Icon::Disk,
             Page::Benchmarks => Icon::Gauge,
+            Page::Findings => Icon::Alert,
             Page::Settings => Icon::Gear,
         }
     }
@@ -231,6 +238,7 @@ impl Page {
             Page::Drivers => crate::pro::drivers::DRIVERS_RAIL,
             Page::DiskSpace => "Disk",
             Page::Benchmarks => "Bench",
+            Page::Findings => "Findings",
             Page::Settings => "Settings",
         }
     }
@@ -1702,6 +1710,7 @@ impl App {
                 Page::Drivers => self.drivers_page(ui, &fd),
                 Page::DiskSpace => self.diskspace_page(ui, &fd),
                 Page::Docker => self.docker_page(ui, &fd),
+                Page::Findings => self.findings_page(ui, &fd),
             });
             self.confirm_dialog(ctx, &pal);
             self.dump_dialog(ctx, &pal);

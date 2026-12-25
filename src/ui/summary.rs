@@ -61,6 +61,8 @@ enum Go {
     End(usize),
     ToggleExplain,
     Dismiss,
+    /// Open the Findings page (#336).
+    Findings,
 }
 
 /// Everything the sections need to know about the verdict.
@@ -166,6 +168,7 @@ impl App {
                 }
             }
             Go::ToggleExplain => self.summary.explain = !self.summary.explain,
+            Go::Findings => self.page = Page::Findings,
             Go::Dismiss => {
                 self.summary.dismissed_until = Some(now + DISMISS);
                 self.summary.explain = false;
@@ -249,7 +252,19 @@ impl App {
         let tx = rect.left() + pad_x + ring + 36.0;
         let mut ty = rect.top() + pad_y + (main_h - text_h) / 2.0;
         let label_text = if v.pressure { "SYSTEM HEALTH \u{b7} PRESSURE" } else { "SYSTEM HEALTH" };
-        widgets::tracked_text(&p, pos2(tx, ty), Align2::LEFT_TOP, label_text, theme::ui(11.0), pal.text_faint, 0.16);
+        let label_r = widgets::tracked_text(&p, pos2(tx, ty), Align2::LEFT_TOP, label_text, theme::ui(11.0), pal.text_faint, 0.16);
+        // The recorded problems (#336), at the top right: a link to the Findings page.
+        let link = super::findings_page::summary_link(self.pro.findings.ok(), self.pro.findings.is_loading());
+        let link_w = (widgets::text_width(&p, &link, theme::ui(12.0)) + 4.0).min(rect.right() - pad_x - label_r.right() - 24.0);
+        if link_w > 60.0 {
+            let hit = Rect::from_min_size(pos2(rect.right() - pad_x - link_w, rect.top() + 12.0), vec2(link_w, 20.0));
+            let resp = ui.interact(hit, ui.scope_id().with("findings-link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Problems Windows recorded: disk and file system errors, crashes, unexpected shutdowns");
+            let color = if resp.hovered() { lighten(st.info, 0.25) } else { st.info };
+            widgets::text_fit(&p, pos2(hit.right(), hit.center().y), Align2::RIGHT_CENTER, &link, theme::ui(12.0), color, link_w);
+            if resp.clicked() {
+                *go = Some(Go::Findings);
+            }
+        }
         ty += 14.0 + 8.0;
         p.galley(pos2(tx, ty), h1.clone(), pal.text);
         ty += h1.size().y + 12.0;

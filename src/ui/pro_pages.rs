@@ -73,6 +73,8 @@ pub struct ProState {
     pub rec_limit: usize,
     pub inv: super::inventory_pages::InventoryState,
     pub cpu_details: Option<crate::pro::inventory::CpuDetails>,
+    /// The Findings page's read (#336), shared with the Summary hero's link.
+    pub findings: Loader<crate::findings::Report>,
 }
 
 /// (scan generation, folder, sort column, ascending) a sorted listing was built for.

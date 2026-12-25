@@ -88,6 +88,8 @@ features = [
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Kernel",
     "Win32_System_Diagnostics_Etw",
+    # EvtQuery, EvtNext, EvtRender: the Event Log source of the findings (#336).
+    "Win32_System_EventLog",
     "Win32_Networking_WinHttp",
     "Win32_Security_Authorization",
     "Win32_System_Environment",

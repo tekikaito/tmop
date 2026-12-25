@@ -5,6 +5,7 @@ pub mod cli;
 pub mod docker;
 pub mod dump;
 pub mod engine;
+pub mod findings;
 pub mod fonts;
 pub mod icon;
 pub mod launch;
