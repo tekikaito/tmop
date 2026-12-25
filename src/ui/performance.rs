@@ -488,12 +488,10 @@ impl App {
                 let (ph, hover) = plot(ui, &pc, "cpu", ix, cy, gw, 200.0, 36.0, &percent_labels(), &lines, &readout);
                 if figure {
                     let temp = s.thermal.cpu.as_ref().map(|c| c.1).or_else(|| s.thermal.board_max_c()).map(|t| self.temp(t)).unwrap_or_else(|| NONE_TEXT.to_string());
-                    let ghz = s.cpu.clock().value().map(|m| format!(" \u{b7} {}", ghz(m))).unwrap_or_default();
-                    let l3 = if det.l3 > 0 { format!(" \u{b7} L3 {}", format_bytes(det.l3 as f64)) } else { String::new() };
-                    let die = format!("{}C / {}T{ghz}{l3}", det.cores, threads);
+                    let die = cores_figure(det.cores, threads, s.cpu.clock().value(), det.l3);
                     let ghz_of = |m: Option<u32>| m.map(|m| format!("{:.2} GHz", m as f32 / 1000.0)).unwrap_or_else(|| NONE_TEXT.to_string());
                     let substrate = format!("base {} \u{b7} boost {}", ghz_of(s.cpu.base_mhz), ghz_of(s.cpu.boost_mhz));
-                    let socket = format!("{} socket{}", det.sockets.max(1), if det.sockets.max(1) == 1 { "" } else { "s" });
+                    let socket = sockets_figure(det.sockets);
                     figure_at(&p, &pal, Exploded::Cpu, ix + gw, cy, 200.0, &[("Temperature", temp), ("Cores", die), ("Clock speed", substrate), ("Sockets", socket)]);
                 }
                 cy += ph + 10.0;
@@ -535,6 +533,8 @@ impl App {
                     facts.push(("Committed".to_string(), format!("{} / {}", format_bytes(u as f64), format_bytes(l as f64))));
                 }
                 facts.push(("Cached".to_string(), bytes(s.memory.cached_bytes())));
+                // The cache as read can be larger than the cache stretch of the bar above: say why.
+                let cached_at = cache_note_needed(&s.memory).then_some(facts.len() - 1);
                 if let Some(mhz) = crate::pro::smbios::memory_speed_mhz() {
                     facts.push(("Speed".to_string(), crate::pro::smbios::format_speed(mhz)));
                 }
@@ -554,6 +554,10 @@ impl App {
                 if let Some((i, about)) = pages {
                     let cell = dl_cell(ix, cy, iw, dl_layout(&p, iw, &facts), i);
                     ui.interact(cell, ui.scope_id().with("pages-read-about"), Sense::hover()).on_hover_text(about);
+                }
+                if let Some(i) = cached_at {
+                    let cell = dl_cell(ix, cy, iw, dl_layout(&p, iw, &facts), i);
+                    ui.interact(cell, ui.scope_id().with("cached-about"), Sense::hover()).on_hover_text(CACHE_NOTE);
                 }
                 cy += dl(&p, &pal, ix, cy, iw, &facts);
             }
@@ -1089,12 +1093,12 @@ impl App {
         let p = ui.painter().clone();
         let s = fd.snap;
         // Until the details are read (and for a figure the system does not give), each is the
-        // dash: no CPU has 0 cores, 0 bytes of cache or 0 logical processors (#243, rule 50).
+        // dash: no CPU has 0 cores or 0 logical processors (#243, rule 50). A cache level the
+        // system lists none of says so ("None", #313: `cache_text`).
         let loaded = self.pro.cpu_details.is_some();
         let det = self.pro.cpu_details.clone().unwrap_or_default();
         let yes_no = |b: Option<bool>| b.map(|v| if v { "Yes" } else { "No" }.to_string()).unwrap_or_else(|| NONE_TEXT.into());
         let count = |n: u64| if n == 0 { NONE_TEXT.to_string() } else { n.to_string() };
-        let cache = |n: u64| if n == 0 { NONE_TEXT.to_string() } else { format_bytes(n as f64) };
         let plan = self.pro.power.ok().map(|i| i.scheme_name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| NONE_TEXT.into());
         let speed = |m: Option<u32>| Reading::measured(m).text(ghz);
         // The base and boost clocks are facts of their own: shown where known even without a live
@@ -1110,14 +1114,14 @@ impl App {
             .chain([
             ("Kernel time", s.cpu.kernel().text(|v| format!("{v:.1}%"))),
             (crate::pro::power::scheme_words().0, plan),
-            ("Sockets", if loaded { det.sockets.max(1).to_string() } else { NONE_TEXT.to_string() }),
+            ("Sockets", count(det.sockets as u64)),
             ("Physical cores", count(det.cores as u64)),
             ("Logical processors", count(s.cpu.logical_count as u64)),
             ("Virtual machine", yes_no(loaded.then_some(det.virtual_machine))),
             ("Virtualization", det.virtualization.map(|v| if v { "Enabled" } else { "Disabled" }.to_string()).unwrap_or_else(|| NONE_TEXT.into())),
-            ("L1 cache", cache(det.l1)),
-            ("L2 cache", cache(det.l2)),
-            ("L3 cache", cache(det.l3)),
+            ("L1 cache", cache_text(det.l1)),
+            ("L2 cache", cache_text(det.l2)),
+            ("L3 cache", cache_text(det.l3)),
         ])
         // Fast Startup is a Windows setting; other OSes report None and get no row.
         .chain((cfg!(windows) || det.fast_startup.is_some()).then(|| ("Fast Startup", yes_no(det.fast_startup))))
@@ -1734,6 +1738,74 @@ fn thermal_axis_labels(fahrenheit: bool) -> [String; 5] {
     })
 }
 
+/// A CPU details fact for one cache level (#313), per [`crate::pro::inventory::CacheSize`]:
+/// * a size as itself ("32.0 MB");
+/// * known to have none (Apple silicon's L3) as [`CACHE_NONE`] ("None"): the processor has no
+///   such cache, the system's own answer and not a missing reading (rule 50);
+/// * none in the system's list (Windows, Linux) as [`CACHE_NONE_LISTED`] ("None listed"): the
+///   list has no such cache, which does not prove the processor has none (a hypervisor or an ARM
+///   kernel can leave a level out), so the text says only what the list holds;
+/// * no reading as the dash, never "0 B" (rules 33, 50). Before the details are read every level
+///   is no reading.
+fn cache_text(c: crate::pro::inventory::CacheSize) -> String {
+    use crate::pro::inventory::CacheSize;
+    match c {
+        CacheSize::Bytes(n) => format_bytes(n as f64),
+        CacheSize::KnownNone => CACHE_NONE.to_string(),
+        CacheSize::NoneListed => CACHE_NONE_LISTED.to_string(),
+        CacheSize::NoReading => NONE_TEXT.to_string(),
+    }
+}
+
+/// The word for a cache level the processor is known to have none of (as the Disk delete
+/// dialog's "None").
+const CACHE_NONE: &str = "None";
+/// The words for a cache level the system's list of caches has no entry of.
+const CACHE_NONE_LISTED: &str = "None listed";
+
+/// The "Cores" figure beside the CPU graph: "8C / 16T", then the live clock and the L3 size where
+/// they are readings ("8C / 16T · 4.20 GHz · L3 32.0 MB"). Each part stands for itself (rule 34):
+/// cores or threads without a reading (0: the details are not read yet or their read failed; no
+/// CPU has 0 cores or threads) show the dash in their place ("— / 16T · 4.20 GHz"), never "0C",
+/// and do not hide the parts that were read (rules 33, 51). An L3 that is "none" of either kind
+/// or no reading adds nothing (the CPU details say which). With every part read the text is
+/// exactly the one before #313.
+fn cores_figure(cores: usize, threads: usize, clock_mhz: Option<u32>, l3: crate::pro::inventory::CacheSize) -> String {
+    let part = |n: usize, unit: &str| if n == 0 { NONE_TEXT.to_string() } else { format!("{n}{unit}") };
+    let clock = clock_mhz.map(|m| format!(" \u{b7} {}", ghz(m))).unwrap_or_default();
+    let l3 = l3.bytes().map(|b| format!(" \u{b7} L3 {}", format_bytes(b as f64))).unwrap_or_default();
+    format!("{} / {}{clock}{l3}", part(cores, "C"), part(threads, "T"))
+}
+
+/// The "Sockets" figure beside the CPU graph: "1 socket", "2 sockets"; the dash without a reading
+/// (0: the details are not read yet or their read failed; no machine has 0 sockets), never a
+/// guessed "1 socket" (rules 33, 34).
+fn sockets_figure(sockets: usize) -> String {
+    match sockets {
+        0 => NONE_TEXT.to_string(),
+        1 => "1 socket".to_string(),
+        n => format!("{n} sockets"),
+    }
+}
+
+/// The hover text of the "Cached" fact when the cache as read is larger than the cache part of
+/// the memory bar ([`cache_note_needed`]).
+const CACHE_NOTE: &str = "The cache as the system reports it. Part of it is memory in use, so it can be larger than the cached part of the bar.";
+
+/// Whether the Memory card's "Cached" fact needs [`CACHE_NOTE`] (#313). The fact (and the figure
+/// beside the graph) shows the cache as read (`cached_bytes`); the bar and its legend show it
+/// capped at the available memory (`cache_and_free`, [`memory_split`]). On Windows and Linux the
+/// cache as read can include memory in use, so it can be larger. Rule: the note is there exactly
+/// when both are readings and they differ; never when they are equal, never without a reading of
+/// the cache, and never when the available memory has no reading (the bar then shows the cache as
+/// read, so the two agree).
+fn cache_note_needed(m: &crate::metrics::MemorySample) -> bool {
+    match (m.cached_bytes().value(), m.cache_and_free().0.value()) {
+        (Some(read), Some(shown)) => read != shown,
+        _ => false,
+    }
+}
+
 /// The Performance page's memory bar: in use, cache and free as readings (none where they were
 /// not read, never "0 B": [`crate::metrics::MemorySample::cache_and_free`], #306) and the bar's
 /// weights against physical memory ([`widgets::BarFill`]): empty without a reading of it, the
@@ -2144,6 +2216,71 @@ mod tests {
         assert_eq!(8 / default, 1, "the hard faults start the second row");
         assert_eq!(wide, 9, "one row");
         assert_eq!((cell.left(), cell.top()), (dl_cell(0.0, 0.0, card(1320.0), default, 7).right() + 12.0, 62.0));
+    }
+
+    /// The "Cached" fact's hover text (#313): only when the cache as read is larger than the
+    /// cache part of the bar.
+    #[test]
+    fn cache_note_only_when_the_bar_shows_less() {
+        use crate::metrics::MemorySample;
+        const GB: u64 = 1 << 30;
+        let m = |cached: Option<u64>, available: u64, used_pct: Option<f32>| MemorySample { total: 16 * GB, available, used_pct, cached, ..Default::default() };
+        // Larger than available: the bar shows 4 GB, the fact 7 GB.
+        let larger = m(Some(7 * GB), 4 * GB, Some(75.0));
+        assert!(cache_note_needed(&larger));
+        let ([_, bar, _], _) = memory_split(&larger);
+        assert_eq!((larger.cached_bytes().value(), bar.value()), (Some(7 * GB), Some(4 * GB)));
+        assert!(cache_note_needed(&m(Some(4 * GB + 1), 4 * GB, Some(75.0))), "one byte larger");
+        // Equal or smaller: the bar shows the cache as read.
+        assert!(!cache_note_needed(&m(Some(4 * GB), 4 * GB, Some(75.0))), "equal");
+        assert!(!cache_note_needed(&m(Some(3 * GB), 4 * GB, Some(75.0))), "smaller");
+        assert!(!cache_note_needed(&m(Some(0), 4 * GB, Some(75.0))), "a read 0");
+        // No reading of the cache, of the available memory, or of either.
+        assert!(!cache_note_needed(&m(None, 4 * GB, Some(75.0))), "no cache reading");
+        assert!(!cache_note_needed(&m(Some(7 * GB), 4 * GB, None)), "no reading of available memory");
+        assert!(!cache_note_needed(&m(None, 4 * GB, None)), "neither");
+        assert!(!cache_note_needed(&MemorySample::default()), "the placeholder");
+    }
+
+    /// A cache level in the CPU details (#313): a size as itself, "None" for a level the system
+    /// lists none of, the dash for no reading, never "0 B".
+    #[test]
+    fn cache_facts_tell_none_from_no_reading() {
+        use crate::pro::inventory::CacheSize;
+        assert_eq!(cache_text(CacheSize::Bytes(32 << 20)), "32.0 MB");
+        assert_eq!(cache_text(CacheSize::Bytes(48 << 10)), format_bytes((48u64 << 10) as f64));
+        assert_eq!(cache_text(CacheSize::KnownNone), "None");
+        assert_eq!(cache_text(CacheSize::NoneListed), "None listed");
+        assert_eq!(cache_text(CacheSize::NoReading), NONE_TEXT);
+        assert_eq!(cache_text(crate::pro::inventory::CpuDetails::default().l3), NONE_TEXT, "before the details are read");
+    }
+
+    /// The "Cores" figure beside the CPU graph (#313): the dash in place of cores or threads
+    /// without a reading, the parts that were read kept (rule 34); the clock and the L3 size only
+    /// where they are readings.
+    #[test]
+    fn cores_figure_waits_for_the_details() {
+        use crate::pro::inventory::CacheSize;
+        assert_eq!(cores_figure(0, 16, Some(4200), CacheSize::NoReading), "\u{2014} / 16T \u{b7} 4.20 GHz", "details not read yet");
+        assert_eq!(cores_figure(0, 16, None, CacheSize::NoReading), "\u{2014} / 16T");
+        assert_eq!(cores_figure(8, 0, Some(4200), CacheSize::Bytes(32 << 20)), "8C / \u{2014} \u{b7} 4.20 GHz \u{b7} L3 32.0 MB");
+        assert_eq!(cores_figure(0, 0, None, CacheSize::NoReading), "\u{2014} / \u{2014}");
+        assert_eq!(cores_figure(0, 0, Some(2400), CacheSize::NoReading), "\u{2014} / \u{2014} \u{b7} 2.40 GHz");
+        assert_eq!(cores_figure(8, 16, None, CacheSize::NoReading), "8C / 16T");
+        assert_eq!(cores_figure(8, 16, Some(4200), CacheSize::Bytes(32 << 20)), "8C / 16T \u{b7} 4.20 GHz \u{b7} L3 32.0 MB");
+        assert_eq!(cores_figure(8, 16, None, CacheSize::Bytes(32 << 20)), "8C / 16T \u{b7} L3 32.0 MB");
+        assert_eq!(cores_figure(4, 4, Some(2400), CacheSize::KnownNone), "4C / 4T \u{b7} 2.40 GHz");
+        assert_eq!(cores_figure(4, 4, Some(2400), CacheSize::NoneListed), "4C / 4T \u{b7} 2.40 GHz");
+        assert_eq!(cores_figure(4, 4, Some(2400), CacheSize::NoReading), "4C / 4T \u{b7} 2.40 GHz");
+    }
+
+    /// The "Sockets" figure (#313 review): only a reading, never a guessed "1 socket".
+    #[test]
+    fn sockets_figure_only_when_read() {
+        assert_eq!(sockets_figure(0), NONE_TEXT);
+        assert_eq!(sockets_figure(1), "1 socket");
+        assert_eq!(sockets_figure(2), "2 sockets");
+        assert_eq!(sockets_figure(4), "4 sockets");
     }
 
     #[test]

@@ -441,6 +441,15 @@ pub fn merge_sensors(adapters: &mut [GpuAdapter], devs: &[GpuDev]) {
     }
 }
 
+/// A temperature in °C that a working sensor reports: above 0 and at most 200 °C. 0 is what a
+/// sensor that is not there fills in; a negative value, anything above 200 °C (a register that
+/// reads all ones gives 255) and NaN or an infinity are no reading, never shown. The range of the
+/// Linux hwmon and thermal zone readings ([`super::procfs::millideg`]), the WDDM GPU temperature
+/// ([`deci_celsius`]) and HWiNFO's GPU and processor temperatures ([`super::hwinfo`], #313).
+pub fn plausible_celsius(c: f64) -> bool {
+    c > 0.0 && c <= 200.0
+}
+
 /// WDDM's `D3DKMT_ADAPTER_PERFDATA::Temperature` ("1 = 0.1C") as °C. 0 is what a driver that
 /// fills nothing leaves (integrated GPUs), so it is no reading; nor is anything above 200 °C.
 pub fn deci_celsius(v: u32) -> Option<f32> {

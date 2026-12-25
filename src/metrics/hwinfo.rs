@@ -5,6 +5,7 @@
 //! Needs "Shared Memory Support" enabled in HWiNFO. The parser is pure so it is unit-tested on a
 //! synthetic buffer; element sizes come from the header so newer layouts with appended fields parse.
 
+use super::common::plausible_celsius;
 use super::GpuTempKind;
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -108,11 +109,11 @@ pub struct GpuReading {
 }
 
 /// The GPU temperatures among `readings`: temperatures in °C of a "GPU" sensor whose label is one
-/// of [`GPU_LABELS`]; a reading of 0 or above 200 °C is no reading.
+/// of [`GPU_LABELS`]; a reading of 0 or above 200 °C is no reading ([`plausible_celsius`]).
 pub fn gpu_temps(readings: &[Reading]) -> Vec<GpuReading> {
     readings
         .iter()
-        .filter(|r| r.kind == KIND_TEMP && is_celsius(&r.unit) && r.value > 0.0 && r.value <= 200.0)
+        .filter(|r| r.kind == KIND_TEMP && is_celsius(&r.unit) && plausible_celsius(r.value))
         .filter(|r| r.sensor_orig.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("gpu")))
         .filter_map(|r| {
             let kind = GPU_LABELS.iter().find(|(l, _)| r.label_orig.trim().eq_ignore_ascii_case(l))?.1;
@@ -127,8 +128,11 @@ fn is_celsius(unit: &str) -> bool {
 }
 
 /// CPU temperature: package-like labels in priority order, then any `CPU*` temperature in °C.
+/// A reading outside the range every other temperature reader keeps ([`plausible_celsius`]: 0,
+/// negative, above 200 °C, not finite) is no reading and is left out before the choice, so the
+/// next label in the order is taken instead (#313).
 pub fn cpu_temp(readings: &[Reading]) -> Option<(String, f32)> {
-    let temps: Vec<(&str, f32)> = readings.iter().filter(|r| r.kind == KIND_TEMP && is_celsius(&r.unit) && r.value.is_finite()).map(|r| (r.label.as_str(), r.value as f32)).collect();
+    let temps: Vec<(&str, f32)> = readings.iter().filter(|r| r.kind == KIND_TEMP && is_celsius(&r.unit) && plausible_celsius(r.value)).map(|r| (r.label.as_str(), r.value as f32)).collect();
     super::common::pick_cpu_temp(&temps, &super::common::HWINFO_CPU_LABELS).map(|(l, c)| (l.to_string(), c))
 }
 
@@ -396,6 +400,35 @@ pub(crate) mod tests {
         // Non-ASCII labels (byte 3 inside a multibyte char) must not panic.
         assert_eq!(cpu_temp(&[t("\u{422}\u{435}\u{43c}\u{43f}\u{435}\u{440}\u{430}\u{442}\u{443}\u{440}\u{430} GPU", "\u{b0}C", 1)]), None);
         assert_eq!(cpu_temp(&[t("\u{422}\u{435}\u{43c}", "\u{b0}C", 1), t("CPU Core 3", "\u{b0}C", 1)]).map(|c| c.0), Some("CPU Core 3".into()));
+    }
+
+    /// An absurd processor temperature is no reading, as for every other temperature reader
+    /// (#313): never shown, and the next label in the order is taken instead.
+    #[test]
+    fn absurd_cpu_temps_are_no_reading() {
+        let t = |label: &str, value: f64| Reading { label: label.into(), unit: "\u{b0}C".into(), kind: KIND_TEMP, value, ..Default::default() };
+        for bad in [0.0, -0.0, -5.0, -273.0, 200.1, 255.0, 1e30, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(cpu_temp(&[t("CPU Package", bad)]), None, "{bad}");
+            assert_eq!(cpu_temp(&[t("CPU Package", bad), t("CPU Core 3", 58.0)]), Some(("CPU Core 3".into(), 58.0)), "{bad} falls back");
+        }
+        for good in [0.5, 1.0, 45.0, 105.0, 200.0] {
+            assert_eq!(cpu_temp(&[t("CPU Package", good)]), Some(("CPU Package".into(), good as f32)), "{good}");
+        }
+    }
+
+    /// The shared range on its own: above 0, at most 200 °C, finite.
+    #[test]
+    fn plausible_range_is_shared() {
+        for bad in [0.0, -0.0, -1.0, 200.001, 255.0, 1e30, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(!plausible_celsius(bad), "{bad}");
+        }
+        for good in [0.001, 30.0, 200.0] {
+            assert!(plausible_celsius(good), "{good}");
+        }
+        // The GPU readings keep the same range.
+        let g = |value: f64| Reading { sensor_orig: "GPU [#0]".into(), label_orig: GPU_LABELS[0].0.into(), unit: "\u{b0}C".into(), kind: KIND_TEMP, value, ..Default::default() };
+        assert!(gpu_temps(&[g(255.0), g(0.0), g(f64::NAN)]).is_empty());
+        assert_eq!(gpu_temps(&[g(200.0)]).len(), 1);
     }
 
     #[test]

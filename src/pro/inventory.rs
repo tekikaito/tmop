@@ -224,24 +224,88 @@ pub fn system_info() -> Result<Sections, String> {
     Err(format!("system information is not implemented on {}", crate::platform::os_name()))
 }
 
+/// What a reader found for one cache level (L1, L2 or L3) of the processor (#313).
+///
+/// A processor without an L3 cache is real (many older and small chips, Apple silicon), so
+/// "none" must not look like "could not read", and neither may look like 0 (rules 33, 50). Two
+/// kinds of "none" are kept apart, because a list without an entry does not prove the cache is
+/// not there (a hypervisor that hides the L3, an ARM kernel or firmware that describes only some
+/// levels):
+/// * Windows (`parse_topology`) and Linux (`summarize_cpus`) can only give [`CacheSize::NoneListed`]:
+///   the system's list of caches is complete as far as TMOP can tell, and has no entry of this level.
+/// * macOS (`mac_caches`) gives [`CacheSize::KnownNone`] for the L3 of Apple silicon, which has none.
+///   An Intel Mac gives neither.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CacheSize {
+    /// The total bytes of all caches of this level (more than 0).
+    Bytes(u64),
+    /// Known that the processor has no cache of this level (Apple silicon's L3).
+    KnownNone,
+    /// The system answered with a list of caches that has no entry of this level. It says what
+    /// the list holds, not that the processor has no such cache.
+    NoneListed,
+    /// No reading: the call failed, the folder could not be read, a size did not parse, or the
+    /// system describes no caches at all. Also the value before the details are read.
+    #[default]
+    NoReading,
+}
+
+impl CacheSize {
+    /// One level from what a reader found. `entries` is how many caches of this level the system
+    /// listed, `total` their bytes added up (none when a size of one of them is missing or did not
+    /// parse), `answered` whether the system gave a full answer that lists caches of other levels
+    /// (each reader says when that is so).
+    ///
+    /// Rule: no entry of this level is "none listed" only when the system answered, else no reading;
+    /// entries with a total of more than 0 bytes are that size; entries without a total, or with
+    /// a total of 0 (no cache has 0 bytes), are no reading.
+    pub fn of(entries: usize, total: Option<u64>, answered: bool) -> Self {
+        match (entries, total) {
+            (0, _) if answered => CacheSize::NoneListed,
+            (0, _) => CacheSize::NoReading,
+            (_, Some(n)) if n > 0 => CacheSize::Bytes(n),
+            _ => CacheSize::NoReading,
+        }
+    }
+
+    /// The size in bytes, if it is one.
+    pub fn bytes(self) -> Option<u64> {
+        match self {
+            CacheSize::Bytes(n) => Some(n),
+            _ => None,
+        }
+    }
+}
+
 /// Processor topology and platform facts shown under the CPU graph.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CpuDetails {
     pub sockets: usize,
     pub cores: usize,
     pub logical: usize,
-    /// Total bytes of all L1 / L2 / L3 caches.
-    pub l1: u64,
-    pub l2: u64,
-    pub l3: u64,
+    /// All L1 / L2 / L3 caches, per level ([`CacheSize`]).
+    pub l1: CacheSize,
+    pub l2: CacheSize,
+    pub l3: CacheSize,
     pub virtualization: Option<bool>,
     pub virtual_machine: bool,
     pub fast_startup: Option<bool>,
 }
 
 /// Parses a `GetLogicalProcessorInformationEx(RelationAll)` buffer.
+///
+/// Caches ([`CacheSize::of`]): the system answered when the buffer was read to its end (no
+/// record cut short or with a bad size) and holds at least one `CACHE_RELATIONSHIP` record. Then
+/// a level without a record is "none listed" (a processor without L3 lists no level-3 record, but
+/// so does a hypervisor that passes only some records through). An
+/// empty buffer, a buffer that breaks off, or one without any cache record (a hypervisor that
+/// passes none through) is no reading for every level that has no record. A failed call gives
+/// the default details, no reading for every level.
 pub fn parse_topology(buf: &[u8]) -> CpuDetails {
     let mut d = CpuDetails::default();
+    // Per level 1-3: (records, bytes added up); and whether any cache record (any level) came.
+    let mut caches = [(0usize, 0u64); 3];
+    let mut any_cache = false;
     let mut off = 0usize;
     while off + 8 <= buf.len() {
         let rel = u32::from_ne_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4]));
@@ -268,17 +332,19 @@ pub fn parse_topology(buf: &[u8]) -> CpuDetails {
                 // CACHE_RELATIONSHIP: Level u8, Associativity u8, LineSize u16, CacheSize u32
                 let level = buf[off + 8];
                 let size_b = u32::from_ne_bytes(buf[off + 12..off + 16].try_into().unwrap_or([0; 4])) as u64;
-                match level {
-                    1 => d.l1 += size_b,
-                    2 => d.l2 += size_b,
-                    3 => d.l3 += size_b,
-                    _ => {}
+                any_cache = true;
+                if let 1..=3 = level {
+                    let c = &mut caches[level as usize - 1];
+                    c.0 += 1;
+                    c.1 = c.1.saturating_add(size_b);
                 }
             }
             _ => {}
         }
         off += size;
     }
+    let answered = off == buf.len() && any_cache;
+    [d.l1, d.l2, d.l3] = caches.map(|(n, bytes)| CacheSize::of(n, Some(bytes), answered));
     d
 }
 
@@ -428,27 +494,90 @@ mod tests {
         assert_eq!(unix_date(1_700_000_000), "2023-11-14");
     }
 
-    #[test]
-    fn topology_parsing() {
-        let mut buf = Vec::new();
-        // one core record (size 48) with group mask 0b11, one L2 cache record (size 48), one package (size 48)
+    /// A core record (size 48) with group mask 0b11 (two logical processors).
+    fn core_record() -> Vec<u8> {
         let mut core = vec![0u8; 48];
         core[4..8].copy_from_slice(&48u32.to_ne_bytes());
         core[8 + 22] = 1;
         core[8 + 24..8 + 32].copy_from_slice(&3u64.to_ne_bytes());
-        buf.extend(core);
+        core
+    }
+
+    /// A `CACHE_RELATIONSHIP` record (size 48) of `level` and `bytes`.
+    fn cache_record(level: u8, bytes: u32) -> Vec<u8> {
         let mut cache = vec![0u8; 48];
         cache[0..4].copy_from_slice(&2u32.to_ne_bytes());
         cache[4..8].copy_from_slice(&48u32.to_ne_bytes());
-        cache[8] = 2;
-        cache[12..16].copy_from_slice(&(1u32 << 20).to_ne_bytes());
-        buf.extend(cache);
+        cache[8] = level;
+        cache[12..16].copy_from_slice(&bytes.to_ne_bytes());
+        cache
+    }
+
+    /// A package record (size 48).
+    fn package_record() -> Vec<u8> {
         let mut pkg = vec![0u8; 48];
         pkg[0..4].copy_from_slice(&3u32.to_ne_bytes());
         pkg[4..8].copy_from_slice(&48u32.to_ne_bytes());
-        buf.extend(pkg);
-        let d = parse_topology(&buf);
-        assert_eq!((d.cores, d.logical, d.sockets, d.l2), (1, 2, 1, 1 << 20));
+        pkg
+    }
+
+    fn topology(caches: &[(u8, u32)]) -> Vec<u8> {
+        let mut buf = core_record();
+        for &(level, bytes) in caches {
+            buf.extend(cache_record(level, bytes));
+        }
+        buf.extend(package_record());
+        buf
+    }
+
+    #[test]
+    fn topology_parsing() {
+        // One core, one L2 cache record and one package (made-up sizes).
+        let d = parse_topology(&topology(&[(2, 1 << 20)]));
+        assert_eq!((d.cores, d.logical, d.sockets, d.l2), (1, 2, 1, CacheSize::Bytes(1 << 20)));
+        // Every level listed: each is the sum of its records.
+        let d = parse_topology(&topology(&[(1, 32 << 10), (1, 32 << 10), (2, 1 << 20), (3, 16 << 20)]));
+        assert_eq!((d.l1, d.l2, d.l3), (CacheSize::Bytes(64 << 10), CacheSize::Bytes(1 << 20), CacheSize::Bytes(16 << 20)));
+    }
+
+    /// The three states per level from the topology call (#313).
+    #[test]
+    fn topology_cache_states() {
+        use CacheSize::{Bytes, NoneListed, NoReading};
+        // A processor without L3: the call lists L1 and L2 only.
+        let d = parse_topology(&topology(&[(1, 48 << 10), (2, 2 << 20)]));
+        assert_eq!((d.l1, d.l2, d.l3), (Bytes(48 << 10), Bytes(2 << 20), NoneListed));
+        // A level-4 record alone (eDRAM) is an answer too: L1-L3 have none.
+        let d = parse_topology(&topology(&[(4, 64 << 20)]));
+        assert_eq!((d.l1, d.l2, d.l3), (NoneListed, NoneListed, NoneListed));
+        // No cache record at all (a hypervisor that passes none through): no reading.
+        let d = parse_topology(&topology(&[]));
+        assert_eq!((d.cores, d.l1, d.l2, d.l3), (1, NoReading, NoReading, NoReading));
+        // The call failed: the reader uses the default details, an empty buffer gives the same.
+        assert_eq!((CpuDetails::default().l3, parse_topology(&[]).l3), (NoReading, NoReading));
+        // A buffer that breaks off (a record whose size runs past the end): not a full answer.
+        let mut cut = topology(&[(1, 48 << 10), (2, 2 << 20)]);
+        cut.extend(&cache_record(3, 8 << 20)[..20]); // says 48 bytes, has 20
+        let d = parse_topology(&cut);
+        assert_eq!((d.l1, d.l2, d.l3), (Bytes(48 << 10), Bytes(2 << 20), NoReading));
+        // A cache record of 0 bytes: no cache has 0 bytes, so no reading.
+        let d = parse_topology(&topology(&[(1, 48 << 10), (3, 0)]));
+        assert_eq!((d.l1, d.l2, d.l3), (Bytes(48 << 10), NoneListed, NoReading));
+    }
+
+    /// The rule of [`CacheSize::of`] on its own.
+    #[test]
+    fn cache_size_of() {
+        use CacheSize::{Bytes, NoneListed, NoReading};
+        assert_eq!(CacheSize::of(2, Some(64), true), Bytes(64));
+        assert_eq!(CacheSize::of(2, Some(64), false), Bytes(64));
+        assert_eq!(CacheSize::of(0, Some(0), true), NoneListed);
+        assert_eq!(CacheSize::of(0, None, true), NoneListed);
+        assert_eq!(CacheSize::of(0, Some(0), false), NoReading);
+        assert_eq!(CacheSize::of(1, None, true), NoReading);
+        assert_eq!(CacheSize::of(1, Some(0), true), NoReading);
+        assert_eq!(CacheSize::default(), NoReading);
+        assert_eq!((Bytes(5).bytes(), NoneListed.bytes(), NoReading.bytes()), (Some(5), None, None));
     }
 
     #[cfg(windows)]

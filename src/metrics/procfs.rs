@@ -291,7 +291,7 @@ pub fn net_counters(ifs: &[NetIf]) -> (Vec<(String, u64, u64)>, u64) {
 pub fn millideg(text: &str) -> Option<f32> {
     let text = without_bom(text);
     let c = text.trim().parse::<i64>().ok()? as f32 / 1000.0;
-    (c > 0.0 && c <= 200.0).then_some(c)
+    super::common::plausible_celsius(c as f64).then_some(c)
 }
 
 /// One hwmon chip: its `name` and (label, °C) of each temperature input (label = `temp*_label`,

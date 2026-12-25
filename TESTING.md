@@ -338,6 +338,15 @@ order and memory cell). The second batch adds:
   text beside "Per-core clock" (`per_core_header`), and the policy card's table with one or
   two value columns, "not reported", the error or loading (`policy_card`, `policy_heads`).
 
+#313 adds, on the Performance page, the CPU details' cache facts (`cache_text`: a size, "None"
+for a level the processor is known to have none of, "None listed" for a level the system's list
+has no entry of, "—" for no reading), the "Cores" and "Sockets" figures beside the CPU graph
+(`cores_figure`, `sockets_figure`: "—" in place of each part that was not read) and when the
+"Cached" fact of the Memory card gets its hover text (`cache_note_needed`). Each cache level is a
+`pro::inventory::CacheSize` from the reader on; `CacheSize::of` holds the rule, and each reader
+(`parse_topology`, `summarize_cpus`, `mac_caches`) says when the system answered. Their tests use
+hand-written inputs in `src/pro/inventory.rs` and `src/pro/inventory/parse.rs`.
+
 A doc comment that says "Recorded fault" describes behaviour that looks wrong against the rules
 and is kept as it is until its own issue. The tests either leave such a case out or, where an
 assertion covers it, say in its message that it is the recorded fault, so a fix changes that test
@@ -347,7 +356,7 @@ each refactor against the code it replaced on many generated inputs. Tests that 
 code to raise the coverage figure are not wanted.
 
 ```sh
-cargo test --locked --lib -- ui::summary ui::gpu_activity ui::performance ui::power_page
+cargo test --locked --lib -- ui::summary ui::gpu_activity ui::performance ui::power_page pro::inventory
 ```
 
 ## Reader fixtures
