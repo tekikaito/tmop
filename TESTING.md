@@ -325,7 +325,12 @@ order and memory cell). The second batch adds:
 - "What is my PC doing?" on the Summary page (`doing_sentence`, `doing_hot`, `doing_second`,
   `doing_buttons`: the sentence per bottleneck, "across N processes", the colour of its figure,
   the line under it and the buttons) and the Top consumers CPU bar and empty text
-  (`consumer_bar`, `consumers_empty`);
+  (`consumer_bar`, `consumers_empty`). Since #317 also: which app the card names as the cause
+  and on a tie (`leader`, the first in the page's order), the verdict's busiest app
+  (`busiest_app`), both only with a figure above what prints as 0 (`shows`, decided on the
+  printed text); what the sentence says with no such app, by how many apps were read and
+  whether it is the first sample (`doing_read`, `doing_says`); the figure's colour taken from the
+  bottleneck's level and drawn in its colour (`doing_hot`, `hot_color`);
 - the Power & Freq page (`src/ui/power_page.rs`): the Clock and Fastest core tiles with a bar
   only where a maximum is known (`clock_tile`, `fastest_tile`), the scheme tile (`scheme_tile`:
   the singular for one plan, a dash and the error after a failed reading), the power source tile
