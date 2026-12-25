@@ -48,8 +48,10 @@
   runs the root ones a second time under `sudo`.
 - **Smoke steps.** The Linux CI job also starts the built program with `--screenshot` once on a
   headless Wayland compositor (weston) and once on Xvfb (X11), and fails if the window does not
-  open (`.github/workflows/ci.yml`). They are not cargo tests and are not part of the coverage
-  figures.
+  open (`.github/workflows/ci.yml`). Both also check that a background pixel of the frame is fully
+  opaque. Three more runs cover the background opacity (see
+  [Background opacity](#background-opacity-291)). They are not cargo tests and are not part of the
+  coverage figures.
 - `install.sh` end to end: `packaging/linux/test-install.sh`, run from CI.
 
 ## Running them
@@ -372,6 +374,61 @@ code to raise the coverage figure are not wanted.
 
 ```sh
 cargo test --locked --lib -- ui::summary ui::gpu_activity ui::performance ui::power_page pro::inventory
+```
+
+## Background opacity (#291)
+
+Whether the main window is created see-through, and what follows, are pure functions in
+`src/platform/transparency.rs`, each with its rule in the doc comment. The ones that touch files
+take the settings path, and their tests use a folder of their own under the temp folder.
+
+- `wanted`: an opacity below 100 %, and on Windows only with the experimental switch on. A table
+  test runs each OS (the `Os` parameter) with the switch on and off and 100, 99, 60 and 30 %;
+  another checks that with the defaults every flag passed to eframe (`gl_config_transparency`,
+  `window_transparency`) is what it was before.
+- `session_blocks`: on X11 only with a compositor known to run and a 32-bit visual.
+- `start`, `prepare_start`: `--opaque` switches off and saves (`Start::OptedOut`); a marker left
+  by a transparent start that never drew switches off with the note (`Start::Recovered`), and
+  the marker goes only once that is saved; a transparent start writes the marker file first
+  (`marker_path`, next to the settings file, never in them), and is opaque when it cannot.
+- `run_attempt`, `after_run`, `finish_attempt`: the attempt flag is set for the run and ended
+  after it, so the panic hook (`startup::panic_shown`) reports again before a retry; only a
+  transparent start that failed before its first frame is undone (an error is retried opaque,
+  a panic switches off and exits); a clean close is not a failure; the marker is removed only
+  by the process that wrote it and has not removed it yet.
+- `Confirm`, `Pass`, `pass_kind`, `drawn_after`, `ui::Background`: the marker goes after the
+  second painted `ui` pass, or on the first pass of a start hidden in the notification area
+  (eframe paints nothing then); never for a minimized window or one created opaque. The file
+  name is pinned.
+- `opaque_start`, `opaque_request`, `tray::requested_page`: `--opaque` goes to a running TMOP
+  first (Windows), which switches the option off without the failure note; only when none
+  answers does the start open its own window.
+- `session_probe`, `with_marker_check`: a settings folder in which the marker cannot be written
+  is said before the restart.
+- `ui::background_pressure`, `ui::summary_backdrop`: the pressure cue is the Summary page's
+  alone, and its warm gradient at 100 % is the old one.
+- `shown_opacity`, `runtime_blocked`, `restart_needed`, `needs_probe`, `note`, `controls`,
+  `control_changed`: what Settings shows (the switch on Windows only, the slider enabled, the
+  note, the failure note cleared when the control changes) and what is drawn.
+- `opacity_from_json` and the settings tests: clamped to 30..=100, anything not a number is 100
+  and never makes the file corrupt; an old file loads with the defaults, a new file keeps the
+  0.25.x key set (only new keys on top, no `version` bump).
+- `Palette::background` (`src/ui/theme.rs`): at 100 % the clear colour, the gradient and the
+  Summary page's warm pressure gradient are bit for bit the old ones for every built-in palette;
+  below, the clear colour has exactly that alpha and keeps the pressure tint.
+- `shot::check_background`: the alpha of the background pixel the smoke runs check, within 2.
+
+The CI smoke runs then start the program: with defaults (background pixel alpha 255), with
+`backgroundOpacity` 60 on weston and on Xvfb with xcompmgr running (window created see-through,
+alpha 153 read back from the frame, the start marker removed after the first painted frame, as
+TMOP logs it), `--opaque` after that on weston (option
+saved off), and once forced (`TMOP_BACKGROUND_FORCE`, debug builds only) onto an X server without
+a 32-bit visual: exit status 1 with TMOP's message, then a normal start that must open an opaque
+window with the option switched off. Nothing here runs on Windows or macOS windows; those are
+covered by the pure tests only.
+
+```sh
+cargo test --locked --lib -- platform::transparency settings:: ui::theme shot:: startup:: cli::
 ```
 
 ## Reader fixtures

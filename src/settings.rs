@@ -157,6 +157,40 @@ pub struct Appearance {
     pub bloom_level: u32,
     pub high_frequency_visuals: bool,
     pub frame_rate: u32,
+    /// Background opacity of the main window in percent (#291), 30..=100; 100 is opaque.
+    /// Optional (100); a value out of range is clamped and one that is not a number is 100
+    /// ([`crate::platform::transparency::opacity_from_json`]).
+    #[serde(deserialize_with = "background_opacity")]
+    pub background_opacity: u32,
+    /// Windows only: the experimental switch that lets [`Appearance::background_opacity`] apply.
+    /// Optional (off); other systems ignore it.
+    pub background_transparency: bool,
+    /// Transparency was switched off because it could not be used; Settings says so next to the
+    /// control until the control is changed.
+    pub background_transparency_failed: bool,
+}
+
+fn background_opacity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    Ok(crate::platform::transparency::opacity_from_json(&Value::deserialize(d)?))
+}
+
+impl Appearance {
+    /// Switches background transparency off (#291, `--opaque`): on Windows the experimental
+    /// switch (the percentage is kept), elsewhere the opacity back to 100 %.
+    pub fn background_off(&mut self, os: crate::platform::Os) {
+        if os == crate::platform::Os::Windows {
+            self.background_transparency = false;
+        } else {
+            self.background_opacity = crate::platform::transparency::OPACITY_MAX;
+        }
+    }
+
+    /// [`Appearance::background_off`] after a start with transparency failed, with the note for
+    /// Settings.
+    pub fn background_failed(&mut self, os: crate::platform::Os) {
+        self.background_off(os);
+        self.background_transparency_failed = true;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -376,6 +410,9 @@ impl Default for Appearance {
             bloom_level: 7,
             high_frequency_visuals: true,
             frame_rate: 60,
+            background_opacity: crate::platform::transparency::OPACITY_MAX,
+            background_transparency: false,
+            background_transparency_failed: false,
         }
     }
 }
@@ -948,6 +985,89 @@ mod tests {
         assert!(set.settings.window.disks_separated && !set.settings.window.gpus_separated);
         assert!(set.unknown_keys.is_empty(), "{:?}", set.unknown_keys);
         assert!(parse(&set.settings.to_json()).settings.window.disks_separated);
+    }
+
+    /// The background opacity keys (#291) are new, without a migration or a `version` bump: an
+    /// older file loads with 100 % and the switch off, and every key it had is kept as it was.
+    #[test]
+    fn background_opacity_keys_are_optional() {
+        let old_text = r#"{"version":1,"appearance":{"theme":"nord","flatIcons":true,"bloomLevel":3},"window":{"alwaysOnTop":true}}"#;
+        let old = parse(old_text);
+        assert!(matches!(old.outcome, LoadOutcome::Loaded));
+        assert!(old.unknown_keys.is_empty(), "{:?}", old.unknown_keys);
+        let a = &old.settings.appearance;
+        assert_eq!((a.background_opacity, a.background_transparency, a.background_transparency_failed), (100, false, false));
+        assert_eq!((a.theme.as_str(), a.flat_icons, a.bloom_level), ("nord", true, 3));
+        assert!(old.settings.window.always_on_top);
+        let mut set = old.settings.clone();
+        set.appearance.background_opacity = 55;
+        set.appearance.background_transparency = true;
+        let back = parse(&set.to_json());
+        assert_eq!(back.settings, set);
+        assert!(back.unknown_keys.is_empty(), "{:?}", back.unknown_keys);
+    }
+
+    /// A value out of range is clamped and one of the wrong type is the default; neither makes
+    /// the file corrupt (which would cost every other setting).
+    #[test]
+    fn background_opacity_is_clamped_and_garbage_is_100() {
+        let get = |v: &str| parse(&format!(r#"{{"version":1,"appearance":{{"theme":"dark","backgroundOpacity":{v}}}}}"#)).settings.appearance;
+        assert_eq!(get("60").background_opacity, 60);
+        assert_eq!(get("10").background_opacity, 30);
+        assert_eq!(get("-1").background_opacity, 30);
+        assert_eq!(get("250").background_opacity, 100);
+        assert_eq!(get("\"abc\"").background_opacity, 100);
+        assert_eq!(get("null").background_opacity, 100);
+        assert_eq!(get("{}").background_opacity, 100);
+        assert_eq!(get("\"abc\"").theme, "dark", "the rest of the file is kept");
+    }
+
+    /// What a file written by this version leaves for an older TMOP (0.25.x): the same
+    /// `version`, the old keys exactly as before, and only the new keys on top, which an older
+    /// build drops as unknown keys (it keeps loading the file). Simulated here by removing them.
+    #[test]
+    fn a_new_file_keeps_the_old_keys_for_an_older_build() {
+        let mut s = Settings::default();
+        s.appearance.theme = "dark".into();
+        s.appearance.background_opacity = 40;
+        s.appearance.background_transparency = true;
+        let Value::Object(new) = serde_json::from_str::<Value>(&s.to_json()).unwrap() else { panic!() };
+        assert_eq!(new["version"], 1, "no version bump: an older build would open the file read-only");
+        const NEW: [&str; 3] = ["backgroundOpacity", "backgroundTransparency", "backgroundTransparencyFailed"];
+        let mut old_view = new.clone();
+        let appearance = old_view.get_mut("appearance").and_then(Value::as_object_mut).unwrap();
+        for k in NEW {
+            assert!(appearance.remove(k).is_some(), "{k}");
+        }
+        // The appearance keys of 0.25.x (settings.rs is unchanged since v0.25.2 but for #291).
+        let keys: Vec<&str> = appearance.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["theme", "flatIcons", "displayFont", "accent", "bloom", "bloomLevel", "highFrequencyVisuals", "frameRate"]);
+        assert_eq!(appearance["theme"], "dark");
+        // And back: the older build's file (new keys dropped) loads here with the defaults and
+        // every other value as it was.
+        let without = Settings { appearance: Appearance { background_opacity: 100, background_transparency: false, ..s.appearance.clone() }, ..s.clone() };
+        let back = parse(&Value::Object(old_view).to_string());
+        assert!(back.unknown_keys.is_empty(), "{:?}", back.unknown_keys);
+        assert_eq!(back.settings, without);
+    }
+
+    #[test]
+    fn a_failed_start_switches_transparency_off() {
+        use crate::platform::Os;
+        let on = Appearance { background_opacity: 50, background_transparency: true, ..Default::default() };
+        let mut w = on.clone();
+        w.background_failed(Os::Windows);
+        assert_eq!((w.background_opacity, w.background_transparency, w.background_transparency_failed), (50, false, true));
+        let mut o = on.clone();
+        o.background_off(Os::Windows);
+        assert_eq!((o.background_opacity, o.background_transparency, o.background_transparency_failed), (50, false, false), "--opaque: no failure note");
+        for os in [Os::Linux, Os::MacOs, Os::Other] {
+            let mut l = on.clone();
+            l.background_failed(os);
+            assert_eq!((l.background_opacity, l.background_transparency_failed), (100, true), "{os:?}");
+            assert!(!crate::platform::transparency::wanted(os, l.background_transparency, l.background_opacity));
+        }
+        assert!(!crate::platform::transparency::wanted(Os::Windows, w.background_transparency, w.background_opacity));
     }
 
     /// `appearance.flatIcons` is new (no migration): an older file loads with the isometric icons, the

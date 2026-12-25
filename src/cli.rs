@@ -54,6 +54,7 @@ const FLAG_OPTIONS: &[&str] = &[
     "--dump",
     "--popout",
     "--maximized",
+    "--opaque",
     "--record",
     "--restore-taskmgr",
     "--manual",
@@ -131,6 +132,10 @@ Options:
   --disk-root=<path>       start on Disk Space and scan <path>
   --maximized              start with a maximized window
   --window-size=<W>x<H>    start with this window size
+  --opaque                 switch background transparency off (Settings > Appearance),
+                           for a window that became unusable: a running TMOP turns
+                           opaque at once (Windows); otherwise this start opens an opaque
+                           window (on Linux and macOS close the running TMOP first)
   --popout                 open only the skinned pop-out window
   --popout-skin=<id>       use this pop-out skin
   --dump                   print two samples of CPU, memory, disk, network, GPU and the
@@ -234,6 +239,7 @@ mod tests {
             &["--screenshot=a.png", "--page=performance", "--device=disk", "--window-size=1584x877", "--theme=light"],
             &["--screenshot=a.png", "--frames=3", "--every=500", "--wait=2", "--shot-home=x", "--settings-section=graphs"],
             &["--popout", "--popout-skin=x", "--maximized"],
+            &["--opaque"],
             &["--disk-root=C:\\", "--disk-scan=/", "--start-page=summary", "--start-device=cpu"],
             &["--record", "--record=x.csv", "--record-seconds=5", "--bench=all"],
             &["--docker-terminal=web;sh", "--docker-tab=images", "--engine-test=setup"],
@@ -307,7 +313,7 @@ mod tests {
     fn texts() {
         assert_eq!(version_text(), format!("tmop {}\n", env!("CARGO_PKG_VERSION")));
         let help = help_text();
-        for o in ["--dump", "--screenshot=<file.png>", "--version", "--help", "--page=<id>", "--tray", "--hidden", "--exit"] {
+        for o in ["--dump", "--screenshot=<file.png>", "--version", "--help", "--page=<id>", "--tray", "--hidden", "--exit", "--opaque"] {
             assert!(help.contains(o), "{o}");
         }
         for o in ["--record[=<folder>]", "--record-seconds=<s>", "--bench=<ids>"] {

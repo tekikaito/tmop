@@ -123,9 +123,14 @@ jobs:
           XDG_RUNTIME_DIR=$runtime weston --backend=headless-backend.so --use-pixman --socket=wayland-tmop --idle-time=0 >"$RUNNER_TEMP/weston.log" 2>&1 &
           for _ in $(seq 100); do [ -S "$runtime/wayland-tmop" ] && break; sleep 0.1; done
           test -S "$runtime/wayland-tmop" || { cat "$RUNNER_TEMP/weston.log"; exit 1; }
+          echo "WAYLAND_RUNTIME=$runtime" >> "$GITHUB_ENV"
           env -u DISPLAY XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY=wayland-tmop \
-            timeout 120 target/debug/TMOP --screenshot="$RUNNER_TEMP/wayland.png" --wait=1 --shot-home="$(mktemp -d)"
+            timeout 120 target/debug/TMOP --screenshot="$RUNNER_TEMP/wayland.png" --wait=1 --shot-home="$(mktemp -d)" 2>"$RUNNER_TEMP/wayland.log" \
+            || { cat "$RUNNER_TEMP/wayland.log"; exit 1; }
+          cat "$RUNNER_TEMP/wayland.log"
           test -s "$RUNNER_TEMP/wayland.png"
+          # With the defaults the background is fully opaque (#291).
+          grep -q "background check ok: 100 %" "$RUNNER_TEMP/wayland.log"
 
       - name: Window opens on X11
         env:
@@ -133,8 +138,119 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends libgl1 libglx-mesa0 libgl1-mesa-dri
           env -u WAYLAND_DISPLAY DISPLAY=:99 \
-            timeout 120 target/debug/TMOP --screenshot="$RUNNER_TEMP/x11.png" --wait=1 --shot-home="$(mktemp -d)"
+            timeout 120 target/debug/TMOP --screenshot="$RUNNER_TEMP/x11.png" --wait=1 --shot-home="$(mktemp -d)" 2>"$RUNNER_TEMP/x11.log" \
+            || { cat "$RUNNER_TEMP/x11.log"; exit 1; }
+          cat "$RUNNER_TEMP/x11.log"
           test -s "$RUNNER_TEMP/x11.png"
+          grep -q "background check ok: 100 %" "$RUNNER_TEMP/x11.log"
+
+      # Background opacity (#291): the same runs with `backgroundOpacity` 60 in a seeded settings
+      # file (written without a BOM). The window must be created see-through ("Transparent"), the
+      # alpha read back from its framebuffer at a background pixel must be 60 % of 255, and the
+      # start marker file next to the settings must be gone once the window has drawn. On X11 a
+      # compositor (xcompmgr) runs for this step only; TMOP asks for an ARGB visual only then.
+      - name: See-through background on Wayland
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          home=$(mktemp -d) && mkdir -p "$home/config/tmop"
+          printf '%s' '{"version":1,"appearance":{"backgroundOpacity":60}}' > "$home/config/tmop/settings.json"
+          env -u DISPLAY XDG_RUNTIME_DIR="$WAYLAND_RUNTIME" WAYLAND_DISPLAY=wayland-tmop \
+            timeout 120 target/debug/TMOP --screenshot="$RUNNER_TEMP/wayland-60.png" --wait=1 --shot-home="$home" 2>"$RUNNER_TEMP/wayland-60.log" \
+            || { cat "$RUNNER_TEMP/wayland-60.log"; exit 1; }
+          cat "$RUNNER_TEMP/wayland-60.log"
+          test -s "$RUNNER_TEMP/wayland-60.png"
+          grep -q "background 60 %: Transparent (None)" "$RUNNER_TEMP/wayland-60.log"
+          grep -q "background check ok: 60 %" "$RUNNER_TEMP/wayland-60.log"
+          grep -q "background confirmed (Painted), start marker removed" "$RUNNER_TEMP/wayland-60.log"
+          cat "$home/config/tmop/settings.json"; echo
+          test ! -e "$home/config/tmop/background-transparency-starting"
+          # --opaque: this start is opaque and the option is saved off (back to 100 %).
+          env -u DISPLAY XDG_RUNTIME_DIR="$WAYLAND_RUNTIME" WAYLAND_DISPLAY=wayland-tmop \
+            timeout 120 target/debug/TMOP --opaque --screenshot="$RUNNER_TEMP/wayland-opaque.png" --wait=1 --shot-home="$home" 2>"$RUNNER_TEMP/wayland-opaque.log" \
+            || { cat "$RUNNER_TEMP/wayland-opaque.log"; exit 1; }
+          cat "$RUNNER_TEMP/wayland-opaque.log"
+          grep -q "background 100 %: OptedOut (None)" "$RUNNER_TEMP/wayland-opaque.log"
+          grep -q "background check ok: 100 %" "$RUNNER_TEMP/wayland-opaque.log"
+          grep -q '"backgroundOpacity":100' "$home/config/tmop/settings.json"
+          grep -q '"backgroundTransparencyFailed":false' "$home/config/tmop/settings.json"
+
+      - name: See-through background on X11
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          sudo apt-get install -y --no-install-recommends xcompmgr
+          DISPLAY=:99 xcompmgr >"$RUNNER_TEMP/xcompmgr.log" 2>&1 &
+          compositor=$!
+          # Wait (at most 10 s) until xcompmgr owns _NET_WM_CM_S0, which TMOP reads at start-up.
+          owned() {
+            python3 - <<'PY'
+          import ctypes, sys
+          x = ctypes.cdll.LoadLibrary("libX11.so.6")
+          x.XOpenDisplay.restype = ctypes.c_void_p
+          x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+          x.XInternAtom.restype = ctypes.c_ulong
+          x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+          x.XGetSelectionOwner.restype = ctypes.c_ulong
+          x.XGetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+          d = x.XOpenDisplay(b":99")
+          sys.exit(0 if d and x.XGetSelectionOwner(d, x.XInternAtom(d, b"_NET_WM_CM_S0", 0)) else 1)
+          PY
+          }
+          for _ in $(seq 100); do owned && break; sleep 0.1; done
+          owned || { echo "xcompmgr did not take _NET_WM_CM_S0"; cat "$RUNNER_TEMP/xcompmgr.log"; exit 1; }
+          home=$(mktemp -d) && mkdir -p "$home/config/tmop"
+          printf '%s' '{"version":1,"appearance":{"backgroundOpacity":60}}' > "$home/config/tmop/settings.json"
+          status=0
+          env -u WAYLAND_DISPLAY DISPLAY=:99 \
+            timeout 120 target/debug/TMOP --screenshot="$RUNNER_TEMP/x11-60.png" --wait=1 --shot-home="$home" 2>"$RUNNER_TEMP/x11-60.log" || status=$?
+          kill "$compositor" || true
+          cat "$RUNNER_TEMP/x11-60.log"
+          test "$status" -eq 0
+          test -s "$RUNNER_TEMP/x11-60.png"
+          grep -q "background 60 %: Transparent (None)" "$RUNNER_TEMP/x11-60.log"
+          grep -q "background check ok: 60 %" "$RUNNER_TEMP/x11-60.log"
+          grep -q "background confirmed (Painted), start marker removed" "$RUNNER_TEMP/x11-60.log"
+          cat "$home/config/tmop/settings.json"; echo
+          test ! -e "$home/config/tmop/background-transparency-starting"
+
+      # A see-through window that cannot be created must not lock anyone out (#291). An X server
+      # without the Composite extension has no 32-bit visual, so no OpenGL config can be
+      # transparent; TMOP_BACKGROUND_FORCE (debug builds only) skips the check that would keep TMOP
+      # from asking. eframe panics in its config picker there: TMOP must exit with 1 and its
+      # message, with the option saved off; the next start must open an opaque window, with the
+      # note set and no marker left.
+      - name: See-through background that cannot be created (X11)
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          Xvfb :98 -screen 0 1024x768x24 -extension Composite >/dev/null 2>&1 &
+          server=$!
+          for _ in $(seq 50); do xdpyinfo -display :98 >/dev/null 2>&1 && break; sleep 0.1; done
+          if xdpyinfo -display :98 | grep -q "depth: *32 planes"; then echo "this X server has a 32-bit visual"; exit 1; fi
+          home=$(mktemp -d) && mkdir -p "$home/config/tmop"
+          printf '%s' '{"version":1,"appearance":{"backgroundOpacity":60}}' > "$home/config/tmop/settings.json"
+          status=0
+          env -u WAYLAND_DISPLAY DISPLAY=:98 TMOP_BACKGROUND_FORCE=1 \
+            timeout 120 target/debug/TMOP --screenshot="$RUNNER_TEMP/x11-forced.png" --wait=1 --shot-home="$home" 2>"$RUNNER_TEMP/x11-forced.log" || status=$?
+          cat "$RUNNER_TEMP/x11-forced.log"
+          echo "forced start exited with $status"
+          test "$status" -eq 1
+          grep -q "background 60 %: Transparent (None)" "$RUNNER_TEMP/x11-forced.log"
+          grep -q "TMOP could not open a window with a see-through background on this system" "$RUNNER_TEMP/x11-forced.log"
+          test ! -e "$home/config/tmop/background-transparency-starting"
+          cat "$home/config/tmop/settings.json"; echo
+          env -u WAYLAND_DISPLAY DISPLAY=:98 \
+            timeout 120 target/debug/TMOP --screenshot="$RUNNER_TEMP/x11-after.png" --wait=1 --shot-home="$home" 2>"$RUNNER_TEMP/x11-after.log" \
+            || { cat "$RUNNER_TEMP/x11-after.log"; exit 1; }
+          cat "$RUNNER_TEMP/x11-after.log"
+          test -s "$RUNNER_TEMP/x11-after.png"
+          grep -q "background check ok: 100 %" "$RUNNER_TEMP/x11-after.log"
+          cat "$home/config/tmop/settings.json"; echo
+          grep -q '"backgroundOpacity":100' "$home/config/tmop/settings.json"
+          test ! -e "$home/config/tmop/background-transparency-starting"
+          grep -q '"backgroundTransparencyFailed":true' "$home/config/tmop/settings.json"
+          kill "$server" || true
 
       # The full suite, including the docker_* integration tests against the runner's engine.
       # The TMOP_TEST_REQUIRE_* variables turn a missing precondition into a failure instead of a

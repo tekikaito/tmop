@@ -93,17 +93,26 @@ pub struct Run {
     /// A `--popout` run: the corners the popout drew with. The PNGs keep the framebuffer's alpha
     /// and each frame's corners are checked against them ([`check_popout`]).
     popout: Option<Corners>,
+    /// A main window run: the background opacity it draws with, percent (#291); each frame's
+    /// background alpha is checked against it ([`check_background`]).
+    background: Option<u32>,
 }
 
 impl Run {
     pub fn new(plan: Plan) -> Self {
         let now = Instant::now();
-        Self { next_at: now + plan.wait, plan, started: now, taken: 0, waiting: false, inbox: Default::default(), popout: None }
+        Self { next_at: now + plan.wait, plan, started: now, taken: 0, waiting: false, inbox: Default::default(), popout: None, background: None }
     }
 
     /// Makes this a run of the `--popout` window drawn with `corners`.
     pub fn popout(mut self, corners: Corners) -> Self {
         self.popout = Some(corners);
+        self
+    }
+
+    /// Makes this a run of the main window whose background is drawn at `opacity` percent.
+    pub fn background(mut self, opacity: u32) -> Self {
+        self.background = Some(opacity);
         self
     }
 
@@ -118,6 +127,12 @@ impl Run {
                 match check_popout(&image, corners) {
                     Ok(what) => eprintln!("TMOP: popout check ok: {what}"),
                     Err(what) => eprintln!("TMOP: popout check FAILED: {what}"),
+                }
+            }
+            if let Some(opacity) = self.background {
+                match check_background(&image, opacity) {
+                    Ok(what) => eprintln!("TMOP: background check ok: {what}"),
+                    Err(what) => eprintln!("TMOP: background check FAILED: {what}"),
                 }
             }
             match write_png(&path, &image, self.popout.is_some()) {
@@ -176,6 +191,26 @@ pub fn check_popout(image: &eframe::egui::ColorImage, corners: Corners) -> Resul
         Corners::Square => edges.iter().all(|c| c.a() == 255 && (c.r(), c.g(), c.b()) != (0, 0, 0)),
     };
     if corners_ok && centre.a() == 255 {
+        Ok(what)
+    } else {
+        Err(what)
+    }
+}
+
+/// Checks a frame of the main window against the background `opacity` (percent) it was drawn
+/// with (#291): the alpha of a background pixel (in the central panel's right margin, halfway
+/// down, where no page draws) is that opacity of 255, within 2. A framebuffer without alpha bits
+/// reads 255 there, so at 100 % this passes on any window, and below 100 % only where the
+/// window's surface really has the alpha. Returns the pixel found (`r,g,b,a`, premultiplied).
+pub fn check_background(image: &eframe::egui::ColorImage, opacity: u32) -> Result<String, String> {
+    let (w, h) = (image.width(), image.height());
+    if w < 40 || h < 2 {
+        return Err(format!("{w}x{h} image"));
+    }
+    let c = image.pixels()[(h / 2) * w + (w - 16)];
+    let expected = (opacity.min(100) as f32 * 2.55).round() as i32;
+    let what = format!("{opacity} %, {w}x{h}, pixel ({},{}) {},{},{},{}, alpha expected {expected}", w - 16, h / 2, c.r(), c.g(), c.b(), c.a());
+    if (c.a() as i32 - expected).abs() <= 2 {
         Ok(what)
     } else {
         Err(what)
@@ -281,6 +316,30 @@ mod tests {
             img.pixels_mut()[y * 40 + x] = corner;
         }
         img
+    }
+
+    #[test]
+    fn background_alpha_is_checked() {
+        use eframe::egui::{Color32, ColorImage};
+        let body = Color32::from_rgb(11, 15, 28);
+        assert!(check_background(&ColorImage::filled([200, 100], body), 100).is_ok());
+        let sixty = Color32::from_rgba_premultiplied(7, 9, 17, 153);
+        assert!(check_background(&ColorImage::filled([200, 100], sixty), 60).is_ok());
+        assert!(check_background(&ColorImage::filled([200, 100], sixty), 100).is_err(), "see-through at 100 %");
+        // Within 2 of 153 passes, 3 off does not (a lenient check would hide a wrong alpha).
+        let alpha = |a: u8| ColorImage::filled([200, 100], Color32::from_rgba_premultiplied(4, 6, 11, a));
+        assert!(check_background(&alpha(155), 60).is_ok() && check_background(&alpha(151), 60).is_ok());
+        assert!(check_background(&alpha(156), 60).is_err() && check_background(&alpha(150), 60).is_err());
+        assert!(check_background(&alpha(250), 100).is_err());
+        let opaque = check_background(&ColorImage::filled([200, 100], body), 60).unwrap_err();
+        assert!(opaque.contains("expected 153"), "{opaque}");
+        // Only the pixel in the right margin counts: a card elsewhere does not.
+        let mut img = ColorImage::filled([200, 100], sixty);
+        img.pixels_mut()[50 * 200 + 20] = body;
+        assert!(check_background(&img, 60).is_ok());
+        img.pixels_mut()[50 * 200 + 184] = body;
+        assert!(check_background(&img, 60).is_err());
+        assert!(check_background(&ColorImage::filled([10, 10], body), 100).is_err());
     }
 
     #[test]
