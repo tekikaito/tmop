@@ -79,8 +79,7 @@ impl App {
         let pal = fd.pal;
         let now = Instant::now();
         let groups = self.summary.steady.update(fd.snap.seq, app_groups(fd.rows, fd.show_self));
-        // The first app in the calm order with a CPU reading above 0 (rule 46).
-        let busiest = groups.iter().find(|g| g.cpu.value().is_some_and(|c| c > 0.0)).map(|g| (g.name.clone(), g.cpu));
+        let busiest = busiest_app(&groups).map(|g| (g.name.clone(), g.cpu));
         let v = self.verdict(fd, busiest, now);
         let area = ui.max_rect();
         if let (true, Some([hi, mid, edge])) = (v.pressure, pal.backdrop) {
@@ -1235,8 +1234,23 @@ fn gpu_memory_footer(used: Option<u64>, total: Option<u64>, shared_used: Option<
 /// the sentence then speaks of the resource ([`doing_sentence`]) and no button names an app.
 fn leader(groups: &[AppGroup], b: Option<Bottleneck>) -> Option<&AppGroup> {
     let (figure, fmt) = (doing_figure(b), doing_format(b));
-    let shows = |v: f64| v > 0.0 && fmt(v + 0.0) != fmt(0.0);
-    groups.iter().filter(|g| figure(g).value().is_some_and(shows)).max_by(|a, b| figure(a).key().total_cmp(&figure(b).key()))
+    groups.iter().filter(|g| figure(g).value().is_some_and(|v| shows(v, fmt))).max_by(|a, b| figure(a).key().total_cmp(&figure(b).key()))
+}
+
+/// A reading `v` is above what `fmt` prints as 0: positive, and not printed as 0 is ("0 B/s",
+/// "0%"). -0.0 is 0. The decision is made on the text, so the rounding edge falls where the
+/// printed figure changes from 0 to 1. Used for every app the Summary names as busy or as the
+/// cause ([`leader`], [`busiest_app`]), the same idea as [`consumer_cell`]'s dimming.
+fn shows(v: f64, fmt: fn(f64) -> String) -> bool {
+    v > 0.0 && fmt(v + 0.0) != fmt(0.0)
+}
+
+/// The app the verdict names as "the busiest app right now (<CPU>)": the first app in the calm
+/// order (the order Top consumers lists them) with a CPU reading (rule 46) above what prints as
+/// 0% ([`shows`], the way [`leader`] takes it), so the verdict never says "(0% CPU)" while the card
+/// says no app uses noticeable processor time (#320 review).
+fn busiest_app(groups: &[AppGroup]) -> Option<&AppGroup> {
+    groups.iter().find(|g| g.cpu.value().is_some_and(|c| shows(c, cpu_words)))
 }
 
 /// The app holding the most memory among those with a reading (rule 46), whatever it holds:
@@ -1537,6 +1551,7 @@ mod tests {
                 })
                 .collect();
             let first = next(2) == 0;
+            assert_eq!(busiest_app(&groups).is_some(), leader(&groups, Some(Bottleneck::Cpu)).is_some(), "the verdict names a busiest app exactly when the card names one for the CPU");
             for b in [None, Some(Bottleneck::Cpu), Some(Bottleneck::Memory), Some(Bottleneck::Disk)] {
                 let (sentence, buttons) = card_at(&groups, b, first);
                 let figure = doing_figure(b);
@@ -1585,6 +1600,34 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), 20, "every bottleneck with a leader, and without one in each state of reading: {seen:?}");
+    }
+
+    /// The verdict's busiest app (#320 review): the first in the page's order whose CPU share
+    /// prints above 0%, never one shown as "0% CPU".
+    #[test]
+    fn the_busiest_app_shows_its_cpu() {
+        let with = |name: &str, cpu: Total| {
+            let mut g = app(name, 1, 0.0, 1.0, 1.0);
+            g.cpu = cpu;
+            g
+        };
+        let busiest = |groups: &[AppGroup]| busiest_app(groups).map(|g| g.name.clone());
+        for cpu in [Total::of(None), bytes(0.0), bytes(-0.0), bytes(0.3), bytes(0.5), bytes(-3.0), partial(0.0), partial(0.4)] {
+            assert_eq!(busiest(&[with("A", cpu)]), None, "{cpu:?}");
+        }
+        for cpu in [bytes(0.6), bytes(1.0), partial(1.0), bytes(1e9)] {
+            assert_eq!(busiest(&[with("A", cpu)]).as_deref(), Some("A"), "{cpu:?}");
+        }
+        let groups = [with("Trace", bytes(0.4)), with("Small", bytes(0.7)), with("Big", bytes(50.0))];
+        assert_eq!(busiest(&groups).as_deref(), Some("Small"), "the first that shows in the page's order, not the largest");
+        // The verdict: no "(0% CPU)" with only a trace; the app with its figure otherwise.
+        let mut s = crate::metrics::Snapshot { seq: 5, ..Default::default() };
+        s.cpu.total_pct = Some(85.0);
+        s.memory.used_pct = Some(30.0);
+        s.disk.active_pct = Some(2.0);
+        let verdict = |groups: &[AppGroup]| health::health_with(&s, busiest_app(groups).map(|g| (g.name.clone(), g.cpu)), health::Lasting::default()).detail;
+        assert_eq!(verdict(&groups[..1]), "The processor is at 85%.");
+        assert_eq!(verdict(&groups), "The processor is at 85%. Small is the busiest app right now (1% CPU).");
     }
 
     fn group(key: &str, memory: Total, has_window: bool) -> AppGroup {
