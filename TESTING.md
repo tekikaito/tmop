@@ -360,7 +360,7 @@ adapter's number when narrow, its title otherwise, "GPU" for an id among no adap
 sparklines on the Performance page (`spark_step`: a group with a line gets a gap for no reading,
 never 0 (rule 46); one without starts a line only above 0) and the Summary timeline
 (`event_line`: the text and colour role of a start, an exit and a note, `event_clock`: the time
-under it). An empty or white-space process name in the table reads "Process N" like an unknown PID (#328; the Connections page's process column the same with "PID N").
+under it). An empty or white-space process name in the table reads "Process N" like an unknown PID (#328; the Connections page's process column the same with "PID N"). The same on Linux and macOS at the source (#330): the pure `process::name_or_pid` (empty, white space or only NULs; a name with text is not trimmed) behind `procfs::row_name` and `darwin::row_name`; Windows keeps its own rule in `windecode`.
 
 A doc comment that says "Recorded fault" describes behaviour that looks wrong against the rules
 and is kept as it is until its own issue. The tests either leave such a case out or, where an

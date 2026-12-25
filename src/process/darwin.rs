@@ -17,6 +17,19 @@ pub(crate) fn mach_to_100ns(ticks: u64, numer: u32, denom: u32) -> u64 {
     (ns / 100).min(u64::MAX as u128) as u64
 }
 
+/// The name of a process row: the file name of the image path, else the name `proc_pidinfo`
+/// has, else the short `comm`; "Process N" when that has no text (#330). The one place the macOS
+/// name is decided. An empty piece falls through to the next; a piece of only blanks does not
+/// (the same as before), but then the result reads "Process N".
+pub(crate) fn row_name(pid: u32, path: Option<&str>, pbi_name: Option<&str>, comm: &str) -> String {
+    let name = path
+        .and_then(|p| p.rsplit('/').next())
+        .filter(|n| !n.is_empty())
+        .or(pbi_name.filter(|n| !n.is_empty()))
+        .unwrap_or(comm);
+    super::name_or_pid(name.to_string(), pid)
+}
+
 /// The argument vector in a `KERN_PROCARGS2` buffer: `argc` (a native `int`), the executable
 /// path, NUL padding, then `argc` NUL-terminated arguments (the environment follows). None
 /// when the buffer is cut short.
@@ -143,6 +156,23 @@ mod tests {
         assert_eq!(parse_procargs2(&procargs(-1, b"/bin/x\0\0x\0")), None);
         assert_eq!(parse_procargs2(&[1, 0]), None);
         assert_eq!(parse_procargs2(&procargs(1, b"/bin/x\0\0\0")), None);
+    }
+
+    /// The name chain: path file name, then the info name, then comm; no text is "Process N" (#330).
+    #[test]
+    fn row_names() {
+        assert_eq!(row_name(7, Some("/usr/bin/top"), Some("t"), "c"), "top");
+        assert_eq!(row_name(7, Some("/usr/bin/"), Some("info"), "c"), "info");
+        assert_eq!(row_name(7, None, Some("info"), "c"), "info");
+        assert_eq!(row_name(7, None, Some(""), "comm"), "comm");
+        assert_eq!(row_name(7, None, None, "comm"), "comm");
+        assert_eq!(row_name(7, None, None, ""), "Process 7");
+        assert_eq!(row_name(7, None, Some(""), ""), "Process 7");
+        assert_eq!(row_name(7, Some(""), None, "  \t"), "Process 7");
+        assert_eq!(row_name(u32::MAX, Some("/x/\0\0"), None, "c"), "Process 4294967295");
+        assert_eq!(row_name(0, None, None, ""), "Process 0");
+        // A name with text is not trimmed.
+        assert_eq!(row_name(7, None, None, " a b "), " a b ");
     }
 
     #[test]
