@@ -180,10 +180,13 @@ fn overview_memory(a: &GpuAdapter, narrow: bool) -> String {
 }
 
 /// The name in the process table: the name the process list has for the PID, else "Process N".
-/// A listed process with an empty name shows an empty cell (recorded fault: it could fall back
-/// to "Process N" too; kept until its own issue).
+/// A listed name that is empty or only white space falls back to "Process N" too (#328); a name
+/// with text is shown as it is, not trimmed.
 fn process_name(listed: Option<&str>, pid: u32) -> String {
-    listed.map_or_else(|| format!("Process {pid}"), str::to_string)
+    match listed {
+        Some(n) if !n.trim().is_empty() => n.to_string(),
+        _ => format!("Process {pid}"),
+    }
 }
 
 /// The GPU column of a process line: `adapter` is the position of the adapter with the line's
@@ -357,10 +360,17 @@ mod tests {
         assert_eq!(process_name(Some("a b (1)"), 7), "a b (1)");
     }
 
-    /// Recorded fault: a listed process with an empty name shows an empty cell, not "Process N".
+    /// A listed process with an empty or white-space name reads "Process N" too (#328); a name
+    /// with text, also with spaces inside or around it, is shown exactly as it is.
     #[test]
-    fn process_name_empty_is_recorded_fault() {
-        assert_eq!(process_name(Some(""), 12), "", "recorded fault: an empty name is shown as it is");
+    fn process_name_empty_falls_back_to_the_pid() {
+        assert_eq!(process_name(Some(""), 12), "Process 12");
+        assert_eq!(process_name(Some(" "), 12), "Process 12");
+        assert_eq!(process_name(Some("\t"), 13), "Process 13");
+        assert_eq!(process_name(Some(" \t\n "), 14), "Process 14");
+        assert_eq!(process_name(Some("chrome.exe"), 12), "chrome.exe");
+        assert_eq!(process_name(Some("my app"), 12), "my app");
+        assert_eq!(process_name(Some("  padded  "), 12), "  padded  ");
     }
 
     /// The GPU column: the adapter's number when narrow, its title otherwise, "GPU" for an id

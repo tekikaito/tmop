@@ -54,7 +54,7 @@ impl App {
                 4 if windows => "System".into(),
                 // Elsewhere 0 means the owner is not visible (another user's socket, or none).
                 0 => crate::metrics::reading::NONE_TEXT.into(),
-                _ => names.get(&pid).map(|s| s.to_string()).unwrap_or_else(|| format!("PID {pid}")),
+                _ => listed_name(names.get(&pid).copied(), pid),
             }
         };
         let conns: Vec<Conn> = self.pro.conns.ok().cloned().unwrap_or_default();
@@ -239,10 +239,28 @@ fn endpoints_text(n: usize) -> String {
     widgets::counted(n as u64, "endpoint", "endpoints")
 }
 
+/// The process column for a PID the process list may know: its name, else "PID N". A listed
+/// name that is empty or only white space reads "PID N" too (#328); a name with text is shown as it is.
+fn listed_name(listed: Option<&str>, pid: u32) -> String {
+    match listed {
+        Some(n) if !n.trim().is_empty() => n.to_string(),
+        _ => format!("PID {pid}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+
+    #[test]
+    fn process_column_name_or_pid() {
+        assert_eq!(listed_name(None, 77), "PID 77");
+        assert_eq!(listed_name(Some(""), 77), "PID 77");
+        assert_eq!(listed_name(Some(" \t"), 77), "PID 77");
+        assert_eq!(listed_name(Some("svc.exe"), 77), "svc.exe");
+        assert_eq!(listed_name(Some(" my app "), 77), " my app ");
+    }
 
     #[test]
     fn subtitle_endpoints_words() {
