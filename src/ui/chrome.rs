@@ -223,7 +223,7 @@ impl App {
                     let line = |ui: &mut egui::Ui, text: egui::RichText| ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
                     line(ui, egui::RichText::new(format!("{} ({})", crate::APP_NAME, crate::APP_LONG_NAME)).font(theme::semibold(13.0)).color(pal.text));
                     line(ui, egui::RichText::new(format!("A skinnable system monitor for {}.", crate::platform::os_name())).font(theme::ui(12.0)).color(pal.text_dim));
-                    line(ui, egui::RichText::new("No network access, no licensing, no telemetry.").font(theme::ui(12.0)).color(pal.text_dim));
+                    line(ui, egui::RichText::new(ABOUT_PRIVACY_LINE).font(theme::ui(12.0)).color(pal.text_dim));
                 });
                 ui.separator();
                 if kit::menu_item(ui, "Exit", None, false) {
@@ -477,10 +477,21 @@ fn process_count_text(n: Option<usize>) -> String {
     }
 }
 
+/// The last line of the More menu (#334). It must stay true on every system and with every setting: TMOP can make
+/// internet requests (update check, Docker engine, added Docker hosts; see the README, "Privacy"), so it says what
+/// TMOP does not do, not that it has no network access.
+const ABOUT_PRIVACY_LINE: &str = "No telemetry, no licensing. TMOP sends no data.";
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::flat_icons::painted_bounds;
+
+    /// The More menu's last line (#334) does not claim "no network access": TMOP does make some requests.
+    #[test]
+    fn about_line_does_not_claim_no_network() {
+        assert!(!ABOUT_PRIVACY_LINE.to_lowercase().contains("no network"));
+    }
 
     /// The status bar's process count (#322): "1 process", "0 processes", "2 processes", a dash without a reading.
     #[test]
