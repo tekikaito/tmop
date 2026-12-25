@@ -386,6 +386,7 @@ fn raw_current() -> RawIdentity {
         }
         extra_users.push(sudo);
     }
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut extra_computers: Vec<String> = ["HOSTNAME"].iter().filter_map(|n| env_text(n)).collect();
     #[cfg(target_os = "macos")]
     {
