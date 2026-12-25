@@ -597,12 +597,7 @@ impl App {
         let st = theme::status(&pal);
         let p = ui.painter().clone();
         let (lead, says) = doing_says(groups, v.health.bottleneck, fd.snap.seq);
-        let hot = match doing_hot(v.health.bottleneck, &v.levels) {
-            Tone::Danger => st.danger_text,
-            Tone::Warn => st.warn,
-            // Not under pressure: the figure in the text colour, as a bold one.
-            Tone::Faint => pal.text,
-        };
+        let hot = hot_color(doing_hot(v.health.bottleneck, &v.levels), &st, pal.text);
         let (pad_x, pad_y) = (32.0, 26.0);
         let text_w = (w - 2.0 * pad_x).min(860.0);
         let l = theme::light(22.0);
@@ -1175,6 +1170,17 @@ fn doing_hot(b: Option<Bottleneck>, levels: &[Level; 4]) -> Tone {
     }
 }
 
+/// The colour the sentence's figure is drawn in for its tone ([`doing_hot`]): danger text (red)
+/// for danger, warning (amber) for warning, and `text`, the plain text colour, when quiet (not
+/// under pressure: the figure as a bold one).
+fn hot_color(tone: Tone, st: &Status, text: Color32) -> Color32 {
+    match tone {
+        Tone::Danger => st.danger_text,
+        Tone::Warn => st.warn,
+        Tone::Faint => text,
+    }
+}
+
 /// The smaller line under the sentence. Under memory pressure with the disk not Good: "Disk
 /// activity is also high (<disk share>); with memory this full, <the OS> may be <paging>." With
 /// nothing under pressure: the verdict's closing sentence ([`doing_note`]), which speaks only of
@@ -1226,15 +1232,17 @@ fn gpu_memory_footer(used: Option<u64>, total: Option<u64>, shared_used: Option<
 
 /// The app group "What is my PC doing?" names as the one behind `b`: the largest figure
 /// [`doing_figure`] gives (memory by bytes, disk by transfer rate, else the CPU share), among the
-/// apps whose figure is a reading (rule 46) above what the sentence prints as 0 (#317), so the
-/// card never says "<app> is reading and writing 0 B/s." or "<app> is using 0% of the processor."
-/// A lower bound counts by its known part: "at least 0 B/s" names no one either. A reading that
+/// apps whose figure is a reading (rule 46) above what the sentence prints as 0 (#317, [`shows`]),
+/// so the card never says "<app> is reading and writing 0 B/s." or "<app> is using 0% of the
+/// processor." On a tie, the first of the equal figures in the order the page lists the apps,
+/// the one Top consumers lists first. A lower bound counts by its known part: "at least 0 B/s"
+/// names no one either. A reading that
 /// prints as 0 is the same idea as the dimmed figure of Top consumers ([`consumer_cell`]), in
 /// the sentence's own format ([`doing_format`]); -0.0 is 0. `None` when no app has such a figure;
 /// the sentence then speaks of the resource ([`doing_sentence`]) and no button names an app.
 fn leader(groups: &[AppGroup], b: Option<Bottleneck>) -> Option<&AppGroup> {
     let (figure, fmt) = (doing_figure(b), doing_format(b));
-    groups.iter().filter(|g| figure(g).value().is_some_and(|v| shows(v, fmt))).max_by(|a, b| figure(a).key().total_cmp(&figure(b).key()))
+    groups.iter().filter(|g| figure(g).value().is_some_and(|v| shows(v, fmt))).reduce(|best, g| if figure(g).key() > figure(best).key() { g } else { best })
 }
 
 /// A reading `v` is above what `fmt` prints as 0: positive, and not printed as 0 is ("0 B/s",
@@ -1511,6 +1519,26 @@ mod tests {
                 assert_eq!(lead(&[groups[0].clone(), groups[3].clone()], bb), None, "{bb:?}");
             }
         }
+        // The rounding edge is decided on the printed text: just above 0.5 prints 1 and leads,
+        // just below prints 0 and does not.
+        for (b, zero, one) in [(Bottleneck::Cpu, "0%", "1%"), (Bottleneck::Memory, "0 B", "1 B"), (Bottleneck::Disk, "0 B/s", "1 B/s")] {
+            let fmt = doing_format(Some(b));
+            let (above, below) = (0.5 + 1e-9, 0.5 - 1e-9);
+            assert_eq!((fmt(above).as_str(), fmt(below).as_str()), (one, zero), "{b:?}");
+            assert_eq!(lead(&[with("a", b, bytes(above))], Some(b)).as_deref(), Some("a"), "{b:?}: prints {one}");
+            assert_eq!(lead(&[with("a", b, bytes(below))], Some(b)), None, "{b:?}: prints {zero}");
+        }
+        // On a tie the first in the page's order leads, as Top consumers lists it first.
+        for b in [Bottleneck::Cpu, Bottleneck::Memory, Bottleneck::Disk] {
+            let groups = [with("small", b, bytes(1.0)), with("first", b, bytes(40.0)), with("second", b, bytes(40.0)), with("third", b, bytes(40.0))];
+            assert_eq!(lead(&groups, Some(b)).as_deref(), Some("first"), "{b:?}");
+            assert_eq!(lead(&groups[2..], Some(b)).as_deref(), Some("second"), "{b:?}");
+            let bound = [with("bound", b, partial(40.0)), with("exact", b, bytes(40.0))];
+            assert_eq!(lead(&bound, Some(b)).as_deref(), Some("bound"), "{b:?}: a lower bound ties by its known part");
+        }
+        let calm = [with("first", Bottleneck::Cpu, bytes(40.0)), with("second", Bottleneck::Cpu, bytes(40.0))];
+        assert_eq!(lead(&calm, None).as_deref(), Some("first"));
+        assert_eq!(busiest_app(&calm).map(|g| g.key.as_str()), Some("first"), "the verdict and the card name the same app on a tie");
         // The disk case of the issue: an app read that reads and writes nothing is not the cause.
         let mut own = app("Own App", 2, 0.0, 1.0e9, 0.0);
         own.io_bps = partial(0.0);
@@ -2151,6 +2179,23 @@ mod tests {
                 assert_eq!(doing_hot(b, &levels), want, "{b:?} {levels:?}");
             }
         }
+    }
+
+    /// The tone of the figure is drawn in its colour (#320 review): red for danger, amber for
+    /// warning, the plain text colour when quiet; never one for another.
+    #[test]
+    fn the_doing_figure_colour_is_drawn() {
+        let c = |v: u8| Color32::from_rgb(v, v, v);
+        let st = Status { ok: c(1), warn: c(2), danger: c(3), danger_text: c(4), info: c(5), yellow: c(6) };
+        let text = c(7);
+        assert_eq!(hot_color(Tone::Danger, &st, text), st.danger_text, "danger: the red text colour");
+        assert_eq!(hot_color(Tone::Warn, &st, text), st.warn, "warning: amber");
+        assert_eq!(hot_color(Tone::Faint, &st, text), text, "quiet: plain text");
+        // On the real palettes the three stay apart.
+        let pal = theme::DARK;
+        let st = theme::status(&pal);
+        let drawn = [Tone::Danger, Tone::Warn, Tone::Faint].map(|t| hot_color(t, &st, pal.text));
+        assert!(drawn[0] != drawn[1] && drawn[1] != drawn[2] && drawn[0] != drawn[2], "{drawn:?}");
     }
 
     /// The figure's colour and the verdict cannot disagree (#317): over readings on both sides of
