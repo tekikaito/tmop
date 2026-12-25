@@ -99,7 +99,7 @@ impl App {
         }
         let total = self.bench_ui.run_total.max(1);
         let index = total.saturating_sub(prog.queue.len()).max(1);
-        let subtitle = if running { format!("running {index} of {total} \u{b7} Ctrl+9") } else { format!("{} results \u{b7} Ctrl+9", self.bench.history.len()) };
+        let subtitle = subtitle_text(running, index, total, self.bench.history.len());
         let body = self.page_title(ui, &pal, "Benchmarks", &subtitle);
         if self.bench_ui.folder.is_empty() {
             self.bench_ui.folder = match self.settings.general.benchmark_folder.as_str() {
@@ -356,5 +356,25 @@ impl App {
             });
         }
         None
+    }
+}
+
+/// The page subtitle: the progress of a run, else the number of results ("1 result", #322).
+fn subtitle_text(running: bool, index: usize, total: usize, results: usize) -> String {
+    if running {
+        format!("running {index} of {total} \u{b7} Ctrl+9")
+    } else {
+        format!("{} \u{b7} Ctrl+9", widgets::counted(results as u64, "result", "results"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subtitle_words() {
+        assert_eq!([0, 1, 2].map(|n| subtitle_text(false, 1, 1, n)), ["0 results \u{b7} Ctrl+9", "1 result \u{b7} Ctrl+9", "2 results \u{b7} Ctrl+9"]);
+        assert_eq!(subtitle_text(true, 1, 3, 1), "running 1 of 3 \u{b7} Ctrl+9", "a run in progress shows no count");
     }
 }

@@ -449,11 +449,7 @@ fn fastest_tile(fastest: Option<(usize, u32)>, max: f32) -> (String, Option<f32>
 /// "1 plan", "2 plans": `n` and the word `plural`, which loses its trailing "s" for exactly one
 /// (0 and 2 or more keep the plural, as "0 plans" would).
 fn counted(n: usize, plural: &str) -> String {
-    if n == 1 {
-        format!("1 {}", plural.strip_suffix('s').unwrap_or(plural))
-    } else {
-        format!("{n} {plural}")
-    }
+    widgets::counted(n as u64, plural.strip_suffix('s').unwrap_or(plural), plural)
 }
 
 /// The power scheme tile's value and sub line (`schemes` is the plural, "plans"; `error` is the

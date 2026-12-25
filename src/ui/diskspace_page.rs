@@ -218,7 +218,7 @@ impl App {
         } else if progress.finished {
             notes.push(format!("{} \u{b7} {:.1} s", progress.method.label(), progress.elapsed.as_secs_f32()));
             if progress.denied > 0 {
-                notes.push(format!("{} folders unreadable", progress.denied));
+                notes.push(unreadable_text(progress.denied));
             }
         }
         if self.pro.del.freed > 0 {
@@ -289,7 +289,7 @@ impl App {
                     go = Some(kids[i]);
                 }
                 kit::context_menu(&resp, |ui| super::disk_delete::item_menu(ui, &diskdelete::folder_target(t, kids[i]), rules.as_deref(), self.pro.del.delete_safe, &mut menu));
-                resp.on_hover_text(format!("{}\n{}  \u{2022}  {} files", t.path_of(kids[i]).display(), format_bytes(size as f64), t.nodes[kids[i] as usize].files));
+                resp.on_hover_text(format!("{}\n{}  \u{2022}  {}", t.path_of(kids[i]).display(), format_bytes(size as f64), widgets::counted(t.nodes[kids[i] as usize].files, "file", "files")));
             } else if is_more {
                 ui.interact(r, ui.scope_id().with("tm-more"), Sense::hover()).on_hover_text(format!("{} in smaller folders not drawn here\nSee the Folders tab", format_bytes(more as f64)));
             } else {
@@ -463,7 +463,7 @@ impl App {
                 p.hline(hdr.x_range(), hdr.bottom(), Stroke::new(1.0_f32, pal.row_rule()));
                 if sub {
                     if loading {
-                        empty_state(&p, body, &pal, &format!("Sorting {} files\u{2026}", t.nodes[cur as usize].files));
+                        empty_state(&p, body, &pal, &format!("Sorting {}\u{2026}", widgets::counted(t.nodes[cur as usize].files, "file", "files")));
                     } else if order.is_empty() {
                         empty_state(&p, body, &pal, "No files in this folder or below");
                     } else {
@@ -563,7 +563,7 @@ impl App {
                 let all: u64 = t.extensions.iter().map(|e| e.1).sum::<u64>().max(1);
                 disk_list(ui, list, "disk-types", &pal, DISK_ROW_H, t.extensions.len(), |ui, i, r, _| {
                     let (ext, bytes, files) = &t.extensions[i];
-                    disk_row(ui.painter(), r, &pal, &format!(".{ext}  ({files} files)"), false, *bytes, *bytes as f32 / all as f32, kit::category_color(i), !narrow, None, None);
+                    disk_row(ui.painter(), r, &pal, &format!(".{ext}  ({})", widgets::counted(*files, "file", "files")), false, *bytes, *bytes as f32 / all as f32, kit::category_color(i), !narrow, None, None);
                 });
             }
         }
@@ -750,13 +750,23 @@ fn denied_hint() -> Option<&'static str> {
 fn scan_subtitle(progress: &ScanProgress, tree: Option<&Tree>) -> String {
     let secs = progress.elapsed.as_secs_f32();
     if progress.running {
-        format!("Scanning\u{2026} {} files \u{b7} {} folders \u{b7} {} \u{b7} {secs:.0} s", group_digits(progress.files), group_digits(progress.dirs), format_bytes(progress.bytes as f64))
+        format!("Scanning\u{2026} {} \u{b7} {} \u{b7} {} \u{b7} {secs:.0} s", grouped(progress.files, "file", "files"), grouped(progress.dirs, "folder", "folders"), format_bytes(progress.bytes as f64))
     } else if let Some(t) = tree {
         let root = &t.nodes[0];
-        format!("Scanned {} \u{b7} {} files \u{b7} {} folders \u{b7} {} \u{b7} {secs:.0} s \u{b7} Ctrl+0", t.root.display(), group_digits(root.files), group_digits(progress.dirs), format_bytes(root.size as f64))
+        format!("Scanned {} \u{b7} {} \u{b7} {} \u{b7} {} \u{b7} {secs:.0} s \u{b7} Ctrl+0", t.root.display(), grouped(root.files, "file", "files"), grouped(progress.dirs, "folder", "folders"), format_bytes(root.size as f64))
     } else {
         "Pick a drive above or enter a folder, then Scan".into()
     }
+}
+
+/// "1 folder unreadable", "N folders unreadable" (#322).
+fn unreadable_text(n: u64) -> String {
+    format!("{} unreadable", widgets::counted(n, "folder", "folders"))
+}
+
+/// A count with thousands separators and its word: "1 file", "1,200 files" (#322).
+fn grouped(n: u64, one: &str, many: &str) -> String {
+    format!("{} {}", group_digits(n), widgets::noun(n, one, many))
 }
 
 /// 1204118 -> "1,204,118".
@@ -825,6 +835,15 @@ fn sorted_files(t: &Tree, base: u32, col: FileCol, asc: bool) -> (Vec<u32>, u64)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Counts of files and folders (#322): one is singular, 0 and 2 plural, thousands keep their separators.
+    #[test]
+    fn file_and_folder_counts_words() {
+        assert_eq!([0, 1, 2].map(unreadable_text), ["0 folders unreadable", "1 folder unreadable", "2 folders unreadable"]);
+        assert_eq!([0, 1, 2, 1200].map(|n| grouped(n, "file", "files")), ["0 files", "1 file", "2 files", "1,200 files"]);
+        assert_eq!([0, 1, 2].map(|n| grouped(n, "folder", "folders")), ["0 folders", "1 folder", "2 folders"]);
+        assert_eq!([0, 1, 2].map(|n| widgets::counted(n, "file", "files")), ["0 files", "1 file", "2 files"]);
+    }
 
     fn frame(add: impl Fn(&mut egui::Ui)) {
         let ctx = egui::Context::default();

@@ -625,7 +625,7 @@ fn describe(subject: &Subject, snap: &Snap) -> (String, String) {
             None => (String::new(), String::new()),
         },
         Subject::Stack(name) => match snap.stacks.iter().find(|s| &s.name == name) {
-            Some(s) => (name.clone(), format!("stack \u{b7} {} services \u{b7} {}/{} running", s.services.len(), s.running, s.total)),
+            Some(s) => (name.clone(), format!("stack \u{b7} {} \u{b7} {}/{} running", services_text(s.services.len()), s.running, s.total)),
             None => (name.clone(), "stack".into()),
         },
         Subject::Volume(name) => {
@@ -1332,9 +1332,19 @@ fn files_tab(
     }
 }
 
+/// "1 service", "N services" (#322): a stack's subtitle.
+fn services_text(n: usize) -> String {
+    widgets::counted(n as u64, "service", "services")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stack_services_words() {
+        assert_eq!([0, 1, 2].map(services_text), ["0 services", "1 service", "2 services"]);
+    }
 
     /// A file without a size, mode or time lists after every entry with one in both directions
     /// (rule 48); ties keep their order. Index: 0 none, 1 = 5, 2 = 0, 3 none, 4 = 9, 5 = 5.

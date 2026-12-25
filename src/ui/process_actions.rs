@@ -2,7 +2,7 @@
 
 use super::processes::{app_label, key_once};
 use super::theme::{self, Palette};
-use super::widgets::Icon;
+use super::widgets::{self, Icon};
 use super::{kit, App};
 use crate::metrics::reading::Total;
 use crate::process::{self, format_bytes, Action, Priority, ProcessRow};
@@ -35,6 +35,16 @@ enum Answer {
     Confirm,
     /// End only the process itself instead of its tree.
     OnlyRoot,
+}
+
+/// The end-tree dialog's title: "End Foo and all **N processes**?", "**1 process**" for exactly one (#322).
+fn end_tree_title(app: &str, n: usize) -> String {
+    format!("End {app} and all **{}**?", widgets::counted(n as u64, "process", "processes"))
+}
+
+/// The end-tree dialog's red button: "End all N processes", "End all 1 process" (#322).
+fn end_all_text(n: usize) -> String {
+    format!("End all {}", widgets::counted(n as u64, "process", "processes"))
 }
 
 /// "Question? rest" into the title and the paragraph below it.
@@ -218,7 +228,7 @@ impl App {
                         ui,
                         pal,
                         Some((Icon::Octagon, st.danger)),
-                        &format!("End {app} and all **{n} processes**?"),
+                        &end_tree_title(&app, n),
                         &format!("Every {app} window closes at once. Unsaved data in those processes is lost."),
                     );
                     let frees = format!("{} \u{b7} {}", mem_text(mem), cpu_text(cpu));
@@ -226,7 +236,7 @@ impl App {
                     let sys = if system == 0 { "None affected".to_string() } else { format!("{system} process{}", if system == 1 { "" } else { "es" }) };
                     kit::fact_box(ui, pal, &[("Frees about", &frees, Some(st.ok)), ("Open windows", &open, None), ("System processes", &sys, (system > 0).then_some(st.warn))]);
                     let only = format!("End only {} ({})", row.name, row.pid);
-                    let all = format!("End all {n} processes");
+                    let all = end_all_text(n);
                     answer = match kit::dialog_buttons(ui, pal, &[DialogButton::Ghost("Cancel"), DialogButton::Secondary(&only), DialogButton::Danger(&all)]) {
                         Some(0) => Some(Answer::Cancel),
                         Some(1) => Some(Answer::OnlyRoot),
@@ -300,6 +310,13 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The end-tree dialog's counts (#322): one is singular, 0 and 2 plural.
+    #[test]
+    fn end_tree_counts_words() {
+        assert_eq!([0, 1, 2].map(|n| end_tree_title("Foo", n)), ["End Foo and all **0 processes**?", "End Foo and all **1 process**?", "End Foo and all **2 processes**?"]);
+        assert_eq!([0, 1, 2].map(end_all_text), ["End all 0 processes", "End all 1 process", "End all 2 processes"]);
+    }
 
     #[test]
     fn questions_split_into_title_and_body() {

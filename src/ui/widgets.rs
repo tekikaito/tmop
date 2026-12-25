@@ -1997,9 +1997,37 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
     }
 }
 
+/// The word for a count: `one` for exactly 1, `many` for everything else (0 and 2 or more),
+/// "1 process", "0 processes", "2 processes" (#322). A count is never text built around a fixed
+/// plural; every "N things" in the UI goes through here.
+pub fn noun<'a>(n: u64, one: &'a str, many: &'a str) -> &'a str {
+    if n == 1 {
+        one
+    } else {
+        many
+    }
+}
+
+/// `n` and its word: "1 process", "0 processes", "12 processes" (see [`noun`]).
+pub fn counted(n: u64, one: &str, many: &str) -> String {
+    format!("{n} {}", noun(n, one, many))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "N things" (#322): the singular for exactly one; 0, 2 and large counts keep the plural.
+    #[test]
+    fn counted_words() {
+        assert_eq!(counted(0, "process", "processes"), "0 processes");
+        assert_eq!(counted(1, "process", "processes"), "1 process");
+        assert_eq!(counted(2, "process", "processes"), "2 processes");
+        assert_eq!(counted(1_234_567, "item", "items"), "1234567 items");
+        assert_eq!(noun(1, "has", "have"), "has");
+        assert_eq!(noun(0, "has", "have"), "have");
+        assert_eq!(noun(u64::MAX, "has", "have"), "have");
+    }
 
     /// A share bar without an empty stretch fills its width exactly as before; with one, the
     /// segments end before the stretch and keep their share of the whole width.

@@ -337,6 +337,7 @@ order and memory cell). The second batch adds:
   for each state of the reading (`battery_tiles`, `power_read`: not read yet, failed, read), the
   text beside "Per-core clock" (`per_core_header`), and the policy card's table with one or
   two value columns, "not reported", the error or loading (`policy_card`, `policy_heads`).
+- counts followed by a word (#322): the one shared helper `widgets::counted` and, for every place that prints "N things", a small pure function (status bar, Processes subtitle and "more" row, inventory pages, cleanup and disk pages, benchmark, apps, drivers, connections and recorder subtitles, the Docker stack line, the CPU head's sub line) tested with 0, 1 and 2: exactly one reads in the singular, 0 stays plural.
 
 #313 adds, on the Performance page, the CPU details' cache facts (`cache_text`: a size, "None"
 for a level the processor is known to have none of, "None listed" for a level the system's list

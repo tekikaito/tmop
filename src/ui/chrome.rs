@@ -372,7 +372,7 @@ impl App {
             let p = ui.painter();
             let mut parts: Vec<(String, Color32)> = vec![
                 (if healthy { "Native providers healthy".to_string() } else { snap.errors[0].clone() }, pal.text_faint),
-                (format!("{} processes", snap.process_count.map_or_else(|| NONE_TEXT.to_string(), |n| n.to_string())), pal.text_faint),
+                (process_count_text(snap.process_count), pal.text_faint),
             ];
             if let Some(ip) = &self.ip.0 {
                 parts.push((format!("IP {ip}"), pal.accent));
@@ -468,10 +468,29 @@ impl App {
     }
 }
 
+/// The process count in the status bar: "1 process", "N processes"; the dash without a reading
+/// ("— processes", as before). Exactly one is singular (#322).
+fn process_count_text(n: Option<usize>) -> String {
+    match n {
+        Some(n) => widgets::counted(n as u64, "process", "processes"),
+        None => format!("{NONE_TEXT} processes"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::flat_icons::painted_bounds;
+
+    /// The status bar's process count (#322): "1 process", "0 processes", "2 processes", a dash without a reading.
+    #[test]
+    fn process_count_words() {
+        assert_eq!(process_count_text(Some(0)), "0 processes");
+        assert_eq!(process_count_text(Some(1)), "1 process");
+        assert_eq!(process_count_text(Some(2)), "2 processes");
+        assert_eq!(process_count_text(Some(312)), "312 processes");
+        assert_eq!(process_count_text(None), format!("{NONE_TEXT} processes"));
+    }
 
     /// The squeezed sidebar entry (a short window: `RAIL_MIN_STEP` less the gap) with the front-facing icons
     /// on: the lowest point of every icon is above the top of the label under it, for every page and the

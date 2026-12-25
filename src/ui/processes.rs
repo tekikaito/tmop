@@ -758,11 +758,21 @@ fn span_text(secs: f32) -> String {
     }
 }
 
+/// "N apps · M processes" in the subtitle, each count singular for exactly one (#322).
+fn apps_processes_text(apps: usize, processes: usize) -> String {
+    format!("{} \u{b7} {}", widgets::counted(apps as u64, "app", "apps"), widgets::counted(processes as u64, "process", "processes"))
+}
+
+/// "+ 1 more process", "+ N more processes": the row that stands for hidden group members (#322).
+fn more_processes_text(n: usize) -> String {
+    format!("+ {n} more {}", widgets::noun(n as u64, "process", "processes"))
+}
+
 /// Length of `n` samples as text; without a sampling interval (paused) the sample count.
 fn samples_text(n: usize, iv: Option<Duration>) -> String {
     match iv {
         Some(d) => span_text(n as f32 * d.as_secs_f32()),
-        None => format!("{n} samples"),
+        None => widgets::counted(n as u64, "sample", "samples"),
     }
 }
 
@@ -1022,7 +1032,7 @@ impl App {
         let title_area = ui.max_rect();
         // The placeholder before the first sample has no process list yet: it says so, never
         // "0 apps \u{b7} 0 processes" (#243, rule 51).
-        let heading = if fd.snap.seq == 0 { FIRST_LIST.to_string() } else { format!("{} apps \u{b7} {} processes", all.apps.iter().filter(live).count(), live_apps + live_bg) };
+        let heading = if fd.snap.seq == 0 { FIRST_LIST.to_string() } else { apps_processes_text(all.apps.iter().filter(live).count(), live_apps + live_bg) };
         let subtitle = format!("  {} \u{b7} {heading} \u{b7} sorted by {}", if iv.is_some() { format!("live \u{b7} {}", interval_text(iv)) } else { "paused".to_string() }, col.title());
         let body = self.page_title(ui, &pal, "Processes", &subtitle);
         let st = theme::status(&pal);
@@ -1344,7 +1354,7 @@ impl App {
                                         drawn_bottom.set(drawn_bottom.get().max(r.bottom()));
                                         ui.painter().rect_filled(r, 0.0, with_alpha(pal.text, 0.025));
                                         if ci == 0 {
-                                            ui.painter().text(pos2(r.left() + 56.0, r.center().y), Align2::LEFT_CENTER, format!("+ {n} more processes"), theme::ui(13.0), pal.text_faint);
+                                            ui.painter().text(pos2(r.left() + 56.0, r.center().y), Align2::LEFT_CENTER, more_processes_text(*n), theme::ui(13.0), pal.text_faint);
                                         }
                                     });
                                 }
@@ -2489,6 +2499,16 @@ fn action_menu(ui: &mut egui::Ui, r: &ProcessRow, caps: &process::ProcCaps, svc:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Counts in the Processes subtitle, the "more" row and the paused span (#322).
+    #[test]
+    fn process_counts_words() {
+        assert_eq!(apps_processes_text(0, 0), "0 apps \u{b7} 0 processes");
+        assert_eq!(apps_processes_text(1, 1), "1 app \u{b7} 1 process");
+        assert_eq!(apps_processes_text(2, 2), "2 apps \u{b7} 2 processes");
+        assert_eq!([0, 1, 2].map(more_processes_text), ["+ 0 more processes", "+ 1 more process", "+ 2 more processes"]);
+        assert_eq!([0, 1, 2].map(|n| samples_text(n, None)), ["0 samples", "1 sample", "2 samples"]);
+    }
 
     fn row(pid: u32, ppid: u32, ct: i64, name: &str) -> ProcessRow {
         // A process read in full that uses nothing (the figures 0, not "no reading").

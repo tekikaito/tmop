@@ -51,11 +51,11 @@ impl App {
         self.poll_recording(ui.ctx());
         let recording = self.recorder.is_recording();
         let (subtitle, sub_color) = match (self.recorder.recording_path(), &self.recorder.last_error) {
-            (Some(path), _) => (format!("REC {} \u{b7} {} samples \u{b7} Recording to {}", fmt_hms(self.recorder.elapsed().unwrap_or_default()), self.recorder.recorded_rows(), path.display()), pal.text_faint),
+            (Some(path), _) => (format!("REC {} \u{b7} {} \u{b7} Recording to {}", fmt_hms(self.recorder.elapsed().unwrap_or_default()), samples_text(self.recorder.recorded_rows()), path.display()), pal.text_faint),
             (None, Some(e)) => (e.clone(), st.warn),
             (None, None) => match &self.recorder.last_saved {
                 Some(sv) => (format!("Saved {}", sv.display()), pal.text_faint),
-                None => (format!("Not recording \u{b7} {} samples in the flight ring", self.recorder.ring.len()), pal.text_faint),
+                None => (format!("Not recording \u{b7} {} in the flight ring", samples_text(self.recorder.ring.len() as u64)), pal.text_faint),
             },
         };
         // The subtitle is drawn here (it needs a colour and the recording dot); the title block only
@@ -674,9 +674,19 @@ fn fmt_interval(d: Duration) -> String {
     }
 }
 
+/// "1 sample", "N samples" (#322): the recorder's subtitle.
+fn samples_text(n: u64) -> String {
+    widgets::counted(n, "sample", "samples")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subtitle_samples_words() {
+        assert_eq!([0, 1, 2].map(samples_text), ["0 samples", "1 sample", "2 samples"]);
+    }
 
     /// A recording written by TMOP 0.24.0 (the row format of `git show v0.24.0:src/pro/recorder.rs`:
     /// every cell a number, the time to the second) loads and is placed by its times: one line

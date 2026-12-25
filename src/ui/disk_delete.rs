@@ -524,7 +524,7 @@ impl App {
                 });
             }
             if skipped_in_use > 0 {
-                ui.label(RichText::new(format!("In-use check skipped for {skipped_in_use} files (more than {} selected)", diskdelete::IN_USE_CAP)).font(theme::ui(12.0)).color(st.yellow));
+                ui.label(RichText::new(super::disk_cleanup::in_use_skipped_text(skipped_in_use as u64, diskdelete::IN_USE_CAP)).font(theme::ui(12.0)).color(st.yellow));
                 ui.add_space(4.0);
             }
             verdict_lists(ui, pal, &warns, &blocked);
