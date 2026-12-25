@@ -463,11 +463,9 @@ impl App {
                             let (sub, col) = if locked {
                                 (needs.clone(), st.warn)
                             } else if admin_items > 0 && !elevated {
-                                (format!("{} items \u{2022} {admin_items} need {}", m.count, elevation_word()), st.warn)
-                            } else if cat == Category::RecycleBin {
-                                (format!("{} items", m.count), pal.text_dim)
+                                (format!("{} \u{2022} {admin_items} need {}", items_text(m.count), elevation_word()), st.warn)
                             } else {
-                                (format!("{} item{}", m.count, if m.count == 1 { "" } else { "s" }), pal.text_dim)
+                                (items_text(m.count), pal.text_dim)
                             };
                             (format_bytes(m.bytes as f64), sub, col)
                         }
@@ -692,7 +690,7 @@ impl App {
                 });
             }
             if skipped_in_use > 0 {
-                ui.label(RichText::new(format!("In-use check skipped for {skipped_in_use} files (more than {} selected)", diskdelete::IN_USE_CAP)).font(theme::ui(12.0)).color(st.yellow));
+                ui.label(RichText::new(in_use_skipped_text(skipped_in_use as u64, diskdelete::IN_USE_CAP)).font(theme::ui(12.0)).color(st.yellow));
                 ui.add_space(4.0);
             }
             verdict_lists(ui, pal, &warns, &blocked);
@@ -835,10 +833,29 @@ fn purge_vols(vols: &[Handler], drive: &str, report: &mut Report) {
     }
 }
 
+/// "1 item", "N items" (#322): a cleanup category's count.
+fn items_text(n: u64) -> String {
+    widgets::counted(n, "item", "items")
+}
+
+/// The note under a selection too large to check for open files: "In-use check skipped for 1 file (more than N selected)" (#322).
+pub(super) fn in_use_skipped_text(skipped: u64, cap: impl std::fmt::Display) -> String {
+    format!("In-use check skipped for {} (more than {cap} selected)", widgets::counted(skipped, "file", "files"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pro::cleanup::CleanItem;
+
+    /// Counts on the cleanup page (#322).
+    #[test]
+    fn cleanup_counts_words() {
+        assert_eq!([0, 1, 2].map(items_text), ["0 items", "1 item", "2 items"]);
+        assert_eq!(in_use_skipped_text(0, 500), "In-use check skipped for 0 files (more than 500 selected)");
+        assert_eq!(in_use_skipped_text(1, 500), "In-use check skipped for 1 file (more than 500 selected)");
+        assert_eq!(in_use_skipped_text(2, 500), "In-use check skipped for 2 files (more than 500 selected)");
+    }
 
     fn item(size: u64, admin: bool) -> CleanItem {
         CleanItem { path: PathBuf::from("x"), size, is_dir: false, needs_admin: admin, node: None, file: None }

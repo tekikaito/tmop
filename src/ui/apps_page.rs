@@ -39,7 +39,7 @@ impl App {
             _ => "the package databases".to_string(),
         };
         let subtitle = match self.pro.apps.ok() {
-            Some(a) => format!("from {source} \u{b7} {} entries", a.len()),
+            Some(a) => format!("from {source} \u{b7} {}", entries_text(a.len())),
             None => format!("from {source}"),
         };
         let body = self.page_title(ui, &pal, "Installed Apps", &subtitle);
@@ -160,9 +160,19 @@ fn source_counts(apps: &[InstalledApp]) -> String {
     counts.iter().take(3).map(|(s, n)| format!("{n} {s}")).collect::<Vec<_>>().join(", ")
 }
 
+/// "1 entry", "N entries" (#322): the count in the page subtitle.
+fn entries_text(n: usize) -> String {
+    widgets::counted(n as u64, "entry", "entries")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subtitle_entries_words() {
+        assert_eq!([0, 1, 2].map(entries_text), ["0 entries", "1 entry", "2 entries"]);
+    }
 
     #[test]
     fn empty_table_text() {

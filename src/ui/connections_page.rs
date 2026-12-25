@@ -28,7 +28,7 @@ impl App {
         let st = theme::status(&pal);
         self.pro.conns.poll();
         let subtitle = match (self.pro.conns.ok(), self.pro.conns.age()) {
-            (Some(c), Some(age)) => format!("TCP + UDP tables \u{b7} {} endpoints \u{b7} refreshed {} s ago", c.len(), age.as_secs()),
+            (Some(c), Some(age)) => format!("TCP + UDP tables \u{b7} {} \u{b7} refreshed {} s ago", endpoints_text(c.len()), age.as_secs()),
             _ => "TCP + UDP tables".to_string(),
         };
         let body = self.page_title(ui, &pal, "Connections", &subtitle);
@@ -234,10 +234,20 @@ fn conn_badge(n: usize) -> &'static str {
     s
 }
 
+/// "1 endpoint", "N endpoints" (#322): the count in the page subtitle.
+fn endpoints_text(n: usize) -> String {
+    widgets::counted(n as u64, "endpoint", "endpoints")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+
+    #[test]
+    fn subtitle_endpoints_words() {
+        assert_eq!([0, 1, 2].map(endpoints_text), ["0 endpoints", "1 endpoint", "2 endpoints"]);
+    }
 
     fn conn(pid: u32, remote: [u8; 4], port: u16, state: u32) -> Conn {
         Conn { proto: Proto::Tcp, local: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)), local_port: 50_000 + port, remote: Some(IpAddr::V4(Ipv4Addr::from(remote))), remote_port: port, state, pid }

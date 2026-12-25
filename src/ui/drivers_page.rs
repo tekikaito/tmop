@@ -29,7 +29,7 @@ impl App {
         self.pro.drivers.poll();
         let source = drivers::source(Kind::Drivers);
         let subtitle = match self.pro.drivers.ok() {
-            Some(l) => format!("{source} \u{b7} {} entries", l.len()),
+            Some(l) => format!("{source} \u{b7} {}", entries_text(l.len())),
             None => source.to_string(),
         };
         let body = self.page_title(ui, &pal, drivers::DRIVERS_TITLE, &subtitle);
@@ -428,9 +428,19 @@ fn service_panel(ui: &mut egui::Ui, rect: Rect, fd: &FrameData<'_>, svc: Option<
     goto
 }
 
+/// "1 entry", "N entries" (#322): the count in the page subtitle.
+fn entries_text(n: usize) -> String {
+    widgets::counted(n as u64, "entry", "entries")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subtitle_entries_words() {
+        assert_eq!([0, 1, 2].map(entries_text), ["0 entries", "1 entry", "2 entries"]);
+    }
     use crate::metrics::{History, Snapshot};
     use crate::process::ProcessRow;
 

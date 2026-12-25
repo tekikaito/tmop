@@ -442,7 +442,7 @@ impl App {
         let tiles = [
             StatTile::new(os, os_value, subtitle_free(&[os_moved, format!("{build_word} {}", get(keys::OS, keys::BUILD))])),
             // The placeholder before the first sample has no counts: "—", never "0 threads" (#243, rule 51).
-            StatTile::new("Processor", if s.cpu.logical_count > 0 { format!("{} threads", s.cpu.logical_count) } else { NONE_TEXT.to_string() }, if s.cpu.name.is_empty() { get(keys::CPU_MEM, keys::PROCESSOR) } else { s.cpu.name.clone() }).bar(fd.smooth.cpu_share().bar() / 100.0, pal.accent),
+            StatTile::new("Processor", if s.cpu.logical_count > 0 { threads_text(s.cpu.logical_count) } else { NONE_TEXT.to_string() }, if s.cpu.name.is_empty() { get(keys::CPU_MEM, keys::PROCESSOR) } else { s.cpu.name.clone() }).bar(fd.smooth.cpu_share().bar() / 100.0, pal.accent),
             StatTile::new("Memory", s.memory.total_bytes().text(|b| format_bytes(b as f64)), if installed.is_empty() { String::new() } else { format!("{installed} installed") }).bar(fd.smooth.memory_share().bar() / 100.0, theme::darken_for(&pal, theme::INDIGO)),
             StatTile::new("Up time", s.uptime.map_or_else(|| NONE_TEXT.to_string(), super::fmt_hms), subtitle(&[computer, s.uptime.map(|u| format!("last boot {}", boot_label(crate::platform::local_time(), u))).unwrap_or_default()])),
         ];
@@ -513,7 +513,7 @@ impl App {
         let top = list.iter().filter(|e| e.cpu_time.value().is_some()).max_by(|a, b| a.cpu_time.key().total_cmp(&b.cpu_time.key()));
         let tiles = [
             StatTile::new("Observed", super::fmt_hms(since), "since TMOP started"),
-            StatTile::new("CPU time", time_text(total_cpu), format!("{} applications", list.len())),
+            StatTile::new("CPU time", time_text(total_cpu), applications_text(list.len())),
             StatTile::new("Busiest", top.map(|t| t.name.clone()).unwrap_or_default(), top.map(|t| format!("{} CPU", time_text(t.cpu_time))).unwrap_or_default())
                 .bar(top.map(|t| t.cpu_time.bar() / total_cpu.bar().max(1.0)).unwrap_or(0.0), theme::status(&pal).danger),
             StatTile::new("I/O", total_io.text(format_bytes), "read + written by apps"),
@@ -594,7 +594,7 @@ impl App {
         if busy {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
-        let count = inv.startup.ok().map(|l| format!("{} entries", l.len())).unwrap_or_default();
+        let count = inv.startup.ok().map(|l| entries_text(l.len())).unwrap_or_default();
         let boot = fd.snap.uptime.map(|u| format!("last boot {}", boot_label(crate::platform::local_time(), u))).unwrap_or_default();
         let note = inv.startup_note.clone().unwrap_or_default();
         let privileged = crate::platform::is_elevated();
@@ -629,7 +629,7 @@ impl App {
         let count = |prefix: &str| list.iter().filter(|a| a.location.starts_with(prefix)).count();
         let n = list.len().max(1) as f32;
         let tiles = [
-            StatTile::new("Enabled", enabled.to_string(), format!("of {} startup entries", list.len())).bar(enabled as f32 / n, st.ok),
+            StatTile::new("Enabled", enabled.to_string(), startup_total_text(list.len())).bar(enabled as f32 / n, st.ok),
             StatTile::new("Disabled", (list.len() - enabled).to_string(), crate::pro::inventory::STARTUP_DISABLED).bar((list.len() - enabled) as f32 / n, st.warn),
             StatTile::new(title_a, count(pre_a).to_string(), sub_a),
             StatTile::new(title_b, count(pre_b).to_string(), sub_b),
@@ -843,7 +843,7 @@ impl App {
         if acting || inv.services.is_loading() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
-        let count = inv.services.ok().map(|l| format!("{} services", l.len())).unwrap_or_default();
+        let count = inv.services.ok().map(|l| services_text(l.len())).unwrap_or_default();
         let note = match &inv.svc_acting {
             Some((s, a)) => format!("{} {}\u{2026}", a.progress(), s.label()),
             None => inv.svc_note.clone().unwrap_or_default(),
@@ -1083,10 +1083,45 @@ fn os_value_options(os: &str, edition: &str, version: &str) -> Vec<(String, Stri
     out
 }
 
+/// "1 thread", "N threads" (#322).
+fn threads_text(n: usize) -> String {
+    widgets::counted(n as u64, "thread", "threads")
+}
+
+/// "1 application", "N applications" (#322): the CPU time tile's sub line.
+fn applications_text(n: usize) -> String {
+    widgets::counted(n as u64, "application", "applications")
+}
+
+/// "1 service", "N services" (#322).
+fn services_text(n: usize) -> String {
+    widgets::counted(n as u64, "service", "services")
+}
+
+/// "of 1 startup entry", "of N startup entries" (#322): under the Enabled tile.
+fn startup_total_text(n: usize) -> String {
+    format!("of {}", widgets::counted(n as u64, "startup entry", "startup entries"))
+}
+
+/// "1 entry", "N entries" (#322): the Startup list's count.
+fn entries_text(n: usize) -> String {
+    widgets::counted(n as u64, "entry", "entries")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pro::inventory::toggle::Switch;
+
+    /// The counts on the inventory pages (#322): one is singular, 0 and 2 plural.
+    #[test]
+    fn inventory_counts_words() {
+        assert_eq!([0, 1, 2].map(threads_text), ["0 threads", "1 thread", "2 threads"]);
+        assert_eq!([0, 1, 2].map(applications_text), ["0 applications", "1 application", "2 applications"]);
+        assert_eq!([0, 1, 2].map(services_text), ["0 services", "1 service", "2 services"]);
+        assert_eq!([0, 1, 2].map(startup_total_text), ["of 0 startup entries", "of 1 startup entry", "of 2 startup entries"]);
+        assert_eq!([0, 1, 2].map(entries_text), ["0 entries", "1 entry", "2 entries"]);
+    }
 
     #[test]
     fn os_values_drop_the_codename_then_the_version() {

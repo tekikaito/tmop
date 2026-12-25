@@ -475,11 +475,7 @@ impl App {
                 let det = self.pro.cpu_details.clone().unwrap_or_default();
                 let name = if s.cpu.name.is_empty() { "CPU".to_string() } else { s.cpu.name.clone() };
                 let threads = det.logical.max(s.cpu.logical_count);
-                let sub = match (det.cores, s.cpu.base_mhz) {
-                    (0, _) => format!("{threads} logical processors"),
-                    (c, Some(b)) => format!("{c} cores \u{b7} {threads} threads \u{b7} base {:.2} GHz", b as f32 / 1000.0),
-                    (c, None) => format!("{c} cores \u{b7} {threads} threads"),
-                };
+                let sub = cpu_sub(det.cores, threads, s.cpu.base_mhz);
                 let hd = Head { title: &name, sub, value: fd.smooth.cpu_share().text_unit(|v| format!("{v:.0}"), "%"), side: format!("{} kernel", s.cpu.kernel().text(pct0)) };
                 cy += head(&p, &pal, ix, cy, iw, &hd) + 10.0;
                 let accent = pal.accent;
@@ -1777,6 +1773,18 @@ fn cores_figure(cores: usize, threads: usize, clock_mhz: Option<u32>, l3: crate:
     format!("{} / {}{clock}{l3}", part(cores, "C"), part(threads, "T"))
 }
 
+/// The CPU head's sub line: "8 cores · 16 threads · base 3.50 GHz"; without the core count
+/// "16 logical processors"; exactly one is singular everywhere ("1 core", "1 thread", "1 logical
+/// processor", #322).
+fn cpu_sub(cores: usize, threads: usize, base_mhz: Option<u32>) -> String {
+    let threads_text = widgets::counted(threads as u64, "thread", "threads");
+    match (cores, base_mhz) {
+        (0, _) => widgets::counted(threads as u64, "logical processor", "logical processors"),
+        (c, Some(b)) => format!("{} \u{b7} {threads_text} \u{b7} base {:.2} GHz", widgets::counted(c as u64, "core", "cores"), b as f32 / 1000.0),
+        (c, None) => format!("{} \u{b7} {threads_text}", widgets::counted(c as u64, "core", "cores")),
+    }
+}
+
 /// The "Sockets" figure beside the CPU graph: "1 socket", "2 sockets"; the dash without a reading
 /// (0: the details are not read yet or their read failed; no machine has 0 sockets), never a
 /// guessed "1 socket" (rules 33, 34).
@@ -1821,6 +1829,17 @@ fn memory_split(m: &crate::metrics::MemorySample) -> ([Reading<u64>; 3], widgets
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The CPU head's sub line (#322): one is singular, 0 and 2 plural, in all three forms.
+    #[test]
+    fn cpu_sub_words() {
+        assert_eq!([0, 1, 2].map(|n| cpu_sub(0, n, None)), ["0 logical processors", "1 logical processor", "2 logical processors"]);
+        assert_eq!(cpu_sub(1, 1, None), "1 core \u{b7} 1 thread");
+        assert_eq!(cpu_sub(2, 2, None), "2 cores \u{b7} 2 threads");
+        assert_eq!(cpu_sub(1, 2, Some(3500)), "1 core \u{b7} 2 threads \u{b7} base 3.50 GHz");
+        assert_eq!(cpu_sub(8, 1, Some(3500)), "8 cores \u{b7} 1 thread \u{b7} base 3.50 GHz");
+        assert_eq!(cpu_sub(8, 16, Some(3500)), "8 cores \u{b7} 16 threads \u{b7} base 3.50 GHz");
+    }
 
     fn celsius(c: f32) -> String {
         format!("{c:.0} \u{b0}C")
