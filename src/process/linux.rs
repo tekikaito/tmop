@@ -100,7 +100,7 @@ struct Identity {
 
 fn identity(pid: u32, st: &Stat, archs: &mut HashMap<String, &'static str>) -> Identity {
     if st.kernel_thread() {
-        return Identity { name: st.comm.clone(), app: st.comm.to_lowercase(), ..Default::default() };
+        return Identity { name: procfs::row_name(pid, &st.comm, None, &[], true), app: st.comm.to_lowercase(), ..Default::default() };
     }
     // Another user's image link is unreadable without root: argv[0] when it is a path.
     let exe = std::fs::read_link(proc_file(pid, "exe")).ok().map(|p| procfs::clean_exe(&p.to_string_lossy()).to_string());
@@ -109,7 +109,7 @@ fn identity(pid: u32, st: &Stat, archs: &mut HashMap<String, &'static str>) -> I
     let arch = exe.as_ref().map_or("", |p| *archs.entry(p.clone()).or_insert_with(|| image_arch(pid)));
     let path = exe.clone().or_else(|| argv0.filter(|a| a.starts_with('/') && !a.contains(' ')).map(String::from));
     Identity {
-        name: procfs::display_name(&st.comm, exe.as_deref(), &args),
+        name: procfs::row_name(pid, &st.comm, exe.as_deref(), &args, false),
         app: procfs::app_key(path.as_deref(), &st.comm),
         path,
         command_line: procfs::join_args(&args),

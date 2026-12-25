@@ -172,6 +172,13 @@ pub fn display_name(comm: &str, exe: Option<&str>, args: &[String]) -> String {
     comm.to_string()
 }
 
+/// The name of a process row: [`display_name`] (a kernel thread keeps its `comm`), and "Process N"
+/// when that has no text (#330). The one place the Linux name is decided.
+pub fn row_name(pid: u32, comm: &str, exe: Option<&str>, args: &[String], kernel_thread: bool) -> String {
+    let name = if kernel_thread { comm.to_string() } else { display_name(comm, exe, args) };
+    super::name_or_pid(name, pid)
+}
+
 /// The architecture in an ELF header (`e_machine` at offset 18, byte order from `EI_DATA`).
 pub fn elf_arch(header: &[u8]) -> &'static str {
     if header.len() < 20 || &header[..4] != b"\x7fELF" {
@@ -422,6 +429,25 @@ mod tests {
         // Rewritten (one string) and empty command lines.
         assert_eq!(cmdline_args(b"/opt/app --type=renderer   "), ["/opt/app --type=renderer   "]);
         assert!(cmdline_args(b"").is_empty() && join_args(&[]).is_none());
+    }
+
+    /// The Linux row name: a kernel thread keeps its `comm`; no text is "Process N" (#330).
+    #[test]
+    fn row_names() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(row_name(9, "sshd", None, &a(&["sshd: alex [priv]"]), false), "sshd");
+        assert_eq!(row_name(9, "gnome-shell-cal", Some("/usr/libexec/gnome-shell-calendar-server"), &[], false), "gnome-shell-calendar-server");
+        assert_eq!(row_name(2, "kthreadd", None, &[], true), "kthreadd");
+        assert_eq!(row_name(9, "", None, &[], false), "Process 9");
+        assert_eq!(row_name(9, "", Some("/usr/bin/x"), &a(&["/usr/bin/x"]), false), "Process 9");
+        assert_eq!(row_name(9, "   ", None, &[], false), "Process 9");
+        assert_eq!(row_name(9, "\0\0", None, &[], false), "Process 9");
+        assert_eq!(row_name(31, "", None, &[], true), "Process 31");
+        assert_eq!(row_name(u32::MAX, "", None, &[], false), "Process 4294967295");
+        // Two unnamed processes do not get one name.
+        assert_ne!(row_name(9, "", None, &[], false), row_name(10, "", None, &[], false));
+        // A name with text is not trimmed.
+        assert_eq!(row_name(9, " a b ", None, &[], false), " a b ");
     }
 
     #[test]
