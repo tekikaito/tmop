@@ -360,7 +360,7 @@ adapter's number when narrow, its title otherwise, "GPU" for an id among no adap
 sparklines on the Performance page (`spark_step`: a group with a line gets a gap for no reading,
 never 0 (rule 46); one without starts a line only above 0) and the Summary timeline
 (`event_line`: the text and colour role of a start, an exit and a note, `event_clock`: the time
-under it). An empty process name in the table is kept as it is and pinned as a recorded fault.
+under it). An empty or white-space process name in the table reads "Process N" like an unknown PID (#328; the Connections page's process column the same with "PID N").
 
 A doc comment that says "Recorded fault" describes behaviour that looks wrong against the rules
 and is kept as it is until its own issue. The tests either leave such a case out or, where an
