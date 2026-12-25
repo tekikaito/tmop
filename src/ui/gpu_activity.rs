@@ -74,15 +74,59 @@ fn opt<T>(v: Option<T>, f: impl FnOnce(T) -> String) -> String {
 /// process has no engine reading ("—"). The readers filter such values already
 /// (`windecode::engine_uses`); this does not rely on it.
 pub fn engines_text(p: &GpuProcessUsage) -> Option<(String, bool)> {
+    engines_cell(p).map(|c| (c.text, c.idle))
+}
+
+/// What [`engines_text`] decides, with the load of the engine the cell names first.
+struct EnginesCell {
+    text: String,
+    idle: bool,
+    /// The share of the first engine in `text` ("3D 85%": 85.0), as read, -0.0 turned into 0.0.
+    first: f32,
+}
+
+fn engines_cell(p: &GpuProcessUsage) -> Option<EnginesCell> {
     let pct = |v: f32| format!("{:.0}%", v + 0.0);
     let zero = pct(0.0);
     let read = || p.engines.iter().filter(|e| e.1.is_finite() && e.1 >= 0.0);
-    let busy: Vec<String> = read().filter(|e| pct(e.1) != zero).map(|(e, v)| format!("{e} {}", pct(*v))).collect();
-    if !busy.is_empty() {
-        return Some((busy.join(" \u{b7} "), false));
+    let busy: Vec<(String, f32)> = read().filter(|e| pct(e.1) != zero).map(|(e, v)| (format!("{e} {}", pct(*v)), *v + 0.0)).collect();
+    if let Some(first) = busy.first().map(|b| b.1) {
+        let text = busy.into_iter().map(|b| b.0).collect::<Vec<_>>().join(" \u{b7} ");
+        return Some(EnginesCell { text, idle: false, first });
     }
     // The busiest; on a tie the first (`reduce` keeps the earlier of equal ones).
-    read().reduce(|best, e| if e.1 > best.1 { e } else { best }).map(|(e, v)| (format!("{e} {}", pct(*v)), true))
+    read().reduce(|best, e| if e.1 > best.1 { e } else { best }).map(|(e, v)| EnginesCell { text: format!("{e} {}", pct(*v)), idle: true, first: *v + 0.0 })
+}
+
+/// What the Engines column sorts a process by, `None` without an engine reading (it then sorts
+/// last in both directions, rule 48; an idle "3D 0%" is a reading of 0, not that). It is taken
+/// from the same data as [`engines_text`], so the order cannot disagree with the cell.
+#[derive(Clone, Debug, PartialEq)]
+struct EnginesKey {
+    /// The share of the first engine in the cell as printed (rounded percent: "3D 12%" is 12).
+    printed: f64,
+    /// The same share as read.
+    raw: f32,
+    text: String,
+}
+
+fn engines_key(p: &GpuProcessUsage) -> Option<EnginesKey> {
+    engines_cell(p).map(|c| {
+        // The digits in front of the "%" of the first engine, as the cell prints them.
+        let printed = format!("{:.0}", c.first).parse().unwrap_or(0.0);
+        EnginesKey { printed, raw: c.first, text: c.text }
+    })
+}
+
+/// The order of two Engines cells, as for an ascending sort (`desc` as for [`overview_order`]):
+/// by the load of the first engine shown, as printed (rounded percent), so two cells that both
+/// print "3D 12%" count as equal here; then by that load as read; then by the cell's text. Both
+/// loads are compared with `total_cmp` after [`engines_text`]'s clean-up (negative and
+/// non-finite engine values are no reading, -0.0 is 0). A process without an engine reading
+/// comes after every one with a reading in both directions (rule 48) and ties with another such.
+/// The table's own tie-break (name, PID, GPU id) follows in [`compare`].
+fn engines_order(a: &GpuProcessUsage, b: &GpuProcessUsage, desc: bool) -> std::cmp::Ordering {
+    table::cmp_opt(engines_key(a), engines_key(b), desc, |a, b| a.printed.total_cmp(&b.printed).then_with(|| a.raw.total_cmp(&b.raw)).then_with(|| a.text.cmp(&b.text)))
 }
 
 /// The order of two GPUs in the overview by column `col` (1 utilisation, 2 the memory in use the
@@ -145,7 +189,7 @@ struct Line<'a> {
 
 /// The order of two process lines by column `col`. Memory in use and engines without a reading
 /// come after every figure in both directions (rule 48; `desc` as for [`overview_order`]);
-/// engines with a reading sort by their text. Lines equal in that column fall back to the name
+/// engines with a reading sort by the load of the first engine shown ([`engines_order`]). Lines equal in that column fall back to the name
 /// (case ignored), then the PID, then the GPU's id (one process can use two GPUs), as the
 /// Processes page falls back to the name and PID: a total order, so equal lines (several idle
 /// processes with the same Engines text, say) keep a fixed order whatever order the system
@@ -167,7 +211,7 @@ fn compare_column(a: &Line<'_>, b: &Line<'_>, col: usize, desc: bool) -> std::cm
         1 => ua.pid.cmp(&ub.pid),
         2 => a.gpu.cmp(&b.gpu),
         UTILIZATION_COL => ua.utilization_pct.total_cmp(&ub.utilization_pct),
-        4 => table::cmp_opt(engines_text(ua).map(|e| e.0), engines_text(ub).map(|e| e.0), desc, String::cmp),
+        4 => engines_order(ua, ub, desc),
         5 => table::cmp_opt(ua.dedicated, ub.dedicated, desc, u64::cmp),
         _ => table::cmp_opt(ua.shared, ub.shared, desc, u64::cmp),
     }
@@ -352,18 +396,161 @@ mod tests {
         }
     }
 
+    fn usage(e: &[(&str, f32)]) -> GpuProcessUsage {
+        GpuProcessUsage { engines: e.iter().map(|(n, v)| (n.to_string(), *v)).collect(), ..Default::default() }
+    }
+
+    fn lines_of(usages: &[GpuProcessUsage]) -> Vec<Line<'_>> {
+        usages.iter().map(|u| Line { usage: u, name: String::new(), gpu: String::new(), created: None }).collect()
+    }
+
     /// The Engines column lists a process without an engine reading after every process with one
-    /// (an idle one included) in both directions; the others sort by their text (rule 48).
+    /// (an idle one included) in both directions; the others sort by the load shown first (rule 48).
     #[test]
     fn no_engine_reading_sorts_last_both_ways() {
         // Index: 0 none, 1 "3D 12%", 2 idle "3D 0%", 3 none, 4 "Copy 5%".
-        let usages: Vec<GpuProcessUsage> = [vec![], vec![("3D", 12.0)], vec![("3D", 0.1)], vec![], vec![("Copy", 5.0)]]
-            .into_iter()
-            .map(|e| GpuProcessUsage { engines: e.into_iter().map(|(n, v)| (n.to_string(), v)).collect(), ..Default::default() })
-            .collect();
-        let lines: Vec<Line<'_>> = usages.iter().map(|u| Line { usage: u, name: String::new(), gpu: String::new(), created: None }).collect();
-        assert_eq!(lines_sorted(&lines, &TableState::sorted_by(4, false)), [2, 1, 4, 0, 3]);
-        assert_eq!(lines_sorted(&lines, &TableState::sorted_by(4, true)), [4, 1, 2, 0, 3]);
+        let usages = [usage(&[]), usage(&[("3D", 12.0)]), usage(&[("3D", 0.1)]), usage(&[]), usage(&[("Copy", 5.0)])];
+        let lines = lines_of(&usages);
+        assert_eq!(lines_sorted(&lines, &TableState::sorted_by(4, false)), [2, 4, 1, 0, 3]);
+        assert_eq!(lines_sorted(&lines, &TableState::sorted_by(4, true)), [1, 4, 2, 0, 3]);
+    }
+
+    /// 100 % comes after 12 % ascending and before it descending (#323), not by the text.
+    #[test]
+    fn engines_sort_by_load_not_text() {
+        let usages = [usage(&[("3D", 12.0)]), usage(&[("3D", 100.0)]), usage(&[("3D", 9.0)])];
+        let lines = lines_of(&usages);
+        assert_eq!(lines_sorted(&lines, &TableState::sorted_by(4, false)), [2, 0, 1]);
+        assert_eq!(lines_sorted(&lines, &TableState::sorted_by(4, true)), [1, 0, 2]);
+    }
+
+    /// Different engine names: the load decides, not the name.
+    #[test]
+    fn engines_sort_ignores_the_engine_name() {
+        let usages = [usage(&[("Copy", 90.0)]), usage(&[("3D", 5.0)])];
+        let lines = lines_of(&usages);
+        assert_eq!(lines_sorted(&lines, &TableState::sorted_by(4, false)), [1, 0]);
+        assert_eq!(lines_sorted(&lines, &TableState::sorted_by(4, true)), [0, 1]);
+    }
+
+    /// Only the first engine shown counts: a busy second engine does not lift a cell.
+    #[test]
+    fn engines_sort_uses_the_first_engine_shown() {
+        // "3D 50% + Copy 80%" (first 50) against "Copy 60%" (first 60).
+        let usages = [usage(&[("3D", 50.0), ("Copy", 80.0)]), usage(&[("Copy", 60.0)])];
+        let lines = lines_of(&usages);
+        assert_eq!(lines_sorted(&lines, &TableState::sorted_by(4, false)), [0, 1]);
+        assert_eq!(lines_sorted(&lines, &TableState::sorted_by(4, true)), [1, 0]);
+        // An engine that prints "0%" is not listed, so it is not the first shown: "Copy 7%".
+        let usages = [usage(&[("3D", 0.2), ("Copy", 7.0)]), usage(&[("3D", 3.0)])];
+        let lines = lines_of(&usages);
+        assert_eq!(lines_sorted(&lines, &TableState::sorted_by(4, false)), [1, 0]);
+    }
+
+    /// Cells that print the same load: the raw load, then the text, then name, PID, GPU id.
+    #[test]
+    fn engines_sort_ties_on_the_printed_load() {
+        // All print "12%". Raw 12.3 above 11.6, equal raw 12.0 by text ("3D" before "Copy").
+        let usages = [usage(&[("Copy", 12.0)]), usage(&[("3D", 12.3)]), usage(&[("3D", 12.0)]), usage(&[("3D", 11.6)])];
+        let lines = lines_of(&usages);
+        assert_eq!(lines_sorted(&lines, &TableState::sorted_by(4, false)), [3, 2, 0, 1]);
+        assert_eq!(lines_sorted(&lines, &TableState::sorted_by(4, true)), [1, 0, 2, 3]);
+        // Identical cells: the table's tie-break by name, then PID.
+        let mut same = [usage(&[("3D", 12.0)]), usage(&[("3D", 12.0)]), usage(&[("3D", 12.0)])];
+        same[1].pid = 9;
+        same[2].pid = 5;
+        let mut lines = lines_of(&same);
+        lines[0].name = "b".into();
+        lines[1].name = "a".into();
+        lines[2].name = "a".into();
+        assert_eq!(lines_sorted(&lines, &TableState::sorted_by(4, false)), [2, 1, 0]);
+        assert_eq!(lines_sorted(&lines, &TableState::sorted_by(4, true)), [0, 1, 2]);
+    }
+
+    /// An idle cell is a reading of 0: before the cells without a reading, after any load.
+    /// Bad values are no reading and -0.0 is 0.
+    #[test]
+    fn engines_sort_idle_and_bad_values() {
+        let usages = [usage(&[]), usage(&[("3D", 0.0)]), usage(&[("3D", -0.0)]), usage(&[("3D", f32::NAN)]), usage(&[("3D", -2.0), ("Copy", 1.0)]), usage(&[("Video", 0.3)])];
+        // 0, 3 have no reading; 1, 2, 5 print "3D 0%" style idle cells; 4 is "Copy 1%".
+        let lines = lines_of(&usages);
+        let asc = lines_sorted(&lines, &TableState::sorted_by(4, false));
+        assert_eq!(asc, [1, 2, 5, 4, 0, 3], "idle first (-0.0 equals 0.0, equal cells keep their order), then the load");
+        let desc = lines_sorted(&lines, &TableState::sorted_by(4, true));
+        assert_eq!(desc, [4, 5, 1, 2, 0, 3]);
+        assert!(engines_key(&usages[2]).is_some_and(|k| k.raw.is_sign_positive() && k.printed == 0.0));
+    }
+
+    mod props {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn engine() -> impl Strategy<Value = (String, f32)> {
+            let name = prop_oneof!["3D", "Copy", "Video", "Compute"];
+            let value = prop_oneof![
+                2 => Just(0.0f32), 1 => Just(-0.0f32), 1 => Just(f32::NAN), 1 => Just(-3.0f32), 1 => Just(f32::INFINITY),
+                3 => 0.0..1.0f32, 6 => 0.0..100.0f32, 1 => 100.0..5000.0f32,
+                2 => (0u32..120).prop_map(|n| n as f32 + 0.5),
+            ];
+            (name, value)
+        }
+
+        fn rows() -> impl Strategy<Value = Vec<(Vec<(String, f32)>, u8)>> {
+            proptest::collection::vec((proptest::collection::vec(engine(), 0..4), 0u8..3), 1..40)
+        }
+
+        proptest! {
+            #![proptest_config(crate::metrics::props::config(256))]
+
+            /// The Engines order is total and consistent, no reading is last both ways, and the
+            /// first load shown never goes up down a descending sort.
+            #[test]
+            fn engines_order_is_total_and_consistent(rows in rows()) {
+                let usages: Vec<GpuProcessUsage> = rows.iter().enumerate().map(|(i, (e, _))| GpuProcessUsage { pid: i as u32, gpu_id: "g".into(), engines: e.clone(), ..Default::default() }).collect();
+                let lines: Vec<Line<'_>> = usages.iter().zip(&rows).map(|(u, r)| Line { usage: u, name: format!("n{}", r.1), gpu: String::new(), created: None }).collect();
+                let reversed: Vec<Line<'_>> = lines.iter().rev().map(|l| Line { usage: l.usage, name: l.name.clone(), gpu: String::new(), created: None }).collect();
+                let pids = |ls: &[Line<'_>], o: &[usize]| o.iter().map(|i| ls[*i].usage.pid).collect::<Vec<_>>();
+                let has = |pid: u32| engines_key(&usages[pid as usize]).is_some();
+                let mut asc_rows = vec![];
+                for desc in [false, true] {
+                    let st = TableState::sorted_by(4, desc);
+                    let o = lines_sorted(&lines, &st);
+                    // The same order whichever order the rows came in and when sorted again.
+                    prop_assert_eq!(pids(&lines, &o), pids(&reversed, &lines_sorted(&reversed, &st)));
+                    let again: Vec<Line<'_>> = o.iter().map(|i| Line { usage: lines[*i].usage, name: lines[*i].name.clone(), gpu: String::new(), created: None }).collect();
+                    prop_assert_eq!(pids(&again, &lines_sorted(&again, &st)), pids(&lines, &o));
+                    // Rows without a reading are last, rows with one come before them.
+                    let p = pids(&lines, &o);
+                    let with = p.iter().filter(|x| has(**x)).count();
+                    prop_assert!(p[..with].iter().all(|x| has(*x)) && p[with..].iter().all(|x| !has(*x)));
+                    // The first load shown never goes up down a descending sort (never down in an ascending one).
+                    let loads: Vec<(f64, f32)> = p[..with].iter().map(|x| { let k = engines_key(&usages[*x as usize]).unwrap(); (k.printed, k.raw) }).collect();
+                    for w in loads.windows(2) {
+                        let o = w[0].0.total_cmp(&w[1].0).then(w[0].1.total_cmp(&w[1].1));
+                        prop_assert!(if desc { o != std::cmp::Ordering::Less } else { o != std::cmp::Ordering::Greater }, "{:?}", w);
+                    }
+                    if !desc { asc_rows = p[..with].to_vec(); } else {
+                        // Ascending is the reverse of descending for the rows with a reading.
+                        let mut d = p[..with].to_vec();
+                        d.reverse();
+                        prop_assert_eq!(d, asc_rows.clone());
+                    }
+                }
+                // Antisymmetric and transitive on every pair/triple of a small set.
+                let n = usages.len().min(12);
+                for desc in [false, true] {
+                    for i in 0..n { for j in 0..n {
+                        prop_assert_eq!(compare(&lines[i], &lines[j], 4, desc), compare(&lines[j], &lines[i], 4, desc).reverse());
+                        for k in 0..n {
+                            use std::cmp::Ordering::Greater;
+                            if compare(&lines[i], &lines[j], 4, desc) != Greater && compare(&lines[j], &lines[k], 4, desc) != Greater {
+                                prop_assert!(compare(&lines[i], &lines[k], 4, desc) != Greater);
+                            }
+                        }
+                    } }
+                }
+            }
+        }
     }
 
     /// The overview lists a GPU without a reading after every GPU with one (0 included), in every
