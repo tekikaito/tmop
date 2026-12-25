@@ -606,28 +606,59 @@ fn alerts_rows(ui: &mut egui::Ui, pal: &Palette, a: &mut settings::Alerts, therm
 /// The choices of `history.keepDays`.
 const HISTORY_DAYS: [u32; 6] = [1, 3, 7, 14, 30, 90];
 
+/// What the History card asks the App to do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HistoryActions {
+    /// A setting changed (save the settings).
+    changed: bool,
+    /// The switch was flipped by the user: on (`Some(true)`) or off.
+    switched: Option<bool>,
+    /// Delete history was confirmed.
+    delete: bool,
+}
+
 /// The History card (#338): the switch, the days to keep, what it takes on disk and where, and
-/// "Delete history". Returns whether a setting changed and whether Delete was clicked.
-fn history_rows(ui: &mut egui::Ui, pal: &Palette, h: &mut settings::History, status: &crate::history::Status) -> (bool, bool) {
-    let hint = "One line per minute on this PC: CPU, memory, disks, temperatures and the busiest process by name. Nothing is sent.";
-    let mut changed = toggle_row_hint(ui, pal, &mut h.enabled, "Keep a history of readings", hint);
+/// "Delete history" with a confirm step.
+fn history_rows(ui: &mut egui::Ui, pal: &Palette, h: &mut settings::History, status: &crate::history::Status) -> HistoryActions {
+    let mut out = HistoryActions::default();
+    let hint = "One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. Nothing is sent. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history.";
+    if toggle_row_hint(ui, pal, &mut h.enabled, "Keep a history of readings", hint) {
+        out.changed = true;
+        out.switched = Some(h.enabled);
+    }
     row(ui, pal, "Days to keep", |ui| {
-        ui.add_enabled_ui(h.enabled, |ui| {
-            egui::ComboBox::from_id_salt("history-days").width(200.0).selected_text(theme::button_text(days_label(h.keep_days))).show_ui(ui, |ui| {
-                for d in HISTORY_DAYS {
-                    changed |= ui.selectable_value(&mut h.keep_days, d, theme::button_text(days_label(d))).changed();
-                }
-            });
+        egui::ComboBox::from_id_salt("history-days").width(200.0).selected_text(theme::button_text(days_label(h.keep_days))).show_ui(ui, |ui| {
+            for d in HISTORY_DAYS {
+                out.changed |= ui.selectable_value(&mut h.keep_days, d, theme::button_text(days_label(d))).changed();
+            }
         });
     });
-    let mut delete = false;
+    let confirm_id = egui::Id::unique("history-delete-confirm");
+    let confirming = ui.data_mut(|d| d.get_temp::<bool>(confirm_id)).unwrap_or(false);
     row(ui, pal, &history_line(status), |ui| {
-        delete = Button::new("Delete history").size(ButtonSize::Medium).show(ui, pal).clicked();
+        if !confirming && Button::new("Delete history").size(ButtonSize::Medium).show(ui, pal).clicked() {
+            ui.data_mut(|d| d.insert_temp(confirm_id, true));
+        }
     });
+    if confirming {
+        let mut answer = None;
+        row(ui, pal, "Delete the whole history?", |ui| {
+            if small_button(ui, pal, "Cancel").clicked() {
+                answer = Some(false);
+            }
+            if Button::danger("Delete").size(ButtonSize::Small).show(ui, pal).clicked() {
+                answer = Some(true);
+            }
+        });
+        if let Some(yes) = answer {
+            ui.data_mut(|d| d.insert_temp(confirm_id, false));
+            out.delete = yes;
+        }
+    }
     ui.add_space(6.0);
     note(ui, pal, &format!("History folder: {}", status.dir.display()));
     ui.add_space(8.0);
-    (changed, delete)
+    out
 }
 
 /// "1 day", "14 days".
@@ -640,8 +671,9 @@ fn history_line(status: &crate::history::Status) -> String {
     use crate::history::store::Writing;
     let size = crate::process::format_bytes(status.bytes as f64);
     match &status.writing {
+        Writing::Starting | Writing::Writing if status.size_limited => format!("On disk: {size} \u{b7} the size limit, not the days, decides what is kept"),
         Writing::Starting | Writing::Writing => format!("On disk: {size}"),
-        Writing::Off => format!("On disk: {size} \u{b7} not recording"),
+        Writing::Off => format!("On disk: {size} \u{b7} off, no new lines"),
         Writing::OtherTmop => format!("On disk: {size} \u{b7} another TMOP writes it"),
         Writing::Failed(e) => format!("On disk: {size} \u{b7} not written: {e}"),
     }
@@ -936,9 +968,12 @@ impl App {
                         let history_status = self.history.status();
                         let mut delete_history = false;
                         section(ui, &pal, &mut sections, HISTORY, |ui| {
-                            let (c, d) = history_rows(ui, &pal, &mut self.settings.history, &history_status);
-                            changed |= c;
-                            delete_history = d;
+                            let a = history_rows(ui, &pal, &mut self.settings.history, &history_status);
+                            changed |= a.changed;
+                            delete_history = a.delete;
+                            if let Some(on) = a.switched {
+                                self.history.user_switched(on);
+                            }
                         });
                         if delete_history {
                             self.history.delete();
@@ -1158,15 +1193,73 @@ mod tests {
     #[test]
     fn the_history_line_says_size_and_writer() {
         use crate::history::store::Writing;
-        let st = |writing| crate::history::Status { writing, bytes: 1536, dir: PathBuf::new(), rows_written: 0 };
+        let st = |writing| crate::history::Status { writing, bytes: 1536, dir: PathBuf::new(), rows_written: 0, rows_dropped: 0, size_limited: false };
         let size = crate::process::format_bytes(1536.0);
         assert_eq!(history_line(&st(Writing::Writing)), format!("On disk: {size}"));
         assert_eq!(history_line(&st(Writing::Starting)), format!("On disk: {size}"));
-        assert!(history_line(&st(Writing::Off)).ends_with("not recording"));
+        assert!(history_line(&st(Writing::Off)).ends_with("off, no new lines"));
+        let limited = crate::history::Status { size_limited: true, ..st(Writing::Writing) };
+        assert!(history_line(&limited).ends_with("the size limit, not the days, decides what is kept"));
         assert!(history_line(&st(Writing::OtherTmop)).ends_with("another TMOP writes it"));
         assert!(history_line(&st(Writing::Failed("disk full".into()))).ends_with("not written: disk full"));
         assert_eq!(days_label(1), "1 day");
         assert_eq!(days_label(14), "14 days");
+    }
+
+    /// Delete history needs a second click (#338): a click on "Delete history" only asks, the
+    /// answer "Delete" deletes, "Cancel" does not.
+    #[test]
+    fn delete_history_asks_first() {
+        use crate::history::store::Writing;
+        fn find(shape: &egui::Shape, text: &str, out: &mut Option<egui::Pos2>) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().eq_ignore_ascii_case(text) => *out = Some(t.pos + t.galley.rect.center().to_vec2()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| find(s, text, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        theme::DARK.apply(&ctx);
+        theme::install_fonts(&ctx, None);
+        let status = crate::history::Status { writing: Writing::Writing, bytes: 0, dir: PathBuf::new(), rows_written: 0, rows_dropped: 0, size_limited: false };
+        let mut h = settings::History::default();
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut got = HistoryActions::default();
+            let mut out = ctx.run_ui(egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0))), ..Default::default() }, |root| {
+                egui::CentralPanel::default().show(root, |ui| got = history_rows(ui, &theme::DARK, &mut h, &status));
+            });
+            out.textures_delta.clear();
+            (got, out.shapes)
+        };
+        let at = |shapes: &[egui::epaint::ClippedShape], text: &str| {
+            let mut p = None;
+            shapes.iter().for_each(|c| find(&c.shape, text, &mut p));
+            p
+        };
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        macro_rules! click {
+            ($pos:expr) => {{
+                let pos: egui::Pos2 = $pos;
+                frame(vec![egui::Event::PointerMoved(pos)]);
+                frame(vec![press(pos, true)]);
+                frame(vec![press(pos, false)]).0
+            }};
+        }
+        let (_, shapes) = frame(Vec::new());
+        let button = at(&shapes, "Delete history").expect("the button is drawn");
+        assert_eq!(at(&shapes, "Delete the whole history?"), None);
+        assert!(!click!(button).delete, "the first click only asks");
+        let (got, shapes) = frame(Vec::new());
+        assert!(!got.delete);
+        assert!(at(&shapes, "Delete the whole history?").is_some(), "the question is shown");
+        let cancel = at(&shapes, "Cancel").expect("Cancel");
+        assert!(!click!(cancel).delete, "Cancel deletes nothing");
+        let (_, shapes) = frame(Vec::new());
+        assert_eq!(at(&shapes, "Delete the whole history?"), None, "the question is gone");
+        click!(at(&shapes, "Delete history").unwrap());
+        let (_, shapes) = frame(Vec::new());
+        let yes = at(&shapes, "Delete").expect("the Delete answer");
+        assert!(click!(yes).delete, "the answer deletes");
     }
 
     /// The notification area and Task Manager sections are Windows-only; the others stay in

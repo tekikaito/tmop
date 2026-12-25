@@ -231,7 +231,7 @@ pub fn decode_file(bytes: &[u8]) -> Vec<Row> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A made-up row with every field read.

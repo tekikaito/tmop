@@ -11,16 +11,30 @@
 //!
 //! * **Rule 87, a row says only what was read.** A figure no sample of the minute had is no reading
 //!   in the row (an empty field), never 0; an average is over the samples that had it. A process
-//!   is named by its name alone, never its command line, and only with a figure.
+//!   is named by its name alone, never its command line, and only with a figure. The writer adds
+//!   no row for a minute that is not later than the last one in that day's file, and the range
+//!   read gives at most one row per minute (the later one in the files wins).
 //! * **Rule 88, damage stays local.** A line cut short, changed on disk, not UTF-8, too long, of
 //!   another version or with a figure that is not a finite number is skipped, and so is a file
 //!   that does not read: never a panic, never an error for the whole history.
-//! * **Rule 89, the history stays small.** A day file older than the days to keep is deleted;
-//!   whatever its age, the files never take more than [`MAX_TOTAL`] together (the oldest go
-//!   first) and a day file never more than [`MAX_FILE`] (no row is appended past it).
+//! * **Rule 89, the history stays small, and the newest is kept.** A day file older than the days
+//!   to keep is deleted, also while the history is switched off; whatever its age, the files never
+//!   take more than [`MAX_TOTAL`] together: before a row is added, the oldest files go until it
+//!   fits (never the file it goes to), so new rows are always written; a day file never takes
+//!   more than [`MAX_FILE`] (no row is added past it). Files are deleted by age only on a clock
+//!   that has been steady for [`STEADY_SECS`] ([`ClockGuard`]): not in the first ten minutes after
+//!   a start, nor in the ten minutes after the date moved by more than a day, so a clock set
+//!   years ahead by mistake does not wipe the history at once. Switched off (in the settings,
+//!   or by the marker file an off switch leaves, which an older TMOP's settings cannot undo),
+//!   TMOP adds no rows.
 //! * **Rule 90, one writer.** Only the TMOP that holds the exclusive lock on `history/writer.lock`
-//!   writes or deletes old files; another TMOP (a second start, a test instance) writes nothing
-//!   and tries again later, so it takes over when the first one closes. Any TMOP may read.
+//!   writes rows or deletes files by age or size; another TMOP (a second start, a test
+//!   instance) writes nothing and tries again later, so it takes over when the first one
+//!   closes. A writer checks before each write that the lock file in the folder is still the one
+//!   it holds (its id file names it); when the folder was deleted or moved it gives the lock up
+//!   and takes it again in the folder as it is now, so there are never two writers. Any TMOP
+//!   may read, and "Delete history" removes the day files from any TMOP: a writer opens a file
+//!   only for one append, so a deleted file is just started again.
 
 pub mod format;
 pub mod store;
@@ -46,7 +60,11 @@ pub const MAX_FILE: u64 = 8 * 1024 * 1024;
 /// Days kept when the settings say nothing.
 pub const DEFAULT_KEEP_DAYS: u32 = 14;
 /// The range [`Config::keep_days`] is held to.
-pub const KEEP_DAYS_RANGE: std::ops::RangeInclusive<u32> = 1..=365;
+/// 90 days of a typical day (about 300 kB) fit [`MAX_TOTAL`] well; on a PC with many disks the
+/// size limit can decide earlier, and Settings says so.
+pub const KEEP_DAYS_RANGE: std::ops::RangeInclusive<u32> = 1..=90;
+/// How long the clock must be steady before files are deleted by age (rule 89).
+pub const STEADY_SECS: f64 = 600.0;
 
 /// `history` in [`crate::platform::data_dir`] (Windows: `%LOCALAPPDATA%\TMOP\history`).
 pub fn default_dir() -> PathBuf {
@@ -102,7 +120,10 @@ pub struct TopMem {
 /// One physical disk in a row.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct DiskRow {
-    /// The system's id for it (Windows: the disk number; Linux: the device name).
+    /// The system's id for it (Windows: the disk number; Linux: the device name; macOS: the BSD
+    /// name). Not stable over time: after a restart or when drives are plugged in or removed,
+    /// the same id can name another drive. Compare with [`DiskRow::title`] and across a short
+    /// span only.
     pub id: String,
     /// As the pages name it ("Disk 0 (C:)").
     pub title: String,
@@ -201,25 +222,79 @@ pub struct DayFile {
     pub size: u64,
 }
 
-/// The day files to delete, given today and the settings (rule 89):
+/// Why a day file is deleted (rule 89).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// Older than the days to keep.
+    Age,
+    /// The size limit.
+    Size,
+}
+
+/// The day files to delete (rule 89), given today and the settings:
 ///
-/// * a file more than `keep_days` days before today (`keep_days` 14: today and the 14 days
-///   before are kept, at least 14 whole days);
-/// * then, while the rest take more than `max_total`, the oldest of the rest. A file dated after
-///   today (the clock was set back) is not old, but it is not spared by the size limit.
+/// * with `keep_days` (`None` while the clock is not steady, see [`ClockGuard`]): a file more
+///   than `keep_days` days before today (14: today and the 14 days before are kept, at least 14
+///   whole days);
+/// * then, while the rest take more than `max_total`, the oldest of the rest, but never
+///   `protect` (the file the next row goes to). A file dated after today (the clock was set
+///   back) is not old, but it is not spared by the size limit.
 ///
-/// Pure: the caller lists the folder and deletes.
-pub fn plan_prune(files: &[DayFile], today: Day, keep_days: u32, max_total: u64) -> Vec<Day> {
+/// Pure: the caller lists the folder and deletes. To make room for a line of `n` bytes, pass
+/// `max_total - n`.
+pub fn plan_prune(files: &[DayFile], today: Day, keep_days: Option<u32>, max_total: u64, protect: Option<Day>) -> Vec<(Day, Why)> {
     let mut sorted = files.to_vec();
     sorted.sort_by_key(|f| f.day);
-    let (old, mut kept): (Vec<DayFile>, Vec<DayFile>) = sorted.into_iter().partition(|f| today.saturating_sub(f.day) > i64::from(keep_days));
-    let mut out: Vec<Day> = old.iter().map(|f| f.day).collect();
+    let old = |f: &DayFile| keep_days.is_some_and(|k| today.saturating_sub(f.day) > i64::from(k)) && Some(f.day) != protect;
+    let (gone, mut kept): (Vec<DayFile>, Vec<DayFile>) = sorted.into_iter().partition(old);
+    let mut out: Vec<(Day, Why)> = gone.iter().map(|f| (f.day, Why::Age)).collect();
     // Summed again each time: a saturated sum minus one size would be too small.
     let total = |k: &[DayFile]| k.iter().fold(0u64, |t, f| t.saturating_add(f.size));
-    while total(&kept) > max_total && !kept.is_empty() {
-        out.push(kept.remove(0).day);
+    while total(&kept) > max_total {
+        let Some(i) = kept.iter().position(|f| Some(f.day) != protect) else { break };
+        out.push((kept.remove(i).day, Why::Size));
     }
     out
+}
+
+/// Whether files may be deleted by age now (rule 89): the clock has been steady for
+/// [`STEADY_SECS`]. Pure: each look passes the time since TMOP started (a clock that only runs
+/// forward) and today's date on the wall clock.
+#[derive(Clone, Copy, Debug)]
+pub struct ClockGuard {
+    last_day: Option<Day>,
+    /// Since when (seconds after the start) the date has moved by at most a day per look.
+    steady_since: f64,
+    /// How long that must be: [`STEADY_SECS`] (less in tests of the writer thread).
+    steady: f64,
+}
+
+impl Default for ClockGuard {
+    fn default() -> Self {
+        Self::new(STEADY_SECS)
+    }
+}
+
+impl ClockGuard {
+    pub fn new(steady: f64) -> Self {
+        Self { last_day: None, steady_since: 0.0, steady }
+    }
+
+    /// Notes a look at `secs` after the start, with `today` on the wall clock; true when files
+    /// may be deleted by age. Not in the first [`STEADY_SECS`], and not for [`STEADY_SECS`] after
+    /// a look at which the date moved by more than one day (either way) since the look before.
+    pub fn look(&mut self, secs: f64, today: Day) -> bool {
+        if self.last_day.is_some_and(|d| today.saturating_sub(d).unsigned_abs() > 1) {
+            self.steady_since = secs;
+        }
+        self.last_day = Some(today);
+        secs - self.steady_since >= self.steady
+    }
+}
+
+/// Whether the history runs (rule 89): the setting is on and no off marker was left.
+pub fn effective_enabled(setting: bool, off_marker: bool) -> bool {
+    setting && !off_marker
 }
 
 /// Whether a line of `line_len` bytes may be appended to a day file of `file_size` while the
@@ -240,11 +315,20 @@ pub fn days_for_range(from: i64, to: i64) -> std::ops::RangeInclusive<Day> {
     day_of(from)..=day_of(to - 1)
 }
 
-/// The rows starting in `from..to`, oldest first; rows of equal start keep their order. Pure.
+/// The rows starting in `from..to`, oldest first, one per start: of rows with the same start
+/// the later one in `rows` (file order) wins (rule 87). Pure.
 pub fn select(rows: Vec<Row>, from: i64, to: i64) -> Vec<Row> {
     let mut out: Vec<Row> = rows.into_iter().filter(|r| r.start >= from && r.start < to).collect();
     out.sort_by_key(|r| r.start);
-    out
+    // Stable sort: equal starts are in file order; keep the last of each run.
+    let mut keep: Vec<Row> = Vec::with_capacity(out.len());
+    for r in out {
+        match keep.last_mut() {
+            Some(last) if last.start == r.start => *last = r,
+            _ => keep.push(r),
+        }
+    }
+    keep
 }
 
 // ----- what goes into a row (rule 87) -------------------------------------------------------
@@ -572,21 +656,85 @@ mod tests {
     /// Rule 89: age first, then size, oldest first; files of other names are never listed here.
     #[test]
     fn retention_and_the_size_limit() {
+        use Why::{Age, Size};
         let today = 20_447;
         let f = |age: i64, size: u64| DayFile { day: today - age, size };
         let files = [f(0, 10), f(1, 10), f(14, 10), f(15, 10), f(400, 10), f(-1, 10)];
-        assert_eq!(plan_prune(&files, today, 14, 1_000), vec![today - 400, today - 15], "older than 14 days");
-        assert_eq!(plan_prune(&files, today, 1, 1_000), vec![today - 400, today - 15, today - 14]);
+        let k = Some(14);
+        assert_eq!(plan_prune(&files, today, k, 1_000, None), vec![(today - 400, Age), (today - 15, Age)], "older than 14 days");
+        assert_eq!(plan_prune(&files, today, Some(1), 1_000, None), vec![(today - 400, Age), (today - 15, Age), (today - 14, Age)]);
         // Size: the oldest of what is left go until the rest fits.
-        assert_eq!(plan_prune(&files, today, 14, 25), vec![today - 400, today - 15, today - 14, today - 1]);
+        assert_eq!(plan_prune(&files, today, k, 25, None), vec![(today - 400, Age), (today - 15, Age), (today - 14, Size), (today - 1, Size)]);
         // A file from the future is not old, but goes last when space is short.
-        assert_eq!(plan_prune(&[f(-3, 50), f(0, 50)], today, 14, 60), vec![today]);
-        assert_eq!(plan_prune(&[f(-3, 50), f(0, 50)], today, 14, 10), vec![today, today + 3]);
-        assert!(plan_prune(&[], today, 14, 0).is_empty());
+        assert_eq!(plan_prune(&[f(-3, 50), f(0, 50)], today, k, 60, None), vec![(today, Size)]);
+        assert_eq!(plan_prune(&[f(-3, 50), f(0, 50)], today, k, 10, None), vec![(today, Size), (today + 3, Size)]);
+        assert!(plan_prune(&[], today, k, 0, None).is_empty());
         // Hostile sizes and days do not overflow.
-        assert_eq!(plan_prune(&[f(0, u64::MAX), f(1, u64::MAX)], today, 14, MAX_TOTAL), vec![today - 1, today]);
-        assert_eq!(plan_prune(&[DayFile { day: i64::MIN, size: 1 }, DayFile { day: i64::MAX, size: 1 }], today, 14, MAX_TOTAL), vec![i64::MIN]);
-        assert!(plan_prune(&files, i64::MIN, 14, 1_000).is_empty());
+        assert_eq!(plan_prune(&[f(0, u64::MAX), f(1, u64::MAX)], today, k, MAX_TOTAL, None), vec![(today - 1, Size), (today, Size)]);
+        assert_eq!(plan_prune(&[DayFile { day: i64::MIN, size: 1 }, DayFile { day: i64::MAX, size: 1 }], today, k, MAX_TOTAL, None), vec![(i64::MIN, Age)]);
+        assert!(plan_prune(&files, i64::MIN, k, 1_000, None).is_empty());
+    }
+
+    /// Rule 89: the file the next row goes to is never deleted, by age or size; the others go
+    /// oldest first until the row fits.
+    #[test]
+    fn the_file_being_written_is_never_pruned() {
+        let today = 20_447;
+        let f = |age: i64, size: u64| DayFile { day: today - age, size };
+        let files = [f(0, 40), f(1, 40), f(2, 40)];
+        assert_eq!(plan_prune(&files, today, Some(14), 50, Some(today)), vec![(today - 2, Why::Size), (today - 1, Why::Size)]);
+        assert_eq!(plan_prune(&files, today, Some(14), 0, Some(today)).len(), 2, "today stays even when it alone is too big");
+        // A row for an old day (the clock went back) is not deleted by age under it.
+        assert!(plan_prune(&[f(30, 1)], today, Some(14), 100, Some(today - 30)).is_empty());
+    }
+
+    /// Without a steady clock nothing goes by age; the size limit still applies.
+    #[test]
+    fn no_age_pruning_without_a_steady_clock() {
+        let today = 20_447;
+        let files = [DayFile { day: today - 4000, size: 10 }, DayFile { day: today, size: 10 }];
+        assert!(plan_prune(&files, today, None, 1_000, None).is_empty());
+        assert_eq!(plan_prune(&files, today, None, 15, None), vec![(today - 4000, Why::Size)]);
+    }
+
+    /// Rule 89, the clock guard: not in the first ten minutes, not for ten minutes after the
+    /// date jumped by more than a day (either way), then again; a normal midnight changes nothing.
+    #[test]
+    fn a_clock_that_jumps_waits_ten_steady_minutes() {
+        let mut g = ClockGuard::default();
+        let day = 20_447;
+        assert!(!g.look(0.0, day), "at the start");
+        assert!(!g.look(599.0, day));
+        assert!(g.look(600.0, day), "ten minutes after the start");
+        assert!(g.look(700.0, day + 1), "midnight: one day on");
+        assert!(!g.look(760.0, day + 1 + 365 * 5), "five years on at once");
+        assert!(!g.look(1_300.0, day + 1 + 365 * 5));
+        assert!(g.look(1_360.0, day + 1 + 365 * 5), "ten steady minutes later");
+        assert!(!g.look(1_400.0, day), "back by years: wait again");
+        assert!(g.look(2_000.0, day));
+        // A PC that was off for weeks: the first look is at the start, so it waits ten minutes too.
+        let mut g = ClockGuard::default();
+        assert!(!g.look(5.0, day + 40));
+        assert!(g.look(605.0, day + 40));
+        assert!(!ClockGuard::default().look(0.0, i64::MIN), "no overflow");
+        let mut g = ClockGuard::default();
+        g.look(0.0, i64::MAX);
+        assert!(!g.look(10.0, i64::MIN));
+    }
+
+    #[test]
+    fn an_off_marker_wins_over_the_setting() {
+        assert!(effective_enabled(true, false));
+        assert!(!effective_enabled(true, true), "settings on (an older TMOP dropped the key), marker there: off");
+        assert!(!effective_enabled(false, false));
+        assert!(!effective_enabled(false, true));
+    }
+
+    /// 90 days of typical rows fit the size limit (the longest choice in Settings).
+    #[test]
+    fn the_longest_keep_fits_the_limit_for_typical_rows() {
+        let line = format::encode(&format::tests::full()).len() as u64;
+        assert!((*KEEP_DAYS_RANGE.end() as u64 + 1) * 1440 * line < MAX_TOTAL);
     }
 
     #[test]
@@ -608,7 +756,7 @@ mod tests {
         let r = |start: i64, samples: u32| Row { start, span_secs: 60, samples, ..Default::default() };
         let rows = vec![r(T0 + 120, 1), r(T0, 1), r(T0 + 60, 1), r(T0 + 180, 1), r(T0 - 60, 1), r(T0 + 60, 2)];
         let got: Vec<(i64, u32)> = select(rows, T0, T0 + 180).iter().map(|r| (r.start, r.samples)).collect();
-        assert_eq!(got, [(T0, 1), (T0 + 60, 1), (T0 + 60, 2), (T0 + 120, 1)]);
+        assert_eq!(got, [(T0, 1), (T0 + 60, 2), (T0 + 120, 1)], "one row per minute, the later one wins");
     }
 
     #[test]
@@ -616,7 +764,7 @@ mod tests {
         let s = |keep_days| crate::settings::History { enabled: true, keep_days };
         assert_eq!(Config::from_settings(&s(0)).keep_days, 1);
         assert_eq!(Config::from_settings(&s(14)).keep_days, 14);
-        assert_eq!(Config::from_settings(&s(u32::MAX)).keep_days, 365);
+        assert_eq!(Config::from_settings(&s(u32::MAX)).keep_days, 90);
         assert_eq!(Config::default(), Config::from_settings(&crate::settings::History::default()));
     }
 }

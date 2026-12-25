@@ -498,17 +498,28 @@ of `src/history/mod.rs`) continue the numbered list.
 
 - **Rule 87, a row says only what was read**: a figure no sample of the minute had is an empty field,
   never 0; averages are over the samples that had the figure; a process is named by its name
-  alone (never its command line) and only with a figure. `Aggregator` is fed made-up snapshots
-  with made-up times.
+  alone (never its command line) and only with a figure; no minute is written twice (the writer
+  reads the last minute of a day file it takes over) and the range read gives one row per minute,
+  the later one winning. `Aggregator` is fed made-up snapshots with made-up times.
 - **Rule 88, damage stays local**: a line cut short, changed, not UTF-8, too long, of another version
   or with NaN, an infinite or a negative figure is skipped; a damaged file never stops the read.
   Tested on hand-written lines and files, on files cut and changed in a scratch folder, and with
   generated rows, one changed byte and any bytes (`history::props`).
-- **Rule 89, the history stays small**: `plan_prune` (age, then a total of 64 MiB, oldest first) and
-  `may_append` (8 MiB per day file) are pure, with "today" passed in.
+- **Rule 89, the history stays small, and the newest is kept**: `plan_prune` (age, then a total of
+  64 MiB, oldest first, never the file the next row goes to) runs before each append with room for
+  the line, so at the limit the oldest day goes and new rows are written; `may_append` keeps a day
+  file under 8 MiB. Files go by age only on a steady clock (`ClockGuard`: not in the first ten
+  minutes after a start, nor for ten minutes after the date moved by more than a day), also while
+  the history is off. An off switch leaves a marker file that keeps the history off even when an
+  older TMOP dropped the setting. "Today" and the time since the start are passed in.
 - **Rule 90, one writer**: only the TMOP holding the lock on `history/writer.lock` writes or deletes
-  old files (`File::try_lock`); the others write nothing and try again. Tested with two stores and
-  with two writer threads on one scratch folder, waiting for what the threads report.
+  files by age or size (`File::try_lock`); the others write nothing and try again. Before each
+  write the writer checks that the folder's lock is still its own (`writer.id`), so a folder
+  deleted or moved while TMOP runs never leads to two writers, and the writer recovers by itself.
+  Tested with two stores (also with the folder deleted under the first) and with two writer
+  threads on one scratch folder, waiting for what the threads report.
+
+Each of these tests was checked to fail with its rule's code taken out.
 
 ```sh
 cargo test --locked --lib -- history:: settings:: ui::settings_page

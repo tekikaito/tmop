@@ -100,7 +100,7 @@ proptest! {
         today in -1000i64..1000, keep in 0u32..400, max_total in 0u64..10_000_000,
     ) {
         let files: Vec<DayFile> = files.into_iter().map(|(day, size)| DayFile { day, size }).collect();
-        let gone = plan_prune(&files, today, keep, max_total);
+        let gone: Vec<i64> = plan_prune(&files, today, Some(keep), max_total, None).into_iter().map(|(d, _)| d).collect();
         let kept: Vec<&DayFile> = files.iter().filter(|f| !gone.contains(&f.day)).collect();
         for f in &files {
             if today - f.day > i64::from(keep) {
@@ -122,6 +122,7 @@ proptest! {
         let got = select(rows, from, from + len);
         let mut want: Vec<i64> = starts.into_iter().filter(|s| *s >= from && *s < from + len).collect();
         want.sort();
+        want.dedup();
         prop_assert_eq!(got.iter().map(|r| r.start).collect::<Vec<_>>(), want);
     }
 }

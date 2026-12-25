@@ -711,6 +711,9 @@ impl App {
         let alerts_hook = crate::alerts::hook(alert_cfg.clone());
         let history = crate::history::Handle::start(crate::history::Config::from_settings(&settings.history));
         let history_hook = history.hook();
+        // An off switch left its marker (an older TMOP may have dropped the key since): show it off.
+        let mut settings = settings;
+        settings.history.enabled &= !history.off_marked();
         let start_interval = crate::lowpower::interval(settings.update_speed().interval(), settings.general.low_power, false);
         let battery_ctx = cc.egui_ctx.clone();
         let battery = crate::lowpower::BatteryWatch::start(crate::pro::power::source, move || battery_ctx.request_repaint());
