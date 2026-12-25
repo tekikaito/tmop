@@ -347,6 +347,11 @@ has no entry of, "—" for no reading), the "Cores" and "Sockets" figures beside
 (`parse_topology`, `summarize_cpus`, `mac_caches`) says when the system answered. Their tests use
 hand-written inputs in `src/pro/inventory.rs` and `src/pro/inventory/parse.rs`.
 
+#323 adds, in the GPU activity process table, the sort key of the Engines column (`engines_key`,
+`engines_order`): the load of the first engine the cell shows, as printed and then as read, then
+the cell's text, with no engine reading last in both directions. It is taken from the same data as
+the cell text (`engines_cell`), and a generated test checks the order is total and consistent.
+
 A doc comment that says "Recorded fault" describes behaviour that looks wrong against the rules
 and is kept as it is until its own issue. The tests either leave such a case out or, where an
 assertion covers it, say in its message that it is the recorded fault, so a fix changes that test
