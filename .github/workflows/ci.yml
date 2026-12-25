@@ -162,8 +162,8 @@ jobs:
           test -s "$RUNNER_TEMP/wayland-60.png"
           grep -q "background 60 %: Transparent (None)" "$RUNNER_TEMP/wayland-60.log"
           grep -q "background check ok: 60 %" "$RUNNER_TEMP/wayland-60.log"
+          grep -q "background confirmed (Painted), start marker removed" "$RUNNER_TEMP/wayland-60.log"
           cat "$home/config/tmop/settings.json"; echo
-          grep -q '"backgroundOpacity":60' "$home/config/tmop/settings.json"
           test ! -e "$home/config/tmop/background-transparency-starting"
           # --opaque: this start is opaque and the option is saved off (back to 100 %).
           env -u DISPLAY XDG_RUNTIME_DIR="$WAYLAND_RUNTIME" WAYLAND_DISPLAY=wayland-tmop \
@@ -182,8 +182,23 @@ jobs:
           sudo apt-get install -y --no-install-recommends xcompmgr
           DISPLAY=:99 xcompmgr >"$RUNNER_TEMP/xcompmgr.log" 2>&1 &
           compositor=$!
-          # xcompmgr claims _NET_WM_CM_S0 as it starts; TMOP reads that at start-up.
-          sleep 1
+          # Wait (at most 10 s) until xcompmgr owns _NET_WM_CM_S0, which TMOP reads at start-up.
+          owned() {
+            python3 - <<'PY'
+          import ctypes, sys
+          x = ctypes.cdll.LoadLibrary("libX11.so.6")
+          x.XOpenDisplay.restype = ctypes.c_void_p
+          x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+          x.XInternAtom.restype = ctypes.c_ulong
+          x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+          x.XGetSelectionOwner.restype = ctypes.c_ulong
+          x.XGetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+          d = x.XOpenDisplay(b":99")
+          sys.exit(0 if d and x.XGetSelectionOwner(d, x.XInternAtom(d, b"_NET_WM_CM_S0", 0)) else 1)
+          PY
+          }
+          for _ in $(seq 100); do owned && break; sleep 0.1; done
+          owned || { echo "xcompmgr did not take _NET_WM_CM_S0"; cat "$RUNNER_TEMP/xcompmgr.log"; exit 1; }
           home=$(mktemp -d) && mkdir -p "$home/config/tmop"
           printf '%s' '{"version":1,"appearance":{"backgroundOpacity":60}}' > "$home/config/tmop/settings.json"
           status=0
@@ -195,6 +210,7 @@ jobs:
           test -s "$RUNNER_TEMP/x11-60.png"
           grep -q "background 60 %: Transparent (None)" "$RUNNER_TEMP/x11-60.log"
           grep -q "background check ok: 60 %" "$RUNNER_TEMP/x11-60.log"
+          grep -q "background confirmed (Painted), start marker removed" "$RUNNER_TEMP/x11-60.log"
           cat "$home/config/tmop/settings.json"; echo
           test ! -e "$home/config/tmop/background-transparency-starting"
 

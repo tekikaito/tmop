@@ -224,10 +224,14 @@ impl App {
         self.retry_shortcut(ctx);
         let mut events = self.tray_ui.tray.as_ref().map(|t| t.events()).unwrap_or_default();
         if let Some(message) = self.replace.take_request() {
+            // `--opaque` from a later start (#291): the option off, saved; opaque at once.
+            if message == tray::OPAQUE_REQUEST && crate::platform::transparency::opaque_request(&mut self.settings.appearance, crate::platform::OS) {
+                self.save_settings();
+            }
             match tray::request_event(&message) {
                 Some(Event::SecondStart) => {
-                    if !message.is_empty() {
-                        self.page = Page::from_id_on(&message, &self.caps);
+                    if let Some(page) = tray::requested_page(&message) {
+                        self.page = Page::from_id_on(page, &self.caps);
                     }
                     events.push(Event::SecondStart);
                 }

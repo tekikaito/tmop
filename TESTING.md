@@ -391,11 +391,22 @@ take the settings path, and their tests use a folder of their own under the temp
   by a transparent start that never drew switches off with the note (`Start::Recovered`), and
   the marker goes only once that is saved; a transparent start writes the marker file first
   (`marker_path`, next to the settings file, never in them), and is opaque when it cannot.
-- `after_run`, `finish_attempt`: only a transparent start that failed before its first frame
-  is undone (an error is retried opaque, a panic switches off and exits); a clean close is not
-  a failure; the marker goes after every run that returns. `end_attempt` ends the attempt flag
-  before a retry, so the panic hook (`startup::panic_shown`) reports again.
-- `Confirm`, `drawn_after`: the marker goes after the second painted `ui` pass, once.
+- `run_attempt`, `after_run`, `finish_attempt`: the attempt flag is set for the run and ended
+  after it, so the panic hook (`startup::panic_shown`) reports again before a retry; only a
+  transparent start that failed before its first frame is undone (an error is retried opaque,
+  a panic switches off and exits); a clean close is not a failure; the marker is removed only
+  by the process that wrote it and has not removed it yet.
+- `Confirm`, `Pass`, `pass_kind`, `drawn_after`, `ui::Background`: the marker goes after the
+  second painted `ui` pass, or on the first pass of a start hidden in the notification area
+  (eframe paints nothing then); never for a minimized window or one created opaque. The file
+  name is pinned.
+- `opaque_start`, `opaque_request`, `tray::requested_page`: `--opaque` goes to a running TMOP
+  first (Windows), which switches the option off without the failure note; only when none
+  answers does the start open its own window.
+- `session_probe`, `with_marker_check`: a settings folder in which the marker cannot be written
+  is said before the restart.
+- `ui::background_pressure`, `ui::summary_backdrop`: the pressure cue is the Summary page's
+  alone, and its warm gradient at 100 % is the old one.
 - `shown_opacity`, `runtime_blocked`, `restart_needed`, `needs_probe`, `note`, `controls`,
   `control_changed`: what Settings shows (the switch on Windows only, the slider enabled, the
   note, the failure note cleared when the control changes) and what is drawn.
@@ -409,7 +420,8 @@ take the settings path, and their tests use a folder of their own under the temp
 
 The CI smoke runs then start the program: with defaults (background pixel alpha 255), with
 `backgroundOpacity` 60 on weston and on Xvfb with xcompmgr running (window created see-through,
-alpha 153 read back from the frame, no marker file left), `--opaque` after that on weston (option
+alpha 153 read back from the frame, the start marker removed after the first painted frame, as
+TMOP logs it), `--opaque` after that on weston (option
 saved off), and once forced (`TMOP_BACKGROUND_FORCE`, debug builds only) onto an X server without
 a 32-bit visual: exit status 1 with TMOP's message, then a normal start that must open an opaque
 window with the option switched off. Nothing here runs on Windows or macOS windows; those are

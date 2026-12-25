@@ -266,6 +266,12 @@ fn main() -> eframe::Result<()> {
         eprintln!("no TMOP window is running");
         std::process::exit(1);
     }
+    // `--opaque` reaches a running TMOP first (Windows, over the pipe `--exit` uses), which
+    // switches background transparency off at once (#291); elsewhere, or when none answers,
+    // this start opens its own opaque window.
+    if tmop::platform::transparency::opaque_start(&args, || tmop::taskmgr::hand_off(tmop::tray::OPAQUE_REQUEST)) == tmop::platform::transparency::OpaqueStart::HandedOff {
+        std::process::exit(0);
+    }
     if args.iter().any(|a| a == "--engine-relay") {
         std::process::exit(engine_relay());
     }
@@ -428,7 +434,7 @@ fn main() -> eframe::Result<()> {
         launch.restore = restore.filter(|_| !maximized);
     }
     // The main window's background opacity (#291): see `tmop::platform::transparency`.
-    use tmop::platform::transparency::{self as tp, After, Outcome, Start};
+    use tmop::platform::transparency::{self as tp, After, Start};
     let os = tmop::platform::OS;
     let settings_path = settings::default_path();
     let mut start = Start::Opaque;
@@ -458,18 +464,9 @@ fn main() -> eframe::Result<()> {
     }
     // Kept for a second, opaque attempt in this process.
     let retry = (viewport.clone(), settings.clone(), status.clone(), launch.clone());
-    tp::begin_attempt();
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(viewport, popout_only, true, settings, status, launch)));
-    let kind = match &outcome {
-        Ok(Ok(())) => Outcome::Closed,
-        Ok(Err(_)) => Outcome::Failed,
-        Err(_) => Outcome::Panicked,
-    };
-    let after = tp::after_run(true, tp::drawn(), kind);
-    // From here on a panic is TMOP's own again: the hook reports it.
-    tp::end_attempt();
+    let (after, outcome) = tp::run_attempt(|| run(viewport, popout_only, true, settings, status, launch));
     let (viewport, mut settings, status, mut launch) = retry;
-    tp::finish_attempt(after, os, &mut settings, &settings_path);
+    tp::finish_attempt(after, tp::drawn(), os, &mut settings, &settings_path);
     if after == After::Done {
         return match outcome {
             Ok(result) => result,

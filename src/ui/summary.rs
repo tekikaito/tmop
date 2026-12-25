@@ -84,8 +84,8 @@ impl App {
         let area = ui.max_rect();
         // The warm backdrop comes from the window's background (#291): while see-through the
         // whole background takes the tint instead (from the next frame's clear colour on).
-        self.background.pressure = v.pressure;
-        if let Some([hi, mid, edge]) = self.background_now(&pal).pressure_backdrop {
+        self.background.summary_pressure = v.pressure;
+        if let Some([hi, mid, edge]) = super::summary_backdrop(&pal, self.background_opacity(), v.pressure) {
             // The page paints its own, warmer backdrop over the whole panel (margins included).
             let panel = egui::Rect::from_min_max(area.min - vec2(8.0, 12.0), area.max + vec2(32.0, 36.0));
             widgets::fill_radial_backdrop(ui.painter(), panel, hi, mid, edge);

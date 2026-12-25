@@ -658,8 +658,34 @@ pub struct Background {
     pub probed: bool,
     /// Removes the start marker once the first frame has been drawn.
     confirm: crate::platform::transparency::Confirm,
-    /// The Summary page showed critical load in the last frame (the warm background).
-    pub pressure: bool,
+    /// The Summary page's verdict showed critical load when it was last drawn.
+    pub summary_pressure: bool,
+}
+
+impl Background {
+    /// For a main window created see-through (`created`) or opaque.
+    pub fn new(created: bool, blocked: Option<crate::platform::transparency::Blocked>, probed: bool) -> Self {
+        Self { created, blocked, probed, confirm: crate::platform::transparency::Confirm::new(created), summary_pressure: false }
+    }
+
+    /// One pass of the window ([`crate::platform::transparency::Confirm::pass`]); true when the
+    /// first frame now counts as drawn and the marker next to `settings_path` was removed.
+    pub fn pass(&mut self, kind: crate::platform::transparency::Pass, settings_path: &std::path::Path) -> bool {
+        self.confirm.pass(kind, settings_path)
+    }
+}
+
+/// Whether the background shows the pressure cue this frame: only while the Summary page is the
+/// one shown and its verdict says critical load (a value left from the Summary page counts on
+/// no other page).
+pub fn background_pressure(page: Page, summary_pressure: bool) -> bool {
+    page == Page::Summary && summary_pressure
+}
+
+/// The warm gradient the Summary page draws over its panel at `opacity` percent, from its
+/// verdict's `pressure` ([`Palette::background`]).
+pub fn summary_backdrop(pal: &Palette, opacity: u32, pressure: bool) -> Option<[Color32; 3]> {
+    pal.background(opacity, background_pressure(Page::Summary, pressure)).pressure_backdrop
 }
 
 /// The main window's HWND (0 if unknown): the owner of the palette file dialogs, so they open
@@ -712,12 +738,7 @@ impl App {
         });
         let software_gl = gl_renderer(cc).is_some_and(|r| crate::startup::is_software_renderer(&r));
         let created = launch.transparent_window && !popout_only;
-        let background = Background {
-            created,
-            blocked: crate::platform::transparency::runtime_blocked(crate::platform::OS, created, software_gl, launch.background_blocked),
-            probed: launch.background_probed,
-            ..Default::default()
-        };
+        let background = Background::new(created, crate::platform::transparency::runtime_blocked(crate::platform::OS, created, software_gl, launch.background_blocked), launch.background_probed);
         let (popout_corners, corner_facts) = crate::platform::transparency::current(popout_only, created, software_gl);
         if launch.shot.is_some() && popout_only {
             eprintln!("TMOP: popout corners {popout_corners:?} ({corner_facts:?})");
@@ -956,7 +977,7 @@ impl App {
     /// The background of this frame: [`Palette::background`] at the opacity drawn, with the
     /// Summary page's pressure cue.
     pub fn background_now(&self, pal: &Palette) -> theme::Background {
-        pal.background(self.background_opacity(), self.background.pressure)
+        pal.background(self.background_opacity(), background_pressure(self.page, self.background.summary_pressure))
     }
 
     /// After the background controls changed: asks the session what it lacks the first time
@@ -966,7 +987,18 @@ impl App {
         let a = &self.settings.appearance;
         if tp::needs_probe(self.background.created, self.background.probed, tp::wanted(crate::platform::OS, a.background_transparency, a.background_opacity)) {
             self.background.probed = true;
-            self.background.blocked = tp::current_blocks();
+            self.background.blocked = tp::session_probe(&settings::default_path());
+        }
+    }
+
+    /// One pass for the start marker (#291): once the first frame counts as drawn the marker is
+    /// gone and panics are reported again.
+    fn background_pass(&mut self, kind: crate::platform::transparency::Pass) {
+        if self.background.pass(kind, &settings::default_path()) {
+            crate::platform::transparency::mark_drawn();
+            if self.shot.is_some() {
+                eprintln!("TMOP: background confirmed ({kind:?}), start marker removed");
+            }
         }
     }
 
@@ -1231,6 +1263,9 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Hidden in the notification area there is no paint to wait for (#291).
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        self.background_pass(crate::platform::transparency::pass_kind(self.tray_ui.vis.hidden, minimized, false));
         // eframe 0.37 skips `ui` while the window is minimized or hidden (0.29 still ran `update`
         // then): new samples are taken in here, so recording and App history go on meanwhile.
         let (snap, hist, rows) = self.snapshot();
@@ -1258,15 +1293,14 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        // Hidden in the notification area: eframe still calls this for a window that is hidden
-        // but not minimized, so draw nothing and ask for no repaint (see `ui::tray`).
+        // Hidden in the notification area: eframe 0.38 runs no `ui` (and paints nothing) for a
+        // hidden window unless a viewport of it (the popout) is shown; then draw only that and
+        // ask for no repaint (see `ui::tray`).
         if self.tray_ui.vis.hidden && !self.popout_open {
             return;
         }
-        // A pass that draws: the second one comes after the first frame was painted (#291).
-        if self.background.confirm.painted(self.background.created, &settings::default_path()) {
-            crate::platform::transparency::mark_drawn();
-        }
+        // The shown window is painted after this pass (#291).
+        self.background_pass(crate::platform::transparency::pass_kind(self.tray_ui.vis.hidden, false, true));
         let t_update = Instant::now();
         self.update_inner(ui);
         if let Some(run) = &mut self.shot {
@@ -1638,9 +1672,7 @@ impl App {
                 self.settings_dirty = true;
             }
             self.replace_poll(ctx);
-            // Set again by the Summary page while it shows critical load.
             let background = self.background_now(&pal);
-            self.background.pressure = false;
             if let Some([hi, mid, edge]) = background.backdrop {
                 widgets::fill_radial_backdrop(&ctx.layer_painter(egui::LayerId::background()), ctx.content_rect(), hi, mid, edge);
             }
@@ -1758,6 +1790,42 @@ pub(crate) fn app_span(now: f64, seen: Option<f64>, rate_span: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #291: the pressure cue belongs to the Summary page alone, and a value it left behind
+    /// counts on no other page.
+    #[test]
+    fn the_pressure_cue_is_the_summary_pages() {
+        assert!(background_pressure(Page::Summary, true));
+        assert!(!background_pressure(Page::Summary, false));
+        for page in Page::NAV.into_iter().chain([Page::Settings]).filter(|p| *p != Page::Summary) {
+            assert!(!background_pressure(page, true), "{page:?}");
+        }
+    }
+
+    /// #291: at the default 100 % the Summary page's warm gradient under pressure is the one it
+    /// always drew; without pressure there is none; see-through it is in the clear colour instead.
+    #[test]
+    fn the_summary_page_keeps_its_warm_gradient() {
+        let pal = theme::DARK;
+        let [hi, mid, edge] = pal.backdrop.unwrap();
+        assert_eq!(summary_backdrop(&pal, 100, true), Some([theme::mix(hi, theme::RED, 0.25), mid, edge]));
+        assert_eq!(summary_backdrop(&pal, 100, false), None);
+        assert_eq!(summary_backdrop(&pal, 60, true), None);
+    }
+
+    /// #291: only a window created see-through confirms its first frame.
+    #[test]
+    fn an_opaque_window_never_confirms() {
+        use crate::platform::transparency::Pass;
+        let path = std::path::Path::new("no-such-dir-tmop-291/settings.json");
+        let mut opaque = Background::new(false, None, false);
+        for kind in [Pass::Painted, Pass::Painted, Pass::Hidden, Pass::Painted] {
+            assert!(!opaque.pass(kind, path), "{kind:?}");
+        }
+        let mut see_through = Background::new(true, None, true);
+        assert!(!see_through.pass(Pass::Painted, path));
+        assert!(see_through.pass(Pass::Painted, path));
+    }
 
     /// #284 and #250: what App history counts a sample over.
     #[test]

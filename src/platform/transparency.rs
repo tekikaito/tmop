@@ -271,18 +271,38 @@ pub fn after_run(asked: bool, drawn: bool, outcome: Outcome) -> After {
     }
 }
 
+/// Runs a transparent start (`run`, which calls `eframe::run_native`): marks the attempt
+/// ([`begin_attempt`], so the panic hook leaves a panic before the first frame to `main`),
+/// catches a panic, decides what follows ([`after_run`]) and ends the attempt ([`end_attempt`])
+/// so that from then on every panic is TMOP's own again.
+pub fn run_attempt<T, E>(run: impl FnOnce() -> Result<T, E>) -> (After, std::thread::Result<Result<T, E>>) {
+    begin_attempt();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+    let kind = match &outcome {
+        Ok(Ok(_)) => Outcome::Closed,
+        Ok(Err(_)) => Outcome::Failed,
+        Err(_) => Outcome::Panicked,
+    };
+    let after = after_run(true, drawn(), kind);
+    end_attempt();
+    (after, outcome)
+}
+
 /// Does what [`after_run`] decided once `run_native` of a transparent start returned: for a
 /// failure the option is switched off ([`crate::settings::Appearance::background_failed`]) and
-/// saved; then the marker is removed, as the run did end (also a clean close before the first
-/// frame). If the switch-off cannot be saved the marker stays, so the next start is opaque.
-pub fn finish_attempt(after: After, os: Os, settings: &mut Settings, settings_path: &Path) {
+/// saved. The marker this process wrote is removed if it is still its own: not after the first
+/// frame (`confirmed`), when it was removed then and a marker there now is another start's. If
+/// the switch-off cannot be saved the marker stays, so the next start is opaque.
+pub fn finish_attempt(after: After, confirmed: bool, os: Os, settings: &mut Settings, settings_path: &Path) {
     if after != After::Done {
         settings.appearance.background_failed(os);
         if settings.save(settings_path).is_err() {
             return;
         }
     }
-    clear_marker(&marker_path(settings_path));
+    if !confirmed {
+        clear_marker(&marker_path(settings_path));
+    }
 }
 
 /// Whether the first frame of a see-through window has been drawn after `painted_passes`
@@ -292,24 +312,63 @@ pub fn drawn_after(painted_passes: u32) -> bool {
     painted_passes >= 2
 }
 
-/// Counts the painted passes of a main window created see-through until its first frame has
-/// been drawn ([`drawn_after`]).
+/// A pass of the main window, as far as its first frame is concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pass {
+    /// `ui` ran for the shown main window, and eframe paints it after.
+    Painted,
+    /// The window is hidden in the notification area (not minimized): eframe runs only `logic`
+    /// and paints nothing until it is shown. The window and its OpenGL context exist, and there
+    /// is no first frame to wait for.
+    Hidden,
+    /// Minimized: no paint yet, nothing to say.
+    Unpainted,
+}
+
+/// Which [`Pass`] this is: `hidden` in the notification area, `minimized`, and whether this is
+/// the `ui` call for the shown window (`painting`) or the `logic` call.
+pub fn pass_kind(hidden: bool, minimized: bool, painting: bool) -> Pass {
+    match (hidden, minimized, painting) {
+        (_, true, _) => Pass::Unpainted,
+        (true, false, _) => Pass::Hidden,
+        (false, false, true) => Pass::Painted,
+        (false, false, false) => Pass::Unpainted,
+    }
+}
+
+/// Removes the start marker once the main window created see-through has drawn its first
+/// frame ([`drawn_after`]), or right away when it starts hidden in the notification area
+/// ([`Pass::Hidden`]). A window created opaque never touches the marker.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Confirm {
+    created: bool,
     passes: u32,
+    done: bool,
 }
 
 impl Confirm {
-    /// One pass of `ui` that draws (not hidden). True once, when the first frame has been drawn:
-    /// the marker next to `settings_path` is then removed.
-    pub fn painted(&mut self, created: bool, settings_path: &Path) -> bool {
-        if !created || drawn_after(self.passes) {
+    /// For a main window created see-through (`created`) or opaque.
+    pub fn new(created: bool) -> Self {
+        Self { created, passes: 0, done: false }
+    }
+
+    /// One pass. True once, when the first frame counts as drawn: the marker next to
+    /// `settings_path` is then removed.
+    pub fn pass(&mut self, kind: Pass, settings_path: &Path) -> bool {
+        if !self.created || self.done {
             return false;
         }
-        self.passes += 1;
-        if !drawn_after(self.passes) {
-            return false;
+        match kind {
+            Pass::Unpainted => return false,
+            Pass::Painted => {
+                self.passes += 1;
+                if !drawn_after(self.passes) {
+                    return false;
+                }
+            }
+            Pass::Hidden => {}
         }
+        self.done = true;
         clear_marker(&marker_path(settings_path));
         true
     }
@@ -459,6 +518,62 @@ pub const FORCE_VAR: &str = "TMOP_BACKGROUND_FORCE";
 
 fn forced_session() -> bool {
     cfg!(debug_assertions) && std::env::var_os(FORCE_VAR).is_some()
+}
+
+/// [`current_blocks`], and whether the marker could be written next to `settings_path`
+/// ([`with_marker_check`]): for the note of a session whose start did not want transparency.
+pub fn session_probe(settings_path: &Path) -> Option<Blocked> {
+    with_marker_check(current_blocks(), folder_writable(settings_path))
+}
+
+/// What a session lacks: `session` ([`session_blocks`]), then a settings folder in which the
+/// marker cannot be written ([`Blocked::CannotSave`]).
+pub fn with_marker_check(session: Option<Blocked>, writable: bool) -> Option<Blocked> {
+    session.or(if writable { None } else { Some(Blocked::CannotSave) })
+}
+
+/// Whether a file can be created next to `settings_path` (a probe file, removed again; not the
+/// marker, which another start would take for a failed one).
+fn folder_writable(settings_path: &Path) -> bool {
+    let probe = settings_path.with_file_name(".background-transparency-probe");
+    let ok = write_marker(&probe).is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
+/// What `--opaque` does at start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpaqueStart {
+    /// Not asked for.
+    NotAsked,
+    /// A running TMOP took it ([`crate::tray::OPAQUE_REQUEST`], Windows): this start ends.
+    HandedOff,
+    /// No TMOP answered (or this is a `--popout` or `--screenshot=` run, which never talks to
+    /// one): this start opens its own opaque window ([`Start::OptedOut`]).
+    OwnWindow,
+}
+
+/// `--opaque` in `args`: first `deliver` hands it to a running TMOP (true when one took it);
+/// only when none does is a window of its own opened.
+pub fn opaque_start(args: &[String], deliver: impl FnOnce() -> bool) -> OpaqueStart {
+    if !args.iter().any(|a| a == "--opaque") {
+        return OpaqueStart::NotAsked;
+    }
+    let own_only = args.iter().any(|a| a == "--popout" || a.starts_with("--screenshot="));
+    if !own_only && deliver() {
+        OpaqueStart::HandedOff
+    } else {
+        OpaqueStart::OwnWindow
+    }
+}
+
+/// The running TMOP's answer to `--opaque` from a later start: the option off (no failure
+/// note); the background looks opaque at once. True when the settings changed and are saved.
+pub fn opaque_request(a: &mut Appearance, os: Os) -> bool {
+    let before = a.clone();
+    a.background_off(os);
+    a.background_transparency_failed = false;
+    *a != before
 }
 
 /// [`session_blocks`] for this session; asks the X server only on X11. Called only when the
@@ -766,20 +881,25 @@ mod tests {
         let path = temp("closed");
         write_marker(&marker_path(&path)).unwrap();
         let mut s = on(60);
-        finish_attempt(after_run(true, false, Outcome::Closed), Os::Linux, &mut s, &path);
+        finish_attempt(after_run(true, false, Outcome::Closed), false, Os::Linux, &mut s, &path);
         assert!(!marker_path(&path).exists());
         assert!(!path.exists(), "nothing saved");
         assert_eq!(s.appearance.background_opacity, 60);
         // A failure: switched off and saved, then the marker goes.
         write_marker(&marker_path(&path)).unwrap();
-        finish_attempt(after_run(true, false, Outcome::Failed), Os::Linux, &mut s, &path);
+        finish_attempt(after_run(true, false, Outcome::Failed), false, Os::Linux, &mut s, &path);
         assert!(!marker_path(&path).exists());
         assert!(saved(&path).background_transparency_failed);
         // Not saved: the marker stays.
         write_marker(&marker_path(&path)).unwrap();
         let mut ro = Settings { read_only: true, ..on(60) };
-        finish_attempt(After::SwitchOffAndExit, Os::Linux, &mut ro, &path);
+        finish_attempt(After::SwitchOffAndExit, false, Os::Linux, &mut ro, &path);
         assert!(marker_path(&path).exists());
+        // Confirmed (it removed its own marker after drawing): a marker there now is another
+        // start's, and an exit leaves it alone.
+        let mut s = on(60);
+        finish_attempt(After::Done, true, Os::Linux, &mut s, &path);
+        assert!(marker_path(&path).exists(), "another instance's fresh marker");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -788,33 +908,126 @@ mod tests {
         assert!(!drawn_after(0) && !drawn_after(1) && drawn_after(2));
         let path = temp("confirm");
         write_marker(&marker_path(&path)).unwrap();
-        let mut c = Confirm::default();
-        assert!(!c.painted(true, &path), "the first pass is not painted yet");
+        let mut c = Confirm::new(true);
+        assert!(!c.pass(Pass::Unpainted, &path), "minimized: nothing painted");
+        assert!(!c.pass(Pass::Painted, &path), "the first pass is not painted yet");
+        assert!(!c.pass(Pass::Unpainted, &path));
         assert!(marker_path(&path).exists());
-        assert!(c.painted(true, &path));
+        assert!(c.pass(Pass::Painted, &path));
         assert!(!marker_path(&path).exists());
         write_marker(&marker_path(&path)).unwrap();
-        assert!(!c.painted(true, &path), "once only");
+        assert!(!c.pass(Pass::Painted, &path) && !c.pass(Pass::Hidden, &path), "once only");
         assert!(marker_path(&path).exists(), "a later marker is another process's");
-        let mut opaque = Confirm::default();
-        assert!(!opaque.painted(false, &path) && !opaque.painted(false, &path));
+        let mut opaque = Confirm::new(false);
+        for kind in [Pass::Painted, Pass::Painted, Pass::Hidden, Pass::Painted] {
+            assert!(!opaque.pass(kind, &path), "{kind:?}");
+        }
         assert!(marker_path(&path).exists(), "an opaque window never touches it");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    /// The attempt flag across begin, an opaque retry and a drawn frame: after `end_attempt` a
-    /// panic is reported again (the only test that touches these statics).
+    /// A start hidden in the notification area confirms on its first pass: nothing is painted
+    /// until it is shown, which may be never. A minimized window does not.
+    #[test]
+    fn a_hidden_start_confirms_a_minimized_one_does_not() {
+        assert_eq!(pass_kind(true, false, false), Pass::Hidden);
+        assert_eq!(pass_kind(true, false, true), Pass::Hidden, "ui for the popout of a hidden window");
+        assert_eq!(pass_kind(false, true, false), Pass::Unpainted);
+        assert_eq!(pass_kind(true, true, false), Pass::Unpainted);
+        assert_eq!(pass_kind(false, false, true), Pass::Painted);
+        assert_eq!(pass_kind(false, false, false), Pass::Unpainted, "logic of a shown window: ui counts");
+        let path = temp("hidden");
+        write_marker(&marker_path(&path)).unwrap();
+        let mut c = Confirm::new(true);
+        assert!(!c.pass(pass_kind(false, true, false), &path));
+        assert!(marker_path(&path).exists(), "minimized without paint");
+        assert!(c.pass(pass_kind(true, false, false), &path));
+        assert!(!marker_path(&path).exists(), "hidden start");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// The file name is what CI and the README name, and what older starts look for.
+    #[test]
+    fn the_marker_file_name_is_pinned() {
+        assert_eq!(marker_path(Path::new("dir/settings.json")), Path::new("dir/background-transparency-starting"));
+    }
+
+    /// The attempt flag across `run_attempt` (begin, a failure, the end before the opaque retry)
+    /// and a drawn frame: after it a panic is reported again. The only test that touches these
+    /// statics.
     #[test]
     fn the_attempt_flag_ends_before_a_retry() {
-        begin_attempt();
-        assert!(attempt_unconfirmed() && !drawn());
-        end_attempt();
+        let (after, out) = run_attempt(|| -> Result<(), ()> {
+            assert!(attempt_unconfirmed() && !drawn(), "begun");
+            Err(())
+        });
+        assert_eq!(after, After::RetryOpaque);
+        assert!(matches!(out, Ok(Err(()))));
         assert!(!attempt_unconfirmed(), "the opaque retry reports its panics");
+        let (after, _) = run_attempt(|| -> Result<(), ()> {
+            mark_drawn();
+            assert!(!attempt_unconfirmed());
+            Err(())
+        });
+        assert_eq!(after, After::Done, "drew first: the error is not about transparency");
+        assert!(drawn() && !attempt_unconfirmed());
+        let (after, out) = run_attempt(|| -> Result<(), ()> { std::panic::panic_any("test: config picker") });
+        assert_eq!(after, After::SwitchOffAndExit);
+        assert!(out.is_err() && !attempt_unconfirmed());
+        let (after, _) = run_attempt(|| -> Result<(), ()> { Ok(()) });
+        assert_eq!(after, After::Done, "a clean close");
         begin_attempt();
-        mark_drawn();
-        assert!(!attempt_unconfirmed() && drawn());
         end_attempt();
         assert!(!attempt_unconfirmed());
+    }
+
+    #[test]
+    fn a_read_only_folder_is_said_before_the_restart() {
+        assert_eq!(with_marker_check(None, true), None);
+        assert_eq!(with_marker_check(None, false), Some(Blocked::CannotSave));
+        assert_eq!(with_marker_check(Some(Blocked::NoCompositor), false), Some(Blocked::NoCompositor));
+        let path = temp("writable");
+        assert!(folder_writable(&path));
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 0, "the probe file is removed");
+        let file = temp("notafolder");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(!folder_writable(&file.join("settings.json")));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// `--opaque` first goes to a running TMOP; only when none takes it is a window opened.
+    #[test]
+    fn opaque_is_handed_off_before_a_window_of_its_own() {
+        let mut asked = 0;
+        assert_eq!(
+            opaque_start(&args(&["--opaque"]), || {
+                asked += 1;
+                true
+            }),
+            OpaqueStart::HandedOff
+        );
+        assert_eq!(asked, 1);
+        assert_eq!(opaque_start(&args(&["--opaque"]), || false), OpaqueStart::OwnWindow);
+        assert_eq!(opaque_start(&args(&["--page=summary"]), || panic!("not asked")), OpaqueStart::NotAsked);
+        assert_eq!(opaque_start(&args(&["--opaque", "--screenshot=a.png"]), || panic!("a screenshot run never talks to a running TMOP")), OpaqueStart::OwnWindow);
+        assert_eq!(opaque_start(&args(&["--opaque", "--popout"]), || panic!("popout")), OpaqueStart::OwnWindow);
+    }
+
+    #[test]
+    fn a_running_tmop_switches_off_on_request() {
+        let mut w = Appearance { background_opacity: 50, background_transparency: true, background_transparency_failed: true, ..Default::default() };
+        assert!(opaque_request(&mut w, Os::Windows));
+        assert_eq!((w.background_opacity, w.background_transparency, w.background_transparency_failed), (50, false, false));
+        assert!(!opaque_request(&mut w, Os::Windows), "nothing left to change: nothing to save");
+        let mut l = Appearance { background_opacity: 50, ..Default::default() };
+        assert!(opaque_request(&mut l, Os::Linux));
+        assert_eq!(l.background_opacity, 100);
+        assert_eq!(shown_opacity(Os::Windows, true, false, w.background_transparency, w.background_opacity), 100, "opaque at once");
     }
 
     #[test]

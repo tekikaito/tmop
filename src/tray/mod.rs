@@ -153,6 +153,15 @@ impl Visibility {
 pub const ALREADY_RUNNING: &str = "tray-start";
 /// What `TMOP --exit` sends: the running TMOP exits, as with Exit in the icon's menu.
 pub const EXIT_REQUEST: &str = "tray-exit";
+/// What `TMOP --opaque` sends (#291): the running TMOP switches background transparency off
+/// ([`crate::platform::transparency::opaque_request`]) and comes to the front.
+pub const OPAQUE_REQUEST: &str = "background-opaque";
+
+/// The page a second start asks for, if any: a message that is neither empty nor one of the
+/// pipe's own words.
+pub fn requested_page(message: &str) -> Option<&str> {
+    (![ALREADY_RUNNING, EXIT_REQUEST, OPAQUE_REQUEST, ""].contains(&message)).then_some(message)
+}
 
 /// What a second start in tray mode sends to the running TMOP, or `None` when it starts a
 /// copy of its own. Only a start that asks for nothing but the window is handed over: no
@@ -175,7 +184,7 @@ pub fn hand_off_message(args: &[String]) -> Option<String> {
         return Some(ALREADY_RUNNING.into());
     }
     // The pipe's own words are not page ids.
-    let page = page.filter(|p| *p != ALREADY_RUNNING && *p != EXIT_REQUEST).unwrap_or("");
+    let page = page.and_then(requested_page).unwrap_or("");
     Some(page.into())
 }
 
@@ -401,6 +410,12 @@ mod tests {
     #[test]
     fn pipe_messages_map_to_events() {
         assert_eq!(request_event(EXIT_REQUEST), Some(Event::Exit));
+        assert_eq!(request_event(OPAQUE_REQUEST), Some(Event::SecondStart), "--opaque brings the window to the front");
+        assert_eq!(requested_page(OPAQUE_REQUEST), None, "and is no page id");
+        assert_eq!(requested_page(""), None);
+        assert_eq!(requested_page(EXIT_REQUEST), None);
+        assert_eq!(requested_page("processes"), Some("processes"));
+        assert_eq!(hand_off_message(&["--page=background-opaque".to_string()]).as_deref(), Some(""));
         assert_eq!(request_event(ALREADY_RUNNING), None, "a --tray start at sign-in changes nothing");
         assert_eq!(request_event(""), Some(Event::SecondStart));
         assert_eq!(request_event("processes"), Some(Event::SecondStart));

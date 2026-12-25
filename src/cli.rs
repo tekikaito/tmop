@@ -132,8 +132,10 @@ Options:
   --disk-root=<path>       start on Disk Space and scan <path>
   --maximized              start with a maximized window
   --window-size=<W>x<H>    start with this window size
-  --opaque                 start with an opaque window and switch background transparency
-                           off (Settings > Appearance), for a window that became unusable
+  --opaque                 switch background transparency off (Settings > Appearance),
+                           for a window that became unusable: a running TMOP turns
+                           opaque at once (Windows); otherwise this start opens an opaque
+                           window (on Linux and macOS close the running TMOP first)
   --popout                 open only the skinned pop-out window
   --popout-skin=<id>       use this pop-out skin
   --dump                   print two samples of CPU, memory, disk, network, GPU and the

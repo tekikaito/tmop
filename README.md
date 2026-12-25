@@ -362,8 +362,8 @@ the PC.
   is reported the same way and ends with exit code 2.
 - `tmop --dump` prints two samples of CPU, memory, disk, network, GPU and the biggest processes
   and exits. On Windows it prints into the console it was started from.
-- `tmop --opaque` starts with an opaque window and switches the see-through background off (see
-  [See-through background](#see-through-background)).
+- `tmop --opaque` switches the see-through background off: on Windows in a running TMOP,
+  otherwise in a new, opaque window (see [See-through background](#see-through-background)).
 - `tmop --page=<id>`, `--record[=<folder>]`, `--record-seconds=<s>`, `--bench=<ids>`,
   `--screenshot=<file.png>` and the other options are in `tmop --help`.
 - Environment variables:
@@ -479,8 +479,14 @@ file: the next start switches the option off. In all these cases *Settings* then
 background transparency could not be used and was switched off.
 
 If the window opens see-through but you cannot use it (for example it is nearly invisible),
-start TMOP once with `tmop --opaque`. That start is opaque and switches the option off (on
-Windows the switch, elsewhere back to 100 %).
+run `tmop --opaque`. It switches the option off (on Windows the switch, elsewhere back to
+100 %):
+
+- **Windows:** a TMOP that is already running (also one in the notification area) turns opaque at
+  once, saves the option off and comes to the front; the new start then ends. With no TMOP
+  running, the new start opens an opaque window.
+- **Linux and macOS:** there is no way to reach a running TMOP, so close it first (or end it from
+  a terminal), then start `tmop --opaque`, which opens an opaque window.
 
 Older TMOP versions (0.25 and before) ignore these settings and keep all others. When they save
 the settings, these settings are dropped, so you get the opaque default back.
