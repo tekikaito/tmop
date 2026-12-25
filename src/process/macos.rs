@@ -6,7 +6,7 @@
 //! user may read (`PROC_PIDT_SHORTBSDINFO`, `proc_pidpath`, `kinfo_proc`) and has no reading of
 //! CPU, memory, threads, page faults, open files and disk I/O (#243, rule 46), never 0.
 
-use super::darwin::{bundle_name, filetime, join_args, mach_to_100ns, parse_extern_proc, parse_procargs2, ExternProc, KINFO_PROC_SIZE};
+use super::darwin::{bundle_name, filetime, join_args, mach_to_100ns, parse_extern_proc, parse_procargs2, row_name, ExternProc, KINFO_PROC_SIZE};
 use super::{Priority, ProcessRow, Status, Totals};
 use std::collections::HashMap;
 use std::ffi::c_int;
@@ -370,14 +370,8 @@ impl Enumerator {
                 })
                 .clone();
             let user = self.users.entry(short.pbsi_uid).or_insert_with(|| user_name(short.pbsi_uid)).clone();
-            let name = id
-                .path
-                .as_deref()
-                .and_then(|p| p.rsplit('/').next())
-                .filter(|n| !n.is_empty())
-                .map(str::to_string)
-                .or_else(|| all.as_ref().map(|a| c_name(&a.pbsd.pbi_name)).filter(|n| !n.is_empty()))
-                .unwrap_or_else(|| c_name(&short.pbsi_comm));
+            let info_name = all.as_ref().map(|a| c_name(&a.pbsd.pbi_name));
+            let name = row_name(upid, id.path.as_deref(), info_name.as_deref(), &c_name(&short.pbsi_comm));
             let resident = all.as_ref().map(|a| a.ptinfo.pti_resident_size);
             let footprint = ri.as_ref().map(|r| r.ri_phys_footprint).or(resident);
             rows.push(ProcessRow {

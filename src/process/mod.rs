@@ -50,6 +50,17 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 /// How a backend reports that the OS refused an action for lack of rights (EPERM, ACCESS_DENIED).
 pub const ACCESS_DENIED: &str = "Access denied";
 
+/// The name a process shows: `name` exactly as it is when it has any text, else "Process N" (N is
+/// the PID), the text the Windows reader uses for a process without an image name (#330). Empty,
+/// white space only and NUL characters only count as no text; a name with text is not trimmed.
+pub fn name_or_pid(name: String, pid: u32) -> String {
+    if name.chars().all(|c| c.is_whitespace() || c == '\0') {
+        format!("Process {pid}")
+    } else {
+        name
+    }
+}
+
 /// What the process backend of this build can do (columns, menu items).
 pub fn caps() -> ProcCaps {
     crate::platform::Caps::get().proc
@@ -983,6 +994,27 @@ pub fn format_cpu_time(t100ns: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No text is "Process N"; a name with text stays as it is (#330).
+    #[test]
+    fn name_or_pid_rules() {
+        let n = |s: &str, pid| name_or_pid(s.to_string(), pid);
+        assert_eq!(n("", 5), "Process 5");
+        assert_eq!(n(" ", 5), "Process 5");
+        assert_eq!(n("   ", 5), "Process 5");
+        assert_eq!(n("\t", 6), "Process 6");
+        assert_eq!(n(" \t\n\r ", 6), "Process 6");
+        assert_eq!(n("\0", 7), "Process 7");
+        assert_eq!(n("\0\0\0", 7), "Process 7");
+        assert_eq!(n(" \0 \t\0", 7), "Process 7");
+        assert_eq!(n("", 0), "Process 0");
+        assert_eq!(n("", u32::MAX), "Process 4294967295");
+        assert_eq!(n("firefox", 1), "firefox");
+        assert_eq!(n("Web Content", 1), "Web Content");
+        assert_eq!(n("  a b  ", 1), "  a b  ");
+        assert_eq!(n("a\0", 1), "a\0");
+        assert_eq!(n("\0a", 1), "\0a");
+    }
 
     fn row(pid: u32, ppid: u32, ct: i64) -> ProcessRow {
         ProcessRow { pid, parent_pid: ppid, create_time: ct, name: format!("p{pid}"), ..Default::default() }
