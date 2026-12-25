@@ -1,4 +1,4 @@
-//! Property tests of the history rules H1-H3 (written out at the top of [`super`]). Run by
+//! Property tests of the history rules 87-89 (written out at the top of [`super`]). Run by
 //! `scripts/property-tests.sh` with the other `props` modules.
 
 use super::format::{decode_file, decode_line, encode, MAX_DISKS};
@@ -56,7 +56,7 @@ fn row() -> impl Strategy<Value = Row> {
 proptest! {
     #![proptest_config(crate::metrics::props::config(256))]
 
-    /// Rules H1 and H2: every row reads back as written, no reading as no reading.
+    /// Rules 87 and 88: every row reads back as written, no reading as no reading.
     #[test]
     fn a_row_reads_back_as_written(r in row()) {
         let line = encode(&r);
@@ -64,7 +64,7 @@ proptest! {
         prop_assert_eq!(decode_line(line.trim_end_matches('\n')), Some(r));
     }
 
-    /// Rule H2: any change of one byte of a line, and any cut, is skipped, never read as
+    /// Rule 88: any change of one byte of a line, and any cut, is skipped, never read as
     /// another row; the rows around it still read.
     #[test]
     fn a_damaged_line_is_skipped(a in row(), b in row(), at in any::<prop::sample::Index>(), byte in any::<u8>(), cut in any::<prop::sample::Index>()) {
@@ -82,7 +82,7 @@ proptest! {
         prop_assert_eq!(got, vec![b.clone(), b]);
     }
 
-    /// Rule H2: bytes of any kind never panic, and whatever reads is a row that writes back to
+    /// Rule 88: bytes of any kind never panic, and whatever reads is a row that writes back to
     /// exactly that line.
     #[test]
     fn any_bytes_decode_without_panic(bytes in proptest::collection::vec(any::<u8>(), 0..2_000)) {
@@ -92,7 +92,7 @@ proptest! {
         }
     }
 
-    /// Rule H3: an old file always goes, a kept one is never old, what is kept fits the limit
+    /// Rule 89: an old file always goes, a kept one is never old, what is kept fits the limit
     /// (or is nothing), and what goes for size is older than every file kept.
     #[test]
     fn retention_keeps_recent_files_within_the_limit(

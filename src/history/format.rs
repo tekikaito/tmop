@@ -1,4 +1,4 @@
-//! The line format of the history's day files, and its pure encoder and decoder (rule H2).
+//! The line format of the history's day files, and its pure encoder and decoder (rule 88).
 //!
 //! A day file is UTF-8 text. It starts with the line `# tmop-history 1`; every other line is one
 //! [`Row`], written as 18 fields separated by a tab and ended by `\n`:
@@ -162,7 +162,7 @@ fn decode_disk(s: &str) -> Option<DiskRow> {
 }
 
 /// The row of one complete line (without its `\n`; a trailing `\r` is allowed). `None` for a
-/// comment, an empty line and anything rule H2 skips. Never panics.
+/// comment, an empty line and anything rule 88 skips. Never panics.
 pub fn decode_line(line: &str) -> Option<Row> {
     let line = line.strip_suffix('\r').unwrap_or(line);
     if line.len() > MAX_LINE || line.starts_with('#') {
@@ -221,7 +221,7 @@ pub fn decode_line(line: &str) -> Option<Row> {
 
 /// Every row of a day file's bytes, in file order. Only lines ended by `\n` count: the text after
 /// the last one is a write that was cut short (or is still going on) and is left out. A damaged
-/// line is skipped and the others are read (rule H2).
+/// line is skipped and the others are read (rule 88).
 pub fn decode_file(bytes: &[u8]) -> Vec<Row> {
     let complete = match bytes.iter().rposition(|b| *b == b'\n') {
         Some(end) => &bytes[..end],
@@ -332,7 +332,7 @@ mod tests {
         }
     }
 
-    /// Rule H2 on damaged lines: a changed byte, a cut, a wrong version, a missing field, junk.
+    /// Rule 88 on damaged lines: a changed byte, a cut, a wrong version, a missing field, junk.
     #[test]
     fn damaged_lines_are_skipped() {
         let good = encode(&full());
@@ -370,7 +370,7 @@ mod tests {
         assert!(decode_line(&format!("{good}\r")).is_some(), "a CRLF line end reads");
     }
 
-    /// Rule H2 on files: a half-written last line, junk, a damaged line in the middle and bytes
+    /// Rule 88 on files: a half-written last line, junk, a damaged line in the middle and bytes
     /// that are not UTF-8 lose only themselves.
     #[test]
     fn a_damaged_file_loses_only_the_damaged_lines() {

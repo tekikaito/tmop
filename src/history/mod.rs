@@ -7,18 +7,18 @@
 //! plain line format, described in [`format`]. [`read_range`] reads the rows of a time range,
 //! also while TMOP writes. Nothing leaves the PC.
 //!
-//! The rules (the numbered list of TESTING.md, as "history rules"):
+//! The rules (rules 87-90 of the numbered list in TESTING.md):
 //!
-//! * **H1, a row says only what was read.** A figure no sample of the minute had is no reading
+//! * **Rule 87, a row says only what was read.** A figure no sample of the minute had is no reading
 //!   in the row (an empty field), never 0; an average is over the samples that had it. A process
 //!   is named by its name alone, never its command line, and only with a figure.
-//! * **H2, damage stays local.** A line cut short, changed on disk, not UTF-8, too long, of
+//! * **Rule 88, damage stays local.** A line cut short, changed on disk, not UTF-8, too long, of
 //!   another version or with a figure that is not a finite number is skipped, and so is a file
 //!   that does not read: never a panic, never an error for the whole history.
-//! * **H3, the history stays small.** A day file older than the days to keep is deleted;
+//! * **Rule 89, the history stays small.** A day file older than the days to keep is deleted;
 //!   whatever its age, the files never take more than [`MAX_TOTAL`] together (the oldest go
 //!   first) and a day file never more than [`MAX_FILE`] (no row is appended past it).
-//! * **H4, one writer.** Only the TMOP that holds the exclusive lock on `history/writer.lock`
+//! * **Rule 90, one writer.** Only the TMOP that holds the exclusive lock on `history/writer.lock`
 //!   writes or deletes old files; another TMOP (a second start, a test instance) writes nothing
 //!   and tries again later, so it takes over when the first one closes. Any TMOP may read.
 
@@ -38,9 +38,9 @@ pub use store::{read_range, read_range_in, Handle, Status};
 
 /// The length of one row's interval.
 pub const ROW_SECS: i64 = 60;
-/// The most the history's files may take together (rule H3).
+/// The most the history's files may take together (rule 89).
 pub const MAX_TOTAL: u64 = 64 * 1024 * 1024;
-/// The most one day file may take (rule H3): room for a whole day of lines twenty times the
+/// The most one day file may take (rule 89): room for a whole day of lines twenty times the
 /// typical one.
 pub const MAX_FILE: u64 = 8 * 1024 * 1024;
 /// Days kept when the settings say nothing.
@@ -54,7 +54,7 @@ pub fn default_dir() -> PathBuf {
 }
 
 /// One minute of readings. Every figure is `None` where no sample of the interval had it (rule
-/// H1). Serializes to JSON with `null` for no reading.
+/// 87). Serializes to JSON with `null` for no reading.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Row {
     /// Start of the interval, seconds since 1970 (UTC); a multiple of [`ROW_SECS`] when TMOP wrote it.
@@ -192,7 +192,7 @@ pub fn parse_file_name(name: &str) -> Option<Day> {
     day_from_civil(stem[..4].parse().ok()?, stem[5..7].parse().ok()?, stem[8..].parse().ok()?)
 }
 
-// ----- retention and the size limit (rule H3) -----------------------------------------------
+// ----- retention and the size limit (rule 89) -----------------------------------------------
 
 /// A day file as listed: its day and size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,7 +201,7 @@ pub struct DayFile {
     pub size: u64,
 }
 
-/// The day files to delete, given today and the settings (rule H3):
+/// The day files to delete, given today and the settings (rule 89):
 ///
 /// * a file more than `keep_days` days before today (`keep_days` 14: today and the 14 days
 ///   before are kept, at least 14 whole days);
@@ -223,7 +223,7 @@ pub fn plan_prune(files: &[DayFile], today: Day, keep_days: u32, max_total: u64)
 }
 
 /// Whether a line of `line_len` bytes may be appended to a day file of `file_size` while the
-/// history takes `total` (that file included) (rule H3): neither the file nor the whole may go
+/// history takes `total` (that file included) (rule 89): neither the file nor the whole may go
 /// past its limit.
 pub fn may_append(file_size: u64, total: u64, line_len: u64, max_file: u64, max_total: u64) -> bool {
     file_size.saturating_add(line_len) <= max_file && total.saturating_add(line_len) <= max_total
@@ -247,7 +247,7 @@ pub fn select(rows: Vec<Row>, from: i64, to: i64) -> Vec<Row> {
     out
 }
 
-// ----- what goes into a row (rule H1) -------------------------------------------------------
+// ----- what goes into a row (rule 87) -------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Acc {
@@ -302,7 +302,7 @@ struct Bucket {
     procs: HashMap<u32, ProcAcc>,
 }
 
-/// Sums samples up into one [`Row`] per [`ROW_SECS`] of wall-clock time (rule H1). Pure: the
+/// Sums samples up into one [`Row`] per [`ROW_SECS`] of wall-clock time (rule 87). Pure: the
 /// time of each sample is passed in.
 #[derive(Debug, Default)]
 pub struct Aggregator {
@@ -467,7 +467,7 @@ mod tests {
         }
     }
 
-    /// Rule H1: an average is over the samples that had the figure; a figure none had is no
+    /// Rule 87: an average is over the samples that had the figure; a figure none had is no
     /// reading, never 0; a measured 0 stays 0.
     #[test]
     fn a_row_holds_only_what_was_read() {
@@ -533,7 +533,7 @@ mod tests {
         assert_eq!(row.disks[0].temp_max_c, None);
     }
 
-    /// Rule H1 for processes: the name only, a process without a figure is never named, the
+    /// Rule 87 for processes: the name only, a process without a figure is never named, the
     /// average CPU counts samples without the process as idle.
     #[test]
     fn the_busiest_processes_by_name_only() {
@@ -569,7 +569,7 @@ mod tests {
         assert_eq!(v["disks"], serde_json::json!([]));
     }
 
-    /// Rule H3: age first, then size, oldest first; files of other names are never listed here.
+    /// Rule 89: age first, then size, oldest first; files of other names are never listed here.
     #[test]
     fn retention_and_the_size_limit() {
         let today = 20_447;

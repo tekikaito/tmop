@@ -493,21 +493,20 @@ cargo test --locked --lib -- windecode   # the decoders, their fixtures and rule
 ## History over days (#338)
 
 TMOP writes one row per minute to day files under its data folder (`src/history/`; the line
-format is described at the top of `src/history/format.rs`). Its rules are numbered as history
-rules H1-H4 (written out at the top of `src/history/mod.rs`): rules 66-72 already name the Docker
-rules of #269, so the history does not reuse those numbers.
+format is described at the top of `src/history/format.rs`). Rules 87-90 (written out at the top
+of `src/history/mod.rs`) continue the numbered list.
 
-- **H1, a row says only what was read**: a figure no sample of the minute had is an empty field,
+- **Rule 87, a row says only what was read**: a figure no sample of the minute had is an empty field,
   never 0; averages are over the samples that had the figure; a process is named by its name
   alone (never its command line) and only with a figure. `Aggregator` is fed made-up snapshots
   with made-up times.
-- **H2, damage stays local**: a line cut short, changed, not UTF-8, too long, of another version
+- **Rule 88, damage stays local**: a line cut short, changed, not UTF-8, too long, of another version
   or with NaN, an infinite or a negative figure is skipped; a damaged file never stops the read.
   Tested on hand-written lines and files, on files cut and changed in a scratch folder, and with
   generated rows, one changed byte and any bytes (`history::props`).
-- **H3, the history stays small**: `plan_prune` (age, then a total of 64 MiB, oldest first) and
+- **Rule 89, the history stays small**: `plan_prune` (age, then a total of 64 MiB, oldest first) and
   `may_append` (8 MiB per day file) are pure, with "today" passed in.
-- **H4, one writer**: only the TMOP holding the lock on `history/writer.lock` writes or deletes
+- **Rule 90, one writer**: only the TMOP holding the lock on `history/writer.lock` writes or deletes
   old files (`File::try_lock`); the others write nothing and try again. Tested with two stores and
   with two writer threads on one scratch folder, waiting for what the threads report.
 

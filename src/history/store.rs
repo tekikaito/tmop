@@ -1,11 +1,11 @@
-//! The history's files: the writer lock (rule H4), appending, deleting, the range read and the
+//! The history's files: the writer lock (rule 90), appending, deleting, the range read and the
 //! writer thread. The decisions are the pure functions of [`super`] and [`super::format`]; this
 //! file does the file system calls around them.
 //!
 //! Cost: the UI thread never touches these files. The sampler thread adds each sample to the
 //! minute being summed up (a few map updates, no disk access) and, once a minute, sends the row
 //! over a channel, which does not block. The writer thread appends one line of about 250 bytes a
-//! minute, lists the folder (at most a few hundred files) and deletes what rule H3 says.
+//! minute, lists the folder (at most a few hundred files) and deletes what rule 89 says.
 
 use super::format::{decode_file, encode, HEADER, MAX_LINE};
 use super::{day_of, may_append, parse_file_name, plan_prune, select, Aggregator, Config, DayFile, Row, MAX_FILE, MAX_TOTAL};
@@ -18,12 +18,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// The lock file in the history folder (rule H4).
+/// The lock file in the history folder (rule 90).
 pub const LOCK_FILE: &str = "writer.lock";
 /// How often a TMOP that is not the writer tries again to become it.
 pub const RETRY: Duration = Duration::from_secs(60);
 
-/// Whether this TMOP writes the history (rule H4).
+/// Whether this TMOP writes the history (rule 90).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Role {
     /// It holds the lock: it writes and deletes old files.
@@ -35,7 +35,7 @@ pub enum Role {
     Failed(String),
 }
 
-/// The role a lock attempt gives (rule H4). Pure: only a lock held means writing.
+/// The role a lock attempt gives (rule 90). Pure: only a lock held means writing.
 pub fn role_of(attempt: Result<(), TryLockError>) -> Role {
     match attempt {
         Ok(()) => Role::Writer,
@@ -82,7 +82,7 @@ impl Store {
         self.lock.is_some()
     }
 
-    /// Tries to become the writer (rule H4); a writer stays one.
+    /// Tries to become the writer (rule 90); a writer stays one.
     pub fn try_lock(&mut self) -> Role {
         if self.lock.is_some() {
             return Role::Writer;
@@ -105,7 +105,7 @@ impl Store {
     }
 
     /// Appends `row` to its day file. `Ok(false)` when this TMOP is not the writer or a limit of
-    /// rule H3 leaves no room. A file whose last line was cut short (a crash) gets a line end
+    /// rule 89 leaves no room. A file whose last line was cut short (a crash) gets a line end
     /// first, so the cut line stays one damaged line and the new one reads.
     pub fn append(&mut self, row: &Row) -> std::io::Result<bool> {
         self.append_within(row, MAX_FILE, MAX_TOTAL)
@@ -139,7 +139,7 @@ impl Store {
         Ok(true)
     }
 
-    /// Deletes what rule H3 says, for `today`; only the writer deletes old files.
+    /// Deletes what rule 89 says, for `today`; only the writer deletes old files.
     pub fn prune(&self, today: super::Day, keep_days: u32) -> std::io::Result<()> {
         if self.lock.is_none() {
             return Ok(());
@@ -167,7 +167,7 @@ impl Store {
 }
 
 /// The rows starting in `from..to` (seconds since 1970, UTC) in the history folder `dir`,
-/// oldest first. Reads while a TMOP writes: a line still being written is left out (rule H2), and
+/// oldest first. Reads while a TMOP writes: a line still being written is left out (rule 88), and
 /// so is a file that does not read. Runs on the caller's thread: call it off the UI thread for a
 /// long range (about 400 kB a day).
 pub fn read_range_in(dir: &Path, from: i64, to: i64) -> Vec<Row> {
@@ -428,7 +428,7 @@ mod tests {
         assert!(matches!(role_of(Err(TryLockError::Error(std::io::Error::other("no locks here")))), Role::Failed(e) if e.contains("no locks")));
     }
 
-    /// Rule H4 on the files: the first store writes, a second on the same folder neither writes
+    /// Rule 90 on the files: the first store writes, a second on the same folder neither writes
     /// nor deletes, and takes over once the first is gone.
     #[test]
     fn only_one_store_writes() {
@@ -475,7 +475,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Rule H2 on disk: a crash cut the last line; the next row starts a new line and reads,
+    /// Rule 88 on disk: a crash cut the last line; the next row starts a new line and reads,
     /// a damaged file and a file of another name do not stop the read.
     #[test]
     fn a_cut_line_on_disk_costs_only_itself() {
@@ -498,7 +498,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Rule H3 on disk: old files go, other files stay, and nothing is appended past the limits.
+    /// Rule 89 on disk: old files go, other files stay, and nothing is appended past the limits.
     #[test]
     fn old_files_go_and_the_limits_hold() {
         let dir = scratch("prune");
@@ -523,7 +523,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Rule H4 with the writer threads of two TMOPs on one folder: the second reports that
+    /// Rule 90 with the writer threads of two TMOPs on one folder: the second reports that
     /// another TMOP writes, adds nothing, and takes over when the first stops.
     #[test]
     fn a_second_tmop_does_not_write_and_takes_over_later() {
