@@ -438,6 +438,16 @@ pub fn note(created: bool, wanted: bool, blocked: Option<Blocked>, failed: bool)
 }
 
 /// The text of a [`Note`]; `None` for [`Note::None`].
+/// How to get out of a see-through window that cannot be used, for the Settings hint: true for
+/// `os`, as only Windows can hand `--opaque` to a running TMOP ([`opaque_start`]).
+pub fn way_out(os: Os) -> &'static str {
+    if os == Os::Windows {
+        "If the window becomes unusable, run tmop --opaque: a running TMOP turns opaque at once."
+    } else {
+        "If the window becomes unusable, close TMOP, then start it with tmop --opaque."
+    }
+}
+
 pub fn note_text(n: Note) -> Option<&'static str> {
     Some(match n {
         Note::None => return None,
@@ -1099,6 +1109,10 @@ mod tests {
         assert_eq!(note(false, false, None, true), Note::Failed);
         assert_eq!(note(false, true, None, true), Note::Failed);
         assert_eq!(note_text(Note::None), None);
+        assert!(way_out(Os::Windows).contains("running TMOP turns opaque"));
+        for os in [Os::Linux, Os::MacOs] {
+            assert!(way_out(os).contains("close TMOP, then start it with tmop --opaque"), "{os:?}");
+        }
         assert!(note_text(Note::Restart).unwrap().contains("next time TMOP starts"));
     }
 

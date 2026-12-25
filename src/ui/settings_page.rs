@@ -497,7 +497,7 @@ fn section(ui: &mut egui::Ui, pal: &Palette, sections: &mut Sections, title: &st
 
 /// Label of the Windows switch for the background opacity (#291).
 pub(super) const BACKGROUND_SWITCH: &str = "Background transparency (experimental)";
-const BACKGROUND_SWITCH_HINT: &str = "Lets the desktop show through the window's background: turn this on, then lower Background opacity below 100 %. Experimental on Windows: it may not work with every graphics driver. If the window becomes unusable, start TMOP once with --opaque.";
+const BACKGROUND_SWITCH_HINT: &str = "Lets the desktop show through the window's background: turn this on, then lower Background opacity below 100 %. Experimental on Windows: it may not work with every graphics driver.";
 /// Label of the background opacity control (#291).
 pub(super) const BACKGROUND_OPACITY: &str = "Background opacity";
 
@@ -511,10 +511,11 @@ fn background_rows(ui: &mut egui::Ui, pal: &Palette, a: &mut settings::Appearanc
     use crate::platform::transparency::{self, OPACITY_MAX, OPACITY_MIN};
     let mut changed = false;
     if transparency::controls(os, a, created, blocked).switch {
-        changed |= toggle_row_hint(ui, pal, &mut a.background_transparency, BACKGROUND_SWITCH, BACKGROUND_SWITCH_HINT);
+        changed |= toggle_row_hint(ui, pal, &mut a.background_transparency, BACKGROUND_SWITCH, &format!("{BACKGROUND_SWITCH_HINT} {}", transparency::way_out(os)));
     }
     let c = transparency::controls(os, a, created, blocked);
-    row_hint(ui, pal, BACKGROUND_OPACITY, transparency::note_text(c.note).unwrap_or(""), |ui| {
+    let hint = transparency::note_text(c.note).unwrap_or(if c.switch { "" } else { transparency::way_out(os) });
+    row_hint(ui, pal, BACKGROUND_OPACITY, hint, |ui| {
         ui.add_sized([40.0, 20.0], egui::Label::new(RichText::new(format!("{}%", a.background_opacity)).font(theme::mono(12.0)).color(pal.text_faint)));
         ui.spacing_mut().slider_width = 180.0;
         changed |= ui.add_enabled(c.slider_enabled, egui::Slider::new(&mut a.background_opacity, OPACITY_MIN..=OPACITY_MAX).show_value(false)).changed();
