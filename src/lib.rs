@@ -9,6 +9,7 @@ pub mod fonts;
 pub mod icon;
 pub mod launch;
 pub mod lowpower;
+pub mod mcp;
 pub mod metrics;
 pub mod palette;
 pub mod platform;

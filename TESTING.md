@@ -490,6 +490,36 @@ again: `tests/fixtures/README.md`.
 cargo test --locked --lib -- windecode   # the decoders, their fixtures and rule 53
 ```
 
+## MCP server (#341)
+
+`src/mcp/` is the protocol layer of a stdio MCP server: `serve(reader, writer, registry, options)`
+with hand-written JSON-RPC 2.0 on `serde_json`. Its tests drive `serve` with a fake client over
+in-memory pipes and a fake tool registry (`src/mcp/tests.rs`), so no process or real tool is
+needed. Each protocol rule in the code names the page of the specification it comes from.
+
+Rule 83, written out at the top of `src/mcp/mod.rs`: one JSON message per line, at most 4 MiB a
+line, nothing but protocol messages on the output; every line gets exactly one valid JSON-RPC reply
+when it is a request or cannot be read, and none when it is a notification or a response; no input
+makes the server panic, and it returns when the input ends. The hostile inputs are tested one by
+one (invalid JSON and UTF-8, a line over the limit, a lone CR, a BOM, ids that are null, objects
+or floats, duplicate ids, a batch, deep nesting, huge numbers, the end of input inside a line, a
+closed output) and with generated lines in `src/mcp/props.rs`. Rule 84, in `src/mcp/protocol.rs`:
+the protocol era is chosen per request: a request with `io.modelcontextprotocol/protocolVersion`
+in `_meta` is served statelessly by revision 2026-07-28 (`-32022` for another version, `-32602`
+without the client capabilities, `resultType` on every result), `initialize` starts the older
+lifecycle (2025-11-25, 2025-06-18), and a request with neither gets `-32602`. Rule 85, in
+`src/mcp/pctext.rs`: text read from the PC is always `{"pc_text": …}`, with control, direction and
+zero-width characters written as visible escapes and `"truncated": true` past the limit; a
+generated test checks that any such string comes out as one line that parses back. Rule 86, in
+`src/mcp/mod.rs`: requests run one at a time, a `notifications/cancelled` raises the request's
+flag while it runs and the cancelled request gets no reply, a panic in a tool becomes a `-32603`
+reply, and at the end of input the requests already read get a grace time before they are
+cancelled, so a tool that waits for its cancel never keeps `serve` from returning.
+
+```sh
+cargo test --locked --lib -- mcp::
+```
+
 ## Measuring coverage
 
 CI measures it (`.github/workflows/coverage.yml`): the same tests as `cargo test --locked`, on
