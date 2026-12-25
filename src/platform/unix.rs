@@ -50,6 +50,34 @@ pub fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute()).or_else(passwd_home)
 }
 
+/// The account of the real uid: its name and home directory from the passwd entry (not from the
+/// environment). `None` without an entry.
+pub fn account() -> Option<(String, Option<String>)> {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    passwd(|pw, buf, res| unsafe { libc::getpwuid_r(libc::getuid(), pw, buf.as_mut_ptr().cast(), buf.len(), res) })
+}
+
+/// The name and home directory of the account `name` (for the user `sudo` was started from).
+pub fn account_named(name: &str) -> Option<(String, Option<String>)> {
+    let c = std::ffi::CString::new(name).ok()?;
+    // SAFETY: `c` is NUL-terminated; the buffers are valid for their length.
+    passwd(|pw, buf, res| unsafe { libc::getpwnam_r(c.as_ptr(), pw, buf.as_mut_ptr().cast(), buf.len(), res) })
+}
+
+fn passwd(call: impl FnOnce(&mut libc::passwd, &mut [u8], &mut *mut libc::passwd) -> libc::c_int) -> Option<(String, Option<String>)> {
+    let mut buf = vec![0u8; 16 * 1024];
+    // SAFETY: an all-zero passwd is valid; the call fills it and `buf` and sets `res` on success.
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut res: *mut libc::passwd = std::ptr::null_mut();
+    if call(&mut pw, &mut buf, &mut res) != 0 || res.is_null() || pw.pw_name.is_null() {
+        return None;
+    }
+    // SAFETY: pw_name and pw_dir point into `buf` and are NUL-terminated.
+    let name = unsafe { std::ffi::CStr::from_ptr(pw.pw_name) }.to_string_lossy().into_owned();
+    let dir = (!pw.pw_dir.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(pw.pw_dir) }.to_string_lossy().into_owned());
+    Some((name, dir)).filter(|(n, _)| !n.is_empty())
+}
+
 fn passwd_home() -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let mut buf = vec![0u8; 16 * 1024];

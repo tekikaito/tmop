@@ -32,8 +32,16 @@ fn every_level_parses_and_numbers_names_no_process() {
         assert_eq!(d["privacy"], level);
     }
     let d = parsed(&["--dump", "--json", "--json-level", "numbers"]);
-    let first = &d["processes"]["top_by_memory"][0];
+    let first = &d["processes"]["top_by_memory"]["value"][0];
     assert_eq!(first["name"]["reading"], "withheld");
+}
+
+#[test]
+fn a_repeated_level_is_an_error() {
+    let out = run(&["--dump", "--json-level=names", "--json-level=numbers"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("more than once"));
 }
 
 #[test]

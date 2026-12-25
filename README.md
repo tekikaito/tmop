@@ -369,6 +369,10 @@ the PC.
   `<user>`, `<computer>` and `<serial>`) or `paths` (adds the full paths of programs as they are).
   A value TMOP could not read is `{"reading": "not readable", "value": null}`, never 0. The
   document has a `version` field; the shape is described at the top of `src/snapshot.rs`.
+  `--json` and `--json-level=` also work without `--dump`. A list that could not be read (the
+  drives, say) is `not readable` as well, not an empty list, and the health `level` is not
+  readable when nothing could be read. If TMOP cannot read the user name or the computer name of
+  the PC, it prints no snapshot with names (it says so and exits with 1): use `numbers` then.
   Command lines and window titles are never included, and nothing is sent anywhere.
 - `tmop --opaque` switches the see-through background off: on Windows in a running TMOP,
   otherwise in a new, opaque window (see [See-through background](#see-through-background)).

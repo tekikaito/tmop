@@ -67,14 +67,14 @@ fn dump(out: &mut dyn Write) -> io::Result<()> {
 }
 
 /// Writes the machine-readable snapshot (#340) of two samples, as `dump` takes them.
-fn json_dump(out: &mut dyn Write, level: tmop::snapshot::Privacy) -> io::Result<()> {
+fn json_dump(out: &mut dyn Write, level: tmop::snapshot::Privacy, id: &tmop::snapshot::Identity) -> io::Result<()> {
     tmop::metrics::set_gpu_detail(true);
     tmop::metrics::drive_temp::set_wanted(true);
     let mut c = Collector::new();
     let _ = c.collect();
     std::thread::sleep(std::time::Duration::from_secs(1));
     let (s, procs) = c.collect();
-    let doc = tmop::snapshot::build(&s, &procs, tmop::platform::OS, level, &tmop::snapshot::Identity::current());
+    let doc = tmop::snapshot::build(&s, &procs, tmop::platform::OS, level, id).map_err(io::Error::other)?;
     tmop::snapshot::write_json(out, &doc)
 }
 
@@ -294,7 +294,18 @@ fn main() -> eframe::Result<()> {
     match tmop::snapshot::parse_args(&args) {
         Ok(Some(level)) => {
             tmop::cli::attach_console();
-            std::process::exit(run_output(|out| json_dump(out, level)));
+            // What must be replaced has to be known first: else no snapshot with names (rule 80).
+            let id = match level {
+                tmop::snapshot::Privacy::Numbers => Ok(tmop::snapshot::Identity::default()),
+                _ => tmop::snapshot::Identity::current(),
+            };
+            match id {
+                Ok(id) => std::process::exit(run_output(|out| json_dump(out, level, &id))),
+                Err(e) => {
+                    let _ = io::stderr().write_all(e.to_string().as_bytes());
+                    std::process::exit(1);
+                }
+            }
         }
         Ok(None) => {}
         Err(e) => {
