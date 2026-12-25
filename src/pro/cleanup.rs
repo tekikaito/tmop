@@ -609,7 +609,7 @@ mod tests {
         let mut recs = Vec::new();
         for (dir, name, size, mtime) in files {
             let (off, len) = names.push(name);
-            recs.push(FileRec { size: *size, mtime: *mtime, dir: *dir, name_off: off, name_len: len, flags: 0 });
+            recs.push(FileRec { size: *size, mtime: *mtime, dir: *dir, name_off: off, name_len: len, atime: 0, flags: 0 });
             let mut i = *dir;
             while i != NO_PARENT {
                 let n = &mut nodes[i as usize];

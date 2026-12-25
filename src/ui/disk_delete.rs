@@ -91,6 +91,9 @@ pub struct PendingDelete {
     pub assessed: Option<Vec<Assessed>>,
     /// Scan tree version the targets were taken from.
     pub epoch: u64,
+    /// From the Candidates view (#339): Recycle Bin / Trash only, the dialog offers no permanent
+    /// delete for items without a bin (they are skipped).
+    pub recycle_only: bool,
 }
 
 #[derive(Clone)]
@@ -310,7 +313,18 @@ impl DiskDeleteUi {
         }
         self.next_id += 1;
         self.procs = rows.iter().map(|r| (r.pid, r.name.clone(), r.path.clone())).collect();
-        self.pending = Some(PendingDelete { id: self.next_id, targets, mode, ack: false, has_bin: true, bin_capped: false, assessed: None, epoch });
+        self.pending = Some(PendingDelete { id: self.next_id, targets, mode, ack: false, has_bin: true, bin_capped: false, assessed: None, epoch, recycle_only: false });
+    }
+
+    /// Opens the confirm dialog for moving `targets` to the Recycle Bin / Trash, with no way to a
+    /// permanent delete (the Candidates view).
+    pub fn request_recycle_only(&mut self, targets: Vec<Target>, epoch: u64, rows: &[ProcessRow]) {
+        let before = self.next_id;
+        self.request(targets, Mode::Recycle, epoch, rows);
+        // Only the dialog this call opened (another one may be open already).
+        if let Some(p) = self.pending.as_mut().filter(|p| self.next_id != before && p.id == self.next_id) {
+            p.recycle_only = true;
+        }
     }
 
     /// Plain/Ctrl/Shift click on row `i`. True for a plain click.
@@ -463,6 +477,7 @@ impl App {
         let d = &mut self.pro.del;
         d.freed += rep.freed;
         d.sel.clear();
+        self.pro.cand.after_delete(&rep);
         match out.clean {
             Some(done) => self.pro.clean.after_clean(&rep, done, self.caps.volcache),
             None => self.pro.clean.started = false, // Cleanup measures again
@@ -532,7 +547,7 @@ impl App {
                 ui.checkbox(&mut ack, theme::button_text("I know what I'm doing"));
                 ui.add_space(4.0);
             }
-            if no_bin {
+            if no_bin && !p.recycle_only {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("Items without a {} can only be deleted for good.", trash_word())).font(theme::ui(12.0)).color(pal.text_dim));
                     // It turns the whole selection into a permanent delete (shown again to confirm).
@@ -678,6 +693,22 @@ mod tests {
         assert!(b.contains("may be deleted permanently") && !b.contains("can be restored"));
     }
 
+    /// The Candidates view's request is Recycle only and marked so; it never takes over a dialog
+    /// that is already open.
+    #[test]
+    fn recycle_only_requests() {
+        let mut d = DiskDeleteUi { delete_safe: true, ..Default::default() };
+        let t = Target { path: PathBuf::from("c:\\x"), size: 1, is_dir: false, node: None, file: None };
+        d.request_recycle_only(vec![t.clone()], 0, &[]);
+        let p = d.pending.as_ref().unwrap();
+        assert!(p.recycle_only && p.mode == Mode::Recycle);
+        d.pending = None;
+        d.request(vec![t.clone()], Mode::Permanent, 0, &[]);
+        d.request_recycle_only(vec![t], 0, &[]);
+        let p = d.pending.as_ref().unwrap();
+        assert!(!p.recycle_only && p.mode == Mode::Permanent, "the open dialog is left as it was");
+    }
+
     #[test]
     fn confirm_gating() {
         let blocked = asm("c:\\a", Verdict::Blocked("x".into()));
@@ -696,7 +727,7 @@ mod tests {
         let mut files = Vec::new();
         for (dir, name, size) in [(0u32, "r.txt", 1u64), (1, "a.bin", 10), (1, "b.bin", 100)] {
             let (o, l) = names.push(name);
-            files.push(FileRec { size, mtime: 0, dir, name_off: o, name_len: l, flags: 0 });
+            files.push(FileRec { size, mtime: 0, dir, name_off: o, name_len: l, atime: 0, flags: 0 });
         }
         let mk = |name: &str, parent: u32, size: u64, own: u64, files: u64, children: Vec<u32>| Node { name: name.into(), parent, size, own, files, children, ..Default::default() };
         let nodes = vec![mk("r", NO_PARENT, 111, 1, 3, vec![1]), mk("a", 0, 110, 110, 2, vec![])];

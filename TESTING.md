@@ -376,6 +376,43 @@ code to raise the coverage figure are not wanted.
 cargo test --locked --lib -- ui::summary ui::gpu_activity ui::performance ui::power_page pro::inventory
 ```
 
+## Clean-up candidates (#339)
+
+Disk Space's Candidates view lists what TMOP works out from the scan and from what it knows about
+the PC. The rules are written out at the top of `src/pro/candidates.rs`; each is a pure function
+tested with made-up trees, inventories and times (a fixed "now", no wall clock), the duplicate
+finder on files in a temporary folder only.
+
+- Rule 73: every candidate has a reason in plain English and one level: *Safe to remove*, *Check
+  first* or *Your decision* (personal files by extension or user folder; TMOP does not judge them).
+  Nothing is ticked for the user (`Level::preticked`).
+- Rule 74: a candidate is never safer than the delete classifier allows (`capped`): Blocked is no
+  candidate, Warn is *Check first* with the classifier's reasons added. Tested over every level and
+  verdict, and with generated groups in `pro::candidates::props`. Removing uses the manual delete's
+  dialog, check and worker, Recycle Bin / Trash only (`request_recycle_only`: no permanent delete).
+- Rule 75: leftovers of removed apps (`leftover_call`): a folder directly in Program Files,
+  ProgramData or the user's Roaming, Local, LocalLow or Local\Programs that nothing installed or
+  running uses, whose name matches no installed app or publisher (`names::folder_app`, generous on
+  purpose), no shared folder (`shared_name`), fully read, unchanged for 180 days. Always *Check
+  first*; Windows only, elsewhere "Not available on this system yet".
+- Rule 76: old installers and archives in Downloads and on the Desktop (`installer_call`): older
+  than 90 days *Check first*; an installer whose name matches exactly one installed app
+  (`names::match_installer`) installed in the same or a newer version *Safe to remove* after 7 days.
+- Rule 77: large files (256 MB+) outside program and app data folders not changed for a year
+  (`untouched_call`); a last access within the year keeps a file off, a missing or possibly stale
+  one is never "never used". The scan record keeps its size (32 bytes; the last-access day uses
+  what was padding) and the scan its speed (`scan_bench`, run by hand).
+- Rule 78: duplicates (`dupes`) only when the user starts them, with progress and cancel: same size,
+  then a std hash of the head and of the whole file, then byte by byte; content is never kept.
+  Unreadable files, cloud placeholders and offline files (never opened), further hard links and
+  Blocked files are skipped. One copy always stays (`dupes::keeper`, `dupes::protect_kept`, also
+  when the kept copy is ticked in another group; a generated test checks it).
+
+```sh
+cargo test --locked --lib -- candidates disk_delete
+cargo test --locked --release --lib scan_bench -- --ignored --nocapture   # scan speed and record size
+```
+
 ## Background opacity (#291)
 
 Whether the main window is created see-through, and what follows, are pure functions in

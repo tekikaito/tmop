@@ -1,0 +1,79 @@
+//! Property tests of the clean-up candidates (#339): rules 74 and 78 on generated input.
+
+use super::*;
+use proptest::prelude::*;
+
+fn level() -> impl Strategy<Value = Level> {
+    prop_oneof![Just(Level::SafeToRemove), Just(Level::CheckFirst), Just(Level::YourDecision)]
+}
+
+fn verdict() -> impl Strategy<Value = Verdict> {
+    prop_oneof![Just(Verdict::Allowed), proptest::collection::vec(".{0,12}", 0..3).prop_map(Verdict::Warn), ".{0,12}".prop_map(Verdict::Blocked)]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Rule 74 for any item: a group never lists a Blocked item, never calls a warned item safe,
+    /// and keeps every item the classifier allows with the rule's level.
+    #[test]
+    fn groups_never_raise_a_level(items in proptest::collection::vec((level(), verdict(), 0u64..1_000), 0..20)) {
+        let found: Vec<(Level, String, Candidate)> = items
+            .iter()
+            .enumerate()
+            .map(|(i, (l, _, size))| (*l, "why".to_string(), Candidate { path: PathBuf::from(format!("f{i}")), size: *size, is_dir: false, level: *l, reason: String::new(), node: None, file: None }))
+            .collect();
+        let verdict_of = |p: &Path| -> Verdict {
+            let i: usize = p.to_string_lossy()[1..].parse().unwrap();
+            items[i].1.clone()
+        };
+        let g = Group::ready(GroupKind::LargeUntouched, found, &|p, _| verdict_of(p));
+        let blocked = items.iter().filter(|x| matches!(x.1, Verdict::Blocked(_))).count();
+        prop_assert_eq!(g.blocked, blocked);
+        prop_assert_eq!(g.items.len(), items.len() - blocked);
+        for c in &g.items {
+            let i: usize = c.path.to_string_lossy()[1..].parse().unwrap();
+            match &items[i].1 {
+                Verdict::Blocked(_) => prop_assert!(false, "a blocked item is listed"),
+                Verdict::Warn(_) => prop_assert_eq!(c.level, Level::CheckFirst),
+                Verdict::Allowed => prop_assert_eq!(c.level, items[i].0),
+            }
+            prop_assert!(!c.reason.is_empty());
+        }
+        prop_assert_eq!(g.bytes, g.items.iter().map(|c| c.size).sum::<u64>());
+    }
+
+    /// Rule 78: whatever is selected, at least one copy of every duplicate set stays.
+    #[test]
+    fn one_copy_of_every_set_stays(sizes in proptest::collection::vec(2usize..5, 1..5), picks in proptest::collection::vec(any::<bool>(), 20), keeps in proptest::collection::vec(0usize..5, 5)) {
+        let sets: Vec<dupes::DupSet> = sizes
+            .iter()
+            .enumerate()
+            .map(|(s, &n)| dupes::DupSet { size: 1, files: (0..n).map(|i| dupes::DupFile { path: PathBuf::from(format!("s{s}-{i}")), size: 1, modified: None }).collect(), keep: keeps[s] % n, keep_why: String::new() })
+            .collect();
+        let mut targets: Vec<Target> = sets
+            .iter()
+            .flat_map(|s| s.files.iter())
+            .zip(picks.iter().cycle())
+            .filter(|(_, p)| **p)
+            .map(|(f, _)| Target { path: f.path.clone(), size: 1, is_dir: false, node: None, file: None })
+            .collect();
+        dupes::protect_kept(&mut targets, &sets);
+        for s in &sets {
+            prop_assert!(s.files.iter().any(|f| !targets.iter().any(|t| t.path == f.path)), "every copy of a set would go");
+        }
+    }
+
+    /// The name and version rules never panic on any text.
+    #[test]
+    fn names_never_panic(s in ".{0,40}", v in ".{0,20}") {
+        let _ = names::version_in(&s);
+        let apps = [AppRef { name: s.clone(), publisher: v.clone(), version: v.clone() }];
+        let _ = names::match_installer(&s, &apps);
+        let _ = names::folder_app(&s, &apps);
+        let _ = installer_call(&s, Some(SystemTime::UNIX_EPOCH), SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 31), Some(&apps));
+        let _ = shared_name(&s);
+        let _ = in_user_area(&s, &SystemPaths::default(), '\\', true);
+        let _ = in_user_area(&s, &SystemPaths::default(), '/', false);
+    }
+}

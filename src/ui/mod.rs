@@ -7,6 +7,7 @@ pub mod bench_page;
 pub mod chrome;
 pub mod connections_page;
 pub mod csv;
+pub mod disk_candidates;
 pub mod disk_cleanup;
 pub mod disk_delete;
 pub mod disk_drives;

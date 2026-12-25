@@ -66,14 +66,17 @@ pub fn eligible(_: &Path) -> Option<VolumeInfo> {
 pub struct Record {
     pub in_use: bool,
     pub is_dir: bool,
-    /// Index of the base record for extension records (`None` for base records).
-    pub base: Option<u64>,
+    /// Index of the base record for extension records (`None` for base records). Never 0, which
+    /// keeps the record as small as before the last-access day was added.
+    pub base: Option<std::num::NonZeroU64>,
     /// Low 48 bits of the parent reference of the chosen `$FILE_NAME`.
     pub parent: u64,
     /// Win32 namespace name preferred; a DOS-only name is kept when it is the only one.
     pub name: String,
     /// `$STANDARD_INFORMATION` modified time (FILETIME ticks).
     pub mtime: u64,
+    /// `$STANDARD_INFORMATION` last access as a day ([`super::diskspace::access_day`]); 0 = none.
+    pub atime: u32,
     /// `$STANDARD_INFORMATION` file attributes.
     pub attrs: u32,
     /// Unnamed `$DATA`: real size when non-resident, value length when resident.
@@ -193,7 +196,7 @@ pub fn parse_record(rec: &[u8]) -> Result<Option<Record>, String> {
         return Ok(None);
     }
     let base = u64le(rec, 32)? & REF_MASK;
-    let mut r = Record { in_use: true, is_dir: flags & 2 != 0, base: (base != 0).then_some(base), ..Default::default() };
+    let mut r = Record { in_use: true, is_dir: flags & 2 != 0, base: std::num::NonZeroU64::new(base), ..Default::default() };
     let mut best = 0u8;
     walk_attrs(rec, |a| {
         match a.ty {
@@ -201,6 +204,7 @@ pub fn parse_record(rec: &[u8]) -> Result<Option<Record>, String> {
                 let (v, n) = resident(rec, a)?;
                 if n >= 36 {
                     r.mtime = u64le(rec, v + 8)?;
+                    r.atime = super::diskspace::access_day(u64le(rec, v + 24)?);
                     r.attrs = u32le(rec, v + 32)?;
                 }
             }
@@ -330,7 +334,7 @@ pub fn build_tree(records: &[(u64, Record)], root_record: u64, root: &Path, canc
     let mut ext_size: HashMap<u64, u64> = HashMap::new();
     for (_, r) in records {
         if let (Some(b), Some(s)) = (r.base, r.size) {
-            ext_size.entry(b).or_insert(s);
+            ext_size.entry(b.get()).or_insert(s);
         }
     }
     // Children by parent, as a compact counting-sort adjacency.
@@ -381,7 +385,7 @@ pub fn build_tree(records: &[(u64, Record)], root_record: u64, root: &Path, canc
                 }
                 let flags = if cr.attrs & 0x6 != 0 { F_HIDDEN } else { 0 } | if reparse { F_REPARSE } else { 0 };
                 let (name_off, name_len) = p.names.push(&cr.name);
-                p.files.push(FileRec { size, mtime: cr.mtime, dir: node, name_off, name_len, flags });
+                p.files.push(FileRec { size, mtime: cr.mtime, dir: node, name_off, name_len, atime: cr.atime, flags });
                 let n = &mut p.nodes[node as usize];
                 n.own += size;
                 n.files += 1;
@@ -660,6 +664,8 @@ mod tests {
         fn std_info(&mut self, mtime: u64, attrs: u32) -> &mut Self {
             let mut v = [0u8; 72];
             put64(&mut v, 8, mtime);
+            // Last access one day after the modification (when there is one).
+            put64(&mut v, 24, if mtime == 0 { 0 } else { mtime + 86_400 * 10_000_000 });
             put32(&mut v, 32, attrs);
             self.resident(0x10, &v)
         }
@@ -748,6 +754,11 @@ mod tests {
     fn parses_file_and_dir_records() {
         let r = parse_record(&synth(false, 24, &[(2, "LONGNA~1.TXT"), (1, "long name.txt")], Some((true, 10)), 123, 0x20)).unwrap().unwrap();
         assert_eq!((r.name.as_str(), r.parent, r.size, r.mtime, r.attrs, r.is_dir), ("long name.txt", 24, Some(10), 123, 0x20, false));
+        assert_eq!(r.atime, 0, "a stamp before 1970 is no reading");
+        let at = 1_700_000_000u64 * 10_000_000 + 116_444_736_000_000_000;
+        let r = parse_record(&synth(false, 24, &[(1, "a.txt")], Some((true, 1)), at, 0x20)).unwrap().unwrap();
+        assert_eq!(r.atime, super::super::diskspace::access_day(at) + 1, "last access read from $STANDARD_INFORMATION + 24");
+        assert!(std::mem::size_of::<Record>() <= 80, "no bigger than before the last-access day");
         let r = parse_record(&synth(false, 5, &[(1, "a.txt"), (3, "b.txt")], None, 0, 0)).unwrap().unwrap();
         assert_eq!(r.name, "b.txt", "Win32&DOS beats Win32");
         let r = parse_record(&synth(false, 5, &[(0, "posix"), (2, "DOS")], None, 0, 0)).unwrap().unwrap();
@@ -769,7 +780,7 @@ mod tests {
             b.finish()
         };
         let e = parse_record(&ext).unwrap().unwrap();
-        assert_eq!((e.base, e.size), (Some(25), Some(77)));
+        assert_eq!((e.base.map(|b| b.get()), e.size), (Some(25), Some(77)));
         // Truncated attribute: length runs past the record.
         let mut bad = synth(false, 5, &[(1, "x")], None, 0, 0);
         put32(&mut bad, 0x38 + 4, 5000);
@@ -823,7 +834,7 @@ mod tests {
             (24, rec(true, 5, "a", None)),
             (25, rec(false, 24, "x.bin", Some(1 << 20))),
             (26, rec(false, 11, "$Secure", Some(999))),
-            (27, Record { in_use: true, base: Some(25), size: Some(7), ..Default::default() }),
+            (27, Record { in_use: true, base: std::num::NonZeroU64::new(25), size: Some(7), ..Default::default() }),
             (28, rec(false, 99, "orphan.txt", Some(5))),
             (29, rec(false, 5, "nosize.bin", None)),
             (30, Record { attrs: 0x400, ..rec(false, 5, "link", Some(0)) }),
@@ -846,7 +857,7 @@ mod tests {
         assert_eq!(p.nodes[1].own, (1 << 20) + 3);
         assert_eq!(p.bytes, (1 << 20) + 3);
         // Subfolder root and extension-record size merge.
-        let records = vec![(5, rec(true, 5, ".", None)), (24, rec(true, 5, "a", None)), (25, rec(false, 24, "y.bin", None)), (27, Record { in_use: true, base: Some(25), size: Some(7), ..Default::default() })];
+        let records = vec![(5, rec(true, 5, ".", None)), (24, rec(true, 5, "a", None)), (25, rec(false, 24, "y.bin", None)), (27, Record { in_use: true, base: std::num::NonZeroU64::new(25), size: Some(7), ..Default::default() })];
         let p = build_tree(&records, 24, Path::new("C:\\a"), &cancel).unwrap();
         assert_eq!(p.nodes.len(), 1);
         assert_eq!(p.files[0].size, 7);
