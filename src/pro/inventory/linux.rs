@@ -206,7 +206,7 @@ pub fn cpu_details() -> CpuDetails {
         .map(|p| {
             let topo = p.join("topology");
             let siblings = Some(read(topo.join("thread_siblings_list"))).filter(|s| !s.is_empty()).unwrap_or_else(|| read(topo.join("core_cpus_list")));
-            // None when the folder cannot be listed: no reading, never "has none" (#313).
+            // None when the folder cannot be listed: no reading, never "none listed" (#313).
             let caches = std::fs::read_dir(p.join("cache")).ok().map(|rd| {
                 rd.flatten()
                     .filter(|e| e.file_name().to_string_lossy().starts_with("index"))
@@ -216,7 +216,8 @@ pub fn cpu_details() -> CpuDetails {
                     })
                     .collect()
             });
-            SysCpu { package: read(topo.join("physical_package_id")), siblings, caches }
+            let cpu = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("cpu")).and_then(|n| n.parse().ok()).unwrap_or(u32::MAX);
+            SysCpu { cpu, package: read(topo.join("physical_package_id")), siblings, caches }
         })
         .collect();
     let mut d = parse::summarize_cpus(&cpus);

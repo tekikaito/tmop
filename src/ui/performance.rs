@@ -491,7 +491,7 @@ impl App {
                     let die = cores_figure(det.cores, threads, s.cpu.clock().value(), det.l3);
                     let ghz_of = |m: Option<u32>| m.map(|m| format!("{:.2} GHz", m as f32 / 1000.0)).unwrap_or_else(|| NONE_TEXT.to_string());
                     let substrate = format!("base {} \u{b7} boost {}", ghz_of(s.cpu.base_mhz), ghz_of(s.cpu.boost_mhz));
-                    let socket = format!("{} socket{}", det.sockets.max(1), if det.sockets.max(1) == 1 { "" } else { "s" });
+                    let socket = sockets_figure(det.sockets);
                     figure_at(&p, &pal, Exploded::Cpu, ix + gw, cy, 200.0, &[("Temperature", temp), ("Cores", die), ("Clock speed", substrate), ("Sockets", socket)]);
                 }
                 cy += ph + 10.0;
@@ -1114,7 +1114,7 @@ impl App {
             .chain([
             ("Kernel time", s.cpu.kernel().text(|v| format!("{v:.1}%"))),
             (crate::pro::power::scheme_words().0, plan),
-            ("Sockets", if loaded { det.sockets.max(1).to_string() } else { NONE_TEXT.to_string() }),
+            ("Sockets", count(det.sockets as u64)),
             ("Physical cores", count(det.cores as u64)),
             ("Logical processors", count(s.cpu.logical_count as u64)),
             ("Virtual machine", yes_no(loaded.then_some(det.virtual_machine))),
@@ -1738,34 +1738,54 @@ fn thermal_axis_labels(fahrenheit: bool) -> [String; 5] {
     })
 }
 
-/// A CPU details fact for one cache level (#313): a size as itself ("32 MB"), a level the system
-/// answered for and lists none of as [`CACHE_NONE`] (a processor without L3 is real, so this is
-/// the system's own answer, not a missing reading: rule 50), and no reading as the dash, never
-/// "0 B" (rules 33, 50). Before the details are read every level is no reading.
+/// A CPU details fact for one cache level (#313), per [`crate::pro::inventory::CacheSize`]:
+/// * a size as itself ("32.0 MB");
+/// * known to have none (Apple silicon's L3) as [`CACHE_NONE`] ("None"): the processor has no
+///   such cache, the system's own answer and not a missing reading (rule 50);
+/// * none in the system's list (Windows, Linux) as [`CACHE_NONE_LISTED`] ("None listed"): the
+///   list has no such cache, which does not prove the processor has none (a hypervisor or an ARM
+///   kernel can leave a level out), so the text says only what the list holds;
+/// * no reading as the dash, never "0 B" (rules 33, 50). Before the details are read every level
+///   is no reading.
 fn cache_text(c: crate::pro::inventory::CacheSize) -> String {
     use crate::pro::inventory::CacheSize;
     match c {
         CacheSize::Bytes(n) => format_bytes(n as f64),
-        CacheSize::HasNone => CACHE_NONE.to_string(),
+        CacheSize::KnownNone => CACHE_NONE.to_string(),
+        CacheSize::NoneListed => CACHE_NONE_LISTED.to_string(),
         CacheSize::NoReading => NONE_TEXT.to_string(),
     }
 }
 
-/// The word for a cache level the processor has none of (as the Disk delete dialog's "None").
+/// The word for a cache level the processor is known to have none of (as the Disk delete
+/// dialog's "None").
 const CACHE_NONE: &str = "None";
+/// The words for a cache level the system's list of caches has no entry of.
+const CACHE_NONE_LISTED: &str = "None listed";
 
 /// The "Cores" figure beside the CPU graph: "8C / 16T", then the live clock and the L3 size where
-/// they are readings ("8C / 16T · 4.20 GHz · L3 32 MB"). Until both the cores and the threads are
-/// readings (0 means not read: the details are not read yet, or their read failed; no CPU has 0
-/// cores or threads) the figure is the dash, never "0C / 16T" (rules 33, 51). An L3 that is "has
-/// none" or no reading adds nothing (the CPU details say which).
+/// they are readings ("8C / 16T · 4.20 GHz · L3 32.0 MB"). Each part stands for itself (rule 34):
+/// cores or threads without a reading (0: the details are not read yet or their read failed; no
+/// CPU has 0 cores or threads) show the dash in their place ("— / 16T · 4.20 GHz"), never "0C",
+/// and do not hide the parts that were read (rules 33, 51). An L3 that is "none" of either kind
+/// or no reading adds nothing (the CPU details say which). With every part read the text is
+/// exactly the one before #313.
 fn cores_figure(cores: usize, threads: usize, clock_mhz: Option<u32>, l3: crate::pro::inventory::CacheSize) -> String {
-    if cores == 0 || threads == 0 {
-        return NONE_TEXT.to_string();
-    }
+    let part = |n: usize, unit: &str| if n == 0 { NONE_TEXT.to_string() } else { format!("{n}{unit}") };
     let clock = clock_mhz.map(|m| format!(" \u{b7} {}", ghz(m))).unwrap_or_default();
     let l3 = l3.bytes().map(|b| format!(" \u{b7} L3 {}", format_bytes(b as f64))).unwrap_or_default();
-    format!("{cores}C / {threads}T{clock}{l3}")
+    format!("{} / {}{clock}{l3}", part(cores, "C"), part(threads, "T"))
+}
+
+/// The "Sockets" figure beside the CPU graph: "1 socket", "2 sockets"; the dash without a reading
+/// (0: the details are not read yet or their read failed; no machine has 0 sockets), never a
+/// guessed "1 socket" (rules 33, 34).
+fn sockets_figure(sockets: usize) -> String {
+    match sockets {
+        0 => NONE_TEXT.to_string(),
+        1 => "1 socket".to_string(),
+        n => format!("{n} sockets"),
+    }
 }
 
 /// The hover text of the "Cached" fact when the cache as read is larger than the cache part of
@@ -2229,24 +2249,38 @@ mod tests {
         use crate::pro::inventory::CacheSize;
         assert_eq!(cache_text(CacheSize::Bytes(32 << 20)), "32.0 MB");
         assert_eq!(cache_text(CacheSize::Bytes(48 << 10)), format_bytes((48u64 << 10) as f64));
-        assert_eq!(cache_text(CacheSize::HasNone), "None");
+        assert_eq!(cache_text(CacheSize::KnownNone), "None");
+        assert_eq!(cache_text(CacheSize::NoneListed), "None listed");
         assert_eq!(cache_text(CacheSize::NoReading), NONE_TEXT);
         assert_eq!(cache_text(crate::pro::inventory::CpuDetails::default().l3), NONE_TEXT, "before the details are read");
     }
 
-    /// The "Cores" figure beside the CPU graph (#313): the dash until both cores and threads are
-    /// readings, the clock and the L3 size only where they are readings.
+    /// The "Cores" figure beside the CPU graph (#313): the dash in place of cores or threads
+    /// without a reading, the parts that were read kept (rule 34); the clock and the L3 size only
+    /// where they are readings.
     #[test]
     fn cores_figure_waits_for_the_details() {
         use crate::pro::inventory::CacheSize;
-        assert_eq!(cores_figure(0, 16, Some(4200), CacheSize::Bytes(32 << 20)), NONE_TEXT, "details not read yet");
-        assert_eq!(cores_figure(8, 0, Some(4200), CacheSize::Bytes(32 << 20)), NONE_TEXT);
-        assert_eq!(cores_figure(0, 0, None, CacheSize::NoReading), NONE_TEXT);
+        assert_eq!(cores_figure(0, 16, Some(4200), CacheSize::NoReading), "\u{2014} / 16T \u{b7} 4.20 GHz", "details not read yet");
+        assert_eq!(cores_figure(0, 16, None, CacheSize::NoReading), "\u{2014} / 16T");
+        assert_eq!(cores_figure(8, 0, Some(4200), CacheSize::Bytes(32 << 20)), "8C / \u{2014} \u{b7} 4.20 GHz \u{b7} L3 32.0 MB");
+        assert_eq!(cores_figure(0, 0, None, CacheSize::NoReading), "\u{2014} / \u{2014}");
+        assert_eq!(cores_figure(0, 0, Some(2400), CacheSize::NoReading), "\u{2014} / \u{2014} \u{b7} 2.40 GHz");
         assert_eq!(cores_figure(8, 16, None, CacheSize::NoReading), "8C / 16T");
         assert_eq!(cores_figure(8, 16, Some(4200), CacheSize::Bytes(32 << 20)), "8C / 16T \u{b7} 4.20 GHz \u{b7} L3 32.0 MB");
         assert_eq!(cores_figure(8, 16, None, CacheSize::Bytes(32 << 20)), "8C / 16T \u{b7} L3 32.0 MB");
-        assert_eq!(cores_figure(4, 4, Some(2400), CacheSize::HasNone), "4C / 4T \u{b7} 2.40 GHz");
+        assert_eq!(cores_figure(4, 4, Some(2400), CacheSize::KnownNone), "4C / 4T \u{b7} 2.40 GHz");
+        assert_eq!(cores_figure(4, 4, Some(2400), CacheSize::NoneListed), "4C / 4T \u{b7} 2.40 GHz");
         assert_eq!(cores_figure(4, 4, Some(2400), CacheSize::NoReading), "4C / 4T \u{b7} 2.40 GHz");
+    }
+
+    /// The "Sockets" figure (#313 review): only a reading, never a guessed "1 socket".
+    #[test]
+    fn sockets_figure_only_when_read() {
+        assert_eq!(sockets_figure(0), NONE_TEXT);
+        assert_eq!(sockets_figure(1), "1 socket");
+        assert_eq!(sockets_figure(2), "2 sockets");
+        assert_eq!(sockets_figure(4), "4 sockets");
     }
 
     #[test]

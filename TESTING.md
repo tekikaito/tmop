@@ -334,9 +334,10 @@ order and memory cell). The second batch adds:
   two value columns, "not reported", the error or loading (`policy_card`, `policy_heads`).
 
 #313 adds, on the Performance page, the CPU details' cache facts (`cache_text`: a size, "None"
-for a level the system lists none of, "—" for no reading), the "Cores" figure beside the CPU
-graph (`cores_figure`: "—" until cores and threads are read) and when the "Cached" fact of the
-Memory card gets its hover text (`cache_note_needed`). Each cache level is a
+for a level the processor is known to have none of, "None listed" for a level the system's list
+has no entry of, "—" for no reading), the "Cores" and "Sockets" figures beside the CPU graph
+(`cores_figure`, `sockets_figure`: "—" in place of each part that was not read) and when the
+"Cached" fact of the Memory card gets its hover text (`cache_note_needed`). Each cache level is a
 `pro::inventory::CacheSize` from the reader on; `CacheSize::of` holds the rule, and each reader
 (`parse_topology`, `summarize_cpus`, `mac_caches`) says when the system answered. Their tests use
 hand-written inputs in `src/pro/inventory.rs` and `src/pro/inventory/parse.rs`.

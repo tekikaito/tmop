@@ -227,13 +227,23 @@ pub fn system_info() -> Result<Sections, String> {
 /// What a reader found for one cache level (L1, L2 or L3) of the processor (#313).
 ///
 /// A processor without an L3 cache is real (many older and small chips, Apple silicon), so
-/// "has none" must not look like "could not read", and neither may look like 0 (rules 33, 50).
+/// "none" must not look like "could not read", and neither may look like 0 (rules 33, 50). Two
+/// kinds of "none" are kept apart, because a list without an entry does not prove the cache is
+/// not there (a hypervisor that hides the L3, an ARM kernel or firmware that describes only some
+/// levels):
+/// * Windows (`parse_topology`) and Linux (`summarize_cpus`) can only give [`CacheSize::NoneListed`]:
+///   the system's list of caches is complete as far as TMOP can tell, and has no entry of this level.
+/// * macOS (`mac_caches`) gives [`CacheSize::KnownNone`] for the L3 of Apple silicon, which has none.
+///   An Intel Mac gives neither.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CacheSize {
     /// The total bytes of all caches of this level (more than 0).
     Bytes(u64),
-    /// The system answered and lists no cache of this level.
-    HasNone,
+    /// Known that the processor has no cache of this level (Apple silicon's L3).
+    KnownNone,
+    /// The system answered with a list of caches that has no entry of this level. It says what
+    /// the list holds, not that the processor has no such cache.
+    NoneListed,
     /// No reading: the call failed, the folder could not be read, a size did not parse, or the
     /// system describes no caches at all. Also the value before the details are read.
     #[default]
@@ -246,12 +256,12 @@ impl CacheSize {
     /// parse), `answered` whether the system gave a full answer that lists caches of other levels
     /// (each reader says when that is so).
     ///
-    /// Rule: no entry of this level is "has none" only when the system answered, else no reading;
+    /// Rule: no entry of this level is "none listed" only when the system answered, else no reading;
     /// entries with a total of more than 0 bytes are that size; entries without a total, or with
     /// a total of 0 (no cache has 0 bytes), are no reading.
     pub fn of(entries: usize, total: Option<u64>, answered: bool) -> Self {
         match (entries, total) {
-            (0, _) if answered => CacheSize::HasNone,
+            (0, _) if answered => CacheSize::NoneListed,
             (0, _) => CacheSize::NoReading,
             (_, Some(n)) if n > 0 => CacheSize::Bytes(n),
             _ => CacheSize::NoReading,
@@ -286,7 +296,8 @@ pub struct CpuDetails {
 ///
 /// Caches ([`CacheSize::of`]): the system answered when the buffer was read to its end (no
 /// record cut short or with a bad size) and holds at least one `CACHE_RELATIONSHIP` record. Then
-/// a level without a record is "has none" (a processor without L3 lists no level-3 record). An
+/// a level without a record is "none listed" (a processor without L3 lists no level-3 record, but
+/// so does a hypervisor that passes only some records through). An
 /// empty buffer, a buffer that breaks off, or one without any cache record (a hypervisor that
 /// passes none through) is no reading for every level that has no record. A failed call gives
 /// the default details, no reading for every level.
@@ -532,13 +543,13 @@ mod tests {
     /// The three states per level from the topology call (#313).
     #[test]
     fn topology_cache_states() {
-        use CacheSize::{Bytes, HasNone, NoReading};
+        use CacheSize::{Bytes, NoneListed, NoReading};
         // A processor without L3: the call lists L1 and L2 only.
         let d = parse_topology(&topology(&[(1, 48 << 10), (2, 2 << 20)]));
-        assert_eq!((d.l1, d.l2, d.l3), (Bytes(48 << 10), Bytes(2 << 20), HasNone));
+        assert_eq!((d.l1, d.l2, d.l3), (Bytes(48 << 10), Bytes(2 << 20), NoneListed));
         // A level-4 record alone (eDRAM) is an answer too: L1-L3 have none.
         let d = parse_topology(&topology(&[(4, 64 << 20)]));
-        assert_eq!((d.l1, d.l2, d.l3), (HasNone, HasNone, HasNone));
+        assert_eq!((d.l1, d.l2, d.l3), (NoneListed, NoneListed, NoneListed));
         // No cache record at all (a hypervisor that passes none through): no reading.
         let d = parse_topology(&topology(&[]));
         assert_eq!((d.cores, d.l1, d.l2, d.l3), (1, NoReading, NoReading, NoReading));
@@ -551,22 +562,22 @@ mod tests {
         assert_eq!((d.l1, d.l2, d.l3), (Bytes(48 << 10), Bytes(2 << 20), NoReading));
         // A cache record of 0 bytes: no cache has 0 bytes, so no reading.
         let d = parse_topology(&topology(&[(1, 48 << 10), (3, 0)]));
-        assert_eq!((d.l1, d.l2, d.l3), (Bytes(48 << 10), HasNone, NoReading));
+        assert_eq!((d.l1, d.l2, d.l3), (Bytes(48 << 10), NoneListed, NoReading));
     }
 
     /// The rule of [`CacheSize::of`] on its own.
     #[test]
     fn cache_size_of() {
-        use CacheSize::{Bytes, HasNone, NoReading};
+        use CacheSize::{Bytes, NoneListed, NoReading};
         assert_eq!(CacheSize::of(2, Some(64), true), Bytes(64));
         assert_eq!(CacheSize::of(2, Some(64), false), Bytes(64));
-        assert_eq!(CacheSize::of(0, Some(0), true), HasNone);
-        assert_eq!(CacheSize::of(0, None, true), HasNone);
+        assert_eq!(CacheSize::of(0, Some(0), true), NoneListed);
+        assert_eq!(CacheSize::of(0, None, true), NoneListed);
         assert_eq!(CacheSize::of(0, Some(0), false), NoReading);
         assert_eq!(CacheSize::of(1, None, true), NoReading);
         assert_eq!(CacheSize::of(1, Some(0), true), NoReading);
         assert_eq!(CacheSize::default(), NoReading);
-        assert_eq!((Bytes(5).bytes(), HasNone.bytes(), NoReading.bytes()), (Some(5), None, None));
+        assert_eq!((Bytes(5).bytes(), NoneListed.bytes(), NoReading.bytes()), (Some(5), None, None));
     }
 
     #[cfg(windows)]
