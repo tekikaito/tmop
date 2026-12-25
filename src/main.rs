@@ -329,6 +329,8 @@ fn main() -> eframe::Result<()> {
         tray: args.iter().any(|a| a == tmop::tray::FLAG || a == tmop::tray::FLAG_ALIAS),
         replacing: false,
         restore: None,
+        transparent_window: false,
+        background_blocked: None,
     };
     let size = value(&["--window-size="]).and_then(|s| {
         let (w, h) = s.split_once(['x', 'X', ','])?;
@@ -424,14 +426,93 @@ fn main() -> eframe::Result<()> {
         // A maximized window is not moved onto the pixel: that would end the maximized state.
         launch.restore = restore.filter(|_| !maximized);
     }
+    // The main window's background opacity (#291): see `tmop::platform::transparency`.
+    use tmop::platform::transparency::{self as tp, After, Outcome, Start};
+    let os = tmop::platform::OS;
+    let mut start = Start::Opaque;
+    if !popout_only {
+        let a = &settings.appearance;
+        let wanted = tp::wanted(os, a.background_transparency, a.background_opacity);
+        let blocked = tp::current_blocks(wanted);
+        start = tp::start(wanted, blocked, a.background_transparency_starting);
+        launch.background_blocked = blocked;
+        match start {
+            Start::Opaque => {}
+            Start::Recovered => {
+                settings.appearance.background_failed(os);
+                let _ = settings.save(&settings::default_path());
+            }
+            Start::Transparent => {
+                // The marker first: if this start dies before the window has drawn, the next one
+                // starts opaque. Without it there is no way back, so no transparent window.
+                settings.appearance.background_transparency_starting = true;
+                if settings.save(&settings::default_path()).is_err() {
+                    settings.appearance.background_transparency_starting = false;
+                    launch.background_blocked = Some(tp::Blocked::CannotSave);
+                    start = Start::Opaque;
+                }
+            }
+        }
+        // What the CI smoke runs check (#291).
+        if launch.shot.is_some() && (wanted || start == Start::Recovered) {
+            eprintln!("TMOP: background {} %: {start:?} ({:?})", settings.appearance.background_opacity, launch.background_blocked);
+        }
+    }
+    if start != Start::Transparent {
+        return run(viewport, popout_only, false, settings, status, launch);
+    }
+    // Kept for a second, opaque attempt in this process.
+    let retry = (viewport.clone(), settings.clone(), status.clone(), launch.clone());
+    tp::begin_attempt();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(viewport, popout_only, true, settings, status, launch)));
+    let kind = match &outcome {
+        Ok(Ok(())) => Outcome::Closed,
+        Ok(Err(_)) => Outcome::Failed,
+        Err(_) => Outcome::Panicked,
+    };
+    let after = tp::after_run(true, tp::drawn(), kind);
+    if after == After::Done {
+        return match outcome {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
+        };
+    }
+    let (viewport, mut settings, status, mut launch) = retry;
+    settings.appearance.background_failed(os);
+    let _ = settings.save(&settings::default_path());
+    let why = match &outcome {
+        Ok(Err(e)) => e.to_string(),
+        _ => "the window could not be created".into(),
+    };
+    if after == After::SwitchOffAndExit {
+        tmop::startup::report(&format!("TMOP could not open a window with a see-through background on this system ({why}). Background transparency is now switched off; start TMOP again."));
+        std::process::exit(1);
+    }
+    eprintln!("TMOP: a see-through window could not be created ({why}); starting with an opaque one");
+    launch.background_blocked = None;
+    run(viewport, popout_only, false, settings, status, launch)
+}
+
+/// Opens TMOP's first window and runs it until it closes. `main_transparent`: the main window
+/// is created see-through (#291); with `false` the flags are those TMOP always passed.
+fn run(viewport: eframe::egui::ViewportBuilder, popout_only: bool, main_transparent: bool, settings: settings::Settings, status: String, launch: Launch) -> eframe::Result<()> {
+    use tmop::platform::transparency as tp;
+    let launch = Launch { transparent_window: main_transparent, ..launch };
     // eframe derives the one OpenGL config of all windows from the main viewport's `transparent`;
     // the window's own flag is set in `window_builder`, which only shapes the window (#166).
-    viewport = viewport.with_transparent(tmop::platform::transparency::gl_config_transparency(tmop::platform::OS, popout_only));
-    let options = eframe::NativeOptions { viewport, window_builder: Some(Box::new(move |b| b.with_transparent(popout_only))), ..Default::default() };
+    let viewport = viewport.with_transparent(tp::gl_config_transparency(tmop::platform::OS, popout_only, main_transparent));
+    let window_transparent = tp::window_transparency(popout_only, main_transparent);
+    let options = eframe::NativeOptions { viewport, window_builder: Some(Box::new(move |b| b.with_transparent(window_transparent))), ..Default::default() };
     eframe::run_native(
         "TMOP",
         options,
         Box::new(move |cc| Ok(Box::new(App::new(cc, settings, status, launch)))),
     )
-    .inspect_err(|e| tmop::startup::report(&e.to_string()))
+    .inspect_err(|e| {
+        // A failed see-through start is retried opaque (`after_run`); the report would say TMOP
+        // could not start.
+        if !(main_transparent && !tp::drawn()) {
+            tmop::startup::report(&e.to_string())
+        }
+    })
 }

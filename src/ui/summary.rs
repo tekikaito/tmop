@@ -82,7 +82,8 @@ impl App {
         let busiest = busiest_app(&groups).map(|g| (g.name.clone(), g.cpu));
         let v = self.verdict(fd, busiest, now);
         let area = ui.max_rect();
-        if let (true, Some([hi, mid, edge])) = (v.pressure, pal.backdrop) {
+        // The same backdrop as the window's (#291): none while the background is see-through.
+        if let (true, Some([hi, mid, edge])) = (v.pressure, pal.background(self.background_opacity()).backdrop) {
             // The page paints its own, warmer backdrop over the whole panel (margins included).
             let panel = egui::Rect::from_min_max(area.min - vec2(8.0, 12.0), area.max + vec2(32.0, 36.0));
             widgets::fill_radial_backdrop(ui.painter(), panel, mix(hi, theme::RED, 0.25), mid, edge);

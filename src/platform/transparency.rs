@@ -19,8 +19,38 @@
 //!   so only the `--popout` process, whose window is transparent itself, asks.
 //!
 //! [`popout_corners`] decides from these facts; [`CORNERS_VAR`] overrides it.
+//!
+//! # The main window's background opacity (#291)
+//!
+//! `appearance.backgroundOpacity` below 100 % makes the main window's background see-through.
+//! The same facts decide what that needs and what can fail:
+//!
+//! * Windows: the window is created transparent (DWM composites its alpha, as for the popout);
+//!   the OpenGL config stays as it is, so nothing new is asked of WGL. It is an experimental
+//!   switch of its own (`appearance.backgroundTransparency`), off by default. Mesa's software
+//!   renderer presents through GDI, so there the background is drawn opaque ([`Blocked::SoftwareGl`]).
+//! * macOS: the config asks for transparency already; the window is created non-opaque.
+//! * Wayland: the window is created transparent and the config asked for transparency (any EGL
+//!   config with alpha bits passes, as for the `--popout` process).
+//! * X11: the config must have an ARGB visual, and a compositor must run to use it. Without such
+//!   a visual eframe finds no config and panics before the window opens, so TMOP asks only when
+//!   the X server lists a 32-bit TrueColor visual and a compositor owns `_NET_WM_CM_S<screen>`
+//!   ([`session_blocks`]). A driver that still finds no config is the case [`after_run`] handles.
+//!
+//! A window is created transparent or not before it opens, so switching it on needs a restart
+//! ([`note`]); the percentage itself applies at once while the window is transparent
+//! ([`shown_opacity`]). With the defaults every flag passed to eframe is what it was before.
+//!
+//! A start that asks for a transparent window first saves a marker
+//! (`appearance.backgroundTransparencyStarting`), cleared once the window has drawn ([`mark_drawn`]).
+//! A start that finds the marker still set switches the option off ([`start`]): whatever ended the
+//! last start (a crash in the driver, a kill) cannot end the next one the same way. An error that
+//! eframe returns before the first frame is retried with an opaque window in the same start; a
+//! panic there cannot be (winit's event loop is left mid-start), so TMOP saves the option off and
+//! says so ([`after_run`]).
 
 use super::Os;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Environment variable that overrides [`popout_corners`]: `rounded` or `square`.
 pub const CORNERS_VAR: &str = "TMOP_POPOUT_CORNERS";
@@ -58,14 +88,231 @@ pub struct Facts {
 }
 
 /// Whether TMOP asks eframe for an OpenGL config that supports transparency (the main
-/// viewport's `transparent`; the windows' own flag is set apart from it). `popout_only`: the
-/// `--popout` process, whose only window is the popout.
-pub fn gl_config_transparency(os: Os, popout_only: bool) -> bool {
+/// viewport's `transparent`; the windows' own flag is set apart from it, [`window_transparency`]).
+/// `popout_only`: the `--popout` process, whose only window is the popout. `main_transparent`:
+/// the main window is created see-through ([`Start::Transparent`]).
+pub fn gl_config_transparency(os: Os, popout_only: bool, main_transparent: bool) -> bool {
     match os {
         Os::Windows => false,
         Os::MacOs => true,
-        Os::Linux | Os::Other => popout_only,
+        Os::Linux | Os::Other => popout_only || main_transparent,
     }
+}
+
+/// The first window's own `transparent` flag (`window_builder`): the popout of `--popout`, or a
+/// main window created see-through.
+pub fn window_transparency(popout_only: bool, main_transparent: bool) -> bool {
+    popout_only || main_transparent
+}
+
+/// Lowest background opacity, percent: below it text on the background (the header, the
+/// sidebar, the status bar) is hard to read over a busy desktop.
+pub const OPACITY_MIN: u32 = 30;
+/// Fully opaque, the default.
+pub const OPACITY_MAX: u32 = 100;
+
+/// `appearance.backgroundOpacity` from a settings file: a number is rounded and clamped to
+/// [`OPACITY_MIN`]..=[`OPACITY_MAX`]; anything else (a string, `null`, a list) is the default,
+/// 100, so a bad value never costs the rest of the file.
+pub fn opacity_from_json(v: &serde_json::Value) -> u32 {
+    match v.as_f64() {
+        Some(f) if f.is_finite() => f.round().clamp(OPACITY_MIN as f64, OPACITY_MAX as f64) as u32,
+        _ => OPACITY_MAX,
+    }
+}
+
+/// Whether the settings ask for a see-through main window: an opacity below 100 %, and on
+/// Windows only with the experimental switch on.
+pub fn wanted(os: Os, windows_switch: bool, opacity: u32) -> bool {
+    opacity < OPACITY_MAX && (os != Os::Windows || windows_switch)
+}
+
+/// Why the background stays opaque although the settings ask for transparency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blocked {
+    /// X11 without a compositor known to run: nothing would use the window's alpha.
+    NoCompositor,
+    /// X11 server without a 32-bit TrueColor visual: no OpenGL config could be transparent.
+    NoArgbVisual,
+    /// A windowing system TMOP knows nothing about.
+    Unsupported,
+    /// Windows with a software OpenGL renderer, which presents through GDI (decided once the
+    /// window is open).
+    SoftwareGl,
+    /// The settings file cannot be written: a start that failed could not be undone next time.
+    CannotSave,
+}
+
+/// What this session lacks for a see-through main window, known before the window opens.
+/// `argb_visual`: on X11, whether the server lists a 32-bit TrueColor visual (`None` unknown).
+pub fn session_blocks(display: Display, argb_visual: Option<bool>) -> Option<Blocked> {
+    match display {
+        Display::Windows | Display::MacOs | Display::Wayland => None,
+        Display::X11 { compositor } if compositor != Some(true) => Some(Blocked::NoCompositor),
+        Display::X11 { .. } if argb_visual != Some(true) => Some(Blocked::NoArgbVisual),
+        Display::X11 { .. } => None,
+        Display::Other => Some(Blocked::Unsupported),
+    }
+}
+
+/// How the main window starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    Opaque,
+    /// Created see-through; the marker must be saved before the window opens.
+    Transparent,
+    /// The last start that asked for a transparent window never drew a frame: the option is
+    /// switched off ([`crate::settings::Appearance::background_failed`]) and the window is opaque.
+    Recovered,
+}
+
+/// How the main window starts: `wanted` ([`wanted`]), what the session lacks
+/// ([`session_blocks`]) and whether the marker of an earlier transparent start is still set.
+pub fn start(wanted: bool, blocked: Option<Blocked>, marker_found: bool) -> Start {
+    if marker_found {
+        Start::Recovered
+    } else if wanted && blocked.is_none() {
+        Start::Transparent
+    } else {
+        Start::Opaque
+    }
+}
+
+/// How `eframe::run_native` ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// It returned `Ok` (the window was closed).
+    Closed,
+    /// It returned an error.
+    Failed,
+    /// It panicked.
+    Panicked,
+}
+
+/// What TMOP does after `run_native` returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    /// Nothing more: exit as usual (an error is reported, a panic goes on).
+    Done,
+    /// Switch the option off, save, and run again with an opaque window.
+    RetryOpaque,
+    /// Switch the option off, save, say so and exit: after a panic the event loop cannot start
+    /// another window in this process.
+    SwitchOffAndExit,
+}
+
+/// What follows a run: `asked` the window was created see-through, `drawn` it drew its first
+/// frame ([`drawn`]). Only a transparent start that ended before its first frame is undone.
+pub fn after_run(asked: bool, drawn: bool, outcome: Outcome) -> After {
+    match (asked && !drawn, outcome) {
+        (true, Outcome::Failed) => After::RetryOpaque,
+        (true, Outcome::Panicked) => After::SwitchOffAndExit,
+        _ => After::Done,
+    }
+}
+
+/// The opacity the background is drawn with, percent. Only a window created see-through
+/// (`created`) shows any: an opaque window drawn with alpha would only look darker. Within it the
+/// setting applies at once, also back to 100 % or the switch off. `software_gl`: [`Blocked::SoftwareGl`].
+pub fn shown_opacity(os: Os, created: bool, software_gl: bool, windows_switch: bool, opacity: u32) -> u32 {
+    let gdi = os == Os::Windows && software_gl;
+    if created && !gdi && wanted(os, windows_switch, opacity) {
+        opacity.clamp(OPACITY_MIN, OPACITY_MAX)
+    } else {
+        OPACITY_MAX
+    }
+}
+
+/// Whether the change the settings ask for needs a restart: only switching a window created
+/// opaque to see-through. The reverse applies at once (the background is drawn opaque).
+pub fn restart_needed(created: bool, wanted: bool) -> bool {
+    wanted && !created
+}
+
+/// The line next to the opacity control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Note {
+    None,
+    /// Takes effect the next time TMOP starts.
+    Restart,
+    /// The background stays opaque in this session, and why.
+    Blocked(Blocked),
+    /// A start with a transparent window failed and the option was switched off.
+    Failed,
+}
+
+/// The note next to the control: `created` see-through, `wanted` now, what blocks it
+/// (`blocked`, including [`Blocked::SoftwareGl`]) and `failed` (`appearance.backgroundTransparencyFailed`).
+pub fn note(created: bool, wanted: bool, blocked: Option<Blocked>, failed: bool) -> Note {
+    if failed {
+        return Note::Failed;
+    }
+    if !wanted {
+        return Note::None;
+    }
+    match blocked {
+        Some(b) => Note::Blocked(b),
+        None if restart_needed(created, wanted) => Note::Restart,
+        None => Note::None,
+    }
+}
+
+/// The text of a [`Note`]; `None` for [`Note::None`].
+pub fn note_text(n: Note) -> Option<&'static str> {
+    Some(match n {
+        Note::None => return None,
+        Note::Restart => "Takes effect the next time TMOP starts.",
+        Note::Failed => "Background transparency could not be used on this system, so TMOP switched it off.",
+        Note::Blocked(Blocked::NoCompositor) => "No compositor is running, so the background stays opaque.",
+        Note::Blocked(Blocked::NoArgbVisual) => "The X server offers no transparent window format, so the background stays opaque.",
+        Note::Blocked(Blocked::Unsupported) => "Not available on this windowing system; the background stays opaque.",
+        Note::Blocked(Blocked::SoftwareGl) => "Not available with software OpenGL; the background stays opaque.",
+        Note::Blocked(Blocked::CannotSave) => "The settings file cannot be written, so the background stays opaque.",
+    })
+}
+
+/// The main window was created see-through and has not drawn its first frame yet.
+static ATTEMPT: AtomicBool = AtomicBool::new(false);
+/// The main window drew its first frame.
+static DRAWN: AtomicBool = AtomicBool::new(false);
+
+/// Called right before a see-through main window is created.
+pub fn begin_attempt() {
+    DRAWN.store(false, Ordering::SeqCst);
+    ATTEMPT.store(true, Ordering::SeqCst);
+}
+
+/// Called once the main window has drawn its first frame.
+pub fn mark_drawn() {
+    DRAWN.store(true, Ordering::SeqCst);
+    ATTEMPT.store(false, Ordering::SeqCst);
+}
+
+/// Whether the main window has drawn its first frame since [`begin_attempt`].
+pub fn drawn() -> bool {
+    DRAWN.load(Ordering::SeqCst)
+}
+
+/// A see-through main window is being created and has not drawn yet: a panic now is handled by
+/// [`after_run`], not reported as the end of TMOP.
+pub fn attempt_unconfirmed() -> bool {
+    ATTEMPT.load(Ordering::SeqCst) && !DRAWN.load(Ordering::SeqCst)
+}
+
+/// Environment variable that skips [`session_blocks`] (any value): the window is created
+/// see-through whenever the settings ask for it. For CI, to make a start fail on purpose and
+/// check what [`after_run`] and the marker do then.
+pub const FORCE_VAR: &str = "TMOP_BACKGROUND_FORCE";
+
+/// [`session_blocks`] for this session. Asks the X server only when `probe` (the settings want
+/// transparency), so a default start opens no extra connection.
+pub fn current_blocks(probe: bool) -> Option<Blocked> {
+    if !probe || std::env::var_os(FORCE_VAR).is_some() {
+        return None;
+    }
+    let display = display(true);
+    let argb = if matches!(display, Display::X11 { .. }) { x11_argb_visual() } else { None };
+    session_blocks(display, argb)
 }
 
 /// Rounded corners where the window's transparent pixels are known to show the desktop, square
@@ -109,9 +356,10 @@ pub fn display(probe_compositor: bool) -> Display {
     }
 }
 
-/// [`popout_corners`] for this process.
-pub fn current(popout_only: bool, software_gl: bool) -> (Corners, Facts) {
-    let gl_config_transparent = gl_config_transparency(super::OS, popout_only);
+/// [`popout_corners`] for this process; `main_transparent`: the main window was created
+/// see-through, which changed the OpenGL config ([`gl_config_transparency`]).
+pub fn current(popout_only: bool, main_transparent: bool, software_gl: bool) -> (Corners, Facts) {
+    let gl_config_transparent = gl_config_transparency(super::OS, popout_only, main_transparent);
     let facts = Facts { display: display(gl_config_transparent), gl_config_transparent, software_gl, forced: forced(std::env::var(CORNERS_VAR).ok().as_deref()) };
     (popout_corners(&facts), facts)
 }
@@ -132,6 +380,22 @@ fn x11_compositor() -> Option<bool> {
     None
 }
 
+/// Whether the X server's screen lists a 32-bit TrueColor visual, the kind an ARGB OpenGL
+/// config needs. `None` when the server cannot be asked.
+#[cfg(target_os = "linux")]
+fn x11_argb_visual() -> Option<bool> {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::VisualClass;
+    let (conn, screen) = x11rb::connect(None).ok()?;
+    let s = conn.setup().roots.get(screen)?;
+    Some(s.allowed_depths.iter().any(|d| d.depth == 32 && d.visuals.iter().any(|v| v.class == VisualClass::TRUE_COLOR)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn x11_argb_visual() -> Option<bool> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,11 +406,156 @@ mod tests {
 
     #[test]
     fn config_transparency_is_never_asked_of_wgl() {
-        assert!(!gl_config_transparency(Os::Windows, false));
-        assert!(!gl_config_transparency(Os::Windows, true), "WGL_TRANSPARENT_ARB need not be offered");
-        assert!(gl_config_transparency(Os::MacOs, false), "CGL: an opaque context paints every window opaque");
-        assert!(!gl_config_transparency(Os::Linux, false), "X11: the main window must not depend on an ARGB visual");
-        assert!(gl_config_transparency(Os::Linux, true));
+        assert!(!gl_config_transparency(Os::Windows, false, false));
+        assert!(!gl_config_transparency(Os::Windows, true, false), "WGL_TRANSPARENT_ARB need not be offered");
+        assert!(!gl_config_transparency(Os::Windows, false, true), "not for a see-through main window either");
+        assert!(gl_config_transparency(Os::MacOs, false, false), "CGL: an opaque context paints every window opaque");
+        assert!(!gl_config_transparency(Os::Linux, false, false), "X11: the main window must not depend on an ARGB visual");
+        assert!(gl_config_transparency(Os::Linux, true, false));
+        assert!(gl_config_transparency(Os::Linux, false, true), "a see-through main window needs the ARGB visual");
+    }
+
+    const ALL_OS: [Os; 4] = [Os::Windows, Os::Linux, Os::MacOs, Os::Other];
+
+    /// With the defaults (100 %, the Windows switch off) every flag is what it was before #291.
+    #[test]
+    fn defaults_change_no_flag() {
+        for os in ALL_OS {
+            for switch in [false, true] {
+                assert!(!wanted(os, switch, 100), "{os:?}");
+            }
+            let main = start(wanted(os, false, 100), None, false) == Start::Transparent;
+            assert!(!main);
+            for popout_only in [false, true] {
+                let before = match os {
+                    Os::Windows => false,
+                    Os::MacOs => true,
+                    Os::Linux | Os::Other => popout_only,
+                };
+                assert_eq!(gl_config_transparency(os, popout_only, main), before, "{os:?}");
+                assert_eq!(window_transparency(popout_only, main), popout_only);
+            }
+            assert_eq!(shown_opacity(os, false, false, false, 100), 100);
+        }
+    }
+
+    /// Created see-through? Per OS, switch and percentage, in a session that blocks nothing.
+    #[test]
+    fn transparent_window_per_os_switch_and_opacity() {
+        // (os, switch, opacity, transparent)
+        let table = [
+            (Os::Windows, false, 100, false),
+            (Os::Windows, false, 60, false),
+            (Os::Windows, false, 30, false),
+            (Os::Windows, true, 100, false),
+            (Os::Windows, true, 99, true),
+            (Os::Windows, true, 60, true),
+            (Os::Windows, true, 30, true),
+            (Os::Linux, false, 100, false),
+            (Os::Linux, false, 99, true),
+            (Os::Linux, false, 60, true),
+            (Os::Linux, true, 60, true),
+            (Os::Linux, true, 100, false),
+            (Os::MacOs, false, 100, false),
+            (Os::MacOs, false, 60, true),
+            (Os::MacOs, true, 30, true),
+            (Os::MacOs, true, 100, false),
+        ];
+        for (os, switch, opacity, transparent) in table {
+            let got = start(wanted(os, switch, opacity), None, false) == Start::Transparent;
+            assert_eq!(got, transparent, "{os:?} switch {switch} {opacity} %");
+            assert_eq!(window_transparency(false, got), transparent);
+        }
+    }
+
+    #[test]
+    fn x11_asks_only_with_a_compositor_and_an_argb_visual() {
+        let x = |compositor| Display::X11 { compositor };
+        assert_eq!(session_blocks(x(Some(true)), Some(true)), None);
+        assert_eq!(session_blocks(x(Some(false)), Some(true)), Some(Blocked::NoCompositor));
+        assert_eq!(session_blocks(x(None), Some(true)), Some(Blocked::NoCompositor), "unknown is not enough");
+        assert_eq!(session_blocks(x(Some(true)), Some(false)), Some(Blocked::NoArgbVisual));
+        assert_eq!(session_blocks(x(Some(true)), None), Some(Blocked::NoArgbVisual));
+        assert_eq!(session_blocks(Display::Wayland, None), None);
+        assert_eq!(session_blocks(Display::Windows, None), None);
+        assert_eq!(session_blocks(Display::MacOs, None), None);
+        assert_eq!(session_blocks(Display::Other, None), Some(Blocked::Unsupported));
+        assert_eq!(start(true, Some(Blocked::NoCompositor), false), Start::Opaque);
+    }
+
+    /// A marker left by a transparent start that never drew wins over everything.
+    #[test]
+    fn a_left_marker_switches_off() {
+        for wanted in [false, true] {
+            for blocked in [None, Some(Blocked::NoCompositor)] {
+                assert_eq!(start(wanted, blocked, true), Start::Recovered);
+            }
+        }
+        assert_eq!(start(true, None, false), Start::Transparent);
+        assert_eq!(start(false, None, false), Start::Opaque);
+    }
+
+    #[test]
+    fn only_a_transparent_start_that_never_drew_is_undone() {
+        use Outcome::*;
+        assert_eq!(after_run(true, false, Failed), After::RetryOpaque);
+        assert_eq!(after_run(true, false, Panicked), After::SwitchOffAndExit);
+        assert_eq!(after_run(true, false, Closed), After::Done);
+        for outcome in [Closed, Failed, Panicked] {
+            assert_eq!(after_run(true, true, outcome), After::Done, "it drew: {outcome:?} is not about transparency");
+            assert_eq!(after_run(false, false, outcome), After::Done, "opaque: {outcome:?}");
+            assert_eq!(after_run(false, true, outcome), After::Done);
+        }
+    }
+
+    #[test]
+    fn restart_only_to_switch_on() {
+        assert!(restart_needed(false, true), "created opaque, wanted see-through");
+        assert!(!restart_needed(true, false), "created see-through, wanted opaque: drawn opaque at once");
+        assert!(!restart_needed(true, true));
+        assert!(!restart_needed(false, false));
+        assert_eq!(note(false, true, None, false), Note::Restart);
+        assert_eq!(note(true, false, None, false), Note::None);
+        assert_eq!(note(true, true, None, false), Note::None);
+        assert_eq!(note(false, false, None, false), Note::None);
+        assert_eq!(note(false, true, Some(Blocked::NoCompositor), false), Note::Blocked(Blocked::NoCompositor));
+        assert_eq!(note(true, true, Some(Blocked::SoftwareGl), false), Note::Blocked(Blocked::SoftwareGl));
+        assert_eq!(note(false, false, Some(Blocked::NoCompositor), false), Note::None, "nothing asked, nothing to say");
+        assert_eq!(note(false, false, None, true), Note::Failed);
+        assert_eq!(note(false, true, None, true), Note::Failed);
+        assert_eq!(note_text(Note::None), None);
+        assert!(note_text(Note::Restart).unwrap().contains("next time TMOP starts"));
+    }
+
+    #[test]
+    fn opacity_applies_at_once_only_in_a_window_created_see_through() {
+        assert_eq!(shown_opacity(Os::Linux, true, false, false, 60), 60);
+        assert_eq!(shown_opacity(Os::Linux, false, false, false, 60), 100, "an opaque window would only look darker");
+        assert_eq!(shown_opacity(Os::Linux, true, false, false, 100), 100);
+        assert_eq!(shown_opacity(Os::Linux, true, true, false, 60), 60, "Mesa on Linux keeps alpha");
+        assert_eq!(shown_opacity(Os::MacOs, true, false, false, 45), 45);
+        assert_eq!(shown_opacity(Os::Windows, true, false, true, 60), 60);
+        assert_eq!(shown_opacity(Os::Windows, true, false, false, 60), 100, "switch off applies at once");
+        assert_eq!(shown_opacity(Os::Windows, true, true, true, 60), 100, "GDI ignores alpha");
+        assert_eq!(shown_opacity(Os::Linux, true, false, false, 5), OPACITY_MIN, "clamped");
+    }
+
+    #[test]
+    fn opacity_is_clamped_and_garbage_is_the_default() {
+        use serde_json::json;
+        assert_eq!(opacity_from_json(&json!(60)), 60);
+        assert_eq!(opacity_from_json(&json!(100)), 100);
+        assert_eq!(opacity_from_json(&json!(30)), 30);
+        assert_eq!(opacity_from_json(&json!(29)), 30);
+        assert_eq!(opacity_from_json(&json!(0)), 30);
+        assert_eq!(opacity_from_json(&json!(-5)), 30);
+        assert_eq!(opacity_from_json(&json!(101)), 100);
+        assert_eq!(opacity_from_json(&json!(1e12)), 100);
+        assert_eq!(opacity_from_json(&json!(59.6)), 60);
+        assert_eq!(opacity_from_json(&json!("60")), 100);
+        assert_eq!(opacity_from_json(&json!(null)), 100);
+        assert_eq!(opacity_from_json(&json!(true)), 100);
+        assert_eq!(opacity_from_json(&json!([60])), 100);
     }
 
     #[test]

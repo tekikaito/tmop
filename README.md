@@ -294,6 +294,7 @@ table shows what differs. Where a system can't provide something, TMOP hides it,
 | Docker: TMOP's own engine | ✔ (WSL 2) | — (*Local Docker* status instead) | — (*Local Docker* status instead) |
 | Popout always on top, header pin | ✔ | X11 only (not on Wayland) | ✔ |
 | Skins, palettes, fonts, system light/dark theme | ✔ | ✔ | ✔ |
+| See-through window background (*Background opacity*) | Experimental, switch on first | ✔ (X11 needs a compositor) | ✔ |
 | Open TMOP instead of Task Manager | ✔ | — | — |
 | Keep running in the notification area, shortcut, start with Windows | ✔ | — | — |
 | Low-power mode (switch in *Settings → General*) | ✔ | ✔ | ✔ |
@@ -437,6 +438,39 @@ of pixels per update, so after a change of rate the graphs cover a longer or sho
 
 Separately, and without a setting, pages that show no moving graph redraw only when something
 changes.
+
+## See-through background
+
+The main window's background can let the desktop show through. In *Settings → Appearance*,
+move **Background opacity** below 100 % (the lowest is 30 %). At 100 %, the default, nothing
+changes.
+
+- **Windows:** this is an experimental feature. Turn on **Background transparency
+  (experimental)** first; the opacity slider works only while it is on. It may not work with every
+  graphics driver. With the software OpenGL of the server package the background stays opaque.
+- **Linux on Wayland and macOS:** move the slider.
+- **Linux on X11:** move the slider. A compositor must be running when TMOP starts (most desktops
+  have one; a bare window manager may not). Without one, TMOP keeps the window opaque and
+  *Settings* says so. It does not draw a black background.
+
+Only the background is see-through: the window's base colour and, on the built-in Dark and Light
+palettes, its gradient (while see-through, the gradient becomes its flat edge colour). Cards,
+tiles, text, graphs and icons stay fully opaque.
+
+The window is created see-through or not when TMOP starts. So the first time you switch it on,
+it takes effect the next time TMOP starts (*Settings* says so next to the slider). After that,
+a new percentage applies at once, and back to 100 % (or the Windows switch off) looks opaque at
+once.
+
+If a see-through window cannot be opened on your system, TMOP does not get stuck. If the
+problem is reported while TMOP starts, it opens an opaque window instead in the same start.
+If TMOP has to stop instead, it says so, and the next start is opaque. TMOP also remembers when
+a start with a see-through window never drew its window (for example a crash in the graphics
+driver): the next start switches the option off. In both cases *Settings* then says that
+background transparency could not be used and was switched off.
+
+Older TMOP versions (0.25 and before) ignore these settings and keep all others. When they save
+the settings, these settings are dropped, so you get the opaque default back.
 
 ## Update or remove
 

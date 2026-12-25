@@ -491,6 +491,11 @@ pub struct Launch {
     /// The saved position the first window was created at, for its first frame to check
     /// ([`placement::Placement`]); `None` when there is none or the window opens maximized.
     pub restore: Option<settings::WindowPos>,
+    /// The main window was created see-through (#291, [`crate::platform::transparency::Start`]).
+    pub transparent_window: bool,
+    /// Why the background stays opaque although the settings ask for transparency, as known
+    /// before the window opened.
+    pub background_blocked: Option<crate::platform::transparency::Blocked>,
 }
 
 /// [`Page::NAV`] minus the pages `caps` does not support, and minus Docker unless `docker`.
@@ -636,6 +641,21 @@ pub struct App {
     pending_section: Option<usize>,
     /// A `--screenshot=` run.
     shot: Option<crate::shot::Run>,
+    /// The main window's see-through background (#291).
+    pub background: Background,
+}
+
+/// What the main window's background transparency is in this session (#291).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Background {
+    /// The window was created see-through.
+    pub created: bool,
+    /// Why it stays opaque although asked (known at start, or [`Blocked::SoftwareGl`]).
+    ///
+    /// [`Blocked::SoftwareGl`]: crate::platform::transparency::Blocked::SoftwareGl
+    pub blocked: Option<crate::platform::transparency::Blocked>,
+    /// Frames run since the window was created, until the first one has been drawn.
+    frames: u8,
 }
 
 /// The main window's HWND (0 if unknown): the owner of the palette file dialogs, so they open
@@ -687,7 +707,13 @@ impl App {
             o.sync_window_theme = false;
         });
         let software_gl = gl_renderer(cc).is_some_and(|r| crate::startup::is_software_renderer(&r));
-        let (popout_corners, corner_facts) = crate::platform::transparency::current(popout_only, software_gl);
+        let created = launch.transparent_window && !popout_only;
+        let background = Background {
+            created,
+            blocked: if created && software_gl && crate::platform::OS == crate::platform::Os::Windows { Some(crate::platform::transparency::Blocked::SoftwareGl) } else { launch.background_blocked },
+            frames: 0,
+        };
+        let (popout_corners, corner_facts) = crate::platform::transparency::current(popout_only, created, software_gl);
         if launch.shot.is_some() && popout_only {
             eprintln!("TMOP: popout corners {popout_corners:?} ({corner_facts:?})");
         }
@@ -774,7 +800,12 @@ impl App {
                     run
                 }
             }),
+            background,
         };
+        if let Some(run) = app.shot.take() {
+            // The background check of a screenshot run expects the opacity drawn (#291).
+            app.shot = Some(if popout_only { run } else { run.background(app.background_opacity()) });
+        }
         if !popout_only {
             crate::update::remove_leftover();
             app.updates.check_on_start(&app.settings.general);
@@ -909,6 +940,30 @@ impl App {
     fn snapshot(&self) -> (std::sync::Arc<Snapshot>, std::sync::Arc<History>, std::sync::Arc<Vec<ProcessRow>>) {
         let g = self.sampler.shared.lock().expect("sampler lock");
         (g.latest.clone(), g.history.clone(), g.processes.clone())
+    }
+
+    /// The opacity the main window's background is drawn with, percent (#291).
+    pub fn background_opacity(&self) -> u32 {
+        let a = &self.settings.appearance;
+        crate::platform::transparency::shown_opacity(crate::platform::OS, self.background.created, self.software_gl, a.background_transparency, a.background_opacity)
+    }
+
+    /// Clears the start marker once a see-through main window has drawn its first frame: the
+    /// next start no longer takes it for a failed one (#291).
+    fn confirm_background(&mut self) {
+        if !self.background.created || crate::platform::transparency::drawn() {
+            return;
+        }
+        // `logic` runs before the frame's paint: the second call follows a painted frame.
+        self.background.frames = self.background.frames.saturating_add(1);
+        if self.background.frames < 2 {
+            return;
+        }
+        crate::platform::transparency::mark_drawn();
+        if self.settings.appearance.background_transparency_starting {
+            self.settings.appearance.background_transparency_starting = false;
+            self.save_settings();
+        }
     }
 
     pub fn save_settings(&mut self) {
@@ -1167,15 +1222,14 @@ impl eframe::App for App {
         if self.popout_only {
             [0.0, 0.0, 0.0, 0.0]
         } else {
-            let pal = self.palette();
-            let c = pal.backdrop.map(|b| b[2]).unwrap_or(pal.body);
-            [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0]
+            self.palette().background(self.background_opacity()).clear
         }
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // eframe 0.37 skips `ui` while the window is minimized or hidden (0.29 still ran `update`
         // then): new samples are taken in here, so recording and App history go on meanwhile.
+        self.confirm_background();
         let (snap, hist, rows) = self.snapshot();
         self.take_sample(&snap, &hist, &rows, Instant::now());
         // `ui`, which turns them on, does not run while minimized: nothing shows them then.
@@ -1577,7 +1631,7 @@ impl App {
                 self.settings_dirty = true;
             }
             self.replace_poll(ctx);
-            if let Some([hi, mid, edge]) = pal.backdrop {
+            if let Some([hi, mid, edge]) = pal.background(self.background_opacity()).backdrop {
                 widgets::fill_radial_backdrop(&ctx.layer_painter(egui::LayerId::background()), ctx.content_rect(), hi, mid, edge);
             }
             self.header_bar(root, &pal, &snap, fd.gpu_shown());

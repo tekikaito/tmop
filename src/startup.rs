@@ -173,7 +173,8 @@ fn show(text: &str) {
     eprintln!("{text}");
 }
 
-/// Logs every panic; one on the main (UI) thread is also shown, since it ends TMOP. Panics on
+/// Logs every panic; one on the main (UI) thread is also shown, since it ends TMOP (except while
+/// a see-through main window is being created, see [`crate::platform::transparency`]). Panics on
 /// worker threads only end that worker, so they are logged without a message box.
 pub fn install_panic_hook() {
     let default = std::panic::take_hook();
@@ -184,7 +185,8 @@ pub fn install_panic_hook() {
         let at = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
         let error = format!("panic in thread {name}: {what}{at}");
         append_log(&error);
-        if name == "main" {
+        // A see-through main window that has not drawn yet: main says what happened (#291).
+        if name == "main" && !crate::platform::transparency::attempt_unconfirmed() {
             show(&message(&error));
         }
         default(info);
