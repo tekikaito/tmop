@@ -353,6 +353,15 @@ hand-written inputs in `src/pro/inventory.rs` and `src/pro/inventory/parse.rs`.
 the cell's text, with no engine reading last in both directions. It is taken from the same data as
 the cell text (`engines_cell`), and a generated test checks the order is total and consistent.
 
+The third batch (#301) adds three more: the other cells of the GPU activity process table
+(`process_name`: "Process N" for a PID the process list does not know; `process_gpu`: the
+adapter's number when narrow, its title otherwise, "GPU" for an id among no adapter;
+`process_opened`: a double-click opens a process only with a known start time), the top-consumer
+sparklines on the Performance page (`spark_step`: a group with a line gets a gap for no reading,
+never 0 (rule 46); one without starts a line only above 0) and the Summary timeline
+(`event_line`: the text and colour role of a start, an exit and a note, `event_clock`: the time
+under it). An empty process name in the table is kept as it is and pinned as a recorded fault.
+
 A doc comment that says "Recorded fault" describes behaviour that looks wrong against the rules
 and is kept as it is until its own issue. The tests either leave such a case out or, where an
 assertion covers it, say in its message that it is the recorded fault, so a fix changes that test
