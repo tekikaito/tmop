@@ -14,6 +14,9 @@ use crate::pro::power::{Battery, PowerInfo};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense};
 use std::time::Duration;
 
+/// What the page says where the power reading is not there yet.
+const LOADING: &str = "Reading power policy\u{2026}";
+
 /// Tiles are at least this wide.
 const TILE_W: f32 = 190.0;
 
@@ -36,11 +39,11 @@ impl App {
         // The current clock only; none without a live one (#243, rule 38).
         let cur = fd.smooth.clock();
         let info = self.pro.power.ok().cloned();
+        let error = self.pro.power.error().map(str::to_string);
         let battery = info.as_ref().and_then(|i| i.battery.clone());
-        let ac = info.as_ref().and_then(|i| i.ac_online);
 
         // The battery tile draws its own icon and (coloured) sub line.
-        let mut tiles = battery_tiles(battery.as_ref(), ac);
+        let mut tiles = battery_tiles(power_read(info.as_ref(), error.as_deref()));
         // No clock tiles or cards where the OS reports no clocks (Apple Silicon).
         let clocks = self.caps.clocks;
         if clocks {
@@ -58,7 +61,7 @@ impl App {
             tiles.push(core);
         }
         let (scheme, schemes) = crate::pro::power::scheme_words();
-        let (value, sub) = scheme_tile(info.as_ref(), schemes);
+        let (value, sub) = scheme_tile(info.as_ref(), error.as_deref(), schemes);
         tiles.push(StatTile::new(scheme, value, sub));
         let (_, tiles_h) = tile_rects(area, tiles.len(), TILE_W);
         // A window too low for the cards scrolls instead of squeezing them to nothing.
@@ -443,27 +446,38 @@ fn fastest_tile(fastest: Option<(usize, u32)>, max: f32) -> (String, Option<f32>
     (value, bar)
 }
 
-/// The power scheme tile's value and sub line (`schemes` is the plural, "plans"): the active
-/// scheme's name, "—" while there is none (nothing read yet, or the system names none); under it
-/// "N plans installed", "No plans offered" for an empty list, and "Reading power policy…" while
-/// nothing was read.
-///
-/// Recorded fault (#301, not changed here): a read that failed gives no [`PowerInfo`] either,
-/// so after an error the tile keeps saying "Reading power policy…" while the policy card shows
-/// the error. With one scheme installed the sub line reads "1 plans installed" (the plural is
-/// not chosen by the count).
-fn scheme_tile(info: Option<&PowerInfo>, schemes: &str) -> (String, String) {
+/// "1 plan", "2 plans": `n` and the word `plural`, which loses its trailing "s" for exactly one
+/// (0 and 2 or more keep the plural, as "0 plans" would).
+fn counted(n: usize, plural: &str) -> String {
+    if n == 1 {
+        format!("1 {}", plural.strip_suffix('s').unwrap_or(plural))
+    } else {
+        format!("{n} {plural}")
+    }
+}
+
+/// The power scheme tile's value and sub line (`schemes` is the plural, "plans"; `error` is the
+/// failed read's error, if any): the active scheme's name, "—" while there is none (nothing read
+/// yet, a failed read, or the system names none); under it "N plans installed" ("1 plan
+/// installed" for exactly one), "No plans offered" for an empty list; where nothing was read,
+/// the error of a failed read, in the policy card's wording ([`policy_card`]), or "Reading power
+/// policy…" while the first read runs (#318).
+fn scheme_tile(info: Option<&PowerInfo>, error: Option<&str>, schemes: &str) -> (String, String) {
     let value = info.map(|i| i.scheme_name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| crate::metrics::reading::NONE_TEXT.into());
-    let sub = info.map(|i| if i.schemes.is_empty() { format!("No {schemes} offered") } else { format!("{} {schemes} installed", i.schemes.len()) }).unwrap_or_else(|| "Reading power policy\u{2026}".into());
+    let sub = match info {
+        Some(i) if i.schemes.is_empty() => format!("No {schemes} offered"),
+        Some(i) => format!("{} installed", counted(i.schemes.len(), schemes)),
+        None => error.unwrap_or(LOADING).to_string(),
+    };
     (value, sub)
 }
 
 /// The text at the right of the "Per-core clock" heading: nothing without cores; "N cores · max
-/// X GHz" where a maximum is reported, the bars have a scale and it `fits` beside the title; else
+/// X GHz" ("1 core" for exactly one) where a maximum is reported, the bars have a scale and it `fits` beside the title; else
 /// "N cores" where that fits; else nothing.
 fn per_core_header(n: usize, scale: Option<f32>, max: f32, fits: impl Fn(&str) -> bool) -> String {
-    let long = format!("{n} cores \u{b7} max {:.1} GHz", max / 1000.0);
-    let short = format!("{n} cores");
+    let short = counted(n, "cores");
+    let long = format!("{short} \u{b7} max {:.1} GHz", max / 1000.0);
     match (n, scale) {
         (0, _) => String::new(),
         (_, Some(_)) if max > 0.0 && fits(&long) => long,
@@ -491,7 +505,7 @@ fn policy_card<'a>(info: Option<&'a PowerInfo>, error: Option<&'a str>) -> Polic
         Some(i) if !i.policy.is_empty() => PolicyCard::Table { rows: &i.policy, split: i.policy.iter().any(|r| !r.dc.is_empty()) },
         // The read finished with no policy rows: say so instead of loading for ever.
         Some(_) => PolicyCard::Text(policy_empty_text()),
-        None => PolicyCard::Text(error.unwrap_or("Reading power policy\u{2026}")),
+        None => PolicyCard::Text(error.unwrap_or(LOADING)),
     }
 }
 
@@ -537,12 +551,47 @@ fn battery_icon(p: &egui::Painter, rect: Rect, color: Color32, fill: Color32, fr
     }
 }
 
+/// How far the power reading is: nothing yet, failed (with its error), or read.
+#[derive(Debug, PartialEq)]
+enum PowerRead<'a> {
+    /// The first reading is still running.
+    NotYet,
+    /// The reading failed (macOS `pmset`, or an OS without a reader).
+    Failed(&'a str),
+    /// A reading: the battery (none on a desktop) and whether mains power is on (`None`: unknown).
+    Read { battery: Option<&'a Battery>, ac: Option<bool> },
+}
+
+/// The page's [`PowerRead`] from the loader's two answers: a result wins over an old error.
+fn power_read<'a>(info: Option<&'a PowerInfo>, error: Option<&'a str>) -> PowerRead<'a> {
+    match (info, error) {
+        (Some(i), _) => PowerRead::Read { battery: i.battery.as_ref(), ac: i.ac_online },
+        (None, Some(e)) => PowerRead::Failed(e),
+        (None, None) => PowerRead::NotYet,
+    }
+}
+
 /// The battery tiles in front of the clock tiles: "Battery" (first, the page draws its icon),
 /// "Power source" and, where the health is known, "Battery health". A charge the system does not
-/// report is a dash (#243, rule 49).
-fn battery_tiles(battery: Option<&Battery>, ac: Option<bool>) -> Vec<StatTile> {
+/// report is a dash (#243, rule 49). Where nothing was read (not yet, or the read failed) the one
+/// "Power source" tile is "—" with the loading text or the error under it (rule 50), never
+/// "AC" (#318). With a reading but no battery the tile says "Battery" for off mains and "AC"
+/// otherwise, also where the source is not reported: a PC without a battery runs on external
+/// power, and "No battery reported" under it shows what that rests on. "—" is for nothing read.
+/// With a battery and an unknown source the source is "—".
+fn battery_tiles(read: PowerRead<'_>) -> Vec<StatTile> {
+    let (battery, ac) = match read {
+        PowerRead::NotYet => return vec![StatTile::new("Power source", crate::metrics::reading::NONE_TEXT, LOADING)],
+        PowerRead::Failed(e) => return vec![StatTile::new("Power source", crate::metrics::reading::NONE_TEXT, e)],
+        PowerRead::Read { battery, ac } => (battery, ac),
+    };
     let Some(b) = battery else {
-        return vec![StatTile::new("Power source", if ac == Some(false) { "Battery" } else { "AC" }, "No battery reported")];
+        let value = match ac {
+            Some(true) => "AC",
+            Some(false) => "Battery",
+            None => "AC",
+        };
+        return vec![StatTile::new("Power source", value, "No battery reported")];
     };
     let source = match ac {
         Some(true) => "Plugged in",
@@ -698,13 +747,39 @@ mod tests {
         let none = crate::metrics::reading::NONE_TEXT.to_string();
         let plans = |names: &[&str]| names.iter().enumerate().map(|(k, n)| (format!("guid-{k}"), n.to_string(), k == 0)).collect::<Vec<_>>();
         let info = PowerInfo { scheme_name: "Balanced".into(), schemes: plans(&["Balanced", "Quiet"]), ..Default::default() };
-        assert_eq!(scheme_tile(Some(&info), "plans"), ("Balanced".to_string(), "2 plans installed".to_string()));
+        assert_eq!(scheme_tile(Some(&info), None, "plans"), ("Balanced".to_string(), "2 plans installed".to_string()));
         // One scheme is counted, not "none offered" (its wording is a recorded fault, not locked in).
-        let one = scheme_tile(Some(&PowerInfo { schemes: plans(&["Balanced"]), ..info.clone() }), "plans").1;
-        assert!(one.starts_with("1 ") && one.ends_with(" installed"), "{one}");
-        assert_eq!(scheme_tile(Some(&PowerInfo { schemes: Vec::new(), ..info.clone() }), "modes"), ("Balanced".to_string(), "No modes offered".to_string()));
-        assert_eq!(scheme_tile(Some(&PowerInfo { scheme_name: String::new(), ..info.clone() }), "plans"), (none.clone(), "2 plans installed".to_string()), "no name: a dash");
-        assert_eq!(scheme_tile(None, "plans"), (none, "Reading power policy\u{2026}".to_string()));
+        let one = |word: &str| scheme_tile(Some(&PowerInfo { schemes: plans(&["Balanced"]), ..info.clone() }), None, word).1;
+        assert_eq!(one("plans"), "1 plan installed", "one scheme: the singular (#318)");
+        assert_eq!(one("modes"), "1 mode installed");
+        assert_eq!(one("profiles"), "1 profile installed");
+        assert_eq!(scheme_tile(Some(&PowerInfo { schemes: Vec::new(), ..info.clone() }), None, "modes"), ("Balanced".to_string(), "No modes offered".to_string()));
+        assert_eq!(scheme_tile(Some(&PowerInfo { scheme_name: String::new(), ..info.clone() }), None, "plans"), (none.clone(), "2 plans installed".to_string()), "no name: a dash");
+        assert_eq!(scheme_tile(None, None, "plans"), (none.clone(), "Reading power policy\u{2026}".to_string()), "not read yet: loading");
+        // A failed read (#318): a dash and the error the policy card shows, not the loading text.
+        assert_eq!(scheme_tile(None, Some("pmset failed with exit code 1"), "modes"), (none.clone(), "pmset failed with exit code 1".to_string()));
+        assert_eq!(scheme_tile(None, Some("pmset failed with exit code 1"), "modes").1, match policy_card(None, Some("pmset failed with exit code 1")) {
+            PolicyCard::Text(t) => t,
+            PolicyCard::Table { .. } => unreachable!(),
+        }, "the same words as the policy card");
+        // A result wins over an error left from an earlier read.
+        assert_eq!(scheme_tile(Some(&info), Some("old"), "plans").1, "2 plans installed");
+    }
+
+    /// "1 plan", "N plans" (#318): the singular for exactly one, the plural for 0 and 2 or more.
+    #[test]
+    fn counted_words() {
+        assert_eq!(counted(0, "plans"), "0 plans");
+        assert_eq!(counted(1, "plans"), "1 plan");
+        assert_eq!(counted(2, "plans"), "2 plans");
+        assert_eq!(counted(11, "cores"), "11 cores");
+        assert_eq!(counted(1, "cores"), "1 core");
+        assert_eq!(counted(1, "modes"), "1 mode");
+        assert_eq!(counted(1, "profiles"), "1 profile");
+        assert_eq!(counted(1, "x"), "1 x", "a word without a plural s is kept");
+        // The OS's own words: the singular is the last word of the scheme's name.
+        let (name, plural) = crate::pro::power::scheme_words();
+        assert_eq!(counted(1, plural), format!("1 {}", name.rsplit(' ').next().unwrap().to_lowercase()));
     }
 
     /// The text beside "Per-core clock" (#301): the long form only with a maximum, a scale and
@@ -720,7 +795,8 @@ mod tests {
         assert_eq!(per_core_header(8, Some(5000.0), 5000.0, short_only), "8 cores", "no room for the long form");
         assert_eq!(per_core_header(8, Some(5000.0), 5000.0, no_room), "");
         assert_eq!(per_core_header(0, Some(5000.0), 5000.0, all), "", "no cores, nothing");
-        assert_eq!(per_core_header(1, Some(5000.0), f32::NAN, all), "1 cores", "a NaN maximum is none");
+        assert_eq!(per_core_header(1, Some(5000.0), f32::NAN, all), "1 core", "a NaN maximum is none; one core is singular (#318)");
+        assert_eq!(per_core_header(1, Some(5000.0), 5000.0, all), "1 core \u{b7} max 5.0 GHz");
         assert_eq!(per_core_header(256, Some(5000.0), 5049.0, all), "256 cores \u{b7} max 5.0 GHz");
     }
 
@@ -763,8 +839,50 @@ mod tests {
         assert_eq!(battery_time(&Battery { charging: false, percent: None, ..b }), "");
     }
 
+    fn read<'a>(battery: Option<&'a Battery>, ac: Option<bool>) -> PowerRead<'a> {
+        PowerRead::Read { battery, ac }
+    }
+
     fn labels(tiles: &[StatTile]) -> Vec<&str> {
         tiles.iter().map(|t| t.label.as_str()).collect()
+    }
+
+    /// The "Power source" tile per state (#318): before the first reading and after a failed one
+    /// a dash with the loading text or the error, never "AC" (rule 50); with a reading the texts
+    /// of #243; with a battery, an unknown source is a dash (rule 49); with none, "AC".
+    #[test]
+    fn the_power_source_tile_per_state() {
+        let one = |r: PowerRead<'_>| {
+            let tiles = battery_tiles(r);
+            assert_eq!(tiles.len(), 1, "one tile");
+            assert_eq!(tiles[0].label, "Power source");
+            (tiles[0].value.clone(), tiles[0].sub.clone())
+        };
+        let (none, loading) = (crate::metrics::reading::NONE_TEXT.to_string(), "Reading power policy\u{2026}".to_string());
+        assert_eq!(one(PowerRead::NotYet), (none.clone(), loading), "not read yet: a dash, not AC");
+        assert_eq!(one(PowerRead::Failed("pmset timed out after 5.0 s")), (none.clone(), "pmset timed out after 5.0 s".to_string()), "read failed: a dash and why");
+        assert_eq!(one(read(None, Some(true))), ("AC".to_string(), "No battery reported".to_string()), "mains, no battery");
+        assert_eq!(one(read(None, Some(false))), ("Battery".to_string(), "No battery reported".to_string()));
+        assert_eq!(one(read(None, None)), ("AC".to_string(), "No battery reported".to_string()), "no battery, source not reported: AC (external power)");
+        let b = Battery { percent: Some(82), charging: true, rate_mw: Some(41_200), remaining_mwh: Some(40_000), full_mwh: Some(50_000), ..Default::default() };
+        let on_mains = battery_tiles(read(Some(&b), Some(true)));
+        assert_eq!(labels(&on_mains), ["Battery", "Power source"]);
+        assert_eq!((on_mains[0].value.as_str(), on_mains[1].value.as_str(), on_mains[1].sub.as_str()), ("82%", "Plugged in", "full in 14 min (est.)"));
+        let off = battery_tiles(read(Some(&Battery { charging: false, seconds_left: Some(5400), ..b.clone() }), Some(false)));
+        assert_eq!((off[1].value.as_str(), off[1].sub.as_str()), ("On battery", "1 h 30 min left (est.)"));
+        let unknown = battery_tiles(read(Some(&b), None));
+        assert_eq!(unknown[1].value, crate::metrics::reading::NONE_TEXT, "a battery with an unknown source: a dash");
+    }
+
+    /// The page's state from the loader's answers: a result wins, then an error, else not yet.
+    #[test]
+    fn the_power_read_state() {
+        let info = PowerInfo { ac_online: Some(true), battery: Some(Battery::default()), ..Default::default() };
+        assert_eq!(power_read(None, None), PowerRead::NotYet);
+        assert_eq!(power_read(None, Some("boom")), PowerRead::Failed("boom"));
+        assert_eq!(power_read(Some(&info), None), PowerRead::Read { battery: info.battery.as_ref(), ac: Some(true) });
+        assert_eq!(power_read(Some(&info), Some("old")), PowerRead::Read { battery: info.battery.as_ref(), ac: Some(true) }, "a result wins over an old error");
+        assert_eq!(power_read(Some(&PowerInfo::default()), None), PowerRead::Read { battery: None, ac: None });
     }
 
     /// A charge or rate the system does not report is a dash or left out, never 0 % or 0 W
@@ -772,7 +890,7 @@ mod tests {
     #[test]
     fn unknown_battery_figures_show_no_number() {
         let unknown = Battery { charging: false, ..Default::default() };
-        let tiles = battery_tiles(Some(&unknown), Some(false));
+        let tiles = battery_tiles(read(Some(&unknown), Some(false)));
         assert_eq!((tiles[0].label.as_str(), tiles[0].value.as_str()), ("Battery", "\u{2014}"));
         assert_eq!(tiles[1].sub, "", "no time, no \"Fully charged\"");
         assert_eq!(battery_sub(&unknown, Some(false)), "Discharging");
@@ -786,7 +904,7 @@ mod tests {
     #[test]
     fn health_tile_only_with_a_design_capacity() {
         let worn = Battery { percent: Some(64), full_mwh: Some(41_200), design_mwh: Some(47_500), cycles: Some(312), ..Default::default() };
-        let tiles = battery_tiles(Some(&worn), Some(false));
+        let tiles = battery_tiles(read(Some(&worn), Some(false)));
         assert_eq!(labels(&tiles), ["Battery", "Power source", "Battery health (est.)"]);
         assert_eq!((tiles[2].value.as_str(), tiles[2].sub.as_str()), ("87%", "41.2 of 47.5 Wh design \u{b7} 312 cycles"));
         // No cycle count: the cycle part is left out, no "0 cycles".
@@ -797,13 +915,13 @@ mod tests {
         // Unknown design (or no full charge to compare): no tile at all.
         let unknown = Battery { design_mwh: None, ..worn.clone() };
         assert_eq!(health_tile(&unknown), None);
-        assert_eq!(labels(&battery_tiles(Some(&unknown), Some(true))), ["Battery", "Power source"]);
+        assert_eq!(labels(&battery_tiles(read(Some(&unknown), Some(true)))), ["Battery", "Power source"]);
         assert_eq!(health_tile(&Battery { full_mwh: None, ..worn.clone() }), None);
         assert_eq!(health_tile(&Battery { design_mwh: Some(0), ..worn.clone() }), None);
         // Relative capacities (Windows): the percent only, plus the cycles where known.
         let relative = Battery { full_mwh: None, design_mwh: None, relative_health: Some(93), cycles: None, ..worn };
         assert_eq!(health_tile(&relative), Some(("93%".into(), String::new())));
         // No battery: only the power source.
-        assert_eq!(labels(&battery_tiles(None, Some(true))), ["Power source"]);
+        assert_eq!(labels(&battery_tiles(read(None, Some(true)))), ["Power source"]);
     }
 }

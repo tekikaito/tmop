@@ -327,8 +327,10 @@ order and memory cell). The second batch adds:
   the line under it and the buttons) and the Top consumers CPU bar and empty text
   (`consumer_bar`, `consumers_empty`);
 - the Power & Freq page (`src/ui/power_page.rs`): the Clock and Fastest core tiles with a bar
-  only where a maximum is known (`clock_tile`, `fastest_tile`), the scheme tile (`scheme_tile`),
-  the text beside "Per-core clock" (`per_core_header`), and the policy card's table with one or
+  only where a maximum is known (`clock_tile`, `fastest_tile`), the scheme tile (`scheme_tile`:
+  the singular for one plan, a dash and the error after a failed reading), the power source tile
+  for each state of the reading (`battery_tiles`, `power_read`: not read yet, failed, read), the
+  text beside "Per-core clock" (`per_core_header`), and the policy card's table with one or
   two value columns, "not reported", the error or loading (`policy_card`, `policy_heads`).
 
 #313 adds, on the Performance page, the CPU details' cache facts (`cache_text`: a size, "None"
