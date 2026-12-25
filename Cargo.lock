@@ -2964,7 +2964,7 @@ dependencies = [
 
 [[package]]
 name = "tmop"
-version = "0.25.1"
+version = "0.25.2"
 dependencies = [
  "ab_glyph",
  "alacritty_terminal",
