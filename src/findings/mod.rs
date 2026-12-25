@@ -1,5 +1,5 @@
 //! Findings (#336): short, numbered facts about real problems a PC recorded, each with a time, a
-//! source and a severity ("Disk 0 reported 14 bad-block errors").
+//! source and a severity ("Disk 0 reported a bad block 14 times").
 //!
 //! The core here knows nothing about where a finding comes from. A source (the Windows Event Log
 //! in [`eventlog`]; later device problems, CPU limits, drive health, history) implements
@@ -12,12 +12,15 @@
 //!
 //! - A source that was not read says so: its state is [`SourceState::NotReadable`] with the reason,
 //!   or [`SourceState::NotAvailable`] where the system has no such source. Such a source has no
-//!   findings, and no part of TMOP shows its absence of findings as "no problems"
-//!   ([`Report::all_read`], [`Report::summary`]).
+//!   findings. A source that was read but stopped at its limit or could not decode some records
+//!   was read only in part ([`SourceStatus::complete`]). No part of TMOP says "no problems" or
+//!   "none found" unless every source was read completely ([`Report::complete`],
+//!   [`Report::summary`]).
 //! - Observations of the same rule about the same subject from the same source are one finding:
 //!   its count is the number of observations (saturating, never wrapping), its first and last time
-//!   the earliest and latest of theirs, its data that of the latest one. Different subjects or
-//!   rules are never merged.
+//!   the earliest and latest of theirs, its severity the worst of theirs, its data that of the
+//!   latest one (of two at the same time, the one whose data sorts last, so the input order does
+//!   not matter). Different subjects or rules are never merged.
 //! - Findings are ordered by severity (worst first), then by the last time (newest first), then by
 //!   rule id and subject, so the order is total and does not depend on the order the sources or
 //!   observations came in.
@@ -133,11 +136,12 @@ pub struct SourceReport {
     pub source: SourceId,
     pub state: SourceState,
     pub observations: Vec<Observation>,
-    /// Items the source looked at (events read), whether or not they made an observation.
+    /// Records the source looked at (events, readings, entries), whether or not they made an
+    /// observation.
     pub examined: u32,
-    /// Items it could not decode and left out (rule 53).
+    /// Records it could not decode and left out (rule 53).
     pub skipped: u32,
-    /// The read stopped at its limit, so older items were not looked at.
+    /// The read stopped at its limit, so older records were not looked at.
     pub capped: bool,
     /// The time range the source covered, in days back from the read.
     pub days: u32,
@@ -190,6 +194,26 @@ pub struct SourceStatus {
     pub days: u32,
 }
 
+impl SourceStatus {
+    /// Read, and read completely: not stopped at the limit, no record left out (rule 57).
+    pub fn complete(&self) -> bool {
+        self.state == SourceState::Readable && !self.capped && self.skipped == 0
+    }
+
+    /// Read, but only in part (stopped at the limit, or records left out).
+    pub fn partial(&self) -> bool {
+        self.state == SourceState::Readable && !self.complete()
+    }
+}
+
+impl Finding {
+    /// A copy safe to hand to another program: the user's folders and name replaced in every
+    /// text field ([`privacy::redacted`], rule 59).
+    pub fn redacted(&self, known: &privacy::Known) -> Finding {
+        privacy::redacted(self, known)
+    }
+}
+
 /// Every finding and the state of every source, at one time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Report {
@@ -215,9 +239,19 @@ impl Report {
         Self { findings, sources, read_at }
     }
 
-    /// Every source was read. Only then can "nothing found" be said without a "but".
-    pub fn all_read(&self) -> bool {
-        !self.sources.is_empty() && self.sources.iter().all(|s| s.state == SourceState::Readable)
+    /// Every source was read completely. Only then can "nothing found" be said without a "but".
+    pub fn complete(&self) -> bool {
+        !self.sources.is_empty() && self.sources.iter().all(SourceStatus::complete)
+    }
+
+    /// How many sources were read only in part, and how many not at all.
+    pub fn gaps(&self) -> (usize, usize) {
+        (self.sources.iter().filter(|s| s.partial()).count(), self.sources.iter().filter(|s| s.state != SourceState::Readable).count())
+    }
+
+    /// A copy safe to hand to another program: every finding redacted (rule 59).
+    pub fn redacted(&self, known: &privacy::Known) -> Report {
+        Report { findings: self.findings.iter().map(|f| f.redacted(known)).collect(), ..self.clone() }
     }
 
     /// The worst severity among the findings.
@@ -225,19 +259,29 @@ impl Report {
         self.findings.iter().map(|f| f.severity).max()
     }
 
-    /// One short line about the report (rule 57): the number of findings, and the sources that were
-    /// not read. Never "no problems" while a source was not read.
+    /// One short line about the report (rule 57): the number of findings, and the sources read
+    /// only in part or not at all. "No problems" only when every source was read completely.
     pub fn summary(&self) -> String {
-        let unread = self.sources.iter().filter(|s| s.state != SourceState::Readable).count();
+        let (partial, unread) = self.gaps();
         let read = self.sources.len() - unread;
         let found = counted(self.findings.len() as u64, "finding", "findings");
-        match (read, unread) {
-            (0, 0) => "No sources to read".into(),
-            (0, _) => "No source could be read".into(),
-            (_, 0) if self.findings.is_empty() => "No problems found in the sources read".into(),
-            (_, 0) => found,
-            (_, n) => format!("{found} \u{b7} {} not read", counted(n as u64, "source", "sources")),
+        if self.sources.is_empty() {
+            return "No sources to read".into();
         }
+        if read == 0 {
+            return "No source could be read".into();
+        }
+        if self.complete() {
+            return if self.findings.is_empty() { "No problems found in the sources read".into() } else { found };
+        }
+        let mut parts = vec![found];
+        if partial > 0 {
+            parts.push(format!("{} read in part", counted(partial as u64, "source", "sources")));
+        }
+        if unread > 0 {
+            parts.push(format!("{} not read", counted(unread as u64, "source", "sources")));
+        }
+        parts.join(" \u{b7} ")
     }
 }
 
@@ -280,7 +324,7 @@ pub fn group(source: SourceId, observations: Vec<Observation>) -> Vec<Finding> {
         .into_values()
         .map(|(rule, mut f)| {
             f.text = rule.text(&f.subject, f.count);
-            f.user_folders = privacy::user_folders(std::iter::once(f.text.as_str()).chain(f.data.iter().map(|(_, v)| v.as_str())));
+            f.user_folders = privacy::user_folders([f.text.as_str(), f.subject.as_str()].into_iter().chain(f.data.iter().flat_map(|(k, v)| [k.as_str(), v.as_str()])));
             f
         })
         .collect()
@@ -290,11 +334,12 @@ pub fn group(source: SourceId, observations: Vec<Observation>) -> Vec<Finding> {
 fn add_to(f: &mut Finding, o: Observation, severity: Severity) {
     f.count = f.count.saturating_add(1);
     f.first = f.first.min(o.time);
-    // The latest observation's data and level (ties: the later one in the list).
-    if o.time >= f.last {
+    f.severity = f.severity.max(severity);
+    // The latest observation's data; of two at the same time the one whose data sorts last, so
+    // the result does not depend on the order they came in.
+    if o.time > f.last || (o.time == f.last && o.data > f.data) {
         f.last = o.time;
         f.data = o.data;
-        f.severity = severity;
     }
 }
 
@@ -386,13 +431,28 @@ mod tests {
     }
 
     #[test]
-    fn an_observations_own_severity_wins_and_follows_the_latest() {
+    fn a_grouped_finding_has_the_worst_severity_of_its_observations() {
         let mut a = obs(&DISK, "d", 1);
         a.severity = Some(Severity::Critical);
         let b = obs(&DISK, "d", 2);
-        assert_eq!(group(SRC, vec![a.clone(), b.clone()])[0].severity, Severity::Error);
-        assert_eq!(group(SRC, vec![b, a.clone()])[0].severity, Severity::Error, "the latest by time, not by position");
-        assert_eq!(group(SRC, vec![a])[0].severity, Severity::Critical);
+        assert_eq!(group(SRC, vec![a.clone(), b.clone()])[0].severity, Severity::Critical, "an older critical observation is not hidden by a newer error");
+        assert_eq!(group(SRC, vec![b, a.clone()])[0].severity, Severity::Critical);
+        let mut c = obs(&DISK, "d", 3);
+        c.severity = Some(Severity::Warning);
+        assert_eq!(group(SRC, vec![c])[0].severity, Severity::Warning);
+    }
+
+    #[test]
+    fn equal_times_give_the_same_finding_in_any_order() {
+        let mut a = obs(&DISK, "d", 5);
+        a.data = vec![("k".into(), "a".into())];
+        a.severity = Some(Severity::Warning);
+        let mut b = obs(&DISK, "d", 5);
+        b.data = vec![("k".into(), "b".into())];
+        let ab = group(SRC, vec![a.clone(), b.clone()]);
+        assert_eq!(ab, group(SRC, vec![b, a]));
+        assert_eq!(ab[0].data, vec![("k".to_string(), "b".to_string())]);
+        assert_eq!(ab[0].severity, Severity::Error);
     }
 
     #[test]
@@ -401,7 +461,7 @@ mod tests {
         bad.state = SourceState::NotReadable("access denied".into());
         let r = Report::build(vec![readable(SRC, vec![]), bad], 9);
         assert!(r.findings.is_empty(), "what an unreadable source returned is not shown");
-        assert!(!r.all_read());
+        assert!(!r.complete());
         assert_eq!(r.summary(), "0 findings \u{b7} 1 source not read");
         assert_eq!(r.sources[1].state.text(), "not readable: access denied");
 
@@ -410,13 +470,32 @@ mod tests {
         assert_eq!(r.sources[0].state.text(), "not available on this system yet");
 
         assert_eq!(Report::build(vec![], 9).summary(), "No sources to read");
-        assert!(!Report::build(vec![], 9).all_read());
+        assert!(!Report::build(vec![], 9).complete());
         let ok = Report::build(vec![readable(SRC, vec![])], 9);
-        assert!(ok.all_read());
+        assert!(ok.complete());
         assert_eq!(ok.summary(), "No problems found in the sources read");
         let one = Report::build(vec![readable(SRC, vec![obs(&DISK, "d", 1)])], 9);
         assert_eq!(one.summary(), "1 finding");
         assert_eq!(SourceState::NotReadable("  ".into()).text(), "not readable");
+    }
+
+    /// A capped read, or one that left records out, is read only in part: never "no problems".
+    #[test]
+    fn a_partly_read_source_is_never_no_problems() {
+        let mut capped = readable(SRC, vec![]);
+        capped.capped = true;
+        let mut skipped = readable(SRC2, vec![]);
+        skipped.skipped = 3;
+        let r = Report::build(vec![capped.clone(), skipped.clone()], 9);
+        assert!(!r.complete());
+        assert_eq!(r.gaps(), (2, 0));
+        assert_eq!(r.summary(), "0 findings \u{b7} 2 sources read in part");
+        assert!(r.sources.iter().all(|s| s.partial() && !s.complete()));
+        let mut gone = readable(SRC2, vec![]);
+        gone.state = SourceState::NotReadable("x".into());
+        assert_eq!(Report::build(vec![capped, gone], 9).summary(), "0 findings \u{b7} 1 source read in part \u{b7} 1 source not read");
+        let r = Report::build(vec![skipped], 9);
+        assert_ne!(r.summary(), "No problems found in the sources read");
     }
 
     #[test]

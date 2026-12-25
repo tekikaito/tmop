@@ -38,33 +38,55 @@ pub fn severity_tone(s: Severity) -> Tone {
     }
 }
 
-/// The subtitle: what is being done, or how many findings over how many days, and how many
-/// sources were not read. Never "no problems" while a source was not read (rule 57).
-pub fn subtitle(report: Option<&Report>, loading: bool, error: Option<&str>) -> String {
-    match (report, loading, error) {
-        (_, true, _) => "Reading the sources\u{2026}".into(),
-        (_, false, Some(e)) => format!("Could not read: {e}"),
-        (Some(r), false, None) => {
+/// What the loader holds, as the page and the Summary link see it.
+#[derive(Clone, Copy, Debug)]
+pub struct View<'a> {
+    pub report: Option<&'a Report>,
+    pub loading: bool,
+    /// The read failed as a whole (the worker's error).
+    pub error: Option<&'a str>,
+    /// This system has a source TMOP can read (Windows); elsewhere "not available on this system yet".
+    pub available: bool,
+}
+
+/// Whether this system has a source TMOP can read.
+pub const AVAILABLE: bool = cfg!(windows);
+
+/// The words for a system without a source.
+const NOT_AVAILABLE: &str = "not available on this system yet";
+
+/// The subtitle: what is being done, or how many findings over how many days, the sources read in
+/// part or not at all, and when it was read. Never "no problems" unless every source was read
+/// completely (rule 57).
+pub fn subtitle(v: View<'_>, offset: i64) -> String {
+    match v {
+        View { loading: true, .. } => "Reading the sources\u{2026}".into(),
+        View { error: Some(e), .. } => format!("Could not read: {e}"),
+        View { available: false, .. } => format!("Recorded problems are {NOT_AVAILABLE}"),
+        View { report: Some(r), .. } => {
             let days = r.sources.iter().map(|s| s.days).max().unwrap_or(0);
-            format!("Last {} \u{b7} {}", crate::findings::counted(u64::from(days), "day", "days"), r.summary())
+            format!("Last {} \u{b7} {} \u{b7} read at {}", crate::findings::counted(u64::from(days), "day", "days"), r.summary(), clock(r.read_at, offset))
         }
-        (None, false, None) => "Not read yet".into(),
+        View { report: None, .. } => "Not read yet".into(),
     }
 }
 
-/// One line per source: its name and state, how many events it looked at, how many it skipped
-/// and whether it stopped at its limit; and the tone of that line.
+/// One line per source: its name and state, how many records it looked at, how many it could not
+/// decode and whether it stopped at its limit; and the tone of that line.
 pub fn source_line(s: &SourceStatus) -> (String, Tone) {
     match &s.state {
         SourceState::Readable => {
-            let mut t = format!("{}: read {}", s.source.name, crate::findings::counted(u64::from(s.examined), "event", "events"));
+            let mut t = format!("{}: read {}", s.source.name, crate::findings::counted(u64::from(s.examined), "record", "records"));
             if s.skipped > 0 {
                 t.push_str(&format!(", {} could not be decoded", s.skipped));
             }
             if s.capped {
-                t.push_str(" (stopped at the limit, older events were not read)");
+                t.push_str(" (stopped at the limit, older records were not read)");
             }
-            (t, if s.skipped > 0 || s.capped { Tone::Warn } else { Tone::Ok })
+            if s.partial() {
+                t.push_str(" \u{b7} read in part");
+            }
+            (t, if s.partial() { Tone::Warn } else { Tone::Ok })
         }
         SourceState::NotReadable(_) => (format!("{}: {}", s.source.name, s.state.text()), Tone::Warn),
         SourceState::NotAvailable => (format!("{}: {}", s.source.name, s.state.text()), Tone::Muted),
@@ -72,33 +94,54 @@ pub fn source_line(s: &SourceStatus) -> (String, Tone) {
 }
 
 /// The text in place of the list when there are no findings: what can and cannot be said.
-pub fn empty_text(report: Option<&Report>, loading: bool) -> String {
-    match report {
-        _ if loading => "Reading\u{2026}".into(),
-        None => "Not read yet. Press Refresh to read the sources.".into(),
-        Some(r) if r.sources.iter().all(|s| s.state != SourceState::Readable) => "No source could be read, so TMOP cannot say whether there were problems.".into(),
-        Some(r) if r.all_read() => "No problems found in the sources read.".into(),
-        Some(_) => "Nothing found in the sources that could be read.\nThe others were not read (see above), so this is not a clean bill of health.".into(),
+/// "No problems" only when every source was read completely (rule 57).
+pub fn empty_text(v: View<'_>) -> String {
+    match v {
+        View { loading: true, .. } => "Reading\u{2026}".into(),
+        View { error: Some(e), .. } => format!("The sources could not be read: {e}\nTMOP cannot say whether there were problems."),
+        View { available: false, .. } => format!("Recorded problems are {NOT_AVAILABLE}."),
+        View { report: None, .. } => "Not read yet. Press Refresh to read the sources.".into(),
+        View { report: Some(r), .. } if r.sources.iter().all(|s| s.state != SourceState::Readable) => "No source could be read, so TMOP cannot say whether there were problems.".into(),
+        View { report: Some(r), .. } if r.complete() => "No problems found in the sources read.".into(),
+        View { report: Some(_), .. } => "Nothing found in what could be read.\nSome sources were read only in part or not at all (see above), so this is not a clean bill of health.".into(),
     }
 }
 
-/// The link on the Summary hero: how the findings stand, in a few words.
-pub fn summary_link(report: Option<&Report>, loading: bool) -> String {
-    let state = match report {
-        _ if loading => "reading\u{2026}".to_string(),
-        None => "not read yet".into(),
-        Some(r) if r.sources.iter().all(|s| s.state != SourceState::Readable) => "not readable".into(),
-        Some(r) => {
-            let unread = r.sources.iter().filter(|s| s.state != SourceState::Readable).count();
-            let found = if r.findings.is_empty() { "none found".to_string() } else { crate::findings::counted(r.findings.len() as u64, "finding", "findings") };
-            if unread > 0 {
-                format!("{found}, {} not read", crate::findings::counted(unread as u64, "source", "sources"))
+/// The link on the Summary hero: how the findings stand, in a few words. "None found" only when
+/// every source was read completely (rule 57).
+pub fn summary_link(v: View<'_>) -> String {
+    let state = match v {
+        View { loading: true, .. } => "reading\u{2026}".to_string(),
+        View { error: Some(_), .. } => "could not be read".into(),
+        View { available: false, .. } => NOT_AVAILABLE.into(),
+        View { report: None, .. } => "not read yet".into(),
+        View { report: Some(r), .. } if r.sources.iter().all(|s| s.state != SourceState::Readable) => "not readable".into(),
+        View { report: Some(r), .. } => {
+            let (partial, unread) = r.gaps();
+            let mut parts = vec![if r.findings.is_empty() {
+                if r.complete() { "none found".to_string() } else { "none found so far".to_string() }
             } else {
-                found
+                crate::findings::counted(r.findings.len() as u64, "finding", "findings")
+            }];
+            if partial > 0 {
+                parts.push(format!("{} read in part", crate::findings::counted(partial as u64, "source", "sources")));
             }
+            if unread > 0 {
+                parts.push(format!("{} not read", crate::findings::counted(unread as u64, "source", "sources")));
+            }
+            parts.join(", ")
         }
     };
     format!("Recorded problems: {state} \u{203a}")
+}
+
+/// The tooltip of the Summary link: what the findings are, and when they were read.
+pub fn link_tooltip(v: View<'_>, offset: i64) -> String {
+    let what = if v.available { "Problems Windows recorded: disk and file system errors, crashes, unexpected shutdowns" } else { "Problems the system recorded: not available on this system yet" };
+    match v.report {
+        Some(r) if v.available && !v.loading => format!("{what}\nRead at {}", clock(r.read_at, offset)),
+        _ => what.into(),
+    }
 }
 
 /// Whether the page starts a read: on its first open, and on Refresh; never while one runs.
@@ -150,7 +193,7 @@ fn civil(days: i64) -> (i64, u32, u32) {
 }
 
 /// Seconds east of UTC now, from the local clock and the UTC clock, to the nearest minute.
-fn local_offset() -> i64 {
+pub(super) fn local_offset() -> i64 {
     let (y, mo, d, h, mi, s) = crate::platform::local_time();
     let local = crate::findings::eventlog::parse_time(&format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z"));
     local.map(|l| ((l - crate::findings::now_secs()) as f64 / 60.0).round() as i64 * 60).unwrap_or(0)
@@ -168,10 +211,16 @@ fn tone_color(pal: &Palette, t: Tone) -> Color32 {
 }
 
 impl App {
+    /// What the findings loader holds.
+    pub(super) fn view(&self) -> View<'_> {
+        View { report: self.pro.findings.ok(), loading: self.pro.findings.is_loading(), error: self.pro.findings.error(), available: AVAILABLE }
+    }
+
     pub fn findings_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
         let pal = fd.pal;
         self.pro.findings.poll();
-        let body = self.page_title(ui, &pal, "Findings", &subtitle(self.pro.findings.ok(), self.pro.findings.is_loading(), self.pro.findings.error()));
+        let offset = local_offset();
+        let body = self.page_title(ui, &pal, "Findings", &subtitle(self.view(), offset));
         let (tools, area) = page_layout(body, TOOLBAR_W);
         let mut refresh = false;
         toolbar(ui, tools, |ui| {
@@ -182,9 +231,7 @@ impl App {
             load.start(|| Ok(crate::findings::read_now()));
         }
         let report = self.pro.findings.ok();
-        let loading = self.pro.findings.is_loading();
         let p = ui.painter().clone();
-        let offset = local_offset();
 
         // The sources and their state.
         let mut y = area.top();
@@ -203,7 +250,7 @@ impl App {
         let list = Rect::from_min_max(pos2(area.left(), y), area.max);
         let findings: &[Finding] = report.map(|r| r.findings.as_slice()).unwrap_or(&[]);
         if findings.is_empty() {
-            empty_state(&p, list, &pal, &empty_text(report, loading));
+            empty_state(&p, list, &pal, &empty_text(self.view()));
             return;
         }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
@@ -272,48 +319,100 @@ mod tests {
         assert_eq!(severity_tone(Severity::Info), Tone::Info);
     }
 
-    #[test]
-    fn the_subtitle_for_each_state() {
-        let ok = report(&[SourceState::Readable], 2);
-        assert_eq!(subtitle(None, false, None), "Not read yet");
-        assert_eq!(subtitle(Some(&ok), true, None), "Reading the sources\u{2026}");
-        assert_eq!(subtitle(None, false, Some("boom")), "Could not read: boom");
-        assert_eq!(subtitle(Some(&ok), false, None), "Last 7 days \u{b7} 2 findings");
-        let half = report(&[SourceState::Readable, SourceState::NotReadable("access denied".into())], 0);
-        assert_eq!(subtitle(Some(&half), false, None), "Last 7 days \u{b7} 0 findings \u{b7} 1 source not read");
+    fn v(report: Option<&Report>) -> View<'_> {
+        View { report, loading: false, error: None, available: true }
+    }
+
+    fn partly(capped: bool, skipped: u32) -> Report {
+        let mut r = SourceReport::without(SRC, SourceState::Readable, 7);
+        r.capped = capped;
+        r.skipped = skipped;
+        r.examined = 10;
+        Report::build(vec![r], T)
     }
 
     #[test]
-    fn source_lines_say_the_state() {
-        assert_eq!(source_line(&status(SourceState::Readable, 1, 0, false)), ("Test log: read 1 event".into(), Tone::Ok));
-        assert_eq!(source_line(&status(SourceState::Readable, 120, 3, false)), ("Test log: read 120 events, 3 could not be decoded".into(), Tone::Warn));
-        assert_eq!(source_line(&status(SourceState::Readable, 5000, 0, true)), ("Test log: read 5000 events (stopped at the limit, older events were not read)".into(), Tone::Warn));
+    fn the_subtitle_for_each_state() {
+        let ok = report(&[SourceState::Readable], 2);
+        assert_eq!(subtitle(v(None), 0), "Not read yet");
+        assert_eq!(subtitle(View { loading: true, ..v(Some(&ok)) }, 0), "Reading the sources\u{2026}");
+        assert_eq!(subtitle(View { error: Some("boom"), ..v(None) }, 0), "Could not read: boom");
+        assert_eq!(subtitle(v(Some(&ok)), 0), "Last 7 days \u{b7} 2 findings \u{b7} read at 24 Dec 18:02");
+        assert_eq!(subtitle(v(Some(&ok)), 3600), "Last 7 days \u{b7} 2 findings \u{b7} read at 24 Dec 19:02", "in local time");
+        let half = report(&[SourceState::Readable, SourceState::NotReadable("access denied".into())], 0);
+        assert_eq!(subtitle(v(Some(&half)), 0), "Last 7 days \u{b7} 0 findings \u{b7} 1 source not read \u{b7} read at 24 Dec 18:02");
+        assert_eq!(subtitle(v(Some(&partly(true, 0))), 0), "Last 7 days \u{b7} 0 findings \u{b7} 1 source read in part \u{b7} read at 24 Dec 18:02");
+        assert_eq!(subtitle(View { available: false, ..v(None) }, 0), "Recorded problems are not available on this system yet");
+    }
+
+    #[test]
+    fn source_lines_say_the_state_in_records() {
+        assert_eq!(source_line(&status(SourceState::Readable, 1, 0, false)), ("Test log: read 1 record".into(), Tone::Ok));
+        assert_eq!(source_line(&status(SourceState::Readable, 120, 3, false)), ("Test log: read 120 records, 3 could not be decoded \u{b7} read in part".into(), Tone::Warn));
+        assert_eq!(source_line(&status(SourceState::Readable, 5000, 0, true)), ("Test log: read 5000 records (stopped at the limit, older records were not read) \u{b7} read in part".into(), Tone::Warn));
         assert_eq!(source_line(&status(SourceState::NotReadable("access denied".into()), 0, 0, false)), ("Test log: not readable: access denied".into(), Tone::Warn));
         assert_eq!(source_line(&status(SourceState::NotAvailable, 0, 0, false)), ("Test log: not available on this system yet".into(), Tone::Muted));
     }
 
     #[test]
     fn the_empty_text_never_claims_health_it_cannot_know() {
-        assert_eq!(empty_text(None, true), "Reading\u{2026}");
-        assert_eq!(empty_text(None, false), "Not read yet. Press Refresh to read the sources.");
+        assert_eq!(empty_text(View { loading: true, ..v(None) }), "Reading\u{2026}");
+        assert_eq!(empty_text(v(None)), "Not read yet. Press Refresh to read the sources.");
         let none = report(&[SourceState::NotAvailable, SourceState::NotReadable("x".into())], 0);
-        assert_eq!(empty_text(Some(&none), false), "No source could be read, so TMOP cannot say whether there were problems.");
+        assert_eq!(empty_text(v(Some(&none))), "No source could be read, so TMOP cannot say whether there were problems.");
         let ok = report(&[SourceState::Readable], 0);
-        assert_eq!(empty_text(Some(&ok), false), "No problems found in the sources read.");
+        assert_eq!(empty_text(v(Some(&ok))), "No problems found in the sources read.");
         let half = report(&[SourceState::Readable, SourceState::NotReadable("x".into())], 0);
-        assert!(empty_text(Some(&half), false).contains("not a clean bill of health"));
+        assert!(empty_text(v(Some(&half))).contains("not a clean bill of health"));
         let empty = report(&[], 0);
-        assert!(empty_text(Some(&empty), false).starts_with("No source could be read"));
+        assert!(empty_text(v(Some(&empty))).starts_with("No source could be read"));
+    }
+
+    /// Rule 57: a capped read, or one with records it could not decode, is never "no problems".
+    #[test]
+    fn a_partly_read_source_is_never_no_problems_on_the_page() {
+        for r in [partly(true, 0), partly(false, 2), partly(true, 2)] {
+            let t = empty_text(v(Some(&r)));
+            assert!(!t.starts_with("No problems") && t.contains("not a clean bill of health"), "{t}");
+            let link = summary_link(v(Some(&r)));
+            assert!(!link.contains("none found \u{203a}") && link.contains("read in part"), "{link}");
+        }
+    }
+
+    #[test]
+    fn a_failed_read_is_an_error_not_an_empty_list() {
+        let e = View { error: Some("worker stopped"), ..v(None) };
+        assert!(empty_text(e).starts_with("The sources could not be read: worker stopped"));
+        assert_eq!(summary_link(e), "Recorded problems: could not be read \u{203a}");
+    }
+
+    #[test]
+    fn off_windows_everything_says_not_available() {
+        let na = report(&[SourceState::NotAvailable, SourceState::NotAvailable], 0);
+        for r in [None, Some(&na)] {
+            let off = View { available: false, ..v(r) };
+            assert_eq!(summary_link(off), "Recorded problems: not available on this system yet \u{203a}");
+            assert_eq!(empty_text(off), "Recorded problems are not available on this system yet.");
+            assert!(!link_tooltip(off, 0).contains("Windows"));
+        }
+    }
+
+    #[test]
+    fn the_link_tooltip_says_when_it_was_read() {
+        let ok = report(&[SourceState::Readable], 0);
+        assert_eq!(link_tooltip(v(Some(&ok)), 0), "Problems Windows recorded: disk and file system errors, crashes, unexpected shutdowns\nRead at 24 Dec 18:02");
+        assert!(!link_tooltip(v(None), 0).contains("Read at"));
     }
 
     #[test]
     fn the_summary_link_for_each_state() {
-        assert_eq!(summary_link(None, false), "Recorded problems: not read yet \u{203a}");
-        assert_eq!(summary_link(None, true), "Recorded problems: reading\u{2026} \u{203a}");
-        assert_eq!(summary_link(Some(&report(&[SourceState::Readable], 0)), false), "Recorded problems: none found \u{203a}");
-        assert_eq!(summary_link(Some(&report(&[SourceState::Readable], 1)), false), "Recorded problems: 1 finding \u{203a}");
-        assert_eq!(summary_link(Some(&report(&[SourceState::Readable, SourceState::NotAvailable], 3)), false), "Recorded problems: 3 findings, 1 source not read \u{203a}");
-        assert_eq!(summary_link(Some(&report(&[SourceState::NotAvailable, SourceState::NotAvailable], 0)), false), "Recorded problems: not readable \u{203a}");
+        assert_eq!(summary_link(v(None)), "Recorded problems: not read yet \u{203a}");
+        assert_eq!(summary_link(View { loading: true, ..v(None) }), "Recorded problems: reading\u{2026} \u{203a}");
+        assert_eq!(summary_link(v(Some(&report(&[SourceState::Readable], 0)))), "Recorded problems: none found \u{203a}");
+        assert_eq!(summary_link(v(Some(&report(&[SourceState::Readable], 1)))), "Recorded problems: 1 finding \u{203a}");
+        assert_eq!(summary_link(v(Some(&report(&[SourceState::Readable, SourceState::NotAvailable], 3)))), "Recorded problems: 3 findings, 1 source not read \u{203a}");
+        assert_eq!(summary_link(v(Some(&report(&[SourceState::Readable, SourceState::NotAvailable], 0)))), "Recorded problems: none found so far, 1 source not read \u{203a}");
+        assert_eq!(summary_link(v(Some(&report(&[SourceState::NotAvailable, SourceState::NotAvailable], 0)))), "Recorded problems: not readable \u{203a}");
     }
 
     #[test]

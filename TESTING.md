@@ -497,29 +497,53 @@ first and last time and a count (`src/findings/`). Three rules, each written out
 file:
 
 - Rule 57, the core (`src/findings/mod.rs`): a source that was not read is "not readable" with the
-  reason, or "not available on this system yet", and has no findings; nothing calls that "no
-  problems" (`Report::summary`, the Findings page's texts). Observations of the same rule about the
-  same subject from the same source are one finding (count saturating, first and last time, the
-  latest data); findings are ordered by severity, then the newest, then rule id and subject, the
-  same for any input order. The text is built by TMOP from the data.
+  reason, or "not available on this system yet", and has no findings. A source that stopped at its
+  limit or could not decode some records was read only in part. Nothing says "no problems" or
+  "none found" unless every source was read completely (`Report::complete`, `Report::summary`, the
+  Findings page and the Summary link). Observations of the same rule about the same subject from
+  the same source are one finding: count saturating, first and last time, the worst severity, the
+  latest data (at equal times, the data that sorts last, so the input order does not matter).
+  Findings are ordered by severity, then the newest, then rule id and subject, the same for any
+  input order. The text is built by TMOP from the data.
 - Rule 58, the Windows Event Log (`src/findings/eventlog/mod.rs`): channels System and Application,
-  the last 7 days, at most 5000 events each, newest first. Only a provider and event id of the
-  fixed table becomes an observation; each row cites the Microsoft page it was checked against. A
-  channel that cannot be read is not readable with the reason (access denied, not there, any
-  other error, or a read that failed part way). An event whose XML is not what Windows writes is
-  skipped and counted, never a panic (rule 53): cut at every length, not well formed, too large,
-  too deep, hostile entities. The computer name and user id of an event are not kept.
-- Rule 59, the user's folder (`src/findings/privacy.rs`): each finding lists the user-profile
-  folders in its text and data (`C:\Users\<name>` with any drive or device prefix, `/home/<name>`,
-  `/Users/<name>`; not Public or Default), and `redacted_text` replaces every occurrence in any
-  case; where a name cannot be told from what follows, more is replaced, never less.
+  the last 7 days, at most 5000 events each, newest first. An event becomes an observation only
+  when it matches a row of the fixed table on all three: the row's channel, the provider name as
+  Windows registers it (case ignored, nothing else ignored, so "Event Log" or "D I S K" do not
+  match), and the event id. A System row cannot be forged from the Application log. Each row cites
+  the Microsoft page it was checked against. One unexpected restart is one finding: Kernel-Power
+  41, EventLog 6008 and BugCheck 1001, sorted by time, are paired when they come within 30 minutes
+  of the incident's first event and the incident has no event with that id yet. Its kind comes
+  from the 41's `BugcheckCode` (or a 1001: blue screen, critical) and `PowerButtonTimestamp` (power
+  button held, warning); otherwise the cause is unknown (error). Texts say what the events prove
+  ("reported a bad block 3 times", "a request ... failed and was retried"). Disk numbers can change
+  between restarts and a volume can appear under two names; neither is resolved. App names are
+  grouped without case. NTFS severity follows the event's level. A per-user service instance
+  (`_` and hexadecimal digits) is grouped under its base name, as information. The read loop (cap,
+  timeout, an error part way) runs against a fake source in tests. A channel that cannot be read is
+  not readable with the reason (access denied, not there, no answer from the Event Log service
+  within 10 seconds, any other error, or a read that failed part way). An event whose XML is not
+  what Windows writes is skipped and counted, never a panic or a finding (rule 53). That covers
+  XML cut at every length, not well formed, too large, too deep, with hostile entities, a System
+  field twice or not a number. System fields count only at `Event/System`, so a copy inside the
+  event data changes nothing. The computer name and user id of an event are not kept.
+- Rule 59, the user's folder and name (`src/findings/privacy.rs`): each finding lists the
+  user-profile folders in its subject, text and data. That means `C:\Users\<name>` or
+  `C:\Documents and Settings\<name>` with any drive or device prefix, single or doubled
+  backslashes, `.` segments and `Public\..` passed over, plus `/home/<name>` and `/Users/<name>`;
+  not Public or Default. `Report::redacted` and `Finding::redacted` replace them in the subject,
+  the text and the data's names and values. They also replace the profile folder and user name
+  the caller knows from the system (`privacy::Known`): a redirected profile such as
+  `D:\Profiles\<name>`, and the name as a whole word outside any path. Where a name cannot be
+  told from what follows, more is replaced, never less.
 
 The decoder and the rules are tested with made-up XML in the shape `EvtRender` writes
-(`src/findings/eventlog/tests.rs`); no event of a real PC is in the repository. On Windows one test
-reads the live log of the last day (`the_live_read_decodes_or_says_why_not`): it checks only that
-every event decodes or the channel says why it is not readable, and prints nothing it read. What
-the Findings page shows (`src/ui/findings_page.rs`: the subtitle, the source lines, the empty text,
-the Summary hero's link, when a read starts, the local times) are pure functions with tests.
+(`src/findings/eventlog/tests.rs`); no event of a real PC is in the repository. On Windows two
+tests call the real API. One reads the last day of both channels and requires every event to
+decode, printing nothing it read. The other requires a channel that does not exist to fail with
+"channel not found". What the Findings page shows (`src/ui/findings_page.rs`) is decided by pure
+functions with tests: the subtitle with the time of the read, the source lines, the empty text,
+the Summary hero's link and its tooltip (a loader error, "not available on this system yet" off
+Windows), when a read starts, and the local times.
 
 ```sh
 cargo test --locked --lib -- findings   # rules 57-59 and the Findings page

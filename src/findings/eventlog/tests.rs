@@ -7,21 +7,39 @@ use crate::findings::{Report, SourceState};
 /// 2026-12-24 18:02:11 UTC.
 const T0: i64 = 1_798_135_331;
 const NOW: i64 = T0 + 3600;
+const TIME: &str = "2026-12-24T18:02:11.1234567Z";
+
+fn event_in(channel: &str, provider: &str, extra_provider: &str, id: u32, level: u8, time: &str, data: &str) -> String {
+    format!(
+        "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='{provider}'{extra_provider}/><EventID Qualifiers='49156'>{id}</EventID><Version>0</Version><Level>{level}</Level><Task>0</Task><Keywords>0x80000000000000</Keywords><TimeCreated SystemTime='{time}'/><EventRecordID>4242</EventRecordID><Correlation/><Execution ProcessID='4' ThreadID='8'/><Channel>{channel}</Channel><Computer>TEST-PC</Computer><Security UserID='S-1-5-18'/></System>{data}</Event>"
+    )
+}
 
 fn event(provider: &str, extra_provider: &str, id: u32, level: u8, time: &str, data: &str) -> String {
-    format!(
-        "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='{provider}'{extra_provider}/><EventID Qualifiers='49156'>{id}</EventID><Version>0</Version><Level>{level}</Level><Task>0</Task><Keywords>0x80000000000000</Keywords><TimeCreated SystemTime='{time}'/><EventRecordID>4242</EventRecordID><Correlation/><Execution ProcessID='4' ThreadID='8'/><Channel>System</Channel><Computer>TEST-PC</Computer><Security UserID='S-1-5-18'/></System>{data}</Event>"
-    )
+    event_in("System", provider, extra_provider, id, level, time, data)
+}
+
+fn app_event(provider: &str, id: u32, data: &str) -> String {
+    event_in("Application", provider, "", id, 2, TIME, data)
 }
 
 fn disk7(time: &str, dev: &str) -> String {
     event("disk", "", 7, 2, time, &format!("<EventData><Data>{dev}</Data><Binary>0000000002003000</Binary></EventData>"))
 }
 
-const TIME: &str = "2026-12-24T18:02:11.1234567Z";
-
 fn raw(events: Vec<String>) -> Result<Raw, ReadError> {
     Ok(Raw { events, unrendered: 0, capped: false })
+}
+
+fn findings_of(events: Vec<String>) -> Report {
+    Report::build(vec![report(Channel::System, raw(events), NOW, DAYS)], NOW)
+}
+
+fn observations(xml: &str) -> Vec<Observation> {
+    let e = decode(xml).unwrap_or_else(|err| panic!("{err:?} for {xml}"));
+    let mut o: Vec<Observation> = observe(&e).into_iter().collect();
+    o.extend(restart_incidents(&[&e]));
+    o
 }
 
 #[test]
@@ -44,12 +62,7 @@ fn the_query_filters_level_and_days() {
 #[test]
 fn a_bad_block_event_decodes_without_the_computer_or_user() {
     let e = decode(&disk7(TIME, "\\Device\\Harddisk0\\DR0")).unwrap();
-    assert_eq!(e.provider, "disk");
-    assert_eq!(e.id, 7);
-    assert_eq!(e.level, Some(2));
-    assert_eq!(e.time, T0);
-    assert_eq!(e.record, Some(4242));
-    assert_eq!(e.channel, "System");
+    assert_eq!((e.provider.as_str(), e.id, e.level, e.time, e.record, e.channel.as_str()), ("disk", 7, Some(2), T0, Some(4242), "System"));
     assert_eq!(e.data, vec![(None, "\\Device\\Harddisk0\\DR0".to_string())]);
     let o = observe(&e).unwrap();
     assert_eq!(o.rule.id, "F-disk-bad-block");
@@ -58,99 +71,213 @@ fn a_bad_block_event_decodes_without_the_computer_or_user() {
     assert!(!all.contains("TEST-PC") && !all.contains("S-1-5-18"), "the computer and user are not kept");
 }
 
+/// Rule 58: a count of events is "N times", never a count of bad blocks.
 #[test]
-fn repeated_bad_blocks_are_one_finding_with_a_count() {
+fn repeated_bad_blocks_are_one_finding_counted_as_events() {
     let events = vec![disk7("2026-12-24T18:02:11Z", "\\Device\\Harddisk0\\DR0"), disk7("2026-12-24T19:00:00Z", "\\Device\\Harddisk0\\DR0"), disk7("2026-12-24T17:00:00Z", "\\Device\\Harddisk0\\DR0"), disk7("2026-12-24T18:30:00Z", "\\Device\\Harddisk1\\DR1")];
-    let r = Report::build(vec![report(Channel::System, raw(events), NOW, DAYS)], NOW);
+    let r = findings_of(events);
     assert_eq!(r.findings.len(), 2);
     let d0 = r.findings.iter().find(|f| f.subject == "Disk 0").unwrap();
-    assert_eq!(d0.count, 3);
-    assert_eq!(d0.first, parse_time("2026-12-24T17:00:00Z").unwrap());
-    assert_eq!(d0.last, parse_time("2026-12-24T19:00:00Z").unwrap());
-    assert_eq!(d0.text, "Disk 0 reported 3 bad blocks");
+    assert_eq!((d0.count, d0.first, d0.last), (3, parse_time("2026-12-24T17:00:00Z").unwrap(), parse_time("2026-12-24T19:00:00Z").unwrap()));
+    assert_eq!(d0.text, "Disk 0 reported a bad block 3 times");
     assert_eq!(d0.testing_rule, 58);
     assert_eq!(d0.source.id, "windows-event-log/system");
-    let d1 = r.findings.iter().find(|f| f.subject == "Disk 1").unwrap();
-    assert_eq!(d1.text, "Disk 1 reported 1 bad block");
+    assert_eq!(r.findings.iter().find(|f| f.subject == "Disk 1").unwrap().text, "Disk 1 reported a bad block once");
 }
 
-/// Each row of the table gives its rule, with its subject, on a made-up event of its shape.
+/// Each row of the table gives its rule, with its subject and text, on a made-up event of its
+/// shape in its channel.
 #[test]
 fn each_row_gives_its_rule() {
     let cases: Vec<(String, &str, &str, &str)> = vec![
-        (event("Microsoft-Windows-Kernel-Power", "", 41, 1, TIME, "<EventData><Data Name='BugcheckCode'>0</Data><Data Name='PowerButtonTimestamp'>0</Data></EventData>"), "F-unclean-restart", "", "Windows restarted without shutting down cleanly once"),
-        (event("EventLog", "", 6008, 2, TIME, "<EventData><Data>18:01:00</Data><Data>24.12.2026</Data></EventData>"), "F-unexpected-shutdown", "", "Windows recorded an unexpected shutdown once"),
-        (event("Microsoft-Windows-WER-SystemErrorReporting", " EventSourceName='BugCheck'", 1001, 2, TIME, "<EventData><Data Name='param1'>0x0000009f (0x0000000000000003, 0xffff000000000001)</Data><Data Name='param2'>C:\\Windows\\MEMORY.DMP</Data></EventData>"), "F-bugcheck", "stop code 0x0000009f", "Windows stopped with a blue screen (stop code 0x0000009f) once"),
-        (event("disk", "", 11, 2, TIME, "<EventData><Data>\\Device\\Harddisk2\\DR2</Data></EventData>"), "F-disk-controller-error", "Disk 2", "The controller of Disk 2 reported an error once"),
-        (event("disk", "", 51, 3, TIME, "<EventData><Data>\\Device\\Harddisk0\\DR0</Data></EventData>"), "F-disk-paging-error", "Disk 0", "Disk 0 had an error while Windows paged memory once"),
-        (event("disk", "", 153, 3, TIME, "<EventData><Data>\\Device\\Harddisk3\\DR3</Data><Data>0x1000</Data><Data>3</Data></EventData>"), "F-disk-io-retried", "Disk 3", "Disk 3 had to retry a read or write once"),
-        (event("disk", "", 157, 3, TIME, "<EventData><Data>\\Device\\Harddisk4\\DR10</Data><Data>4</Data></EventData>"), "F-disk-surprise-removed", "Disk 4", "Disk 4 disappeared while in use once"),
-        (event("Ntfs", "", 55, 2, TIME, "<EventData><Data Name='DriveName'>C:</Data></EventData>"), "F-file-system-error", "C:", "The file system on C: reported a problem once"),
-        (event("Microsoft-Windows-Ntfs", "", 98, 2, TIME, "<EventData><Data Name='VolumeId'>{x}</Data><Data Name='DeviceName'>\\Device\\HarddiskVolume3</Data></EventData>"), "F-file-system-error", "\\Device\\HarddiskVolume3", "The file system on \\Device\\HarddiskVolume3 reported a problem once"),
-        (event("Microsoft-Windows-WHEA-Logger", "", 18, 2, TIME, "<EventData><Data Name='ErrorSource'>3</Data></EventData>"), "F-hardware-error", "", "Windows recorded 1 hardware error"),
-        (event("Microsoft-Windows-WHEA-Logger", "", 17, 3, TIME, "<EventData><Data Name='ErrorSource'>4</Data></EventData>"), "F-hardware-corrected", "", "Windows recorded 1 corrected hardware error"),
-        (event("Application Error", "", 1000, 2, TIME, "<EventData><Data>tool.exe</Data><Data>1.0.0.0</Data><Data>00000000</Data><Data>ntdll.dll</Data></EventData>"), "F-app-crash", "tool.exe", "tool.exe crashed once"),
-        (event("Application Error", "", 1000, 2, TIME, "<EventData><Data Name='AppName'>other.exe</Data><Data Name='AppPath'>C:\\Users\\alex\\other.exe</Data></EventData>"), "F-app-crash", "other.exe", "other.exe crashed once"),
+        (event("Microsoft-Windows-Kernel-Power", "", 41, 1, TIME, "<EventData><Data Name='BugcheckCode'>0</Data><Data Name='PowerButtonTimestamp'>0</Data></EventData>"), "F-unexpected-restart", "", "Windows restarted without shutting down cleanly once"),
+        (event("EventLog", "", 6008, 2, TIME, "<EventData><Data>18:01:00</Data><Data>24.12.2026</Data></EventData>"), "F-unexpected-restart", "", "Windows restarted without shutting down cleanly once"),
+        (event("Microsoft-Windows-WER-SystemErrorReporting", " EventSourceName='BugCheck'", 1001, 2, TIME, "<EventData><Data Name='param1'>0x0000009f (0x0000000000000003, 0xffff000000000001)</Data><Data Name='param2'>C:\\Windows\\MEMORY.DMP</Data></EventData>"), "F-unexpected-restart", "blue screen (stop code 0x0000009f)", "Windows stopped with a blue screen (stop code 0x0000009f) and restarted once"),
+        (event("disk", "", 11, 2, TIME, "<EventData><Data>\\Device\\Harddisk2\\DR2</Data></EventData>"), "F-disk-controller-error", "Disk 2", "The driver of Disk 2 detected a controller error once"),
+        (event("disk", "", 51, 3, TIME, "<EventData><Data>\\Device\\Harddisk0\\DR0</Data></EventData>"), "F-disk-paging-error", "Disk 0", "An error was detected on Disk 0 during a paging operation once"),
+        (event("disk", "", 153, 3, TIME, "<EventData><Data>\\Device\\Harddisk3\\DR3</Data><Data>0x1000</Data><Data>3</Data></EventData>"), "F-disk-io-retried", "Disk 3", "A request to Disk 3 failed and was retried once"),
+        (event("disk", "", 157, 3, TIME, "<EventData><Data>\\Device\\Harddisk4\\DR10</Data><Data>4</Data></EventData>"), "F-disk-surprise-removed", "Disk 4", "Disk 4 was removed unexpectedly once"),
+        (event("Ntfs", "", 55, 2, TIME, "<EventData><Data Name='DriveName'>C:</Data></EventData>"), "F-file-system-error", "C:", "NTFS reported a problem with C: once"),
+        (event("Microsoft-Windows-Ntfs", "", 98, 2, TIME, "<EventData><Data Name='VolumeId'>{x}</Data><Data Name='DeviceName'>\\Device\\HarddiskVolume3</Data></EventData>"), "F-file-system-error", "\\Device\\HarddiskVolume3", "NTFS reported a problem with \\Device\\HarddiskVolume3 once"),
+        (event("Microsoft-Windows-WHEA-Logger", "", 18, 2, TIME, "<EventData><Data Name='ErrorSource'>3</Data></EventData>"), "F-hardware-error", "", "Windows logged a hardware error once"),
+        (event("Microsoft-Windows-WHEA-Logger", "", 17, 3, TIME, "<EventData><Data Name='ErrorSource'>4</Data></EventData>"), "F-hardware-corrected", "", "Windows logged a corrected hardware error once"),
+        (app_event("Application Error", 1000, "<EventData><Data>tool.exe</Data><Data>1.0.0.0</Data><Data>00000000</Data><Data>ntdll.dll</Data></EventData>"), "F-app-crash", "tool.exe", "tool.exe crashed once"),
+        (app_event("Application Error", 1000, "<EventData><Data Name='AppName'>Other.EXE</Data><Data Name='AppPath'>C:\\Users\\alex\\Other.EXE</Data></EventData>"), "F-app-crash", "other.exe", "other.exe crashed once"),
         (event("Service Control Manager", " EventSourceName='Service Control Manager'", 7034, 2, TIME, "<EventData><Data Name='param1'>Test Service</Data><Data Name='param2'>1</Data></EventData>"), "F-service-crash", "Test Service", "The service \u{201c}Test Service\u{201d} stopped unexpectedly once"),
         (event("Service Control Manager", "", 7031, 2, TIME, "<EventData><Data Name='param1'>Test Service</Data></EventData>"), "F-service-crash", "Test Service", "The service \u{201c}Test Service\u{201d} stopped unexpectedly once"),
-        (event("Service Control Manager", "", 7000, 2, TIME, "<EventData><Data Name='param1'>Other Service</Data><Data Name='param2'>%%2</Data></EventData>"), "F-service-start-failed", "Other Service", "The service \u{201c}Other Service\u{201d} failed to start once"),
-        (event("Service Control Manager", "", 7022, 2, TIME, "<EventData><Data Name='param1'>Other Service</Data></EventData>"), "F-service-start-failed", "Other Service", "The service \u{201c}Other Service\u{201d} failed to start once"),
+        (event("Service Control Manager", "", 7000, 2, TIME, "<EventData><Data Name='param1'>Other Service</Data><Data Name='param2'>%%2</Data></EventData>"), "F-service-start-failed", "Other Service", "The service \u{201c}Other Service\u{201d} failed to start or hung while starting once"),
+        (event("Service Control Manager", "", 7022, 2, TIME, "<EventData><Data Name='param1'>Other Service</Data></EventData>"), "F-service-start-failed", "Other Service", "The service \u{201c}Other Service\u{201d} failed to start or hung while starting once"),
         (event("Service Control Manager", "", 7023, 2, TIME, "<EventData><Data Name='param1'>Third</Data></EventData>"), "F-service-failed", "Third", "The service \u{201c}Third\u{201d} stopped with an error once"),
         (event("Service Control Manager", "", 7024, 2, TIME, "<EventData><Data Name='param1'>Third</Data></EventData>"), "F-service-failed", "Third", "The service \u{201c}Third\u{201d} stopped with an error once"),
     ];
     for (xml, rule, subject, text) in cases {
-        let e = decode(&xml).unwrap_or_else(|err| panic!("{err:?} for {xml}"));
-        let o = observe(&e).unwrap_or_else(|| panic!("no observation for {xml}"));
+        let o = observations(&xml);
+        assert_eq!(o.len(), 1, "{xml}");
+        let o = &o[0];
         assert_eq!(o.rule.id, rule, "{xml}");
         assert_eq!(o.subject, subject, "{xml}");
         assert_eq!(o.rule.text(&o.subject, 1), text);
-        assert!(o.data.iter().any(|(k, v)| k == "EventID" && *v == e.id.to_string()), "the raw data is kept");
+        assert!(o.data.iter().any(|(k, _)| k.ends_with("EventID")), "the raw data is kept");
     }
 }
 
+/// Rule 58: names that only look like a registered provider, and System events written into the
+/// Application log, never match: any program can write such events into Application.
 #[test]
-fn provider_names_match_without_case_or_spaces() {
-    for p in ["EventLog", "Event Log", "eventlog", "EVENT LOG"] {
-        let e = decode(&event(p, "", 6008, 2, TIME, "")).unwrap();
-        assert_eq!(observe(&e).map(|o| o.rule.id), Some("F-unexpected-shutdown"), "{p}");
+fn forged_events_never_match() {
+    let forged = vec![
+        event("Event Log", "", 6008, 2, TIME, ""),
+        event("B ug Check", "", 1001, 2, TIME, "<EventData><Data>0x0000009f</Data></EventData>"),
+        event("X", " EventSourceName='B ug Check'", 1001, 2, TIME, ""),
+        event("D I S K", "", 7, 2, TIME, "<EventData><Data>\\Device\\Harddisk0\\DR0</Data></EventData>"),
+        event("Service ControlManager", "", 7034, 2, TIME, "<EventData><Data>Test</Data></EventData>"),
+        event("Microsoft-Windows-Kernel-Power ", "", 41, 1, TIME, ""),
+        app_event("EventLog", 6008, ""),
+        app_event("BugCheck", 1001, "<EventData><Data>0x0000009f</Data></EventData>"),
+        app_event("disk", 7, "<EventData><Data>\\Device\\Harddisk0\\DR0</Data></EventData>"),
+        app_event("Service Control Manager", 7034, "<EventData><Data>Test</Data></EventData>"),
+        app_event("Microsoft-Windows-Kernel-Power", 41, ""),
+        app_event("Microsoft-Windows-WHEA-Logger", 18, ""),
+        event("Application Error", "", 1000, 2, TIME, "<EventData><Data>tool.exe</Data></EventData>"),
+    ];
+    for x in forged {
+        let e = decode(&x).unwrap();
+        assert!(row_for(&e).is_none(), "{x}");
+        assert!(observations(&x).is_empty(), "{x}");
     }
+    // Case alone is not a forgery: Windows matches provider names without case.
+    assert!(row_for(&decode(&event("DISK", "", 7, 2, TIME, "")).unwrap()).is_some());
+    assert!(row_for(&decode(&event("eventlog", "", 6008, 2, TIME, "")).unwrap()).is_some());
+}
+
+fn k41(time: &str, code: &str, power: &str) -> String {
+    event("Microsoft-Windows-Kernel-Power", "", 41, 1, time, &format!("<EventData><Data Name='BugcheckCode'>{code}</Data><Data Name='BugcheckParameter1'>0x3</Data><Data Name='SleepInProgress'>0</Data><Data Name='PowerButtonTimestamp'>{power}</Data></EventData>"))
+}
+
+fn e6008(time: &str) -> String {
+    event("EventLog", "", 6008, 2, time, "<EventData><Data>18:00:00</Data><Data>24.12.2026</Data></EventData>")
+}
+
+fn b1001(time: &str, code: &str) -> String {
+    event("Microsoft-Windows-WER-SystemErrorReporting", " EventSourceName='BugCheck'", 1001, 2, time, &format!("<EventData><Data Name='param1'>{code} (0x0000000000000003)</Data></EventData>"))
+}
+
+/// Rule 58: the 41, 6008 and 1001 of one restart are one incident; the 41's data says what kind.
+#[test]
+fn one_restart_is_one_incident() {
+    // A blue screen: the three events of one restart, the 1001 minutes later.
+    let r = findings_of(vec![b1001("2026-12-24T18:09:00Z", "0x0000009f"), e6008("2026-12-24T18:02:12Z"), k41("2026-12-24T18:02:11Z", "159", "0")]);
+    assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
+    let f = &r.findings[0];
+    assert_eq!((f.count, f.severity, f.subject.as_str()), (1, Severity::Critical, "blue screen (stop code 0x0000009f)"));
+    assert_eq!(f.last, T0, "the incident's time is its 41's");
+    assert_eq!(f.text, "Windows stopped with a blue screen (stop code 0x0000009f) and restarted once");
+    assert!(f.data.iter().any(|(k, v)| k == "41.BugcheckCode" && v == "159"));
+    assert!(f.data.iter().any(|(k, _)| k == "6008.EventID") && f.data.iter().any(|(k, _)| k == "1001.EventID"), "every event of the incident is in its data");
+
+    // The power button held: a 41 with a power button time and no bug check, and its 6008.
+    let r = findings_of(vec![k41(TIME, "0", "131728546170882432"), e6008("2026-12-24T18:02:20Z")]);
+    assert_eq!(r.findings.len(), 1);
+    assert_eq!((r.findings[0].severity, r.findings[0].text.as_str()), (Severity::Warning, "Windows was turned off by holding the power button once"));
+
+    // Without a known cause (power lost, a hang): all zero.
+    let r = findings_of(vec![k41(TIME, "0", "0"), e6008("2026-12-24T18:02:30Z")]);
+    assert_eq!((r.findings.len(), r.findings[0].severity), (1, Severity::Error));
+    assert_eq!(r.findings[0].text, "Windows restarted without shutting down cleanly once");
+
+    // A bug check code on the 41 alone is a blue screen, its code in hexadecimal.
+    let r = findings_of(vec![k41(TIME, "80", "0")]);
+    assert_eq!(r.findings[0].subject, "blue screen (stop code 0x00000050)");
+}
+
+#[test]
+fn separate_restarts_are_separate_incidents() {
+    // Two restarts an hour apart: two incidents of the same kind, one finding counting two.
+    let r = findings_of(vec![k41("2026-12-24T16:00:00Z", "0", "0"), e6008("2026-12-24T16:00:05Z"), k41("2026-12-24T17:00:00Z", "0", "0"), e6008("2026-12-24T17:00:05Z")]);
+    assert_eq!(r.findings.len(), 1);
+    assert_eq!(r.findings[0].count, 2);
+    // Two 41s within the window are still two restarts.
+    let r = findings_of(vec![k41("2026-12-24T16:00:00Z", "0", "0"), k41("2026-12-24T16:05:00Z", "0", "0")]);
+    assert_eq!(r.findings[0].count, 2);
+    // An event after the window starts its own incident.
+    let r = findings_of(vec![k41("2026-12-24T16:00:00Z", "0", "0"), e6008("2026-12-24T16:31:00Z")]);
+    assert_eq!(r.findings[0].count, 2);
+    // A 1001 without a 41 is a blue screen on its own.
+    let r = findings_of(vec![b1001(TIME, "0x00000050")]);
+    assert_eq!((r.findings[0].count, r.findings[0].severity), (1, Severity::Critical));
+}
+
+#[test]
+fn incidents_do_not_depend_on_the_input_order() {
+    let base = vec![k41("2026-12-24T16:00:00Z", "0", "0"), e6008("2026-12-24T16:00:05Z"), b1001("2026-12-24T17:00:00Z", "0x0000001e"), k41("2026-12-24T16:59:58Z", "30", "0"), e6008("2026-12-24T16:59:59Z")];
+    let expect = findings_of(base.clone());
+    let mut rev = base.clone();
+    rev.reverse();
+    assert_eq!(findings_of(rev), expect);
+    let mut rot = base;
+    rot.rotate_left(2);
+    assert_eq!(findings_of(rot), expect);
+    assert_eq!(expect.findings.iter().map(|f| f.count).sum::<u32>(), 2);
+}
+
+#[test]
+fn app_names_group_without_case() {
+    let a = app_event("Application Error", 1000, "<EventData><Data>Tool.exe</Data></EventData>");
+    let b = app_event("Application Error", 1000, "<EventData><Data>tool.EXE</Data></EventData>");
+    let r = Report::build(vec![report(Channel::Application, raw(vec![a, b]), NOW, DAYS)], NOW);
+    assert_eq!(r.findings.len(), 1);
+    assert_eq!(r.findings[0].text, "tool.exe crashed twice");
+}
+
+/// Rule 58: NTFS events take the event's level; a warning stays a warning.
+#[test]
+fn ntfs_severity_follows_the_level() {
+    let o = |level| observe(&decode(&event("Microsoft-Windows-Ntfs", "", 140, level, TIME, "<EventData><Data Name='DriveName'>E:</Data></EventData>")).unwrap()).unwrap().severity;
+    assert_eq!(o(3), Some(Severity::Warning));
+    assert_eq!(o(2), Some(Severity::Error));
+    assert_eq!(o(1), Some(Severity::Critical));
+}
+
+#[test]
+fn per_user_service_instances_group_by_base_name_as_information() {
+    let x = |name: &str| event("Service Control Manager", "", 7031, 2, TIME, &format!("<EventData><Data Name='param1'>{name}</Data></EventData>"));
+    let r = findings_of(vec![x("Sync Host_1a2b3c"), x("Sync Host_4d5e6f7")]);
+    assert_eq!(r.findings.len(), 1);
+    let f = &r.findings[0];
+    assert_eq!((f.subject.as_str(), f.count, f.severity), ("Sync Host (per-user)", 2, Severity::Info));
+    assert_eq!(f.text, "An instance of the per-user service \u{201c}Sync Host\u{201d} stopped unexpectedly twice");
+    assert_eq!(per_user_base("Name_12"), None, "too short to be a session suffix");
+    assert_eq!(per_user_base("Name_xyz1"), None);
+    assert_eq!(per_user_base("_1a2b"), None);
+    // A service that is not per-user stays a warning.
+    assert_eq!(findings_of(vec![x("Print Spooler")]).findings[0].severity, Severity::Warning);
 }
 
 #[test]
 fn other_events_are_looked_at_and_left_out() {
-    let others = vec![
-        event("disk", "", 8, 2, TIME, ""),
-        event("Some-Vendor-Driver", "", 7, 2, TIME, ""),
-        event("Application Hang", "", 1002, 2, TIME, ""),
-        event("Microsoft-Windows-Kernel-Power", "", 42, 4, TIME, ""),
-        event("Service Control Manager", "", 7036, 4, TIME, ""),
-    ];
+    let others = vec![event("disk", "", 8, 2, TIME, ""), event("Some-Vendor-Driver", "", 7, 2, TIME, ""), app_event("Application Hang", 1002, ""), event("Microsoft-Windows-Kernel-Power", "", 42, 4, TIME, ""), event("Service Control Manager", "", 7036, 4, TIME, "")];
     let n = others.len() as u32;
     let rep = report(Channel::System, raw(others), NOW, DAYS);
     assert!(rep.observations.is_empty());
-    assert_eq!(rep.examined, n);
-    assert_eq!(rep.skipped, 0);
-    assert_eq!(rep.state, SourceState::Readable);
+    assert_eq!((rep.examined, rep.skipped, rep.state), (n, 0, SourceState::Readable));
 }
 
 #[test]
 fn a_critical_event_raises_the_severity() {
-    let e = decode(&event("disk", "", 51, 1, TIME, "<EventData><Data>\\Device\\Harddisk0\\DR0</Data></EventData>")).unwrap();
-    assert_eq!(observe(&e).unwrap().severity, Some(Severity::Critical));
-    let e = decode(&event("disk", "", 51, 3, TIME, "<EventData><Data>\\Device\\Harddisk0\\DR0</Data></EventData>")).unwrap();
-    assert_eq!(observe(&e).unwrap().severity, None);
+    let sev = |level| observe(&decode(&event("disk", "", 51, level, TIME, "<EventData><Data>\\Device\\Harddisk0\\DR0</Data></EventData>")).unwrap()).unwrap().severity;
+    assert_eq!(sev(1), Some(Severity::Critical));
+    assert_eq!(sev(3), None);
 }
 
 #[test]
 fn subjects_without_their_data_fall_back() {
-    let e = decode(&event("disk", "", 7, 2, TIME, "<EventData><Data>\\Device\\HarddiskVolume2</Data></EventData>")).unwrap();
-    let o = observe(&e).unwrap();
+    let o = observe(&decode(&event("disk", "", 7, 2, TIME, "<EventData><Data>\\Device\\HarddiskVolume2</Data></EventData>")).unwrap()).unwrap();
     assert_eq!(o.subject, "", "a volume is not a disk number");
-    assert_eq!(o.rule.text(&o.subject, 2), "A disk reported 2 bad blocks");
-    let e = decode(&event("BugCheck", "", 1001, 2, TIME, "<EventData><Data>not a code</Data></EventData>")).unwrap();
-    assert_eq!(observe(&e).unwrap().subject, "");
-    let e = decode(&event("Service Control Manager", "", 7034, 2, TIME, "")).unwrap();
-    assert_eq!(observe(&e).unwrap().rule.text("", 3), "The service \u{201c}?\u{201d} stopped unexpectedly 3 times");
+    assert_eq!(o.rule.text(&o.subject, 2), "A disk reported a bad block twice");
+    let r = findings_of(vec![b1001(TIME, "not a code")]);
+    assert_eq!(r.findings[0].subject, "blue screen");
+    assert_eq!(r.findings[0].text, "Windows stopped with a blue screen and restarted once");
+    assert_eq!(SERVICE_CRASH.text("", 3), "The service \u{201c}?\u{201d} stopped unexpectedly 3 times");
 }
 
 #[test]
@@ -158,6 +285,48 @@ fn user_data_leaves_are_kept_by_their_element_name() {
     let x = event("Microsoft-Windows-WHEA-Logger", "", 47, 3, TIME, "<UserData><Info xmlns='x'><ErrorSource>2</ErrorSource><Nested><Leaf>v</Leaf></Nested><Empty/></Info></UserData>");
     let e = decode(&x).unwrap();
     assert_eq!(e.data, vec![(Some("ErrorSource".into()), "2".into()), (Some("Leaf".into()), "v".into()), (Some("Empty".into()), String::new())]);
+}
+
+/// Rule 58: System fields count only at Event/System.
+#[test]
+fn system_fields_count_only_at_their_place() {
+    // A System block inside UserData or EventData changes nothing.
+    let x = event("Application Error", "", 1000, 2, TIME, "<UserData><System><Provider Name='disk'/><EventID>7</EventID><Channel>System</Channel></System></UserData>");
+    let e = decode(&x).unwrap();
+    assert_eq!((e.provider.as_str(), e.id), ("Application Error", 1000));
+    let x = event("Application Error", "", 1000, 2, TIME, "<EventData><Data><System><EventID>7</EventID></System></Data></EventData>");
+    assert_eq!(decode(&x).unwrap().id, 1000);
+    // A comment inside the id does not cut it: the text around it is one value.
+    let x = event("Service Control Manager", "", 7031, 2, TIME, "").replace(">7031<", ">70<!-- -->31<");
+    assert_eq!(decode(&x).unwrap().id, 7031);
+    // A Data that nests keeps all its text.
+    let x = event("disk", "", 7, 2, TIME, "<EventData><Data Name='a'>\\Device\\<b>Harddisk5</b>\\DR5</Data></EventData>");
+    assert_eq!(decode(&x).unwrap().data, vec![(Some("a".into()), "\\Device\\Harddisk5\\DR5".into())]);
+}
+
+/// Rule 58: a System field twice, or one that is not a number or date, skips the event.
+#[test]
+fn duplicate_or_malformed_system_fields_skip_the_event() {
+    let good = disk7(TIME, "\\Device\\Harddisk0\\DR0");
+    let bad = [
+        (good.replace("<Version>", "<EventID>11</EventID><Version>"), DecodeError::Duplicate),
+        (good.replace("<Version>", "<Provider Name='Ntfs'/><Version>"), DecodeError::Duplicate),
+        (good.replace("<Version>", "<TimeCreated SystemTime='2026-12-20T00:00:00Z'/><Version>"), DecodeError::Duplicate),
+        (good.replace("<Version>", "<Level>1</Level><Version>"), DecodeError::Duplicate),
+        (good.replace("<Level>2</Level>", "<Level>high</Level>"), DecodeError::BadField),
+        (good.replace("<Level>2</Level>", "<Level/>"), DecodeError::BadField),
+        (good.replace("<EventRecordID>4242</EventRecordID>", "<EventRecordID>-1</EventRecordID>"), DecodeError::BadField),
+        (good.replace(TIME, "yesterday"), DecodeError::BadField),
+        (good.replace("<EventID Qualifiers='49156'>7</EventID>", "<EventID>seven</EventID>"), DecodeError::BadField),
+        (good.replace("<EventID Qualifiers='49156'>7</EventID>", "<EventID>99999999999</EventID>"), DecodeError::BadField),
+        (good.replace("<EventID Qualifiers='49156'>7</EventID>", ""), DecodeError::NoId),
+        (good.replace("<Event xmlns", "<Other xmlns").replace("</Event>", "</Other>"), DecodeError::NotEvent),
+    ];
+    for (x, want) in bad {
+        assert_eq!(decode(&x), Err(want), "{x}");
+    }
+    let rep = report(Channel::System, raw(vec![good.replace("<Version>", "<EventID>11</EventID><Version>")]), NOW, DAYS);
+    assert_eq!((rep.skipped, rep.observations.len()), (1, 0));
 }
 
 #[test]
@@ -174,62 +343,106 @@ fn values_are_capped_and_entities_decoded() {
 #[test]
 fn broken_events_are_skipped_and_counted() {
     let good = disk7(TIME, "\\Device\\Harddisk0\\DR0");
-    let broken = vec![
-        String::new(),
-        "not xml".into(),
-        good[..good.len() / 2].to_string(),
-        event("", "", 7, 2, TIME, ""),
-        event("disk", "", 7, 2, "yesterday", ""),
-        good.replace("<EventID Qualifiers='49156'>7</EventID>", "<EventID>seven</EventID>"),
-        good.replace("<EventID Qualifiers='49156'>7</EventID>", "<EventID>99999999999</EventID>"),
-        "<Event><System><Provider Name='disk'/></System>".into(),
-        "x".repeat(xml::MAX_INPUT + 1),
-    ];
+    let broken = vec![String::new(), "not xml".into(), good[..good.len() / 2].to_string(), event("", "", 7, 2, TIME, ""), "<Event><System><Provider Name='disk'/></System>".into(), "<Event><System><Provider Name='disk'/></System></Event>".into(), "x".repeat(xml::MAX_INPUT + 1)];
     let n = broken.len() as u32;
     let mut events = broken;
     events.push(good);
     let rep = report(Channel::System, Ok(Raw { events, unrendered: 2, capped: false }), NOW, DAYS);
-    assert_eq!(rep.skipped, n + 2);
-    assert_eq!(rep.examined, n + 3);
-    assert_eq!(rep.observations.len(), 1);
+    assert_eq!((rep.skipped, rep.examined, rep.observations.len()), (n + 2, n + 3, 1));
     assert_eq!(rep.state, SourceState::Readable);
 }
 
 #[test]
 fn every_cut_of_an_event_is_handled() {
-    let x = event("Application Error", "", 1000, 2, TIME, "<EventData><Data Name='AppName'>tööl.exe</Data><Data Name='AppPath'>C:\\Users\\alex\\tööl.exe</Data></EventData>");
+    let x = app_event("Application Error", 1000, "<EventData><Data Name='AppName'>tööl.exe</Data><Data Name='AppPath'>C:\\Users\\alex\\tööl.exe</Data></EventData>");
     for end in (0..x.len()).filter(|e| x.is_char_boundary(*e)) {
-        if let Ok(e) = decode(&x[..end]) {
-            let _ = observe(&e);
-        }
+        let rep = report(Channel::Application, raw(vec![x[..end].to_string()]), NOW, DAYS);
+        // A cut event is skipped; the only cut that still decodes is one that loses nothing the
+        // decoder needs, and that is the whole event.
+        assert!(rep.observations.is_empty() || end == x.len(), "cut at {end}");
     }
-    assert!(decode(&x).is_ok());
+    assert_eq!(observations(&x).len(), 1);
 }
 
+/// Hostile XML: no panic and no finding.
 #[test]
-fn hostile_xml_does_not_panic() {
+fn hostile_xml_gives_no_finding() {
     let deep = format!("{}{}", "<a>".repeat(10_000), "</a>".repeat(10_000));
-    let wide = format!("<Event><System><Provider Name='disk'/><EventID>7</EventID><TimeCreated SystemTime='{TIME}'/></System><EventData>{}</EventData></Event>", "<Data>&#x10FFFF;&#0;&#xD800;</Data>".repeat(3000));
+    let wide = format!("<Event><System><Provider Name='disk'/><EventID>7</EventID><TimeCreated SystemTime='{TIME}'/><Channel>System</Channel></System><EventData>{}</EventData></Event>", "<Data>&#x10FFFF;&#0;&#xD800;</Data>".repeat(3000));
     let attrs = format!("<Event {}/>", (0..10_000).map(|i| format!("a{i}='1'")).collect::<Vec<_>>().join(" "));
-    for x in [deep, wide, attrs, "<".repeat(100_000), "&".repeat(100_000), "<Event><![CDATA[".into(), "\u{0}\u{FFFF}<\u{0}>".into()] {
-        let _ = decode(&x);
-    }
+    let nested_event = format!("<Event><EventData><Data>{}</Data></EventData></Event>", disk7(TIME, "\\Device\\Harddisk0\\DR0"));
+    let xs: Vec<String> = vec![deep, wide, attrs, "<".repeat(100_000), "&".repeat(100_000), "<Event><![CDATA[".into(), "\u{0}\u{FFFF}<\u{0}>".into(), nested_event];
+    let n = xs.len() as u32;
+    let rep = report(Channel::System, raw(xs), NOW, DAYS);
+    assert!(rep.observations.is_empty(), "{:?}", rep.observations);
+    assert_eq!(rep.skipped, n);
 }
 
 #[test]
 fn events_older_than_the_range_are_left_out() {
-    let old = disk7("2026-12-01T00:00:00Z", "\\Device\\Harddisk0\\DR0");
-    let rep = report(Channel::System, raw(vec![old]), NOW, DAYS);
+    let rep = report(Channel::System, raw(vec![disk7("2026-12-01T00:00:00Z", "\\Device\\Harddisk0\\DR0")]), NOW, DAYS);
     assert!(rep.observations.is_empty());
     assert_eq!(rep.skipped, 0);
 }
 
+/// A fake system call: answers from a list, then the end; or an error at a given call.
+struct Fake {
+    events: Vec<Option<String>>,
+    error_at: Option<(usize, u32)>,
+    calls: usize,
+}
+
+impl Fetch for Fake {
+    fn next(&mut self, want: usize) -> Result<Batch, u32> {
+        self.calls += 1;
+        if let Some((at, code)) = self.error_at {
+            if self.calls == at {
+                return Err(code);
+            }
+        }
+        if self.events.is_empty() {
+            return Ok(Batch::End);
+        }
+        let n = want.min(self.events.len());
+        Ok(Batch::Events(self.events.drain(..n).collect()))
+    }
+}
+
+fn fake(n: usize) -> Fake {
+    Fake { events: (0..n).map(|i| if i == 1 { None } else { Some(format!("e{i}")) }).collect(), error_at: None, calls: 0 }
+}
+
+/// Rule 58: the read stops at the cap and says so only when events are left.
 #[test]
-fn a_capped_read_says_so() {
+fn the_read_loop_keeps_to_the_cap() {
+    let r = read_loop(&mut fake(10), 100).unwrap();
+    assert_eq!((r.events.len(), r.unrendered, r.capped), (9, 1, false));
+    let r = read_loop(&mut fake(200), 100).unwrap();
+    assert_eq!((r.events.len() as u32 + r.unrendered, r.capped), (100, true), "stopped at the cap with events left");
+    let r = read_loop(&mut fake(100), 100).unwrap();
+    assert_eq!((r.events.len() as u32 + r.unrendered, r.capped), (100, false), "exactly the cap, nothing left: complete");
+    let r = read_loop(&mut fake(0), 100).unwrap();
+    assert_eq!((r.events.len(), r.capped), (0, false));
+}
+
+#[test]
+fn the_read_loop_fails_with_the_error_and_the_count_before_it() {
+    let mut f = fake(200);
+    f.error_at = Some((2, ERROR_TIMEOUT));
+    let e = read_loop(&mut f, 1000).unwrap_err();
+    assert_eq!(e, ReadError { code: ERROR_TIMEOUT, after: BATCH as u32 });
+    assert_eq!(report(Channel::System, Err(e), NOW, DAYS).state.text(), "not readable: no answer from the Event Log service, after 64 events had been read");
+    let mut f = fake(5);
+    f.error_at = Some((1, ERROR_ACCESS_DENIED));
+    assert_eq!(read_loop(&mut f, 1000).unwrap_err(), ReadError { code: ERROR_ACCESS_DENIED, after: 0 });
+}
+
+#[test]
+fn a_capped_read_is_read_in_part() {
     let rep = report(Channel::Application, Ok(Raw { events: vec![], unrendered: 0, capped: true }), NOW, DAYS);
-    assert!(rep.capped);
     let r = Report::build(vec![rep], NOW);
-    assert!(r.sources[0].capped);
+    assert!(r.sources[0].capped && r.sources[0].partial());
+    assert_ne!(r.summary(), "No problems found in the sources read");
 }
 
 #[test]
@@ -237,16 +450,15 @@ fn an_unreadable_channel_is_not_readable_with_the_reason_never_empty() {
     let cases = [
         (ReadError { code: ERROR_ACCESS_DENIED, after: 0 }, "not readable: access denied (this account may not read this log)"),
         (ReadError { code: ERROR_EVT_CHANNEL_NOT_FOUND, after: 0 }, "not readable: this log does not exist on this PC"),
+        (ReadError { code: ERROR_TIMEOUT, after: 0 }, "not readable: no answer from the Event Log service"),
         (ReadError { code: 1234, after: 0 }, "not readable: Windows error 1234"),
-        (ReadError { code: 15011, after: 64 }, "not readable: Windows error 15011, after 64 events had been read"),
         (ReadError { code: 15011, after: 1 }, "not readable: Windows error 15011, after 1 event had been read"),
     ];
     for (err, text) in cases {
         let rep = report(Channel::System, Err(err), NOW, DAYS);
         assert_eq!(rep.state.text(), text);
         let r = Report::build(vec![rep], NOW);
-        assert!(r.findings.is_empty());
-        assert!(!r.all_read());
+        assert!(r.findings.is_empty() && !r.complete());
         assert_ne!(r.summary(), "No problems found in the sources read");
     }
 }
@@ -257,12 +469,14 @@ fn every_row_names_a_rule_of_this_source() {
         let rules: Vec<&Rule> = match row.pick {
             Pick::One(r) => vec![r],
             Pick::ByLevel { error, corrected } => vec![error, corrected],
+            Pick::Restart(_) => vec![&UNEXPECTED_RESTART],
         };
         for r in rules {
             assert_eq!(r.testing_rule, 58);
             assert!(r.id.starts_with("F-"));
-            assert!(!r.text("Disk 0", 2).is_empty());
+            assert!(r.text("Disk 0", 2).ends_with("twice"), "a count is said as times: {}", r.text("Disk 0", 2));
         }
+        assert!(!row.provider.contains("  ") && row.provider.trim() == row.provider);
     }
 }
 

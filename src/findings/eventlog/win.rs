@@ -1,13 +1,11 @@
 //! The system call of the Event Log source: one query on one channel, newest first, each event
-//! rendered as XML. Nothing here decides anything; [`super::report`] does (#244).
+//! rendered as XML, a batch at a time behind [`super::Fetch`]. Nothing here decides anything:
+//! [`super::read_loop`] keeps to the cap and [`super::report`] decides the rest (#244).
 
-use super::{xml::MAX_INPUT, Channel, Raw, ReadError};
+use super::{xml::MAX_INPUT, Batch, Fetch, Raw, ReadError, BATCH, NEXT_TIMEOUT_MS};
 use windows::core::HSTRING;
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS};
 use windows::Win32::System::EventLog::{EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection, EvtRender, EvtRenderEventXml, EVT_HANDLE};
-
-/// Events fetched per `EvtNext` call.
-const BATCH: usize = 64;
 
 /// Closes an event log handle when dropped.
 struct Handle(EVT_HANDLE);
@@ -32,49 +30,39 @@ fn code(e: &windows::core::Error) -> u32 {
     }
 }
 
-/// Reads at most `max` events of `channel` matching `query`, newest first.
-pub fn read(channel: Channel, query: &str, max: u32) -> Result<Raw, ReadError> {
-    let path = HSTRING::from(channel.path());
+/// An open query.
+struct Query {
+    results: Handle,
+    buf: Vec<u16>,
+}
+
+impl Fetch for Query {
+    fn next(&mut self, want: usize) -> Result<Batch, u32> {
+        let want = want.clamp(1, BATCH);
+        let mut handles = [0isize; BATCH];
+        let mut returned = 0u32;
+        // SAFETY: `handles` has room for `want` handles; each returned one is closed below. The
+        // call waits at most NEXT_TIMEOUT_MS and then fails with ERROR_TIMEOUT.
+        if let Err(e) = unsafe { EvtNext(self.results.0, &mut handles[..want], NEXT_TIMEOUT_MS, 0, &mut returned) } {
+            let c = code(&e);
+            return if c == ERROR_NO_MORE_ITEMS.0 { Ok(Batch::End) } else { Err(c) };
+        }
+        let got = (returned as usize).min(want);
+        let owned: Vec<Handle> = handles[..got].iter().map(|h| Handle(EVT_HANDLE(*h))).collect();
+        Ok(Batch::Events(owned.iter().map(|h| render(h.0, &mut self.buf)).collect()))
+    }
+}
+
+/// Reads at most `max` events of the channel at `path` matching `query`, newest first.
+pub fn read(path: &str, query: &str, max: u32) -> Result<Raw, ReadError> {
+    let path = HSTRING::from(path);
     let q = HSTRING::from(query);
     // SAFETY: both strings outlive the call; the returned handle is owned by `Handle`.
     let results = match unsafe { EvtQuery(None, &path, &q, EvtQueryChannelPath.0 | EvtQueryReverseDirection.0) } {
         Ok(h) => Handle(h),
         Err(e) => return Err(ReadError { code: code(&e), after: 0 }),
     };
-    let mut raw = Raw { events: Vec::new(), unrendered: 0, capped: false };
-    let mut buf: Vec<u16> = vec![0; 8 * 1024];
-    let mut seen: u32 = 0;
-    loop {
-        if seen >= max {
-            raw.capped = true;
-            break;
-        }
-        let want = BATCH.min((max - seen) as usize);
-        let mut handles = [0isize; BATCH];
-        let mut returned = 0u32;
-        // SAFETY: `handles` has room for `want` handles; each returned one is closed below.
-        let next = unsafe { EvtNext(results.0, &mut handles[..want], u32::MAX, 0, &mut returned) };
-        if let Err(e) = next {
-            let c = code(&e);
-            if c == ERROR_NO_MORE_ITEMS.0 {
-                break;
-            }
-            return Err(ReadError { code: c, after: seen });
-        }
-        let got = (returned as usize).min(want);
-        let owned: Vec<Handle> = handles[..got].iter().map(|h| Handle(EVT_HANDLE(*h))).collect();
-        for h in &owned {
-            seen += 1;
-            match render(h.0, &mut buf) {
-                Some(x) => raw.events.push(x),
-                None => raw.unrendered += 1,
-            }
-        }
-        if got == 0 {
-            break;
-        }
-    }
-    Ok(raw)
+    super::read_loop(&mut Query { results, buf: vec![0; 8 * 1024] }, max)
 }
 
 /// The event's XML, or `None` when it cannot be rendered or is larger than the decoder takes.
@@ -104,33 +92,26 @@ fn render(event: EVT_HANDLE, buf: &mut Vec<u16>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::findings::eventlog::{decode, query, Channel, ERROR_EVT_CHANNEL_NOT_FOUND};
 
-    /// The real call on this PC: it either reads or says why not, and every event it returns is
-    /// XML the decoder takes. Nothing it returns is printed or kept.
+    /// The real call reads both channels as the user running the tests (a normal user can read
+    /// them; the CI runner can), and every event it returns decodes. Nothing it returns is printed
+    /// or kept.
     #[test]
-    fn the_live_read_decodes_or_says_why_not() {
+    fn the_live_read_reads_both_channels_and_every_event_decodes() {
         for ch in Channel::ALL {
-            match read(ch, &super::super::query(1), 50) {
-                Ok(raw) => {
-                    assert!(raw.events.len() <= 50);
-                    let bad = raw.events.iter().filter(|x| super::super::decode(x).is_err()).count();
-                    assert_eq!(bad, 0, "{} of the live events of {} did not decode", bad, ch.path());
-                }
-                Err(e) => assert!(!super::super::reason(e).is_empty()),
-            }
+            let raw = read(ch.path(), &query(1), 50).unwrap_or_else(|e| panic!("{} could not be read: {}", ch.path(), super::super::reason(e)));
+            assert!(raw.events.len() <= 50);
+            let bad = raw.events.iter().filter(|x| decode(x).is_err()).count();
+            assert_eq!(bad, 0, "{bad} of the live events of {} did not decode", ch.path());
         }
     }
 
+    /// A channel that does not exist fails with ERROR_EVT_CHANNEL_NOT_FOUND, which the report
+    /// turns into "this log does not exist on this PC".
     #[test]
-    fn a_channel_that_does_not_exist_is_an_error_with_a_reason() {
-        // Not a channel: the call fails and the report says so.
-        let path = HSTRING::from("TMOP-Test-No-Such-Channel");
-        let q = HSTRING::from("*");
-        // SAFETY: as in `read`.
-        let r = unsafe { EvtQuery(None, &path, &q, EvtQueryChannelPath.0) };
-        match r {
-            Ok(h) => drop(Handle(h)),
-            Err(e) => assert_eq!(code(&e), super::super::ERROR_EVT_CHANNEL_NOT_FOUND),
-        }
+    fn a_channel_that_does_not_exist_is_not_found() {
+        let e = read("TMOP-Test-No-Such-Channel", "*", 10).expect_err("no such channel");
+        assert_eq!(e, ReadError { code: ERROR_EVT_CHANNEL_NOT_FOUND, after: 0 });
     }
 }
