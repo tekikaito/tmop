@@ -362,6 +362,14 @@ the PC.
   is reported the same way and ends with exit code 2.
 - `tmop --dump` prints two samples of CPU, memory, disk, network, GPU and the biggest processes
   and exits. On Windows it prints into the console it was started from.
+- `tmop --dump --json` prints the same facts as one JSON document (system, CPU, memory, disks,
+  graphics, network, the health verdict and the biggest processes) and exits. `--json-level=`
+  chooses what it contains: `numbers` (measurements only, no names), `names` (the default: adds
+  program and drive names, with your user name, computer name and serial numbers replaced by
+  `<user>`, `<computer>` and `<serial>`) or `paths` (adds the full paths of programs as they are).
+  A value TMOP could not read is `{"reading": "not readable", "value": null}`, never 0. The
+  document has a `version` field; the shape is described at the top of `src/snapshot.rs`.
+  Command lines and window titles are never included, and nothing is sent anywhere.
 - `tmop --opaque` switches the see-through background off: on Windows in a running TMOP,
   otherwise in a new, opaque window (see [See-through background](#see-through-background)).
 - `tmop --page=<id>`, `--record[=<folder>]`, `--record-seconds=<s>`, `--bench=<ids>`,

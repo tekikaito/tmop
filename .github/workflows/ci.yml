@@ -280,7 +280,8 @@ jobs:
           packaging/linux/test-install.sh "$RUNNER_TEMP/dist"
           # package.sh also built the .deb and .rpm (nfpm).
           dpkg-deb --info "$RUNNER_TEMP/dist/TMOP-v0.0.0-ci-linux-x64.deb"
-          dpkg-deb --contents "$RUNNER_TEMP/dist/TMOP-v0.0.0-ci-linux-x64.deb" | grep -q ' ./usr/bin/tmop$'
+          # grep reads all of its input (no -q): closing the pipe early makes tar report a broken pipe.
+          dpkg-deb --contents "$RUNNER_TEMP/dist/TMOP-v0.0.0-ci-linux-x64.deb" | grep ' ./usr/bin/tmop$' > /dev/null
           test -s "$RUNNER_TEMP/dist/TMOP-v0.0.0-ci-linux-x64.rpm"
           (cd "$RUNNER_TEMP/dist" && sha256sum -c --quiet TMOP-v0.0.0-ci-linux-x64.deb.sha256 TMOP-v0.0.0-ci-linux-x64.rpm.sha256)
 

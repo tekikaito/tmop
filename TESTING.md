@@ -308,6 +308,26 @@ text in the same commit.
 cargo test --locked --lib -- metrics::reading dump:: pro::recorder pro::power alerts:: ui::processes::props   # the readings
 ```
 
+## The JSON snapshot (#340)
+
+`TMOP --dump --json` prints `src/snapshot.rs`'s `Document`, a pure function (`build`) of one
+sample, its processes, a privacy level and an `Identity` (user name, profile folder, computer
+name, serial numbers). Rules 79-82, written out at the top of that file: a value without a reading
+is `{"reading": "not readable", "value": null}`, never 0 (79); three levels, `numbers`, `names`
+and `paths`, none with a command line, a window title or a process's account (80); `redact`
+replaces the profile folder, the user and computer names and serials by fixed placeholders, whole
+words only, and a common-word or short name only as a whole path component (81); `version` is 1
+and a new section is an optional field (82). The tests build the document from made-up input:
+a golden list of every field path, the same shape at every level, a sample without readings
+where every figure is "not readable", the leaks of each level, and `redact` on user names in
+paths, letter case, common words, UNC paths and serials. `tests/dump_json.rs` runs the built
+program with `--dump --json` and parses its output, on every CI system.
+
+```sh
+cargo test --locked --lib snapshot::
+cargo test --locked --test dump_json
+```
+
 ## What the pages decide
 
 A page's drawing code also decides what is shown: which text for a state, which columns, which

@@ -66,6 +66,18 @@ fn dump(out: &mut dyn Write) -> io::Result<()> {
     tmop::dump::report(out, &s, &mut procs, tmop::platform::OS, &tmop::metrics::SOURCES, &power)
 }
 
+/// Writes the machine-readable snapshot (#340) of two samples, as `dump` takes them.
+fn json_dump(out: &mut dyn Write, level: tmop::snapshot::Privacy) -> io::Result<()> {
+    tmop::metrics::set_gpu_detail(true);
+    tmop::metrics::drive_temp::set_wanted(true);
+    let mut c = Collector::new();
+    let _ = c.collect();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let (s, procs) = c.collect();
+    let doc = tmop::snapshot::build(&s, &procs, tmop::platform::OS, level, &tmop::snapshot::Identity::current());
+    tmop::snapshot::write_json(out, &doc)
+}
+
 #[cfg(all(windows, feature = "screensaver"))]
 mod scr {
     use eframe::egui;
@@ -277,6 +289,19 @@ fn main() -> eframe::Result<()> {
     }
     if args.iter().any(|a| a == "--engine-relay-stop") {
         std::process::exit(engine_relay_stop());
+    }
+    // `--json` / `--json-level` (#340): the facts of `--dump` as one JSON document.
+    match tmop::snapshot::parse_args(&args) {
+        Ok(Some(level)) => {
+            tmop::cli::attach_console();
+            std::process::exit(run_output(|out| json_dump(out, level)));
+        }
+        Ok(None) => {}
+        Err(e) => {
+            tmop::cli::attach_console();
+            let _ = io::stderr().write_all(e.as_bytes());
+            std::process::exit(2);
+        }
     }
     if args.iter().any(|a| a == "--dump") {
         tmop::cli::attach_console();
