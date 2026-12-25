@@ -6,6 +6,7 @@ pub mod docker;
 pub mod dump;
 pub mod engine;
 pub mod fonts;
+pub mod history;
 pub mod icon;
 pub mod launch;
 pub mod lowpower;

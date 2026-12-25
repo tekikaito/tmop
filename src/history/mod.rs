@@ -1,0 +1,622 @@
+//! History over days (#338): one compact row per minute on disk, so "since yesterday" can be
+//! answered.
+//!
+//! The sampler's samples are summed up per minute ([`Aggregator`], on the sampler thread, no
+//! disk access) and the finished rows go over a channel to a writer thread ([`store`]), which
+//! appends them to a day file in `history` under [`crate::platform::data_dir`]. The format is a
+//! plain line format, described in [`format`]. [`read_range`] reads the rows of a time range,
+//! also while TMOP writes. Nothing leaves the PC.
+//!
+//! The rules (the numbered list of TESTING.md, as "history rules"):
+//!
+//! * **H1, a row says only what was read.** A figure no sample of the minute had is no reading
+//!   in the row (an empty field), never 0; an average is over the samples that had it. A process
+//!   is named by its name alone, never its command line, and only with a figure.
+//! * **H2, damage stays local.** A line cut short, changed on disk, not UTF-8, too long, of
+//!   another version or with a figure that is not a finite number is skipped, and so is a file
+//!   that does not read: never a panic, never an error for the whole history.
+//! * **H3, the history stays small.** A day file older than the days to keep is deleted;
+//!   whatever its age, the files never take more than [`MAX_TOTAL`] together (the oldest go
+//!   first) and a day file never more than [`MAX_FILE`] (no row is appended past it).
+//! * **H4, one writer.** Only the TMOP that holds the exclusive lock on `history/writer.lock`
+//!   writes or deletes old files; another TMOP (a second start, a test instance) writes nothing
+//!   and tries again later, so it takes over when the first one closes. Any TMOP may read.
+
+pub mod format;
+pub mod store;
+
+#[cfg(test)]
+mod props;
+
+use crate::metrics::Snapshot;
+use crate::process::ProcessRow;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+pub use store::{read_range, read_range_in, Handle, Status};
+
+/// The length of one row's interval.
+pub const ROW_SECS: i64 = 60;
+/// The most the history's files may take together (rule H3).
+pub const MAX_TOTAL: u64 = 64 * 1024 * 1024;
+/// The most one day file may take (rule H3): room for a whole day of lines twenty times the
+/// typical one.
+pub const MAX_FILE: u64 = 8 * 1024 * 1024;
+/// Days kept when the settings say nothing.
+pub const DEFAULT_KEEP_DAYS: u32 = 14;
+/// The range [`Config::keep_days`] is held to.
+pub const KEEP_DAYS_RANGE: std::ops::RangeInclusive<u32> = 1..=365;
+
+/// `history` in [`crate::platform::data_dir`] (Windows: `%LOCALAPPDATA%\TMOP\history`).
+pub fn default_dir() -> PathBuf {
+    crate::platform::data_dir().join("history")
+}
+
+/// One minute of readings. Every figure is `None` where no sample of the interval had it (rule
+/// H1). Serializes to JSON with `null` for no reading.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Row {
+    /// Start of the interval, seconds since 1970 (UTC); a multiple of [`ROW_SECS`] when TMOP wrote it.
+    pub start: i64,
+    /// Length of the interval in seconds.
+    pub span_secs: u32,
+    /// Samples the row was made from.
+    pub samples: u32,
+    /// CPU busy share (%), the average and the peak of the samples.
+    pub cpu_avg_pct: Option<f32>,
+    pub cpu_max_pct: Option<f32>,
+    /// Memory in use (bytes), average and peak, and the memory size.
+    pub mem_used_avg: Option<u64>,
+    pub mem_used_max: Option<u64>,
+    pub mem_total: Option<u64>,
+    /// The hottest reading of the CPU, a GPU core and the board (°C), its peak.
+    pub temp_max_c: Option<f32>,
+    /// The CPU's and the hottest GPU core's temperature (°C), peaks.
+    pub cpu_temp_max_c: Option<f32>,
+    pub gpu_temp_max_c: Option<f32>,
+    /// The process with the highest average CPU share over the interval.
+    pub top_cpu: Option<TopCpu>,
+    /// The process with the highest private working set in the interval.
+    pub top_mem: Option<TopMem>,
+    /// The physical disks, in the order the system lists them.
+    pub disks: Vec<DiskRow>,
+}
+
+/// The busiest process by CPU in a row: its name only.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TopCpu {
+    pub name: String,
+    /// Its CPU share (%) averaged over the row's samples (a sample without it counts as idle).
+    pub avg_pct: f32,
+}
+
+/// The largest process by memory in a row: its name only.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TopMem {
+    pub name: String,
+    /// Its highest private working set in the interval (bytes).
+    pub max_bytes: u64,
+}
+
+/// One physical disk in a row.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct DiskRow {
+    /// The system's id for it (Windows: the disk number; Linux: the device name).
+    pub id: String,
+    /// As the pages name it ("Disk 0 (C:)").
+    pub title: String,
+    /// Active time (%), average and peak.
+    pub active_avg_pct: Option<f32>,
+    pub active_max_pct: Option<f32>,
+    /// Read and write rates (bytes/s), averages.
+    pub read_avg_bps: Option<f64>,
+    pub write_avg_bps: Option<f64>,
+    /// The drive's own temperature (°C), peak.
+    pub temp_max_c: Option<f32>,
+}
+
+/// What the settings say about the history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub enabled: bool,
+    pub keep_days: u32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { enabled: true, keep_days: DEFAULT_KEEP_DAYS }
+    }
+}
+
+impl Config {
+    /// From the settings, the days held to [`KEEP_DAYS_RANGE`].
+    pub fn from_settings(s: &crate::settings::History) -> Self {
+        Self { enabled: s.enabled, keep_days: s.keep_days.clamp(*KEEP_DAYS_RANGE.start(), *KEEP_DAYS_RANGE.end()) }
+    }
+}
+
+// ----- days ---------------------------------------------------------------------------------
+
+/// A day as days since 1970-01-01 (UTC).
+pub type Day = i64;
+
+/// The UTC day of `unix` seconds.
+pub fn day_of(unix: i64) -> Day {
+    unix.div_euclid(86_400)
+}
+
+/// The civil date of a day (proleptic Gregorian, any day an `i64` holds without overflow in
+/// the years TMOP sees). Howard Hinnant's `civil_from_days`.
+pub fn civil(day: Day) -> (i64, u32, u32) {
+    let z = day + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+/// The day of a civil date; `None` for a month or day out of range.
+pub fn day_from_civil(y: i64, m: u32, d: u32) -> Option<Day> {
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = i64::from(if m > 2 { m - 3 } else { m + 9 });
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let day = era * 146_097 + doe - 719_468;
+    // 31 February and the like: the date must come back as given.
+    (civil(day) == (if m <= 2 { y + 1 } else { y }, m, d)).then_some(day)
+}
+
+/// The day file's name: `YYYY-MM-DD.tmh`.
+pub fn file_name(day: Day) -> String {
+    let (y, m, d) = civil(day);
+    format!("{y:04}-{m:02}-{d:02}.tmh")
+}
+
+/// The day of a day file's name; `None` for any other file (left alone by TMOP).
+pub fn parse_file_name(name: &str) -> Option<Day> {
+    let stem = name.strip_suffix(".tmh")?;
+    let b = stem.as_bytes();
+    if !stem.is_ascii() || b.len() != 10 || b[4] != b'-' || b[7] != b'-' || !stem.chars().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit()) {
+        return None;
+    }
+    day_from_civil(stem[..4].parse().ok()?, stem[5..7].parse().ok()?, stem[8..].parse().ok()?)
+}
+
+// ----- retention and the size limit (rule H3) -----------------------------------------------
+
+/// A day file as listed: its day and size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DayFile {
+    pub day: Day,
+    pub size: u64,
+}
+
+/// The day files to delete, given today and the settings (rule H3):
+///
+/// * a file more than `keep_days` days before today (`keep_days` 14: today and the 14 days
+///   before are kept, at least 14 whole days);
+/// * then, while the rest take more than `max_total`, the oldest of the rest. A file dated after
+///   today (the clock was set back) is not old, but it is not spared by the size limit.
+///
+/// Pure: the caller lists the folder and deletes.
+pub fn plan_prune(files: &[DayFile], today: Day, keep_days: u32, max_total: u64) -> Vec<Day> {
+    let mut sorted = files.to_vec();
+    sorted.sort_by_key(|f| f.day);
+    let (old, mut kept): (Vec<DayFile>, Vec<DayFile>) = sorted.into_iter().partition(|f| today.saturating_sub(f.day) > i64::from(keep_days));
+    let mut out: Vec<Day> = old.iter().map(|f| f.day).collect();
+    // Summed again each time: a saturated sum minus one size would be too small.
+    let total = |k: &[DayFile]| k.iter().fold(0u64, |t, f| t.saturating_add(f.size));
+    while total(&kept) > max_total && !kept.is_empty() {
+        out.push(kept.remove(0).day);
+    }
+    out
+}
+
+/// Whether a line of `line_len` bytes may be appended to a day file of `file_size` while the
+/// history takes `total` (that file included) (rule H3): neither the file nor the whole may go
+/// past its limit.
+pub fn may_append(file_size: u64, total: u64, line_len: u64, max_file: u64, max_total: u64) -> bool {
+    file_size.saturating_add(line_len) <= max_file && total.saturating_add(line_len) <= max_total
+}
+
+// ----- the range read -----------------------------------------------------------------------
+
+/// The days whose files can hold rows starting in `from..to` (empty for an empty range).
+pub fn days_for_range(from: i64, to: i64) -> std::ops::RangeInclusive<Day> {
+    if to <= from {
+        #[allow(clippy::reversed_empty_ranges)]
+        return 1..=0;
+    }
+    day_of(from)..=day_of(to - 1)
+}
+
+/// The rows starting in `from..to`, oldest first; rows of equal start keep their order. Pure.
+pub fn select(rows: Vec<Row>, from: i64, to: i64) -> Vec<Row> {
+    let mut out: Vec<Row> = rows.into_iter().filter(|r| r.start >= from && r.start < to).collect();
+    out.sort_by_key(|r| r.start);
+    out
+}
+
+// ----- what goes into a row (rule H1) -------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Acc {
+    sum: f64,
+    n: u32,
+    max: Option<f64>,
+}
+
+impl Acc {
+    fn add(&mut self, v: Option<f64>) {
+        if let Some(v) = v.filter(|v| v.is_finite()) {
+            self.sum += v;
+            self.n += 1;
+            self.max = Some(self.max.map_or(v, |m| m.max(v)));
+        }
+    }
+
+    fn avg(&self) -> Option<f64> {
+        (self.n > 0).then(|| self.sum / f64::from(self.n))
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct DiskAcc {
+    id: String,
+    title: String,
+    active: Acc,
+    read: Acc,
+    write: Acc,
+    temp: Acc,
+}
+
+#[derive(Clone, Debug)]
+struct ProcAcc {
+    name: String,
+    cpu_sum: f64,
+    mem_max: Option<u64>,
+}
+
+/// One interval being summed up.
+#[derive(Clone, Debug, Default)]
+struct Bucket {
+    start: i64,
+    samples: u32,
+    cpu: Acc,
+    mem: Acc,
+    mem_total: Option<u64>,
+    temp: Acc,
+    cpu_temp: Acc,
+    gpu_temp: Acc,
+    disks: Vec<DiskAcc>,
+    procs: HashMap<u32, ProcAcc>,
+}
+
+/// Sums samples up into one [`Row`] per [`ROW_SECS`] of wall-clock time (rule H1). Pure: the
+/// time of each sample is passed in.
+#[derive(Debug, Default)]
+pub struct Aggregator {
+    bucket: Option<Bucket>,
+}
+
+impl Aggregator {
+    /// Adds a sample taken at `unix` seconds. Returns the row of the interval before when this
+    /// sample starts a new one: the next minute, or a clock that went back (the interval so far
+    /// is finished, not mixed with the other times). The placeholder before the first sample
+    /// (`seq` 0) adds nothing.
+    pub fn push(&mut self, unix: i64, snap: &Snapshot, procs: &[ProcessRow]) -> Option<Row> {
+        if snap.seq == 0 {
+            return None;
+        }
+        let start = unix.div_euclid(ROW_SECS) * ROW_SECS;
+        let done = if self.bucket.as_ref().is_some_and(|b| b.start != start) { self.take() } else { None };
+        let b = self.bucket.get_or_insert_with(|| Bucket { start, ..Default::default() });
+        b.add(snap, procs);
+        done
+    }
+
+    /// Finishes the interval being summed up, if any.
+    pub fn take(&mut self) -> Option<Row> {
+        self.bucket.take().map(Bucket::row)
+    }
+
+    /// Drops the interval being summed up (the history was switched off).
+    pub fn clear(&mut self) {
+        self.bucket = None;
+    }
+}
+
+impl Bucket {
+    fn add(&mut self, s: &Snapshot, procs: &[ProcessRow]) {
+        self.samples += 1;
+        self.cpu.add(s.cpu.total().value().map(f64::from));
+        let mem = s.memory.in_use().value();
+        self.mem.add(mem.map(|v| v as f64));
+        if mem.is_some() && s.memory.total > 0 {
+            self.mem_total = Some(s.memory.total);
+        }
+        // Held GPU readings (rule 44) are not of this sample: left out.
+        self.temp.add(s.thermal.hottest_now().map(|h| f64::from(h.c)));
+        self.cpu_temp.add(s.thermal.cpu.as_ref().map(|c| f64::from(c.1)));
+        let gpu = s.thermal.gpu.iter().filter(|g| g.kind == crate::metrics::GpuTempKind::Gpu && !g.held).map(|g| g.c).fold(None, |m: Option<f32>, c| Some(m.map_or(c, |m| m.max(c))));
+        self.gpu_temp.add(gpu.map(f64::from));
+        for d in &s.disk.drives {
+            let i = match self.disks.iter().position(|a| a.id == d.id) {
+                Some(i) => i,
+                None => {
+                    self.disks.push(DiskAcc { id: d.id.clone(), title: d.title.clone(), ..Default::default() });
+                    self.disks.len() - 1
+                }
+            };
+            let a = &mut self.disks[i];
+            a.active.add(d.active().value().map(f64::from));
+            a.read.add(d.read().value());
+            a.write.add(d.write().value());
+            a.temp.add(d.temperature.as_ref().map(|t| f64::from(t.c)));
+        }
+        for p in procs.iter().filter(|p| p.pid != 0) {
+            let (cpu, mem) = (p.cpu().value().filter(|v| v.is_finite()), p.memory().value());
+            if cpu.is_none() && mem.is_none() {
+                continue;
+            }
+            let a = self.procs.entry(p.pid).or_insert_with(|| ProcAcc { name: crate::process::name_or_pid(p.name.clone(), p.pid), cpu_sum: 0.0, mem_max: None });
+            a.cpu_sum += f64::from(cpu.unwrap_or(0.0));
+            if let Some(m) = mem {
+                a.mem_max = Some(a.mem_max.map_or(m, |x| x.max(m)));
+            }
+        }
+    }
+
+    fn row(self) -> Row {
+        let f32_of = |v: Option<f64>| v.map(|v| v as f32);
+        let samples = self.samples.max(1);
+        // The first of equals by pid, so the choice does not depend on the map's order.
+        let mut procs: Vec<(&u32, &ProcAcc)> = self.procs.iter().collect();
+        procs.sort_by_key(|(pid, _)| **pid);
+        let top_cpu = procs
+            .iter()
+            .filter(|(_, a)| a.cpu_sum > 0.0)
+            .fold(None::<&ProcAcc>, |best, (_, a)| match best {
+                Some(b) if b.cpu_sum >= a.cpu_sum => Some(b),
+                _ => Some(a),
+            })
+            .map(|a| TopCpu { name: a.name.clone(), avg_pct: (a.cpu_sum / f64::from(samples)) as f32 });
+        let top_mem = procs
+            .iter()
+            .filter_map(|(_, a)| a.mem_max.map(|m| (a, m)))
+            .fold(None::<(&ProcAcc, u64)>, |best, (a, m)| match best {
+                Some(b) if b.1 >= m => Some(b),
+                _ => Some((a, m)),
+            })
+            .map(|(a, m)| TopMem { name: a.name.clone(), max_bytes: m });
+        Row {
+            start: self.start,
+            span_secs: ROW_SECS as u32,
+            samples: self.samples,
+            cpu_avg_pct: f32_of(self.cpu.avg()),
+            cpu_max_pct: f32_of(self.cpu.max),
+            mem_used_avg: self.mem.avg().map(|v| v.round() as u64),
+            mem_used_max: self.mem.max.map(|v| v as u64),
+            mem_total: self.mem_total,
+            temp_max_c: f32_of(self.temp.max),
+            cpu_temp_max_c: f32_of(self.cpu_temp.max),
+            gpu_temp_max_c: f32_of(self.gpu_temp.max),
+            top_cpu,
+            top_mem,
+            disks: self
+                .disks
+                .into_iter()
+                .map(|d| DiskRow {
+                    id: d.id,
+                    title: d.title,
+                    active_avg_pct: f32_of(d.active.avg()),
+                    active_max_pct: f32_of(d.active.max),
+                    read_avg_bps: d.read.avg(),
+                    write_avg_bps: d.write.avg(),
+                    temp_max_c: f32_of(d.temp.max),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::{DiskDrive, GpuTempKind, GpuThermal};
+
+    const T0: i64 = 1_766_620_800; // 2025-12-25 00:00:00 UTC, a made-up time
+
+    fn snap(seq: u64, cpu: Option<f32>) -> Snapshot {
+        let mut s = Snapshot { seq, ..Default::default() };
+        s.cpu.total_pct = cpu;
+        s.memory.total = 16_000;
+        s.memory.available = 6_000;
+        s.memory.used_pct = Some(62.5);
+        s
+    }
+
+    fn proc(pid: u32, name: &str, cpu: Option<f32>, mem: Option<u64>) -> ProcessRow {
+        ProcessRow { pid, name: name.into(), cpu_pct: cpu, private_working_set: mem, command_line: Some("secret --token x".into()), ..Default::default() }
+    }
+
+    #[test]
+    fn days_and_file_names() {
+        assert_eq!(day_of(T0), 20_447);
+        assert_eq!(day_of(T0 - 1), 20_446);
+        assert_eq!(day_of(-1), -1, "before 1970 rounds down");
+        assert_eq!(civil(0), (1970, 1, 1));
+        assert_eq!(civil(day_of(T0)), (2025, 12, 25));
+        assert_eq!(file_name(day_of(T0)), "2025-12-25.tmh");
+        assert_eq!(civil(day_from_civil(2024, 2, 29).unwrap()), (2024, 2, 29));
+        for d in [0, 59, 10_000, 20_447, 2_000_000] {
+            assert_eq!(parse_file_name(&file_name(d)), Some(d), "{d}");
+        }
+        for bad in ["2025-12-25.csv", "2025-13-01.tmh", "2025-02-30.tmh", "2023-02-29.tmh", "2025-1-01.tmh", "writer.lock", "25-12-2025.tmh", "2025-12-2x.tmh", "+025-12-25.tmh", "２０２５-12-25.tmh", ".tmh"] {
+            assert_eq!(parse_file_name(bad), None, "{bad}");
+        }
+    }
+
+    /// Rule H1: an average is over the samples that had the figure; a figure none had is no
+    /// reading, never 0; a measured 0 stays 0.
+    #[test]
+    fn a_row_holds_only_what_was_read() {
+        let mut agg = Aggregator::default();
+        assert_eq!(agg.push(T0, &snap(0, Some(99.0)), &[]), None, "the placeholder adds nothing");
+        assert_eq!(agg.push(T0 + 1, &snap(1, Some(10.0)), &[]), None);
+        assert_eq!(agg.push(T0 + 2, &snap(2, None), &[]), None);
+        assert_eq!(agg.push(T0 + 59, &snap(3, Some(30.0)), &[]), None);
+        let row = agg.push(T0 + 60, &snap(4, Some(0.0)), &[]).expect("the next minute finishes the row");
+        assert_eq!((row.start, row.span_secs, row.samples), (T0, 60, 3));
+        assert_eq!((row.cpu_avg_pct, row.cpu_max_pct), (Some(20.0), Some(30.0)));
+        assert_eq!((row.mem_used_avg, row.mem_used_max, row.mem_total), (Some(10_000), Some(10_000), Some(16_000)));
+        assert_eq!((row.temp_max_c, row.cpu_temp_max_c, row.gpu_temp_max_c), (None, None, None), "no sensor, no temperature");
+        assert_eq!((row.top_cpu, row.top_mem), (None, None));
+        let next = agg.take().unwrap();
+        assert_eq!((next.start, next.cpu_avg_pct, next.cpu_max_pct), (T0 + 60, Some(0.0), Some(0.0)), "a measured 0 stays 0");
+        // No memory reading in any sample: none, not "0 B".
+        let mut s = snap(5, None);
+        s.memory.used_pct = None;
+        agg.push(T0 + 120, &s, &[]);
+        let row = agg.take().unwrap();
+        assert_eq!((row.cpu_avg_pct, row.mem_used_avg, row.mem_total), (None, None, None));
+        assert_eq!(agg.take(), None);
+    }
+
+    #[test]
+    fn a_clock_set_back_finishes_the_interval() {
+        let mut agg = Aggregator::default();
+        agg.push(T0 + 3600, &snap(1, Some(5.0)), &[]);
+        let row = agg.push(T0, &snap(2, Some(7.0)), &[]).unwrap();
+        assert_eq!(row.start, T0 + 3600);
+        assert_eq!(agg.take().unwrap().start, T0);
+        // Before 1970: the minute still starts on a multiple of 60.
+        agg.push(-1, &snap(3, Some(1.0)), &[]);
+        assert_eq!(agg.take().unwrap().start, -60);
+    }
+
+    #[test]
+    fn temperatures_and_disks() {
+        let mut agg = Aggregator::default();
+        let mut s = snap(1, Some(1.0));
+        s.thermal.cpu = Some(("Package".into(), 55.0));
+        s.thermal.gpu = vec![
+            GpuThermal { label: "g".into(), kind: GpuTempKind::Gpu, c: 50.0, source: "x", held: false },
+            GpuThermal { label: "g".into(), kind: GpuTempKind::Gpu, c: 90.0, source: "x", held: true },
+            GpuThermal { label: "g".into(), kind: GpuTempKind::HotSpot, c: 80.0, source: "x", held: false },
+        ];
+        let drive = |id: &str, act: Option<f32>, read: Option<f64>| DiskDrive { id: id.into(), title: format!("Disk {id}"), active_pct: act, read_bps: read, write_bps: Some(0.0), ..Default::default() };
+        s.disk.drives = vec![drive("0", Some(10.0), Some(100.0)), drive("1", None, None)];
+        agg.push(T0, &s, &[]);
+        s.seq = 2;
+        s.thermal.cpu = Some(("Package".into(), 60.0));
+        s.disk.drives = vec![drive("0", Some(30.0), None), drive("2", Some(1.0), Some(5.0))];
+        agg.push(T0 + 1, &s, &[]);
+        let row = agg.take().unwrap();
+        assert_eq!(row.cpu_temp_max_c, Some(60.0));
+        assert_eq!(row.gpu_temp_max_c, Some(50.0), "a held reading and the hot spot are left out");
+        assert_eq!(row.temp_max_c, Some(60.0));
+        let ids: Vec<&str> = row.disks.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["0", "1", "2"], "every disk seen in the minute, in first-seen order");
+        assert_eq!((row.disks[0].active_avg_pct, row.disks[0].active_max_pct, row.disks[0].read_avg_bps), (Some(20.0), Some(30.0), Some(100.0)));
+        assert_eq!((row.disks[1].active_avg_pct, row.disks[1].read_avg_bps, row.disks[1].write_avg_bps), (None, None, Some(0.0)));
+        assert_eq!(row.disks[0].temp_max_c, None);
+    }
+
+    /// Rule H1 for processes: the name only, a process without a figure is never named, the
+    /// average CPU counts samples without the process as idle.
+    #[test]
+    fn the_busiest_processes_by_name_only() {
+        let mut agg = Aggregator::default();
+        let s = snap(1, Some(50.0));
+        agg.push(T0, &s, &[proc(0, "Idle", Some(90.0), None), proc(10, "a.exe", Some(40.0), Some(100)), proc(11, "b.exe", Some(30.0), Some(900)), proc(12, "hidden.exe", None, None)]);
+        agg.push(T0 + 1, &s, &[proc(11, "b.exe", Some(30.0), Some(800)), proc(13, "", Some(1.0), Some(5))]);
+        let row = agg.take().unwrap();
+        assert_eq!(row.top_cpu, Some(TopCpu { name: "b.exe".into(), avg_pct: 30.0 }), "a.exe averages 20 over the two samples");
+        assert_eq!(row.top_mem, Some(TopMem { name: "b.exe".into(), max_bytes: 900 }));
+        let json = serde_json::to_string(&row).unwrap();
+        assert!(!json.contains("secret") && !json.contains("hidden") && !json.contains("Idle"), "{json}");
+        // Nobody with a figure: no name.
+        agg.push(T0, &s, &[proc(12, "hidden.exe", None, None), proc(14, "zero.exe", Some(0.0), None)]);
+        let row = agg.take().unwrap();
+        assert_eq!((row.top_cpu, row.top_mem), (None, None));
+        // Equal figures: the lower pid, whatever the map's order.
+        agg.push(T0, &s, &[proc(21, "y.exe", Some(5.0), Some(7)), proc(20, "x.exe", Some(5.0), Some(7))]);
+        let row = agg.take().unwrap();
+        assert_eq!((row.top_cpu.unwrap().name, row.top_mem.unwrap().name), ("x.exe".to_string(), "x.exe".to_string()));
+        // An empty name reads "Process N".
+        agg.push(T0, &s, &[proc(13, " ", Some(1.0), None)]);
+        assert_eq!(agg.take().unwrap().top_cpu.unwrap().name, "Process 13");
+    }
+
+    #[test]
+    fn a_row_serializes_with_null_for_no_reading() {
+        let row = Row { start: T0, span_secs: 60, samples: 1, cpu_avg_pct: Some(1.5), ..Default::default() };
+        let v: serde_json::Value = serde_json::to_value(&row).unwrap();
+        assert_eq!(v["cpuAvgPct"], serde_json::Value::Null, "snake_case field names, no rename");
+        assert_eq!(v["cpu_avg_pct"], serde_json::json!(1.5));
+        assert_eq!(v["cpu_max_pct"], serde_json::Value::Null);
+        assert_eq!(v["disks"], serde_json::json!([]));
+    }
+
+    /// Rule H3: age first, then size, oldest first; files of other names are never listed here.
+    #[test]
+    fn retention_and_the_size_limit() {
+        let today = 20_447;
+        let f = |age: i64, size: u64| DayFile { day: today - age, size };
+        let files = [f(0, 10), f(1, 10), f(14, 10), f(15, 10), f(400, 10), f(-1, 10)];
+        assert_eq!(plan_prune(&files, today, 14, 1_000), vec![today - 400, today - 15], "older than 14 days");
+        assert_eq!(plan_prune(&files, today, 1, 1_000), vec![today - 400, today - 15, today - 14]);
+        // Size: the oldest of what is left go until the rest fits.
+        assert_eq!(plan_prune(&files, today, 14, 25), vec![today - 400, today - 15, today - 14, today - 1]);
+        // A file from the future is not old, but goes last when space is short.
+        assert_eq!(plan_prune(&[f(-3, 50), f(0, 50)], today, 14, 60), vec![today]);
+        assert_eq!(plan_prune(&[f(-3, 50), f(0, 50)], today, 14, 10), vec![today, today + 3]);
+        assert!(plan_prune(&[], today, 14, 0).is_empty());
+        // Hostile sizes and days do not overflow.
+        assert_eq!(plan_prune(&[f(0, u64::MAX), f(1, u64::MAX)], today, 14, MAX_TOTAL), vec![today - 1, today]);
+        assert_eq!(plan_prune(&[DayFile { day: i64::MIN, size: 1 }, DayFile { day: i64::MAX, size: 1 }], today, 14, MAX_TOTAL), vec![i64::MIN]);
+        assert!(plan_prune(&files, i64::MIN, 14, 1_000).is_empty());
+    }
+
+    #[test]
+    fn a_row_is_appended_only_within_both_limits() {
+        assert!(may_append(0, 0, 200, MAX_FILE, MAX_TOTAL));
+        assert!(may_append(MAX_FILE - 200, MAX_FILE - 200, 200, MAX_FILE, MAX_TOTAL), "up to the limit");
+        assert!(!may_append(MAX_FILE - 199, 0, 200, MAX_FILE, MAX_TOTAL), "the file is full");
+        assert!(!may_append(0, MAX_TOTAL - 199, 200, MAX_FILE, MAX_TOTAL), "the history is full");
+        assert!(!may_append(u64::MAX, u64::MAX, u64::MAX, MAX_FILE, MAX_TOTAL));
+    }
+
+    #[test]
+    fn the_range_read_selects_and_orders() {
+        assert_eq!(days_for_range(T0, T0 + 86_400), day_of(T0)..=day_of(T0), "to is not part of the range");
+        assert_eq!(days_for_range(T0 - 1, T0 + 1), day_of(T0) - 1..=day_of(T0));
+        assert!(days_for_range(T0, T0).is_empty());
+        assert!(days_for_range(T0, T0 - 5).is_empty());
+        assert_eq!(days_for_range(i64::MIN, i64::MIN + 1).count(), 1, "no overflow");
+        let r = |start: i64, samples: u32| Row { start, span_secs: 60, samples, ..Default::default() };
+        let rows = vec![r(T0 + 120, 1), r(T0, 1), r(T0 + 60, 1), r(T0 + 180, 1), r(T0 - 60, 1), r(T0 + 60, 2)];
+        let got: Vec<(i64, u32)> = select(rows, T0, T0 + 180).iter().map(|r| (r.start, r.samples)).collect();
+        assert_eq!(got, [(T0, 1), (T0 + 60, 1), (T0 + 60, 2), (T0 + 120, 1)]);
+    }
+
+    #[test]
+    fn the_days_to_keep_are_held_to_their_range() {
+        let s = |keep_days| crate::settings::History { enabled: true, keep_days };
+        assert_eq!(Config::from_settings(&s(0)).keep_days, 1);
+        assert_eq!(Config::from_settings(&s(14)).keep_days, 14);
+        assert_eq!(Config::from_settings(&s(u32::MAX)).keep_days, 365);
+        assert_eq!(Config::default(), Config::from_settings(&crate::settings::History::default()));
+    }
+}

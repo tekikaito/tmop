@@ -97,6 +97,13 @@ TMOP's own Docker engine when you set it up, and checking for a newer engine rel
 check off on the Docker page's *Engine* tab). A Docker engine downloads only what you ask it to
 (for example an image you pull). TMOP also connects to the Docker hosts you add yourself.
 
+TMOP keeps a history of readings on your computer, one line per minute: CPU, memory, each disk's
+activity and speed, temperatures, and the name of the busiest program (never its command line). It
+lives in the `history` folder next to TMOP's recordings (Windows: `%LOCALAPPDATA%\TMOP\history`,
+Linux: `~/.local/share/tmop/history`, macOS: `~/Library/Application Support/TMOP/history`), takes
+a few hundred kB a day and at most 64 MB, and is deleted after 14 days. It is never sent anywhere.
+Switch it off, choose the days, or delete it in *Settings → History*.
+
 
 ## Get TMOP
 

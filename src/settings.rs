@@ -2,7 +2,7 @@
 //!
 //! * the file is a JSON object `{ "version": 1, "general": {..}, "window": {..},
 //!   "appearance": {..}, "graphs": {..}, "popout": {..}, "docker": {..}, "alerts": {..},
-//!   "tray": {..} }` with camelCase keys;
+//!   "tray": {..}, "history": {..} }` with camelCase keys;
 //! * an older `version` is upgraded step by step (1→2→…) by [`MIGRATIONS`];
 //! * a file without `version` is TMOG's format (`schemaVersion` 12, also what TMOP 0.1 wrote) and
 //!   is converted by [`migrate_v12`]; TMOG keys TMOP doesn't implement are dropped;
@@ -43,6 +43,7 @@ pub struct Settings {
     pub docker: Docker,
     pub alerts: Alerts,
     pub tray: Tray,
+    pub history: History,
     /// Set when the file is from a newer TMOP, or is an old one that couldn't be backed up:
     /// [`Settings::save`] refuses to overwrite it.
     #[serde(skip)]
@@ -274,6 +275,23 @@ pub struct Tray {
     pub shortcut: String,
 }
 
+/// The history of readings on disk (#338, see [`crate::history`]). Added in 0.27 without a
+/// version bump: older files load with the defaults (on, 14 days).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct History {
+    /// Keep one row of readings per minute on disk.
+    pub enabled: bool,
+    /// Days to keep; held to 1..=365 at use ([`crate::history::Config::from_settings`]).
+    pub keep_days: u32,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self { enabled: true, keep_days: crate::history::DEFAULT_KEEP_DAYS }
+    }
+}
+
 /// Per-context Docker options.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -347,6 +365,7 @@ impl Default for Settings {
             docker: Docker::default(),
             alerts: Alerts::default(),
             tray: Tray::default(),
+            history: History::default(),
             read_only: false,
         }
     }
@@ -771,9 +790,10 @@ pub fn import_tmog() -> Result<Load, String> {
 
 /// The settings after "Import TMOG settings" replaced `current` with `imported`. What TMOG has
 /// no say over is kept: a read-only file stays protected, and the `tray` section stays, since
-/// the tray icon, the shortcut and the Run entry of this TMOP stay in place too.
+/// the tray icon, the shortcut and the Run entry of this TMOP stay in place too, and so does the
+/// `history` section (TMOG has none: an import must not switch a history back on).
 pub fn after_import(current: &Settings, imported: Settings) -> Settings {
-    Settings { read_only: current.read_only, tray: current.tray.clone(), ..imported }
+    Settings { read_only: current.read_only, tray: current.tray.clone(), history: current.history.clone(), ..imported }
 }
 
 /// Loads TMOP's settings; on first run imports TMOG's file if present.
@@ -834,7 +854,7 @@ mod tests {
         // Unimplemented TMOG keys are gone from the written file.
         let out: Map<String, Value> = serde_json::from_str(&s.to_json()).unwrap();
         let keys: Vec<&str> = out.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["version", "general", "window", "appearance", "graphs", "popout", "docker", "alerts", "tray"]);
+        assert_eq!(keys, ["version", "general", "window", "appearance", "graphs", "popout", "docker", "alerts", "tray", "history"]);
         assert!(!s.to_json().contains("diskLights"));
     }
 
@@ -1140,13 +1160,15 @@ mod tests {
     #[test]
     fn import_keeps_tray_and_read_only() {
         let tray = Tray { keep_running: true, shortcut_enabled: true, shortcut: "Ctrl+Alt+T".into() };
-        let current = Settings { tray: tray.clone(), read_only: true, ..Default::default() };
+        let history = History { enabled: false, keep_days: 3 };
+        let current = Settings { tray: tray.clone(), history: history.clone(), read_only: true, ..Default::default() };
         let imported = parse(SAMPLE).settings;
         assert_eq!(imported.tray, Tray::default());
         let after = after_import(&current, imported.clone());
         assert_eq!(after.tray, tray);
+        assert_eq!(after.history, history, "an import never switches the history back on");
         assert!(after.read_only);
-        assert_eq!(Settings { tray: Tray::default(), read_only: false, ..after }, imported);
+        assert_eq!(Settings { tray: Tray::default(), history: History::default(), read_only: false, ..after }, imported);
     }
 
     /// The low-power keys (#194) are new in `general`: older files load with both off, the keys
@@ -1190,6 +1212,23 @@ mod tests {
         assert!(Settings::from_json(r#"{"version":1,"tray":{"keepRunning":"yes"}}"#).is_err());
         // An unknown key inside the section is dropped like any other.
         assert_eq!(parse(r#"{"version":1,"tray":{"startHidden":true}}"#).unknown_keys, ["tray.startHidden"]);
+    }
+
+    /// The history section (#338): an older file loads with it on and 14 days, without a version
+    /// bump; a written file keeps it; a wrong type is a corrupt file like any other.
+    #[test]
+    fn the_history_section_defaults_on_with_14_days() {
+        let load = parse(r#"{"version":1,"tray":{"keepRunning":true}}"#);
+        assert!(matches!(load.outcome, LoadOutcome::Loaded) && load.unknown_keys.is_empty());
+        assert_eq!(load.settings.history, History { enabled: true, keep_days: 14 });
+        let s = Settings { history: History { enabled: false, keep_days: 3 }, ..Default::default() };
+        let out: Value = serde_json::from_str(&s.to_json()).unwrap();
+        assert_eq!(out["version"], 1);
+        assert_eq!(out["history"], serde_json::json!({"enabled": false, "keepDays": 3}));
+        assert_eq!(parse(&s.to_json()).settings, s);
+        assert_eq!(parse(r#"{"version":1,"history":{"keepDays":7}}"#).settings.history, History { enabled: true, keep_days: 7 });
+        assert!(Settings::from_json(r#"{"version":1,"history":{"enabled":"yes"}}"#).is_err());
+        assert_eq!(parse(r#"{"version":1,"history":{"path":"x"}}"#).unknown_keys, ["history.path"]);
     }
 
     #[test]

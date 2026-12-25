@@ -21,7 +21,9 @@ const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
 
 /// Width of the section list, and the sections it lists (in page order).
 const NAV_W: f32 = 180.0;
-const SECTIONS: [&str; 10] = ["Appearance", "Graphs", "General", "Alerts", "Window management", "Other options", TRAY, TASK_MANAGER, "Skins and files", "About"];
+const SECTIONS: [&str; 11] = ["Appearance", "Graphs", "General", "Alerts", "Window management", "Other options", TRAY, TASK_MANAGER, HISTORY, "Skins and files", "About"];
+/// The history on disk (#338).
+const HISTORY: &str = "History";
 /// The sections only Windows has (see [`shown_sections`]).
 const TRAY: &str = "Notification area";
 const TASK_MANAGER: &str = "Task Manager";
@@ -601,6 +603,50 @@ fn alerts_rows(ui: &mut egui::Ui, pal: &Palette, a: &mut settings::Alerts, therm
     changed
 }
 
+/// The choices of `history.keepDays`.
+const HISTORY_DAYS: [u32; 6] = [1, 3, 7, 14, 30, 90];
+
+/// The History card (#338): the switch, the days to keep, what it takes on disk and where, and
+/// "Delete history". Returns whether a setting changed and whether Delete was clicked.
+fn history_rows(ui: &mut egui::Ui, pal: &Palette, h: &mut settings::History, status: &crate::history::Status) -> (bool, bool) {
+    let hint = "One line per minute on this PC: CPU, memory, disks, temperatures and the busiest process by name. Nothing is sent.";
+    let mut changed = toggle_row_hint(ui, pal, &mut h.enabled, "Keep a history of readings", hint);
+    row(ui, pal, "Days to keep", |ui| {
+        ui.add_enabled_ui(h.enabled, |ui| {
+            egui::ComboBox::from_id_salt("history-days").width(200.0).selected_text(theme::button_text(days_label(h.keep_days))).show_ui(ui, |ui| {
+                for d in HISTORY_DAYS {
+                    changed |= ui.selectable_value(&mut h.keep_days, d, theme::button_text(days_label(d))).changed();
+                }
+            });
+        });
+    });
+    let mut delete = false;
+    row(ui, pal, &history_line(status), |ui| {
+        delete = Button::new("Delete history").size(ButtonSize::Medium).show(ui, pal).clicked();
+    });
+    ui.add_space(6.0);
+    note(ui, pal, &format!("History folder: {}", status.dir.display()));
+    ui.add_space(8.0);
+    (changed, delete)
+}
+
+/// "1 day", "14 days".
+fn days_label(d: u32) -> String {
+    widgets::counted(u64::from(d), "day", "days")
+}
+
+/// The line beside "Delete history": the size on disk and who writes.
+fn history_line(status: &crate::history::Status) -> String {
+    use crate::history::store::Writing;
+    let size = crate::process::format_bytes(status.bytes as f64);
+    match &status.writing {
+        Writing::Starting | Writing::Writing => format!("On disk: {size}"),
+        Writing::Off => format!("On disk: {size} \u{b7} not recording"),
+        Writing::OtherTmop => format!("On disk: {size} \u{b7} another TMOP writes it"),
+        Writing::Failed(e) => format!("On disk: {size} \u{b7} not written: {e}"),
+    }
+}
+
 /// A row with an on/off switch at the right.
 pub(super) fn toggle_row(ui: &mut egui::Ui, pal: &Palette, on: &mut bool, label: &str) -> bool {
     toggle_row_hint(ui, pal, on, label, "")
@@ -887,7 +933,17 @@ impl App {
                         if caps.taskmgr_replace {
                             section(ui, &pal, &mut sections, TASK_MANAGER, |ui| self.replace_section(ui, &pal));
                         }
-                        section(ui, &pal, &mut sections, SECTIONS[8], |ui| {
+                        let history_status = self.history.status();
+                        let mut delete_history = false;
+                        section(ui, &pal, &mut sections, HISTORY, |ui| {
+                            let (c, d) = history_rows(ui, &pal, &mut self.settings.history, &history_status);
+                            changed |= c;
+                            delete_history = d;
+                        });
+                        if delete_history {
+                            self.history.delete();
+                        }
+                        section(ui, &pal, &mut sections, SECTIONS[9], |ui| {
                             ui.add_space(2.0);
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
@@ -1097,6 +1153,22 @@ fn title_case(s: &str) -> String {
 mod tests {
     use super::*;
 
+    /// The line beside "Delete history" (#338): the size on disk always, and why nothing is
+    /// written where nothing is.
+    #[test]
+    fn the_history_line_says_size_and_writer() {
+        use crate::history::store::Writing;
+        let st = |writing| crate::history::Status { writing, bytes: 1536, dir: PathBuf::new(), rows_written: 0 };
+        let size = crate::process::format_bytes(1536.0);
+        assert_eq!(history_line(&st(Writing::Writing)), format!("On disk: {size}"));
+        assert_eq!(history_line(&st(Writing::Starting)), format!("On disk: {size}"));
+        assert!(history_line(&st(Writing::Off)).ends_with("not recording"));
+        assert!(history_line(&st(Writing::OtherTmop)).ends_with("another TMOP writes it"));
+        assert!(history_line(&st(Writing::Failed("disk full".into()))).ends_with("not written: disk full"));
+        assert_eq!(days_label(1), "1 day");
+        assert_eq!(days_label(14), "14 days");
+    }
+
     /// The notification area and Task Manager sections are Windows-only; the others stay in
     /// page order.
     #[test]
@@ -1206,7 +1278,8 @@ mod tests {
         let w = Caps::WINDOWS;
         assert_eq!(section_index("graphs", &w), Some(1));
         assert_eq!(section_index("alerts", &w), Some(3));
-        assert_eq!(section_index(" About ", &w), Some(9));
+        assert_eq!(section_index(" About ", &w), Some(10));
+        assert_eq!(section_index("history", &w), Some(8));
         assert_eq!(section_index("nope", &w), None);
         // The Windows-only sections take a spelling without spaces for --settings-section=.
         assert_eq!(section_index("notification-area", &w), Some(6));
@@ -1215,8 +1288,9 @@ mod tests {
         // The index counts the cards this OS shows, so a later section is found where it is drawn.
         let linux = Caps::LINUX;
         assert_eq!(section_index("notification-area", &linux), None);
-        assert_eq!(section_index("skins-and-files", &linux), Some(6));
-        assert_eq!(section_index("about", &linux), Some(7));
+        assert_eq!(section_index("history", &linux), Some(6));
+        assert_eq!(section_index("skins-and-files", &linux), Some(7));
+        assert_eq!(section_index("about", &linux), Some(8));
     }
 
     /// The accent swatches lay out and change nothing until clicked; the active entry follows the
