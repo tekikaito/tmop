@@ -331,6 +331,7 @@ fn main() -> eframe::Result<()> {
         restore: None,
         transparent_window: false,
         background_blocked: None,
+        background_probed: false,
     };
     let size = value(&["--window-size="]).and_then(|s| {
         let (w, h) = s.split_once(['x', 'X', ','])?;
@@ -429,33 +430,27 @@ fn main() -> eframe::Result<()> {
     // The main window's background opacity (#291): see `tmop::platform::transparency`.
     use tmop::platform::transparency::{self as tp, After, Outcome, Start};
     let os = tmop::platform::OS;
+    let settings_path = settings::default_path();
     let mut start = Start::Opaque;
     if !popout_only {
-        let a = &settings.appearance;
-        let wanted = tp::wanted(os, a.background_transparency, a.background_opacity);
-        let blocked = tp::current_blocks(wanted);
-        start = tp::start(wanted, blocked, a.background_transparency_starting);
+        let opaque = args.iter().any(|a| a == "--opaque");
+        let mut probed = false;
+        let (s, blocked) = tp::prepare_start(
+            os,
+            &mut settings,
+            opaque,
+            || {
+                probed = true;
+                tp::current_blocks()
+            },
+            &settings_path,
+        );
+        start = s;
         launch.background_blocked = blocked;
-        match start {
-            Start::Opaque => {}
-            Start::Recovered => {
-                settings.appearance.background_failed(os);
-                let _ = settings.save(&settings::default_path());
-            }
-            Start::Transparent => {
-                // The marker first: if this start dies before the window has drawn, the next one
-                // starts opaque. Without it there is no way back, so no transparent window.
-                settings.appearance.background_transparency_starting = true;
-                if settings.save(&settings::default_path()).is_err() {
-                    settings.appearance.background_transparency_starting = false;
-                    launch.background_blocked = Some(tp::Blocked::CannotSave);
-                    start = Start::Opaque;
-                }
-            }
-        }
-        // What the CI smoke runs check (#291).
-        if launch.shot.is_some() && (wanted || start == Start::Recovered) {
-            eprintln!("TMOP: background {} %: {start:?} ({:?})", settings.appearance.background_opacity, launch.background_blocked);
+        launch.background_probed = probed;
+        // What the CI smoke runs check.
+        if launch.shot.is_some() && (probed || start != Start::Opaque) {
+            eprintln!("TMOP: background {} %: {start:?} ({blocked:?})", settings.appearance.background_opacity);
         }
     }
     if start != Start::Transparent {
@@ -471,15 +466,16 @@ fn main() -> eframe::Result<()> {
         Err(_) => Outcome::Panicked,
     };
     let after = tp::after_run(true, tp::drawn(), kind);
+    // From here on a panic is TMOP's own again: the hook reports it.
+    tp::end_attempt();
+    let (viewport, mut settings, status, mut launch) = retry;
+    tp::finish_attempt(after, os, &mut settings, &settings_path);
     if after == After::Done {
         return match outcome {
             Ok(result) => result,
             Err(panic) => std::panic::resume_unwind(panic),
         };
     }
-    let (viewport, mut settings, status, mut launch) = retry;
-    settings.appearance.background_failed(os);
-    let _ = settings.save(&settings::default_path());
     let why = match &outcome {
         Ok(Err(e)) => e.to_string(),
         _ => "the window could not be created".into(),

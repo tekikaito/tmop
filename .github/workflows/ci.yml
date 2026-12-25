@@ -147,7 +147,7 @@ jobs:
       # Background opacity (#291): the same runs with `backgroundOpacity` 60 in a seeded settings
       # file (written without a BOM). The window must be created see-through ("Transparent"), the
       # alpha read back from its framebuffer at a background pixel must be 60 % of 255, and the
-      # start marker must be cleared in the settings file once the window has drawn. On X11 a
+      # start marker file next to the settings must be gone once the window has drawn. On X11 a
       # compositor (xcompmgr) runs for this step only; TMOP asks for an ARGB visual only then.
       - name: See-through background on Wayland
         env:
@@ -164,7 +164,16 @@ jobs:
           grep -q "background check ok: 60 %" "$RUNNER_TEMP/wayland-60.log"
           cat "$home/config/tmop/settings.json"; echo
           grep -q '"backgroundOpacity":60' "$home/config/tmop/settings.json"
-          grep -q '"backgroundTransparencyStarting":false' "$home/config/tmop/settings.json"
+          test ! -e "$home/config/tmop/background-transparency-starting"
+          # --opaque: this start is opaque and the option is saved off (back to 100 %).
+          env -u DISPLAY XDG_RUNTIME_DIR="$WAYLAND_RUNTIME" WAYLAND_DISPLAY=wayland-tmop \
+            timeout 120 target/debug/TMOP --opaque --screenshot="$RUNNER_TEMP/wayland-opaque.png" --wait=1 --shot-home="$home" 2>"$RUNNER_TEMP/wayland-opaque.log" \
+            || { cat "$RUNNER_TEMP/wayland-opaque.log"; exit 1; }
+          cat "$RUNNER_TEMP/wayland-opaque.log"
+          grep -q "background 100 %: OptedOut (None)" "$RUNNER_TEMP/wayland-opaque.log"
+          grep -q "background check ok: 100 %" "$RUNNER_TEMP/wayland-opaque.log"
+          grep -q '"backgroundOpacity":100' "$home/config/tmop/settings.json"
+          grep -q '"backgroundTransparencyFailed":false' "$home/config/tmop/settings.json"
 
       - name: See-through background on X11
         env:
@@ -187,13 +196,14 @@ jobs:
           grep -q "background 60 %: Transparent (None)" "$RUNNER_TEMP/x11-60.log"
           grep -q "background check ok: 60 %" "$RUNNER_TEMP/x11-60.log"
           cat "$home/config/tmop/settings.json"; echo
-          grep -q '"backgroundTransparencyStarting":false' "$home/config/tmop/settings.json"
+          test ! -e "$home/config/tmop/background-transparency-starting"
 
       # A see-through window that cannot be created must not lock anyone out (#291). An X server
       # without the Composite extension has no 32-bit visual, so no OpenGL config can be
-      # transparent; TMOP_BACKGROUND_FORCE skips the check that would keep TMOP from asking. That
-      # start may fail (or, in the same start, fall back to an opaque window); the next start must
-      # open an opaque window, with the option switched off and the note set.
+      # transparent; TMOP_BACKGROUND_FORCE (debug builds only) skips the check that would keep TMOP
+      # from asking. eframe panics in its config picker there: TMOP must exit with 1 and its
+      # message, with the option saved off; the next start must open an opaque window, with the
+      # note set and no marker left.
       - name: See-through background that cannot be created (X11)
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
@@ -209,7 +219,10 @@ jobs:
             timeout 120 target/debug/TMOP --screenshot="$RUNNER_TEMP/x11-forced.png" --wait=1 --shot-home="$home" 2>"$RUNNER_TEMP/x11-forced.log" || status=$?
           cat "$RUNNER_TEMP/x11-forced.log"
           echo "forced start exited with $status"
+          test "$status" -eq 1
           grep -q "background 60 %: Transparent (None)" "$RUNNER_TEMP/x11-forced.log"
+          grep -q "TMOP could not open a window with a see-through background on this system" "$RUNNER_TEMP/x11-forced.log"
+          test ! -e "$home/config/tmop/background-transparency-starting"
           cat "$home/config/tmop/settings.json"; echo
           env -u WAYLAND_DISPLAY DISPLAY=:98 \
             timeout 120 target/debug/TMOP --screenshot="$RUNNER_TEMP/x11-after.png" --wait=1 --shot-home="$home" 2>"$RUNNER_TEMP/x11-after.log" \
@@ -219,7 +232,7 @@ jobs:
           grep -q "background check ok: 100 %" "$RUNNER_TEMP/x11-after.log"
           cat "$home/config/tmop/settings.json"; echo
           grep -q '"backgroundOpacity":100' "$home/config/tmop/settings.json"
-          grep -q '"backgroundTransparencyStarting":false' "$home/config/tmop/settings.json"
+          test ! -e "$home/config/tmop/background-transparency-starting"
           grep -q '"backgroundTransparencyFailed":true' "$home/config/tmop/settings.json"
           kill "$server" || true
 

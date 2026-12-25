@@ -497,33 +497,30 @@ fn section(ui: &mut egui::Ui, pal: &Palette, sections: &mut Sections, title: &st
 
 /// Label of the Windows switch for the background opacity (#291).
 pub(super) const BACKGROUND_SWITCH: &str = "Background transparency (experimental)";
-const BACKGROUND_SWITCH_HINT: &str = "Lets the desktop show through the window's background. Experimental on Windows: it may not work with every graphics driver.";
+const BACKGROUND_SWITCH_HINT: &str = "Lets the desktop show through the window's background: turn this on, then lower Background opacity below 100 %. Experimental on Windows: it may not work with every graphics driver. If the window becomes unusable, start TMOP once with --opaque.";
 /// Label of the background opacity control (#291).
 pub(super) const BACKGROUND_OPACITY: &str = "Background opacity";
 
-/// The background opacity of the main window (#291): on Windows the experimental switch first,
-/// with the percentage only active while it is on; elsewhere the percentage alone. The line
-/// under it is [`transparency::note`]. `created`: the window was created see-through;
+/// The background opacity of the main window (#291), as [`transparency::controls`] decides:
+/// on Windows the experimental switch first, with the slider only active while it is on;
+/// elsewhere the slider alone; the note under it. `created`: the window was created see-through;
 /// `blocked`: why it stays opaque here. Returns whether anything changed.
 ///
-/// [`transparency::note`]: crate::platform::transparency::note
+/// [`transparency::controls`]: crate::platform::transparency::controls
 fn background_rows(ui: &mut egui::Ui, pal: &Palette, a: &mut settings::Appearance, os: crate::platform::Os, created: bool, blocked: Option<crate::platform::transparency::Blocked>) -> bool {
     use crate::platform::transparency::{self, OPACITY_MAX, OPACITY_MIN};
-    let windows = os == crate::platform::Os::Windows;
     let mut changed = false;
-    if windows {
+    if transparency::controls(os, a, created, blocked).switch {
         changed |= toggle_row_hint(ui, pal, &mut a.background_transparency, BACKGROUND_SWITCH, BACKGROUND_SWITCH_HINT);
     }
-    let note = transparency::note(created, transparency::wanted(os, a.background_transparency, a.background_opacity), blocked, a.background_transparency_failed);
-    let active = !windows || a.background_transparency;
-    row_hint(ui, pal, BACKGROUND_OPACITY, transparency::note_text(note).unwrap_or(""), |ui| {
+    let c = transparency::controls(os, a, created, blocked);
+    row_hint(ui, pal, BACKGROUND_OPACITY, transparency::note_text(c.note).unwrap_or(""), |ui| {
         ui.add_sized([40.0, 20.0], egui::Label::new(RichText::new(format!("{}%", a.background_opacity)).font(theme::mono(12.0)).color(pal.text_faint)));
         ui.spacing_mut().slider_width = 180.0;
-        changed |= ui.add_enabled(active, egui::Slider::new(&mut a.background_opacity, OPACITY_MIN..=OPACITY_MAX).show_value(false)).changed();
+        changed |= ui.add_enabled(c.slider_enabled, egui::Slider::new(&mut a.background_opacity, OPACITY_MIN..=OPACITY_MAX).show_value(false)).changed();
     });
     if changed {
-        // The note about a failed start is said until the control is touched.
-        a.background_transparency_failed = false;
+        transparency::control_changed(a);
     }
     changed
 }
@@ -691,6 +688,7 @@ impl App {
         let docker_found = self.docker.found();
         let has_battery = self.battery_known();
         let background = self.background;
+        let mut background_changed = false;
         let font_families: Option<Vec<String>> = self.font_list.get(ui.ctx()).map(<[String]>::to_vec);
         let nav_id = egui::Id::unique("settings-nav");
         let mut sections = Sections { target: ui.data_mut(|d| d.get_temp(nav_id.with("target"))).or(self.pending_section.take()), ..Default::default() };
@@ -713,7 +711,10 @@ impl App {
                             changed |= accent_row(ui, &pal, &mut s.appearance, base_accent);
                             changed |= display_font_row(ui, &pal, &mut s.appearance, font_families.as_deref(), font_missing);
                             changed |= toggle_row(ui, &pal, &mut s.appearance.flat_icons, "Front-facing sidebar and summary icons");
-                            changed |= background_rows(ui, &pal, &mut s.appearance, crate::platform::OS, background.created, background.blocked);
+                            if background_rows(ui, &pal, &mut s.appearance, crate::platform::OS, background.created, background.blocked) {
+                                changed = true;
+                                background_changed = true;
+                            }
                             row(ui, &pal, "Temperature", |ui| {
                                 if let Some(i) = widgets::segmented(ui, &["\u{b0}C", "\u{b0}F"], s.fahrenheit() as usize, &pal, false) {
                                     s.general.temperature_unit = if i == 0 { "celsius" } else { "fahrenheit" }.into();
@@ -964,6 +965,9 @@ impl App {
 
         if changed {
             self.settings_dirty = true;
+        }
+        if background_changed {
+            self.background_changed();
         }
         match popout_change {
             Some("off") => self.set_popout(false),

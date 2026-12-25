@@ -173,6 +173,13 @@ fn show(text: &str) {
     eprintln!("{text}");
 }
 
+/// Whether a panic on thread `name` is shown (it is always logged): one on the main thread ends
+/// TMOP, except while a see-through main window has not drawn yet (`attempt_unconfirmed`), where
+/// `main` says what happened instead (#291).
+fn panic_shown(name: &str, attempt_unconfirmed: bool) -> bool {
+    name == "main" && !attempt_unconfirmed
+}
+
 /// Logs every panic; one on the main (UI) thread is also shown, since it ends TMOP (except while
 /// a see-through main window is being created, see [`crate::platform::transparency`]). Panics on
 /// worker threads only end that worker, so they are logged without a message box.
@@ -185,8 +192,7 @@ pub fn install_panic_hook() {
         let at = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
         let error = format!("panic in thread {name}: {what}{at}");
         append_log(&error);
-        // A see-through main window that has not drawn yet: main says what happened (#291).
-        if name == "main" && !crate::platform::transparency::attempt_unconfirmed() {
+        if panic_shown(name, crate::platform::transparency::attempt_unconfirmed()) {
             show(&message(&error));
         }
         default(info);
@@ -196,6 +202,14 @@ pub fn install_panic_hook() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panics_shown_on_main_unless_a_see_through_start_is_unconfirmed() {
+        assert!(panic_shown("main", false));
+        assert!(!panic_shown("main", true));
+        assert!(!panic_shown("sampler", false), "a worker's panic is only logged");
+        assert!(!panic_shown("sampler", true));
+    }
 
     #[test]
     fn llvmpipe_gets_a_few_threads_at_most() {

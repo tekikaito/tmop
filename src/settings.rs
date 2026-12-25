@@ -165,9 +165,6 @@ pub struct Appearance {
     /// Windows only: the experimental switch that lets [`Appearance::background_opacity`] apply.
     /// Optional (off); other systems ignore it.
     pub background_transparency: bool,
-    /// Set while a start with a see-through main window has not drawn its first frame; found set
-    /// at start, it switches transparency off ([`crate::platform::transparency::start`]).
-    pub background_transparency_starting: bool,
     /// Transparency was switched off because it could not be used; Settings says so next to the
     /// control until the control is changed.
     pub background_transparency_failed: bool,
@@ -178,16 +175,20 @@ fn background_opacity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::
 }
 
 impl Appearance {
-    /// Switches background transparency off after a start with it failed (#291): on Windows the
-    /// experimental switch (the percentage is kept), elsewhere the opacity back to 100 %. The
-    /// marker is cleared and the note for Settings set.
-    pub fn background_failed(&mut self, os: crate::platform::Os) {
+    /// Switches background transparency off (#291, `--opaque`): on Windows the experimental
+    /// switch (the percentage is kept), elsewhere the opacity back to 100 %.
+    pub fn background_off(&mut self, os: crate::platform::Os) {
         if os == crate::platform::Os::Windows {
             self.background_transparency = false;
         } else {
             self.background_opacity = crate::platform::transparency::OPACITY_MAX;
         }
-        self.background_transparency_starting = false;
+    }
+
+    /// [`Appearance::background_off`] after a start with transparency failed, with the note for
+    /// Settings.
+    pub fn background_failed(&mut self, os: crate::platform::Os) {
+        self.background_off(os);
         self.background_transparency_failed = true;
     }
 }
@@ -411,7 +412,6 @@ impl Default for Appearance {
             frame_rate: 60,
             background_opacity: crate::platform::transparency::OPACITY_MAX,
             background_transparency: false,
-            background_transparency_starting: false,
             background_transparency_failed: false,
         }
     }
@@ -996,7 +996,7 @@ mod tests {
         assert!(matches!(old.outcome, LoadOutcome::Loaded));
         assert!(old.unknown_keys.is_empty(), "{:?}", old.unknown_keys);
         let a = &old.settings.appearance;
-        assert_eq!((a.background_opacity, a.background_transparency, a.background_transparency_starting, a.background_transparency_failed), (100, false, false, false));
+        assert_eq!((a.background_opacity, a.background_transparency, a.background_transparency_failed), (100, false, false));
         assert_eq!((a.theme.as_str(), a.flat_icons, a.bloom_level), ("nord", true, 3));
         assert!(old.settings.window.always_on_top);
         let mut set = old.settings.clone();
@@ -1033,7 +1033,7 @@ mod tests {
         s.appearance.background_transparency = true;
         let Value::Object(new) = serde_json::from_str::<Value>(&s.to_json()).unwrap() else { panic!() };
         assert_eq!(new["version"], 1, "no version bump: an older build would open the file read-only");
-        const NEW: [&str; 4] = ["backgroundOpacity", "backgroundTransparency", "backgroundTransparencyStarting", "backgroundTransparencyFailed"];
+        const NEW: [&str; 3] = ["backgroundOpacity", "backgroundTransparency", "backgroundTransparencyFailed"];
         let mut old_view = new.clone();
         let appearance = old_view.get_mut("appearance").and_then(Value::as_object_mut).unwrap();
         for k in NEW {
@@ -1054,14 +1054,17 @@ mod tests {
     #[test]
     fn a_failed_start_switches_transparency_off() {
         use crate::platform::Os;
-        let on = Appearance { background_opacity: 50, background_transparency: true, background_transparency_starting: true, ..Default::default() };
+        let on = Appearance { background_opacity: 50, background_transparency: true, ..Default::default() };
         let mut w = on.clone();
         w.background_failed(Os::Windows);
-        assert_eq!((w.background_opacity, w.background_transparency, w.background_transparency_starting, w.background_transparency_failed), (50, false, false, true));
+        assert_eq!((w.background_opacity, w.background_transparency, w.background_transparency_failed), (50, false, true));
+        let mut o = on.clone();
+        o.background_off(Os::Windows);
+        assert_eq!((o.background_opacity, o.background_transparency, o.background_transparency_failed), (50, false, false), "--opaque: no failure note");
         for os in [Os::Linux, Os::MacOs, Os::Other] {
             let mut l = on.clone();
             l.background_failed(os);
-            assert_eq!((l.background_opacity, l.background_transparency_starting, l.background_transparency_failed), (100, false, true), "{os:?}");
+            assert_eq!((l.background_opacity, l.background_transparency_failed), (100, true), "{os:?}");
             assert!(!crate::platform::transparency::wanted(os, l.background_transparency, l.background_opacity));
         }
         assert!(!crate::platform::transparency::wanted(Os::Windows, w.background_transparency, w.background_opacity));

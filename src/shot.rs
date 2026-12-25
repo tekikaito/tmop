@@ -326,6 +326,11 @@ mod tests {
         let sixty = Color32::from_rgba_premultiplied(7, 9, 17, 153);
         assert!(check_background(&ColorImage::filled([200, 100], sixty), 60).is_ok());
         assert!(check_background(&ColorImage::filled([200, 100], sixty), 100).is_err(), "see-through at 100 %");
+        // Within 2 of 153 passes, 3 off does not (a lenient check would hide a wrong alpha).
+        let alpha = |a: u8| ColorImage::filled([200, 100], Color32::from_rgba_premultiplied(4, 6, 11, a));
+        assert!(check_background(&alpha(155), 60).is_ok() && check_background(&alpha(151), 60).is_ok());
+        assert!(check_background(&alpha(156), 60).is_err() && check_background(&alpha(150), 60).is_err());
+        assert!(check_background(&alpha(250), 100).is_err());
         let opaque = check_background(&ColorImage::filled([200, 100], body), 60).unwrap_err();
         assert!(opaque.contains("expected 153"), "{opaque}");
         // Only the pixel in the right margin counts: a card elsewhere does not.

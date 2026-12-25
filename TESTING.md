@@ -379,35 +379,44 @@ cargo test --locked --lib -- ui::summary ui::gpu_activity ui::performance ui::po
 ## Background opacity (#291)
 
 Whether the main window is created see-through, and what follows, are pure functions in
-`src/platform/transparency.rs`, each with its rule in the doc comment:
+`src/platform/transparency.rs`, each with its rule in the doc comment. The ones that touch files
+take the settings path, and their tests use a folder of their own under the temp folder.
 
 - `wanted`: an opacity below 100 %, and on Windows only with the experimental switch on. A table
   test runs each OS (the `Os` parameter) with the switch on and off and 100, 99, 60 and 30 %;
   another checks that with the defaults every flag passed to eframe (`gl_config_transparency`,
   `window_transparency`) is what it was before.
 - `session_blocks`: on X11 only with a compositor known to run and a 32-bit visual.
-- `start`: a marker left by a transparent start that never drew switches the option off
-  (`Settings::Appearance::background_failed`: the Windows switch, elsewhere the opacity to 100 %).
-- `after_run`: only a transparent start that ended before its first frame is undone; an error is
-  retried opaque in the same start, a panic switches off and exits.
-- `shown_opacity`, `restart_needed`, `note`: the percentage applies at once only in a window
-  created see-through; switching on needs a restart, switching off does not.
+- `start`, `prepare_start`: `--opaque` switches off and saves (`Start::OptedOut`); a marker left
+  by a transparent start that never drew switches off with the note (`Start::Recovered`), and
+  the marker goes only once that is saved; a transparent start writes the marker file first
+  (`marker_path`, next to the settings file, never in them), and is opaque when it cannot.
+- `after_run`, `finish_attempt`: only a transparent start that failed before its first frame
+  is undone (an error is retried opaque, a panic switches off and exits); a clean close is not
+  a failure; the marker goes after every run that returns. `end_attempt` ends the attempt flag
+  before a retry, so the panic hook (`startup::panic_shown`) reports again.
+- `Confirm`, `drawn_after`: the marker goes after the second painted `ui` pass, once.
+- `shown_opacity`, `runtime_blocked`, `restart_needed`, `needs_probe`, `note`, `controls`,
+  `control_changed`: what Settings shows (the switch on Windows only, the slider enabled, the
+  note, the failure note cleared when the control changes) and what is drawn.
 - `opacity_from_json` and the settings tests: clamped to 30..=100, anything not a number is 100
   and never makes the file corrupt; an old file loads with the defaults, a new file keeps the
   0.25.x key set (only new keys on top, no `version` bump).
-- `Palette::background` (`src/ui/theme.rs`): at 100 % the clear colour and the gradient are bit
-  for bit the old ones for every built-in palette; below, the clear colour has exactly that alpha.
-- `shot::check_background`: the alpha of the background pixel the smoke runs check.
+- `Palette::background` (`src/ui/theme.rs`): at 100 % the clear colour, the gradient and the
+  Summary page's warm pressure gradient are bit for bit the old ones for every built-in palette;
+  below, the clear colour has exactly that alpha and keeps the pressure tint.
+- `shot::check_background`: the alpha of the background pixel the smoke runs check, within 2.
 
 The CI smoke runs then start the program: with defaults (background pixel alpha 255), with
 `backgroundOpacity` 60 on weston and on Xvfb with xcompmgr running (window created see-through,
-alpha 153 read back from the frame, start marker cleared in the settings file), and once forced
-(`TMOP_BACKGROUND_FORCE`) onto an X server without a 32-bit visual, followed by a normal start that
-must open an opaque window with the option switched off. Nothing here runs on Windows or macOS
-windows; those are covered by the pure tests only.
+alpha 153 read back from the frame, no marker file left), `--opaque` after that on weston (option
+saved off), and once forced (`TMOP_BACKGROUND_FORCE`, debug builds only) onto an X server without
+a 32-bit visual: exit status 1 with TMOP's message, then a normal start that must open an opaque
+window with the option switched off. Nothing here runs on Windows or macOS windows; those are
+covered by the pure tests only.
 
 ```sh
-cargo test --locked --lib -- platform::transparency settings:: ui::theme shot::
+cargo test --locked --lib -- platform::transparency settings:: ui::theme shot:: startup:: cli::
 ```
 
 ## Reader fixtures

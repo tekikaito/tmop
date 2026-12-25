@@ -135,6 +135,8 @@ pub struct Background {
     pub clear: [f32; 4],
     /// The radial gradient drawn over it (highlight, mid, edge), if any.
     pub backdrop: Option<[Color32; 3]>,
+    /// The warmer gradient the Summary page draws over its panel under pressure, if any.
+    pub pressure_backdrop: Option<[Color32; 3]>,
 }
 
 /// The default dark palette (the redesign): navy surfaces, teal accent.
@@ -559,14 +561,21 @@ impl Palette {
     /// and the gradient of built-in Dark and Light is left out: drawn over a see-through clear
     /// colour its layers would add up to more than the asked alpha, so the background is the
     /// gradient's flat edge colour, the colour the window is cleared with anyway.
-    pub fn background(&self, opacity: u32) -> Background {
-        let c = self.backdrop.map(|b| b[2]).unwrap_or(self.body);
-        let rgb = [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0];
+    ///
+    /// `pressure`: the Summary page shows critical load (a status cue). At 100 % the page draws
+    /// its warm gradient ([`Background::pressure_backdrop`], tinted towards red); below, the
+    /// flat background itself takes that tint, with the same alpha. Palettes without a gradient
+    /// have no warm one either.
+    pub fn background(&self, opacity: u32, pressure: bool) -> Background {
+        let edge = self.backdrop.map(|b| b[2]).unwrap_or(self.body);
         if opacity >= 100 {
-            return Background { clear: [rgb[0], rgb[1], rgb[2], 1.0], backdrop: self.backdrop };
+            let c = edge;
+            let pressure_backdrop = self.backdrop.filter(|_| pressure).map(|[hi, mid, edge]| [mix(hi, RED, 0.25), mid, edge]);
+            return Background { clear: [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0], backdrop: self.backdrop, pressure_backdrop };
         }
+        let c = if pressure && self.backdrop.is_some() { mix(edge, RED, 0.25) } else { edge };
         let a = opacity as f32 / 100.0;
-        Background { clear: [rgb[0] * a, rgb[1] * a, rgb[2] * a, a], backdrop: None }
+        Background { clear: [c.r() as f32 / 255.0 * a, c.g() as f32 / 255.0 * a, c.b() as f32 / 255.0 * a, a], backdrop: None, pressure_backdrop: None }
     }
 
     /// Applies the palette to egui's own widgets (combos, sliders, text edits, menus). egui keeps
@@ -867,9 +876,14 @@ mod tests {
         let bits = |v: [f32; 4]| v.map(f32::to_bits);
         for p in crate::palette::built_in() {
             for pal in [p.palette, Palette { accent: rgb(0xFF00AA), ..p.palette }] {
-                let b = pal.background(100);
-                assert_eq!(bits(b.clear), bits(old_clear(&pal)), "{}", p.id);
-                assert_eq!(b.backdrop, pal.backdrop, "{}", p.id);
+                for pressure in [false, true] {
+                    let b = pal.background(100, pressure);
+                    assert_eq!(bits(b.clear), bits(old_clear(&pal)), "{} {pressure}", p.id);
+                    assert_eq!(b.backdrop, pal.backdrop, "{}", p.id);
+                    // The Summary page's warm gradient as it drew it before (#291).
+                    let old_warm = if pressure { pal.backdrop.map(|[hi, mid, edge]| [mix(hi, RED, 0.25), mid, edge]) } else { None };
+                    assert_eq!(b.pressure_backdrop, old_warm, "{} {pressure}", p.id);
+                }
             }
         }
     }
@@ -880,15 +894,33 @@ mod tests {
     fn background_below_100_has_that_alpha() {
         for p in crate::palette::built_in() {
             let pal = p.palette;
-            let full = pal.background(100).clear;
+            let full = pal.background(100, false).clear;
             for pct in [30, 60, 99] {
-                let b = pal.background(pct);
+                let b = pal.background(pct, false);
                 let a = pct as f32 / 100.0;
                 assert_eq!(b.clear[3], a, "{} {pct}", p.id);
                 for i in 0..3 {
                     assert!((b.clear[i] - full[i] * a).abs() < 1e-6, "{} {pct}: premultiplied", p.id);
                 }
                 assert_eq!(b.backdrop, None, "{} {pct}", p.id);
+                assert_eq!(b.pressure_backdrop, None, "{} {pct}", p.id);
+            }
+        }
+    }
+
+    /// The pressure cue stays while see-through: the flat background takes the warm tint, with
+    /// the same alpha, on the palettes that have the warm gradient at 100 %.
+    #[test]
+    fn pressure_stays_visible_while_see_through() {
+        for p in crate::palette::built_in() {
+            let pal = p.palette;
+            let calm = pal.background(60, false).clear;
+            let hot = pal.background(60, true).clear;
+            assert_eq!(hot[3], calm[3], "{}: same alpha", p.id);
+            if pal.backdrop.is_some() {
+                assert_ne!(hot, calm, "{}: the cue is visible", p.id);
+            } else {
+                assert_eq!(hot, calm, "{}: no warm gradient at 100 % either", p.id);
             }
         }
     }

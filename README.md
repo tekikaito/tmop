@@ -362,6 +362,8 @@ the PC.
   is reported the same way and ends with exit code 2.
 - `tmop --dump` prints two samples of CPU, memory, disk, network, GPU and the biggest processes
   and exits. On Windows it prints into the console it was started from.
+- `tmop --opaque` starts with an opaque window and switches the see-through background off (see
+  [See-through background](#see-through-background)).
 - `tmop --page=<id>`, `--record[=<folder>]`, `--record-seconds=<s>`, `--bench=<ids>`,
   `--screenshot=<file.png>` and the other options are in `tmop --help`.
 - Environment variables:
@@ -446,16 +448,20 @@ move **Background opacity** below 100 % (the lowest is 30 %). At 100 %, the defa
 changes.
 
 - **Windows:** this is an experimental feature. Turn on **Background transparency
-  (experimental)** first; the opacity slider works only while it is on. It may not work with every
-  graphics driver. With the software OpenGL of the server package the background stays opaque.
+  (experimental)** first, then lower the slider (it works only while the switch is on; the switch
+  alone at 100 % changes nothing you can see). It may not work with every graphics driver. With
+  the software OpenGL of the server package the background stays opaque.
 - **Linux on Wayland and macOS:** move the slider.
 - **Linux on X11:** move the slider. A compositor must be running when TMOP starts (most desktops
   have one; a bare window manager may not). Without one, TMOP keeps the window opaque and
-  *Settings* says so. It does not draw a black background.
+  *Settings* says "No compositor was found when TMOP started". It does not draw a black
+  background. A compositor started later counts from the next start.
 
 Only the background is see-through: the window's base colour and, on the built-in Dark and Light
 palettes, its gradient (while see-through, the gradient becomes its flat edge colour). Cards,
-tiles, text, graphs and icons stay fully opaque.
+tiles, text, graphs and icons stay fully opaque. When the Summary page shows critical load, the
+see-through background takes the same warm red tint the gradient has at 100 % (over the whole
+window).
 
 The window is created see-through or not when TMOP starts. So the first time you switch it on,
 it takes effect the next time TMOP starts (*Settings* says so next to the slider). After that,
@@ -464,10 +470,17 @@ once.
 
 If a see-through window cannot be opened on your system, TMOP does not get stuck. If the
 problem is reported while TMOP starts, it opens an opaque window instead in the same start.
-If TMOP has to stop instead, it says so, and the next start is opaque. TMOP also remembers when
-a start with a see-through window never drew its window (for example a crash in the graphics
-driver): the next start switches the option off. In both cases *Settings* then says that
+If TMOP has to stop instead, it switches the option off first. On Windows it says so in a
+message box; on Linux and macOS the message goes to the terminal only, so if you started TMOP
+from a launcher you see nothing: start it again, and it opens an opaque window. TMOP also
+remembers when a start with a see-through window never drew its window (for example a crash in
+the graphics driver), in a small file `background-transparency-starting` next to the settings
+file: the next start switches the option off. In all these cases *Settings* then says that
 background transparency could not be used and was switched off.
+
+If the window opens see-through but you cannot use it (for example it is nearly invisible),
+start TMOP once with `tmop --opaque`. That start is opaque and switches the option off (on
+Windows the switch, elsewhere back to 100 %).
 
 Older TMOP versions (0.25 and before) ignore these settings and keep all others. When they save
 the settings, these settings are dropped, so you get the opaque default back.

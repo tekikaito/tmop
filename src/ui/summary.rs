@@ -6,7 +6,7 @@ use super::hardware::Hardware;
 use super::disk_drives::{self, disk_menu};
 use super::gpu_activity::{gpu_menu, GpuMenu};
 use super::health::{self, app_groups, level_of, AppGroup, Bottleneck, Health, Level, CPU_LEVELS, DISK_LEVELS, GPU_LEVELS, MEMORY_LEVELS};
-use super::theme::{self, lighten, mix, with_alpha, Status};
+use super::theme::{self, lighten, with_alpha, Status};
 use super::widgets::{self, Button, ButtonSize, Icon};
 use super::{kit, App, Device, FrameData, Page};
 use crate::metrics::reading::{pct0, Total};
@@ -82,11 +82,13 @@ impl App {
         let busiest = busiest_app(&groups).map(|g| (g.name.clone(), g.cpu));
         let v = self.verdict(fd, busiest, now);
         let area = ui.max_rect();
-        // The same backdrop as the window's (#291): none while the background is see-through.
-        if let (true, Some([hi, mid, edge])) = (v.pressure, pal.background(self.background_opacity()).backdrop) {
+        // The warm backdrop comes from the window's background (#291): while see-through the
+        // whole background takes the tint instead (from the next frame's clear colour on).
+        self.background.pressure = v.pressure;
+        if let Some([hi, mid, edge]) = self.background_now(&pal).pressure_backdrop {
             // The page paints its own, warmer backdrop over the whole panel (margins included).
             let panel = egui::Rect::from_min_max(area.min - vec2(8.0, 12.0), area.max + vec2(32.0, 36.0));
-            widgets::fill_radial_backdrop(ui.painter(), panel, mix(hi, theme::RED, 0.25), mid, edge);
+            widgets::fill_radial_backdrop(ui.painter(), panel, hi, mid, edge);
         }
         let n_rows = ((area.height() - 540.0) / CONSUMER_ROW_H).floor().clamp(4.0, 6.0) as usize;
         let mut go = None;
