@@ -179,6 +179,26 @@ fn overview_memory(a: &GpuAdapter, narrow: bool) -> String {
     }
 }
 
+/// The name in the process table: the name the process list has for the PID, else "Process N".
+/// A listed process with an empty name shows an empty cell (recorded fault: it could fall back
+/// to "Process N" too; kept until its own issue).
+fn process_name(listed: Option<&str>, pid: u32) -> String {
+    listed.map_or_else(|| format!("Process {pid}"), str::to_string)
+}
+
+/// The GPU column of a process line: `adapter` is the position of the adapter with the line's
+/// GPU id, if the snapshot has one. Its number when `narrow`, else its title (`title` of the
+/// position); "GPU" when the id is not among the adapters.
+fn process_gpu(adapter: Option<usize>, narrow: bool, title: impl FnOnce(usize) -> String) -> String {
+    adapter.map_or_else(|| "GPU".to_string(), |i| if narrow { i.to_string() } else { title(i) })
+}
+
+/// What a double-click on a process line opens: the PID with its start time, only when the
+/// process list knows the start time (`created`); `None` otherwise, the click opens nothing.
+fn process_opened(pid: u32, created: Option<i64>) -> Option<(u32, i64)> {
+    created.map(|c| (pid, c))
+}
+
 /// One line of the process table.
 struct Line<'a> {
     usage: &'a GpuProcessUsage,
@@ -289,8 +309,8 @@ impl App {
             .iter()
             .map(|u| {
                 let row = by_pid.get(&u.pid);
-                let gpu = index.get(u.gpu_id.as_str()).map_or_else(|| "GPU".to_string(), |i| if narrow { i.to_string() } else { adapter_title(*i, &s.adapters[*i]) });
-                Line { usage: u, name: row.map_or_else(|| format!("Process {}", u.pid), |r| r.0.to_string()), gpu, created: row.map(|r| r.1) }
+                let gpu = process_gpu(index.get(u.gpu_id.as_str()).copied(), narrow, |i| adapter_title(i, &s.adapters[i]));
+                Line { usage: u, name: process_name(row.map(|r| r.0), u.pid), gpu, created: row.map(|r| r.1) }
             })
             .collect();
         let state = self.perf.gpu_table.get_or_insert_with(|| TableState::sorted_by(UTILIZATION_COL, true));
@@ -319,13 +339,54 @@ impl App {
         if lines.is_empty() {
             kit::empty_state(&p, below, &pal, "Waiting for GPU activity");
         }
-        (rect.height(), opened.and_then(|i| lines[i].created.map(|c| (lines[i].usage.pid, c))))
+        (rect.height(), opened.and_then(|i| process_opened(lines[i].usage.pid, lines[i].created)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A process the list does not know is "Process N"; a known one keeps its name.
+    #[test]
+    fn process_name_falls_back_to_the_pid() {
+        assert_eq!(process_name(None, 4321), "Process 4321");
+        assert_eq!(process_name(None, 0), "Process 0");
+        assert_eq!(process_name(None, u32::MAX), "Process 4294967295");
+        assert_eq!(process_name(Some("chrome.exe"), 4321), "chrome.exe");
+        assert_eq!(process_name(Some("a b (1)"), 7), "a b (1)");
+    }
+
+    /// Recorded fault: a listed process with an empty name shows an empty cell, not "Process N".
+    #[test]
+    fn process_name_empty_is_recorded_fault() {
+        assert_eq!(process_name(Some(""), 12), "", "recorded fault: an empty name is shown as it is");
+    }
+
+    /// The GPU column: the adapter's number when narrow, its title otherwise, "GPU" for an id
+    /// that is not among the adapters (the title is not asked for then).
+    #[test]
+    fn process_gpu_column() {
+        let title = |i: usize| format!("GPU {i} \u{b7} X");
+        assert_eq!(process_gpu(None, false, title), "GPU");
+        assert_eq!(process_gpu(None, true, title), "GPU");
+        assert_eq!(process_gpu(Some(0), true, title), "0");
+        assert_eq!(process_gpu(Some(2), true, title), "2");
+        assert_eq!(process_gpu(Some(0), false, title), "GPU 0 \u{b7} X");
+        assert_eq!(process_gpu(Some(2), false, title), "GPU 2 \u{b7} X");
+        assert_eq!(process_gpu(None, false, |_| panic!("no title for a missing adapter")), "GPU");
+        assert_eq!(process_gpu(Some(1), true, |_| panic!("no title when narrow")), "1");
+    }
+
+    /// A double-click opens a process only with a known start time; 0 and negative stamps are
+    /// stamps like any other.
+    #[test]
+    fn double_click_opens_only_with_a_start_time() {
+        assert_eq!(process_opened(10, None), None);
+        assert_eq!(process_opened(10, Some(133_000_000_000_000_000)), Some((10, 133_000_000_000_000_000)));
+        assert_eq!(process_opened(0, Some(0)), Some((0, 0)));
+        assert_eq!(process_opened(u32::MAX, Some(-1)), Some((u32::MAX, -1)));
+    }
 
     /// The Engines cell: the engines at work; a read but idle process as its busiest engine at
     /// "0%", dimmed; "—" (`None`) only without any engine reading (rules 34, 42).

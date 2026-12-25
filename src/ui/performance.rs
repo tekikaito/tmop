@@ -116,6 +116,29 @@ impl DockerPerfCache {
     }
 }
 
+/// What a top-consumer sparkline does with one sample of a group.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SparkStep {
+    /// Add this value to the group's line; NaN is a gap.
+    Push(f32),
+    /// The group has no line yet: start one with this first value.
+    Start(f32),
+    /// Nothing: the group has no line and has not used anything yet.
+    Skip,
+}
+
+/// The step of a group's sparkline for its CPU figure `cpu` (`None`: no member has a reading).
+/// A group with a line gets a gap (NaN) for no reading, never 0 (rule 46), else its figure. A
+/// group without a line starts one only above 0 (as the bar length reads it: no reading is 0, and
+/// a figure too small for an `f32` is 0 too), so idle groups do not fill the list.
+fn spark_step(has_line: bool, cpu: Option<f64>) -> SparkStep {
+    if has_line {
+        return SparkStep::Push(cpu.map_or(f32::NAN, |c| c as f32));
+    }
+    let first = cpu.unwrap_or(0.0) as f32;
+    if first > 0.0 { SparkStep::Start(first) } else { SparkStep::Skip }
+}
+
 /// How a device appears in the list and the strip.
 struct DevView<'a> {
     value: String,
@@ -306,18 +329,19 @@ impl App {
         let live: HashSet<&str> = groups.iter().map(|g| g.key.as_str()).collect();
         self.perf.top_spark.retain(|k, _| live.contains(k.as_str()));
         for g in groups {
-            match self.perf.top_spark.get_mut(&g.key) {
-                Some(s) => {
-                    s.resize(cap);
-                    // A gap where no member had a reading (rule 46).
-                    s.push(g.cpu.value().map_or(f32::NAN, |c| c as f32));
+            match spark_step(self.perf.top_spark.contains_key(&g.key), g.cpu.value()) {
+                SparkStep::Push(v) => {
+                    if let Some(s) = self.perf.top_spark.get_mut(&g.key) {
+                        s.resize(cap);
+                        s.push(v);
+                    }
                 }
-                None if g.cpu.bar() > 0.0 => {
+                SparkStep::Start(v) => {
                     let mut s = Series::new(cap);
-                    s.push(g.cpu.bar());
+                    s.push(v);
                     self.perf.top_spark.insert(g.key.clone(), s);
                 }
-                None => {}
+                SparkStep::Skip => {}
             }
         }
     }
@@ -1829,6 +1853,32 @@ fn memory_split(m: &crate::metrics::MemorySample) -> ([Reading<u64>; 3], widgets
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A group with a line gets its figure, or a gap (never 0) for no reading (rule 46).
+    #[test]
+    fn spark_line_of_a_group_with_a_line() {
+        assert_eq!(spark_step(true, Some(12.5)), SparkStep::Push(12.5));
+        assert_eq!(spark_step(true, Some(0.0)), SparkStep::Push(0.0));
+        let SparkStep::Push(neg) = spark_step(true, Some(-0.0)) else { panic!("a push") };
+        assert!(neg == 0.0 && neg.is_sign_negative());
+        let SparkStep::Push(gap) = spark_step(true, None) else { panic!("a push") };
+        assert!(gap.is_nan(), "no reading is a gap, not 0");
+        let SparkStep::Push(nan) = spark_step(true, Some(f64::NAN)) else { panic!("a push") };
+        assert!(nan.is_nan());
+    }
+
+    /// A group without a line starts one only above 0; no reading, 0, -0.0, NaN and a figure
+    /// below what an f32 holds start none.
+    #[test]
+    fn spark_line_starts_only_above_zero() {
+        assert_eq!(spark_step(false, Some(0.5)), SparkStep::Start(0.5));
+        assert_eq!(spark_step(false, Some(100.0)), SparkStep::Start(100.0));
+        assert_eq!(spark_step(false, Some(f64::MIN_POSITIVE)), SparkStep::Skip);
+        assert_eq!(spark_step(false, Some(1e-30)), SparkStep::Start(1e-30_f64 as f32));
+        for none in [None, Some(0.0), Some(-0.0), Some(-1.0), Some(f64::NAN)] {
+            assert_eq!(spark_step(false, none), SparkStep::Skip, "{none:?}");
+        }
+    }
 
     /// The CPU head's sub line (#322): one is singular, 0 and 2 plural, in all three forms.
     #[test]

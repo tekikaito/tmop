@@ -576,14 +576,15 @@ impl App {
         }
         for (i, e) in events.iter().enumerate() {
             let ey = c.top() + 4.0 + i as f32 * EVENT_H;
-            let (color, text) = match e.kind {
-                EventKind::Started => (st.ok, format!("{} started", strip_pid(&e.text))),
-                EventKind::Exited => (st.danger, format!("{} exited", strip_pid(&e.text))),
-                EventKind::Note => (st.info, e.text.clone()),
+            let (ink, text) = event_line(&e.kind, &e.text);
+            let color = match ink {
+                EventInk::Ok => st.ok,
+                EventInk::Danger => st.danger,
+                EventInk::Info => st.info,
             };
             p.circle_filled(pos2(c.left() + 4.0, ey + 9.0), 4.0, color);
             widgets::text_fit(&p, pos2(c.left() + 22.0, ey), Align2::LEFT_TOP, &text, theme::ui(13.0), pal.text_table(), c.width() - 22.0);
-            let time = e.time.rsplit(' ').next().unwrap_or(&e.time);
+            let time = event_clock(&e.time);
             p.text(pos2(c.left() + 22.0, ey + 20.0), Align2::LEFT_TOP, time, theme::mono(11.0), pal.text_faint);
         }
     }
@@ -1343,6 +1344,30 @@ fn age(held: Duration) -> String {
     }
 }
 
+/// The colour role of a timeline event: the status colour it is drawn in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EventInk {
+    Ok,
+    Danger,
+    Info,
+}
+
+/// The text and colour role of a timeline event of `kind` with the recorder's `text`: a start
+/// "<name> started" (ok), an exit "<name> exited" (danger), the name without its "(PID)"; a note
+/// as it is (info).
+fn event_line(kind: &EventKind, text: &str) -> (EventInk, String) {
+    match kind {
+        EventKind::Started => (EventInk::Ok, format!("{} started", strip_pid(text))),
+        EventKind::Exited => (EventInk::Danger, format!("{} exited", strip_pid(text))),
+        EventKind::Note => (EventInk::Info, text.to_string()),
+    }
+}
+
+/// The time shown under an event: the part of the recorder's stamp after its last space.
+fn event_clock(time: &str) -> &str {
+    time.rsplit(' ').next().unwrap_or(time)
+}
+
 /// "chrome.exe (1234)" -> "chrome.exe".
 fn strip_pid(text: &str) -> &str {
     match text.rsplit_once(" (") {
@@ -1383,6 +1408,33 @@ pub fn proc_icon(p: &egui::Painter, r: Rect, app: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The timeline's text and colour per kind: starts and exits name the process without its
+    /// PID, a note is shown as it is.
+    #[test]
+    fn timeline_event_text_and_colour() {
+        assert_eq!(event_line(&EventKind::Started, "chrome.exe (1234)"), (EventInk::Ok, "chrome.exe started".to_string()));
+        assert_eq!(event_line(&EventKind::Exited, "chrome.exe (1234)"), (EventInk::Danger, "chrome.exe exited".to_string()));
+        assert_eq!(event_line(&EventKind::Note, "chrome.exe (1234)"), (EventInk::Info, "chrome.exe (1234)".to_string()));
+        assert_eq!(event_line(&EventKind::Note, "Recording started"), (EventInk::Info, "Recording started".to_string()));
+        // No PID part: the text stays whole.
+        assert_eq!(event_line(&EventKind::Started, "svc"), (EventInk::Ok, "svc started".to_string()));
+        assert_eq!(event_line(&EventKind::Exited, "a (b) c"), (EventInk::Danger, "a (b) c exited".to_string()));
+        assert_eq!(event_line(&EventKind::Exited, "a (b)"), (EventInk::Danger, "a exited".to_string()));
+        // Empty text.
+        assert_eq!(event_line(&EventKind::Started, ""), (EventInk::Ok, " started".to_string()));
+        assert_eq!(event_line(&EventKind::Exited, ""), (EventInk::Danger, " exited".to_string()));
+        assert_eq!(event_line(&EventKind::Note, ""), (EventInk::Info, String::new()));
+    }
+
+    /// The time under an event is what follows the last space of the stamp.
+    #[test]
+    fn timeline_event_clock() {
+        assert_eq!(event_clock("2026-12-25 14:03:09"), "14:03:09");
+        assert_eq!(event_clock("14:03:09"), "14:03:09");
+        assert_eq!(event_clock(""), "");
+        assert_eq!(event_clock("a b "), "");
+    }
 
     /// "What is my PC doing?" says nothing is under pressure only with every input it judges,
     /// and names the one missing otherwise (#243, rule 41).
