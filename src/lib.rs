@@ -20,6 +20,7 @@ pub mod screensaver;
 pub mod settings;
 pub mod shot;
 pub mod skin;
+pub mod snapshot;
 pub mod startup;
 pub mod taskmgr;
 pub mod terminal;

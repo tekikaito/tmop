@@ -211,6 +211,16 @@ pub fn known_folder(id: &windows::core::GUID) -> Option<std::path::PathBuf> {
     }
 }
 
+/// The 8.3 short form of an existing path (`GetShortPathNameW`); `None` when it does not exist.
+pub fn short_path(p: &std::path::Path) -> Option<std::path::PathBuf> {
+    use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+    let w = wide(&p.to_string_lossy());
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: NUL-terminated input, output buffer sized as passed.
+    let n = unsafe { GetShortPathNameW(PCWSTR(w.as_ptr()), Some(&mut buf)) } as usize;
+    (n > 0 && n < buf.len()).then(|| std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n])))
+}
+
 /// Expands 8.3 short names (`GetLongPathNameW`); `None` when the path does not exist.
 pub fn long_path(p: &std::path::Path) -> Option<std::path::PathBuf> {
     use windows::Win32::Storage::FileSystem::GetLongPathNameW;

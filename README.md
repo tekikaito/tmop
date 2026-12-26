@@ -377,6 +377,23 @@ the PC.
   is reported the same way and ends with exit code 2.
 - `tmop --dump` prints two samples of CPU, memory, disk, network, GPU and the biggest processes
   and exits. On Windows it prints into the console it was started from.
+- `tmop --dump --json` prints the same facts as one JSON document (system, CPU, memory, disks,
+  graphics, network, the health verdict and the biggest processes) and exits. `--json-level=`
+  chooses what it contains: `numbers` (measurements only, no names), `names` (the default: adds
+  program and drive names) or `paths` (adds the paths of programs). Your user name, profile
+  folder, computer name and serial numbers are replaced by `<user>`, `<profile>`, `<computer>`
+  and `<serial>` in names and paths. This finds them where they stand on their own: a name joined
+  to other text (`ann-tool.exe`, `AnnBackup.exe`) and a name shorter than three characters inside
+  a sentence are not replaced, so look before you share it.
+  A value TMOP could not read is `{"reading": "not readable", "value": null}`, never 0. The
+  document has a `version` field; the shape is described at the top of `src/snapshot.rs`.
+  `--json` and `--json-level=` also work without `--dump`. A list that could not be read (the
+  drives, say) is `not readable` as well, not an empty list; `adapters` is `not readable` on a PC
+  without a GPU. The health `level` is not readable when nothing could be read, and `bottleneck`
+  is `null` both for "no pressure" and "nothing read", so check `level` first. If TMOP cannot read
+  the user name or the computer name of the PC, it prints no snapshot with names (it says so and
+  exits with 1): use `numbers` then. Command lines and window titles are never included, and
+  nothing is sent anywhere.
 - `tmop --opaque` switches the see-through background off: on Windows in a running TMOP,
   otherwise in a new, opaque window (see [See-through background](#see-through-background)).
 - `tmop --page=<id>`, `--record[=<folder>]`, `--record-seconds=<s>`, `--bench=<ids>`,
