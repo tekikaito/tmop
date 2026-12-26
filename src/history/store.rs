@@ -11,6 +11,7 @@
 use super::format::{decode_counted, decode_file, encode, HEADER, MAX_LINE};
 use super::{day_of, effective_enabled, may_append, parse_file_name, plan_prune, select, Aggregator, ClockGuard, Config, Day, DayFile, Row, Why, MAX_FILE, MAX_TOTAL};
 use crate::metrics::Snapshot;
+use crate::platform::open_regular;
 use crate::process::ProcessRow;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -138,7 +139,7 @@ pub fn set_off_marker(dir: &Path, off: bool) -> std::io::Result<()> {
 /// The newest start of a row in `path`; `None` without a file or a row that reads.
 fn last_start(path: &Path) -> Option<i64> {
     let mut bytes = Vec::new();
-    File::open(path).and_then(|f| f.take(MAX_FILE + MAX_LINE as u64).read_to_end(&mut bytes)).ok()?;
+    open_regular(path).and_then(|f| f.take(MAX_FILE + MAX_LINE as u64).read_to_end(&mut bytes)).ok()?;
     decode_file(&bytes).iter().map(|r| r.start).max()
 }
 
@@ -375,7 +376,7 @@ pub fn read_report_with(dir: &Path, from: i64, to: i64, total: u64, stop: &dyn F
             continue;
         }
         let mut bytes = Vec::new();
-        match File::open(&path).and_then(|f| f.take(most.min(left.saturating_add(1))).read_to_end(&mut bytes)) {
+        match open_regular(&path).and_then(|f| f.take(most.min(left.saturating_add(1))).read_to_end(&mut bytes)) {
             Ok(n) if n as u64 > left => out.files_over_total += 1,
             Ok(n) => {
                 left -= n as u64;
@@ -749,6 +750,20 @@ mod tests {
         assert_eq!(asked.get(), 3);
         // The longest range of usual days stays far below.
         const { assert!(91 * 300_000 * 2 < MAX_TOTAL) };
+    }
+
+    /// Of a day file larger than TMOP writes only the first part is read, and that is said.
+    #[test]
+    fn a_day_file_cut_at_its_limit_is_not_read_in_full() {
+        let dir = crate::testenv::TempDir::new("history-cut");
+        let path = dir.join(super::super::file_name(TODAY));
+        let most = MAX_FILE + MAX_LINE as u64;
+        for (len, not_read) in [(most - 1, 0), (most, 1), (most + 5000, 1)] {
+            std::fs::write(&path, format!("{HEADER}\n{}", encode(&row(T0, 1.0)))).unwrap();
+            std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(len).unwrap();
+            let r = read_report_in(&dir, T0, T0 + 60).unwrap();
+            assert_eq!((r.rows.len(), r.files_not_read), (1, not_read), "{len} bytes");
+        }
     }
 
     #[test]
