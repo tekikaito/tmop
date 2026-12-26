@@ -412,13 +412,25 @@ fn remove_with(a: &Anchor, me: u32, home_of: &dyn Fn(u32) -> Option<String>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testenv::TempDir;
     use std::os::unix::fs::{symlink, PermissionsExt};
 
-    fn sandbox(tag: &str) -> PathBuf {
-        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let p = std::env::temp_dir().join(format!("tmop-anchor-{tag}-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&p).unwrap();
-        std::fs::canonicalize(&p).unwrap()
+    /// The guard of a fresh folder, and that folder's canonical path.
+    fn sandbox(tag: &str) -> (TempDir, PathBuf) {
+        let dir = TempDir::new(&format!("anchor-{tag}"));
+        let path = std::fs::canonicalize(&dir).unwrap();
+        (dir, path)
+    }
+
+    /// Unmounts when dropped, so a test that fails leaves no mount that stops the removal.
+    #[cfg(target_os = "linux")]
+    struct Mounted(PathBuf);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Mounted {
+        fn drop(&mut self) {
+            unmount(&self.0);
+        }
     }
 
     /// `mount --bind from to`, where this process may (root, or `unshare -Urm`); false otherwise.
@@ -444,7 +456,7 @@ mod tests {
     /// nothing: the item that was judged goes, the victim's folder of the same name stays.
     #[test]
     fn a_link_swapped_in_after_the_check_is_not_followed() {
-        let base = sandbox("swap");
+        let (_tmp, base) = sandbox("swap");
         std::fs::create_dir_all(base.join("shared").join("project")).unwrap();
         std::fs::write(base.join("shared").join("project").join("junk"), b"j").unwrap();
         std::fs::create_dir_all(base.join("victim").join("project")).unwrap();
@@ -459,14 +471,13 @@ mod tests {
         // A path through a link (this user's own) is resolved before anything is judged.
         let b = Anchor::new(&base.join("shared").join("project").join("precious")).unwrap();
         assert_eq!(b.path(), base.join("victim").join("project").join("precious"));
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// S3: a link in the parent chain owned by another user is never followed (only checkable
     /// as root, which can give a link away).
     #[test]
     fn a_link_owned_by_another_user_is_refused() {
-        let base = sandbox("owner");
+        let (_tmp, base) = sandbox("owner");
         std::fs::create_dir_all(base.join("real")).unwrap();
         std::fs::write(base.join("real").join("x"), b"x").unwrap();
         symlink(base.join("real"), base.join("theirs")).unwrap();
@@ -477,7 +488,6 @@ mod tests {
             assert!(e.contains("owned by another user"), "{e}");
             assert!(base.join("real").join("x").exists());
         }
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// S1/S2/U8: a folder holding a bind mount of the same file system (same st_dev) is refused
@@ -486,16 +496,16 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn bind_mounts_of_the_same_file_system_are_never_entered() {
-        let base = sandbox("bind");
+        let (_tmp, base) = sandbox("bind");
         let (docs, proj) = (base.join("docs"), base.join("proj"));
         std::fs::create_dir_all(&docs).unwrap();
         std::fs::write(docs.join("precious.txt"), b"p").unwrap();
         std::fs::create_dir_all(proj.join("data")).unwrap();
         std::fs::write(proj.join("a.txt"), b"a").unwrap();
         if !bind(&docs, &proj.join("data")) {
-            let _ = std::fs::remove_dir_all(&base);
             return;
         }
+        let _mounted = Mounted(proj.join("data"));
         let e = remove(&Anchor::new(&proj).unwrap()).unwrap_err();
         assert!(e.contains("mount") && e.contains("nothing was deleted"), "{e}");
         assert!(docs.join("precious.txt").exists() && proj.join("a.txt").exists());
@@ -514,13 +524,12 @@ mod tests {
         unmount(&proj.join("data"));
         remove(&Anchor::new(&proj).unwrap()).unwrap();
         assert!(!proj.exists() && docs.join("precious.txt").exists());
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// S5: a removal stopped by a read-only folder says that part of it is gone.
     #[test]
     fn a_partial_removal_says_so() {
-        let base = sandbox("partial");
+        let (_tmp, base) = sandbox("partial");
         let v = base.join("v");
         std::fs::create_dir_all(&v).unwrap();
         std::fs::write(v.join("f"), b"f").unwrap();
@@ -534,7 +543,6 @@ mod tests {
             assert!(v.join("ro").join("sub").join("g").exists());
         }
         let _ = std::fs::set_permissions(v.join("ro").join("sub"), std::fs::Permissions::from_mode(0o755));
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// UX1/E1/R1: a folder holding another account's home (an LDAP account in no passwd file, its
@@ -543,7 +551,7 @@ mod tests {
     /// "alice's" and the user database says her home is `export/home/alice`.
     #[test]
     fn another_users_home_inside_is_never_deleted() {
-        let base = sandbox("homes");
+        let (_tmp, base) = sandbox("homes");
         let alice = base.join("export").join("home").join("alice");
         std::fs::create_dir_all(alice.join(".ssh")).unwrap();
         std::fs::write(alice.join(".ssh").join("id_ed25519"), b"k").unwrap();
@@ -572,7 +580,6 @@ mod tests {
         // As the account itself, its own folders go.
         remove_with(&Anchor::new(&alice).unwrap(), me, &home_of).unwrap();
         assert!(!alice.exists());
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// E2/R2: a tree nested deeper than MAX_DEPTH is refused before anything is removed (no
@@ -580,7 +587,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_too_deep_tree_is_refused_whole() {
-        let base = sandbox("deep");
+        let (_tmp, base) = sandbox("deep");
         let mut p = base.join("v");
         for _ in 0..MAX_DEPTH + 5 {
             p.push("d");
@@ -598,7 +605,6 @@ mod tests {
         std::fs::create_dir_all(&q).unwrap();
         remove(&Anchor::new(&base.join("w")).unwrap()).unwrap();
         assert!(!base.join("w").exists());
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// DEL-4: the depth limit follows the descriptors left (a macOS GUI app may have 256), and a
@@ -607,7 +613,7 @@ mod tests {
     fn the_depth_limit_follows_the_open_files_left() {
         let budget = depth_budget();
         assert!(budget > 0 && budget <= MAX_DEPTH, "{budget}");
-        let base = sandbox("budget");
+        let (_tmp, base) = sandbox("budget");
         let mut p = base.join("v");
         for _ in 0..6 {
             p.push("d");
@@ -619,12 +625,11 @@ mod tests {
         let mut w = Walk { dev: dev_of(&parent), mnt: mount_id(a.dir_fd(), c""), max_depth: 3, removed: 0, me: euid(), home_of: &none, homes: Default::default() };
         assert!(matches!(w.dir(a.dir_fd(), a.cname(), &base.join("v"), 0, true), Err(Stop::Deep)));
         assert!(p.exists());
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn links_are_removed_never_followed() {
-        let base = sandbox("links");
+        let (_tmp, base) = sandbox("links");
         std::fs::create_dir_all(base.join("keep")).unwrap();
         std::fs::write(base.join("keep").join("k"), b"k").unwrap();
         std::fs::create_dir_all(base.join("v")).unwrap();
@@ -636,6 +641,5 @@ mod tests {
         remove(&Anchor::new(&base.join("v")).unwrap()).unwrap();
         assert!(base.join("keep").join("k").exists() && !base.join("v").exists() && std::fs::symlink_metadata(base.join("lone")).is_err());
         assert!(Anchor::new(Path::new("rel/x")).is_err() && Anchor::new(Path::new("/tmp/../etc/x")).is_err());
-        let _ = std::fs::remove_dir_all(&base);
     }
 }

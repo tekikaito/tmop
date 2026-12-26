@@ -882,6 +882,7 @@ mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testenv::TempDir;
 
     #[test]
     fn only_this_accounts_home_has_its_trash() {
@@ -946,8 +947,7 @@ mod tests {
     #[test]
     fn volumes_are_asked_once() {
         let mut v = Volumes::default();
-        let here = std::env::temp_dir().join(format!("tmop-trash-vols-{}", std::process::id()));
-        std::fs::create_dir_all(&here).unwrap();
+        let here = TempDir::new("trash-vols");
         let (a, b) = (here.join("a"), here.join("b"));
         std::fs::write(&a, b"a").unwrap();
         std::fs::write(&b, b"b").unwrap();
@@ -956,7 +956,6 @@ mod tests {
         assert!(v.seen.is_empty());
         assert_eq!(v.check(&a), v.check(&b));
         assert_eq!(v.seen.len(), 1);
-        let _ = std::fs::remove_dir_all(&here);
     }
 
     #[test]
@@ -973,9 +972,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn mac_trashes_a_temp_file() {
-        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("tmop-mac-trash-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("mac-trash");
         assert_eq!(mac::unavailable(&dir), None, "the temp folder is on a local, writable volume");
         assert_eq!(unavailable(&dir.join("not-yet")), None, "decided by the volume, not the item");
         let f = dir.join("tmop trash me.txt");
@@ -987,15 +984,22 @@ mod tests {
         assert!(went.ancestors().any(|a| a.file_name().is_some_and(|n| n == ".Trash" || n == ".Trashes")), "{}", went.display());
         let _ = std::fs::remove_file(&went);
         assert!(mac::trash(&f).is_err(), "a missing item is an error, nothing else is moved");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(target_os = "linux")]
-    fn sandbox(tag: &str) -> std::path::PathBuf {
-        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let p = std::env::temp_dir().join(format!("tmop-trash-{tag}-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&p).unwrap();
-        p
+    fn sandbox(tag: &str) -> TempDir {
+        TempDir::new(&format!("trash-{tag}"))
+    }
+
+    /// Unmounts when dropped, so a test that fails leaves no mount that stops the removal.
+    #[cfg(target_os = "linux")]
+    struct Mounted(std::path::PathBuf);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Mounted {
+        fn drop(&mut self) {
+            unmount(&self.0);
+        }
     }
 
     /// The home Trash with `XDG_DATA_HOME` pointed at a temp folder: the item lands in `files/`,
@@ -1039,7 +1043,6 @@ mod tests {
         empty_in(&home).unwrap();
         assert_eq!(size_in(&home), (0, 0));
         assert_eq!(std::fs::read_dir(home.join("files")).unwrap().count() + std::fs::read_dir(home.join("info")).unwrap().count(), 0);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Without a home Trash on its file system an item uses the volume's `.Trash-$uid`, and its
@@ -1064,7 +1067,6 @@ mod tests {
             }
             Err(why) => assert!(!writable(&top) && why.contains("no Trash"), "{why}"),
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// An item on another file system than the home Trash (`/dev/shm`, a tmpfs) goes to that
@@ -1083,7 +1085,6 @@ mod tests {
             None
         };
         if !crate::testenv::check(crate::testenv::SHM, missing) {
-            let _ = std::fs::remove_dir_all(&home_root);
             return;
         }
         // SAFETY: geteuid has no preconditions and cannot fail.
@@ -1105,7 +1106,6 @@ mod tests {
         if made {
             let _ = std::fs::remove_dir_all(&vol);
         }
-        let _ = std::fs::remove_dir_all(&home_root);
     }
 
     /// `mount --bind from to`, where this process may (root, or `unshare -Urm`); false otherwise.
@@ -1143,16 +1143,15 @@ mod tests {
         std::fs::create_dir_all(proj.join("data")).unwrap();
         std::fs::create_dir_all(home.join("info")).unwrap();
         if !bind(&docs, &proj.join("data")) {
-            let _ = std::fs::remove_dir_all(&root);
             return;
         }
+        let _mounted = Mounted(proj.join("data"));
         let e = fdo::empty_in(&home).unwrap_err();
         assert!(e.contains("mount"), "{e}");
         assert!(docs.join("precious.txt").exists(), "the mounted folder was emptied");
         unmount(&proj.join("data"));
         fdo::empty_in(&home).unwrap();
         assert!(!proj.exists() && docs.join("precious.txt").exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// T3: an item inside a bind mount of a folder of the home Trash's file system cannot be
@@ -1166,9 +1165,9 @@ mod tests {
         std::fs::create_dir_all(&dst).unwrap();
         std::fs::create_dir_all(&home).unwrap();
         if !bind(&src, &dst) {
-            let _ = std::fs::remove_dir_all(&root);
             return;
         }
+        let _mounted = Mounted(dst.clone());
         std::fs::write(dst.join("f"), b"f").unwrap();
         match fdo::locate(&dst.join("f"), Some(&home), false) {
             Ok(loc) => {
@@ -1180,7 +1179,6 @@ mod tests {
         let moved = fdo::trash_in(&dst.join("f"), Some(&home));
         assert!(moved.is_ok() || dst.join("f").exists(), "{moved:?}");
         unmount(&dst);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Never another file system: a mount point is refused, and so is a home Trash on another device.

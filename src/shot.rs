@@ -276,24 +276,24 @@ mod tests {
 
     #[test]
     fn png_round_trip() {
-        let dir = std::env::temp_dir().join(format!("tmop-shot-test-{}", std::process::id()));
+        let tmp = crate::testenv::TempDir::new("shot-test");
+        let dir = tmp.join("shot");
         let path = dir.join("x.png");
         let img = eframe::egui::ColorImage::filled([3, 2], eframe::egui::Color32::from_rgb(1, 2, 3));
         write_png(&path, &img, false).unwrap();
         let dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap()));
         let reader = dec.read_info().unwrap();
         assert_eq!((reader.info().width, reader.info().height), (3, 2));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn first_pixel(img: &eframe::egui::ColorImage, keep_alpha: bool) -> Vec<u8> {
-        let dir = std::env::temp_dir().join(format!("tmop-shot-alpha-{}-{keep_alpha}", std::process::id()));
+        let tmp = crate::testenv::TempDir::new(&format!("shot-alpha-{keep_alpha}"));
+        let dir = tmp.join("shot");
         let path = dir.join("x.png");
         write_png(&path, img, keep_alpha).unwrap();
         let mut reader = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap())).read_info().unwrap();
         let mut buf = vec![0; reader.output_buffer_size().unwrap()];
         reader.next_frame(&mut buf).unwrap();
-        let _ = std::fs::remove_dir_all(dir);
         buf[..4].to_vec()
     }
 

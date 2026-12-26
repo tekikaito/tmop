@@ -6,7 +6,7 @@ mod common;
 use bollard::models::ContainerCreateBody;
 use bollard::query_parameters::{CreateContainerOptions, ListContainersOptions};
 use bollard::Docker;
-use common::{ensure_image, remove_container, suffix, TEST_IMAGE};
+use common::{assert_removed, ensure_image, remove_container, suffix, TEST_IMAGE};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tmop::docker::backend::map_container;
@@ -23,9 +23,11 @@ struct Cleanup<'a> {
 
 impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
+        let mut removed = true;
         for name in &self.names {
-            self.rt.block_on(remove_container(&self.docker, name));
+            removed &= self.rt.block_on(remove_container(&self.docker, name));
         }
+        assert_removed(removed);
     }
 }
 

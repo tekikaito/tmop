@@ -1459,13 +1459,11 @@ mod ops {
 mod tests {
     use super::*;
     use crate::docker::context::{list_contexts, Endpoint};
+    use crate::testenv::TempDir;
     use std::time::Instant;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tmop-mgr-{}-{tag}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(tag: &str) -> TempDir {
+        TempDir::new(&format!("mgr-{tag}"))
     }
 
     fn keys(json: &str) -> Vec<String> {
@@ -1509,7 +1507,6 @@ mod tests {
 
         remove_context(&dir, "tmop-test").unwrap();
         assert!(!file.exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1571,9 +1568,9 @@ mod tests {
         assert!(!is_safe_data_dir_in(Path::new(""), None, None));
         assert!(!is_safe_data_dir_in(Path::new(std::path::MAIN_SEPARATOR_STR), None, None));
         assert!(!is_safe_data_dir_in(Path::new("engine"), None, None));
-        let dir = temp_dir("safe").join("engine");
+        let tmp = temp_dir("safe");
+        let dir = tmp.join("engine");
         assert!(is_safe_data_dir_in(&dir, None, None));
-        let _ = fs::remove_dir_all(dir.parent().unwrap());
     }
 
     #[test]
@@ -1601,7 +1598,6 @@ mod tests {
         assert!(!is_safe_data_dir_in(&local, Some(&profile), Some(&local)));
         assert!(is_safe_data_dir_in(&profile.join("engine"), Some(&profile), Some(&local)));
         assert!(is_safe_data_dir_in(&local.join("TMOP").join("engine"), Some(&profile), Some(&local)));
-        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -1615,7 +1611,6 @@ mod tests {
         fs::create_dir_all(leftovers.join("ENGINE-DOWNLOADS")).unwrap();
         fs::write(leftovers.join("relay.log"), "x").unwrap();
         assert!(check_setup_dir(&leftovers).is_ok());
-        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -1635,7 +1630,6 @@ mod tests {
         fs::create_dir_all(mixed.join(ROOTFS_DIR)).unwrap();
         fs::write(mixed.join("notes.txt"), "x").unwrap();
         assert_eq!(check_setup_dir(&mixed).unwrap_err(), msg);
-        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -1653,7 +1647,6 @@ mod tests {
 
         fs::write(&file, "not json").unwrap();
         assert!(write_context(&docker, "tmop", "tmop_engine").is_err(), "unparsable meta is not ours");
-        let _ = fs::remove_dir_all(&docker);
     }
 
     #[test]
@@ -1667,7 +1660,6 @@ mod tests {
         remove_context(&docker, "tmop").unwrap();
         assert!(!context_meta_dir(&docker, "tmop").exists());
         remove_context(&docker, "tmop").unwrap();
-        let _ = fs::remove_dir_all(&docker);
     }
 
     #[test]
@@ -1707,7 +1699,8 @@ mod tests {
 
     #[test]
     fn new_on_a_plain_dir_reports_no_error() {
-        let mut mgr = EngineManager::new(temp_dir("noerr"), false, Arc::new(|| {}));
+        let dir = temp_dir("noerr");
+        let mut mgr = EngineManager::new(dir.to_path_buf(), false, Arc::new(|| {}));
         let deadline = Instant::now() + Duration::from_secs(1);
         let mut events = Vec::new();
         while Instant::now() < deadline {
@@ -1720,7 +1713,7 @@ mod tests {
     #[test]
     fn new_without_engine_json_is_not_installed_and_idle() {
         let dir = temp_dir("fresh");
-        let mgr = EngineManager::new(dir.clone(), false, Arc::new(|| {}));
+        let mgr = EngineManager::new(dir.to_path_buf(), false, Arc::new(|| {}));
         let deadline = Instant::now() + Duration::from_secs(5);
         while mgr.status().busy && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(50));
@@ -1730,14 +1723,14 @@ mod tests {
         let expected = if cfg!(windows) { Phase::NotInstalled } else { Phase::Unsupported };
         assert_eq!(status.phase, expected);
         assert_eq!(status.installed_version, None);
-        assert_eq!(status.data_dir, dir);
+        assert_eq!(status.data_dir, dir.path());
         assert_eq!(status.context_name, crate::engine::DEFAULT_CONTEXT);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn cancel_sets_flag() {
-        let mgr = EngineManager::new(temp_dir("cancel"), false, Arc::new(|| {}));
+        let dir = temp_dir("cancel");
+        let mgr = EngineManager::new(dir.to_path_buf(), false, Arc::new(|| {}));
         assert!(!mgr.shared.cancel.load(Ordering::SeqCst));
         mgr.cancel();
         assert!(mgr.shared.cancel.load(Ordering::SeqCst));

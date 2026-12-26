@@ -717,7 +717,8 @@ mod tests {
 
     #[test]
     fn directory_skin_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("tmop-test-{}", std::process::id()));
+        let tmp = crate::testenv::TempDir::new("skin-test");
+        let dir = tmp.to_path_buf();
         let skin_dir = dir.join("Test.tmogskin");
         std::fs::create_dir_all(&skin_dir).unwrap();
         std::fs::write(
@@ -732,7 +733,6 @@ mod tests {
         assert_eq!(t.logo_path().unwrap(), skin_dir.join("l.png"));
         assert_eq!(cat.errors.len(), 1);
         assert!(cat.get("classic").is_some());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Every built-in skin meets WCAG AA: 4.5:1 for text, 3:1 for meters and graph lines.
@@ -781,13 +781,12 @@ mod tests {
 
     #[test]
     fn installed_skin_replaces_built_in() {
-        let dir = std::env::temp_dir().join(format!("tmop-test-override-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = crate::testenv::TempDir::new("test-override");
+        let dir = tmp.to_path_buf();
         std::fs::write(dir.join("Mine.tmogskin"), r#"{"format":1,"id":"com.tmop.graph","name":"Mine"}"#).unwrap();
         let cat = scan(std::slice::from_ref(&dir));
         assert_eq!(cat.get("com.tmop.graph").unwrap().name, "Mine");
         assert_eq!(cat.skins.iter().filter(|s| s.id == "com.tmop.graph").count(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Logo names written on Windows (backslashes, other case) resolve inside the skin folder and
@@ -796,8 +795,8 @@ mod tests {
     fn skin_file_lookup() {
         // The exact name on case-sensitive file systems; Windows and macOS find the name as typed.
         let same_file = |got: &Path, want: &Path| got.is_file() && if cfg!(target_os = "linux") { got == want } else { got.to_string_lossy().eq_ignore_ascii_case(&want.to_string_lossy()) };
-        let dir = std::env::temp_dir().join(format!("tmop-test-skinfile-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let tmp = crate::testenv::TempDir::new("test-skinfile");
+        let dir = tmp.to_path_buf();
         std::fs::create_dir_all(dir.join("Images")).unwrap();
         std::fs::write(dir.join("Images").join("Logo.PNG"), b"png").unwrap();
         std::fs::write(dir.join("top.png"), b"png").unwrap();
@@ -815,7 +814,6 @@ mod tests {
         assert_eq!(skin.logo_path(), None, "a file skin has no folder");
         skin.source = SkinSource::Directory(dir.clone());
         assert!(skin.logo_path().is_some_and(|p| same_file(&p, &want)));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The relative luminance of WCAG 2.

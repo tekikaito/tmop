@@ -102,14 +102,18 @@ impl EngineConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testenv::TempDir;
 
-    fn temp_dir(tag: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("tmop-engine-cfg-{}-{tag}", std::process::id()))
+    /// A folder that does not exist yet, inside one that is removed when the guard drops.
+    fn temp_dir(tag: &str) -> (TempDir, std::path::PathBuf) {
+        let guard = TempDir::new(&format!("engine-cfg-{tag}"));
+        let dir = guard.join("engine");
+        (guard, dir)
     }
 
     #[test]
     fn roundtrip_through_temp_dir() {
-        let dir = temp_dir("roundtrip");
+        let (_tmp, dir) = temp_dir("roundtrip");
         let mut cfg = EngineConfig::new("v0.1.0", "x64", "tmop-engine");
         cfg.limits = Limits { cpus: 4, memory_mb: 8192 };
         cfg.ports_local_only = true;
@@ -120,12 +124,11 @@ mod tests {
         assert_eq!(back, cfg);
         assert_eq!(back.schema_version, 1);
         assert!(back.installed_at > 0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn firewall_flag_defaults_to_false_when_missing() {
-        let dir = temp_dir("firewall");
+        let (_tmp, dir) = temp_dir("firewall");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(FILE_NAME), r#"{"schemaVersion":1,"engineVersion":"v0.1.0"}"#).unwrap();
         assert!(!EngineConfig::load(&dir).expect("config loads").firewall_rule);
@@ -133,24 +136,22 @@ mod tests {
         cfg.firewall_rule = true;
         cfg.save(&dir).unwrap();
         assert!(EngineConfig::load(&dir).unwrap().firewall_rule);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn writes_camel_case_keys() {
-        let dir = temp_dir("keys");
+        let (_tmp, dir) = temp_dir("keys");
         EngineConfig::new("v0.1.0", "arm64", "tmop-engine").save(&dir).unwrap();
         let text = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap();
         for key in ["schemaVersion", "engineVersion", "installedAt", "portsLocalOnly", "memoryMb", "defaultDocker", "firewallRule"] {
             assert!(text.contains(&format!("\"{key}\"")), "missing {key}");
         }
         assert!(!text.contains("previousContext"), "absent option is not written");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn unknown_keys_are_preserved() {
-        let dir = temp_dir("unknown");
+        let (_tmp, dir) = temp_dir("unknown");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join(FILE_NAME),
@@ -165,16 +166,14 @@ mod tests {
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["futureKey"], serde_json::json!({"a": [1, 2]}));
         assert_eq!(v["engineVersion"], "v0.2.0");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn missing_or_corrupt_file_is_none() {
-        let dir = temp_dir("missing");
+        let (_tmp, dir) = temp_dir("missing");
         assert!(EngineConfig::load(&dir).is_none());
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(FILE_NAME), "{ not json").unwrap();
         assert!(EngineConfig::load(&dir).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

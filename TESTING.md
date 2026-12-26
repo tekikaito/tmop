@@ -15,7 +15,8 @@
   `src/ui/drivers_page.rs`, `src/ui/diskspace_page.rs`). Nothing is shown on screen.
 - **Live tests.** They use the real machine: the real file system, processes, services, a Docker
   engine. The Docker suites are in `tests/docker_*.rs` (shared helpers in `tests/common/`); they
-  connect the way TMOP does and skip when no engine with Linux containers answers.
+  connect the way TMOP does, run only with `TMOP_DOCKER_TESTS=1` (see
+  [Docker tests](#docker-tests)) and skip when no engine with Linux containers answers.
   `tests/cli.rs` and `tests/dump_pipe.rs` run the built program. Some live tests are OS-specific
   (`tests/startup_toggle_linux.rs`, `src/tray/win.rs`).
 - **Tests with a precondition.** Some tests need something a laptop may not have: a Docker
@@ -62,8 +63,39 @@ cargo test --locked --lib          # unit tests only, no Docker needed
 cargo test --locked metrics::      # a single module
 ```
 
+### Docker tests
+
+The `tests/docker_*.rs` tests create containers on a real engine, so they are off unless you ask
+for them (#349). Without `TMOP_DOCKER_TESTS=1` each one skips with a line that says so, and no
+engine is contacted. To run them:
+
+```sh
+TMOP_DOCKER_TESTS=1 cargo test --locked --test 'docker_*'                          # sh
+$env:TMOP_DOCKER_TESTS = '1'; cargo test --locked --test 'docker_*'                # PowerShell
+```
+
+CI sets the variable where the engine is required (CI's Linux x86_64 job and Coverage on Linux);
+there `TMOP_TEST_REQUIRE_DOCKER` still turns a skip into a failure. Every test removes its
+containers. If one cannot be removed, the test prints `LEFT BEHIND` with the `docker rm -f` command
+and fails. The containers the tests create also end by themselves within five minutes, unless the
+engine cannot stop their process (TMOP's own volume helpers, which the file tests start, live for
+a day).
+
 Code under `#[cfg(windows)]`, `#[cfg(target_os = "linux")]` or `#[cfg(target_os = "macos")]` only
 compiles, and so only runs, on that OS.
+
+### Temporary files
+
+A test that needs a folder or a file under the system temp folder takes it from
+`testenv::TempDir::new("tag")` (`src/testenv.rs`, used by the unit tests and by `tests/`): a new
+folder of its own, removed with its content when the value is dropped, also when the test panics
+(#356). Keep the value in a named binding for as long as the folder is needed. The CI test steps on
+Linux x86_64 and Windows x86_64 run with the temp folder pointed at an empty one and then fail if
+anything is left in it. The same locally, without the Docker tests:
+
+```sh
+scripts/check-temp-leftovers.sh
+```
 
 ## No wall-clock timing, no shared state
 
