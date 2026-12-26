@@ -157,7 +157,7 @@ impl App {
                     widgets::text_edit(
                         egui::TextEdit::singleline(&mut self.filter)
                             .id(id)
-                            .hint_text(egui::RichText::new("Search processes by name, PID, user, description").color(pal.text_faint))
+                            .hint_text(egui::RichText::new(self.display_font.nav.words().search).color(pal.text_faint))
                             .font(theme::ui(14.0))
                             .align(egui::Align2::LEFT_CENTER)
                             .desired_width(edit.width() + 8.0),
@@ -319,20 +319,21 @@ impl App {
                 if !rail_entry_visible(rect.top(), rect.bottom(), nav_rect.top(), nav_rect.bottom()) {
                     continue;
                 }
-                let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &clip, rect, rect, page.id(), page.icon(), page.rail_label(), self.page == page, pal);
-                let tip = if page.shortcut().is_empty() { page.title().to_string() } else { format!("{}  {}", page.title(), page.shortcut()) };
+                let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &clip, rect, rect, page.id(), page.icon(), self.display_font.nav.page(page).0, self.page == page, pal);
+                let title = self.display_font.nav.page(page).1;
+                let tip = if page.shortcut().is_empty() { title.to_string() } else { format!("{}  {}", title, page.shortcut()) };
                 if resp.on_hover_text(tip).clicked() {
                     self.page = page;
                 }
             }
             let settings = Rect::from_min_size(pos2(x, bottom_top), vec2(RAIL_ITEM.0, item_h));
-            let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &p, settings, settings, "nav-settings", Icon::Gear, "Settings", self.page == Page::Settings, pal);
-            if resp.on_hover_text(format!("Settings  {}", Page::Settings.shortcut())).clicked() {
+            let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &p, settings, settings, "nav-settings", Icon::Gear, self.display_font.nav.page(Page::Settings).0, self.page == Page::Settings, pal);
+            if resp.on_hover_text(format!("{}  {}", self.display_font.nav.page(Page::Settings).0, Page::Settings.shortcut())).clicked() {
                 self.page = Page::Settings;
             }
             let popout = Rect::from_min_size(pos2(x, bottom_top + step), vec2(RAIL_ITEM.0, item_h));
-            let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &p, popout, popout, "nav-popout", Icon::Popout, "Popout", self.popout_open, pal);
-            if resp.on_hover_text(if self.popout_open { "Close the popout" } else { "Open the popout" }).clicked() {
+            let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &p, popout, popout, "nav-popout", Icon::Popout, self.display_font.nav.words().popout, self.popout_open, pal);
+            if resp.on_hover_text(self.display_font.nav.words().popout_tip[usize::from(self.popout_open)]).clicked() {
                 let open = !self.popout_open;
                 self.set_popout(open);
             }

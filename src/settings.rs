@@ -151,6 +151,7 @@ pub struct Appearance {
     /// Front-facing line icons on the sidebar and the summary cards instead of the isometric ones.
     /// Optional: older files load without it (off).
     pub flat_icons: bool,
+    pub language: String,
     pub display_font: String,
     /// `#RRGGBB` accent colour that replaces the palette's own; empty keeps the palette's.
     pub accent: String,
@@ -423,6 +424,7 @@ impl Default for Appearance {
         Self {
             theme: "system".into(),
             flat_icons: false,
+            language: "en".into(),
             display_font: "Michroma".into(),
             accent: String::new(),
             bloom: true,
@@ -1092,6 +1094,17 @@ mod tests {
 
     /// `appearance.flatIcons` is new (no migration): an older file loads with the isometric icons, the
     /// key is known once written and it survives a save and load.
+    #[test]
+    fn navigation_language_round_trip() {
+        let old = parse(r#"{"version":1,"appearance":{"theme":"dark"}}"#);
+        assert_eq!(old.settings.appearance.language, "en");
+        let set = parse(r#"{"version":1,"appearance":{"language":"zh-CN","flatIcons":true}}"#);
+        assert!(set.unknown_keys.is_empty());
+        let back = parse(&set.settings.to_json());
+        assert_eq!(back.settings.appearance.language, "zh-CN");
+        assert!(back.settings.appearance.flat_icons && back.unknown_keys.is_empty());
+    }
+
     #[test]
     fn flat_icons_is_off_until_set() {
         let old = parse(r#"{"version":1,"appearance":{"theme":"dark"}}"#);

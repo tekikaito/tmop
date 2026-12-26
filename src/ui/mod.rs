@@ -5,6 +5,7 @@ pub mod affinity_dialog;
 pub mod apps_page;
 pub mod bench_page;
 pub mod chrome;
+mod navigation;
 pub mod connections_page;
 pub mod csv;
 pub mod disk_candidates;
@@ -613,7 +614,7 @@ pub struct App {
     /// The palette last given to egui's style.
     applied_pal: Option<Palette>,
     /// The `appearance.displayFont` last installed, and whether it fell back to Michroma.
-    display_font: (String, bool),
+    display_font: InstalledFont,
     pub font_list: settings_page::FontList,
     last_seq: u64,
     last_sample_at: Instant,
@@ -724,7 +725,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings, status: String, launch: Launch) -> Self {
         let popout_only = launch.popout_only;
         let settings_maximized = settings.window.maximized;
-        let display_font = install_display_font(&cc.egui_ctx, &settings.appearance.display_font);
+        let display_font = install_display_font(&cc.egui_ctx, &settings.appearance.display_font, &settings.appearance.language);
         let ctx = cc.egui_ctx.clone();
         csv::set_owner(&ctx, main_hwnd(cc));
         let alert_cfg = std::sync::Arc::new(std::sync::Mutex::new(crate::alerts::Config::from_settings(&settings.alerts, settings.fahrenheit())));
@@ -1215,12 +1216,23 @@ impl App {
     }
 }
 
-/// Installs the egui fonts with display font `name` (`appearance.displayFont`): Michroma, or an
-/// installed family read here. Returns `name` and whether it fell back to Michroma.
-fn install_display_font(ctx: &egui::Context, name: &str) -> (String, bool) {
+struct InstalledFont {
+    name: String,
+    missing: bool,
+    requested: String,
+    nav: navigation::Language,
+}
+
+/// Install the display font and optional navigation fallback at startup or when the settings change.
+fn install_display_font(ctx: &egui::Context, name: &str, language: &str) -> InstalledFont {
     let (file, missing) = crate::fonts::resolve(name, crate::fonts::load);
-    theme::install_fonts(ctx, file);
-    (name.to_string(), missing)
+    let (nav, fallback) = navigation::resolve(language, crate::fonts::load, crate::fonts::installed);
+    if fallback.is_some() {
+        ctx.set_fonts(theme::font_definitions(file, fallback));
+    } else {
+        theme::install_fonts(ctx, file);
+    }
+    InstalledFont { name: name.into(), missing, requested: language.into(), nav }
 }
 
 /// Whether `key` went down with Ctrl (Cmd on macOS) held. The key event's own modifiers decide:
@@ -1610,8 +1622,8 @@ impl App {
             pal.apply_at(ctx, opacity);
             self.applied_pal = Some(pal);
         }
-        if self.settings.appearance.display_font != self.display_font.0 {
-            self.display_font = install_display_font(ctx, &self.settings.appearance.display_font);
+        if self.settings.appearance.display_font != self.display_font.name || self.settings.appearance.language != self.display_font.requested {
+            self.display_font = install_display_font(ctx, &self.settings.appearance.display_font, &self.settings.appearance.language);
         }
         // The tables read their column orders from the context (see `table::sync_orders`).
         table::sync_orders(ctx, &mut self.settings.window.table_column_order);
