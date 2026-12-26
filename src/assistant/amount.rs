@@ -241,7 +241,7 @@ mod tests {
             "", "Disk 0 reported bad blocks", "Windows 11 is installed", "event 7", "stop code 0x7B", "stop code 0x0000007b", "Disk 0 (C:) is old", "Disk 0 C: is old", "finding f1 and f2", "KB5034441 was installed", "41.BugcheckCode",
             "Look at the drive first", "gigabytes of old files", "one of the drives", "at one time", "3 crashes", "M.2 slot", "Disk 0 M.2", "half of it", "version 1.2.3", "a day later", "x86 program", "%", "a second drive",
             // Correct statements that were once dropped.
-            "64-bit Windows", "64 bit Windows", "the 32-bit version", "Windows 11 KB5034441 update", "Windows 11 KB 5034441 update", "Disk 0 (C)", "Disk 0 C", "Disk 1 second partition", "the temperature of Disk 0", "the load (f1) is high",
+            "64-bit Windows", "64 bit Windows", "the 32-bit version", "a 128-bit key", "Windows 11 (C)", "Windows 11 KB5034441 update", "Windows 11 KB 5034441 update", "Disk 0 (C)", "Disk 0 C", "Disk 1 second partition", "the temperature of Disk 0", "the load (f1) is high",
             "Disk 0. Bytes were lost", "it ran for days. 3 drivers failed", "tension often rises", "hundreds of errors", "x < 5 and y > 3",
         ] {
             assert!(!has_amount(t), "{t:?}");

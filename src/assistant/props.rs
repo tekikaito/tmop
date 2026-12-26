@@ -1,4 +1,4 @@
-//! Property tests of rules 120 to 131. Same settings as [`crate::metrics::props`]; a failure writes its
+//! Property tests of rules 120 to 132. Same settings as [`crate::metrics::props`]; a failure writes its
 //! seed to `proptest-regressions/assistant/props.txt`.
 //!
 //! - Whatever the names of the PC are, the body is valid JSON, no such name is outside `pc_text`, the

@@ -1,4 +1,4 @@
-//! The assistant's pure code on made-up data (rules 120 to 131). No test uses the network:
+//! The assistant's pure code on made-up data (rules 120 to 132). No test uses the network:
 //! [`ScriptedTransport`] is the only [`Transport`] there is.
 
 use super::answer::{self, Basis, Confidence, Explained, ModelWords, NoAnswer, Suggestion};
@@ -766,6 +766,7 @@ fn one_huge_entry_is_shortened_and_the_others_stay() {
 fn the_reasons_of_the_sources_leave_room_for_a_finding() {
     let mut reports: Vec<_> = (0..8).map(|n| SourceReport { stopped: Some("odd ".repeat(250 + n)), ..readable(eventlog::Channel::System.source(), vec![], 7) }).collect();
     reports[0].stopped = Some("access denied".into());
+    reports[1].stopped = Some("odd ".repeat(60));
     reports[3].observations = vec![obs(&BAD, "Disk 9", NOW - 5)];
     let ask = findings::Ask::from_args(&Map::new(), NOW).unwrap();
     let f = findings::build(reports, &ask, NOW, &Gate { privacy: Privacy::Names, id: &id() });
@@ -775,6 +776,7 @@ fn the_reasons_of_the_sources_leave_room_for_a_finding() {
     assert_eq!((p.sent.len(), p.trimmed.sources_shortened, p.trimmed.any()), (1, shortened, true));
     assert!(shortened >= 6 && doc["sources"].to_string().len() <= 2_000, "{doc}");
     assert_eq!(doc["sources"][0]["reason"], json!("access denied"), "the short ones stay");
+    assert!(doc["sources"][1].get("reason").is_some(), "{doc}");
 }
 
 /// Records any program can write, all of the same severity as a real one and newer.

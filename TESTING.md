@@ -1157,7 +1157,7 @@ rules are written out at the top of `src/assistant/mod.rs`.
   understands (a model's thinking, a signature) go back to it unchanged. They are never shown as an answer, but the
   preview has them, since it is the exact body.
 
-The properties in `src/assistant/props.rs` check rules 120 to 131 with generated names, responses and answers.
+The properties in `src/assistant/props.rs` check rules 120 to 132 with generated names, responses and answers.
 
 ```sh
 cargo test --locked --lib -- assistant::
