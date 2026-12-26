@@ -462,13 +462,11 @@ pub(crate) fn scan_blocking(root: &Path) -> std::sync::Arc<super::diskspace::Tre
 mod tests {
     use super::super::diskspace::{ScanShared, Scanner};
     use super::*;
+    use crate::testenv::TempDir;
     use std::time::Instant;
 
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("tmop-walk-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn temp(name: &str) -> TempDir {
+        TempDir::new(&format!("walk-{name}"))
     }
 
     fn run(dir: &Path) -> std::sync::Arc<super::super::diskspace::Tree> {
@@ -496,7 +494,6 @@ mod tests {
             assert!((n.parent as usize) < i, "node {i}");
         }
         assert_eq!(t.nodes[0].files, t.nodes.len() as u64);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -506,7 +503,7 @@ mod tests {
             std::fs::create_dir_all(dir.join(format!("d{i}"))).unwrap();
         }
         let mut s = Scanner::default();
-        s.start(dir.clone());
+        s.start(dir.to_path_buf());
         std::thread::sleep(Duration::from_millis(5));
         s.cancel();
         let t0 = Instant::now();
@@ -517,7 +514,6 @@ mod tests {
         let p = s.progress();
         // The scan may have finished before the cancel landed; both ends are valid, but never hang.
         assert!(p.cancelled || p.finished);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -552,7 +548,6 @@ mod tests {
         assert_eq!(t.files.iter().map(|f| f.size).sum::<u64>(), data + other);
         let bin = t.extensions.iter().find(|e| e.0 == "bin").unwrap();
         assert_eq!((bin.1, bin.2), (data, 2));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Entries on a device outside the scan are neither listed nor descended; pseudo trees are
@@ -581,7 +576,6 @@ mod tests {
         let pseudo = if cfg!(target_os = "macos") { "/System/Volumes" } else { "/proc" };
         assert!(root.skip.iter().any(|p| p == Path::new(pseudo)));
         assert!(!Bounds::of(Path::new(pseudo)).skip.iter().any(|p| p == Path::new(pseudo)), "an explicit scan of it is allowed");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `/proc` is its own file system: a scan of `/` must not count `/proc/kcore` (~128 TiB).
@@ -613,7 +607,6 @@ mod tests {
         assert_eq!(w.len(), 3);
         assert!(w.iter().all(|e| e.dir || e.mtime > 0));
         assert!(!enumerate_win(&dir.join("missing"), &mut buf, &mut Vec::new()));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]
@@ -628,6 +621,5 @@ mod tests {
         let t = run(&dir.join("real"));
         assert_eq!(t.files.len(), 1, "link target must not be descended");
         assert_eq!(t.nodes.len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

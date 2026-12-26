@@ -10,9 +10,14 @@
 //! line, `ran <group> <test>` or `skipped <group> <test>: <why>`, for the job summary
 //! (`scripts/test-report.sh`).
 //!
+//! Tests that need a folder or a file under the system temp folder use [`TempDir`], which removes
+//! it again (#356).
+//!
 //! Part of the library (not `#[cfg(test)]`) so the integration tests in `tests/` can use it too.
 
 use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A kind of precondition and the variable that makes its absence a failure.
 #[derive(Clone, Copy, Debug)]
@@ -98,9 +103,115 @@ fn report(line: &str) {
     }
 }
 
+/// A new, empty folder `tmop-<tag>-<pid>-<n>` under the system temp folder, removed with all it
+/// holds when dropped, also when the test panics. Two calls never get the same folder. It
+/// derefs to its [`Path`]; a file a test needs goes inside it.
+///
+/// Bind it to a name for as long as the folder is needed: `TempDir::new("x").join("y")` removes
+/// the folder at once. Declare it before whatever writes into it, so that is dropped first.
+#[derive(Debug)]
+#[must_use]
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    #[track_caller]
+    pub fn new(tag: &str) -> TempDir {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("tmop-{tag}-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return TempDir(path),
+                // Left by an earlier process with the same id: not ours to reuse.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("cannot create {}: {e}", path.display()),
+            }
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        // A few tries: on Windows a scanner or an ending process can hold a file for a moment.
+        for attempt in 0..5 {
+            match std::fs::remove_dir_all(&self.0) {
+                Ok(()) => return,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(e) if attempt == 4 => {
+                    let _ = writeln!(std::io::stderr(), "LEFT BEHIND {}: {e}", self.0.display());
+                }
+                Err(_) => {
+                    make_removable(&self.0);
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        }
+    }
+}
+
+/// Gives the owner back the rights on every folder below `dir` (a test that failed may have
+/// left one closed). Links are not followed.
+#[cfg(unix)]
+fn make_removable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::symlink_metadata(dir) else { return };
+    if !meta.is_dir() {
+        return;
+    }
+    let mut mode = meta.permissions();
+    mode.set_mode(mode.mode() | 0o700);
+    let _ = std::fs::set_permissions(dir, mode);
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        make_removable(&entry.path());
+    }
+}
+
+#[cfg(not(unix))]
+fn make_removable(_dir: &Path) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_temp_dir_is_its_own_and_goes_with_its_content() {
+        let (a, b) = (TempDir::new("guard"), TempDir::new("guard"));
+        assert_ne!(a.path(), b.path());
+        std::fs::create_dir_all(a.join("sub")).unwrap();
+        std::fs::write(a.join("sub").join("f"), b"x").unwrap();
+        let path = a.to_path_buf();
+        drop(a);
+        assert!(!path.exists() && b.is_dir());
+    }
+
+    #[test]
+    fn a_temp_dir_goes_when_the_test_panics() {
+        let dir = TempDir::new("guard-panic");
+        let path = dir.to_path_buf();
+        let caught = std::panic::catch_unwind(move || {
+            std::fs::write(dir.join("f"), b"x").unwrap();
+            std::panic::resume_unwind(Box::new("on purpose"));
+        });
+        assert!(caught.is_err() && !path.exists());
+    }
 
     const NEVER: Group = Group { name: "never", require: "TMOP_TEST_REQUIRE_NEVER_SET_ANYWHERE" };
 

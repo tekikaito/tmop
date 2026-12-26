@@ -138,12 +138,10 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testenv::TempDir;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tmop-wslcfg-{}-{tag}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(tag: &str) -> TempDir {
+        TempDir::new(&format!("wslcfg-{tag}"))
     }
 
     #[test]
@@ -219,7 +217,6 @@ mod tests {
         assert_eq!(backup, backup_name(&path, 42));
         assert_eq!(fs::read_to_string(&backup).unwrap(), "[wsl2]\r\nmemory=2GB\r\n");
         assert_eq!(fs::read_to_string(&path).unwrap(), "[wsl2]\r\nmemory=8GB\r\nprocessors=4\r\n");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -229,6 +226,5 @@ mod tests {
         assert_eq!(apply(&path, Some(4), None, 1).unwrap(), None);
         assert_eq!(fs::read_to_string(&path).unwrap(), "[wsl2]\r\nmemory=4GB\r\n");
         assert!(!backup_name(&path, 1).exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 }
