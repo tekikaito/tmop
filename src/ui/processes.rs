@@ -129,6 +129,9 @@ pub struct ProcState {
     pub details: bool,
     /// Details tab: 0 Summary, 1 Network.
     pub details_tab: usize,
+    /// A click elsewhere opened the page with this process selected (`ui::show_process`): the
+    /// next frame brings its row into view, once (#370).
+    pub jump: Option<(u32, i64)>,
     /// CPU, memory, disk and GPU history of the selected process.
     pub sel_key: Option<(u32, i64)>,
     pub sel_cpu: Option<Series>,
@@ -377,6 +380,13 @@ fn push_entry(i: usize, depth: usize, t: &TreeCtx<'_>, out: &mut Built) {
     }
 }
 
+/// Whether an open group of `size` processes (its head included) that lists only its first
+/// members leaves the row on line `line` below its head to the "more" line. `all`: the group
+/// lists all of them.
+fn more_cuts(all: bool, size: usize, line: usize) -> bool {
+    !all && size > SHOWN_MEMBERS + 1 && line > SHOWN_MEMBERS
+}
+
 /// A top-level entry; an open group with many members lists the first few and a "more" line.
 fn push_root(i: usize, t: &TreeCtx<'_>, out: &mut Built) {
     let start = out.entries.len();
@@ -384,7 +394,7 @@ fn push_root(i: usize, t: &TreeCtx<'_>, out: &mut Built) {
     let key = (t.rows[i].pid, t.rows[i].create_time);
     let Some(&size) = out.size.get(&i) else { return };
     let shown = out.entries.len() - start - 1;
-    if t.expanded.contains(&key) && !t.show_all.contains(&key) && size > SHOWN_MEMBERS + 1 && shown > SHOWN_MEMBERS {
+    if t.expanded.contains(&key) && more_cuts(t.show_all.contains(&key), size, shown) {
         out.entries.truncate(start + 1 + SHOWN_MEMBERS);
         out.entries.push(Entry::More { key, n: size - 1 - SHOWN_MEMBERS });
     }
@@ -654,6 +664,123 @@ fn build_model(rows: &[ProcessRow], k: &ModelKey) -> Model {
 /// the search or a tab, stays selected but is not one the user can see.
 fn row_listed(entries: &[Entry], rows: &[ProcessRow], k: (u32, i64)) -> bool {
     entries.iter().any(|e| matches!(e, Entry::Row { idx, .. } if (rows[*idx].pid, rows[*idx].create_time) == k))
+}
+
+/// The head of a group whose row is to be brought into view: where the row would be among the
+/// lines of that group with everything on the way to it opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct InGroup {
+    head: (u32, i64),
+    /// The line of the row below the head (1: the first).
+    line: usize,
+    /// Processes in the group, the head included.
+    size: usize,
+    /// The group lists all its members already.
+    all: bool,
+}
+
+/// Where a process sits in the list of one tab: the groups or tree nodes above it, outermost
+/// first, each with whether it is open, and for the grouped list its place in the outermost one.
+#[derive(Debug, Default)]
+struct JumpPath {
+    above: Vec<((u32, i64), bool)>,
+    group: Option<InGroup>,
+}
+
+/// What a jump changes so that the row can be seen: the tab, the groups or nodes to open, and the
+/// group that has to list all its members.
+#[derive(Debug, PartialEq, Eq)]
+struct Reveal {
+    view: usize,
+    open: Vec<(u32, i64)>,
+    show_all: Option<(u32, i64)>,
+}
+
+/// What a jump to a process does (#370), with the tab `active` shown, `tabs` saying which tabs
+/// list the process and `path` where it sits in the list of a tab. The tab stays if it has the
+/// process, else it is *All*. Only what is closed on the way to the process is opened. The group
+/// lists all its members only if the row would be behind its "more" line. `None`: no tab has the
+/// process (it is gone, or not listed), so nothing changes.
+fn reveal(active: usize, tabs: [bool; VIEWS.len()], path: impl FnOnce(usize) -> JumpPath) -> Option<Reveal> {
+    let view = if tabs.get(active) == Some(&true) {
+        active
+    } else if tabs[0] {
+        0
+    } else {
+        return None;
+    };
+    let JumpPath { above, group } = path(view);
+    let open = above.iter().filter(|(_, open)| !open).map(|(k, _)| *k).collect();
+    let show_all = group.filter(|g| more_cuts(g.all, g.size, g.line)).map(|g| g.head);
+    Some(Reveal { view, open, show_all })
+}
+
+/// Which tabs list row `i` of `rows`, as [`build_model`] fills them; `m` is the model of *All*
+/// without a search. None for a row that is not listed (TMOP itself, when hidden).
+fn tabs_of(m: &Model, rows: &[ProcessRow], i: usize, tree_view: bool) -> [bool; VIEWS.len()] {
+    if !m.visible.contains(&i) {
+        return [false; VIEWS.len()];
+    }
+    // The grouped list puts what runs below an app under *Apps*; the tree view picks by window.
+    let app = if tree_view { rows[i].has_window } else { m.all.in_app[i] };
+    std::array::from_fn(|view| match view {
+        1 => app,
+        2 => !app,
+        v => in_view(v, &rows[i]),
+    })
+}
+
+/// Where row `i` sits in the list that `k` describes (no search).
+fn jump_path(rows: &[ProcessRow], k: &ModelKey, i: usize) -> JumpPath {
+    let key = |i: usize| (rows[i].pid, rows[i].create_time);
+    // Outermost first. The bound ends a walk round a loop of parents.
+    let chain = |up: &dyn Fn(usize) -> Option<usize>| {
+        let mut chain: Vec<usize> = std::iter::successors(up(i), |p| up(*p)).take(rows.len()).collect();
+        chain.reverse();
+        chain
+    };
+    if k.tree_view {
+        // A tab other than *All* shows the tree open, whatever is closed.
+        if k.view != 0 {
+            return JumpPath::default();
+        }
+        let members: Vec<usize> = (0..rows.len()).filter(|i| k.show_self || rows[*i].pid != std::process::id()).collect();
+        let parents = ptree::parents(rows, &members);
+        let above = chain(&|c| parents[c]).into_iter().map(|p| (key(p), !k.collapsed.contains(&key(p)))).collect();
+        return JumpPath { above, group: None };
+    }
+    let m = build_model(rows, k);
+    let groups = m.groups();
+    let up: HashMap<usize, usize> = groups.children.iter().flat_map(|(p, c)| c.iter().map(|c| (*c, *p))).collect();
+    let chain = chain(&|c| up.get(&c).copied());
+    let above: Vec<((u32, i64), bool)> = chain.iter().map(|p| (key(*p), k.expanded.contains(&key(*p)))).collect();
+    let group = chain.first().and_then(|head| {
+        let mut expanded = k.expanded.clone();
+        expanded.extend(above.iter().map(|(key, _)| *key));
+        let mut built = Built::default();
+        push_entry(*head, 0, &TreeCtx { rows, children: &groups.children, expanded: &expanded, show_all: &k.show_all, live: k.live_n }, &mut built);
+        let line = built.entries.iter().position(|e| matches!(e, Entry::Row { idx, .. } if *idx == i))?;
+        Some(InGroup { head: key(*head), line, size: *built.size.get(head)?, all: k.show_all.contains(&key(*head)) })
+    });
+    JumpPath { above, group }
+}
+
+/// Brings the row of process `target` into the list (#370): the tab, and the groups or nodes on
+/// the way to it. `k` is the key of the list as it stands. All of it lasts for the session, like
+/// a click on a tab or an arrow; none of it is a setting.
+fn unfold(proc: &mut ProcState, rows: &[ProcessRow], k: ModelKey, target: (u32, i64)) {
+    let Some(i) = rows.iter().take(k.live_n).position(|r| (r.pid, r.create_time) == target) else { return };
+    let tabs = tabs_of(&build_model(rows, &ModelKey { view: 0, ..k.clone() }), rows, i, k.tree_view);
+    let Some(r) = reveal(k.view, tabs, |view| jump_path(rows, &ModelKey { view, ..k.clone() }, i)) else { return };
+    proc.view = r.view;
+    if k.tree_view {
+        for node in &r.open {
+            proc.collapsed.remove(node);
+        }
+    } else {
+        proc.expanded.extend(r.open);
+        proc.show_all.extend(r.show_all);
+    }
 }
 
 /// The process an action on `k` (the selection, a context-menu pick, a double click) goes to: a
@@ -999,6 +1126,12 @@ impl App {
             self.proc.filter_seen.clone_from(&self.filter);
             self.proc.details = false;
         }
+        // A click elsewhere selected a process: its row is shown, so the details view gives way.
+        // One that has exited meanwhile changes nothing.
+        let jump = self.proc.jump.take().filter(|k| action_target(fd.rows, Some(*k)).is_some());
+        if jump.is_some() {
+            self.proc.details = false;
+        }
         let mut requested: Option<(Action, ProcessRow)> = None;
         let sel_row = action_target(fd.rows, self.selected).cloned();
         if self.proc.details {
@@ -1022,8 +1155,7 @@ impl App {
         let f = self.filter.to_lowercase();
         let rows: &[ProcessRow] = &shown_rows;
         let (col, desc) = self.sort;
-        let view = self.proc.view.min(VIEWS.len() - 1);
-        let key = ModelKey {
+        let key_of = |proc: &ProcState| ModelKey {
             seq: fd.snap.seq,
             live_n,
             exited: rows[live_n..].iter().map(|r| (r.pid, r.create_time)).collect(),
@@ -1032,11 +1164,17 @@ impl App {
             sort: self.sort,
             tree_on,
             tree_view,
-            view,
-            expanded: self.proc.expanded.clone(),
-            show_all: self.proc.show_all.clone(),
-            collapsed: self.proc.collapsed.clone(),
+            view: proc.view.min(VIEWS.len() - 1),
+            expanded: proc.expanded.clone(),
+            show_all: proc.show_all.clone(),
+            collapsed: proc.collapsed.clone(),
         };
+        if let Some(k) = jump {
+            let now_listed = key_of(&self.proc);
+            unfold(&mut self.proc, rows, now_listed, k);
+        }
+        let key = key_of(&self.proc);
+        let view = key.view;
         let model = cached_model(&mut self.proc.model, key, |k| build_model(rows, k));
         let Model { visible, live_apps, live_bg, counts, tree_rows, built, filtering, .. } = &*model;
         let (live_apps, live_bg, counts, filtering) = (*live_apps, *live_bg, *counts, *filtering);
@@ -1262,6 +1400,10 @@ impl App {
                     toggle = self.selected;
                 }
             }
+        }
+        // After a jump the list scrolls to the row, this once; a row in view stays where it is.
+        if let Some(k) = jump {
+            scroll_to = scroll_to.or_else(|| built.entries.iter().position(|e| matches!(e, Entry::Row { idx, .. } if (rows[*idx].pid, rows[*idx].create_time) == k)));
         }
         let selected = self.selected;
         let logical = fd.snap.cpu.logical_count;
@@ -2525,6 +2667,159 @@ fn action_menu(ui: &mut egui::Ui, r: &ProcessRow, caps: &process::ProcCaps, svc:
 mod tests {
     use super::*;
 
+    /// The tabs given by their index, the rest not having the process.
+    fn tabs(has: &[usize]) -> [bool; VIEWS.len()] {
+        std::array::from_fn(|i| has.contains(&i))
+    }
+
+    /// A path through the nodes `above` (pid, open), without a group to list in full.
+    fn path(above: &[(u32, bool)]) -> JumpPath {
+        JumpPath { above: above.iter().map(|(p, o)| ((*p, 1), *o)).collect(), group: None }
+    }
+
+    /// The tab of a jump: the one shown if it has the process (rule 155), else *All*; a process no
+    /// tab has changes nothing, and its path is not asked for.
+    #[test]
+    fn a_jump_keeps_the_tab_that_has_the_process() {
+        let view = |active, has: &[usize]| reveal(active, tabs(has), |_| JumpPath::default()).map(|r| r.view);
+        assert_eq!(view(0, &[0, 1]), Some(0));
+        assert_eq!(view(1, &[0, 1]), Some(1), "in two tabs: the one shown stays");
+        assert_eq!(view(4, &[0, 1, 4]), Some(4));
+        assert_eq!(view(5, &[0, 1]), Some(0));
+        assert_eq!(view(99, &[0]), Some(0), "no such tab");
+        assert_eq!(reveal(2, tabs(&[]), |_| panic!("no path without a tab")), None, "the process is missing");
+        // The path is that of the tab shown afterwards.
+        let asked = std::cell::Cell::new(9);
+        reveal(5, tabs(&[0, 2]), |v| {
+            asked.set(v);
+            JumpPath::default()
+        });
+        assert_eq!(asked.get(), 0);
+    }
+
+    /// Only what is closed on the way is opened, outermost first (rule 156).
+    #[test]
+    fn a_jump_opens_the_closed_nodes_on_the_way() {
+        let open = |above: &[(u32, bool)]| reveal(0, tabs(&[0]), |_| path(above)).unwrap().open;
+        assert_eq!(open(&[]), []);
+        assert_eq!(open(&[(1, false), (2, false), (3, false)]), [(1, 1), (2, 1), (3, 1)], "nested closed nodes");
+        assert_eq!(open(&[(1, true), (2, false), (3, true)]), [(2, 1)]);
+        assert_eq!(open(&[(1, true)]), []);
+    }
+
+    /// The group lists all its members only when the row would be behind "more" (rule 156).
+    #[test]
+    fn a_jump_lists_all_members_only_for_a_row_behind_more() {
+        let all = |line, size, all| reveal(0, tabs(&[0]), |_| JumpPath { above: Vec::new(), group: Some(InGroup { head: (7, 1), line, size, all }) }).unwrap().show_all;
+        let n = SHOWN_MEMBERS;
+        assert_eq!(all(n, 20, false), None, "the last member shown");
+        assert_eq!(all(n + 1, 20, false), Some((7, 1)), "the first one behind");
+        assert_eq!(all(n + 1, n + 2, false), Some((7, 1)));
+        assert_eq!(all(n + 1, n + 1, false), None, "a group this small lists all");
+        assert_eq!(all(n + 1, 20, true), None, "it lists all already");
+    }
+
+    /// A windowed app with a chain of three below it and four more children, a background
+    /// process, a suspended one and TMOP itself.
+    fn jump_sample() -> Vec<ProcessRow> {
+        let mut app = row(100, 0, 100, "suite");
+        app.has_window = true;
+        app.cpu_pct = Some(9.0);
+        let mut rows = vec![app, row(101, 100, 101, "outer"), row(102, 101, 102, "inner"), row(103, 102, 103, "deep")];
+        rows[1].cpu_pct = Some(5.0);
+        rows.extend((110..114).map(|p| row(p, 100, i64::from(p), "kid")));
+        rows.push(row(200, 0, 200, "daemon"));
+        rows.push(row(201, 0, 201, "asleep"));
+        rows[9].status = Status::Suspended;
+        rows.push(row(std::process::id(), 0, 5, "tmop"));
+        rows
+    }
+
+    fn jump_key(rows: &[ProcessRow]) -> ModelKey {
+        ModelKey { live_n: rows.len(), ..model_key() }
+    }
+
+    /// The pids of the rows the list built for `k` shows.
+    fn pids(rows: &[ProcessRow], k: &ModelKey) -> Vec<u32> {
+        build_model(rows, k).built.entries.iter().filter_map(|e| if let Entry::Row { idx, .. } = e { Some(rows[*idx].pid) } else { None }).collect()
+    }
+
+    /// The tabs that list a process are those whose list has it (rule 155): a process below an
+    /// app is under *Apps* in the grouped list and under *Background* in the tree view.
+    #[test]
+    fn the_tabs_of_a_process() {
+        let rows = jump_sample();
+        let m = build_model(&rows, &jump_key(&rows));
+        let of = |i: usize, tree| (0..VIEWS.len()).filter(|v| tabs_of(&m, &rows, i, tree)[*v]).collect::<Vec<_>>();
+        assert_eq!(of(0, false), [0, 1]);
+        assert_eq!(of(3, false), [0, 1]);
+        assert_eq!(of(3, true), [0, 2]);
+        assert_eq!(of(8, false), [0, 2]);
+        assert_eq!(of(9, false), [0, 2, 5]);
+        assert!(of(10, false).is_empty(), "TMOP itself is not listed");
+    }
+
+    /// The real list after a jump: grouped, ungrouped and as a tree, the row is listed, and only
+    /// the way to it was opened (rule 156).
+    #[test]
+    fn after_unfolding_the_row_is_listed() {
+        let rows = jump_sample();
+        let bystander = (200, 200);
+        for pid in [100, 101, 102, 103, 110, 113, 200, 201] {
+            let target = (pid, i64::from(pid));
+            for (tree_on, tree_view) in [(true, false), (false, false), (true, true)] {
+                for view in 0..VIEWS.len() {
+                    let mut proc = ProcState { view, ..Default::default() };
+                    proc.collapsed.extend([(100, 100), (101, 101), (102, 102), bystander]);
+                    let k = ModelKey { tree_on, tree_view, view, collapsed: proc.collapsed.clone(), ..jump_key(&rows) };
+                    unfold(&mut proc, &rows, k.clone(), target);
+                    let after = ModelKey { view: proc.view, expanded: proc.expanded.clone(), show_all: proc.show_all.clone(), collapsed: proc.collapsed.clone(), ..k };
+                    assert!(pids(&rows, &after).contains(&pid), "{pid}, tree {tree_on}/{tree_view}, tab {view}");
+                    assert!(proc.expanded.iter().all(|(p, _)| (100..pid).contains(p)), "{pid}: {:?}", proc.expanded);
+                    assert!(proc.show_all.iter().all(|p| *p == (100, 100)));
+                    assert!(proc.collapsed.contains(&bystander));
+                }
+            }
+        }
+    }
+
+    /// A process behind "more": the group lists all its members, a row before the line does not
+    /// need that; in the tree view only the nodes above are opened.
+    #[test]
+    fn a_jump_behind_more_and_into_the_tree() {
+        let rows = jump_sample();
+        let run = |pid: u32, tree_view: bool| {
+            let mut proc = ProcState::default();
+            proc.collapsed.extend([(100, 100), (101, 101), (102, 102)]);
+            let k = ModelKey { tree_view, collapsed: proc.collapsed.clone(), ..jump_key(&rows) };
+            unfold(&mut proc, &rows, k, (pid, i64::from(pid)));
+            let mut open: Vec<u32> = proc.expanded.iter().map(|k| k.0).collect();
+            let mut closed: Vec<u32> = proc.collapsed.iter().map(|k| k.0).collect();
+            open.sort_unstable();
+            closed.sort_unstable();
+            (open, closed, proc.show_all.len())
+        };
+        // Lines below the app: outer 1, then the four idle children.
+        assert_eq!(run(101, false), (vec![100], vec![100, 101, 102], 0));
+        assert_eq!(run(103, false), (vec![100, 101, 102], vec![100, 101, 102], 0), "deep sits on line 3");
+        assert_eq!(run(110, false), (vec![100], vec![100, 101, 102], 1), "equal figures list the higher PID first");
+        assert_eq!(run(102, true), (vec![], vec![102], 0), "the node itself stays closed");
+        assert_eq!(run(103, true), (vec![], vec![], 0));
+        assert_eq!(run(200, false), (vec![], vec![100, 101, 102], 0));
+    }
+
+    /// A process that is gone, or one of the exited ones still listed, changes nothing.
+    #[test]
+    fn a_jump_to_a_missing_process_changes_nothing() {
+        let rows = jump_sample();
+        for (target, live_n) in [((4242, 1), rows.len()), ((103, 999), rows.len()), ((103, 103), 3)] {
+            let mut proc = ProcState { view: 5, ..Default::default() };
+            unfold(&mut proc, &rows, ModelKey { view: 5, live_n, ..jump_key(&rows) }, target);
+            assert_eq!(proc.view, 5, "{target:?}");
+            assert!(proc.expanded.is_empty() && proc.show_all.is_empty());
+        }
+    }
+
     /// Counts in the Processes subtitle, the "more" row and the paused span (#322).
     #[test]
     fn process_counts_words() {
@@ -3674,8 +3969,55 @@ mod props {
         })
     }
 
+    /// A forest: each row hangs below an earlier one or is a root; some have a window or are
+    /// suspended. At most 14 rows, within the depth the grouped list draws.
+    fn forest() -> impl Strategy<Value = Vec<ProcessRow>> {
+        proptest::collection::vec((0usize..30, any::<bool>(), 0u8..5, figure()), 1..15).prop_map(|v| {
+            v.into_iter()
+                .enumerate()
+                .map(|(i, (up, window, status, cpu))| {
+                    // Mostly the row just before, so chains are long.
+                    let parent = match up {
+                        0..=14 if i > 0 => 100 + (up % i) as u32,
+                        15..=24 if i > 0 => 99 + i as u32,
+                        _ => 0,
+                    };
+                    let status = if status == 0 { Status::Suspended } else { Status::default() };
+                    ProcessRow { pid: 100 + i as u32, parent_pid: parent, create_time: 1, name: format!("p{i}.made"), has_window: window && status != Status::Suspended, status, cpu_pct: cpu, ..Default::default() }
+                })
+                .collect()
+        })
+    }
+
     proptest! {
         #![proptest_config(crate::metrics::props::config(256))]
+
+        /// Whatever the tab, the view and what is closed, the row of a jump is listed afterwards
+        /// (#370, rules 155 and 156), the tab stays if it listed the process already, and nothing
+        /// is opened that is not above the process.
+        #[test]
+        fn a_jump_lists_the_row(rows in forest(), pick in any::<prop::sample::Index>(), view in 0usize..VIEWS.len(), tree_on in any::<bool>(), tree_view in any::<bool>(), closed in any::<u16>()) {
+            let i = pick.index(rows.len());
+            let target = (rows[i].pid, 1);
+            let folds: HashSet<(u32, i64)> = rows.iter().enumerate().filter(|(n, _)| closed & (1 << n) != 0).map(|(_, r)| (r.pid, 1)).collect();
+            let mut proc = ProcState { view, collapsed: folds.clone(), ..Default::default() };
+            let k = ModelKey { seq: 1, live_n: rows.len(), exited: Vec::new(), filter: String::new(), show_self: false, sort: (Column::Cpu, true), tree_on, tree_view, view, expanded: HashSet::new(), show_all: HashSet::new(), collapsed: folds.clone() };
+            let lists = |k: &ModelKey| build_model(&rows, k).built.entries.iter().any(|e| matches!(e, Entry::Row { idx, .. } if *idx == i));
+            let had_it = tabs_of(&build_model(&rows, &ModelKey { view: 0, ..k.clone() }), &rows, i, tree_view)[view];
+            unfold(&mut proc, &rows, k.clone(), target);
+            let after = ModelKey { view: proc.view, expanded: proc.expanded.clone(), show_all: proc.show_all.clone(), collapsed: proc.collapsed.clone(), ..k };
+            prop_assert!(lists(&after), "not listed: {after:?}");
+            prop_assert_eq!(proc.view, if had_it { view } else { 0 });
+            // Above the process by parent links; the grouped list uses some of them.
+            let mut above = HashSet::new();
+            let mut at = i;
+            while let Some(p) = rows.iter().position(|r| r.pid == rows[at].parent_pid) {
+                above.insert((rows[p].pid, 1));
+                at = p;
+            }
+            prop_assert!(proc.expanded.is_subset(&above) && proc.show_all.is_subset(&above));
+            prop_assert!(folds.difference(&proc.collapsed).all(|k| above.contains(k)));
+        }
 
         /// The order is total: any starting order gives the same list, no reading comes after
         /// every figure in both directions, and the figures are in order. Groups (the first rows
