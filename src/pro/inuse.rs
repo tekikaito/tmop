@@ -297,6 +297,7 @@ pub fn holders_of(_: &[PathBuf]) -> HashMap<PathBuf, Vec<Holder>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testenv::TempDir;
 
     #[test]
     fn maps_lines() {
@@ -352,13 +353,13 @@ garbage
         assert_eq!(check_path("   "), Err(PathProblem::Empty));
         assert_eq!(check_path("\"\""), Err(PathProblem::Empty));
         assert_eq!(check_path(&dir.to_string_lossy()), Err(PathProblem::Folder));
-        let gone = dir.join(format!("tmop-gone-{}.tmp", std::process::id()));
+        let tmp = TempDir::new("check-path");
+        let gone = tmp.join("gone.tmp");
         assert_eq!(check_path(&gone.to_string_lossy()), Err(PathProblem::Missing));
-        let file = dir.join(format!("tmop-check-path-{}.tmp", std::process::id()));
+        let file = tmp.join("check-path.tmp");
         std::fs::write(&file, b"x").unwrap();
         let plain = check_path(&format!("  {}  ", file.display()));
         let quoted = check_path(&format!("\"{}\"", file.display()));
-        let _ = std::fs::remove_file(&file);
         assert_eq!(plain, Ok(file.clone()));
         assert_eq!(quoted, Ok(file));
         for p in [PathProblem::Empty, PathProblem::Missing, PathProblem::Folder] {
@@ -375,10 +376,10 @@ garbage
 
     #[test]
     fn a_closed_file_does_not_list_this_process() {
-        let p = std::env::temp_dir().join(format!("tmop-free-{}.tmp", std::process::id()));
+        let tmp = TempDir::new("free");
+        let p = tmp.join("file.tmp");
         std::fs::write(&p, b"x").unwrap();
         let got = find(&p);
-        let _ = std::fs::remove_file(&p);
         // Restart Manager can be unavailable (an error is a fine answer then).
         if let Ok(h) = got {
             assert!(!h.iter().any(|x| x.pid == std::process::id()), "{h:?}");
@@ -388,11 +389,11 @@ garbage
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn find_lists_this_process() {
-        let p = std::env::temp_dir().join(format!("tmop-find-{}.tmp", std::process::id()));
+        let tmp = TempDir::new("find");
+        let p = tmp.join("file.tmp");
         let f = std::fs::File::create(&p).unwrap();
         let got = find(&p);
         drop(f);
-        let _ = std::fs::remove_file(&p);
         assert!(got.unwrap().iter().any(|h| h.pid == std::process::id() && !h.name.is_empty()));
     }
 
@@ -400,12 +401,12 @@ garbage
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn sees_own_open_file() {
-        let p = std::env::temp_dir().join(format!("tmop-inuse-{}.tmp", std::process::id()));
+        let tmp = TempDir::new("inuse");
+        let p = tmp.join("file.tmp");
         let f = std::fs::File::create(&p).unwrap();
         let got = in_use(std::slice::from_ref(&p));
         drop(f);
         let free = in_use(std::slice::from_ref(&p));
-        let _ = std::fs::remove_file(&p);
         let me = format!("(PID {})", std::process::id());
         assert!(got.get(&p).is_some_and(|h| h.iter().any(|x| x.ends_with(&me))), "{got:?}");
         assert!(free.get(&p).is_none_or(|h| !h.iter().any(|x| x.ends_with(&me))), "{free:?}");

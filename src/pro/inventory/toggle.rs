@@ -393,6 +393,7 @@ fn set_enabled_os(_app: &StartupApp, _enable: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testenv::TempDir;
 
     const T: u64 = 0x01DB_3C4D_5E6F_7A8B;
 
@@ -549,12 +550,9 @@ mod tests {
         assert_eq!(desktop_enable(&off).unwrap(), text);
     }
 
-    /// A fresh folder under the system temp folder for one test.
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("tmop-toggle-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    /// A fresh folder under the system temp folder for one test, removed when dropped.
+    fn temp(name: &str) -> TempDir {
+        TempDir::new(&format!("toggle-{name}"))
     }
 
     #[test]
@@ -572,7 +570,6 @@ mod tests {
         xdg_set(&user.join("foo.desktop"), &user, std::slice::from_ref(&sys), true).unwrap();
         assert!(!user.join("foo.desktop").exists(), "TMOP's own copy is deleted");
         assert_eq!(std::fs::read(sys.join("foo.desktop")).unwrap(), system_text);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -588,7 +585,6 @@ mod tests {
         std::fs::write(&p, &edited).unwrap();
         xdg_set(&p, &user, std::slice::from_ref(&sys), true).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "[Desktop Entry]\nName=Foo\nExec=foo --quiet\n");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -607,7 +603,6 @@ mod tests {
         xdg_set(&p, &user, std::slice::from_ref(&sys), true).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
         assert!(xdg_set(&p, &user, std::slice::from_ref(&sys), true).is_err(), "already on");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -624,7 +619,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(user.join("a.desktop")).unwrap(), "mine");
         assert!(xdg_set(&sys.join("missing.desktop"), &user, std::slice::from_ref(&sys), false).is_err());
         assert!(!user.join("missing.desktop").exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The names in `dir`, sorted.
@@ -660,7 +654,6 @@ mod tests {
         assert!(parse(&std::fs::read(&p).unwrap()).hidden);
         create_file(&root.join("b.desktop"), b"new").unwrap();
         assert_eq!(names(&root), ["a.desktop", "b.desktop"]);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Each write has a temporary file of its own name, so one left behind by the write before
@@ -671,10 +664,9 @@ mod tests {
         let p = root.join("a.desktop");
         let (a, b) = (TempFile::write(&p, b"a").unwrap(), TempFile::write(&p, b"b").unwrap());
         assert_ne!(a.0, b.0);
-        assert!(a.0.parent() == Some(root.as_path()) && b.0.parent() == Some(root.as_path()), "next to the file");
+        assert!(a.0.parent() == Some(root.path()) && b.0.parent() == Some(root.path()), "next to the file");
         drop((a, b));
         assert!(names(&root).is_empty(), "both removed");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Windows: another program holds the temporary file of a write open without delete sharing
@@ -697,7 +689,6 @@ mod tests {
         replace_file(&p, b"[Desktop Entry]\nName=B\n").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "[Desktop Entry]\nName=B\n");
         drop(held);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
@@ -717,7 +708,6 @@ mod tests {
         xdg_set(&p, &user, &[], true).unwrap();
         assert_eq!(std::fs::read_to_string(store.join("a.desktop")).unwrap(), text);
         assert_eq!(names(&store), ["a.desktop"]);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A line in the test log that `cargo test` does not capture (it only captures `print!`), so

@@ -344,8 +344,7 @@ mod tests {
 
     #[test]
     fn local_compose_file_lookup() {
-        let base = std::env::temp_dir().join(format!("tmop-stack-test-{}", std::process::id()));
-        std::fs::create_dir_all(&base).unwrap();
+        let base = crate::testenv::TempDir::new("stack-test");
         let file = base.join("compose.yaml");
         std::fs::write(&file, "services: {}\n").unwrap();
         let dir = base.display().to_string();
@@ -377,7 +376,5 @@ mod tests {
         };
         assert_eq!(local_compose_file(&stack), None);
         assert_eq!(local_compose_file(&Stack::default()), None);
-
-        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -1066,10 +1066,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn stable_exe_follows_a_real_junction() {
-        let root = std::env::temp_dir().join(format!("tmop-scoop-test-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let tmp = crate::testenv::TempDir::new("scoop-test");
         // The temp folder can be an 8.3 spelling; compare long forms.
-        let root = PathBuf::from(plain(&std::fs::canonicalize(&root).unwrap()));
+        let root = PathBuf::from(plain(&std::fs::canonicalize(&tmp).unwrap()));
         let version = root.join(r"apps\tmop\0.11.2");
         std::fs::create_dir_all(&version).unwrap();
         std::fs::write(version.join("TMOP.exe"), b"").unwrap();
@@ -1079,9 +1078,8 @@ mod tests {
         let canonical = resolve(&current.join("TMOP.exe")).map(|p| PathBuf::from(plain(&p)));
         let stable = canonical.as_deref().map(|c| stable_exe(c, true, resolve));
         let same = canonical.as_deref().zip(stable.as_deref()).is_some_and(|(c, s)| is_this_exe(c, s, resolve));
-        // Cleaned up before the checks, so a failure leaves nothing behind.
+        // The junction goes first; `tmp` removes the rest.
         let _ = std::fs::remove_dir(&current);
-        let _ = std::fs::remove_dir_all(&root);
         assert!(made, "mklink /J failed");
         assert!(same_path(canonical.as_deref().unwrap(), &version.join("TMOP.exe")), "{canonical:?}");
         assert!(same_path(stable.as_deref().unwrap(), &current.join("TMOP.exe")), "{stable:?}");

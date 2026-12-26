@@ -272,6 +272,7 @@ pub fn head_status(url: &str) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testenv::TempDir;
     use std::io::{BufRead, BufReader};
     use std::net::{TcpListener, TcpStream};
     use std::thread;
@@ -331,11 +332,8 @@ mod tests {
         stream.flush()
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tmop-http-test-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("scratch dir");
-        dir
+    fn scratch(name: &str) -> TempDir {
+        TempDir::new(&format!("http-test-{name}"))
     }
 
     #[test]
