@@ -704,6 +704,9 @@ pub fn show_with_menu(
                                 drawn_bottom.set(drawn_bottom.get().max(r.bottom()));
                                 let content = cell(item, ci);
                                 let p = ui.painter();
+                                // Limited so the text of the cell keeps its contrast (rule 120).
+                                let quietest = if content.sub.is_some() { pal.text_faint } else { pal.text_table() };
+                                let fill = if !is_sel && content.heat > 0.01 { pal.heat_fill(content.heat, Color32::TRANSPARENT, Color32::TRANSPARENT, quietest) } else { Color32::TRANSPARENT };
                                 if is_sel {
                                     p.rect_filled(r, 0.0, pal.selected_row());
                                     p.line_segment([pos2(r.left(), r.top() + 0.5), pos2(r.right(), r.top() + 0.5)], Stroke::new(1.0_f32, pal.accent));
@@ -715,13 +718,14 @@ pub fn show_with_menu(
                                         p.line_segment([pos2(r.right() - 0.5, r.top()), pos2(r.right() - 0.5, r.bottom())], Stroke::new(1.0_f32, pal.accent));
                                     }
                                 } else {
-                                    if content.heat > 0.01 {
-                                        p.rect_filled(r, 0.0, with_alpha(pal.accent, content.heat * 0.18));
+                                    if fill != Color32::TRANSPARENT {
+                                        p.rect_filled(r, 0.0, fill);
                                     }
                                     p.line_segment([pos2(r.left(), r.bottom() - 0.5), pos2(r.right(), r.bottom() - 0.5)], Stroke::new(1.0_f32, pal.row_rule()));
                                 }
                                 let mono = content.mono || c.numeric;
-                                let color = content.color.unwrap_or(if mono { pal.text_table() } else { pal.text });
+                                let ink = |c: Color32| if fill != Color32::TRANSPARENT { pal.heat_text(c, &[fill]) } else { c };
+                                let color = ink(content.color.unwrap_or(if mono { pal.text_table() } else { pal.text }));
                                 let font = if mono { theme::mono(12.0) } else { theme::ui(13.0) };
                                 let mid = r.center().y;
                                 // Second line: the text moves up.
@@ -773,7 +777,7 @@ pub fn show_with_menu(
                                     }
                                 }
                                 if let Some(sub) = &content.sub {
-                                    widgets::text_fit(&clip, pos2(x, mid + 9.0), Align2::LEFT_CENTER, sub, theme::mono(11.0), pal.text_faint, r.right() - x - 8.0);
+                                    widgets::text_fit(&clip, pos2(x, mid + 9.0), Align2::LEFT_CENTER, sub, theme::mono(11.0), ink(pal.text_faint), r.right() - x - 8.0);
                                 }
                             });
                         }

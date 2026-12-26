@@ -21,6 +21,8 @@ use eframe::egui::epaint::{ClippedShape, RectShape};
 use eframe::egui::layers::ShapeIdx;
 use eframe::egui::{self, vec2, Color32, CornerRadius, LayerId, Mesh, Rect, Shape, Vec2};
 
+/// Alpha of the wash of `text` a table is filled with.
+pub const TABLE_WASH: f32 = 0.03;
 /// How far a ground reaches around bare text and icons, and its rounding.
 const TEXT_PAD: Vec2 = vec2(10.0, 6.0);
 const TEXT_RADIUS: u8 = 6;
@@ -42,6 +44,11 @@ impl Palette {
     pub fn ground_color(&self) -> Color32 {
         let c = self.backdrop.map_or(self.body, |[_, _, edge]| edge);
         Color32::from_rgb(c.r(), c.g(), c.b())
+    }
+
+    /// What a table row looks like: the table's wash over the background.
+    pub fn table_row(&self) -> Color32 {
+        over(self.raise(TABLE_WASH), self.ground_color())
     }
 
     /// The fill painted under text and translucent fills at a background `opacity` in percent;
@@ -242,12 +249,12 @@ mod tests {
     /// The surfaces without an opaque fill of their own that text stands on: what is painted
     /// there over the background.
     fn surfaces(pal: &Palette) -> Vec<(&'static str, Vec<Color32>)> {
-        let table = pal.raise(0.03);
+        let table = pal.raise(TABLE_WASH);
         vec![
             ("page", vec![]),
             ("table row", vec![table]),
             ("selected row", vec![table, pal.selected_row()]),
-            ("hottest cell", vec![table, theme::with_alpha(pal.accent, 0.18)]),
+            ("hottest cell", vec![table, pal.heat_wash(1.0)]),
             ("side card", vec![pal.raise(0.04)]),
             ("button", vec![pal.raise(0.06)]),
             ("hovered button", vec![pal.raise(0.10)]),

@@ -596,6 +596,33 @@ covered by the pure tests only.
 cargo test --locked --lib -- platform::transparency settings:: ui::theme ui::ground shot:: startup:: cli::
 ```
 
+## Theme contrast (#354)
+
+The targets at 100 % opacity, with the WCAG 2 formula: 4.5:1 for normal text, 3:1 for muted and
+faint text. `built_in_palettes_meet_the_contrast_targets` (`src/ui/theme.rs`) states them for every
+built-in palette: all text colours on the background, the bars, the cards, panels and a table row,
+accents and status colours too on the light palettes, text on a selection and on heat-map cells.
+Its `EXCEPTIONS` list is all that stays below, and an entry that is not needed any more fails the
+test. It does not cover selected rows, buttons, chips, or accents and status colours as text on the
+dark palettes.
+
+- 120. On a heat-map cell the text keeps its colour and the fill is limited. The accent wash goes
+  from nothing to a cap worked out from the palette (`Palette::heat_cap`): the largest alpha, up
+  to 46 of 255, at which the table's text has 4.5:1 on the row as it rests and 3:1 under the
+  pointer. A nested row, a new or exited mark and faint text are looked at cell by cell
+  (`Palette::heat_fill`): heat never takes the text below 4.5:1 (faint 3:1), or below what it has
+  on that row without heat. The yellow of a hot figure stays where it reads on the cell, and is
+  the table's text colour where it does not. It is never turned into the opposite light or dark.
+- 121. A label or icon on a selection fill (the selected rail entry, header button, Settings section
+  and terminal tab) keeps its colour where it has 4.5:1, otherwise it is picked the same way
+  (`Palette::text_on_selection`).
+- 122. On a light palette, a status colour (`theme::status`) is darkened, hue kept, as far as it
+  takes to have 4.5:1 on the background and on a table row; where no shade has that (a dark
+  background), it is left as it was.
+
+Palette files are read as before; rules 120 to 122 apply to them too. Property tests in
+`ui::theme::props`.
+
 ## Reader fixtures
 
 A reader is split in two (#244): the system call, which stays in the OS-specific file, and a pure
