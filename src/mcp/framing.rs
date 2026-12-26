@@ -14,14 +14,20 @@ pub(crate) enum Line {
     /// A line is in the buffer: without its newline, possibly the last bytes before the end of
     /// input when they did not end with one.
     Message,
-    /// The line was longer than the limit; its bytes were read and dropped up to its newline.
+    /// The line was longer than the limit; its bytes were read and dropped up to its newline,
+    /// except its first [`KEPT_OF_LONG`] bytes (at most the limit), left in the buffer so the
+    /// request id can still be looked for.
     TooLong,
     /// The input ended (or failed) before another byte.
     End,
 }
 
+/// How much of an over-long line is kept for finding its id.
+pub(crate) const KEPT_OF_LONG: usize = 64 * 1024;
+
 /// Reads the next line of `reader` into `buf` (cleared first). Never holds more than `limit`
-/// bytes of one line: a longer line is skipped to its end and reported as [`Line::TooLong`]. A
+/// bytes of one line: a longer line is skipped to its end and reported as [`Line::TooLong`], with
+/// its head in `buf`. A
 /// read error other than an interruption counts as the end of input.
 pub(crate) fn read_line(reader: &mut impl BufRead, buf: &mut Vec<u8>, limit: usize) -> Line {
     buf.clear();
@@ -50,8 +56,11 @@ pub(crate) fn read_line(reader: &mut impl BufRead, buf: &mut Vec<u8>, limit: usi
             if !too_long {
                 if buf.len() + chunk.len() > limit {
                     too_long = true;
-                    buf.clear();
-                    buf.shrink_to(limit.min(64 * 1024));
+                    let keep = limit.min(KEPT_OF_LONG);
+                    let room = keep.saturating_sub(buf.len()).min(chunk.len());
+                    buf.extend_from_slice(&chunk[..room]);
+                    buf.truncate(keep);
+                    buf.shrink_to(keep);
                 } else {
                     buf.extend_from_slice(chunk);
                 }
@@ -119,10 +128,16 @@ mod tests {
         let got = lines(b"12345\n123456\n1234567", 6);
         assert_eq!(
             got,
-            vec![(Line::Message, b"12345".to_vec()), (Line::Message, b"123456".to_vec()), (Line::TooLong, vec![])]
+            vec![(Line::Message, b"12345".to_vec()), (Line::Message, b"123456".to_vec()), (Line::TooLong, b"123456".to_vec())]
         );
         let got = lines(b"1234567890\nok\n", 6);
-        assert_eq!(got, vec![(Line::TooLong, vec![]), (Line::Message, b"ok".to_vec())]);
+        assert_eq!(got, vec![(Line::TooLong, b"123456".to_vec()), (Line::Message, b"ok".to_vec())]);
+        // Of a line far over the limit only the head is kept.
+        let mut long = vec![b'x'; KEPT_OF_LONG * 3];
+        long.push(b'\n');
+        let got = lines(&long, KEPT_OF_LONG * 2);
+        assert_eq!(got.len(), 1);
+        assert_eq!((&got[0].0, got[0].1.len()), (&Line::TooLong, KEPT_OF_LONG));
     }
 
     #[test]

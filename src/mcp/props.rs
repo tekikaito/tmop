@@ -2,9 +2,10 @@
 //! and 256 cases unless `PROPTEST_RNG_SEED` / `PROPTEST_CASES` say otherwise; a failure writes its
 //! seed to `proptest-regressions/mcp/props.txt`.
 //!
-//! - Any string put into `pc_text` (newlines, quotes, direction controls, zero-width characters,
-//!   10,000 characters) comes out as one line that parses back to the same object, holds no raw
-//!   newline, CR or hidden character, and is cut at the limit with `"truncated": true`.
+//! - Any string put into `pc_text` (newlines, quotes, backslashes, direction controls, zero-width
+//!   and tag characters, 10,000 characters) comes out as one line that parses back to the same
+//!   object, holds no raw newline, CR or hidden character, and is cut at the limit with
+//!   `"truncated": true`.
 //! - Any line of bytes given to [`super::serve`] gives valid JSON-RPC on its output (one reply or
 //!   none) and a clean return, never a panic.
 
@@ -24,7 +25,8 @@ fn awkward_char() -> impl Strategy<Value = char> {
         2 => prop::sample::select(vec![
             '\n', '\r', '\t', '\0', '\u{1B}', '\u{7F}', '\u{85}', '"', '\\', '/', '\u{202A}', '\u{202B}', '\u{202C}',
             '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200B}', '\u{200D}', '\u{FEFF}',
-            '\u{2028}', '\u{2029}', '\u{AD}', '𝄞', '🙂', 'é',
+            '\u{2028}', '\u{2029}', '\u{AD}', '𝄞', '🙂', 'é', '\u{E0041}', '\u{E007F}', '\u{FE0F}', '\u{3164}',
+            '\u{E000}', '\u{10FFFF}',
         ]),
         2 => prop::char::range('a', 'z'),
     ]
@@ -49,6 +51,8 @@ proptest! {
         prop_assert_eq!(&back["result"]["value"], &v);
         let shown = v["pc_text"].as_str().unwrap();
         prop_assert!(!shown.chars().any(hidden), "a hidden character is left in {:?}", shown);
+        let raw_hidden = line.chars().any(hidden);
+        prop_assert!(!raw_hidden, "a hidden character in the line {:?}", line);
         let count = text.chars().count();
         prop_assert_eq!(v.get("truncated").is_some(), count > limit);
         let kept: String = text.chars().take(limit).collect();
@@ -68,8 +72,11 @@ proptest! {
     ]) {
         let mut input = bytes.clone();
         input.push(b'\n');
-        let mut out = Vec::new();
-        serve(Cursor::new(input), &mut out, &Fixed, &ServeOptions::new("p", "0")).unwrap();
+        let out = super::tests::with_limit(move || {
+            let mut out = Vec::new();
+            serve(Cursor::new(input), &mut out, &Fixed, &ServeOptions::new("p", "0")).unwrap();
+            out
+        });
         let text = std::str::from_utf8(&out).unwrap();
         // Pieces between newlines in the input can be several messages; each output line stands alone.
         prop_assert!(text.is_empty() || text.ends_with('\n'));

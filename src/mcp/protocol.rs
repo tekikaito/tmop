@@ -6,26 +6,48 @@
 //!
 //! - A request whose `params._meta` holds `io.modelcontextprotocol/protocolVersion` is served
 //!   statelessly by revision 2026-07-28: no earlier request matters, the version must be
-//!   2026-07-28 (otherwise `-32022` with `data.supported` and `data.requested`), the client
-//!   capabilities must be there (otherwise `-32602`), and every result carries
+//!   2026-07-28 (otherwise `-32022` with `data.supported`, which lists only 2026-07-28, and
+//!   `data.requested`), the client capabilities must be there (otherwise `-32602`), and every result carries
 //!   `resultType: "complete"` and the server's identity in `_meta`.
 //! - `initialize` starts the older lifecycle (2025-11-25, 2025-06-18) for the rest of the
 //!   process; after it, requests without that `_meta` are served by the negotiated revision, with
 //!   results in its shape (no `resultType`).
 //! - Any other request without that `_meta` and before `initialize` is malformed for 2026-07-28
 //!   and gets `-32602`; `ping` is answered in the older lifecycle only (2026-07-28 removed it).
-//! - A method the server does not implement gets `-32601`; an unknown tool `-32602`; arguments a
-//!   tool refuses come back as a tool result with `isError: true`.
+//! - A method the server does not implement gets `-32601`; an unknown tool `-32602`; arguments
+//!   that do not fit the tool's input schema ([`schema::check_arguments`], run before the tool) or
+//!   that the tool refuses come back as a tool result with `isError: true`.
+//! - Client input quoted in an error (a tool name, a version) is cut to [`QUOTE_LIMIT`]
+//!   characters with hidden characters made visible; the reply never grows with the input.
+//! - Every string of a tool result is passed through [`make_all_visible`], and a tool's error
+//!   text is the tool's own message plus, separately, the PC text it is about as a `pc_text`
+//!   object (rule 85).
+//!
+//! Clients older than 2025-06-18 cannot connect: an `initialize` asking for 2025-03-26 or
+//! 2024-11-05 is offered 2025-06-18, which such a client cannot speak, so it disconnects.
+//! 2025-03-26 is not served because it requires JSON-RPC batches
+//! (<https://modelcontextprotocol.io/specification/2025-03-26/basic>, "MUST support receiving
+//! JSON-RPC batches"), which 2025-06-18 removed and this server refuses.
 
-use super::{Cancel, ServeOptions, ToolError, ToolInfo, ToolRegistry};
+use super::envelope::Head;
+use super::pctext::{make_all_visible, make_visible, pc_text, quote, NAME_LIMIT};
+use super::{schema, Cancel, ServeOptions, ToolError, ToolInfo, ToolRegistry};
 use serde_json::{json, Map, Value};
 
 /// The stateless revision, served per request.
 pub const MODERN_VERSION: &str = "2026-07-28";
 /// The revisions of the older lifecycle (`initialize`), newest first.
 pub const LEGACY_VERSIONS: [&str; 2] = ["2025-11-25", "2025-06-18"];
-/// Every supported revision, newest first, as listed in `server/discover` and in `-32022`.
-pub const SUPPORTED_VERSIONS: [&str; 3] = [MODERN_VERSION, LEGACY_VERSIONS[0], LEGACY_VERSIONS[1]];
+/// The revisions a request can name in `_meta`: what `server/discover` lists in
+/// `supportedVersions` ("The client should choose one of these for subsequent requests",
+/// <https://modelcontextprotocol.io/specification/2026-07-28/server/discover>) and `-32022` in
+/// `data.supported` ("listing the versions it does support", "The client SHOULD select a mutually
+/// supported version from the supported list and retry the request",
+/// <https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning>). The older revisions
+/// are not listed: they are served only after `initialize`, so a client retrying with one of them
+/// in `_meta` would get `-32022` again and loop. The spec's own example lists `2025-11-25` there;
+/// that fits a server that serves it per request, which this one does not.
+pub const STATELESS_VERSIONS: [&str; 1] = [MODERN_VERSION];
 
 // Error codes. https://modelcontextprotocol.io/specification/2026-07-28/basic/index#error-codes
 pub const PARSE_ERROR: i64 = -32700;
@@ -33,47 +55,33 @@ pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 pub const INTERNAL_ERROR: i64 = -32603;
-/// `UnsupportedProtocolVersionError`, https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning
+/// `UnsupportedProtocolVersionError`, <https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning>
 pub const UNSUPPORTED_VERSION: i64 = -32022;
 
 /// `_meta` keys of a 2026-07-28 request and result.
-/// https://modelcontextprotocol.io/specification/2026-07-28/basic/index#_meta
+/// <https://modelcontextprotocol.io/specification/2026-07-28/basic/index#_meta>
 pub const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 pub const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 pub const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
 
 /// How long a client may cache `server/discover` and `tools/list` (the list is fixed for the
 /// life of the process). `ttlMs` and `cacheScope` are required on both results in 2026-07-28:
-/// https://modelcontextprotocol.io/specification/2026-07-28/changelog (minor change 5).
+/// <https://modelcontextprotocol.io/specification/2026-07-28/changelog> (minor change 5).
 pub const CACHE_TTL_MS: u64 = 300_000;
 
-/// A request whose envelope is valid JSON-RPC 2.0 with an id MCP allows.
+/// Most characters of client input quoted in an error message or its data.
+pub const QUOTE_LIMIT: usize = 64;
+
+/// A request whose envelope is valid JSON-RPC 2.0 with an id MCP allows, with its params.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Request {
-    /// The id as the client sent it, echoed in the reply.
-    pub id: Value,
-    /// The id as a key for cancellation ([`id_key`]).
-    pub key: String,
-    pub method: String,
+    pub head: Head,
     /// The params object (an empty one when the request had none).
     pub params: Map<String, Value>,
 }
 
-/// One line from the client, sorted.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Incoming {
-    Request(Request),
-    /// `notifications/cancelled` for the request with this [`id_key`].
-    Cancel(String),
-    /// Nothing to do and nothing to answer: another notification, a response from the client, an
-    /// empty line, or a malformed notification (a notification never gets a reply).
-    Ignore,
-    /// A reply to send as it is (an error about the line itself).
-    Reply(Value),
-}
-
 /// The key of a request id: MCP ids are a string or an integer, never null
-/// (https://modelcontextprotocol.io/specification/2026-07-28/basic/index#requests: "Requests MUST
+/// (<https://modelcontextprotocol.io/specification/2026-07-28/basic/index#requests:> "Requests MUST
 /// include a string or integer ID", "the ID MUST NOT be null"). `None` for anything else.
 pub(crate) fn id_key(id: &Value) -> Option<String> {
     match id {
@@ -85,8 +93,12 @@ pub(crate) fn id_key(id: &Value) -> Option<String> {
 
 /// An error reply. `id` is left out when the request's id could not be read: the schema has
 /// `id?: RequestId` on error responses
-/// (https://modelcontextprotocol.io/specification/2026-07-28/basic/index#error-responses, "except
-/// in error cases where the ID could not be read due to a malformed request").
+/// (<https://modelcontextprotocol.io/specification/2026-07-28/basic/index#error-responses>, "except
+/// in error cases where the ID could not be read due to a malformed request"; the same in the
+/// 2025-11-25 schema). The 2025-06-18 schema (`JSONRPCError.id: RequestId`) and JSON-RPC 2.0
+/// (`"id": null`) expect one, and clients differ (the TypeScript SDK accepts a missing id and
+/// refuses null, the Python SDK the other way round), so [`super::envelope::recover_id`] finds
+/// the id wherever it can; a reply without one remains only when there is none to find.
 pub(crate) fn error(id: Option<&Value>, code: i64, message: &str, data: Option<Value>) -> Value {
     let mut err = Map::new();
     err.insert("code".into(), code.into());
@@ -107,74 +119,10 @@ fn result(id: &Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
-/// Sorts one line (without its newline) into a request, a cancellation, a reply about the line, or
-/// nothing. Never panics, whatever the bytes.
-pub(crate) fn classify(line: &[u8]) -> Incoming {
-    // A UTF-8 byte order mark: RFC 8259 lets a parser ignore one, and some Windows tools write it.
-    let line = line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line);
-    if line.iter().all(|b| b.is_ascii_whitespace()) {
-        return Incoming::Ignore;
-    }
-    // serde_json checks UTF-8 and stops at 128 levels of nesting, so a deep line is an error, not
-    // a stack overflow.
-    let value: Value = match serde_json::from_slice(line) {
-        Ok(v) => v,
-        Err(_) => return Incoming::Reply(error(None, PARSE_ERROR, "Parse error", None)),
-    };
-    let obj = match value {
-        Value::Object(obj) => obj,
-        // Batches were removed in 2025-06-18:
-        // https://modelcontextprotocol.io/specification/2025-06-18/changelog (major change 1).
-        Value::Array(_) => {
-            return Incoming::Reply(error(None, INVALID_REQUEST, "Invalid Request: batches are not supported", None))
-        }
-        _ => return Incoming::Reply(error(None, INVALID_REQUEST, "Invalid Request: not an object", None)),
-    };
-    let has_id = obj.contains_key("id");
-    let id = obj.get("id").filter(|id| id_key(id).is_some());
-    let Some(method) = obj.get("method") else {
-        // A response from the client (stdio clients must not send them) is dropped; answering it
-        // could start a loop.
-        if obj.contains_key("result") || obj.contains_key("error") {
-            return Incoming::Ignore;
-        }
-        return Incoming::Reply(error(id, INVALID_REQUEST, "Invalid Request: no method", None));
-    };
-    let version_ok = obj.get("jsonrpc").and_then(Value::as_str) == Some("2.0");
-    if !has_id {
-        // A notification: "The receiver MUST NOT send a response."
-        // https://modelcontextprotocol.io/specification/2026-07-28/basic/index#notifications
-        if !version_ok || method.as_str() != Some("notifications/cancelled") {
-            return Incoming::Ignore;
-        }
-        // Invalid cancellations SHOULD be ignored:
-        // https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation#error-handling
-        return match obj.get("params").and_then(|p| p.get("requestId")).and_then(id_key) {
-            Some(key) => Incoming::Cancel(key),
-            None => Incoming::Ignore,
-        };
-    }
-    let Some(id) = id else {
-        return Incoming::Reply(error(None, INVALID_REQUEST, "Invalid Request: the id must be a string or an integer", None));
-    };
-    if !version_ok {
-        return Incoming::Reply(error(Some(id), INVALID_REQUEST, "Invalid Request: jsonrpc must be \"2.0\"", None));
-    }
-    let Some(method) = method.as_str() else {
-        return Incoming::Reply(error(Some(id), INVALID_REQUEST, "Invalid Request: the method must be a string", None));
-    };
-    let params = match obj.get("params") {
-        None | Some(Value::Null) => Map::new(),
-        Some(Value::Object(p)) => p.clone(),
-        Some(_) => return Incoming::Reply(error(Some(id), INVALID_PARAMS, "Invalid params: params must be an object", None)),
-    };
-    Incoming::Request(Request { key: id_key(id).unwrap_or_default(), id: id.clone(), method: method.to_owned(), params })
-}
-
 /// The revision an `initialize` with `requested` gets. "If the server supports the requested
 /// protocol version, it MUST respond with the same version. Otherwise, the server MUST respond with
 /// another protocol version it supports. This SHOULD be the latest version supported by the
-/// server." (https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#version-negotiation)
+/// server." (<https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#version-negotiation>)
 /// The latest revision of this lifecycle is 2025-11-25; a client that asks for one older than
 /// 2025-06-18 is offered 2025-06-18 instead, the revision closest to what it knows (the design of
 /// #341). Dates compare as text, so anything that is not a date after 2025-06-18 counts as older.
@@ -211,8 +159,8 @@ pub(crate) fn handle<T: ToolRegistry + ?Sized>(
     options: &ServeOptions,
     cancel: &Cancel,
 ) -> Value {
-    let id = &req.id;
-    if req.method == "initialize" {
+    let id = &req.head.id;
+    if req.head.method == "initialize" {
         return initialize(session, req, options);
     }
     let meta = req.params.get("_meta").and_then(Value::as_object);
@@ -225,16 +173,17 @@ pub(crate) fn handle<T: ToolRegistry + ?Sized>(
         if version != MODERN_VERSION {
             // https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning#protocol-version-negotiation
             let message = if LEGACY_VERSIONS.contains(&version) {
-                "Unsupported protocol version: this revision is served only after initialize"
+                "Unsupported protocol version: 2025-11-25 and 2025-06-18 are served only after initialize, without _meta"
             } else {
                 "Unsupported protocol version"
             };
-            return error(Some(id), UNSUPPORTED_VERSION, message, Some(json!({"supported": SUPPORTED_VERSIONS, "requested": version})));
+            let data = json!({"supported": STATELESS_VERSIONS, "requested": quote(version, QUOTE_LIMIT)});
+            return error(Some(id), UNSUPPORTED_VERSION, message, Some(data));
         }
         if !meta.and_then(|m| m.get(META_CLIENT_CAPABILITIES)).is_some_and(Value::is_object) {
             return error(Some(id), INVALID_PARAMS, "Invalid params: _meta must hold io.modelcontextprotocol/clientCapabilities", None);
         }
-        return match req.method.as_str() {
+        return match req.head.method.as_str() {
             "server/discover" => modern(id, discover(options), options),
             "tools/list" => list_tools(req, registry, Era::Modern, options),
             "tools/call" => call_tool(req, registry, Era::Modern, options, cancel),
@@ -242,7 +191,7 @@ pub(crate) fn handle<T: ToolRegistry + ?Sized>(
             _ => error(Some(id), METHOD_NOT_FOUND, "Method not found", None),
         };
     }
-    match (req.method.as_str(), session.legacy) {
+    match (req.head.method.as_str(), session.legacy) {
         // https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/ping: an empty result.
         // Allowed before initialize too (lifecycle: "SHOULD NOT send requests other than pings").
         ("ping", _) => result(id, json!({})),
@@ -270,7 +219,7 @@ fn capabilities() -> Value {
 }
 
 /// A 2026-07-28 result: `resultType` is required on every result
-/// (https://modelcontextprotocol.io/specification/2026-07-28/basic/index#resulttype) and the
+/// (<https://modelcontextprotocol.io/specification/2026-07-28/basic/index#resulttype>) and the
 /// server SHOULD name itself in each result's `_meta` (#_meta, per-response protocol fields).
 fn modern(id: &Value, mut body: Map<String, Value>, options: &ServeOptions) -> Value {
     body.insert("resultType".into(), "complete".into());
@@ -280,10 +229,10 @@ fn modern(id: &Value, mut body: Map<String, Value>, options: &ServeOptions) -> V
     result(id, Value::Object(body))
 }
 
-/// https://modelcontextprotocol.io/specification/2026-07-28/server/discover (DiscoverResult).
+/// <https://modelcontextprotocol.io/specification/2026-07-28/server/discover> (DiscoverResult).
 fn discover(options: &ServeOptions) -> Map<String, Value> {
     let mut body = Map::new();
-    body.insert("supportedVersions".into(), json!(SUPPORTED_VERSIONS));
+    body.insert("supportedVersions".into(), json!(STATELESS_VERSIONS));
     body.insert("capabilities".into(), capabilities());
     body.insert("instructions".into(), options.instructions.clone().into());
     body.insert("ttlMs".into(), CACHE_TTL_MS.into());
@@ -291,15 +240,15 @@ fn discover(options: &ServeOptions) -> Map<String, Value> {
     body
 }
 
-/// https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#initialization
+/// <https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#initialization>
 fn initialize(session: &mut Session, req: &Request, options: &ServeOptions) -> Value {
     let Some(requested) = req.params.get("protocolVersion").and_then(Value::as_str) else {
-        return error(Some(&req.id), INVALID_PARAMS, "Invalid params: protocolVersion must be a string", None);
+        return error(Some(&req.head.id), INVALID_PARAMS, "Invalid params: protocolVersion must be a string", None);
     };
     let version = negotiate_legacy(requested);
     session.legacy = Some(version);
     result(
-        &req.id,
+        &req.head.id,
         json!({
             "protocolVersion": version,
             "capabilities": capabilities(),
@@ -310,7 +259,7 @@ fn initialize(session: &mut Session, req: &Request, options: &ServeOptions) -> V
 }
 
 /// One tool as `tools/list` shows it:
-/// https://modelcontextprotocol.io/specification/2026-07-28/server/tools#tool (and the same
+/// <https://modelcontextprotocol.io/specification/2026-07-28/server/tools#tool> (and the same
 /// fields in 2025-11-25 and 2025-06-18).
 fn tool_json(t: &ToolInfo) -> Value {
     let mut o = Map::new();
@@ -346,7 +295,7 @@ fn list_tools<T: ToolRegistry + ?Sized>(req: &Request, registry: &T, era: Era, o
     // "Invalid cursors SHOULD result in an error with code -32602"
     // (https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/pagination#error-handling).
     if req.params.get("cursor").is_some_and(|c| !c.is_null()) {
-        return error(Some(&req.id), INVALID_PARAMS, "Invalid params: unknown cursor", None);
+        return error(Some(&req.head.id), INVALID_PARAMS, "Invalid params: unknown cursor", None);
     }
     let tools: Vec<Value> = registry.tools().iter().map(tool_json).collect();
     let mut body = Map::new();
@@ -355,17 +304,17 @@ fn list_tools<T: ToolRegistry + ?Sized>(req: &Request, registry: &T, era: Era, o
         Era::Modern => {
             body.insert("ttlMs".into(), CACHE_TTL_MS.into());
             body.insert("cacheScope".into(), "public".into());
-            modern(&req.id, body, options)
+            modern(&req.head.id, body, options)
         }
-        Era::Legacy => result(&req.id, Value::Object(body)),
+        Era::Legacy => result(&req.head.id, Value::Object(body)),
     }
 }
 
-/// https://modelcontextprotocol.io/specification/2026-07-28/server/tools#error-handling: an
+/// <https://modelcontextprotocol.io/specification/2026-07-28/server/tools#error-handling>: an
 /// unknown tool or a request that does not fit `CallToolRequest` is a protocol error; what the
 /// tool refuses or fails at is a result with `isError: true`.
 fn call_tool<T: ToolRegistry + ?Sized>(req: &Request, registry: &T, era: Era, options: &ServeOptions, cancel: &Cancel) -> Value {
-    let id = &req.id;
+    let id = &req.head.id;
     let Some(name) = req.params.get("name").and_then(Value::as_str) else {
         return error(Some(id), INVALID_PARAMS, "Invalid params: name must be a string", None);
     };
@@ -375,21 +324,27 @@ fn call_tool<T: ToolRegistry + ?Sized>(req: &Request, registry: &T, era: Era, op
         Some(Value::Object(a)) => a,
         Some(_) => return error(Some(id), INVALID_PARAMS, "Invalid params: arguments must be an object", None),
     };
-    if !registry.tools().iter().any(|t| t.name == name) {
-        return error(Some(id), INVALID_PARAMS, &format!("Unknown tool: {}", super::pctext::escape_hidden(name)), None);
-    }
+    let Some(tool) = registry.tools().into_iter().find(|t| t.name == name) else {
+        return error(Some(id), INVALID_PARAMS, &format!("Unknown tool: {}", quote(name, QUOTE_LIMIT)), None);
+    };
+    let outcome = match schema::check_arguments(&tool.input_schema, arguments) {
+        Ok(()) => registry.call(name, arguments, cancel),
+        Err(why) => Err(ToolError::new(format!("Invalid arguments: {why}"))),
+    };
     let mut body = Map::new();
-    match registry.call(name, arguments, cancel) {
+    match outcome {
         // "a tool that returns structured content SHOULD also return the serialized JSON in a
         // TextContent block": https://modelcontextprotocol.io/specification/2026-07-28/server/tools#structured-content
         Ok(output) => {
+            let mut output = Value::Object(output);
+            make_all_visible(&mut output);
             let text = serde_json::to_string(&output).unwrap_or_default();
             body.insert("content".into(), json!([{"type": "text", "text": text}]));
-            body.insert("structuredContent".into(), Value::Object(output));
+            body.insert("structuredContent".into(), output);
             body.insert("isError".into(), false.into());
         }
-        Err(ToolError(message)) => {
-            body.insert("content".into(), json!([{"type": "text", "text": message}]));
+        Err(e) => {
+            body.insert("content".into(), json!([{"type": "text", "text": error_text(&e)}]));
             body.insert("isError".into(), true.into());
         }
     }
@@ -399,23 +354,19 @@ fn call_tool<T: ToolRegistry + ?Sized>(req: &Request, registry: &T, era: Era, op
     }
 }
 
+/// The text of a tool error: the tool's own message (hidden characters made visible), then the
+/// PC text it is about as a `pc_text` object (rule 85).
+pub(crate) fn error_text(e: &ToolError) -> String {
+    let message = make_visible(&e.message);
+    match &e.pc_text {
+        Some(text) => format!("{message} {}", pc_text(text, NAME_LIMIT)),
+        None => message,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn req(line: &str) -> Request {
-        match classify(line.as_bytes()) {
-            Incoming::Request(r) => r,
-            other => panic!("not a request: {other:?}"),
-        }
-    }
-
-    fn reply_code(line: &[u8]) -> (Option<Value>, i64) {
-        match classify(line) {
-            Incoming::Reply(v) => (v.get("id").cloned(), v["error"]["code"].as_i64().unwrap()),
-            other => panic!("not a reply: {other:?}"),
-        }
-    }
 
     #[test]
     fn ids_are_strings_or_integers() {
@@ -429,52 +380,10 @@ mod tests {
     }
 
     #[test]
-    fn a_request_is_read_with_its_params() {
-        let r = req(r#"{"jsonrpc":"2.0","id":"a","method":"tools/list","params":{"x":1}}"#);
-        assert_eq!((r.id, r.key.as_str(), r.method.as_str()), (json!("a"), "s:a", "tools/list"));
-        assert_eq!(r.params["x"], json!(1));
-        let r = req("\u{FEFF}{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}");
-        assert_eq!((r.id, r.params.len()), (json!(3), 0));
-    }
-
-    #[test]
-    fn bad_lines_get_an_error_without_an_id() {
-        assert_eq!(reply_code(b"{"), (None, PARSE_ERROR));
-        assert_eq!(reply_code(b"\xFF\xFE{}"), (None, PARSE_ERROR));
-        assert_eq!(reply_code(b"[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]"), (None, INVALID_REQUEST));
-        assert_eq!(reply_code(b"42"), (None, INVALID_REQUEST));
-        assert_eq!(reply_code(br#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#), (None, INVALID_REQUEST));
-        assert_eq!(reply_code(br#"{"jsonrpc":"2.0","id":{"a":1},"method":"ping"}"#), (None, INVALID_REQUEST));
-        assert_eq!(reply_code(br#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#), (None, INVALID_REQUEST));
-        let deep = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
-        assert_eq!(reply_code(deep.as_bytes()), (None, PARSE_ERROR));
-    }
-
-    #[test]
-    fn bad_requests_with_a_readable_id_echo_it() {
-        assert_eq!(reply_code(br#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#), (Some(json!(1)), INVALID_REQUEST));
-        assert_eq!(reply_code(br#"{"jsonrpc":"2.0","id":1,"method":7}"#), (Some(json!(1)), INVALID_REQUEST));
-        assert_eq!(reply_code(br#"{"jsonrpc":"2.0","id":1}"#), (Some(json!(1)), INVALID_REQUEST));
-        assert_eq!(reply_code(br#"{"jsonrpc":"2.0","id":1,"method":"ping","params":[1]}"#), (Some(json!(1)), INVALID_PARAMS));
-    }
-
-    #[test]
-    fn notifications_and_responses_are_never_answered() {
-        for line in [
-            "",
-            "   ",
-            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-            r#"{"jsonrpc":"2.0","method":"no/such/thing"}"#,
-            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{}}"#,
-            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":null}}"#,
-            r#"{"jsonrpc":"1.0","method":"notifications/cancelled","params":{"requestId":1}}"#,
-            r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
-            r#"{"jsonrpc":"2.0","error":{"code":1,"message":"x"}}"#,
-        ] {
-            assert_eq!(classify(line.as_bytes()), Incoming::Ignore, "{line}");
-        }
-        let cancel = r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"x","reason":"r"}}"#;
-        assert_eq!(classify(cancel.as_bytes()), Incoming::Cancel("s:x".into()));
+    fn a_tool_error_keeps_pc_text_apart_and_escaped() {
+        let e = ToolError::about("Cannot read the file", "a\nb\u{202E}c\\d");
+        assert_eq!(error_text(&e), r#"Cannot read the file {"pc_text":"a\\u{000A}b\\u{202E}c\\\\d"}"#);
+        assert_eq!(error_text(&ToolError::new("bad\u{200B}")), r"bad\u{200B}");
     }
 
     #[test]
