@@ -796,6 +796,7 @@ mod tests {
         ui.dupes.start(Arc::new(Tree::default()), Arc::new(Rules::default()), 1, ui.recorder.clone());
         until("the duplicates", &|s| s.rows.len() == 2 && s.categories[3].state == State::WorkedOut);
         ui.after_delete(&Report { deleted: vec![Target { path: "a".into(), size: 1, is_dir: false, node: None, file: None }], ..Default::default() });
+        ui.recorder.finish(Duration::from_secs(60));
         until("the removal", &|s| s.rows.len() == 1 && s.rows[0].path == "b");
     }
 

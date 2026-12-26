@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -581,6 +582,17 @@ struct Files {
     settings: PathBuf,
     /// One change of the file at a time.
     turn: Mutex<()>,
+    /// Threads that still have to bring the file in line.
+    running: AtomicUsize,
+}
+
+/// Counts one of them until it is dropped, also when it could not be started.
+struct Running(Arc<Files>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.running.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// Keeps the file as the Candidates view and the removals have it. Its methods only note what
@@ -602,7 +614,7 @@ fn places(test: bool) -> Option<(PathBuf, PathBuf)> {
 impl Default for Recorder {
     /// The one of the app; in tests of the library one that writes nothing.
     fn default() -> Recorder {
-        Recorder { files: places(cfg!(test)).map(|(list, settings)| Files { list, settings, turn: Mutex::default() }.into()), memory: Arc::default() }
+        Recorder { files: places(cfg!(test)).map(|(list, settings)| Files { list, settings, turn: Mutex::default(), running: AtomicUsize::new(0) }.into()), memory: Arc::default() }
     }
 }
 
@@ -613,7 +625,7 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Recorder {
     /// For the list at `list`, kept when the settings file at `settings` says so.
     pub fn new(list: PathBuf, settings: PathBuf) -> Recorder {
-        Recorder { files: Some(Files { list, settings, turn: Mutex::default() }.into()), memory: Arc::default() }
+        Recorder { files: Some(Files { list, settings, turn: Mutex::default(), running: AtomicUsize::new(0) }.into()), memory: Arc::default() }
     }
 
     /// The groups of a finished scan. Worked out again for the same scan, its comparison stays.
@@ -666,9 +678,13 @@ impl Recorder {
     /// Brings the file in line on a thread of its own: also when the switch was flipped and when the
     /// app starts.
     pub fn later(&self) {
-        if self.files.is_some() {
-            let me = self.clone();
-            let _ = std::thread::Builder::new().name("tmop-candidates-file".into()).spawn(move || me.flush());
+        if let Some(f) = &self.files {
+            f.running.fetch_add(1, Ordering::AcqRel);
+            let (me, running) = (self.clone(), Running(f.clone()));
+            let _ = std::thread::Builder::new().name("tmop-candidates-file".into()).spawn(move || {
+                me.flush();
+                drop(running);
+            });
         }
     }
 
@@ -718,12 +734,11 @@ impl Recorder {
         }
     }
 
-    /// Waits until what was removed is out of the file, at most `limit`: when the app ends.
+    /// Waits until the file is in line with all that happened, at most `limit`: when the app ends.
     pub fn finish(&self, limit: Duration) {
         let began = Instant::now();
-        let busy = || self.files.as_ref().is_some_and(|f| !locked(&self.memory).pending.is_empty() || f.turn.try_lock().is_err());
-        while busy() && began.elapsed() < limit {
-            std::thread::sleep(Duration::from_millis(10));
+        while self.files.as_ref().is_some_and(|f| f.running.load(Ordering::Acquire) > 0) && began.elapsed() < limit {
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 }
@@ -977,9 +992,16 @@ pub(crate) mod tests {
         vec![group(GroupKind::LargeUntouched, items.iter().map(|p| cand(p, 5, Level::CheckFirst)).collect())]
     }
 
+    /// The file is in line and no thread of `rec` is left that could still write into the folder.
+    fn settle(rec: &Recorder) {
+        rec.finish(Duration::from_secs(60));
+        assert!(rec.files.as_ref().is_none_or(|f| f.running.load(Ordering::Acquire) == 0));
+        rec.flush();
+    }
+
     fn removed(rec: &Recorder, paths: &[&str]) {
         rec.removed(paths.iter().map(Path::new));
-        rec.flush();
+        settle(rec);
     }
 
     #[test]
@@ -987,31 +1009,31 @@ pub(crate) mod tests {
         let p = Place::new();
         let rec = p.tmop();
         rec.groups(scan(5), &some_groups());
-        rec.flush();
+        settle(&rec);
         assert_eq!((p.paths().len(), p.now().categories[3].state), (2, State::NotCompared));
         rec.compared(4, dup(&["x"]));
-        rec.flush();
+        settle(&rec);
         assert_eq!(p.now().categories[3].state, State::NotCompared, "of another scan");
         rec.compared(5, dup(&["x", "y"]));
-        rec.flush();
+        settle(&rec);
         assert_eq!(p.paths(), ["d/a.zip", "d/setup.exe", "x", "y"]);
         // Worked out again after a removal: the duplicates stay.
         rec.groups(scan(5), &some_groups());
-        rec.flush();
+        settle(&rec);
         assert_eq!(p.paths().len(), 4);
         removed(&rec, &["d", "x"]);
         assert_eq!(p.paths(), ["y"], "what the app removed is no candidate any more");
         assert_eq!(p.now().categories[1].totals[0].count, 0);
         rec.groups(scan(6), &some_groups());
-        rec.flush();
+        settle(&rec);
         assert_eq!(p.now().categories[3].state, State::NotCompared, "a new scan");
         rec.groups(Scan { finished: at(T0 + 9), ..scan(5) }, &[]);
-        rec.flush();
+        settle(&rec);
         assert_eq!(p.now().scan_finished, T0, "an older scan of this TMOP");
         // Without a place nothing is written.
         let off = Recorder { files: None, memory: Arc::default() };
         off.groups(scan(1), &some_groups());
-        off.flush();
+        settle(&off);
         assert_eq!(p.others(), ["cleanup-candidates.lock"]);
     }
 
@@ -1021,17 +1043,17 @@ pub(crate) mod tests {
         let p = Place::new();
         let rec = p.tmop();
         rec.compared(5, dup(&["x"]));
-        rec.flush();
+        settle(&rec);
         assert_eq!(read(&p.list), LastScan::None, "nothing without a scan");
         rec.compared(4, Compared::Cancelled);
         rec.groups(scan(5), &some_groups());
-        rec.flush();
+        settle(&rec);
         assert_eq!((p.now().categories[3].state, p.paths().len()), (State::WorkedOut, 3));
         rec.compared(5, Compared::Cancelled);
-        rec.flush();
+        settle(&rec);
         assert_eq!((p.now().categories[3].state, p.now().categories[3].totals.len(), p.paths().len()), (State::Cancelled, 0, 2));
         rec.compared(5, Compared::Failed("no thread".into()));
-        rec.flush();
+        settle(&rec);
         assert_eq!((p.now().categories[3].state, p.now().categories[3].why.as_str()), (State::Failed, "no thread"));
     }
 
@@ -1042,7 +1064,7 @@ pub(crate) mod tests {
         let rec = p.tmop();
         rec.groups(scan(1), &some_groups());
         rec.compared(1, dup(&["x", "y"]));
-        rec.flush();
+        settle(&rec);
         removed(&p.tmop(), &["d/a.zip"]);
         assert_eq!(p.paths(), ["d/setup.exe", "x", "y"]);
         let c = p.now().categories[1].clone();
@@ -1054,11 +1076,11 @@ pub(crate) mod tests {
         assert_eq!(p.paths(), ["d/setup.exe", "y"]);
         // The first TMOP, still open, does not bring them back.
         rec.groups(scan(1), &some_groups());
-        rec.flush();
+        settle(&rec);
         assert_eq!(p.paths(), ["d/setup.exe", "y"]);
         // Comparing again reads the files, so what it finds counts.
         rec.compared(1, dup(&["x"]));
-        rec.flush();
+        settle(&rec);
         assert_eq!(p.paths(), ["d/setup.exe", "x"]);
         if cfg!(windows) {
             removed(&p.tmop(), &["D\\SETUP.exe"]);
@@ -1074,7 +1096,7 @@ pub(crate) mod tests {
         let names: Vec<String> = (0..201).map(|n| format!("{root}f{n}")).collect();
         let rec = p.tmop();
         rec.groups(scan(1), &large(&names.iter().map(String::as_str).collect::<Vec<_>>()));
-        rec.flush();
+        settle(&rec);
         let gone = p.paths()[0].clone();
         assert_eq!((p.now().categories[2].totals[1], p.now().totals_may_count_removed), (Total { level: Level::CheckFirst, count: 201, bytes: 1005, rows: 200 }, false));
         removed(&p.tmop(), &[&gone]);
@@ -1091,16 +1113,16 @@ pub(crate) mod tests {
         let rec = p.tmop();
         removed(&rec, &["d/a.zip"]);
         rec.groups(scan(1), &some_groups());
-        rec.flush();
+        settle(&rec);
         assert_eq!(p.paths(), ["d/a.zip", "d/setup.exe"], "removed before the scan began, so it is there again");
         let old = Scan { started: Instant::now(), ..scan(2) };
         removed(&rec, &["d/a.zip", "x", "kept/y"]);
         rec.groups(old.clone(), &some_groups());
         rec.compared(2, dup(&["x", "y", "z"]));
-        rec.flush();
+        settle(&rec);
         assert_eq!(p.paths(), ["d/setup.exe", "z"]);
         rec.groups(old, &some_groups());
-        rec.flush();
+        settle(&rec);
         assert_eq!(p.paths(), ["d/setup.exe", "z"]);
     }
 
@@ -1108,7 +1130,7 @@ pub(crate) mod tests {
     fn a_list_that_something_must_go_from_and_cannot_be_read_is_deleted() {
         let p = Place::new();
         std::fs::write(&p.list, "{").unwrap();
-        p.tmop().flush();
+        settle(&p.tmop());
         assert!(p.list.exists());
         removed(&p.tmop(), &["x"]);
         assert_eq!(read(&p.list), LastScan::None);
@@ -1120,11 +1142,11 @@ pub(crate) mod tests {
         let p = Place::new();
         let (a, b) = (p.tmop(), p.tmop());
         a.groups(scan(1), &large(&["old"]));
-        a.flush();
+        settle(&a);
         b.groups(Scan { finished: at(T0 + 60), ..scan(1) }, &large(&["new", "new2"]));
-        b.flush();
+        settle(&b);
         a.compared(1, dup(&["x"]));
-        a.flush();
+        settle(&a);
         assert_eq!(p.paths(), ["new", "new2"]);
         removed(&a, &["new"]);
         assert_eq!(p.paths(), ["new2"], "a removal applies to the scan that is there");
@@ -1143,12 +1165,12 @@ pub(crate) mod tests {
         assert_eq!(is_on(&p.settings), Some(false), "the default");
         let rec = p.tmop();
         rec.groups(scan(1), &some_groups());
-        rec.flush();
+        settle(&rec);
         removed(&rec, &["x"]);
         assert!(p.others().is_empty() && !p.list.exists());
         // Switched on, what the view has worked out already is written.
         p.switch(true);
-        rec.flush();
+        settle(&rec);
         assert_eq!((p.paths().len(), matches!(last_scan(&p.list, &p.settings), LastScan::Scan(_))), (2, true));
         for name in ["cleanup-candidates.json.tmp.12", "cleanup-candidates.json.tmp.a", "cleanup-candidates.json.tmp.1x", "cleanup-candidates.json.bak", "x.cleanup-candidates.json.tmp.1"] {
             std::fs::write(p.dir.join(name), "").unwrap();
@@ -1156,15 +1178,15 @@ pub(crate) mod tests {
         p.switch(false);
         assert_eq!(last_scan(&p.list, &p.settings), LastScan::Off, "also while the file is there");
         // Another TMOP, that had it on when it started and knows no scan.
-        p.tmop().flush();
+        settle(&p.tmop());
         assert!(!p.list.exists());
         assert_eq!(p.others(), ["cleanup-candidates.json.bak", "cleanup-candidates.json.tmp.1x", "cleanup-candidates.json.tmp.a", "cleanup-candidates.lock", "x.cleanup-candidates.json.tmp.1"], "only TMOP's own temporary files go");
         // Settings that cannot be read say nothing: no new list, and no word about an old one.
         p.switch(true);
-        rec.flush();
+        settle(&rec);
         std::fs::write(&p.settings, "{").unwrap();
         rec.compared(1, dup(&["y"]));
-        rec.flush();
+        settle(&rec);
         assert_eq!((is_on(&p.settings), last_scan(&p.list, &p.settings)), (None, LastScan::NotReadable(Why::Settings)));
         assert_eq!(p.now().categories[3].state, State::NotCompared);
         removed(&rec, &["d/a.zip"]);
