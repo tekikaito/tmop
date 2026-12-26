@@ -511,7 +511,9 @@ changes.
 
 Only the background is see-through: the window's base colour and, on the built-in Dark and Light
 palettes, its gradient (while see-through, the gradient becomes its flat edge colour). Cards,
-tiles, text, graphs and icons stay fully opaque. When the Summary page shows critical load, the
+tiles, text, graphs and icons stay fully opaque. The header, the rail, the status bar, and what is
+behind text, table rows and buttons keep the theme's own background colour, so they look the same
+over any wallpaper; the desktop shows between and around them. When the Summary page shows critical load, the
 see-through background takes the same warm red tint the gradient has at 100 % (over the whole
 window).
 

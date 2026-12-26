@@ -162,7 +162,7 @@ be started by hand (Actions, Nightly properties, Run workflow) with a seed and a
 
 - **Which tests.** `scripts/property-tests.sh` runs every test whose path contains `props::` (the
   `props` modules: `metrics::props`, `metrics::reading::props`, `metrics::windecode::props`,
-  `process::windecode::props`, `docker::props`, `ui::graph_map::props`, `ui::health::props`,
+  `process::windecode::props`, `docker::props`, `ui::ground::props`, `ui::graph_map::props`, `ui::health::props`,
   `ui::processes::props`, `metrics::nvml::props`, `metrics::pawnio::props`,
   `pro::power::windecode::props`, `pro::drivers::windecode::props`) plus the six property tests
   that sit in the `tests` module of `alerts.rs`, `docker/backend.rs`, `pro/recorder.rs` and
@@ -553,6 +553,23 @@ take the settings path, and their tests use a folder of their own under the temp
 - `Palette::background` (`src/ui/theme.rs`): at 100 % the clear colour, the gradient and the
   Summary page's warm pressure gradient are bit for bit the old ones for every built-in palette;
   below, the clear colour has exactly that alpha and keeps the pressure tint.
+- `src/ui/ground.rs` (#352): what is painted behind text while the window is see-through.
+  - Rule 106 (`Palette::ground`): at every opacity below 100 %, over a white and a black desktop,
+    every text colour (normal, muted, faint, accent, status, on-accent) of every built-in palette
+    has a contrast of at least 4.5:1, muted and faint text 3:1, against what is behind it, on the
+    page and on each translucent fill (table row, selected row, hottest cell, side card, buttons).
+    Where a palette has less at 100 %, it has no less than that. For any palette, a user's
+    included, what is behind text is exactly what is behind it at 100 % (margin 0, a property
+    test). `skin::contrast` is the WCAG 2 formula, tested against known values.
+  - Rule 107 (`plates`): every text, icon and translucent fill a frame draws outside the header,
+    rail and status bar has an opaque surface behind it, one drawn before it or a ground. This is
+    read from the shapes drawn, not asked for by the pages, so it holds for a new page too.
+  - Rule 108: at 100 % nothing is added to the frame, and dialogs, menus and tooltips keep their
+    glass (`Palette::window_fill`); below 100 % that fill is opaque.
+  - `tests/see_through_frame.rs` runs the real `App::ui` without a window, with private folders,
+    at 30 %, 100 % and 30 % again: the ground is the first shape of the frame with the header,
+    rail and status bar in it, at 100 % the frame starts with what follows it otherwise, and an
+    open dialog is opaque only below 100 %.
 - `shot::check_background`: the alpha of the background pixel the smoke runs check, within 2.
 
 The CI smoke runs then start the program: with defaults (background pixel alpha 255), with
@@ -565,7 +582,7 @@ window with the option switched off. Nothing here runs on Windows or macOS windo
 covered by the pure tests only.
 
 ```sh
-cargo test --locked --lib -- platform::transparency settings:: ui::theme shot:: startup:: cli::
+cargo test --locked --lib -- platform::transparency settings:: ui::theme ui::ground shot:: startup:: cli::
 ```
 
 ## Reader fixtures
