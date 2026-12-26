@@ -48,7 +48,7 @@ pub(crate) struct Fake {
     pub reports: Vec<SourceReport>,
     pub recording: Recording,
     pub history: Result<RangeReport, ErrorKind>,
-    /// `sample` tells when it started, then ignores its cancellation until this is raised.
+    /// `sample` tells when it started, then goes on until it was cancelled and this is raised too.
     pub stuck: Option<(Mutex<mpsc::Sender<()>>, Arc<AtomicBool>)>,
 }
 
@@ -110,11 +110,11 @@ impl Data for Fake {
     fn now(&self) -> i64 {
         self.now
     }
-    fn sample(&self, _: &Cancel) -> Option<(Snapshot, Vec<ProcessRow>)> {
+    fn sample(&self, cancel: &Cancel) -> Option<(Snapshot, Vec<ProcessRow>)> {
         if let Some((started, release)) = &self.stuck {
             started.lock().unwrap().send(()).unwrap();
             let began = Instant::now();
-            while !release.load(Ordering::SeqCst) && began.elapsed() < LIMIT {
+            while !(release.load(Ordering::SeqCst) && cancel.is_cancelled()) && began.elapsed() < LIMIT {
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
@@ -690,11 +690,13 @@ fn hostile_input_gets_an_error_and_the_server_goes_on() {
 }
 
 /// Gives its text; the input ends only when the receiver hears something or its sender is gone.
-struct Open(io::Cursor<Vec<u8>>, mpsc::Receiver<()>);
+/// Says on the sender that all text was read and it waits.
+struct Open(io::Cursor<Vec<u8>>, mpsc::Receiver<()>, mpsc::Sender<()>);
 impl io::Read for Open {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
         match self.0.read(b)? {
             0 => {
+                let _ = self.2.send(());
                 let _ = self.1.recv_timeout(LIMIT);
                 Ok(0)
             }
@@ -718,7 +720,7 @@ fn a_tool_that_ignores_cancel_does_not_keep_the_process() {
     let server = std::thread::spawn(move || {
         let tools = Tools::new(fake, Privacy::Names, id());
         // Ends once the tool runs: a call cancelled before it started would never run at all.
-        start::run(io::BufReader::new(Open(io::Cursor::new(input), started)), o, &tools, &options, Duration::from_millis(5), move || {
+        start::run(io::BufReader::new(Open(io::Cursor::new(input), started, mpsc::channel().0)), o, &tools, &options, Duration::from_millis(5), move || {
             ended_tx.send(r.load(Ordering::SeqCst)).unwrap();
         })
     });
@@ -731,9 +733,11 @@ fn a_tool_that_ignores_cancel_does_not_keep_the_process() {
 /// The client closes its reading end and keeps the other open: the process is ended.
 #[test]
 fn a_closed_output_ends_the_process_though_the_input_stays_open() {
-    struct Closed;
+    /// Fails once the server waits for input: failing earlier, the server may end by itself.
+    struct Closed(mpsc::Receiver<()>);
     impl io::Write for Closed {
         fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            let _ = self.0.recv_timeout(LIMIT);
             Err(ErrorKind::BrokenPipe.into())
         }
         fn flush(&mut self) -> io::Result<()> {
@@ -741,11 +745,12 @@ fn a_closed_output_ends_the_process_though_the_input_stays_open() {
         }
     }
     let (let_go, wait) = mpsc::channel::<()>();
+    let (waits_tx, waits) = mpsc::channel();
     let (ended_tx, ended) = mpsc::channel();
     let server = std::thread::spawn(move || {
         let tools = Tools::new(Fake::seeded(), Privacy::Numbers, id());
         let options = ServeOptions { eof_grace: Duration::from_millis(5), ..options(Privacy::Numbers) };
-        start::run(io::BufReader::new(Open(io::Cursor::new(hello()), wait)), Closed, &tools, &options, Duration::ZERO, move || ended_tx.send(()).unwrap())
+        start::run(io::BufReader::new(Open(io::Cursor::new(hello()), wait, waits_tx)), Closed(waits), &tools, &options, Duration::ZERO, move || ended_tx.send(()).unwrap())
     });
     ended.recv_timeout(LIMIT).expect("the process was not ended");
     drop(let_go);
