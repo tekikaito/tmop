@@ -48,6 +48,8 @@ pub const WINDOWS_SERVICE: Group = Group { name: "windows-service", require: "TM
 pub const LAUNCHD: Group = Group { name: "launchd", require: "TMOP_TEST_REQUIRE_LAUNCHD" };
 /// The Windows Restart Manager, which names the processes that hold a file.
 pub const RESTART_MANAGER: Group = Group { name: "restart-manager", require: "TMOP_TEST_REQUIRE_RESTART_MANAGER" };
+/// A user name and a computer name that can be read (`tests/mcp.rs`).
+pub const IDENTITY: Group = Group { name: "identity", require: "TMOP_TEST_REQUIRE_IDENTITY" };
 
 /// The name of the running test: libtest names each test's thread after it.
 fn test_name() -> String {

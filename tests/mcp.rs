@@ -8,7 +8,9 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime};
 use tmop::history::{day_of, file_name, format, store, Row, TopCpu};
-use tmop::testenv::TempDir;
+use tmop::pro::candidates::saved::{self, Saved, Scan};
+use tmop::pro::candidates::{Candidate, Group, GroupKind, GroupState, Level};
+use tmop::testenv::{self, TempDir};
 
 /// Limit on waiting for an answer: the Event Log read alone may take two minutes.
 const LIMIT: Duration = Duration::from_secs(300);
@@ -59,10 +61,11 @@ fn shows_names() -> bool {
     let home = TempDir::new("mcp-home");
     let out = command(&home, &["--mcp"]).stdin(Stdio::null()).output().unwrap();
     if out.status.code() == Some(1) && String::from_utf8_lossy(&out.stderr).contains("could not be read") {
-        eprintln!("SKIPPED: the user name or the computer name of this machine cannot be read, so TMOP --mcp shows no names here");
+        testenv::skipped(testenv::IDENTITY, "the user name or the computer name of this machine cannot be read, so TMOP --mcp shows no names here");
         return false;
     }
     assert_eq!(out.status.code(), Some(0));
+    testenv::ran(testenv::IDENTITY);
     true
 }
 
@@ -72,6 +75,20 @@ fn seed(home: &Path) {
     std::fs::create_dir_all(&dir).unwrap();
     let row = Row { start: T0, span_secs: 60, samples: 60, cpu_avg_pct: Some(12.3), top_cpu: Some(TopCpu { name: "in\u{202E}voice.exe".into(), avg_pct: 9.5 }), ..Default::default() };
     std::fs::write(dir.join(file_name(day_of(T0))), format!("{}\n{}", format::HEADER, format::encode(&row))).unwrap();
+}
+
+/// The file the app writes about a scan, below `home`.
+fn candidates_file(home: &Path) -> PathBuf {
+    history_dir(home).parent().unwrap().join(saved::FILE_NAME)
+}
+
+/// Writes that file with one made-up large file.
+fn seed_candidates(home: &Path) {
+    let at = SystemTime::UNIX_EPOCH + Duration::from_secs(T0 as u64);
+    let film = Candidate { path: "someplace/wexlerfilm.mkv".into(), size: 5000, is_dir: false, level: Level::YourDecision, reason: "Not changed for 2 years".into(), files: 1, newest: Some(at), node: None, file: None };
+    let group = Group { items: vec![film], bytes: 5000, ..Group::new(GroupKind::LargeUntouched, GroupState::Ready) };
+    let scan = Scan { gen: 1, finished: at, root: "someplace".into(), folders_not_read: 2 };
+    saved::write(&candidates_file(home), Saved::new(&scan, &[group], None)).unwrap();
 }
 
 /// The range of [`seed`].
@@ -144,6 +161,7 @@ fn a_client_calls_every_tool_of_the_built_program() {
     }
     let home = TempDir::new("mcp-home");
     seed(&home);
+    seed_candidates(&home);
     let before = files(&home);
 
     let mut s = Server::start(&home, &["--mcp"]);
@@ -169,6 +187,19 @@ fn a_client_calls_every_tool_of_the_built_program() {
     assert!(sources.iter().map(|s| s["id"].as_str().unwrap()).eq(["windows-event-log/system", "windows-event-log/application", "windows-devices", "cpu-limit", "drive-health"]));
     assert_eq!(sources[3]["state"], "not readable");
     assert!(sources[3]["reason"]["value"].as_str().unwrap().starts_with("only an open TMOP window watches the CPU's clock"));
+    let c = s.call(7, "get_cleanup_candidates", json!({}))["structuredContent"].clone();
+    assert_eq!((&c["state"], &c["scan"]["finished_utc"], &c["total"]["value"]), (&json!("a scan"), &json!("2025-12-25T10:00:00Z"), &json!(1)));
+    let film = &c["candidates"]["value"][0];
+    assert_eq!((&film["safety"], &film["name"]["reading"], &film["extension"]["value"]["pc_text"]), (&json!("your_decision"), &json!("withheld"), &json!("mkv")));
+    let d = s.call(8, "get_drives_and_devices", json!({}));
+    assert!(d["isError"] == false, "get_drives_and_devices failed");
+    for part in ["drives", "devices"] {
+        let part = &d["structuredContent"][part];
+        // Read or not: the state says which, and a list that was not read is none.
+        let list = part.get("list").or(part.get("with_a_problem")).unwrap();
+        assert!(part["state"].is_string() && list["value"].is_array() == part["total"]["value"].is_u64());
+        assert!(cfg!(windows) || part["state"] == "not available on this system");
+    }
     assert_eq!(s.end(), Some(0));
 
     assert!(before == files(&home), "the program wrote, changed or removed a file in its data folder");
@@ -184,6 +215,30 @@ fn numbers_names_nothing_and_a_missing_history_says_so() {
     let h = s.call(3, "get_history", json!({}));
     assert_eq!(h["structuredContent"]["privacy"], "numbers");
     assert_eq!(h["structuredContent"]["source"]["state"], "no history yet");
+    let c = s.call(4, "get_cleanup_candidates", json!({}));
+    assert_eq!((&c["structuredContent"]["state"], &c["structuredContent"]["candidates"]["value"]), (&json!("no scan"), &Value::Null));
+    let d = s.call(5, "get_drives_and_devices", json!({}))["structuredContent"].to_string();
+    assert!(!d.contains("pc_text"), "text of the PC at numbers");
+    assert_eq!(s.end(), Some(0));
+}
+
+/// The file of the last scan as the program finds it: damaged or of a newer TMOP is not "no scan".
+#[test]
+fn a_candidates_file_that_cannot_be_read_says_so() {
+    let home = TempDir::new("mcp-home");
+    seed_candidates(&home);
+    let file = candidates_file(&home);
+    let good = std::fs::read_to_string(&file).unwrap();
+    let mut s = Server::start(&home, &["--mcp", "--privacy=numbers"]);
+    s.hello();
+    let newer = good.replacen("\"version\":1", "\"version\":2", 1);
+    for (id, (text, state, why)) in (2..).zip([(good.as_str(), "a scan", "from the last scan"), (&good[..good.len() / 2], "not readable", "it is damaged"), (&newer, "not readable", "a newer version of TMOP wrote it")]) {
+        std::fs::write(&file, text).unwrap();
+        let c = s.call(id, "get_cleanup_candidates", json!({}))["structuredContent"].clone();
+        assert_eq!(c["state"], state);
+        assert!(c["explanation"].as_str().unwrap().contains(why), "{}", c["explanation"]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "the file was changed");
+    }
     assert_eq!(s.end(), Some(0));
 }
 
