@@ -936,8 +936,7 @@ mod tests {
 
     #[test]
     fn scans_a_folder_tree() {
-        let dir = std::env::temp_dir().join(format!("tmop-scan-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testenv::TempDir::new("scan");
         std::fs::create_dir_all(dir.join("a/b")).unwrap();
         std::fs::write(dir.join("a/b/big.bin"), vec![0u8; 1 << 20]).unwrap();
         std::fs::write(dir.join("a/small.txt"), vec![0u8; 5000]).unwrap();
@@ -983,7 +982,6 @@ mod tests {
         assert!(tree.subtree_mask(a)[a as usize] && !tree.subtree_mask(a)[0]);
         assert_eq!(tree.extensions[0].0, "bin");
         assert!(tree.files.iter().all(|f| !f.hidden()));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1030,8 +1028,7 @@ mod tests {
 
     #[test]
     fn lists_one_folder() {
-        let dir = std::env::temp_dir().join(format!("tmop-list-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testenv::TempDir::new("list");
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("x.txt"), b"abc").unwrap();
         std::fs::write(dir.join("y.bin"), vec![0u8; 10]).unwrap();
@@ -1048,7 +1045,6 @@ mod tests {
         assert!(v.iter().all(|f| f.modified.is_some() && !f.hidden));
         let e = list_files(&dir.join("missing")).unwrap_err();
         assert!(e.contains("no longer exists"), "{e}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

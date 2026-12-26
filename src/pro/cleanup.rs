@@ -594,6 +594,7 @@ fn dev_artifacts(t: &Tree) -> Measured {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testenv::TempDir;
     use crate::pro::diskspace::{FileRec, Names, Node, ScanMethod};
 
     const DAY: u64 = 86_400;
@@ -700,14 +701,10 @@ mod tests {
         let mut got: Vec<String> = browser_cache_dirs(&root).iter().map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().replace('/', "\\")).collect();
         got.sort();
         assert_eq!(got, vec![r"Google\Chrome\User Data\Default\Cache", r"Google\Chrome\User Data\Profile 1\Code Cache", r"Mozilla\Firefox\Profiles\x.default\cache2"]);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
-    fn sandbox(tag: &str) -> PathBuf {
-        let n = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let p = std::env::temp_dir().join(format!("tmop-clean-{tag}-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&p).unwrap();
-        p
+    fn sandbox(tag: &str) -> TempDir {
+        TempDir::new(&format!("clean-{tag}"))
     }
 
     fn write(p: &Path, len: usize, age_days: u64) {
@@ -767,22 +764,21 @@ mod tests {
         assert_eq!(get(Category::UserTemp).bytes, 110);
         // Empty settings measure nothing and never fall back to relative paths.
         assert!(measure_fixed(&SystemPaths::default(), SystemTime::now()).iter().all(|m| m.items.is_empty()));
-        let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A fixture home and system root: (home, root, UnixHome).
-    fn fixture_home(tag: &str) -> (PathBuf, PathBuf, UnixHome) {
+    /// A fixture home and system root: (the guard that removes both, home, root, UnixHome).
+    fn fixture_home(tag: &str) -> (TempDir, PathBuf, PathBuf, UnixHome) {
         let base = sandbox(tag);
         let (home, root) = (base.join("home").join("me"), base.join("root"));
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&root).unwrap();
         let h = UnixHome::new(home.clone(), None, root.clone());
-        (home, root, h)
+        (base, home, root, h)
     }
 
     #[test]
     fn linux_categories_on_a_fixture_home() {
-        let (home, root, h) = fixture_home("linux");
+        let (_tmp, home, root, h) = fixture_home("linux");
         assert_eq!(h.cache, home.join(".cache"));
         let at = |base: &Path, rel: &str| rel.split('/').fold(base.to_path_buf(), |p, c| p.join(c));
         write(&at(&home, ".cache/pip/http/a"), 100, 0);
@@ -808,17 +804,15 @@ mod tests {
         assert_eq!(names_of(get(Category::PackageCache)), vec!["partial", "pkg_1.0_amd64.deb"]);
         assert!(got.iter().all(|m| m.items.iter().all(|i| !i.needs_admin && i.path.starts_with(if m.cat.read_only() { &root } else { &home }))));
         // Nothing there: empty user rows, error rows for the root-only ones.
-        let (_, _, bare) = fixture_home("linux-bare");
+        let (_tmp_bare, _, _, bare) = fixture_home("linux-bare");
         let got = measure_unix(Os::Linux, &bare);
         assert!(got.iter().all(|m| m.items.is_empty()));
         assert!(got.iter().all(|m| m.error.is_some() == m.cat.read_only()), "{got:?}");
-        let _ = std::fs::remove_dir_all(home.parent().unwrap().parent().unwrap());
-        let _ = std::fs::remove_dir_all(bare.home.parent().unwrap().parent().unwrap());
     }
 
     #[test]
     fn macos_categories_on_a_fixture_home() {
-        let (home, root, h) = fixture_home("macos");
+        let (_tmp, home, root, h) = fixture_home("macos");
         let at = |base: &Path, rel: &str| rel.split('/').fold(base.to_path_buf(), |p, c| p.join(c));
         write(&at(&home, "Library/Caches/com.example.app/Cache.db"), 100, 0);
         write(&at(&home, "Library/Caches/Homebrew/downloads/x.tar.gz"), 40, 0);
@@ -837,7 +831,6 @@ mod tests {
         assert_eq!(names_of(get(Category::UserLogs)), vec!["DiagnosticReports"]);
         assert_eq!((names_of(get(Category::XcodeDerivedData)), get(Category::XcodeDerivedData).bytes), (vec!["App-abc".to_string()], 300));
         assert_eq!((names_of(get(Category::SystemCaches)), get(Category::SystemCaches).bytes), (vec!["com.apple.x".to_string()], 11));
-        let _ = std::fs::remove_dir_all(home.parent().unwrap().parent().unwrap());
     }
 
     #[test]

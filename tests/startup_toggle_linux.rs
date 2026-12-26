@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::Path;
 use tmop::pro::inventory::toggle::{set_enabled, Switch};
 use tmop::pro::inventory::{startup_apps, StartupApp};
+use tmop::testenv::TempDir;
 
 /// Written past `cargo test`'s capture (it only captures `print!`), so the CI log shows it.
 fn report(line: &str) {
@@ -30,8 +31,7 @@ fn ci_only_autostart_disable_and_enable() {
         report("ci_only_autostart_disable_and_enable: skipped, it only runs on GitHub Actions runners");
         return;
     }
-    let root = std::env::temp_dir().join(format!("tmop-ci-autostart-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = TempDir::new("ci-autostart");
     let (config, etc) = (root.join("config"), root.join("etc"));
     let (user, system) = (config.join("autostart"), etc.join("autostart"));
     std::fs::create_dir_all(&user).unwrap();
@@ -82,5 +82,4 @@ fn ci_only_autostart_disable_and_enable() {
     assert_eq!(names(&user), ["tmop-ci-user.desktop"], "the copy is gone and no temporary file is left");
     assert_eq!(std::fs::read(system.join("tmop-ci-system.desktop")).unwrap(), system_text);
     report("autostart: user and all-users round trips passed");
-    let _ = std::fs::remove_dir_all(&root);
 }

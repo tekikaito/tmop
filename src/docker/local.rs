@@ -191,55 +191,38 @@ pub const DOCKER_GROUP_FIX: &str = "sudo usermod -aG docker $USER";
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testenv::TempDir;
     use std::fs;
 
-    /// A fresh directory standing in for `/` and `$HOME`, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(tag: &str) -> Self {
-            let p = std::env::temp_dir().join(format!("tmop-docker-local-{}-{tag}", std::process::id()));
-            let _ = fs::remove_dir_all(&p);
-            fs::create_dir_all(&p).unwrap();
-            TempDir(p)
-        }
-
-        fn touch(&self, rel: &str) -> PathBuf {
-            let path = self.0.join(rel);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, "").unwrap();
-            path
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    fn touch(dir: &TempDir, rel: &str) -> PathBuf {
+        let path = dir.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "").unwrap();
+        path
     }
 
     #[test]
     fn endpoint_choice_follows_the_candidate_order() {
-        let t = TempDir::new("choice");
-        let (root, home, rt) = (t.0.join("root"), t.0.join("home"), t.0.join("run-user"));
+        let t = TempDir::new("docker-local-choice");
+        let (root, home, rt) = (t.join("root"), t.join("home"), t.join("run-user"));
         let pick = || first_present(&candidates(&root, Some(&home), Some(&rt))).map(|c| (c.kind, c.path.clone()));
         assert_eq!(pick(), None, "nothing there yet");
 
-        let orb = t.touch("home/.orbstack/run/docker.sock");
+        let orb = touch(&t, "home/.orbstack/run/docker.sock");
         assert_eq!(pick(), Some((Kind::OrbStack, orb)));
-        let colima = t.touch("home/.colima/default/docker.sock");
+        let colima = touch(&t, "home/.colima/default/docker.sock");
         assert_eq!(pick(), Some((Kind::Colima, colima)));
-        let desktop_linux = t.touch("home/.docker/desktop/docker.sock");
+        let desktop_linux = touch(&t, "home/.docker/desktop/docker.sock");
         assert_eq!(pick(), Some((Kind::DockerDesktop, desktop_linux)));
-        let desktop_mac = t.touch("home/.docker/run/docker.sock");
+        let desktop_mac = touch(&t, "home/.docker/run/docker.sock");
         assert_eq!(pick(), Some((Kind::DockerDesktop, desktop_mac)));
-        let podman_root = t.touch("root/run/podman/podman.sock");
+        let podman_root = touch(&t, "root/run/podman/podman.sock");
         assert_eq!(pick(), Some((Kind::Podman, podman_root)));
-        let podman = t.touch("run-user/podman/podman.sock");
+        let podman = touch(&t, "run-user/podman/podman.sock");
         assert_eq!(pick(), Some((Kind::Podman, podman)));
-        let rootless = t.touch("run-user/docker.sock");
+        let rootless = touch(&t, "run-user/docker.sock");
         assert_eq!(pick(), Some((Kind::Rootless, rootless)));
-        let system = t.touch("root/var/run/docker.sock");
+        let system = touch(&t, "root/var/run/docker.sock");
         assert_eq!(pick(), Some((Kind::Docker, system)));
     }
 
@@ -302,16 +285,16 @@ mod tests {
 
     #[test]
     fn probe_of_a_missing_socket() {
-        let t = TempDir::new("probe");
-        assert_eq!(probe(&t.0.join("nope.sock")), Reach::Absent);
+        let t = TempDir::new("docker-local-probe");
+        assert_eq!(probe(&t.join("nope.sock")), Reach::Absent);
     }
 
     #[cfg(unix)]
     #[test]
     fn probe_open_refused_and_denied() {
         use std::os::unix::fs::PermissionsExt;
-        let t = TempDir::new("probe-unix");
-        let path = t.0.join("d.sock");
+        let t = TempDir::new("docker-local-probe-unix");
+        let path = t.join("d.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         assert_eq!(probe(&path), Reach::Open);
         // SAFETY: geteuid has no preconditions.

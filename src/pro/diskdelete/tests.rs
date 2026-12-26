@@ -1,3 +1,4 @@
+use crate::testenv::TempDir;
 use super::*;
 
 fn sys() -> SystemPaths {
@@ -247,8 +248,7 @@ fn target(p: &Path, size: u64, is_dir: bool) -> Target {
 
 #[test]
 fn permanent_delete_in_temp() {
-    let base = std::env::temp_dir().join(format!("tmop-del-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = TempDir::new("del");
     let (victim, keep) = (base.join("victim"), base.join("keep"));
     std::fs::create_dir_all(victim.join("sub")).unwrap();
     std::fs::create_dir_all(&keep).unwrap();
@@ -285,7 +285,6 @@ fn permanent_delete_in_temp() {
         delete_permanent(&base.join("x").join("l2")).unwrap();
         assert!(keep.join("precious.txt").exists() && std::fs::symlink_metadata(base.join("x").join("l2")).is_err());
     }
-    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[cfg(windows)]
@@ -313,8 +312,7 @@ fn refuse_reason_is_pure() {
 #[test]
 fn run_rechecks_rules_before_deleting() {
     // Only paths inside this test's own temp dir are ever handed to the worker.
-    let base = std::env::temp_dir().join(format!("tmop-del-block-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = TempDir::new("del-block");
     let (guarded, plain) = (base.join("guarded"), base.join("plain"));
     std::fs::create_dir_all(&guarded).unwrap();
     std::fs::write(&plain, b"x").unwrap();
@@ -336,7 +334,6 @@ fn run_rechecks_rules_before_deleting() {
     assert_eq!(rep.skipped.len(), 1);
     assert!(rep.skipped[0].1.starts_with("blocked"), "{:?}", rep.skipped);
     assert!(guarded.exists() && !plain.exists());
-    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// S4: an item that was a file at scan time and is a folder now (or the other way round) is
@@ -344,8 +341,7 @@ fn run_rechecks_rules_before_deleting() {
 #[cfg(unix)]
 #[test]
 fn run_refuses_an_item_whose_type_changed_since_the_scan() {
-    let base = std::env::temp_dir().join(format!("tmop-del-kind-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = TempDir::new("del-kind");
     std::fs::create_dir_all(base.join("stuff").join("inner")).unwrap();
     std::fs::write(base.join("stuff").join("inner").join("x"), b"x").unwrap();
     std::fs::write(base.join("file"), b"f").unwrap();
@@ -354,7 +350,6 @@ fn run_refuses_an_item_whose_type_changed_since_the_scan() {
     assert_eq!(rep.skipped.len(), 2);
     assert!(rep.skipped.iter().all(|(_, why)| why.contains("changed since the scan")), "{:?}", rep.skipped);
     assert!(base.join("stuff").join("inner").join("x").exists() && base.join("file").exists());
-    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]
@@ -415,8 +410,7 @@ fn temp_folders_themselves_are_blocked() {
 #[cfg(windows)]
 #[test]
 fn classify_resolved_follows_links_in_the_parent_chain() {
-    let base = std::env::temp_dir().join(format!("tmop-del-link-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = TempDir::new("del-link");
     let fake_win = base.join("fakewin");
     std::fs::create_dir_all(fake_win.join("system32")).unwrap();
     std::fs::create_dir_all(base.join("plain")).unwrap();
@@ -430,7 +424,6 @@ fn classify_resolved_follows_links_in_the_parent_chain() {
     assert!(is_blocked(&classify_resolved(&via_link, meta, &r)));
     assert_eq!(classify_resolved(&base.join("plain"), meta, &r), Verdict::Allowed);
     let _ = std::fs::remove_dir(&link);
-    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[cfg(windows)]
@@ -446,7 +439,8 @@ fn assess_marks_blocked_and_allowed() {
 #[test]
 #[ignore = "moves a temp file to the real Recycle Bin"]
 fn recycle_delete_in_temp() {
-    let f = std::env::temp_dir().join(format!("tmop-recycle-{}.txt", std::process::id()));
+    let tmp = TempDir::new("recycle");
+    let f = tmp.join("file.txt");
     std::fs::write(&f, b"x").unwrap();
     let rep = run_with_log(vec![target(&f, 1, false)], Mode::Recycle, None, None, &|_| None, false);
     assert_eq!(rep.deleted.len(), 1, "{:?}", rep.skipped);
@@ -485,16 +479,13 @@ fn verbatim_form_of_paths() {
 #[cfg(windows)]
 #[test]
 fn permanent_delete_never_hits_a_trailing_dot_sibling() {
-    let base = std::env::temp_dir().join(format!("tmop-del-dot-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base).unwrap();
+    let base = TempDir::new("del-dot");
     let sibling = base.join("report");
     std::fs::write(&sibling, b"keep").unwrap();
     // Win32 would fold `report.` to `report`; the verbatim form is looked up as written.
     let dotted = PathBuf::from(format!("{}.", sibling.display()));
     assert!(delete_permanent(&dotted).is_err());
     assert!(sibling.exists());
-    let _ = std::fs::remove_dir_all(&base);
 }
 
 // Win32 folding: elsewhere `b.` is its own name, and `C:\a. \c` is one component.
@@ -514,11 +505,11 @@ fn trailing_dot_or_space_names_are_detected() {
 #[test]
 fn run_deletes_nothing_while_delete_is_off() {
     assert!(!crate::platform::Caps::get().delete_safe);
-    let f = std::env::temp_dir().join(format!("tmop-del-off-{}.txt", std::process::id()));
+    let tmp = TempDir::new("del-off");
+    let f = tmp.join("file.txt");
     std::fs::write(&f, b"x").unwrap();
     let rep = run(vec![target(&f, 1, false)], Mode::Permanent, None);
     assert!(f.exists());
-    let _ = std::fs::remove_file(&f);
     assert!(rep.deleted.is_empty());
     assert_eq!(rep.skipped.len(), 1);
 }
