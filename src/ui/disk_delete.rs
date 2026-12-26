@@ -865,9 +865,7 @@ mod tests {
     /// and has no such question (a made-up runner: nothing is touched).
     #[test]
     fn the_job_carries_the_last_look() {
-        let d = std::env::temp_dir().join(format!("tmop-handover-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::testenv::TempDir::new("handover");
         std::fs::write(d.join("a.img"), vec![1u8; 5000]).unwrap();
         let md = std::fs::metadata(d.join("a.img")).unwrap();
         let size = crate::pro::diskspace::allocated(&md);
@@ -899,7 +897,6 @@ mod tests {
         assert_eq!(job(&mut ui, 1), (Mode::Permanent, false, vec![None, None]));
         ui.request(vec![t("a.img")], Mode::Recycle, 0, &[]);
         assert!(ui.pending.take().unwrap().move_job().is_none(), "not before the check is done");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Moving to the bin frees nothing yet, and the texts say so.

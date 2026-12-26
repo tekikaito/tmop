@@ -59,14 +59,15 @@ pub fn broad_folder(dir: &str, sys: &SystemPaths, sep: char) -> bool {
     }
     let sub = |s: &str| -> Vec<String> { sys.appdata.iter().map(|a| format!("{a}{sep}{s}")).collect() };
     let (l, r, w) = (sub("local"), sub("roaming"), sub("locallow"));
-    let programs = format!("{}{sep}programs", sys.local_appdata);
-    let mut held: Vec<&String> = vec![&sys.system_root, &sys.program_data, &sys.users_root, &sys.temp, &sys.local_appdata];
-    if !sys.local_appdata.is_empty() {
-        held.push(&programs);
-    }
+    let programs: Vec<String> = sys.appdata_dirs().map(|a| format!("{a}{sep}programs")).collect();
+    let mut held: Vec<&String> = vec![&sys.system_root, &sys.program_data, &sys.users_root, &sys.temp];
+    held.extend(sys.appdata_dirs().chain(&programs));
     held.extend(sys.program_files.iter().chain(&sys.profiles).chain(&sys.appdata).chain(&sys.onedrive).chain(&sys.unix.homes).chain(&sys.unix.mounts));
     held.extend(l.iter().chain(&r).chain(&w).chain(sys.known.iter().map(|(k, _)| k)));
-    held.into_iter().any(|p| !p.is_empty() && inside(p, d, sep))
+    // A portable app may keep a profile or temp folder of the environment inside its own folder:
+    // that does not make the app's folder broad.
+    let env_only = |p: &str| sys.env_only.iter().any(|e| inside(e, d, sep) && inside(p, e, sep));
+    held.into_iter().any(|p| !p.is_empty() && (p == d || (inside(p, d, sep) && !env_only(p))))
 }
 
 /// The user area for one PC. Not in it: the Windows folder, Program Files, ProgramData, AppData, a
@@ -115,7 +116,7 @@ impl<'a> Area<'a> {
             return false;
         }
         if self.windows {
-            let sys_dirs = std::iter::once(&sys.system_root).chain(&sys.program_files).chain(std::iter::once(&sys.program_data)).chain(&sys.appdata);
+            let sys_dirs = std::iter::once(&sys.system_root).chain(&sys.program_files).chain(std::iter::once(&sys.program_data)).chain(&sys.appdata).chain(sys.appdata_dirs());
             if sys_dirs.into_iter().any(|d| inside(norm, d, sep)) {
                 return false;
             }

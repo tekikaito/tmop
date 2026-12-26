@@ -652,7 +652,7 @@ pub fn is_personal(name: &str, norm: &str, sys: &SystemPaths, sep: char) -> bool
 /// sync and backup tools. Generous on purpose.
 const SHARED: &[&str] = &[
     // Windows, shared and generic
-    "microsoft", "windows", "windowsapps", "common files", "internet explorer", "microsoft.net", "dotnet", "reference assemblies", "msbuild", "modifiablewindowsapps", "uninstall information",
+    "microsoft", "windows", "windowsapps", "tmop", "tmog", "tmog-rs", "common files", "internet explorer", "microsoft.net", "dotnet", "reference assemblies", "msbuild", "modifiablewindowsapps", "uninstall information",
     "windows kits", "microsoft sdks", "iis", "iis express", "packages", "programs", "temp", "tmp", "crashdumps", "d3dscache", "connecteddevicesplatform", "comms", "publishers", "virtualstore",
     "history", "package cache", "packagemanagement", "identities", "application data", "desktop", "documents", "downloads", "music", "pictures", "videos", "usoshared", "usoprivate",
     "softwaredistribution", "data", "cache", "caches", "logs", "log", "config", "settings", "backup", "backups", "updates", "update", "updater", "plugins", "common", "shared", "users", "default",
@@ -691,18 +691,22 @@ pub fn shared_name(name: &str) -> bool {
 }
 
 /// The base folders whose direct sub-folders may be leftovers (normalised, this OS's form):
-/// ProgramData and the current user's Local, Roaming and LocalLow. Never Program Files or
-/// Local\Programs: what is there is a program, and its uninstaller may be all that is left of
-/// it in the registry. Empty off Windows.
+/// ProgramData and the current user's Local, Roaming and LocalLow as the system has them, whatever
+/// the environment says. Never Program Files or Local\Programs: what is there is a program, and
+/// its uninstaller may be all that is left of it in the registry. Empty off Windows.
 pub fn leftover_bases(sys: &SystemPaths, sep: char) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     if !sys.program_data.is_empty() {
         v.push(sys.program_data.clone());
     }
-    if let Some((appdata, _)) = sys.local_appdata.rsplit_once(sep).filter(|_| !sys.local_appdata.is_empty()) {
-        v.push(sys.local_appdata.clone());
-        v.push(format!("{appdata}{sep}roaming"));
-        v.push(format!("{appdata}{sep}locallow"));
+    v.extend([&sys.local_appdata, &sys.roaming, &sys.local_low].map(String::clone));
+    // Without the system's answer: beside Local.
+    if let Some((appdata, _)) = sys.local_appdata.rsplit_once(sep) {
+        for (known, name) in [(&sys.roaming, "roaming"), (&sys.local_low, "locallow")] {
+            if known.is_empty() {
+                v.push(format!("{appdata}{sep}{name}"));
+            }
+        }
     }
     v.retain(|b| !b.is_empty());
     v.dedup();

@@ -161,6 +161,9 @@ fn bases() -> Vec<String> {
 #[test]
 fn leftover_bases_are_the_app_data_folders() {
     assert_eq!(bases(), vec![r"c:\programdata", r"c:\users\me\appdata\local", r"c:\users\me\appdata\roaming", r"c:\users\me\appdata\locallow"], "no Program Files, no Local\\Programs");
+    let sys = SystemPaths { local_appdata: r"c:\users\me\appdata\local".into(), roaming: r"e:\roam".into(), local_low: r"f:\low".into(), other_appdata: vec![r"g:\scratch".into()], ..Default::default() };
+    assert_eq!(leftover_bases(&sys, '\\'), vec![r"c:\users\me\appdata\local", r"e:\roam", r"f:\low"], "the system's folders, no siblings, not the environment's own");
+    assert!(shared_name("TMOP"), "TMOP's own data");
     assert!(shared_name("Programs"), "Local\\Programs itself is no candidate either");
     assert!(leftover_bases(&SystemPaths::default(), '\\').is_empty(), "nothing known, nothing looked at (off Windows too)");
 }
@@ -558,13 +561,6 @@ mod dupes_tests {
         assert_eq!(out, Skips { sensitive: 4, ..Default::default() });
     }
 
-    fn scratch(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("tmop-dupes-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
     fn file(dir: &Path, name: &str, bytes: &[u8]) -> DupFile {
         std::fs::write(dir.join(name), bytes).unwrap();
         // The size as the scan has it: allocated blocks off Windows.
@@ -604,7 +600,6 @@ mod dupes_tests {
         assert!(find(groups, &SystemPaths::default(), &allowed, &AtomicBool::new(true), &mut |_| {}).is_none());
         // Nothing to compare.
         assert_eq!(find(vec![], &SystemPaths::default(), &allowed, &AtomicBool::new(false), &mut |_| {}), Some(vec![]));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A file that changed size since the scan is not compared.
@@ -616,7 +611,6 @@ mod dupes_tests {
         b.size += 4096;
         let sets = find(vec![vec![a, b]], &SystemPaths::default(), &|_, _| true, &AtomicBool::new(false), &mut |_| {}).unwrap();
         assert!(sets.is_empty());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A made-up disk: content by path, some files cloud placeholders or with extra data. It
@@ -713,7 +707,6 @@ mod dupes_tests {
         assert_eq!(RealDisk.extra_data(&a.path), Some(Extra::WebMark));
         std::fs::write(format!("{}:notes", a.path.display()), b"x").unwrap();
         assert_eq!(RealDisk.extra_data(&a.path), Some(Extra::Other));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A folder target holding the kept copy takes the set's items out.
@@ -833,15 +826,11 @@ fn links_give_no_facts() {
     let made = std::os::unix::fs::symlink(&real, d.join("link")).is_ok();
     assert!(made, "the test needs its link");
     assert_eq!(item_facts(&d.join("link")), None);
-    let _ = std::fs::remove_dir_all(&d);
 }
 
-/// A folder of this test's own.
-fn scratch(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("tmop-cand-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+/// A folder of this test's own, removed when it is dropped.
+fn scratch(tag: &str) -> crate::testenv::TempDir {
+    crate::testenv::TempDir::new(&format!("cand-{tag}"))
 }
 
 /// Deleting a folder drops the candidates in it; the duplicates' text names shared blocks.
@@ -907,6 +896,15 @@ fn broad_folders_are_never_one_apps() {
     for d in [r"c:\program files\tool", r"d:\tool", r"c:\users\me\appdata\local\programs\tool", r"c:\users\me\documents\tool"] {
         assert!(!broad_folder(d, &sys, '\\'), "{d}");
     }
+    // An app that keeps the environment's folders inside its own is still one app's folder ...
+    let env = SystemPaths { other_appdata: vec![r"d:\tool\data\local".into()], temp: r"d:\tool\temp".into(), env_only: vec![r"d:\tool\data\local".into(), r"d:\tool\temp".into()], ..sys.clone() };
+    assert!(!broad_folder(r"d:\tool", &env, '\\'));
+    // ... the folders themselves are not, nor is one that holds a real folder as well.
+    assert!(broad_folder(r"d:\tool\data\local", &env, '\\') && broad_folder(r"d:\tool\temp", &env, '\\') && broad_folder(r"c:\users\me\appdata", &env, '\\'));
+    let wide = SystemPaths { temp: r"c:\".into(), env_only: vec![r"c:\".into()], known: vec![(r"c:\data\documents".into(), "Documents")], ..Default::default() };
+    assert!(broad_folder(r"c:\data", &wide, '\\'), "a wrong TEMP frees nothing");
+    let area = Area::new(&env, &[], '\\', true);
+    assert!(!area.holds(r"d:\tool\data\local\x.iso"));
     let unix = SystemPaths { unix: crate::pro::diskdelete::unix::UnixPaths { homes: vec!["/home/me".into()], mounts: vec!["/".into(), "/media/me/disk".into()], ..Default::default() }, ..Default::default() };
     assert!(broad_folder("/media/me/disk", &unix, '/') && !broad_folder("/media/me/disk/tool", &unix, '/'), "one library at the top of a mounted drive hides no drive");
     assert!(["/", "/home", "/home/me", "/opt", "/usr/bin"].iter().all(|d| broad_folder(d, &unix, '/')) && !broad_folder("/opt/tool", &unix, '/'));
@@ -1013,7 +1011,6 @@ fn an_app_needs_a_program_on_disk() {
     assert!(!app_is_at(&dir));
     std::fs::write(dir.join("sub").join("app.exe"), b"x").unwrap();
     assert!(app_is_at(&dir) && app_is_at(&dir.join("sub").join("app.exe")));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// The last look's inventory has the programs that run now; when they cannot be listed there are
@@ -1148,7 +1145,6 @@ mod live_tests {
         assert!(check(&c, &inp).is_err(), "gone");
         create_dir(&p).unwrap();
         assert_eq!(check(&c, &inp), Err(CHANGED.into()), "a folder of that name");
-        let _ = remove_dir_all(&d);
     }
 
     /// A folder is walked again: a new, changed or removed file at any depth keeps it. A leftover
@@ -1185,7 +1181,6 @@ mod live_tests {
         remove_dir_all(&p).unwrap();
         aged(&p, 5000);
         assert_eq!(check(&c, &inp), Err(CHANGED.into()), "a file of that name");
-        let _ = remove_dir_all(&d);
     }
 
     /// A Safe setup file is only safe while its app is there.
@@ -1199,7 +1194,6 @@ mod live_tests {
         assert_eq!(check(&c, &inp), Ok(()));
         assert!(check(&c, &Inputs { exists: |_| false, ..inp.clone() }).is_err(), "uninstalled since the scan");
         assert!(check(&c, &Inputs { apps: Ok(vec![]), ..inp }).is_err());
-        let _ = remove_dir_all(&d);
     }
 
     /// The whole last look: unknown items stay, a duplicate needs its kept copy, and everything
@@ -1232,7 +1226,6 @@ mod live_tests {
         std::fs::remove_file(&files[3]).unwrap();
         let k = Keeper::new(&look, Asks { inputs: &inp, room: &endless, clock: &Instant::now });
         assert!(k.skip(&files[0]).unwrap().contains("gone") && k.skip(&files[1]).is_none());
-        let _ = remove_dir_all(&d);
     }
 
     /// Contents worth keeping and unreadable parts are looked at again, whatever the numbers say.
@@ -1249,7 +1242,6 @@ mod live_tests {
         assert!(check(&c, &dark).unwrap_err().contains("could not be read"));
         std::fs::rename(p.join("a.dat"), p.join("slot1.dat")).unwrap();
         assert!(check(&c, &inp).unwrap_err().contains("scan again"), "same size, time and count, but a save");
-        let _ = remove_dir_all(&d);
     }
 
     /// A folder with a hard-linked file: an administrator (MFT) scan counts the file once, a walk
@@ -1271,7 +1263,6 @@ mod live_tests {
         let checks = checks_for(&g, &p);
         assert_eq!(checks.len(), 1, "{g:?}");
         assert_eq!(check(&checks[0], &inp), Ok(()));
-        let _ = remove_dir_all(&d);
     }
 
     /// The inventory is read once and again when it is older than half a minute (a made-up clock).
@@ -1297,6 +1288,5 @@ mod live_tests {
             })
             .to_vec();
         assert_eq!(got, vec![1, 1, 2, 2, 3]);
-        let _ = remove_dir_all(&d);
     }
 }

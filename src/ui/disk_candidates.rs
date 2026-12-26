@@ -767,9 +767,7 @@ mod tests {
     /// (temporary files).
     #[test]
     fn duplicates_go_through_the_classifier() {
-        let d = std::env::temp_dir().join(format!("tmop-dupview-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::testenv::TempDir::new("dupview");
         let files: Vec<DupFile> = ["one.vmdk", "two-longer.vmdk"]
             .iter()
             .map(|n| {
@@ -793,6 +791,5 @@ mod tests {
             // macOS keeps its temporary files in a system folder.
             _ => assert!(group.items.is_empty(), "{group:?}"),
         }
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

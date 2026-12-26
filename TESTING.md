@@ -445,7 +445,11 @@ finder on files in a temporary folder only.
   on purpose), no shared, licence, key, mail, browser, game or tool folder (`shared_name`), without
   keep-worthy contents (`keep`: saves, licences, databases, mail, keys, backups, environments, or more
   than five personal files, by names from the scan only), fully read, created and last changed
-  more than 180 days ago. An install folder that is a drive, a profile or another broad folder counts
+  more than 180 days ago. The folders are the system's own answers (`SystemPaths`, chosen by
+  `decide_user` from made-up answers in the tests): a TMOP started with another `LOCALAPPDATA`,
+  `APPDATA` or `USERPROFILE` still searches the real ones, and what the environment names is only
+  protected as well. Clean up refuses a `TEMP` that is or holds a system, profile, app-data or
+  personal folder (`clean_temp`). An install folder that is a drive, a profile or another broad folder counts
   for nothing (`area::broad_folder`). When services, drivers, startup
   entries or running programs cannot be read, or the configuration of a single service, there
   are no leftovers, and the row says why. Always *Check first*; Windows only, elsewhere "Not available on this

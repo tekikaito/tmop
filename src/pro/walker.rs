@@ -633,8 +633,7 @@ mod scan_bench {
     #[test]
     #[ignore]
     fn scan_bench() {
-        let dir = std::env::temp_dir().join(format!("tmop-scan-bench-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testenv::TempDir::new("scan-bench");
         for d in 0..100 {
             let sub = dir.join(format!("d{d:03}")).join("inner");
             std::fs::create_dir_all(&sub).unwrap();
@@ -653,6 +652,5 @@ mod scan_bench {
         }
         times.sort_by(|a, b| a.partial_cmp(b).unwrap());
         println!("BENCH files=50000 median_ms={:.1} min_ms={:.1} filerec={}B records+nodes={}B", times[3], times[0], std::mem::size_of::<super::FileRec>(), mem);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

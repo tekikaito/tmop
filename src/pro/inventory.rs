@@ -504,7 +504,8 @@ mod tests {
     /// A Startup folder that cannot be listed is an error, a missing one is just empty.
     #[test]
     fn an_unreadable_startup_folder_is_no_empty_one() {
-        let f = std::env::temp_dir().join(format!("tmop-startup-{}", std::process::id()));
+        let d = crate::testenv::TempDir::new("startup");
+        let f = d.join("f");
         std::fs::write(&f, b"x").unwrap();
         assert!(folder_readable(&f).is_err(), "not a folder that can be listed");
         std::fs::remove_file(&f).unwrap();

@@ -85,7 +85,7 @@ pub fn same_size(t: &Tree, sys: &SystemPaths, used: &[UsedPath], windows: bool) 
 
 /// In Downloads or a temp folder: the copy there goes first.
 fn in_transit(norm: &str, sys: &SystemPaths, sep: char) -> bool {
-    sys.known.iter().any(|(k, l)| *l == "Downloads" && inside(norm, k, sep)) || inside(norm, &sys.temp, sep) || sys.unix.temp.iter().any(|t| inside(norm, t, sep))
+    sys.known.iter().any(|(k, l)| *l == "Downloads" && inside(norm, k, sep)) || crate::pro::diskdelete::clean_temp(sys).ok().flatten().is_some_and(|t| inside(norm, t, sep)) || sys.unix.temp.iter().any(|t| inside(norm, t, sep))
 }
 
 /// The copy that stays and why. The first of: a copy outside Downloads and temp folders, the

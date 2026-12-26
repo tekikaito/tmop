@@ -21,7 +21,7 @@ fn sys() -> SystemPaths {
         onedrive: vec![r"d:\onedrive".into()],
         temp: r"d:\users\me\appdata\local\temp".into(),
         local_appdata: r"d:\users\me\appdata\local".into(),
-        unix: UnixPaths::default(),
+        ..Default::default()
     }
 }
 
@@ -541,37 +541,31 @@ fn items_that_do_not_fit_into_the_bin_are_blocked() {
 /// skipped here: nothing is moved).
 #[test]
 fn a_bin_only_log_has_no_permanent_advice() {
-    let d = std::env::temp_dir().join(format!("tmop-binlog-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
+    let d = crate::testenv::TempDir::new("binlog");
     let log = d.join("deletions.log");
     let skip = |_: &Target| Some("too large for the Recycle Bin; use permanent delete".to_string());
     let rep = run_with_log(vec![target(&d.join("a"), 1, false)], Mode::Recycle, Some(&log), None, &skip, true);
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(text.contains("too large") && !text.contains("permanent"), "{text}");
     assert_eq!(rep.skipped[0].1, "too large for the Recycle Bin");
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// Windows too: a folder where the scan had a file, and the other way round, stays.
 #[cfg(windows)]
 #[test]
 fn an_item_of_another_kind_stays() {
-    let d = std::env::temp_dir().join(format!("tmop-kind-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
+    let d = crate::testenv::TempDir::new("kind");
     std::fs::create_dir_all(d.join("dir")).unwrap();
     std::fs::write(d.join("file"), b"x").unwrap();
     let rep = run_with_log(vec![target(&d.join("dir"), 1, false), target(&d.join("file"), 1, true)], Mode::Permanent, None, None, &|_| None, false);
     assert!(rep.deleted.is_empty() && d.join("dir").exists() && d.join("file").exists());
     assert!(rep.skipped.iter().all(|(_, w)| w.contains("changed since the scan")), "{:?}", rep.skipped);
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// Clean up lists a link to a folder as a file: the link goes, its target stays.
 #[test]
 fn a_link_to_a_folder_goes_and_its_target_stays() {
-    let d = std::env::temp_dir().join(format!("tmop-linkdel-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
+    let d = crate::testenv::TempDir::new("linkdel");
     let real = d.join("real");
     std::fs::create_dir_all(&real).unwrap();
     std::fs::write(real.join("f"), b"x").unwrap();
@@ -583,7 +577,6 @@ fn a_link_to_a_folder_goes_and_its_target_stays() {
     let rep = run_with_log(vec![target(&link, 0, false)], Mode::Permanent, None, None, &|_| None, false);
     assert_eq!(rep.deleted.len(), 1, "{:?}", rep.skipped);
     assert!(std::fs::symlink_metadata(&link).is_err() && real.join("f").exists());
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// One service whose configuration nobody can read makes the list unread; one the registry still
@@ -614,9 +607,7 @@ fn an_unread_list_is_noted() {
 /// The question right before each item keeps the item and gives the reason.
 #[test]
 fn run_asks_right_before_each_item() {
-    let d = std::env::temp_dir().join(format!("tmop-runcheck-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
+    let d = crate::testenv::TempDir::new("runcheck");
     let (a, b) = (d.join("a"), d.join("b"));
     std::fs::write(&a, b"x").unwrap();
     std::fs::write(&b, b"x").unwrap();
@@ -624,5 +615,125 @@ fn run_asks_right_before_each_item() {
     let rep = run_with_log(vec![target(&a, 1, false), target(&b, 1, false)], Mode::Permanent, None, None, &skip, false);
     assert!(a.exists() && !b.exists());
     assert_eq!((rep.deleted.len(), rep.skipped[0].1.as_str()), (1, "kept copy is gone"));
-    let _ = std::fs::remove_dir_all(&d);
+}
+
+// ---------------------------------------------------------------- the system's folders, not the environment's
+
+fn answers() -> UserAnswers {
+    let s = |p: &str| Some(p.to_string());
+    UserAnswers {
+        profile: s(r"d:\users\me"),
+        local: s(r"d:\users\me\appdata\local"),
+        roaming: s(r"d:\users\me\appdata\roaming"),
+        low: s(r"d:\users\me\appdata\locallow"),
+        env_profile: s(r"d:\users\me"),
+        env_local: s(r"d:\users\me\appdata\local"),
+        env_roaming: s(r"d:\users\me\appdata\roaming"),
+        env_temp: s(r"d:\users\me\appdata\local\temp"),
+    }
+}
+
+fn decided(a: UserAnswers) -> (SystemPaths, bool) {
+    let mut sp = SystemPaths::default();
+    let moved = decide_user(&mut sp, a);
+    (sp, moved)
+}
+
+fn three(sp: &SystemPaths) -> [&str; 3] {
+    [&sp.local_appdata, &sp.roaming, &sp.local_low]
+}
+
+const REAL: [&str; 3] = [r"d:\users\me\appdata\local", r"d:\users\me\appdata\roaming", r"d:\users\me\appdata\locallow"];
+
+/// The system's answer wins, the environment is the fallback, and what differs is only protected.
+#[test]
+fn app_data_folders_come_from_the_system() {
+    let (sp, moved) = decided(answers());
+    assert_eq!((three(&sp), sp.other_appdata.len(), moved), (REAL, 0, false), "both agree");
+    // A TMOP started with a LOCALAPPDATA (and APPDATA) of its own.
+    let (sp, moved) = decided(UserAnswers { env_local: Some(r"e:\scratch\local".into()), env_roaming: Some(r"e:\scratch\roam".into()), ..answers() });
+    assert_eq!((three(&sp), moved), (REAL, false));
+    assert_eq!(sp.other_appdata, vec![r"e:\scratch\local", r"e:\scratch\roam"]);
+    // No answer from the system: the environment, and no guess for LocalLow here.
+    let (sp, _) = decided(UserAnswers { profile: None, local: None, roaming: None, low: None, ..answers() });
+    assert_eq!((three(&sp), sp.other_appdata.len()), ([REAL[0], REAL[1], ""], 0));
+    let (sp, _) = decided(UserAnswers::default());
+    assert_eq!((three(&sp), sp.appdata_dirs().count()), (["", "", ""], 0), "nothing known stays nothing");
+}
+
+/// Windows expands Local and Roaming with this process's `USERPROFILE`: with a wrong one its
+/// answers are wrong too, and the real profile's own folders are taken.
+#[test]
+fn a_wrong_userprofile_does_not_move_the_app_data_folders() {
+    let fake = |s: &str| Some(format!(r"e:\fake{s}"));
+    for (local, roaming) in [(fake(r"\appdata\local"), fake(r"\appdata\roaming")), (None, None)] {
+        let (sp, moved) = decided(UserAnswers { local: local.clone(), roaming, env_profile: fake(""), ..answers() });
+        assert_eq!((three(&sp), moved), (REAL, true));
+        assert_eq!(sp.other_appdata.len(), if local.is_some() { 2 } else { 0 });
+        assert!(sp.profiles.iter().any(|p| p == r"d:\users\me") && sp.profiles.iter().any(|p| p == r"e:\fake"), "both are profiles");
+    }
+}
+
+/// The classifier protects the environment's app-data folder like the real ones.
+#[test]
+fn a_differing_app_data_folder_is_protected_too() {
+    let mut r = rules();
+    r.sys.roaming = r"f:\redirected\roam".into();
+    r.sys.other_appdata = vec![r"e:\scratch\local".into()];
+    for base in [r"E:\Scratch\Local", r"F:\Redirected\Roam", r"D:\Users\me\AppData\Local"] {
+        for sub in ["", r"\Temp", r"\Microsoft\Protect", r"\Microsoft\Credentials\x", r"\Microsoft"] {
+            assert!(is_blocked(&dir(&format!("{base}{sub}"), &r)), "{base}{sub}");
+        }
+        assert!(reasons(&dir(&format!(r"{base}\Package Cache\x"), &r)).iter().any(|w| w.contains("Package Cache")), "{base}");
+        assert_eq!(dir(&format!(r"{base}\Tool"), &r), Verdict::Allowed, "{base}");
+        assert!(is_blocked(&file(base, &r)), "a link in its place: {base}");
+    }
+    assert!(is_blocked(&dir(r"E:\Scratch", &r)), "holds it");
+    assert_eq!(dir(r"E:\Scratch", &rules()), Verdict::Allowed);
+}
+
+/// `%TEMP%` set to a folder that is no temp folder is not one to clean.
+#[test]
+fn a_broad_or_personal_temp_folder_is_not_cleaned() {
+    let mut s = sys();
+    s.other_appdata = vec![r"e:\scratch\local".into()];
+    let mut call = |t: &str| {
+        s.temp = t.into();
+        clean_temp(&s).map(|t| t.map(str::to_string))
+    };
+    for t in [
+        r"d:\", r"e:\", r"d:\users", r"d:\users\me", r"d:\users\me\appdata", r"d:\users\me\appdata\local", r"d:\users\me\documents", r"d:\users\me\downloads\tmp", r"d:\onedrive\x", r"d:\windows", r"d:\windows\system32",
+        r"d:\program files", r"d:\program files\tool", r"d:\programdata", r"e:\scratch", r"e:\scratch\local",
+    ] {
+        assert!(call(t).is_err(), "{t}");
+    }
+    for t in [r"d:\users\me\appdata\local\temp", r"d:\users\me\appdata\local\temp\2", r"d:\windows\temp", r"e:\temp", r"e:\scratch\local\temp"] {
+        assert_eq!(call(t), Ok(Some(t.to_string())), "{t}");
+    }
+    assert_eq!(call(""), Ok(None));
+}
+
+/// The real reads, in a process of its own with a changed `LOCALAPPDATA` (nothing is written).
+#[cfg(windows)]
+#[test]
+fn a_changed_localappdata_does_not_move_the_real_folders() {
+    const CHILD: &str = "TMOP_TEST_APPDATA_CHILD";
+    if let Some(real) = std::env::var_os(CHILD) {
+        let sp = system_paths();
+        let env = norm_path_long(Path::new(&std::env::var_os("LOCALAPPDATA").unwrap()));
+        assert!(sp.local_appdata == norm_path_long(Path::new(&real)), "the system's folder");
+        assert!(sp.other_appdata.contains(&env) && !sp.roaming.is_empty() && !sp.local_low.is_empty());
+        return;
+    }
+    use windows::Win32::UI::Shell::FOLDERID_LocalAppData;
+    let real = crate::pro::winutil::known_folder(&FOLDERID_LocalAppData).expect("a Local folder");
+    let d = TempDir::new("appdata");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "pro::diskdelete::tests::a_changed_localappdata_does_not_move_the_real_folders"])
+        .env("LOCALAPPDATA", d.path())
+        .env(CHILD, &real)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("1 passed"), "{text}");
 }

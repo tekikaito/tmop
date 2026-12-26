@@ -153,22 +153,99 @@ pub struct SystemPaths {
     /// Known folders of the current user: (path, "Documents" | "Pictures" | ...).
     pub known: Vec<(String, &'static str)>,
     pub onedrive: Vec<String>,
+    /// `%TEMP%`; see [`clean_temp`] before anything in it is offered.
     pub temp: String,
-    /// `%LOCALAPPDATA%` of the current user (Cleanup).
+    /// The current user's Local, Roaming and LocalLow folders as the system has them.
     pub local_appdata: String,
+    pub roaming: String,
+    pub local_low: String,
+    /// Other folders the environment names as app-data folders (a TMOP started with a
+    /// `LOCALAPPDATA` of its own keeps its data there): protected like the real ones, never searched.
+    pub other_appdata: Vec<String>,
+    /// Everything only the environment names: protected, but a folder that merely holds one of
+    /// them is no broad folder ([`super::candidates::area::broad_folder`]).
+    pub env_only: Vec<String>,
     /// What the Linux and macOS rules need (empty on Windows).
     pub unix: UnixPaths,
+}
+
+impl SystemPaths {
+    /// Every app-data folder known by its own path.
+    pub fn appdata_dirs(&self) -> impl Iterator<Item = &String> {
+        [&self.local_appdata, &self.roaming, &self.local_low].into_iter().chain(&self.other_appdata).filter(|p| !p.is_empty())
+    }
+}
+
+/// What the system and the environment say about the user's folders (normalised).
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, Default)]
+struct UserAnswers {
+    profile: Option<String>,
+    local: Option<String>,
+    roaming: Option<String>,
+    low: Option<String>,
+    env_profile: Option<String>,
+    env_local: Option<String>,
+    env_roaming: Option<String>,
+    env_temp: Option<String>,
+}
+
+/// Picks the user's folders: the system's answer first, the environment only without one. Windows
+/// itself expands the Local, Roaming, Documents ... folders with this process's `USERPROFILE`, so
+/// when that is not the profile the system names, those answers are not trusted either: the
+/// profile's own `AppData` is taken. Whatever else was named stays protected. Returns whether
+/// `USERPROFILE` was wrong.
+#[cfg(any(windows, test))]
+fn decide_user(sp: &mut SystemPaths, a: UserAnswers) -> bool {
+    let moved = a.profile.is_some() && a.env_profile.is_some() && a.profile != a.env_profile;
+    let own = |sub: &str| a.profile.as_ref().filter(|_| moved).map(|p| join(&join(p, "appdata"), sub));
+    let pick = |sub: &str, system: &Option<String>, env: &Option<String>| own(sub).or_else(|| system.clone()).or_else(|| env.clone()).unwrap_or_default();
+    sp.local_appdata = pick("local", &a.local, &a.env_local);
+    sp.roaming = pick("roaming", &a.roaming, &a.env_roaming);
+    sp.local_low = pick("locallow", &a.low, &None);
+    for p in [&a.local, &a.env_local, &a.roaming, &a.env_roaming, &a.low].into_iter().flatten() {
+        if ![&sp.local_appdata, &sp.roaming, &sp.local_low].contains(&p) && !sp.other_appdata.contains(p) {
+            sp.other_appdata.push(p.clone());
+        }
+    }
+    sp.env_only.extend(sp.other_appdata.iter().cloned());
+    if moved || a.profile.is_none() {
+        sp.env_only.extend(a.env_profile.clone());
+    }
+    sp.env_only.extend(a.env_temp.clone());
+    sp.profiles.extend(a.profile.into_iter().chain(a.env_profile));
+    sp.temp = a.env_temp.unwrap_or_default();
+    moved
+}
+
+/// The temp folder whose old contents Clean up may offer. `%TEMP%` is whatever the environment
+/// says, so never one that is or holds a system, profile, app-data or personal folder, nor one
+/// inside a personal folder, Program Files or the Windows folder (its own `Temp` aside).
+/// `Ok(None)`: no temp folder is set.
+pub fn clean_temp(sys: &SystemPaths) -> Result<Option<&str>, String> {
+    let t = sys.temp.as_str();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    let personal = || sys.known.iter().map(|(k, _)| k).chain(&sys.onedrive);
+    let holds = [&sys.system_root, &sys.program_data, &sys.users_root].into_iter().chain(&sys.program_files).chain(&sys.profiles).chain(&sys.appdata).chain(sys.appdata_dirs()).chain(personal()).any(|p| !p.is_empty() && under(p, t));
+    let inside = sys.program_files.iter().chain(personal()).any(|p| !p.is_empty() && under(t, p));
+    let windows = !sys.system_root.is_empty() && under(t, &sys.system_root) && !under(t, &join(&sys.system_root, "temp"));
+    if is_drive_root(t) || components(t).len() < 2 || holds || inside || windows {
+        return Err("The temp folder is set to a system or personal folder; TMOP does not clean it".into());
+    }
+    Ok(Some(t))
 }
 
 #[cfg(windows)]
 pub fn system_paths() -> SystemPaths {
     use windows::Win32::UI::Shell::{
-        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
-        FOLDERID_RoamingAppData, FOLDERID_SavedGames, FOLDERID_UserProfiles, FOLDERID_Videos,
+        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
+        FOLDERID_RoamingAppData, FOLDERID_SavedGames, FOLDERID_SkyDrive, FOLDERID_UserProfiles, FOLDERID_Videos, FOLDERID_Windows,
     };
     let kf = |id| super::winutil::known_folder(id).map(|p| norm_path_long(&p));
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(|v| norm_path_long(Path::new(&v)));
-    let mut sp = SystemPaths { system_root: env("SystemRoot").or_else(|| env("windir")).unwrap_or_default(), ..Default::default() };
+    let mut sp = SystemPaths { system_root: kf(&FOLDERID_Windows).or_else(|| env("SystemRoot")).or_else(|| env("windir")).unwrap_or_default(), ..Default::default() };
     for p in [kf(&FOLDERID_ProgramFiles), kf(&FOLDERID_ProgramFilesX86), env("ProgramW6432")].into_iter().flatten() {
         if !sp.program_files.contains(&p) {
             sp.program_files.push(p);
@@ -196,12 +273,21 @@ pub fn system_paths() -> SystemPaths {
                 }
             }
         }
-        if let Some(u) = env("USERPROFILE") {
-            sp.profiles.push(u);
-        }
-        sp.profiles.sort();
-        sp.profiles.dedup();
     }
+    let profile = kf(&FOLDERID_Profile);
+    let user = UserAnswers {
+        profile: profile.clone(),
+        local: kf(&FOLDERID_LocalAppData),
+        roaming: kf(&FOLDERID_RoamingAppData),
+        low: kf(&FOLDERID_LocalAppDataLow),
+        env_profile: env("USERPROFILE"),
+        env_local: env("LOCALAPPDATA"),
+        env_roaming: env("APPDATA"),
+        env_temp: env("TEMP"),
+    };
+    let moved = decide_user(&mut sp, user);
+    sp.profiles.sort();
+    sp.profiles.dedup();
     sp.appdata = sp.profiles.iter().map(|p| join(p, "appdata")).collect();
     if let Some(r) = kf(&FOLDERID_RoamingAppData) {
         if let Some((parent, _)) = r.rsplit_once('\\') {
@@ -219,19 +305,21 @@ pub fn system_paths() -> SystemPaths {
         (&FOLDERID_Videos, "Videos"),
         (&FOLDERID_SavedGames, "Saved Games"),
     ] {
-        if let Some(p) = kf(id) {
-            sp.known.push((p, name));
-        }
-    }
-    for k in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
-        if let Some(p) = env(k) {
-            if !sp.onedrive.contains(&p) {
-                sp.onedrive.push(p);
+        let own = profile.as_ref().filter(|_| moved).map(|p| join(p, &name.to_lowercase()));
+        for p in [kf(id), own].into_iter().flatten() {
+            if !sp.known.iter().any(|(k, _)| *k == p) {
+                sp.known.push((p, name));
             }
         }
     }
-    sp.temp = env("TEMP").unwrap_or_default();
-    sp.local_appdata = env("LOCALAPPDATA").unwrap_or_default();
+    let system = kf(&FOLDERID_SkyDrive);
+    for p in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"].into_iter().filter_map(env) {
+        if !sp.onedrive.contains(&p) && system.as_ref() != Some(&p) {
+            sp.env_only.push(p.clone());
+            sp.onedrive.push(p);
+        }
+    }
+    sp.onedrive.extend(system);
     sp
 }
 
@@ -509,26 +597,25 @@ fn classify_norm(n: &str, meta: ItemMeta, rules: &Rules) -> Verdict {
     if sys.profiles.iter().any(|p| n == p) {
         return blocked("user profile root");
     }
-    if sys.appdata.iter().any(|a| n == a || ["roaming", "local", "locallow"].iter().any(|s| *n == join(a, s))) {
+    if sys.appdata.iter().any(|a| n == a || ["roaming", "local", "locallow"].iter().any(|s| *n == join(a, s))) || sys.appdata_dirs().any(|a| n == a) {
         return blocked("user AppData folder");
     }
     if name.starts_with("ntuser.dat") || name.starts_with("usrclass.dat") {
         return blocked("registry hive of a user profile");
     }
-    for a in &sys.appdata {
-        for base in ["roaming", "local"] {
-            let b = join(&join(a, base), "microsoft");
-            let (cred, prot) = (join(&b, "credentials"), join(&b, "protect"));
-            if under(n, &cred) || under(n, &prot) {
-                return blocked("Windows credential / DPAPI store");
-            }
-            if meta.is_dir && (under(&cred, n) || under(&prot, n)) {
-                return blocked("contains the Windows credential / DPAPI store");
-            }
+    let bases = sys.appdata.iter().flat_map(|a| ["roaming", "local"].map(|b| join(a, b))).chain(sys.appdata_dirs().cloned());
+    for base in bases {
+        let b = join(&base, "microsoft");
+        let (cred, prot) = (join(&b, "credentials"), join(&b, "protect"));
+        if under(n, &cred) || under(n, &prot) {
+            return blocked("Windows credential / DPAPI store");
+        }
+        if meta.is_dir && (under(&cred, n) || under(&prot, n)) {
+            return blocked("contains the Windows credential / DPAPI store");
         }
     }
     // The user's Temp folder itself (its contents are fair game).
-    if (!sys.temp.is_empty() && n == sys.temp) || sys.appdata.iter().any(|a| *n == join(&join(a, "local"), "temp")) {
+    if (!sys.temp.is_empty() && n == sys.temp) || sys.appdata.iter().any(|a| *n == join(&join(a, "local"), "temp")) || sys.appdata_dirs().any(|a| *n == join(a, "temp")) {
         return blocked("Temp folder itself; delete its contents instead");
     }
     // A folder that contains a protected location (relocated profiles, Users or Program Files under
@@ -635,7 +722,7 @@ fn classify_norm(n: &str, meta: ItemMeta, rules: &Rules) -> Verdict {
     if on_drive && comps.len() >= 2 && comps[1] == "windows.old" {
         warn.push("previous Windows installation (use Disk Cleanup to remove it safely)".into());
     }
-    let pkg_cache = (!sys.program_data.is_empty() && under(n, &join(&sys.program_data, "package cache"))) || sys.appdata.iter().any(|a| under(n, &join(&join(a, "local"), "package cache")));
+    let pkg_cache = (!sys.program_data.is_empty() && under(n, &join(&sys.program_data, "package cache"))) || sys.appdata.iter().any(|a| under(n, &join(&join(a, "local"), "package cache"))) || sys.appdata_dirs().any(|a| under(n, &join(a, "package cache")));
     if pkg_cache {
         warn.push("installer Package Cache (uninstall or repair may need it)".into());
     }

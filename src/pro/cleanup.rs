@@ -442,8 +442,10 @@ fn measure_windows(sys: &SystemPaths, now: SystemTime) -> Vec<Measured> {
     let all = |_: &str, _: Option<SystemTime>| true;
     let mut out = Vec::new();
 
-    let items = under_base(&sys.temp, "").map(|d| entries(&d, false, &|_, m| older_than(m, now, Duration::from_secs(24 * 3600)))).unwrap_or_default();
-    out.push(Measured::with_items(Category::UserTemp, items));
+    out.push(match super::diskdelete::clean_temp(sys) {
+        Ok(t) => Measured::with_items(Category::UserTemp, t.and_then(|t| under_base(t, "")).map(|d| entries(&d, false, &|_, m| older_than(m, now, Duration::from_secs(24 * 3600)))).unwrap_or_default()),
+        Err(why) => Measured::failed(Category::UserTemp, &why),
+    });
 
     let items = under_base(&sys.system_root, "Temp").map(|d| entries(&d, true, &all)).unwrap_or_default();
     out.push(Measured::with_items(Category::WindowsTemp, items));
@@ -762,6 +764,11 @@ mod tests {
         assert_eq!(names_of(get(Category::WerReports)), vec!["r1"]);
         assert_eq!(names_of(get(Category::DeliveryOptimization)), vec!["c1"]);
         assert_eq!(get(Category::UserTemp).bytes, 110);
+        // A TEMP that is a personal folder is not cleaned, and the row says so.
+        let own = SystemPaths { known: vec![(s("temp"), "Documents")], ..sys.clone() };
+        let got = measure_fixed(&own, SystemTime::now());
+        let m = got.iter().find(|m| m.cat == Category::UserTemp).unwrap();
+        assert!(m.items.is_empty() && m.error.as_deref().is_some_and(|e| e.contains("does not clean it")));
         // Empty settings measure nothing and never fall back to relative paths.
         assert!(measure_fixed(&SystemPaths::default(), SystemTime::now()).iter().all(|m| m.items.is_empty()));
     }
