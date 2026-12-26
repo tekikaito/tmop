@@ -13,7 +13,8 @@
 //!   TMOP --disk-root=<path>    start on Disk Space and scan <path> (alias --disk-scan=)
 //!   TMOP --screenshot=<file.png> [--page=<id>] [--device=<id>] [--window-size=WxH] [--theme=dark|light]
 //!        [--settings-section=<name>] [--wait=<s>] [--frames=<n> --every=<ms>] [--shot-home=<dir>]
-//!                         render the window's own frames to PNG files and exit (see src/shot.rs)
+//!                         render the window's own frames to PNG files and exit (see src/shot.rs);
+//!                         without --shot-home= each run uses a folder of its own and removes it at the end
 //!   TMOP --popout         only the skinned popout window
 //!   TMOP --tray           start hidden in the notification area when tray mode is on (alias --hidden; Windows)
 //!   TMOP --exit           ask the running TMOP (in the notification area or not) to exit (Windows)
@@ -341,10 +342,9 @@ fn main() -> eframe::Result<()> {
             std::process::exit(2);
         }
     };
-    // Before anything reads the settings: a screenshot run never touches the user's.
-    if let Some(plan) = &shot {
-        tmop::shot::private_home(plan);
-    }
+    // Before anything reads the settings: a screenshot run never touches the user's. Held until
+    // `main` ends, however the window closed; a folder of the run's own is removed then (#358).
+    let shot_home = shot.as_ref().map(tmop::shot::private_home);
     let launch = Launch {
         start_page: value(&["--page=", "--start-page="]).map(|p| Page::from_id(&p)).or_else(|| taskmgr.as_ref().and_then(|l| l.page).map(Page::from_id)),
         start_device: value(&["--device=", "--start-device="]),
@@ -519,6 +519,7 @@ fn main() -> eframe::Result<()> {
     };
     if after == After::SwitchOffAndExit {
         tmop::startup::report(&format!("TMOP could not open a window with a see-through background on this system ({why}). Background transparency is now switched off; start TMOP again."));
+        drop(shot_home); // `exit` runs no destructors
         std::process::exit(1);
     }
     eprintln!("TMOP: a see-through window could not be created ({why}); starting with an opaque one");

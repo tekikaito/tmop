@@ -5,7 +5,7 @@ use super::pro_pages::{page_layout, tile_rects, toolbar};
 use super::table::{self, cmp_str, Cell, Col};
 use super::theme::{self, lighten};
 use super::widgets::{self, draw_icon, tinted_card, Icon};
-use super::{App, FrameData, Page};
+use super::{App, FrameData};
 use crate::metrics::Series;
 use crate::pro::connections::{Conn, Proto};
 use crate::process::format_rate;
@@ -111,8 +111,7 @@ impl App {
             p.text(pos2(banner.right() - 20.0, banner.center().y), Align2::RIGHT_CENTER, link, theme::ui(13.0), if resp.hovered() { lighten(st.info, 0.25) } else { st.info });
             if resp.clicked() {
                 if let Some(row) = fd.rows.iter().find(|r| r.pid == pid) {
-                    self.selected = Some((row.pid, row.create_time));
-                    self.page = Page::Processes;
+                    super::show_process((row.pid, row.create_time), &mut self.selected, &mut self.page, &mut self.filter);
                 }
             }
         }

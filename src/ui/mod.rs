@@ -702,6 +702,14 @@ pub fn summary_backdrop(pal: &Palette, opacity: u32, pressure: bool) -> Option<[
     pal.background(opacity, background_pressure(Page::Summary, pressure)).pressure_backdrop
 }
 
+/// Opens Processes with the process `key` (PID and start time) selected. The search in the
+/// header is emptied, as it could hide the selected row (#368).
+fn show_process(key: (u32, i64), selected: &mut Option<(u32, i64)>, page: &mut Page, filter: &mut String) {
+    *selected = Some(key);
+    *page = Page::Processes;
+    filter.clear();
+}
+
 /// The main window's HWND (0 if unknown): the owner of the palette file dialogs, so they open
 /// above it even when it is always on top.
 fn main_hwnd(cc: &eframe::CreationContext<'_>) -> isize {

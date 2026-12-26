@@ -6,7 +6,7 @@ use super::pro_pages::mono_input;
 use super::processes::key_once;
 use super::theme::{self, Palette};
 use super::widgets::{Button, ButtonKind, ButtonSize, Icon};
-use super::{kit, App, Page};
+use super::{kit, App};
 use crate::platform::{self, Os};
 use crate::pro::inuse::{self, Holder};
 use crate::process::{Action, ProcessRow};
@@ -296,8 +296,7 @@ impl App {
             match row {
                 Some(row) if end => self.request(Action::EndTask, row),
                 Some(row) => {
-                    self.selected = Some((row.pid, row.create_time));
-                    self.page = Page::Processes;
+                    super::show_process((row.pid, row.create_time), &mut self.selected, &mut self.page, &mut self.filter);
                     self.file_in_use.close();
                 }
                 None => self.status = "That process has already ended.".into(),

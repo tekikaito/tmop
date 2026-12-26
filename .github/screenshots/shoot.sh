@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Takes the README screenshots with TMOP's own --screenshot flag. Usage:
 #   shoot.sh <os: windows|linux|macos> <TMOP executable> <output dir>
-# The synthetic load runs in the background; a shot that fails is reported and skipped.
+# The synthetic load runs in the background; a shot that fails is reported and skipped. A shot
+# without --shot-home= uses a folder of its own for settings and data and removes it at the end.
 os="${1:?os}"; exe="${2:?exe}"; out="${3:?out}"
 here="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$out"
