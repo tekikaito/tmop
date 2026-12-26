@@ -528,9 +528,16 @@ of its file:
     newest, then rule id and subject, the same for any input order.
   - The text is built by TMOP from the data. A name from a record stands in quotes, without control,
     direction or invisible characters and quotes of its own, cut to 100 characters. What the latest
-    observation measured follows after a colon (`Observation::detail`). A finding says
+    observation measured follows at the end (`Observation::detail`). A finding says
     when any program could have written its record (`Finding::forgeable`), and when its time is that
-    of the next start of the computer (`Finding::at_next_start`).
+    of the next start of the computer (`Finding::at_next_start`). One about how something is now
+    (`Finding::is_state`: devices, drives) says "As of the read at 18:02", never "seen 2 times".
+  - The devices and the drives are read on threads of their own with a limit of 10 seconds each
+    (`Timed`). Without an answer the source is not readable and the others are shown; while the old
+    read still hangs, it is not asked again.
+  - The page wraps a finding's text to at most three lines, and the hover has all of it, also for the
+    source lines. A test lays out the text of every rule at the smallest window with the longest
+    names. What TMOP does not read by design, or could not judge yet, is muted, not a warning.
 - Rule 58, the Windows Event Log (`src/findings/eventlog/mod.rs`):
   - Channels System and Application, the last 7 days, at most 5000 events each, newest first. One
     call waits at most 10 seconds and one channel takes at most 60 seconds. What was read before an
@@ -571,52 +578,63 @@ of its file:
   - `Report::redacted` and `Finding::redacted` replace them in every text field, and what the caller
     knows from the system (`privacy::Known`): the profile folder (also one moved elsewhere), and as
     whole words the user name, the profile folder's own name (they can differ) and the computer's
-    name.
+    name (the short one, the DNS host name and the full DNS name).
   - Spellings compare equal in any case (Unicode case folding), with either slash and any number of
     them, with an accent written as part of the letter or apart, URL-encoded once, and with
     invisible characters in between. Where a name cannot be told from what follows, more is
     replaced, never less; no placeholder is put inside another.
   - Limits: letters with two accents or outside the listed Latin ones are not matched across the two
-    accent spellings; text encoded otherwise (base64, encoded twice) and nicknames are not found; a
+    accent spellings; text encoded otherwise (base64, encoded twice) and nicknames are not found; nor
+    is a name with letters added ("alexs phone"; "alex's phone" is found) or a part of the full name
+    that is not in the account name ("Alex Sample's phone" keeps "Sample" for the account "alex"); a
     name that is a common word is replaced wherever that word stands.
 - Rule 91, devices with a problem (`src/findings/devices/mod.rs`):
   - A present device is a finding when Windows flags a problem and its code is not 0. The code's name,
     meaning and severity stand in one table, written from Microsoft's list of Device Manager errors.
     A code that is not in it says "problem code N" and nothing more, as a warning.
   - Error: Windows could not start the device or stopped it. Warning: a driver, resources or a setting
-    is missing, or something shut it down. Information: the user's own choice, or a state that passes.
+    is missing, something shut it down, or it is being reset. Information: the user's own choice, or a state that passes.
     A disabled device (code 22) is the user's own choice, so it is information.
   - The device's name and class are cleaned and quoted. Its instance id, which can hold a serial
-    number, is never read.
+    number, is never read. Devices of the same name, class and code are "2 devices".
 - Rule 92, devices that were not read: a device that is not there is left out (not listed, gone
-  meanwhile, or code 45). One whose state could not be read is counted, and the source is read in part.
+  meanwhile, or code 45). One whose state could not be read, or that is flagged without a code, is
+  counted, and the source is read in part.
   A list that fails or is empty is not readable, never "nothing found".
-- Rule 93, the CPU held below its limit (`src/findings/cpulimit.rs`): the load of all processors is at
-  least 80 % and the clock below 80 % of the base clock, in every sample for at least 60 seconds. With
-  that load at most a fifth of the time is idle, so idle clocks never make a finding; the price is
-  that a load on a few cores is not judged. The base clock and not the boost clock is the measure,
-  because a CPU does not promise to boost. Time comes only from the samples.
-- Rule 94, the cause:
-  - The power plan, when it has a limit in every sample and the average clock is within 10 points of
-    it: information, because it is a setting.
-  - A frequency limit set by Windows or the firmware, when the system reports one in every sample and
-    the clock is as near to it: a warning. The text says that this does not tell heat from other
-    reasons.
-  - Otherwise the cause is not known: a warning. Heat is never named, since no source TMOP reads
-    proves it. On battery the finding is information, and the text says so.
-- Rule 95, what was not watched: TMOP knows only its own samples since it was started. Watched for less
-  than 60 seconds, or without a reading of load and clock, the source is not readable. A sample
-  without a reading, or more than 10 seconds after the one before, ends a run and is never counted as
-  time under load. The last 100 runs of the last 7 days are kept.
+- Rule 93, the CPU held below its limit (`src/findings/cpulimit.rs`): in every sample for at least 60
+  seconds, at least half of the processors are busy (their own load is 50 % or more), and the average
+  clock of those busy processors is below 80 % of the base clock. Idle processors run low on purpose
+  and are left out. The price is that a load on a few cores is not judged. The base clock and not the
+  boost clock is the measure, because a CPU does not promise to boost. Time comes only from the
+  samples.
+- Rule 94, the cause. A limit is named only as a fact beside the clock, and only when every sample had
+  one, it was always below 80 %, and the average clock is within 3 points of it on either side:
+  - What the power plan allows: information, because it is a setting. On a CPU with more than one kind
+    of core every kind must have the limit; with one kind the values for a second kind are ignored.
+    Microsoft does not say whether the maximum processor state is a percentage of the base or of the
+    highest clock, so it must fit read either way.
+  - A frequency limit Windows reports: a warning, and information on battery. The text says that this
+    does not tell heat from other reasons.
+  - Otherwise TMOP does not know why, and names what can do it: information.
+  - A change between mains and battery ends the run.
+- Rule 95, what was not watched: the source says how long it watched and how long the CPU was busy in the
+  last 7 days. Watched for less than 60 seconds, or without a reading of each processor, it is not
+  readable. It is read in part when the last sample is older than 30 seconds, when there were gaps
+  (more than 10 seconds between samples, or a sample without a reading; forgotten after 7 days), and
+  when the CPU was never busy for 60 seconds without a break, which is not long enough to judge. The
+  last 100 runs are kept.
 - Rule 96, drive health (`src/findings/drives/mod.rs`), from an NVMe drive's 512-byte health log:
   - Error: spare below the drive's own threshold, any critical warning bit, 100 % or more of the rated
-    life used. Warning: more than 0 media errors, 90 % or more used.
-  - A log that is shorter, or all 0 or all 0xFF, is no reading. A spare above 100 is not read, and the
-    source is read in part.
-- Rule 97, drives that were not read: SATA drives need administrator rights and other kinds (USB, SD,
-  storage pools) cannot be read; each is named by its number with the reason, and the others are
-  read all the same. No drive read is not readable. Serial number and firmware version are not
-  decoded.
+    life used. Warning: more than 0 media errors over the drive's life, 90 % or more used.
+- Rule 97, drives that were not read:
+  - TMOP does not read SATA drives yet and cannot read other kinds (USB, SD, storage pools). Each is
+    named by its number with the reason, and the others are read all the same. No drive read is not
+    readable. Every drive Windows has a name for is asked, whatever its number.
+  - A reply that does not repeat the question (NVMe, log page, health log, 512 bytes) is no reading.
+    Neither is a log that cannot be a drive's: a temperature outside -50 to 150 degrees Celsius, a
+    reserved warning bit, spare, threshold and used all 0, or a counter filled with one byte. A spare
+    above 100 is not read, and the source is read in part.
+  - Serial number and firmware version are not decoded.
 
 Rules 91-97 are tested with made-up device lists, samples and health logs, each threshold on both
 sides, plus property tests for any bytes and samples. On Windows live tests list the real devices, ask

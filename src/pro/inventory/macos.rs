@@ -117,6 +117,7 @@ pub fn cpu_details() -> CpuDetails {
         sockets: sysctl_u64("hw.packages").unwrap_or(1) as usize,
         cores: sysctl_u64("hw.physicalcpu").map(|c| c as usize).unwrap_or(logical),
         logical,
+        kinds: 0,
         l1,
         l2,
         l3,

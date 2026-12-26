@@ -17,7 +17,12 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense};
 
 /// Width the toolbar needs: the Refresh button.
 const TOOLBAR_W: f32 = 120.0;
+/// A finding's row without the lines of its text.
+const ROW_PAD: f32 = 43.0;
+/// The least height of a finding's row.
 const ROW_H: f32 = 60.0;
+/// The most lines of a finding's text; the hover has all of it.
+const TEXT_ROWS: usize = 3;
 const SOURCE_H: f32 = 22.0;
 
 /// The colour class of a line.
@@ -104,22 +109,24 @@ pub fn subtitle(v: View<'_>, offset: i64) -> String {
     }
 }
 
-/// What a source looks at, in its line: devices, samples, drives, else records.
+/// What a source counts in its line, where it has no words of its own: devices, drives, else
+/// records.
 fn noun(s: &SourceStatus) -> (&'static str, &'static str) {
     match s.source {
         crate::findings::devices::SOURCE => ("device", "devices"),
-        crate::findings::cpulimit::SOURCE => ("sample", "samples"),
         crate::findings::drives::SOURCE => ("drive", "drives"),
         _ => ("record", "records"),
     }
 }
 
 /// One line per source: its name and state, how many records it looked at, how many it could not
-/// decode and whether it stopped at its limit; and the tone of that line.
+/// decode and whether it stopped at its limit; and the tone of that line. What TMOP does not read by
+/// design, or could not judge yet, is muted; what failed is a warning.
 pub fn source_line(s: &SourceStatus) -> (String, Tone) {
     match &s.state {
         SourceState::Readable => {
-            let mut t = format!("{}: read {}", s.source.name, counted(u64::from(s.examined), noun(s).0, noun(s).1));
+            let looked = s.scope.clone().unwrap_or_else(|| format!("read {}", counted(u64::from(s.examined), noun(s).0, noun(s).1)));
+            let mut t = format!("{}: {looked}", s.source.name);
             if s.skipped > 0 {
                 t.push_str(&format!(", {} could not be {}", s.skipped, if noun(s).1 == "records" { "decoded" } else { "read" }));
             }
@@ -135,9 +142,9 @@ pub fn source_line(s: &SourceStatus) -> (String, Tone) {
             if let Some(why) = &s.stopped {
                 t.push_str(&format!(": {why}"));
             }
-            (t, if s.partial() { Tone::Warn } else { Tone::Ok })
+            (t, if !s.partial() { Tone::Ok } else if s.by_design { Tone::Muted } else { Tone::Warn })
         }
-        SourceState::NotReadable(_) => (format!("{}: {}", s.source.name, s.state.text()), Tone::Warn),
+        SourceState::NotReadable(_) => (format!("{}: {}", s.source.name, s.state.text()), if s.by_design { Tone::Muted } else { Tone::Warn }),
         SourceState::NotAvailable => (format!("{}: {}", s.source.name, s.state.text()), Tone::Muted),
     }
 }
@@ -245,6 +252,12 @@ pub fn clock(t: i64, offset: i64) -> String {
     format!("{d} {} {:02}:{:02}", MONTHS[(m - 1) as usize], secs / 3600, secs % 3600 / 60)
 }
 
+/// The time of day of [`clock`]: "18:02".
+fn time_of_day(t: i64, offset: i64) -> String {
+    let c = clock(t, offset);
+    c[c.len() - 5..].to_string()
+}
+
 /// When a finding was seen: one time, or the first and last.
 pub fn when_text(f: &Finding, offset: i64) -> String {
     let (a, b) = (clock(f.first, offset), clock(f.last, offset));
@@ -257,8 +270,12 @@ pub fn when_text(f: &Finding, offset: i64) -> String {
 
 /// The line under a finding's text: how often, when, where it was recorded, and whether an ordinary
 /// program could have written the record. The time of a record Windows writes at the next start is
-/// said to be that (rule 58).
+/// said to be that (rule 58), and so is the time of a finding about how something is (rule 57).
 pub fn detail_line(f: &Finding, offset: i64) -> String {
+    if f.is_state {
+        // How it is now, not when it began: the time is the read's, and nothing was "seen" before.
+        return format!("As of the read at {} \u{b7} {} \u{b7} {}", time_of_day(f.last, offset), f.source.name, f.rule);
+    }
     let seen = if f.count == 1 { "Seen once".to_string() } else { format!("Seen {} times", f.count) };
     let when = when_text(f, offset);
     let when = match (f.at_next_start, f.count) {
@@ -276,6 +293,29 @@ pub fn detail_line(f: &Finding, offset: i64) -> String {
 /// The hover text of a finding: the data behind it, one "name: value" per line.
 pub fn data_text(f: &Finding) -> String {
     f.data.iter().map(|(k, v)| format!("{}: {}", clean(k), clean(v))).collect::<Vec<_>>().join("\n")
+}
+
+/// The hover of a finding: its whole text, whatever of it the row shows, and the data behind it.
+pub fn hover_text(f: &Finding) -> String {
+    format!("{}\n{}", f.text, data_text(f)).trim_end().to_string()
+}
+
+/// A finding's text as its row draws it, in `w` points: wrapped at words to at most [`TEXT_ROWS`]
+/// lines, with an ellipsis when it needs more.
+fn text_layout(p: &egui::Painter, text: &str, color: Color32, w: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::single_section(text.to_string(), egui::TextFormat::simple(theme::ui(14.0), color));
+    job.wrap = egui::text::TextWrapping { max_width: w.max(8.0), max_rows: TEXT_ROWS, break_anywhere: false, overflow_character: Some('\u{2026}') };
+    p.layout_job(job)
+}
+
+/// The width of a severity's badge.
+fn badge_width(p: &egui::Painter, s: Severity) -> f32 {
+    widgets::text_width(p, s.label(), theme::semibold(11.0)) + 14.0
+}
+
+/// The width a finding's text has in a row of `row` points.
+fn text_room(p: &egui::Painter, s: Severity, row: f32) -> f32 {
+    row - badge_width(p, s) - 42.0
 }
 
 /// The civil date (year, month 1-12, day) of `days` since 1970-01-01 (Howard Hinnant's algorithm).
@@ -339,6 +379,8 @@ impl App {
                 let cy = card.top() + 8.0 + SOURCE_H * (i as f32 + 0.5);
                 p.circle_filled(pos2(card.left() + 18.0, cy), 4.0, tone_color(&pal, *tone));
                 widgets::text_fit(&p, pos2(card.left() + 32.0, cy), Align2::LEFT_CENTER, text, theme::ui(13.0), pal.text_dim, card.width() - 48.0);
+                let line = Rect::from_center_size(pos2(card.center().x, cy), vec2(card.width(), SOURCE_H));
+                ui.interact(line, ui.scope_id().with(("finding-source", i)), Sense::hover()).on_hover_text(text);
             }
             y = card.bottom() + 14.0;
         }
@@ -354,20 +396,25 @@ impl App {
             let top = ui.cursor().min;
             let w = ui.available_width();
             let p = ui.painter().clone();
+            let mut y = top.y;
             for (i, f) in findings.iter().enumerate() {
-                let r = Rect::from_min_size(pos2(top.x, top.y + i as f32 * (ROW_H + 8.0)), vec2(w, ROW_H));
+                let text = text_layout(&p, &f.text, pal.text, text_room(&p, f.severity, w));
+                let r = Rect::from_min_size(pos2(top.x, y), vec2(w, (ROW_PAD + text.size().y).max(ROW_H)));
+                y = r.bottom() + 8.0;
                 let color = tone_color(&pal, severity_tone(f.severity));
                 widgets::card(&p, r, &pal);
                 p.rect_filled(Rect::from_min_size(r.min, vec2(4.0, r.height())), 2.0, color);
                 let label = f.severity.label();
-                let badge = Rect::from_min_size(pos2(r.left() + 16.0, r.top() + 12.0), vec2(widgets::text_width(&p, label, theme::semibold(11.0)) + 14.0, 18.0));
+                let badge = Rect::from_min_size(pos2(r.left() + 16.0, r.top() + 12.0), vec2(badge_width(&p, f.severity), 18.0));
                 p.rect_filled(badge, 9.0, with_alpha(color, 0.16));
                 p.text(badge.center(), Align2::CENTER_CENTER, label, theme::semibold(11.0), color);
-                widgets::text_fit(&p, pos2(badge.right() + 10.0, badge.center().y), Align2::LEFT_CENTER, &f.text, theme::ui(14.0), pal.text, r.right() - badge.right() - 26.0);
+                // The first line level with the badge.
+                let line = text.rows.first().map_or(text.size().y, |l| l.rect().height());
+                p.galley(pos2(badge.right() + 10.0, badge.center().y - line / 2.0), text, pal.text);
                 widgets::text_fit(&p, pos2(r.left() + 16.0, r.bottom() - 15.0), Align2::LEFT_CENTER, &detail_line(f, offset), theme::mono(11.0), pal.text_faint, r.width() - 32.0);
-                ui.interact(r, ui.scope_id().with(("finding", i)), Sense::hover()).on_hover_text(data_text(f));
+                ui.interact(r, ui.scope_id().with(("finding", i)), Sense::hover()).on_hover_text(hover_text(f));
             }
-            ui.allocate_rect(Rect::from_min_size(top, vec2(w, findings.len() as f32 * (ROW_H + 8.0))), Sense::hover());
+            ui.allocate_rect(Rect::from_min_size(top, vec2(w, y - top.y)), Sense::hover());
         });
     }
 }
@@ -377,14 +424,14 @@ mod tests {
     use super::*;
     use crate::findings::{Observation, Rule, SourceId, SourceReport};
 
-    static RULE: Rule = Rule { id: "F-test", testing_rule: 57, severity: Severity::Error, at_next_start: false, describe: |s, n| format!("{s} failed {}", crate::findings::times(n)) };
+    static RULE: Rule = Rule { id: "F-test", testing_rule: 57, severity: Severity::Error, at_next_start: false, is_state: false, describe: |s, n| format!("{s} failed {}", crate::findings::times(n)) };
     const SRC: SourceId = SourceId { id: "t", name: "Test log" };
     const SRC2: SourceId = SourceId { id: "u", name: "Other log" };
     /// 2026-12-24 18:02:00 UTC.
     const T: i64 = 1_798_135_320;
 
     fn status(state: SourceState, examined: u32, skipped: u32, capped: bool) -> SourceStatus {
-        SourceStatus { source: SRC, state, examined, skipped, capped, unjudged: 0, stopped: None, days: 7 }
+        SourceStatus { source: SRC, state, examined, skipped, capped, unjudged: 0, stopped: None, by_design: false, scope: None, days: 7 }
     }
 
     fn report(states: &[SourceState], n: usize) -> Report {
@@ -404,7 +451,7 @@ mod tests {
     }
 
     fn finding(first: i64, last: i64, count: u32) -> Finding {
-        Finding { rule: "F-test", testing_rule: 57, severity: Severity::Error, source: SRC, subject: "x".into(), first, last, count, text: "x".into(), data: vec![("Provider".into(), "disk".into()), ("EventID".into(), "7".into())], user_folders: vec![], forgeable: false, at_next_start: false }
+        Finding { rule: "F-test", testing_rule: 57, severity: Severity::Error, source: SRC, subject: "x".into(), first, last, count, text: "x".into(), data: vec![("Provider".into(), "disk".into()), ("EventID".into(), "7".into())], user_folders: vec![], forgeable: false, at_next_start: false, is_state: false }
     }
 
     #[test]
@@ -456,8 +503,111 @@ mod tests {
         use crate::findings::{cpulimit, devices, drives};
         let line = |source, stopped: Option<&str>, skipped| source_line(&SourceStatus { source, stopped: stopped.map(str::to_string), ..status(SourceState::Readable, 2, skipped, false) }).0;
         assert_eq!(line(devices::SOURCE, None, 1), "Devices (Device Manager): read 2 devices, 1 could not be read \u{b7} read in part");
-        assert_eq!(line(cpulimit::SOURCE, None, 0), "CPU clock under load (while TMOP runs): read 2 samples");
-        assert_eq!(line(drives::SOURCE, Some("Disk 1: needs administrator rights"), 0), "Drive health: read 2 drives \u{b7} read in part: Disk 1: needs administrator rights");
+        let s = SourceStatus { source: cpulimit::SOURCE, scope: Some("watched 3 h 10 min, busy 12 min".into()), ..status(SourceState::Readable, 0, 0, false) };
+        assert_eq!(source_line(&s).0, "CPU clock under load (while TMOP runs): watched 3 h 10 min, busy 12 min");
+        assert_eq!(line(drives::SOURCE, Some("Disk 1: access denied"), 0), "Drive health: read 2 drives \u{b7} read in part: Disk 1: access denied");
+    }
+
+    #[test]
+    fn what_tmop_does_not_read_by_design_is_muted() {
+        let tone = |state, by_design, stopped: Option<&str>| source_line(&SourceStatus { by_design, stopped: stopped.map(str::to_string), ..status(state, 2, 0, false) }).1;
+        assert_eq!(tone(SourceState::Readable, true, Some("Disk 1: TMOP does not read it")), Tone::Muted);
+        assert_eq!(tone(SourceState::Readable, false, Some("Disk 1: access denied")), Tone::Warn);
+        assert_eq!(tone(SourceState::Readable, true, None), Tone::Ok);
+        assert_eq!(tone(SourceState::NotReadable("x".into()), true, None), Tone::Muted);
+        assert_eq!(tone(SourceState::NotReadable("x".into()), false, None), Tone::Warn);
+    }
+
+    /// Runs `check` with a painter that has the app's fonts.
+    fn with_painter(check: impl Fn(&egui::Painter)) {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx, None);
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput::default(), |root| check(root.painter())).drop_without_applying_deltas();
+        }
+    }
+
+    /// The text of every rule of every source, with the longest names a text shows.
+    fn every_text() -> Vec<(Severity, String)> {
+        use crate::findings::{cpulimit, devices, drives, eventlog, quoted, MAX_NAME};
+        let name = "Example name ".repeat(20);
+        let name = name[..MAX_NAME].trim();
+        let mut out = Vec::new();
+        let mut finding = |rule: &'static Rule, subject: &str, detail: &str| out.push((rule.severity, format!("{}{detail}", rule.text(subject, 1234))));
+        for row in eventlog::TABLE {
+            let rules = match row.pick {
+                eventlog::Pick::One(r) => vec![r],
+                eventlog::Pick::ByLevel { error, corrected } => vec![error, corrected],
+                eventlog::Pick::Restart(_) => vec![&eventlog::UNEXPECTED_RESTART],
+            };
+            for r in rules {
+                for s in [name, "", eventlog::BLUE_SCREEN, eventlog::POWER_BUTTON, &format!("{}{}", &name[..MAX_NAME - 20], eventlog::PER_USER)] {
+                    finding(r, s, "");
+                }
+            }
+        }
+        let wide: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for c in &devices::TABLE {
+            let d = devices::RawDevice { status: devices::DevStatus::Read { status: devices::DN_HAS_PROBLEM, problem: c.code }, friendly: wide.clone(), description: vec![], class: "Software components of an example kind".into() };
+            let o = devices::observe(&d, T).unwrap();
+            finding(o.rule, &o.subject, &o.detail.unwrap());
+        }
+        let all = drives::Health { warning: 0x3f, spare: Some(3), spare_threshold: Some(10), used: 255, media_errors: u128::from(u64::MAX) };
+        for h in [all, drives::Health { used: 95, spare: None, ..all }] {
+            for (rule, detail) in drives::judge(&h) {
+                // The model number of an NVMe drive has 40 characters.
+                finding(rule, &format!("Disk 12 ({})", quoted(&name[..40])), &format!(": {detail}"));
+            }
+        }
+        for limits in [(None, None), (Some(50.0), None), (None, Some(50))] {
+            let mut t = cpulimit::Tracker::new();
+            for i in 0..8000 {
+                let caps = crate::pro::power::PlanCaps { max_state_pct: limits.1, max_mhz: None, on_battery: true };
+                let s = cpulimit::Sample { secs: f64::from(i), wall: T, cores: Some(cpulimit::Cores { busy: 100.0, clock: 50.0 }), limit: limits.0, ..Default::default() };
+                t.push(&s.with_plan(caps, Some(3000), Some(3000)));
+            }
+            let o = t.report(T).observations.remove(0);
+            finding(o.rule, "", &o.detail.unwrap());
+        }
+        out
+    }
+
+    /// At the smallest window (900 points, less the rail and the page's margins) every rule's text is
+    /// shown to its last word, with the longest names.
+    #[test]
+    fn no_text_loses_its_end_at_the_smallest_window() {
+        let row = 900.0 - crate::ui::RAIL_W - 40.0 - 12.0;
+        let texts = every_text();
+        for id in ["TMOP does not know why", "power plan allows", "Windows reports a limit", "problem code 55", "rated life", "blue screen", "power button"] {
+            assert!(texts.iter().any(|(_, t)| t.contains(id)), "{id} is missing");
+        }
+        with_painter(|p| {
+            for (s, t) in &texts {
+                let g = text_layout(p, t, Color32::WHITE, text_room(p, *s, row));
+                assert!(!g.elided && g.rows.len() <= TEXT_ROWS, "cut: {t}");
+                assert!(g.size().x <= text_room(p, *s, row) + 0.5);
+            }
+            let long = text_layout(p, &"many words ".repeat(200), Color32::WHITE, 600.0);
+            assert!(long.elided && long.rows.len() == TEXT_ROWS);
+        });
+    }
+
+    #[test]
+    fn the_hover_has_the_whole_text_and_the_data() {
+        let mut f = finding(T, T, 1);
+        f.text = "many words ".repeat(200).trim().into();
+        assert_eq!(hover_text(&f), format!("{}\nProvider: disk\nEventID: 7", f.text));
+        f.data.clear();
+        assert_eq!(hover_text(&f), f.text);
+    }
+
+    /// A state has the time of the read and is never "seen" (rule 57).
+    #[test]
+    fn a_state_is_as_of_the_read() {
+        for count in [1, 2] {
+            let f = Finding { is_state: true, ..finding(T, T, count) };
+            assert_eq!(detail_line(&f, 3600), "As of the read at 19:02 \u{b7} Test log \u{b7} F-test");
+        }
     }
 
     #[test]

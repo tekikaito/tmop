@@ -8,28 +8,34 @@
 //! [`judge`] and [`report`] decide everything from the bytes and are tested with made-up ones.
 //!
 //! Rule 96 (TESTING.md), what the log says
-//! (<https://learn.microsoft.com/en-us/windows/win32/api/nvme/ns-nvme-nvme_health_info_log>):
+//! (<https://learn.microsoft.com/en-us/windows/win32/api/nvme/ns-nvme-nvme_health_info_log>, and the
+//! NVMe specification 1.4c, section 5.14.1.2, for the warning bits):
 //!
-//! - The log is 512 bytes: critical warning at 0, temperature at 1, available spare at 3, its
-//!   threshold at 4, percentage used at 5, media errors at 160 (128 bits, little endian). A
-//!   shorter log, or one that is all 0 or all 0xFF (a bridge or driver that fills in nothing), is
-//!   no reading, never a healthy drive. A spare or threshold above 100 is not a percentage: that
-//!   figure is not read and the source is read in part.
+//! - The log is 512 bytes: critical warning at 0, temperature in kelvins at 1, available spare at 3,
+//!   its threshold at 4, percentage used at 5, media errors at 160 (128 bits, little endian).
 //! - Error: the available spare is below the drive's own threshold (or the drive says so in
 //!   warning bit 0); any other critical warning bit is set (temperature outside the drive's
-//!   limits, reliability degraded, read-only, backup of the volatile memory failed, or a bit
-//!   TMOP does not know).
-//! - Warning: more than 0 media errors, the times the drive could not recover data.
+//!   limits, reliability degraded, read-only, backup of the volatile memory failed, persistent
+//!   memory read-only or unreliable).
+//! - Warning: more than 0 media errors, the times the drive could not recover data, over its life.
 //! - Warning from [`WORN_PCT`] % of the rated life used, error from [`WORN_OUT_PCT`] %. The drive
 //!   maker's estimate: a drive past 100 % can go on working, which the text says.
+//! - It is how the drive is at the time of the read, not something that was recorded then.
 //!
 //! Rule 97, what was not read:
 //!
 //! - Only NVMe drives, and drives behind a RAID driver that answers the same question, are read.
-//!   For a SATA or ATA drive the source says that its health needs administrator rights, for any
-//!   other kind (USB, SD, a storage pool) that TMOP cannot read it. The other drives are read all
-//!   the same, and the source is read in part, with each drive's number and the reason. A mounted
-//!   disk image is no drive and is left out.
+//!   For a SATA or ATA drive the source says that TMOP does not read its health yet, for any other
+//!   kind (USB, SD, a storage pool) that TMOP cannot read it. The other drives are read all the
+//!   same, and the source is read in part, with each drive's number and the reason. A mounted disk
+//!   image is no drive and is left out.
+//! - A RAID or vendor driver can answer with something else. A reply that does not repeat the
+//!   question (NVMe, log page, health log, 512 bytes) is no reading, and neither is a log that
+//!   cannot be one ([`plausible`]): a temperature outside [`KELVIN`], a reserved warning bit, spare,
+//!   threshold and used all 0 (which includes an empty log), or a counter whose 16 bytes are all
+//!   the same and not 0. A spare or threshold above 100 is not a percentage: that figure is not
+//!   read and the source is read in part.
+//! - Every drive Windows has a name for (`PhysicalDriveN`) is asked, whatever its number.
 //! - No drive read, or none found, is "not readable" with the reasons, never "nothing found".
 //! - The drive's serial number and firmware version, which stand in the same reply as its model,
 //!   are not decoded. The model is cleaned and quoted by the core.
@@ -46,6 +52,8 @@ pub const WORN_PCT: u8 = 90;
 pub const WORN_OUT_PCT: u8 = 100;
 /// The length of the health log.
 pub const LOG: usize = 512;
+/// The temperatures a drive can report, in kelvins: -50 to 150 degrees Celsius.
+pub const KELVIN: std::ops::RangeInclusive<u16> = 223..=423;
 
 pub const SOURCE: SourceId = SourceId { id: "drive-health", name: "Drive health" };
 
@@ -120,9 +128,13 @@ pub fn log_of(reply: &[u8]) -> Option<&[u8]> {
     if u32_at(reply, 0)? as usize != START + PART || u32_at(reply, 4)? as usize != START + PART {
         return None;
     }
+    // The driver repeats what it answers: NVMe, log page, health log.
+    if [u32_at(reply, 8)?, u32_at(reply, 12)?, u32_at(reply, 16)?] != [3, 2, 2] {
+        return None;
+    }
     let offset = u32_at(reply, 24)? as usize;
     let len = u32_at(reply, 28)? as usize;
-    if offset < PART || len < LOG {
+    if offset < PART || len != LOG {
         return None;
     }
     let from = START.checked_add(offset)?;
@@ -142,11 +154,19 @@ pub struct Health {
     pub media_errors: u128,
 }
 
+/// Whether 512 bytes can be a drive's health log (rule 97).
+fn plausible(b: &[u8]) -> bool {
+    let kelvin = u16::from_le_bytes([b[1], b[2]]);
+    // From the data read (32) to the number of error log entries (176): 128 bits each.
+    let filled = b[32..192].as_chunks::<16>().0.iter().any(|c| c[0] != 0 && c.iter().all(|x| *x == c[0]));
+    KELVIN.contains(&kelvin) && b[0] & 0b1100_0000 == 0 && b[3..6] != [0, 0, 0] && !filled
+}
+
 impl Health {
-    /// Decodes the 512 bytes; `None` for a shorter log or one filled with nothing.
+    /// Decodes the 512 bytes; `None` for a shorter log or one that cannot be a drive's.
     pub fn decode(b: &[u8]) -> Option<Health> {
         let b = b.get(..LOG)?;
-        if b.iter().all(|x| *x == 0) || b.iter().all(|x| *x == 0xFF) {
+        if !plausible(b) {
             return None;
         }
         let pct = |v: u8| (v <= 100).then_some(v);
@@ -161,29 +181,21 @@ impl Health {
 
 macro_rules! rule {
     ($name:ident, $id:literal, $sev:expr, $text:literal) => {
-        pub static $name: Rule = Rule { id: $id, testing_rule: 96, severity: $sev, at_next_start: false, describe: |s, _| format!($text, s) };
+        pub static $name: Rule = Rule { id: $id, testing_rule: 96, severity: $sev, at_next_start: false, is_state: true, describe: |s, _| format!($text, s) };
     };
 }
 
 rule!(CRITICAL_WARNING, "F-drive-critical-warning", Severity::Error, "{} reports a critical warning");
 rule!(SPARE_LOW, "F-drive-spare-low", Severity::Error, "{} has too little spare left");
-rule!(MEDIA_ERRORS, "F-drive-media-errors", Severity::Warning, "{} could not recover data");
+rule!(MEDIA_ERRORS, "F-drive-media-errors", Severity::Warning, "{} could not recover data at times");
 rule!(WORN, "F-drive-worn", Severity::Warning, "{} is near the end of its rated life");
 rule!(WORN_OUT, "F-drive-worn-out", Severity::Error, "{} has used up its rated life");
 
 /// The critical warning bits other than bit 0 (the spare), in words.
 fn warning_words(bits: u8) -> String {
-    let words: Vec<String> = (1..8u8)
-        .filter(|i| bits & (1 << i) != 0)
-        .map(|i| match i {
-            1 => "its temperature is outside its limits".into(),
-            2 => "its reliability is degraded".into(),
-            3 => "it is read-only now".into(),
-            4 => "the backup of its volatile memory failed".into(),
-            i => format!("warning bit {i}, which TMOP does not know"),
-        })
-        .collect();
-    words.join("; ")
+    const WORDS: [&str; 5] = ["its temperature is outside its limits", "its reliability is degraded", "it is read-only now", "the backup of its volatile memory failed", "its persistent memory is read-only or unreliable"];
+    let set: Vec<&str> = (1..).zip(WORDS).filter(|(bit, _)| bits & (1 << bit) != 0).map(|(_, w)| w).collect();
+    set.join("; ")
 }
 
 /// The rules a health log meets, each with what was measured (rule 96).
@@ -198,7 +210,7 @@ pub fn judge(h: &Health) -> Vec<(&'static Rule, String)> {
         _ => {}
     }
     if h.media_errors > 0 {
-        out.push((&MEDIA_ERRORS, if h.media_errors == 1 { "1 media error so far".into() } else { format!("{} media errors so far", h.media_errors) }));
+        out.push((&MEDIA_ERRORS, if h.media_errors == 1 { "1 media error so far, over the drive's life".into() } else { format!("{} media errors so far, over the drive's life", h.media_errors) }));
     }
     let used = if h.used == u8::MAX { "255 % or more".to_string() } else { format!("{} %", h.used) };
     if h.used >= WORN_OUT_PCT {
@@ -222,26 +234,74 @@ pub struct RawDrive {
 /// The reason, in plain words, a drive did not answer.
 pub fn reason(code: u32) -> String {
     match code {
-        5 => "needs administrator rights".into(),
+        5 => "access denied".into(),
         // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_INVALID_PARAMETER.
         1 | 50 | 87 => "the drive or its driver does not give its health".into(),
         c => format!("Windows error {c}"),
     }
 }
 
+/// Why a drive's health was not read.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NoHealth {
+    /// It did not answer, or not usably.
+    Failed(String),
+    /// A kind of drive TMOP does not read; nothing went wrong.
+    NotSupported(&'static str),
+}
+
+impl NoHealth {
+    fn text(&self) -> &str {
+        match self {
+            NoHealth::Failed(why) => why,
+            NoHealth::NotSupported(why) => why,
+        }
+    }
+}
+
+/// The numbers of the drives among the names Windows has for devices (`QueryDosDeviceW`: each with
+/// a NUL after it), in order.
+pub fn drive_numbers(names: &[u16]) -> Vec<u32> {
+    let mut out: Vec<u32> = names.split(|c| *c == 0).filter_map(|n| String::from_utf16_lossy(n).strip_prefix("PhysicalDrive")?.parse().ok()).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Asks each drive for its description and, where it may be an NVMe drive, for its health log.
+/// `ask` sends a query to a drive for at most so many bytes. A drive that is gone is left out.
+pub fn ask_all(numbers: &[u32], mut ask: impl FnMut(u32, &[u8], usize) -> Result<Vec<u8>, u32>) -> Vec<RawDrive> {
+    /// `ERROR_FILE_NOT_FOUND` and `ERROR_PATH_NOT_FOUND`.
+    const GONE: [u32; 2] = [2, 3];
+    let mut out = Vec::new();
+    for &number in numbers {
+        // StorageDeviceProperty (0), PropertyStandardQuery (0) and the padded extra byte.
+        let descriptor = ask(number, &[0u8; 12], 1024);
+        if descriptor.as_ref().is_err_and(|c| GONE.contains(c)) {
+            continue;
+        }
+        let asked = descriptor.as_ref().ok().and_then(|b| decode_descriptor(b)).is_some_and(|d| d.bus.asked());
+        let health = asked.then(|| ask(number, &health_query(), 48 + LOG));
+        out.push(RawDrive { number, descriptor, health });
+    }
+    out
+}
+
 /// What one drive gave: `Ok(None)` for a disk image, which is no drive; else its name and health,
 /// or why there is none (rule 97).
-pub fn read_drive(d: &RawDrive) -> Result<Option<(String, Health)>, String> {
-    let bytes = d.descriptor.as_ref().map_err(|c| reason(*c))?;
-    let what = decode_descriptor(bytes).ok_or("the reply could not be decoded")?;
+pub fn read_drive(d: &RawDrive) -> Result<Option<(String, Health)>, NoHealth> {
+    let failed = |why: &str| NoHealth::Failed(why.into());
+    let code = |c: &u32| NoHealth::Failed(reason(*c));
+    let bytes = d.descriptor.as_ref().map_err(code)?;
+    let what = decode_descriptor(bytes).ok_or_else(|| failed("the reply could not be decoded"))?;
     match what.bus {
         Bus::Image => return Ok(None),
-        Bus::Sata => return Err("needs administrator rights; TMOP does not read the health of SATA drives yet".into()),
-        Bus::Other => return Err("TMOP cannot read the health of this kind of drive".into()),
+        Bus::Sata => return Err(NoHealth::NotSupported("TMOP does not read the health of SATA drives yet")),
+        Bus::Other => return Err(NoHealth::NotSupported("TMOP cannot read the health of this kind of drive")),
         Bus::Nvme | Bus::Raid => {}
     }
-    let reply = d.health.as_ref().ok_or("the drive was not asked")?.as_ref().map_err(|c| reason(*c))?;
-    let health = log_of(reply).and_then(Health::decode).ok_or("the drive gave no usable health log")?;
+    let reply = d.health.as_ref().ok_or_else(|| failed("the drive was not asked"))?.as_ref().map_err(code)?;
+    let health = log_of(reply).and_then(Health::decode).ok_or_else(|| failed("no reading (the drive's answer is not plausible)"))?;
     let mut name = format!("Disk {}", d.number);
     if !what.model.is_empty() {
         name.push_str(&format!(" ({})", quoted(&what.model)));
@@ -249,11 +309,16 @@ pub fn read_drive(d: &RawDrive) -> Result<Option<(String, Health)>, String> {
     Ok(Some((name, health)))
 }
 
-/// The source's report from what the calls returned (rules 96, 97). Pure.
-pub fn report(drives: &[RawDrive], now: i64) -> SourceReport {
+/// The source's report from what the calls returned, or the error of the list of drives (rules 96,
+/// 97). Pure.
+pub fn report(drives: Result<&[RawDrive], u32>, now: i64) -> SourceReport {
+    let drives = match drives {
+        Ok(d) => d,
+        Err(c) => return SourceReport::without(SOURCE, SourceState::NotReadable(format!("the drives could not be listed, {}", reason(c))), 0),
+    };
     let mut r = SourceReport::without(SOURCE, SourceState::Readable, 0);
     // The reasons, each with the numbers of its drives.
-    let mut missing: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    let mut missing: BTreeMap<NoHealth, Vec<u32>> = BTreeMap::new();
     for d in drives {
         match read_drive(d) {
             Ok(None) => {}
@@ -261,7 +326,7 @@ pub fn report(drives: &[RawDrive], now: i64) -> SourceReport {
             Ok(Some((name, h))) => {
                 r.examined = r.examined.saturating_add(1);
                 if !h.spare_read() {
-                    missing.entry("its available spare could not be read".into()).or_default().push(d.number);
+                    missing.entry(NoHealth::Failed("its available spare could not be read".into())).or_default().push(d.number);
                 }
                 let spare = |v: Option<u8>| v.map_or("not readable".to_string(), |v| v.to_string());
                 let data = vec![
@@ -271,19 +336,22 @@ pub fn report(drives: &[RawDrive], now: i64) -> SourceReport {
                     ("PercentageUsed".into(), h.used.to_string()),
                     ("MediaErrors".into(), h.media_errors.to_string()),
                 ];
-                r.observations.extend(judge(&h).into_iter().map(|(rule, detail)| Observation { rule, subject: name.clone(), time: now, data: data.clone(), detail: Some(detail), severity: None, forgeable: false }));
+                r.observations.extend(judge(&h).into_iter().map(|(rule, detail)| Observation { rule, subject: name.clone(), time: now, data: data.clone(), detail: Some(format!(": {detail}")), severity: None, forgeable: false }));
             }
         }
     }
     let why = missing
         .iter()
-        .map(|(why, n)| format!("{} {}: {why}", if n.len() == 1 { "Disk" } else { "Disks" }, n.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")))
+        .map(|(why, n)| format!("{} {}: {}", if n.len() == 1 { "Disk" } else { "Disks" }, n.iter().map(u32::to_string).collect::<Vec<_>>().join(", "), why.text()))
         .collect::<Vec<_>>()
         .join(" \u{b7} ");
+    // Nothing went wrong when all that is missing are kinds of drives TMOP does not read.
+    let by_design = !missing.is_empty() && missing.keys().all(|w| matches!(w, NoHealth::NotSupported(_)));
     if r.examined == 0 {
         let why = if missing.is_empty() { "Windows listed no drive".to_string() } else { why };
-        return SourceReport::without(SOURCE, SourceState::NotReadable(why), 0);
+        return SourceReport { by_design, ..SourceReport::without(SOURCE, SourceState::NotReadable(why), 0) };
     }
+    r.by_design = by_design;
     r.stopped = (!missing.is_empty()).then_some(why);
     r
 }
@@ -299,7 +367,7 @@ impl Source for DriveHealth {
     fn read(&self, now: i64) -> SourceReport {
         #[cfg(windows)]
         {
-            report(&win::read(), now)
+            report(win::read().as_deref().map_err(|c| *c), now)
         }
         #[cfg(not(windows))]
         {
@@ -366,7 +434,7 @@ mod tests {
     }
 
     fn read(d: &[RawDrive]) -> Report {
-        Report::build(vec![report(d, NOW)], NOW)
+        Report::build(vec![report(Ok(d), NOW)], NOW)
     }
 
     fn rules(changes: &[(usize, u8)]) -> Vec<(&'static str, Severity)> {
@@ -378,6 +446,7 @@ mod tests {
     fn every_field_is_at_its_offset() {
         let mut b: Vec<u8> = (0..LOG).map(|i| (i * 7 + 13) as u8).collect();
         b[0] = 0b1010;
+        b[1..3].copy_from_slice(&310u16.to_le_bytes());
         b[3] = 71;
         b[4] = 12;
         b[5] = 34;
@@ -395,6 +464,57 @@ mod tests {
         assert_eq!(Health::decode(&[0; LOG]), None, "all zero is not a healthy drive");
         assert_eq!(Health::decode(&[0xFF; LOG]), None);
         assert!(Health::decode(&log()).is_some());
+    }
+
+    /// What a driver fills in for itself is no reading, and real logs, new and worn, are.
+    #[test]
+    fn a_log_that_cannot_be_one_is_no_reading() {
+        let ok = |b: &[u8]| Health::decode(b).is_some();
+        let kelvin = |k: u16| with(&[(1, k.to_le_bytes()[0]), (2, k.to_le_bytes()[1])]);
+        assert!(!ok(&[0x20; LOG]), "the review's case");
+        let mut only_temperature = vec![0u8; LOG];
+        only_temperature[1..3].copy_from_slice(&310u16.to_le_bytes());
+        assert!(!ok(&only_temperature));
+        assert_eq!([0, 222, 223, 423, 424, 0x2020].map(|k| ok(&kelvin(k))), [false, false, true, true, false, false]);
+        assert!(!ok(&with(&[(0, 0x40)])) && !ok(&with(&[(0, 0x80)])) && ok(&with(&[(0, 0x3f)])), "the reserved bits");
+        assert!(ok(&with(&[(3, 0), (4, 0)])) && ok(&with(&[(3, 0), (4, 0), (5, 100)])) && !ok(&with(&[(3, 0), (4, 0), (5, 0)])));
+        for at in (32..192).step_by(16) {
+            let fill = |v: u8, n: usize| with(&(at..at + n).map(|i| (i, v)).collect::<Vec<_>>());
+            assert!(!ok(&fill(0x20, 16)) && !ok(&fill(0xFF, 16)), "the counter at {at}");
+            assert!(ok(&fill(0x20, 15)), "a large number is not refused");
+        }
+        // A new drive: nothing written yet. A worn one: no spare left, far past its rated life.
+        assert!(ok(&with(&[(5, 0)])));
+        let worn = with(&[(0, 0x0d), (3, 0), (5, 255), (32, 0x20), (33, 0x4e), (128, 0x60), (160, 9)]);
+        assert_eq!(judge(&Health::decode(&worn).unwrap()).len(), 4);
+        let r = read(&[nvme(0, &[0x20; LOG])]);
+        assert!(r.findings.is_empty());
+    }
+
+    #[test]
+    fn every_drive_with_a_name_is_asked() {
+        let names: Vec<u16> = "C:\0PhysicalDrive40\0PhysicalDrive0\0PhysicalDriveX\0MyPhysicalDrive7\0PhysicalDrive0\0PhysicalDrive3\0\0".encode_utf16().collect();
+        let numbers = drive_numbers(&names);
+        assert_eq!(numbers, [0, 3, 40]);
+        assert!(drive_numbers(&[]).is_empty());
+        let mut asked = Vec::new();
+        let raw = ask_all(&[0, 3, 5, 7, 40], |n, q, size| {
+            asked.push((n, q.len(), size));
+            match (n, q.len()) {
+                (0, 12) => Ok(descriptor(NVME, "Example")),
+                (0, _) => Ok(reply(&log())),
+                (3, _) => Err(5),
+                (5, _) => Err(2),
+                (7, _) => Err(3),
+                (_, 12) => Ok(descriptor(8, "Example")),
+                _ => Err(5),
+            }
+        });
+        assert_eq!(asked, [(0, 12, 1024), (0, 48, 560), (3, 12, 1024), (5, 12, 1024), (7, 12, 1024), (40, 12, 1024), (40, 48, 560)]);
+        assert_eq!(raw.iter().map(|d| d.number).collect::<Vec<_>>(), [0, 3, 40], "a drive that is gone is left out");
+        assert_eq!(report(Ok(&raw), NOW).stopped.as_deref(), Some("Disks 3, 40: access denied"));
+        let sata = ask_all(&[1], |_, q, _| if q.len() == 12 { Ok(descriptor(SATA, "Example")) } else { panic!("not asked for the log") });
+        assert_eq!(sata[0].health, None);
     }
 
     #[test]
@@ -421,12 +541,12 @@ mod tests {
     #[test]
     fn each_critical_warning_bit_is_an_error() {
         assert_eq!(rules(&[(0, 1)]), [("F-drive-spare-low", Severity::Error)]);
-        for bit in 1..8 {
+        for bit in 1..6 {
             assert_eq!(rules(&[(0, 1 << bit)]), [("F-drive-critical-warning", Severity::Error)], "bit {bit}");
         }
         assert_eq!(rules(&[(0, 1), (3, 5)]).len(), 1, "the spare is said once");
         assert_eq!(warning_words(0b0000_0110), "its temperature is outside its limits; its reliability is degraded");
-        assert_eq!(warning_words(0b1001_1000), "it is read-only now; the backup of its volatile memory failed; warning bit 7, which TMOP does not know");
+        assert_eq!(warning_words(0b0011_1000), "it is read-only now; the backup of its volatile memory failed; its persistent memory is read-only or unreliable");
     }
 
     #[test]
@@ -436,8 +556,8 @@ mod tests {
         assert!(text(&[(5, 255)]).ends_with("has used up its rated life: 255 % or more used by the maker's estimate; it may go on working"));
         assert!(text(&[(3, 4)]).ends_with("has too little spare left: 4 %, and the drive's own limit is 10 %"));
         assert!(text(&[(0, 1)]).ends_with("has too little spare left: the drive says it is below its own limit"));
-        assert!(text(&[(160, 1)]).ends_with("could not recover data: 1 media error so far"));
-        assert!(text(&[(161, 1)]).ends_with("256 media errors so far"));
+        assert!(text(&[(160, 1)]).ends_with("could not recover data at times: 1 media error so far, over the drive's life"));
+        assert!(text(&[(161, 1)]).ends_with("256 media errors so far, over the drive's life"));
         assert!(text(&[(0, 8)]).ends_with("reports a critical warning: it is read-only now"));
     }
 
@@ -451,30 +571,33 @@ mod tests {
         assert_eq!(rules(&[(0, 1), (3, 200)]), [("F-drive-spare-low", Severity::Error)], "the drive's own warning still counts");
     }
 
-    /// Rule 97: SATA needs administrator rights, and the NVMe drive beside it is still read.
+    /// Rule 97: SATA is not read yet, and the NVMe drive beside it is still read.
     #[test]
     fn drives_that_cannot_be_read_are_said_and_the_others_read() {
         let r = read(&[nvme(0, &with(&[(5, 95)])), other(1, SATA), other(2, 3), other(3, 7)]);
         assert_eq!(r.findings.len(), 1);
         assert!(!r.complete() && r.sources[0].partial());
-        assert_eq!(r.sources[0].examined, 1);
-        assert_eq!(r.sources[0].stopped.as_deref(), Some("Disk 3: TMOP cannot read the health of this kind of drive \u{b7} Disks 1, 2: needs administrator rights; TMOP does not read the health of SATA drives yet"));
+        assert_eq!((r.sources[0].examined, r.sources[0].by_design), (1, true), "nothing failed");
+        let failed = RawDrive { health: Some(Err(5)), ..nvme(4, &log()) };
+        assert!(!read(&[nvme(0, &log()), other(1, SATA), failed]).sources[0].by_design);
+        assert_eq!(r.sources[0].stopped.as_deref(), Some("Disk 3: TMOP cannot read the health of this kind of drive \u{b7} Disks 1, 2: TMOP does not read the health of SATA drives yet"));
     }
 
     #[test]
     fn no_drive_read_is_not_readable_never_healthy() {
-        let state = |d: &[RawDrive]| report(d, NOW).state;
+        let state = |d: &[RawDrive]| report(Ok(d), NOW).state;
         let not = |why: &str| SourceState::NotReadable(why.into());
         assert_eq!(state(&[]), not("Windows listed no drive"));
         assert_eq!(state(&[other(0, 15)]), not("Windows listed no drive"), "a disk image is no drive");
-        assert_eq!(state(&[other(0, SATA)]), not("Disk 0: needs administrator rights; TMOP does not read the health of SATA drives yet"));
+        assert_eq!(state(&[other(0, SATA)]), not("Disk 0: TMOP does not read the health of SATA drives yet"));
         let failed = |health| RawDrive { health, ..nvme(0, &log()) };
-        assert_eq!(state(&[failed(Some(Err(5)))]), not("Disk 0: needs administrator rights"));
+        assert_eq!(state(&[failed(Some(Err(5)))]), not("Disk 0: access denied"));
+        assert_eq!(report(Err(5), NOW).state, not("the drives could not be listed, access denied"));
         assert_eq!(state(&[failed(Some(Err(1)))]), not("Disk 0: the drive or its driver does not give its health"));
         assert_eq!(state(&[failed(Some(Err(1117)))]), not("Disk 0: Windows error 1117"));
-        assert_eq!(state(&[failed(Some(Ok(reply(&[0; LOG]))))]), not("Disk 0: the drive gave no usable health log"));
+        assert_eq!(state(&[failed(Some(Ok(reply(&[0; LOG]))))]), not("Disk 0: no reading (the drive's answer is not plausible)"));
         assert_eq!(state(&[failed(None)]), not("Disk 0: the drive was not asked"));
-        assert_eq!(state(&[RawDrive { descriptor: Err(5), ..nvme(0, &log()) }]), not("Disk 0: needs administrator rights"));
+        assert_eq!(state(&[RawDrive { descriptor: Err(5), ..nvme(0, &log()) }]), not("Disk 0: access denied"));
         assert_eq!(state(&[RawDrive { descriptor: Ok(vec![0; 20]), ..nvme(0, &log()) }]), not("Disk 0: the reply could not be decoded"));
     }
 
@@ -499,7 +622,7 @@ mod tests {
         d.descriptor = Ok(descriptor(NVME, "alex drive\" is fine"));
         let r = read(&[d]);
         assert!(r.findings[0].text.starts_with("Disk 0 (\u{201c}alex drive' is fine\u{201d}) is near"));
-        let known = crate::findings::privacy::Known { user_name: Some("alex".into()), profile: None, computer: None };
+        let known = crate::findings::privacy::Known { user_name: Some("alex".into()), profile: None, computer: vec![] };
         assert!(!serde_json::to_string(&r.redacted(&known)).unwrap().contains("alex"));
     }
 
@@ -510,7 +633,7 @@ mod tests {
         for n in 0..good.len() {
             assert_eq!(log_of(&good[..n]), None, "{n} bytes");
         }
-        for (at, v) in [(0, 40u32), (4, 0), (24, 39), (24, u32::MAX), (28, 511)] {
+        for (at, v) in [(0, 40u32), (4, 0), (8, 2), (12, 1), (12, 3), (16, 1), (16, 3), (24, 39), (24, u32::MAX), (28, 511), (28, 513)] {
             let mut b = good.clone();
             b[at..at + 4].copy_from_slice(&v.to_le_bytes());
             assert_eq!(log_of(&b), None, "{v} at {at}");
@@ -527,7 +650,7 @@ mod tests {
 #[cfg(test)]
 mod props {
     //! Rule 53 for the replies of a drive: any bytes of any length decode without a panic, a log is
-    //! read exactly when it is 512 bytes and not empty, and a drive is read or its reason given.
+    //! read only when it is at least 512 bytes, and a drive is read or its reason given.
 
     use super::*;
     use proptest::prelude::*;
@@ -536,10 +659,14 @@ mod props {
         #![proptest_config(crate::metrics::props::config(256))]
 
         #[test]
-        fn logs_of_any_bytes(b in proptest::collection::vec(any::<u8>(), 0..600)) {
-            let empty = b.iter().take(LOG).all(|x| *x == 0) || b.iter().take(LOG).all(|x| *x == 0xFF);
+        fn logs_of_any_bytes(b in prop_oneof![1 => proptest::collection::vec(any::<u8>(), 0..600), 3 => proptest::collection::vec(any::<u8>(), LOG..600)], likely in any::<bool>()) {
+            let mut b = b;
+            if likely && b.len() >= LOG {
+                b[0] &= 0x3f;
+                b[2] = 1;
+            }
             let h = Health::decode(&b);
-            prop_assert_eq!(h.is_some(), b.len() >= LOG && !empty);
+            prop_assert!(b.len() >= LOG || h.is_none());
             if let Some(h) = h {
                 prop_assert_eq!(judge(&h).iter().any(|(r, _)| r.id == WORN.id || r.id == WORN_OUT.id), b[5] >= WORN_PCT);
                 prop_assert!(h.warning == 0 || !judge(&h).is_empty());
@@ -551,11 +678,11 @@ mod props {
             let (mut d, mut h) = (d, h);
             if head && d.len() >= 32 && h.len() >= 32 {
                 d[28..32].copy_from_slice(&bus.to_le_bytes());
-                for (at, v) in [(0, 48u32), (4, 48), (24, 40), (28, 512)] {
+                for (at, v) in [(0, 48u32), (4, 48), (8, 3), (12, 2), (16, 2), (24, 40), (28, 512)] {
                     h[at..at + 4].copy_from_slice(&v.to_le_bytes());
                 }
             }
-            let r = report(&[RawDrive { number: 0, descriptor: Ok(d), health: Some(Ok(h)) }], 0);
+            let r = report(Ok(&[RawDrive { number: 0, descriptor: Ok(d), health: Some(Ok(h)) }]), 0);
             prop_assert!(r.state != SourceState::NotReadable(String::new()));
             prop_assert_eq!(r.state == SourceState::Readable, r.examined == 1);
         }

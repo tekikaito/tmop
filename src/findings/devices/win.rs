@@ -2,14 +2,13 @@
 //! names. Reading only. Nothing here decides anything ([`super::report`]), except that names are
 //! asked for only where a device has a problem.
 
-use super::{problem_of, DevStatus, Raw, RawDevice, MAX_DEVICES};
-use crate::pro::winutil::from_wide;
+use super::{ended_by, problem_of, status_of, Raw, RawDevice, MAX_DEVICES};
+use crate::pro::winutil::{from_wide, win32_code};
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_Get_DevNode_Status, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDescriptionW, SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW, CM_DEVNODE_STATUS_FLAGS, CM_PROB, CR_SUCCESS,
+    CM_Get_DevNode_Status, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDescriptionW, SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW, CM_DEVNODE_STATUS_FLAGS, CM_PROB,
     DIGCF_ALLCLASSES, DIGCF_PRESENT, HDEVINFO, SETUP_DI_REGISTRY_PROPERTY, SPDRP_CLASS, SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME, SP_DEVINFO_DATA,
 };
-use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, WIN32_ERROR};
 
 /// A device information set, destroyed when dropped.
 struct Set(HDEVINFO);
@@ -21,21 +20,15 @@ impl Drop for Set {
     }
 }
 
-/// The Win32 error code of a `windows` error.
-fn code(e: &windows::core::Error) -> u32 {
-    WIN32_ERROR::from_error(e).map_or(e.code().0 as u32, |w| w.0)
-}
-
 pub fn read() -> Result<Raw, u32> {
     // SAFETY: no class, enumerator or window; the returned set is owned by `Set`.
-    let set = Set(unsafe { SetupDiGetClassDevsW(None, PCWSTR::null(), None, DIGCF_ALLCLASSES | DIGCF_PRESENT) }.map_err(|e| code(&e))?);
+    let set = Set(unsafe { SetupDiGetClassDevsW(None, PCWSTR::null(), None, DIGCF_ALLCLASSES | DIGCF_PRESENT) }.map_err(|e| win32_code(&e))?);
     let mut raw = Raw::default();
     for index in 0u32.. {
         let mut info = SP_DEVINFO_DATA { cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
         // SAFETY: `info` is writable and holds its size, as the call requires.
         if let Err(e) = unsafe { SetupDiEnumDeviceInfo(set.0, index, &mut info) } {
-            let c = code(&e);
-            raw.stopped = (c != ERROR_NO_MORE_ITEMS.0).then_some(c);
+            raw.stopped = ended_by(win32_code(&e));
             break;
         }
         if raw.devices.len() >= MAX_DEVICES {
@@ -45,7 +38,7 @@ pub fn read() -> Result<Raw, u32> {
         let (mut status, mut problem) = (CM_DEVNODE_STATUS_FLAGS(0), CM_PROB(0));
         // SAFETY: both outputs are writable; the device instance is the one just listed.
         let r = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, info.DevInst, 0) };
-        let status = if r == CR_SUCCESS { DevStatus::Read { status: status.0, problem: problem.0 } } else { DevStatus::Failed(r.0) };
+        let status = status_of(r.0, status.0, problem.0);
         let mut d = RawDevice { status, ..RawDevice::default() };
         if problem_of(status).is_some() {
             d.friendly = property(&set, &info, SPDRP_FRIENDLYNAME);
@@ -106,6 +99,8 @@ mod tests {
         assert_eq!(super::super::DN_HAS_PROBLEM, d::DN_HAS_PROBLEM.0);
         assert_eq!(super::super::CR_NO_SUCH_DEVNODE, d::CR_NO_SUCH_DEVNODE.0);
         assert_eq!(super::super::NOT_CONNECTED, d::CM_PROB_PHANTOM.0);
+        assert_eq!(d::CR_SUCCESS.0, 0);
+        assert_eq!(ended_by(windows::Win32::Foundation::ERROR_NO_MORE_ITEMS.0), None);
         for (code, windows) in [(10, d::CM_PROB_FAILED_START), (22, d::CM_PROB_DISABLED), (28, d::CM_PROB_FAILED_INSTALL), (43, d::CM_PROB_FAILED_POST_START), (57, d::CM_PROB_GUEST_ASSIGNMENT_FAILED)] {
             assert_eq!(windows.0, code);
         }

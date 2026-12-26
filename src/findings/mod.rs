@@ -31,10 +31,16 @@
 //!   source's own message. A name that comes from a record stands in quotes, without control,
 //!   direction or invisible characters and quotes of its own, and is cut to [`MAX_NAME`]
 //!   characters ([`quoted`]), so a name cannot pass for a sentence of TMOP. What the latest
-//!   observation measured ([`Observation::detail`], also built by TMOP) follows after a colon.
+//!   observation measured ([`Observation::detail`], also built by TMOP) follows at the end.
 //! - A finding says when an ordinary desktop program could have written the record it rests on
 //!   ([`Finding::forgeable`]), and when its time is the next start of the computer and not the
-//!   moment of the problem ([`Finding::at_next_start`]).
+//!   moment of the problem ([`Finding::at_next_start`]). A finding about how something is at the
+//!   time of the read ([`Finding::is_state`]) has no other time and is not "seen N times".
+//! - A source that can hang runs on a thread of its own with a time limit ([`Timed`]): without an
+//!   answer it is not readable and the others are shown. While it still hangs, it is not asked
+//!   again, so no more than one thread waits per source.
+//! - What is missing only because TMOP does not read it, or could not judge it yet
+//!   ([`SourceStatus::by_design`]) still makes a source read in part, but nothing went wrong.
 //!
 //! Times are seconds since 1970-01-01 UTC. Nothing here reads a clock: the caller passes the time.
 
@@ -46,6 +52,10 @@ pub mod privacy;
 
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::Arc;
+use std::time::Duration;
 
 /// How bad a finding is. Ordered from the least to the worst.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -118,6 +128,9 @@ pub struct Rule {
     /// The record is written at the next start of the computer, so its time is not the time of
     /// the problem itself.
     pub at_next_start: bool,
+    /// It describes how something is at the time of the read, not something that was recorded: its
+    /// time is the read's, and its count is a number of things, not of sightings.
+    pub is_state: bool,
     /// The one-line text from the subject and the count, see [`Rule::text`].
     #[serde(skip)]
     pub describe: fn(&str, u32) -> String,
@@ -141,8 +154,8 @@ pub struct Observation {
     pub time: i64,
     /// The raw data behind it, as (name, value) pairs: provider, event id, record id, fields.
     pub data: Vec<(String, String)>,
-    /// What was measured, in TMOP's words ("92 % used"): the finding's text ends with that of the
-    /// latest observation. Not part of what makes two observations one finding.
+    /// What was measured, in TMOP's words (": 92 % used"): the finding's text ends with that of the
+    /// latest observation, added as it is. Not part of what makes two observations one finding.
     pub detail: Option<String>,
     /// A severity that overrides the rule's, for rules whose events carry their own level.
     pub severity: Option<Severity>,
@@ -167,6 +180,10 @@ pub struct SourceReport {
     pub unjudged: u32,
     /// Why the read ended early, with the records read until then kept; `None` when it did not.
     pub stopped: Option<String>,
+    /// What is missing is only what TMOP never reads or could not judge yet, and nothing failed.
+    pub by_design: bool,
+    /// What the source looked at, in its own words ("read 3 drives"); `None` for `examined` records.
+    pub scope: Option<String>,
     /// The time range the source covered, in days back from the read.
     pub days: u32,
 }
@@ -174,7 +191,7 @@ pub struct SourceReport {
 impl SourceReport {
     /// A report for a source that could not be read or is not there.
     pub fn without(source: SourceId, state: SourceState, days: u32) -> Self {
-        Self { source, state, observations: Vec::new(), examined: 0, skipped: 0, capped: false, unjudged: 0, stopped: None, days }
+        Self { source, state, observations: Vec::new(), examined: 0, skipped: 0, capped: false, unjudged: 0, stopped: None, by_design: false, scope: None, days }
     }
 }
 
@@ -210,6 +227,8 @@ pub struct Finding {
     pub forgeable: bool,
     /// The times are those of the next start of the computer, not of the problem itself.
     pub at_next_start: bool,
+    /// How something is at the time of the read ([`Rule::is_state`]).
+    pub is_state: bool,
 }
 
 /// The state of one source, as the page and the snapshot show it.
@@ -224,6 +243,10 @@ pub struct SourceStatus {
     pub unjudged: u32,
     /// Why the read ended early; what was read until then is in the report.
     pub stopped: Option<String>,
+    /// What is missing is only what TMOP never reads or could not judge yet.
+    pub by_design: bool,
+    /// What the source looked at, in its own words.
+    pub scope: Option<String>,
     pub days: u32,
 }
 
@@ -266,7 +289,7 @@ impl Report {
             if r.state == SourceState::Readable {
                 findings.extend(group(r.source, r.observations));
             }
-            sources.push(SourceStatus { source: r.source, state: r.state, examined: r.examined, skipped: r.skipped, capped: r.capped, unjudged: r.unjudged, stopped: r.stopped, days: r.days });
+            sources.push(SourceStatus { source: r.source, state: r.state, examined: r.examined, skipped: r.skipped, capped: r.capped, unjudged: r.unjudged, stopped: r.stopped, by_design: r.by_design, scope: r.scope, days: r.days });
         }
         order(&mut findings);
         Self { findings, sources, read_at }
@@ -364,6 +387,63 @@ pub fn quoted(name: &str) -> String {
     format!("\u{201c}{}\u{201d}", shorten(&plain, MAX_NAME))
 }
 
+/// How long a source that asks devices or drives may take.
+pub const TIME_LIMIT: Duration = Duration::from_secs(10);
+
+/// A source that may hang (a drive or a driver that does not answer), read on a thread of its own
+/// with a time limit (rule 57).
+pub struct Timed<S> {
+    source: Arc<S>,
+    limit: Duration,
+    /// A read of this source is still running. Static, because the sources are made anew per read.
+    running: &'static AtomicBool,
+}
+
+impl<S: Source + Sync + 'static> Timed<S> {
+    pub fn new(source: S, running: &'static AtomicBool) -> Self {
+        Self { source: Arc::new(source), limit: TIME_LIMIT, running }
+    }
+}
+
+/// Clears the flag when the read ends, also by a panic.
+struct Running(&'static AtomicBool);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl<S: Source + Sync + 'static> Source for Timed<S> {
+    fn id(&self) -> SourceId {
+        self.source.id()
+    }
+
+    fn read(&self, now: i64) -> SourceReport {
+        let not = |why: String| SourceReport::without(self.source.id(), SourceState::NotReadable(why), 0);
+        if self.running.swap(true, Ordering::AcqRel) {
+            return not("still no answer to an earlier read, so it was not asked again".into());
+        }
+        let running = Running(self.running);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let source = self.source.clone();
+        let spawned = std::thread::Builder::new().name("tmop-finding-source".into()).spawn(move || {
+            let r = source.read(now);
+            // Before the answer, so a read right after it is not refused.
+            drop(running);
+            let _ = tx.send(r);
+        });
+        if let Err(e) = spawned {
+            return not(format!("could not start a thread: {e}"));
+        }
+        match rx.recv_timeout(self.limit) {
+            Ok(r) => r,
+            Err(RecvTimeoutError::Timeout) => not(format!("did not answer in {} s", self.limit.as_secs())),
+            Err(RecvTimeoutError::Disconnected) => not("the read failed".into()),
+        }
+    }
+}
+
 /// Runs each source and builds the report. Meant for a worker thread.
 pub fn collect(sources: &[Box<dyn Source>], now: i64) -> Report {
     Report::build(sources.iter().map(|s| s.read(now)).collect(), now)
@@ -372,9 +452,11 @@ pub fn collect(sources: &[Box<dyn Source>], now: i64) -> Report {
 /// The sources TMOP reads on this system.
 pub fn default_sources() -> Vec<Box<dyn Source>> {
     let mut all = eventlog::sources();
-    all.push(Box::new(devices::Devices));
+    static DEVICES: AtomicBool = AtomicBool::new(false);
+    static DRIVES: AtomicBool = AtomicBool::new(false);
+    all.push(Box::new(Timed::new(devices::Devices, &DEVICES)));
     all.push(Box::new(cpulimit::CpuLimit));
-    all.push(Box::new(drives::DriveHealth));
+    all.push(Box::new(Timed::new(drives::DriveHealth, &DRIVES)));
     all
 }
 
@@ -398,7 +480,7 @@ pub fn group(source: SourceId, observations: Vec<Observation>) -> Vec<Finding> {
         match groups.get_mut(&key) {
             Some((_, detail, f)) => add_to(f, detail, o, severity),
             None => {
-                let f = Finding { rule: o.rule.id, testing_rule: o.rule.testing_rule, severity, source, subject: o.subject, first: o.time, last: o.time, count: 1, text: String::new(), data: o.data, user_folders: Vec::new(), forgeable: o.forgeable, at_next_start: o.rule.at_next_start };
+                let f = Finding { rule: o.rule.id, testing_rule: o.rule.testing_rule, severity, source, subject: o.subject, first: o.time, last: o.time, count: 1, text: String::new(), data: o.data, user_folders: Vec::new(), forgeable: o.forgeable, at_next_start: o.rule.at_next_start, is_state: o.rule.is_state };
                 groups.insert(key, (o.rule, o.detail, f));
             }
         }
@@ -408,7 +490,7 @@ pub fn group(source: SourceId, observations: Vec<Observation>) -> Vec<Finding> {
         .map(|(rule, detail, mut f)| {
             f.text = rule.text(&f.subject, f.count);
             if let Some(d) = detail {
-                f.text = format!("{}: {d}", f.text);
+                f.text = format!("{}{d}", f.text);
             }
             f.user_folders = privacy::user_folders([f.text.as_str(), f.subject.as_str()].into_iter().chain(f.data.iter().flat_map(|(k, v)| [k.as_str(), v.as_str()])));
             f
@@ -454,9 +536,9 @@ pub fn times(n: u32) -> String {
 mod tests {
     use super::*;
 
-    static DISK: Rule = Rule { id: "F-a-disk", testing_rule: 57, severity: Severity::Error, at_next_start: false, describe: |s, n| format!("{s} failed {}", times(n)) };
-    static NOTE: Rule = Rule { id: "F-b-note", testing_rule: 57, severity: Severity::Info, at_next_start: false, describe: |_, n| counted(u64::from(n), "note", "notes") };
-    static CRASH: Rule = Rule { id: "F-c-crash", testing_rule: 57, severity: Severity::Critical, at_next_start: false, describe: |_, n| format!("crashed {}", times(n)) };
+    static DISK: Rule = Rule { id: "F-a-disk", testing_rule: 57, severity: Severity::Error, at_next_start: false, is_state: false, describe: |s, n| format!("{s} failed {}", times(n)) };
+    static NOTE: Rule = Rule { id: "F-b-note", testing_rule: 57, severity: Severity::Info, at_next_start: false, is_state: false, describe: |_, n| counted(u64::from(n), "note", "notes") };
+    static CRASH: Rule = Rule { id: "F-c-crash", testing_rule: 57, severity: Severity::Critical, at_next_start: false, is_state: false, describe: |_, n| format!("crashed {}", times(n)) };
     const SRC: SourceId = SourceId { id: "test/one", name: "Test one" };
     const SRC2: SourceId = SourceId { id: "test/two", name: "Test two" };
 
@@ -465,7 +547,7 @@ mod tests {
     }
 
     fn readable(source: SourceId, observations: Vec<Observation>) -> SourceReport {
-        SourceReport { source, state: SourceState::Readable, observations, examined: 0, skipped: 0, capped: false, unjudged: 0, stopped: None, days: 7 }
+        SourceReport { source, state: SourceState::Readable, observations, examined: 0, skipped: 0, capped: false, unjudged: 0, stopped: None, by_design: false, scope: None, days: 7 }
     }
 
     #[test]
@@ -546,9 +628,9 @@ mod tests {
     #[test]
     fn the_text_ends_with_the_latest_detail_in_any_order() {
         let mut a = obs(&DISK, "d", 5);
-        a.detail = Some("80 % used".into());
+        a.detail = Some(": 80 % used".into());
         let mut b = obs(&DISK, "d", 9);
-        b.detail = Some("92 % used".into());
+        b.detail = Some(": 92 % used".into());
         for v in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
             let f = group(SRC, v);
             assert_eq!(f.len(), 1, "the detail does not split a finding");
@@ -664,6 +746,81 @@ mod tests {
         assert_eq!(r.findings.len(), 1);
         assert_eq!(r.findings[0].last, 77);
         assert_eq!(r.sources.len(), 2);
+    }
+
+    /// The list the page reads: every source is in it, once, in this order.
+    #[test]
+    fn the_default_sources_are_all_there() {
+        let ids: Vec<&str> = default_sources().iter().map(|s| s.id().id).collect();
+        assert_eq!(ids, ["windows-event-log/system", "windows-event-log/application", "windows-devices", "cpu-limit", "drive-health"]);
+        assert_eq!(TIME_LIMIT, Duration::from_secs(10));
+    }
+
+    /// A source that hangs is not readable, the next one is read, and no second thread is started
+    /// while it hangs. Once it has answered, it is asked again.
+    #[test]
+    fn a_hanging_source_does_not_hold_up_the_others() {
+        use std::sync::atomic::AtomicU32;
+        use std::sync::Mutex;
+        struct Hangs(Mutex<std::sync::mpsc::Receiver<()>>, Arc<AtomicU32>);
+        impl Source for Hangs {
+            fn id(&self) -> SourceId {
+                SRC
+            }
+            fn read(&self, _: i64) -> SourceReport {
+                self.1.fetch_add(1, Ordering::SeqCst);
+                // Not for ever, so that a read without the time limit fails here and does not hang.
+                let _ = self.0.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                readable(SRC, vec![])
+            }
+        }
+        struct Fine;
+        impl Source for Fine {
+            fn id(&self) -> SourceId {
+                SRC2
+            }
+            fn read(&self, now: i64) -> SourceReport {
+                readable(SRC2, vec![obs(&DISK, "d", now)])
+            }
+        }
+        static HANG: AtomicBool = AtomicBool::new(false);
+        static FINE: AtomicBool = AtomicBool::new(false);
+        let (release, wait) = std::sync::mpsc::channel();
+        let asked = Arc::new(AtomicU32::new(0));
+        let hangs = Timed { limit: Duration::from_millis(20), ..Timed::new(Hangs(Mutex::new(wait), asked.clone()), &HANG) };
+        let sources: Vec<Box<dyn Source>> = vec![Box::new(hangs), Box::new(Timed::new(Fine, &FINE))];
+        let r = collect(&sources, 7);
+        assert_eq!(r.sources[0].state, SourceState::NotReadable("did not answer in 0 s".into()));
+        assert_eq!((r.sources[1].state.clone(), r.findings.len()), (SourceState::Readable, 1));
+        let r = collect(&sources, 8);
+        assert_eq!(r.sources[0].state, SourceState::NotReadable("still no answer to an earlier read, so it was not asked again".into()));
+        assert_eq!(r.sources[1].state, SourceState::Readable);
+        assert!(asked.load(Ordering::SeqCst) <= 1, "one thread at most");
+        drop(release);
+        let began = std::time::Instant::now();
+        while HANG.load(Ordering::Acquire) {
+            assert!(began.elapsed() < Duration::from_secs(60), "the read never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let again = Timed { source: Arc::new(Fine), limit: Duration::from_secs(60), running: &HANG };
+        assert_eq!(again.read(9).state, SourceState::Readable, "asked again");
+    }
+
+    #[test]
+    fn a_source_that_panics_is_not_readable() {
+        struct Panics;
+        impl Source for Panics {
+            fn id(&self) -> SourceId {
+                SRC
+            }
+            fn read(&self, _: i64) -> SourceReport {
+                panic!("made up")
+            }
+        }
+        static P: AtomicBool = AtomicBool::new(false);
+        let t = Timed { limit: Duration::from_secs(60), ..Timed::new(Panics, &P) };
+        assert_eq!(t.read(1).state, SourceState::NotReadable("the read failed".into()));
+        assert!(!P.load(Ordering::Acquire));
     }
 
     #[test]

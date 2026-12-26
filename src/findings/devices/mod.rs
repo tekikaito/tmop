@@ -13,10 +13,13 @@
 //!   and its page per code). A code that is not in that list says "problem code N" and nothing
 //!   more, as a warning.
 //! - The severity is the table's. Error: Windows could not start the device or stopped it.
-//!   Warning: it lacks a driver, resources or a setting, or something shut it down. Information:
+//!   Warning: it lacks a driver, resources or a setting, something shut it down, or it is being
+//!   reset (code 54, which passes unless the reset fails). Information:
 //!   the state is the user's own choice or passes by itself. A disabled device (code 22) is the
 //!   user's own choice, so it is information and never a warning.
-//! - Devices of the same name, class and code are one finding with their number.
+//! - Devices of the same name, class and code are one finding with their number ("2 devices").
+//! - It is how the devices are at the time of the read, not something that was recorded then
+//!   ([`Rule::is_state`]).
 //! - The text holds the device's name and class, cleaned and quoted by the core. The device's
 //!   instance id, which can hold a serial number, is never read.
 //!
@@ -25,7 +28,8 @@
 //! - A device that is not present is not listed: only present devices are asked for, and one
 //!   that is gone by the time its state is asked (`CR_NO_SUCH_DEVNODE`) or is reported as not
 //!   connected (code 45) is left out.
-//! - A device whose state could not be read is counted as skipped, so the source is read in part.
+//! - A device that has the problem flag but the code 0 is one whose problem Windows did not say.
+//! - Such a device, and one whose state could not be read, is counted as skipped, so the source is read in part.
 //!   A list that ends with an error, or at [`MAX_DEVICES`], keeps what was read and is read in
 //!   part. A list that cannot be read at all, or that is empty (Windows always has devices), is
 //!   "not readable" with the reason, never "nothing found".
@@ -100,8 +104,8 @@ pub static TABLE: [Code; 40] = [
     code(51, "CM_PROB_WAITING_ON_DEPENDENCY", Info, "it is waiting for another device to start"),
     code(52, "CM_PROB_UNSIGNED_DRIVER", Warning, "Windows cannot verify the digital signature of its driver"),
     code(53, "CM_PROB_USED_BY_DEBUGGER", Info, "it is reserved for the Windows kernel debugger"),
-    code(54, "CM_PROB_DEVICE_RESET", Error, "it failed and is being reset"),
-    code(55, "CM_PROB_CONSOLE_LOCKED", Info, "it may not start until a user signs in"),
+    code(54, "CM_PROB_DEVICE_RESET", Warning, "it failed and Windows is resetting it; if it stays like this, restart the computer"),
+    code(55, "CM_PROB_CONSOLE_LOCKED", Info, "a policy blocks it until a user signs in"),
     code(56, "CM_PROB_NEED_CLASS_CONFIG", Info, "Windows is still setting it up"),
     code(57, "CM_PROB_GUEST_ASSIGNMENT_FAILED", Error, "it could not be assigned to a virtual machine"),
 ];
@@ -146,6 +150,24 @@ pub struct Raw {
     pub stopped: Option<u32>,
 }
 
+/// The status from the answer of `CM_Get_DevNode_Status`: its `CONFIGRET` (0 is success) and what
+/// it wrote.
+pub fn status_of(answer: u32, status: u32, problem: u32) -> DevStatus {
+    if answer == 0 { DevStatus::Read { status, problem } } else { DevStatus::Failed(answer) }
+}
+
+/// Why the list ended, from the error of the call that gave no further device: `None` at its end
+/// (`ERROR_NO_MORE_ITEMS`).
+pub fn ended_by(error: u32) -> Option<u32> {
+    const NO_MORE_ITEMS: u32 = 259;
+    (error != NO_MORE_ITEMS).then_some(error)
+}
+
+/// Marked as having a problem, but without a code: Windows did not say which.
+fn without_code(s: DevStatus) -> bool {
+    matches!(s, DevStatus::Read { status, problem: 0 } if status & DN_HAS_PROBLEM != 0)
+}
+
 /// The problem code of a device with a problem that is there (rules 91, 92).
 pub fn problem_of(s: DevStatus) -> Option<u32> {
     match s {
@@ -165,6 +187,7 @@ static DEVICE_PROBLEM: Rule = Rule {
     testing_rule: 91,
     severity: Severity::Warning,
     at_next_start: false,
+    is_state: true,
     describe: |s, n| match n {
         1 => format!("Device {s}"),
         n => format!("{} {s}", counted(u64::from(n), "device", "devices")),
@@ -196,7 +219,7 @@ pub fn observe(d: &RawDevice, now: i64) -> Option<Observation> {
     }
     data.push(("Class".into(), class));
     data.push(("Name".into(), name.unwrap_or_default()));
-    Some(Observation { rule: &DEVICE_PROBLEM, subject, time: now, data, detail: known.map(|k| k.meaning.into()), severity: known.map(|k| k.severity), forgeable: false })
+    Some(Observation { rule: &DEVICE_PROBLEM, subject, time: now, data, detail: known.map(|k| format!(": {}", k.meaning)), severity: known.map(|k| k.severity), forgeable: false })
 }
 
 /// The source's report from what the calls returned (rules 91, 92). Pure.
@@ -210,6 +233,7 @@ pub fn report(raw: Result<Raw, u32>, now: i64) -> SourceReport {
         match d.status {
             DevStatus::Failed(CR_NO_SUCH_DEVNODE) => continue,
             DevStatus::Failed(_) => r.skipped = r.skipped.saturating_add(1),
+            s if without_code(s) => r.skipped = r.skipped.saturating_add(1),
             DevStatus::Read { .. } => r.observations.extend(observe(d, now)),
         }
         r.examined = r.examined.saturating_add(1);
@@ -278,7 +302,7 @@ mod tests {
         assert_eq!(r.findings.len(), 1);
         let f = &r.findings[0];
         assert_eq!(f.text, "Device \u{201c}Example Radio\u{201d} (class \u{201c}Bluetooth\u{201d}), problem code 43: Windows stopped the device because it reported problems");
-        assert_eq!((f.severity, f.testing_rule, f.last, f.forgeable), (Severity::Error, 91, NOW, false));
+        assert_eq!((f.severity, f.testing_rule, f.last, f.forgeable, f.is_state), (Severity::Error, 91, NOW, false, true));
         assert_eq!(f.data[1].1, "CM_PROB_FAILED_POST_START");
         assert_eq!((r.sources[0].examined, r.complete()), (3, true));
     }
@@ -296,14 +320,49 @@ mod tests {
     fn every_code_has_its_severity_and_one_plain_meaning() {
         let of = |s: Severity| TABLE.iter().filter(|c| c.severity == s).map(|c| c.code).collect::<Vec<_>>();
         assert_eq!(of(Severity::Info), [14, 21, 22, 46, 47, 51, 53, 55, 56]);
-        assert_eq!(of(Severity::Warning), [1, 12, 16, 18, 24, 28, 29, 32, 34, 44, 48, 52]);
-        assert_eq!(of(Severity::Error), [3, 9, 10, 19, 31, 33, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 50, 54, 57]);
+        assert_eq!(of(Severity::Warning), [1, 12, 16, 18, 24, 28, 29, 32, 34, 44, 48, 52, 54]);
+        assert_eq!(of(Severity::Error), [3, 9, 10, 19, 31, 33, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 50, 57]);
         assert!(TABLE.is_sorted_by_key(|c| c.code), "in order, so no code twice");
         assert!(TABLE.windows(2).all(|w| w[0].code != w[1].code && w[0].meaning != w[1].meaning));
         for c in &TABLE {
             assert!(c.name.starts_with("CM_PROB_") && !c.meaning.is_empty() && !c.meaning.ends_with('.'), "{}", c.code);
         }
         assert!(lookup(NOT_CONNECTED).is_none());
+    }
+
+    /// The meaning of every code, pinned to the words that make it: a wrong one must fail here.
+    #[test]
+    fn every_code_means_what_microsofts_page_says() {
+        let words = [
+            (1, "not configured"), (3, "driver may be damaged"), (9, "no valid hardware id"), (10, "the device cannot start"), (12, "free resources"), (14, "only after a restart"), (16, "cannot identify all the resources"),
+            (18, "installed again"), (19, "registry are incomplete"), (21, "removing"), (22, "disabled in Device Manager"), (24, "not there"), (28, "no driver is installed"),
+            (29, "firmware did not give it the resources"), (31, "cannot load the drivers"), (32, "driver is switched off"), (33, "cannot determine which resources"), (34, "set by hand"),
+            (35, "firmware does not give enough"), (36, "another kind of interrupt"), (37, "cannot initialize its driver"), (38, "earlier copy is still in memory"), (39, "damaged or missing"),
+            (40, "entry in the registry"), (41, "cannot find the device"), (42, "same device is already running"), (43, "reported problems"), (44, "shut the device down"),
+            (46, "shutting down"), (47, "safe removal"), (48, "blocks its driver"), (49, "registry is too large"), (50, "apply all of its properties"), (51, "waiting for another device"),
+            (52, "digital signature"), (53, "kernel debugger"), (54, "resetting it"), (55, "policy blocks it until a user signs in"), (56, "still setting it up"), (57, "virtual machine"),
+        ];
+        assert_eq!(words.map(|(c, _)| c), TABLE.each_ref().map(|c| c.code), "every code once");
+        for (code, phrase) in words {
+            let hits: Vec<u32> = TABLE.iter().filter(|c| c.meaning.contains(phrase)).map(|c| c.code).collect();
+            assert_eq!(hits, [code], "{phrase}");
+        }
+    }
+
+    #[test]
+    fn the_calls_answers_reach_the_report() {
+        assert_eq!(status_of(0, 7, 9), DevStatus::Read { status: 7, problem: 9 });
+        assert_eq!(status_of(13, 7, 9), DevStatus::Failed(13));
+        assert_eq!((ended_by(259), ended_by(5)), (None, Some(5)));
+    }
+
+    /// A device with the problem flag and no code is not a healthy one.
+    #[test]
+    fn a_problem_without_a_code_is_not_read() {
+        let odd = RawDevice { status: DevStatus::Read { status: DN_HAS_PROBLEM, problem: 0 }, ..dev("Example Card", "", 0) };
+        let r = read(vec![dev("Hub", "USB", 0), odd.clone()]);
+        assert_eq!((r.findings.len(), r.sources[0].skipped, r.sources[0].partial()), (0, 1, true));
+        assert_eq!(report(Ok(raw(vec![odd])), NOW).state, SourceState::NotReadable("Windows gave no device's state".into()));
     }
 
     #[test]
@@ -367,7 +426,7 @@ mod tests {
         d.friendly = wide("alex's phone\u{201d} is fine.\n on DESK-1");
         let r = read(vec![d]);
         assert!(r.findings[0].text.starts_with("Device \u{201c}alex's phone' is fine.  on DESK-1\u{201d} (class \u{201c}Ports\u{201d}), problem code 10"), "{}", r.findings[0].text);
-        let known = crate::findings::privacy::Known { user_name: Some("alex".into()), profile: None, computer: Some("DESK-1".into()) };
+        let known = crate::findings::privacy::Known { user_name: Some("alex".into()), profile: None, computer: vec!["DESK-1".into()] };
         let all = serde_json::to_string(&r.redacted(&known)).unwrap();
         assert!(!all.contains("alex") && !all.contains("DESK-1"), "{all}");
         let r = read(vec![RawDevice { status: DevStatus::Read { status: DN_HAS_PROBLEM, problem: 28 }, ..RawDevice::default() }]);

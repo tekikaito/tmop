@@ -170,12 +170,30 @@ pub struct PlanCaps {
 }
 
 /// The limits from the plan's values: the maximum state and the maximum frequency, each for the two
-/// kinds of cores Windows knows (the second is there on a CPU with two kinds). The lower of the two
-/// counts; a state of 100 % or more and a frequency of 0 are no limit.
+/// kinds of cores Windows knows. On a CPU with one kind (`kinds`) the second value does nothing and
+/// is ignored; with more, or when that is not known, there is a limit only when both values are one,
+/// and the higher counts, so no core is said to be limited that is not. A state of 100 % or more
+/// and a frequency of 0 are no limit.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn caps_of(states: [Option<u32>; 2], freqs: [Option<u32>; 2], on_battery: bool) -> PlanCaps {
-    let least = |v: [Option<u32>; 2], is_limit: fn(u32) -> bool| v.into_iter().flatten().filter(|x| is_limit(*x)).min();
-    PlanCaps { max_state_pct: least(states, |p| p < 100), max_mhz: least(freqs, |f| f > 0), on_battery }
+fn caps_of(states: [Option<u32>; 2], freqs: [Option<u32>; 2], kinds: usize, on_battery: bool) -> PlanCaps {
+    let of_all = |v: [Option<u32>; 2], is_limit: fn(u32) -> bool| {
+        let [first, second] = v.map(|x| x.filter(|x| is_limit(*x)));
+        if kinds == 1 { first } else { first.zip(second).map(|(a, b)| a.max(b)) }
+    };
+    PlanCaps { max_state_pct: of_all(states, |p| p < 100), max_mhz: of_all(freqs, |f| f > 0), on_battery }
+}
+
+/// Of a setting's two values the one for the power source in use.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn in_use<T>(mains: bool, ac: T, dc: T) -> T {
+    if mains { ac } else { dc }
+}
+
+/// The CPU's kinds of cores, read once.
+#[cfg(windows)]
+fn core_kinds() -> usize {
+    static KINDS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *KINDS.get_or_init(|| super::inventory::cpu_details().kinds)
 }
 
 /// The active plan's CPU limits; `None` when the plan, its maximum state or the power source in use
@@ -191,20 +209,16 @@ pub fn plan_caps() -> Option<PlanCaps> {
     let mains = windecode::decode_power_status(&power_status_bytes()?)?.0?;
     let plan = active_scheme()?;
     let value = |setting: &GUID| {
-        let mut v = 0u32;
-        // SAFETY: plain reads into a u32 output.
-        let ok = unsafe {
-            if mains {
-                PowerReadACValueIndex(None, Some(&plan), Some(&SUB_PROCESSOR), Some(setting), &mut v).0 == 0
-            } else {
-                PowerReadDCValueIndex(None, Some(&plan), Some(&SUB_PROCESSOR), Some(setting), &mut v) == 0
-            }
-        };
-        ok.then_some(v)
+        let (mut ac, mut dc) = (0u32, 0u32);
+        // SAFETY: plain reads into u32 outputs.
+        let ac_ok = unsafe { PowerReadACValueIndex(None, Some(&plan), Some(&SUB_PROCESSOR), Some(setting), &mut ac) }.0 == 0;
+        // SAFETY: as above.
+        let dc_ok = unsafe { PowerReadDCValueIndex(None, Some(&plan), Some(&SUB_PROCESSOR), Some(setting), &mut dc) } == 0;
+        in_use(mains, ac_ok.then_some(ac), dc_ok.then_some(dc))
     };
     let states = STATES.each_ref().map(value);
     states[0]?;
-    Some(caps_of(states, FREQS.each_ref().map(value), !mains))
+    Some(caps_of(states, FREQS.each_ref().map(value), core_kinds(), !mains))
 }
 
 #[cfg(not(windows))]
@@ -413,10 +427,20 @@ mod tests {
 
     #[test]
     fn plan_limits_are_the_lower_of_the_two_and_only_real_ones() {
-        assert_eq!(caps_of([Some(100), Some(100)], [Some(0), Some(0)], false), PlanCaps::default());
-        assert_eq!(caps_of([Some(99), None], [Some(0), None], true), PlanCaps { max_state_pct: Some(99), max_mhz: None, on_battery: true });
-        assert_eq!(caps_of([Some(100), Some(60)], [Some(2400), Some(1800)], false), PlanCaps { max_state_pct: Some(60), max_mhz: Some(1800), on_battery: false });
-        assert_eq!(caps_of([None, None], [None, None], false), PlanCaps::default());
+        let caps = |max_state_pct, max_mhz| PlanCaps { max_state_pct, max_mhz, on_battery: false };
+        assert_eq!(caps_of([Some(100), Some(100)], [Some(0), Some(0)], 1, false), PlanCaps::default());
+        assert_eq!(caps_of([Some(99), None], [Some(0), None], 1, true), PlanCaps { max_state_pct: Some(99), max_mhz: None, on_battery: true });
+        assert_eq!(caps_of([None, None], [None, None], 2, false), PlanCaps::default());
+        // One kind of core: the value for the second kind does nothing.
+        assert_eq!(caps_of([Some(100), Some(60)], [Some(0), Some(1800)], 1, false), caps(None, None));
+        assert_eq!(caps_of([Some(70), Some(60)], [Some(2400), Some(1800)], 1, false), caps(Some(70), Some(2400)));
+        // Two kinds: a limit on one of them only is none, else the higher one counts.
+        for kinds in [0, 2, 3] {
+            assert_eq!(caps_of([Some(100), Some(60)], [Some(2400), Some(0)], kinds, false), caps(None, None));
+            assert_eq!(caps_of([Some(50), Some(100)], [None, Some(1800)], kinds, false), caps(None, None));
+            assert_eq!(caps_of([Some(50), Some(60)], [Some(2400), Some(1800)], kinds, false), caps(Some(60), Some(2400)));
+        }
+        assert_eq!((in_use(true, 1, 2), in_use(false, 1, 2)), (1, 2));
     }
 
     /// The real plan answers; only its limits are looked at, nothing is changed.

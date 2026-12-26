@@ -283,6 +283,8 @@ pub struct CpuDetails {
     pub sockets: usize,
     pub cores: usize,
     pub logical: usize,
+    /// How many kinds of cores (efficiency classes) there are; 0 when not known.
+    pub kinds: usize,
     /// All L1 / L2 / L3 caches, per level ([`CacheSize`]).
     pub l1: CacheSize,
     pub l2: CacheSize,
@@ -306,6 +308,7 @@ pub fn parse_topology(buf: &[u8]) -> CpuDetails {
     // Per level 1-3: (records, bytes added up); and whether any cache record (any level) came.
     let mut caches = [(0usize, 0u64); 3];
     let mut any_cache = false;
+    let mut classes = std::collections::BTreeSet::new();
     let mut off = 0usize;
     while off + 8 <= buf.len() {
         let rel = u32::from_ne_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4]));
@@ -318,6 +321,7 @@ pub fn parse_topology(buf: &[u8]) -> CpuDetails {
                 d.cores += 1;
                 // PROCESSOR_RELATIONSHIP: Flags, EfficiencyClass, Reserved[20], GroupCount, GroupMask[]
                 if off + 8 + 24 + 16 <= buf.len() {
+                    classes.insert(buf[off + 9]);
                     let group_count = u16::from_ne_bytes([buf[off + 8 + 22], buf[off + 8 + 23]]) as usize;
                     for g in 0..group_count {
                         let m = off + 8 + 24 + g * 16;
@@ -343,6 +347,8 @@ pub fn parse_topology(buf: &[u8]) -> CpuDetails {
         }
         off += size;
     }
+    // A list that breaks off may lack a kind.
+    d.kinds = if off == buf.len() { classes.len() } else { 0 };
     let answered = off == buf.len() && any_cache;
     [d.l1, d.l2, d.l3] = caches.map(|(n, bytes)| CacheSize::of(n, Some(bytes), answered));
     d
@@ -538,6 +544,23 @@ mod tests {
         // Every level listed: each is the sum of its records.
         let d = parse_topology(&topology(&[(1, 32 << 10), (1, 32 << 10), (2, 1 << 20), (3, 16 << 20)]));
         assert_eq!((d.l1, d.l2, d.l3), (CacheSize::Bytes(64 << 10), CacheSize::Bytes(1 << 20), CacheSize::Bytes(16 << 20)));
+    }
+
+    /// The kinds of cores are the different efficiency classes, and unknown from a cut list (#337).
+    #[test]
+    fn topology_counts_the_kinds_of_cores() {
+        let core = |class: u8| {
+            let mut r = core_record();
+            r[9] = class;
+            r
+        };
+        let mut buf = [core(0), core(0)].concat();
+        assert_eq!(parse_topology(&buf).kinds, 1);
+        buf.extend(core(1));
+        assert_eq!(parse_topology(&buf).kinds, 2);
+        buf.extend([0; 10]);
+        assert_eq!(parse_topology(&buf).kinds, 0);
+        assert_eq!(parse_topology(&[]).kinds, 0);
     }
 
     /// The three states per level from the topology call (#313).

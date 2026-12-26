@@ -370,7 +370,6 @@ pub mod hwmon {
 #[cfg(windows)]
 pub mod win {
     use super::{decode_descriptor, DriveTemp};
-    use windows::Win32::Foundation::WIN32_ERROR;
     use windows::Win32::System::Ioctl::{StorageDeviceSeekPenaltyProperty, StorageDeviceTemperatureProperty, DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_PROPERTY_ID, STORAGE_PROPERTY_QUERY};
     use windows::Win32::System::IO::DeviceIoControl;
 
@@ -386,7 +385,7 @@ pub mod win {
     /// bytes of `buf` the answer took, or the Windows error code. The device is opened without read
     /// or write access, which a standard user may do and these queries need.
     pub(crate) fn ask(disk: u32, input: &[u8], buf: &mut [u64]) -> Result<usize, u32> {
-        let code = |e: windows::core::Error| WIN32_ERROR::from_error(&e).map_or(e.code().0 as u32, |w| w.0);
+        let code = |e: windows::core::Error| crate::pro::winutil::win32_code(&e);
         let h = super::super::imp::try_open_device(&format!(r"\\.\PhysicalDrive{disk}")).map_err(code)?;
         let mut ret = 0u32;
         // SAFETY: the input is readable and the output buffer writable for the sizes given.
