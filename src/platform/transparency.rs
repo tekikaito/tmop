@@ -681,6 +681,7 @@ fn x11_argb_visual() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testenv::TempDir;
 
     fn facts(display: Display, gl_config_transparent: bool) -> Facts {
         Facts { display, gl_config_transparent, software_gl: false, forced: None }
@@ -786,12 +787,12 @@ mod tests {
         assert_eq!(start(false, None, false, true), Start::Opaque, "nothing to switch off: nothing saved");
     }
 
-    /// A folder of its own for a test's settings file and marker.
-    fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tmop-bg-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.join("settings.json")
+    /// A folder of its own for a test's settings file and marker: the guard that removes it,
+    /// and the path of the settings file.
+    fn temp(name: &str) -> (TempDir, PathBuf) {
+        let dir = TempDir::new(&format!("bg-{name}"));
+        let path = dir.join("settings.json");
+        (dir, path)
     }
 
     fn on(opacity: u32) -> Settings {
@@ -807,7 +808,7 @@ mod tests {
 
     #[test]
     fn a_transparent_start_writes_the_marker_first() {
-        let path = temp("write");
+        let (_tmp, path) = temp("write");
         let mut s = on(60);
         assert_eq!(prepare_start(Os::Linux, &mut s, false, || None, &path), (Start::Transparent, None));
         assert!(marker_path(&path).exists());
@@ -826,7 +827,7 @@ mod tests {
     #[test]
     fn no_marker_no_transparent_start() {
         // The settings "folder" is a file: the marker cannot be written next to it.
-        let dir = temp("nowrite");
+        let (_tmp, dir) = temp("nowrite");
         std::fs::write(&dir, b"x").unwrap();
         let path = dir.join("settings.json");
         let mut s = on(60);
@@ -836,7 +837,7 @@ mod tests {
 
     #[test]
     fn the_session_is_asked_only_when_wanted() {
-        let path = temp("probe");
+        let (_tmp, path) = temp("probe");
         let mut s = on(100);
         let (st, b) = prepare_start(Os::Linux, &mut s, false, || panic!("probed at 100 %"), &path);
         assert_eq!((st, b), (Start::Opaque, None));
@@ -849,7 +850,7 @@ mod tests {
     #[test]
     fn a_left_marker_is_saved_off_then_removed() {
         for os in [Os::Windows, Os::Linux, Os::MacOs] {
-            let path = temp(&format!("recover-{os:?}"));
+            let (_tmp, path) = temp(&format!("recover-{os:?}"));
             write_marker(&marker_path(&path)).unwrap();
             let mut s = on(60);
             assert_eq!(prepare_start(os, &mut s, false, || None, &path), (Start::Recovered, None));
@@ -863,7 +864,7 @@ mod tests {
 
     #[test]
     fn a_marker_stays_while_the_switch_off_cannot_be_saved() {
-        let path = temp("readonly");
+        let (_tmp, path) = temp("readonly");
         write_marker(&marker_path(&path)).unwrap();
         let mut s = Settings { read_only: true, ..on(60) };
         assert_eq!(prepare_start(Os::Linux, &mut s, false, || None, &path).0, Start::Recovered);
@@ -873,7 +874,7 @@ mod tests {
 
     #[test]
     fn opaque_start_saves_the_option_off_without_the_failure_note() {
-        let path = temp("optout");
+        let (_tmp, path) = temp("optout");
         let mut s = on(45);
         assert_eq!(prepare_start(Os::Windows, &mut s, true, || None, &path), (Start::OptedOut, None));
         let a = saved(&path);
@@ -888,7 +889,7 @@ mod tests {
     #[test]
     fn after_a_run_the_marker_goes() {
         // A clean close before the first frame: not a failure, nothing switched off.
-        let path = temp("closed");
+        let (_tmp, path) = temp("closed");
         write_marker(&marker_path(&path)).unwrap();
         let mut s = on(60);
         finish_attempt(after_run(true, false, Outcome::Closed), false, Os::Linux, &mut s, &path);
@@ -916,7 +917,7 @@ mod tests {
     #[test]
     fn the_marker_goes_after_the_first_painted_frame() {
         assert!(!drawn_after(0) && !drawn_after(1) && drawn_after(2));
-        let path = temp("confirm");
+        let (_tmp, path) = temp("confirm");
         write_marker(&marker_path(&path)).unwrap();
         let mut c = Confirm::new(true);
         assert!(!c.pass(Pass::Unpainted, &path), "minimized: nothing painted");
@@ -946,7 +947,7 @@ mod tests {
         assert_eq!(pass_kind(true, true, false), Pass::Unpainted);
         assert_eq!(pass_kind(false, false, true), Pass::Painted);
         assert_eq!(pass_kind(false, false, false), Pass::Unpainted, "logic of a shown window: ui counts");
-        let path = temp("hidden");
+        let (_tmp, path) = temp("hidden");
         write_marker(&marker_path(&path)).unwrap();
         let mut c = Confirm::new(true);
         assert!(!c.pass(pass_kind(false, true, false), &path));
@@ -996,10 +997,10 @@ mod tests {
         assert_eq!(with_marker_check(None, true), None);
         assert_eq!(with_marker_check(None, false), Some(Blocked::CannotSave));
         assert_eq!(with_marker_check(Some(Blocked::NoCompositor), false), Some(Blocked::NoCompositor));
-        let path = temp("writable");
+        let (_tmp, path) = temp("writable");
         assert!(folder_writable(&path));
         assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 0, "the probe file is removed");
-        let file = temp("notafolder");
+        let (_tmp, file) = temp("notafolder");
         std::fs::write(&file, b"x").unwrap();
         assert!(!folder_writable(&file.join("settings.json")));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());

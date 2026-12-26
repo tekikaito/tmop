@@ -729,7 +729,8 @@ mod tests {
 
     #[test]
     fn records_to_folder_and_tracks_events() {
-        let dir = std::env::temp_dir().join(format!("tmop-rec-test-{}", std::process::id()));
+        let tmp = crate::testenv::TempDir::new("rec-test");
+        let dir = tmp.join("recordings");
         let mut rec = Recorder { dir: dir.clone(), ..Default::default() };
         rec.on_sample(&snap(1, 5.0), &[row(10, "a.exe", 1.0)]);
         let path = rec.start(None).unwrap();
@@ -747,7 +748,6 @@ mod tests {
         let flight = rec.save_flight().unwrap();
         assert_eq!(load(&flight).unwrap().len(), 3);
         assert!(list(&dir).len() >= 2);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// After a gap without samples the timeline starts over with a note, instead of listing
@@ -769,12 +769,12 @@ mod tests {
 
     #[test]
     fn time_limit_stops_recording() {
-        let dir = std::env::temp_dir().join(format!("tmop-rec-limit-{}", std::process::id()));
+        let tmp = crate::testenv::TempDir::new("rec-limit");
+        let dir = tmp.join("recordings");
         let mut rec = Recorder { dir: dir.clone(), ..Default::default() };
         rec.start(Some(Duration::from_millis(1))).unwrap();
         std::thread::sleep(Duration::from_millis(5));
         rec.on_sample(&snap(1, 1.0), &[]);
         assert!(!rec.is_recording());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
