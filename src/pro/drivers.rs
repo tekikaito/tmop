@@ -35,6 +35,8 @@ pub struct Service {
     pub kind: String,
     pub pid: u32,
     pub path: String,
+    /// Windows: its configuration could not be read, so `path` is not known (not "has none").
+    pub unread: bool,
     pub company: String,
     pub version: String,
     pub description: String,
@@ -260,6 +262,7 @@ pub fn read(kind: Kind) -> Result<Vec<Service>, String> {
             start: "Unknown".into(),
             kind: kind_name(it.service_type).into(),
             pid: it.pid,
+            unread: true,
             control: if kind == Kind::Services { control::Control::Scm { accepted: it.controls_accepted } } else { control::Control::None },
             ..Default::default()
         };
@@ -278,6 +281,7 @@ pub fn read(kind: Kind) -> Result<Vec<Service>, String> {
                 windecode::decode_service_config(&cfg_bytes, cfg_buf.as_ptr() as usize)
             });
             if let Some((start, raw)) = config.flatten() {
+                svc.unread = false;
                 svc.start = start_name(start).into();
                 svc.path = if raw.is_empty() && kind == Kind::Drivers {
                     format!(r"{}\System32\drivers\{name}.sys", crate::platform::system_root())
@@ -298,6 +302,21 @@ pub fn read(kind: Kind) -> Result<Vec<Service>, String> {
     }
     sort(&mut out);
     Ok(out)
+}
+
+/// The `ImagePath` of service `name` in the registry, for one the Service Control Manager does not
+/// describe to this account.
+pub fn registry_image(name: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use super::winutil::{Key, View};
+        Key::open(windows::Win32::System::Registry::HKEY_LOCAL_MACHINE, &format!(r"SYSTEM\CurrentControlSet\Services\{name}"), View::Default)?.string("ImagePath")
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        None
+    }
 }
 
 #[cfg(target_os = "linux")]

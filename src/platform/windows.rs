@@ -61,6 +61,22 @@ pub fn hostname() -> Option<String> {
     ["COMPUTERNAME", "HOSTNAME"].iter().find_map(|n| std::env::var(n).ok().filter(|v| !v.trim().is_empty()))
 }
 
+/// The computer's DNS host name and its full DNS name (names that cannot be read are left out).
+pub(super) fn dns_names() -> Vec<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::System::SystemInformation::{ComputerNamePhysicalDnsFullyQualified, ComputerNamePhysicalDnsHostname, GetComputerNameExW};
+    [ComputerNamePhysicalDnsHostname, ComputerNamePhysicalDnsFullyQualified]
+        .into_iter()
+        .filter_map(|kind| {
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            // SAFETY: the buffer is writable for `len` characters; `len` becomes the name's length.
+            unsafe { GetComputerNameExW(kind, Some(PWSTR(buf.as_mut_ptr())), &mut len) }.ok()?;
+            Some(String::from_utf16_lossy(buf.get(..len as usize)?)).filter(|n| !n.trim().is_empty())
+        })
+        .collect()
+}
+
 /// True when the process runs elevated (administrator token).
 pub fn is_elevated() -> bool {
     // SAFETY: no arguments.

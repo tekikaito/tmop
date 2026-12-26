@@ -281,8 +281,9 @@ pub fn ext_of(name: &str) -> String {
     name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).filter(|e| e.len() <= 8).unwrap_or_else(|| "(none)".into())
 }
 
-/// One file of the scan. 24 bytes; the name lives in `Tree::names`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One file of the scan. 32 bytes (the last-access day uses what was padding); the name lives
+/// in `Tree::names`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FileRec {
     pub size: u64,
     /// Modified time as FILETIME ticks; 0 = unknown/bogus.
@@ -291,13 +292,30 @@ pub struct FileRec {
     pub dir: u32,
     /// Byte offset of the UTF-8 name in `Tree::names`.
     pub name_off: u32,
+    /// Last access as a day number (see [`access_day`]); 0 = no reading. The system may not keep
+    /// it up to date (Windows often does not), so it can only show that a file *was* used.
+    pub atime: u32,
     pub name_len: u16,
     pub flags: u8,
+}
+
+/// Day number of FILETIME `ticks` for [`FileRec::atime`]: days since 1970-01-01, plus one, so 0
+/// stays "no reading". 0 for 0, anything before 1970 and anything past the range.
+pub fn access_day(ticks: u64) -> u32 {
+    const DAY_TICKS: u64 = 86_400 * 10_000_000;
+    match ticks.checked_sub(UNIX_TICKS) {
+        Some(t) if t > 0 => u32::try_from(t / DAY_TICKS + 1).unwrap_or(0),
+        _ => 0,
+    }
 }
 
 impl FileRec {
     pub fn modified(&self) -> Option<std::time::SystemTime> {
         filetime_to_system(self.mtime)
+    }
+    /// Start of the day of the last access the system recorded, `None` for no reading.
+    pub fn accessed(&self) -> Option<std::time::SystemTime> {
+        (self.atime > 0).then(|| std::time::UNIX_EPOCH + Duration::from_secs(u64::from(self.atime - 1) * 86_400))
     }
     pub fn hidden(&self) -> bool {
         self.flags & F_HIDDEN != 0
@@ -835,7 +853,7 @@ mod tests {
         let mut files = Vec::new();
         for (dir, name, size) in [(0u32, "r.txt", 1u64), (1, "a.bin", 10), (2, "b.bin", 100), (2, "c.txt", 1000)] {
             let (o, l) = names.push(name);
-            files.push(FileRec { size, mtime: 0, dir, name_off: o, name_len: l, flags: 0 });
+            files.push(FileRec { size, dir, name_off: o, name_len: l, ..Default::default() });
         }
         let mk = |name: &str, parent: u32, size: u64, own: u64, files: u64, children: Vec<u32>| Node { name: name.into(), parent, size, own, files, children, ..Default::default() };
         let nodes = vec![mk("r", NO_PARENT, 1111, 1, 4, vec![1]), mk("a", 0, 1110, 10, 3, vec![2]), mk("b", 1, 1100, 1100, 2, vec![])];
@@ -944,6 +962,7 @@ mod tests {
         assert_eq!(tree.files.len(), 4, "every file is recorded");
         let now = std::time::SystemTime::now();
         for f in &tree.files {
+            assert!(f.accessed().is_some(), "every file system here keeps a last-access stamp");
             let m = f.modified().expect("modified time");
             assert!(now.duration_since(m).unwrap_or_default() < Duration::from_secs(3600));
             assert!(!tree.file_name(f).is_empty());
@@ -968,6 +987,19 @@ mod tests {
     #[test]
     fn compact_record_size() {
         assert!(std::mem::size_of::<FileRec>() <= 32);
+    }
+
+    /// The last-access day: 0 is no reading, never a day; it reads back as the start of its day.
+    #[test]
+    fn access_day_round_trip() {
+        assert_eq!(access_day(0), 0);
+        assert_eq!(access_day(UNIX_TICKS), 0, "1970-01-01 00:00 exactly is a bogus stamp");
+        assert_eq!(access_day(UNIX_TICKS - 1), 0, "before 1970");
+        assert!(access_day(u64::MAX) > 0, "the largest stamp still fits (no overflow, no panic)");
+        let t = 1_700_000_000u64; // 2023-11-14 22:13:20 UTC
+        let rec = FileRec { atime: access_day(t * 10_000_000 + UNIX_TICKS), ..Default::default() };
+        assert_eq!(rec.accessed(), Some(std::time::UNIX_EPOCH + Duration::from_secs(t / 86_400 * 86_400)));
+        assert_eq!(FileRec::default().accessed(), None);
     }
 
     #[test]

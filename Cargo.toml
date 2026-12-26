@@ -1,6 +1,6 @@
 [package]
 name = "tmop"
-version = "0.26.0"
+version = "0.26.1"
 edition = "2021"
 description = "TMOP (Task Manager OverPowered): a skinnable system monitor for Windows, Linux and macOS in Rust, compatible with TMOG skins and settings"
 publish = false
@@ -54,6 +54,7 @@ version = "0.101.0"
 features = [
     "Win32_Foundation",
     "Win32_System_SystemInformation",
+    "Win32_System_WindowsProgramming",
     "Win32_System_Threading",
     "Win32_System_Time",
     "Win32_System_Performance",
@@ -88,6 +89,10 @@ features = [
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Kernel",
     "Win32_System_Diagnostics_Etw",
+    # EvtQuery, EvtNext, EvtRender: the Event Log source of the findings (#336).
+    "Win32_System_EventLog",
+    # NVME_HEALTH_INFO_LOG, whose layout a test compares with the drive health decoder (#337).
+    "Win32_Storage_Nvme",
     "Win32_Networking_WinHttp",
     "Win32_Security_Authorization",
     "Win32_System_Environment",

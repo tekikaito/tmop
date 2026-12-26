@@ -316,10 +316,19 @@ struct DiskIoctl {
 
 /// Opens a device without read or write access: the queries here need none, nor administrator.
 pub(super) fn open_device(path: &str) -> Option<windows::Win32::Foundation::HANDLE> {
+    try_open_device(path).ok()
+}
+
+/// The access a device is opened with: neither read nor write, which needs no administrator rights
+/// and lets only queries through.
+const DEVICE_ACCESS: u32 = 0;
+
+/// [`open_device`] with the reason when it fails.
+pub(super) fn try_open_device(path: &str) -> windows::core::Result<windows::Win32::Foundation::HANDLE> {
     use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
     let w = wide(path);
     // SAFETY: a NUL-terminated path; the caller closes the handle.
-    unsafe { CreateFileW(PCWSTR(w.as_ptr()), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }.ok()
+    unsafe { CreateFileW(PCWSTR(w.as_ptr()), DEVICE_ACCESS, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }
 }
 
 pub(super) fn close_device(h:windows::Win32::Foundation::HANDLE) {
@@ -1055,6 +1064,12 @@ fn display_class_keys() -> Vec<windecode::DisplayClassKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Devices are never opened for reading or writing (#337).
+    #[test]
+    fn devices_are_opened_without_access() {
+        assert_eq!(DEVICE_ACCESS, 0);
+    }
 
     /// The offsets read from SYSTEM_PERFORMANCE_INFORMATION are the structure's: its commit
     /// charge (`CommittedPages`) matches GlobalMemoryStatusEx's, and the page-read counters

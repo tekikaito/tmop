@@ -72,6 +72,7 @@ curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
 - **Start, stop or restart a service:** on *Services*, select it and press *Start*, *Stop* or *Restart* above the list, or right-click it. Only what the service's state allows is offered: a service that does not accept Stop, or (macOS) a KeepAlive job that launchd would start again at once, is greyed out with the reason. Stop and Restart ask first and name the running services that stop with it (Windows). TMOP then reads the service again and shows what the system says, or the system's error. It never asks for more rights: without administrator (Windows) or root (Linux system units, macOS daemons) the buttons are greyed out. On Linux the list also holds your own systemd user units (from `~/.config/systemd/user`, `/usr/lib/systemd/user` and the other user unit folders), marked *User* in the *Scope* column; TMOP starts and stops them with `systemctl --user`, without root. A unit name can appear twice, once per scope; each row acts only on its own. When there is no user session to ask (TMOP run through `sudo` or `pkexec`, a container), the list has just the system units.
 - **Find what is using a file:** if a file cannot be moved or deleted because it is open, choose *Find what's using a file…* in the *More* menu (the dots) or on *Processes*, then type, browse to or drop the file. TMOP lists the programs that have it open, each with *Show in Processes* and *End task*. Only files are checked; on Linux and macOS without administrator rights only your own processes are.
 - **Find out what fills your disk:** go to *Disk Space* and start a scan.
+- **See what you may be able to remove:** after a complete scan, the *Candidates* view in *Disk Space* lists possible leftovers of removed apps (Windows), old installers and archives, large files not touched for a year and, when you press *Compare*, duplicates. Each item has a reason and a level (*Safe to remove*, *Check first*, *Your decision*), and nothing is ticked for you. *Compare* reads the contents of files of the same size on this PC; it stores, logs and sends nothing, and leaves out keys, wallets, password databases, mail stores and cloud files. Items only ever go to the Recycle Bin / Trash, and each is checked once more right before it goes.
 - **Watch how much power the CPU draws:** *Power & Freq* shows a *CPU package power (est.)* graph in watts under the clock history, on the same time axis, so you can see when the clock drops along with the power. It is the processor's own estimate (RAPL), as the system reports it, so its title says "(est.)"; where the system reports none, the card is not there (see the table below).
 - **See which programs drain the CPU's power:** on *Processes*, open *Columns* and tick *Power (est.)*. It is an estimate in watts, shown where the CPU package power is (see the table below): the CPU's power above its idle level, split between the programs by CPU time. With *Group by app* an app's row adds up its processes. Hover the column header for the CPU package figure of the moment and the part no program was given (*system idle / not attributed*). See *Good to know* for how it is worked out and what it leaves out.
 - **Check your laptop battery's health:** *Power & Freq* shows a *Battery health (est.)* tile with the full charge against the design capacity (in percent and Wh) and the cycle count, where the system reports them. The health is an estimate (the full charge is what the battery's fuel gauge has learned), and so is the time left or to full under *Power source* ("1 h 30 min left (est.)").
@@ -96,6 +97,21 @@ update check (*Settings → General*, off by default), which asks GitHub for the
 TMOP's own Docker engine when you set it up, and checking for a newer engine release (switch the
 check off on the Docker page's *Engine* tab). A Docker engine downloads only what you ask it to
 (for example an image you pull). TMOP also connects to the Docker hosts you add yourself.
+
+TMOP keeps a history of readings on your computer, one line per minute: CPU, memory,
+temperatures, each disk's activity and speed with its name and drive letters, and the names of two
+programs (the busiest by CPU and the largest by memory; never their command lines). It lives in
+the `history` folder in TMOP's data folder (Windows: `%LOCALAPPDATA%\TMOP\history`, Linux:
+`~/.local/share/tmop/history`, macOS: `~/Library/Application Support/TMOP/history`), one file per
+day. It takes a few hundred kB a day and never more than 64 MiB. By default a day's file is
+deleted after 14 days (so up to 15 files exist), once TMOP has run for ten minutes. It is never
+sent anywhere. In *Settings → History* you can choose the days, delete it all at once, or switch it
+off: then no open TMOP writes new lines, and what is there is still deleted after the days to keep.
+(A TMOP that was open while another switched the history off stays off until you switch it on
+there.) The files go by your computer's date: with the date set back, minutes that are already
+recorded are left out (up to N days of lines after N days back); a file dated in the future stays
+until that date has passed; and with the date wrongly far ahead for more than ten minutes, the
+older files are deleted.
 
 
 ## Get TMOP
@@ -331,6 +347,25 @@ TMOP says so in a few fixed ways instead of showing 0:
 
 `TMOP --dump` and exports write `n/a` or an empty cell where the app shows **—**.
 
+## Findings: problems your PC recorded
+
+*Windows only for now; Linux and macOS say "not available on this system yet".* The *Recorded
+problems* link at the top of the *Summary* page opens the *Findings* page. It lists problems from the
+last 7 days in the Windows Event Log, such as disk errors, crashes and unexpected restarts, and what
+three more sources say now. Nothing is sent anywhere, and TMOP needs no administrator rights for it.
+A source that could not be read says so, with the reason.
+
+- **Devices with a problem:** the devices that Device Manager marks, each with its problem code and
+  what the code means. A device you disabled yourself is shown as information.
+- **CPU held below its limit:** TMOP tells you when at least half of the processors were busy but ran
+  at less than 80 % of the base clock on average, for a minute or longer. When the power plan or
+  Windows sets a limit and the clock stayed at it the whole time, TMOP says so. Otherwise it says that
+  it does not know why. On a CPU with two kinds of cores only the performance cores are judged. TMOP sees only the time while it runs, and tells you how long it watched. A load on only
+  a few cores is not judged.
+- **Drive health:** for NVMe drives, how much of the rated life is used, whether the spare is running
+  out, how often data could not be recovered, and the drive's own warnings. TMOP does not read the
+  health of SATA drives yet.
+
 ## Open TMOP instead of Windows Task Manager
 
 *Windows only.* In *Settings*, under *Task Manager*, turn on **Open TMOP instead of Windows Task
@@ -362,6 +397,23 @@ the PC.
   is reported the same way and ends with exit code 2.
 - `tmop --dump` prints two samples of CPU, memory, disk, network, GPU and the biggest processes
   and exits. On Windows it prints into the console it was started from.
+- `tmop --dump --json` prints the same facts as one JSON document (system, CPU, memory, disks,
+  graphics, network, the health verdict and the biggest processes) and exits. `--json-level=`
+  chooses what it contains: `numbers` (measurements only, no names), `names` (the default: adds
+  program and drive names) or `paths` (adds the paths of programs). Your user name, profile
+  folder, computer name and serial numbers are replaced by `<user>`, `<profile>`, `<computer>`
+  and `<serial>` in names and paths. This finds them where they stand on their own: a name joined
+  to other text (`ann-tool.exe`, `AnnBackup.exe`) and a name shorter than three characters inside
+  a sentence are not replaced, so look before you share it.
+  A value TMOP could not read is `{"reading": "not readable", "value": null}`, never 0. The
+  document has a `version` field; the shape is described at the top of `src/snapshot.rs`.
+  `--json` and `--json-level=` also work without `--dump`. A list that could not be read (the
+  drives, say) is `not readable` as well, not an empty list; `adapters` is `not readable` on a PC
+  without a GPU. The health `level` is not readable when nothing could be read, and `bottleneck`
+  is `null` both for "no pressure" and "nothing read", so check `level` first. If TMOP cannot read
+  the user name or the computer name of the PC, it prints no snapshot with names (it says so and
+  exits with 1): use `numbers` then. Command lines and window titles are never included, and
+  nothing is sent anywhere.
 - `tmop --opaque` switches the see-through background off: on Windows in a running TMOP,
   otherwise in a new, opaque window (see [See-through background](#see-through-background)).
 - `tmop --page=<id>`, `--record[=<folder>]`, `--record-seconds=<s>`, `--bench=<ids>`,
@@ -459,7 +511,9 @@ changes.
 
 Only the background is see-through: the window's base colour and, on the built-in Dark and Light
 palettes, its gradient (while see-through, the gradient becomes its flat edge colour). Cards,
-tiles, text, graphs and icons stay fully opaque. When the Summary page shows critical load, the
+tiles, text, graphs and icons stay fully opaque. The header, the rail, the status bar, and what is
+behind text, table rows and buttons keep the theme's own background colour, so they look the same
+over any wallpaper; the desktop shows between and around them. When the Summary page shows critical load, the
 see-through background takes the same warm red tint the gradient has at 100 % (over the whole
 window).
 

@@ -283,6 +283,8 @@ pub struct CpuDetails {
     pub sockets: usize,
     pub cores: usize,
     pub logical: usize,
+    /// How many kinds of cores (efficiency classes) there are; 0 when not known.
+    pub kinds: usize,
     /// All L1 / L2 / L3 caches, per level ([`CacheSize`]).
     pub l1: CacheSize,
     pub l2: CacheSize,
@@ -306,6 +308,7 @@ pub fn parse_topology(buf: &[u8]) -> CpuDetails {
     // Per level 1-3: (records, bytes added up); and whether any cache record (any level) came.
     let mut caches = [(0usize, 0u64); 3];
     let mut any_cache = false;
+    let mut classes = std::collections::BTreeSet::new();
     let mut off = 0usize;
     while off + 8 <= buf.len() {
         let rel = u32::from_ne_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4]));
@@ -318,6 +321,7 @@ pub fn parse_topology(buf: &[u8]) -> CpuDetails {
                 d.cores += 1;
                 // PROCESSOR_RELATIONSHIP: Flags, EfficiencyClass, Reserved[20], GroupCount, GroupMask[]
                 if off + 8 + 24 + 16 <= buf.len() {
+                    classes.insert(buf[off + 9]);
                     let group_count = u16::from_ne_bytes([buf[off + 8 + 22], buf[off + 8 + 23]]) as usize;
                     for g in 0..group_count {
                         let m = off + 8 + 24 + g * 16;
@@ -343,29 +347,84 @@ pub fn parse_topology(buf: &[u8]) -> CpuDetails {
         }
         off += size;
     }
+    // A list that breaks off may lack a kind.
+    d.kinds = if off == buf.len() { classes.len() } else { 0 };
     let answered = off == buf.len() && any_cache;
     [d.l1, d.l2, d.l3] = caches.map(|(n, bytes)| CacheSize::of(n, Some(bytes), answered));
     d
+}
+
+/// The processors as Windows numbers them: how many groups there are (more than one with more than
+/// 64 processors), and the efficiency class of each processor of group 0 (#337).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub groups: usize,
+    pub classes: Vec<u8>,
+}
+
+/// The [`Layout`] from a `GetLogicalProcessorInformationEx` buffer; `None` when it breaks off or
+/// leaves out a processor of group 0.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_layout(buf: &[u8]) -> Option<Layout> {
+    let mut groups = std::collections::BTreeSet::new();
+    let mut classes = std::collections::BTreeMap::new();
+    let mut off = 0usize;
+    while off < buf.len() {
+        let head = buf.get(off..off.checked_add(8)?)?;
+        let rel = u32::from_ne_bytes(head[..4].try_into().ok()?);
+        let size = u32::from_ne_bytes(head[4..].try_into().ok()?) as usize;
+        let record = buf.get(off..off.checked_add(size.max(8))?)?;
+        if rel == 0 {
+            // PROCESSOR_RELATIONSHIP as in [`parse_topology`]; GROUP_AFFINITY: Mask u64, Group u16.
+            let count = u16::from_ne_bytes(record.get(30..32)?.try_into().ok()?) as usize;
+            for g in 0..count {
+                let a = record.get(32 + g * 16..48 + g * 16)?;
+                let mask = u64::from_ne_bytes(a[..8].try_into().ok()?);
+                let group = u16::from_ne_bytes(a[8..10].try_into().ok()?);
+                groups.insert(group);
+                if group == 0 {
+                    classes.extend((0..64usize).filter(|i| mask & (1 << i) != 0).map(|i| (i, record[9])));
+                }
+            }
+        }
+        off += record.len();
+    }
+    let whole = !classes.is_empty() && classes.keys().copied().eq(0..classes.len());
+    whole.then(|| Layout { groups: groups.len(), classes: classes.into_values().collect() })
+}
+
+/// This PC's [`Layout`].
+#[cfg(windows)]
+pub fn processor_layout() -> Option<Layout> {
+    parse_layout(&topology_bytes()?)
+}
+
+#[cfg(not(windows))]
+pub fn processor_layout() -> Option<Layout> {
+    None
+}
+
+/// The answer of `GetLogicalProcessorInformationEx(RelationAll)`.
+#[cfg(windows)]
+fn topology_bytes() -> Option<Vec<u8>> {
+    use windows::Win32::System::SystemInformation::{GetLogicalProcessorInformationEx, RelationAll};
+    let mut len = 0u32;
+    // SAFETY: size query, then a read into an 8-byte aligned buffer of that size, of which `len`
+    // bytes were written.
+    unsafe {
+        let _ = GetLogicalProcessorInformationEx(RelationAll, None, &mut len);
+        let mut buf = vec![0u64; (len as usize).div_ceil(8) + 1];
+        GetLogicalProcessorInformationEx(RelationAll, Some(buf.as_mut_ptr() as *mut _), &mut len).ok()?;
+        Some(std::slice::from_raw_parts(buf.as_ptr() as *const u8, len as usize).to_vec())
+    }
 }
 
 #[cfg(windows)]
 pub fn cpu_details() -> CpuDetails {
     use super::winutil::{Key, View};
     use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
-    use windows::Win32::System::SystemInformation::{GetLogicalProcessorInformationEx, RelationAll};
     use windows::Win32::System::Threading::{IsProcessorFeaturePresent, PROCESSOR_FEATURE_ID};
-    let mut len = 0u32;
-    // SAFETY: size query, then a read into an 8-byte aligned buffer of that size.
-    let mut d = unsafe {
-        let _ = GetLogicalProcessorInformationEx(RelationAll, None, &mut len);
-        let mut buf = vec![0u64; (len as usize).div_ceil(8) + 1];
-        if GetLogicalProcessorInformationEx(RelationAll, Some(buf.as_mut_ptr() as *mut _), &mut len).is_ok() {
-            let bytes = std::slice::from_raw_parts(buf.as_ptr() as *const u8, len as usize);
-            parse_topology(bytes)
-        } else {
-            CpuDetails::default()
-        }
-    };
+    let mut d = topology_bytes().map(|b| parse_topology(&b)).unwrap_or_default();
     // PF_VIRT_FIRMWARE_ENABLED (21)
     d.virtualization = Some(unsafe { IsProcessorFeaturePresent(PROCESSOR_FEATURE_ID(21)) }.as_bool());
     let bios = Key::open(HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\BIOS", View::Default);
@@ -397,6 +456,34 @@ pub fn unix_date(secs: u64) -> String {
 
 pub fn services() -> Result<Vec<Service>, String> {
     super::drivers::read(super::drivers::Kind::Services)
+}
+
+/// Whether the places [`startup_apps`] reads can be read: a Startup folder that exists but cannot be
+/// listed, or a machine without its always-present Run key, is an unread list and not an empty one.
+#[cfg(windows)]
+pub fn startup_readable() -> Result<(), String> {
+    use super::winutil::{Key, View};
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+    Key::open(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", View::Wow64_64).ok_or("the Run key could not be opened")?;
+    for (var, sub) in [("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Startup"), ("ProgramData", r"Microsoft\Windows\Start Menu\Programs\StartUp")] {
+        let Some(dir) = std::env::var_os(var) else { return Err("a Startup folder is not known".into()) };
+        folder_readable(&std::path::Path::new(&dir).join(sub))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn startup_readable() -> Result<(), String> {
+    Ok(())
+}
+
+/// `Err` for a folder that is there but cannot be listed.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn folder_readable(dir: &std::path::Path) -> Result<(), String> {
+    match std::fs::read_dir(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err("a Startup folder could not be read".into()),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(windows)]
@@ -473,6 +560,17 @@ pub fn startup_apps() -> Result<Vec<StartupApp>, String> {
 mod tests {
     use super::*;
 
+    /// A Startup folder that cannot be listed is an error, a missing one is just empty.
+    #[test]
+    fn an_unreadable_startup_folder_is_no_empty_one() {
+        let d = crate::testenv::TempDir::new("startup");
+        let f = d.join("f");
+        std::fs::write(&f, b"x").unwrap();
+        assert!(folder_readable(&f).is_err(), "not a folder that can be listed");
+        std::fs::remove_file(&f).unwrap();
+        assert!(folder_readable(&f).is_ok());
+    }
+
     #[test]
     fn command_paths() {
         assert_eq!(command_path(r#""C:\Program Files\A\a.exe" --min"#), r"C:\Program Files\A\a.exe");
@@ -538,6 +636,47 @@ mod tests {
         // Every level listed: each is the sum of its records.
         let d = parse_topology(&topology(&[(1, 32 << 10), (1, 32 << 10), (2, 1 << 20), (3, 16 << 20)]));
         assert_eq!((d.l1, d.l2, d.l3), (CacheSize::Bytes(64 << 10), CacheSize::Bytes(1 << 20), CacheSize::Bytes(16 << 20)));
+    }
+
+    /// The kinds of cores are the different efficiency classes, and unknown from a cut list (#337).
+    #[test]
+    fn topology_counts_the_kinds_of_cores() {
+        let core = |class: u8| {
+            let mut r = core_record();
+            r[9] = class;
+            r
+        };
+        let mut buf = [core(0), core(0)].concat();
+        assert_eq!(parse_topology(&buf).kinds, 1);
+        buf.extend(core(1));
+        assert_eq!(parse_topology(&buf).kinds, 2);
+        buf.extend([0; 10]);
+        assert_eq!(parse_topology(&buf).kinds, 0);
+        assert_eq!(parse_topology(&[]).kinds, 0);
+    }
+
+    /// Each processor of group 0 has the class of its core; a second group is counted (#337).
+    #[test]
+    fn the_layout_gives_each_processors_class() {
+        let core = |class: u8, mask: u64, group: u16| {
+            let mut r = core_record();
+            r[9] = class;
+            r[32..40].copy_from_slice(&mask.to_ne_bytes());
+            r[40..42].copy_from_slice(&group.to_ne_bytes());
+            r
+        };
+        let layout = |groups, classes: &[u8]| Some(Layout { groups, classes: classes.to_vec() });
+        let mut buf = [core(1, 0b11, 0), package_record(), core(0, 0b100, 0), core(0, 0b1000, 0)].concat();
+        assert_eq!(parse_layout(&buf), layout(1, &[1, 1, 0, 0]));
+        for n in (1..buf.len()).filter(|n| n % 48 != 0) {
+            assert_eq!(parse_layout(&buf[..n]), None, "{n} bytes");
+        }
+        buf.extend(core(0, 0b1, 1));
+        assert_eq!(parse_layout(&buf), layout(2, &[1, 1, 0, 0]));
+        assert_eq!(parse_layout(&core(0, 0b101, 0)), None, "a processor is missing");
+        assert_eq!(parse_layout(&[]), None);
+        #[cfg(windows)]
+        assert!(processor_layout().is_some_and(|l| l.groups >= 1 && !l.classes.is_empty()));
     }
 
     /// The three states per level from the topology call (#313).

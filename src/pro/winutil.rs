@@ -16,6 +16,11 @@ pub fn from_wide(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
+/// The Win32 error code of a `windows` error; the whole HRESULT when it holds none.
+pub fn win32_code(e: &windows::core::Error) -> u32 {
+    windows::Win32::Foundation::WIN32_ERROR::from_error(e).map_or(e.code().0 as u32, |w| w.0)
+}
+
 /// Registry view to open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -211,6 +216,16 @@ pub fn known_folder(id: &windows::core::GUID) -> Option<std::path::PathBuf> {
     }
 }
 
+/// The 8.3 short form of an existing path (`GetShortPathNameW`); `None` when it does not exist.
+pub fn short_path(p: &std::path::Path) -> Option<std::path::PathBuf> {
+    use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+    let w = wide(&p.to_string_lossy());
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: NUL-terminated input, output buffer sized as passed.
+    let n = unsafe { GetShortPathNameW(PCWSTR(w.as_ptr()), Some(&mut buf)) } as usize;
+    (n > 0 && n < buf.len()).then(|| std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n])))
+}
+
 /// Expands 8.3 short names (`GetLongPathNameW`); `None` when the path does not exist.
 pub fn long_path(p: &std::path::Path) -> Option<std::path::PathBuf> {
     use windows::Win32::Storage::FileSystem::GetLongPathNameW;
@@ -241,6 +256,13 @@ pub(crate) fn make_junction(link: &std::path::Path, target: &std::path::Path) ->
 mod tests {
     use super::*;
     use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+
+    #[test]
+    fn a_windows_error_gives_its_win32_code() {
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, E_UNEXPECTED};
+        assert_eq!(win32_code(&ERROR_ACCESS_DENIED.into()), 5);
+        assert_eq!(win32_code(&E_UNEXPECTED.into()), 0x8000_ffff);
+    }
 
     #[test]
     fn reads_current_version() {
