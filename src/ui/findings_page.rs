@@ -505,7 +505,12 @@ mod tests {
             l.start(|| Err("boom".into()));
             let mut done = false;
             for _ in 0..500 {
-                done = if link { AVAILABLE && polled_link(&mut l, T, 0).text.contains("could not be read") || !l.is_loading() } else { polled(&mut l, T).error == Some("boom") };
+                if link {
+                    polled_link(&mut l, T, 0);
+                } else {
+                    polled(&mut l, T);
+                }
+                done = l.error() == Some("boom") && !l.is_loading();
                 if done {
                     break;
                 }
