@@ -79,11 +79,11 @@ mod tests {
 
     #[test]
     fn sees_own_file() {
-        let p = std::env::temp_dir().join(format!("tmop-rm-{}.tmp", std::process::id()));
+        let tmp = crate::testenv::TempDir::new("rm");
+        let p = tmp.join("held.tmp");
         let f = std::fs::File::create(&p).unwrap();
         let got = holders(&p).unwrap_or_default();
         drop(f);
-        let _ = std::fs::remove_file(&p);
         // Restart Manager can be unavailable (service disabled, session 0): then nothing is reported.
         if !crate::testenv::check(crate::testenv::RESTART_MANAGER, got.is_empty().then_some("Restart Manager reported no holder")) {
             return;

@@ -37,6 +37,11 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
+- A test that needs a folder or a file under the system temp folder uses
+  `tmop::testenv::TempDir` (`crate::testenv::TempDir` inside the library), which removes it when
+  the test ends, also when it fails. Do not build a path from `std::env::temp_dir()` and create
+  something there. CI fails when tests leave anything behind; `scripts/check-temp-leftovers.sh`
+  checks it on your machine.
 - The Docker tests create containers and are skipped unless `TMOP_DOCKER_TESTS=1` is set; CI
   runs them.
 - How the tests are organised, how to run them and measure coverage: [TESTING.md](TESTING.md).

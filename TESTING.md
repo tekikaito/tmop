@@ -84,6 +84,19 @@ a day).
 Code under `#[cfg(windows)]`, `#[cfg(target_os = "linux")]` or `#[cfg(target_os = "macos")]` only
 compiles, and so only runs, on that OS.
 
+### Temporary files
+
+A test that needs a folder or a file under the system temp folder takes it from
+`testenv::TempDir::new("tag")` (`src/testenv.rs`, used by the unit tests and by `tests/`): a new
+folder of its own, removed with its content when the value is dropped, also when the test panics
+(#356). Keep the value in a named binding for as long as the folder is needed. The CI test steps on
+Linux x86_64 and Windows x86_64 run with the temp folder pointed at an empty one and then fail if
+anything is left in it. The same locally, without the Docker tests:
+
+```sh
+scripts/check-temp-leftovers.sh
+```
+
 ## No wall-clock timing, no shared state
 
 A test in the gating run must pass on a busy machine, beside the other tests (cargo runs them on

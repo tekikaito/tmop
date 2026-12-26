@@ -39,13 +39,31 @@ jobs:
       - name: Build
         run: cargo build --locked --target ${{ matrix.target }}
 
+      # Built first, so that the empty temp folder of the test step sees only what tests write.
+      - name: Build the tests
+        if: matrix.test
+        run: cargo test --locked --target ${{ matrix.target }} --no-run
+
+      - name: An empty temp folder for the tests
+        if: matrix.test
+        shell: bash
+        run: mkdir "$RUNNER_TEMP/tmop-tmp"
+
       - name: Test
         if: matrix.test
         env:
+          TMP: ${{ runner.temp }}\tmop-tmp
+          TEMP: ${{ runner.temp }}\tmop-tmp
           TMOP_TEST_REQUIRE_WINDOWS_SERVICE: '1'
           TMOP_TEST_REQUIRE_RESTART_MANAGER: '1'
           TMOP_TEST_REPORT: ${{ runner.temp }}/test-report.txt
         run: cargo test --locked --target ${{ matrix.target }}
+
+      # Every test removes what it creates in the temp folder (#356).
+      - name: Nothing left in the temp folder
+        if: matrix.test
+        shell: bash
+        run: scripts/check-temp-leftovers.sh "$RUNNER_TEMP/tmop-tmp"
 
       # How many tests with a precondition (src/testenv.rs) really ran, in the job summary.
       - name: Tests that ran
@@ -252,12 +270,20 @@ jobs:
           grep -q '"backgroundTransparencyFailed":true' "$home/config/tmop/settings.json"
           kill "$server" || true
 
+      # Built first, so that the empty temp folder of the test step sees only what tests write.
+      - name: Build the tests
+        run: cargo test --locked --no-run
+
+      - name: An empty temp folder for the tests
+        run: mkdir "$RUNNER_TEMP/tmop-tmp"
+
       # The full suite, including the docker_* integration tests against the runner's engine.
       # The TMOP_TEST_REQUIRE_* variables turn a missing precondition into a failure instead of a
       # skip (src/testenv.rs); TMOP_TEST_REPORT collects what ran for the summary at the end.
       # TMOP_DOCKER_TESTS=1 switches the docker_* tests on; without it they skip (#349).
       - name: Test
         env:
+          TMPDIR: ${{ runner.temp }}/tmop-tmp
           TMOP_DOCKER_TESTS: '1'
           TMOP_TEST_REQUIRE_DOCKER: '1'
           TMOP_TEST_REQUIRE_X11: '1'
@@ -266,6 +292,10 @@ jobs:
           TMOP_TEST_REQUIRE_SYSTEMD: '1'
           TMOP_TEST_REPORT: ${{ runner.temp }}/test-report.txt
         run: cargo test --locked
+
+      # Every test removes what it creates in the temp folder (#356).
+      - name: Nothing left in the temp folder
+        run: scripts/check-temp-leftovers.sh "$RUNNER_TEMP/tmop-tmp"
 
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings

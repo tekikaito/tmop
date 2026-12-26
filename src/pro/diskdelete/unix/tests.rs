@@ -426,8 +426,7 @@ fn real_machine_blocks_the_basics() {
             assert!(matches!(v(std::path::Path::new(path), true), Verdict::Blocked(_)), "{path}");
         }
     }
-    let base = std::env::temp_dir().join(format!("tmop-del-unix-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let base = crate::testenv::TempDir::new("del-unix");
     std::fs::create_dir_all(base.join("sub").join("deeper")).unwrap();
     std::fs::write(base.join("a.txt"), b"x").unwrap();
     std::os::unix::fs::symlink("/etc", base.join("etc-link")).unwrap();
@@ -641,7 +640,7 @@ fn real_root_delete_of_mixed_ownership_warns() {
         return;
     }
     let r = Rules { sys: crate::pro::diskdelete::system_paths(), inv: Inventory::default() };
-    let base = std::env::temp_dir().join(format!("tmop-del-mixed-{}", std::process::id()));
+    let base = crate::testenv::TempDir::new("del-mixed");
     let alice = base.join("home").join("alice");
     std::fs::create_dir_all(alice.join(".ssh")).unwrap();
     std::fs::write(alice.join(".ssh").join("id_ed25519"), b"k").unwrap();
@@ -650,5 +649,4 @@ fn real_root_delete_of_mixed_ownership_warns() {
     }
     let v = crate::pro::diskdelete::classify_resolved(&base.join("home"), meta(true), &r);
     assert!(matches!(&v, Verdict::Warn(w) if w.iter().any(|x| x.contains("files of another user"))), "{v:?}");
-    let _ = std::fs::remove_dir_all(&base);
 }

@@ -682,6 +682,7 @@ fn samples_text(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testenv::TempDir;
 
     #[test]
     fn subtitle_samples_words() {
@@ -705,12 +706,10 @@ mod tests {
             text.push_str(&row(&format!("2026-10-16 00:20:0{}", k / 2), 50.0));
             text.push('\n');
         }
-        let dir = std::env::temp_dir().join(format!("tmop-old-rec-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("old-rec");
         let path = dir.join("tmop-20261015-235956.csv");
         std::fs::write(&path, &text).unwrap();
         let recs = recorder::load(&path).expect("an old recording loads");
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(recs.len(), 8);
         let pb = Playback::new(path, recs);
         let w = &pb.line.wall;
@@ -727,9 +726,8 @@ mod tests {
         assert_eq!((pb.line.cpu.values[0], pb.line.mem.values[4]), (10.0, 55.0));
     }
 
-    fn temp_recording(tag: &str, rows: usize) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tmop-load-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn temp_recording(tag: &str, rows: usize) -> (TempDir, PathBuf) {
+        let dir = TempDir::new(&format!("load-{tag}"));
         let path = dir.join("tmop-20261014-000000.csv");
         let mut text = format!("{}\n", recorder::CSV_HEADER);
         for k in 0..rows {
@@ -737,7 +735,7 @@ mod tests {
             text.push_str(&format!("2026-12-14 {h:02}:{m:02}:{s:02},12.50,3.00,2400,55.00,1000,1.00,0,0,0,0,0.00,45.0,120,a 1.0%,0,0.00,0,,\n"));
         }
         std::fs::write(&path, text).unwrap();
-        path
+        (dir, path)
     }
 
     /// Rule 72: opening a recording starts a worker and returns at once, with nothing there yet
@@ -746,7 +744,7 @@ mod tests {
     /// between is certain, and nothing sleeps.
     #[test]
     fn a_recording_is_read_on_a_worker() {
-        let path = temp_recording("worker", 3000);
+        let (_tmp, path) = temp_recording("worker", 3000);
         let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         let file = path.clone();
@@ -762,7 +760,6 @@ mod tests {
         assert_eq!((pb.recs.len(), pb.path.clone()), (3000, path.clone()));
         assert_eq!(pb.line.cpu.values.len(), 3000, "the timeline is prepared on the worker too");
         assert!(load.poll().is_none(), "taken once");
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     /// Rule 72: a load given up while its worker still finishes (with a result, here) neither
@@ -789,7 +786,7 @@ mod tests {
     /// showed before (the file's own error, "not a TMOP recording").
     #[test]
     fn a_recording_load_can_be_cancelled_and_reports_errors() {
-        let path = temp_recording("cancel", 100);
+        let (_tmp, path) = temp_recording("cancel", 100);
         let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
         let (seen_tx, seen_rx) = std::sync::mpsc::channel::<bool>();
         let repainted = Arc::new(AtomicBool::new(false));
@@ -809,15 +806,14 @@ mod tests {
         let flag = AtomicBool::new(true);
         assert_eq!(recorder::load_until(&path, &flag), Err(recorder::LOAD_CANCELLED.to_string()));
         assert_eq!(recorder::load_until(&path, &AtomicBool::new(false)).map(|r| r.len()), Ok(100));
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
         // A file that is not a recording, and one that is not there: today's messages.
-        let bad = std::env::temp_dir().join(format!("tmop-load-bad-{}.csv", std::process::id()));
+        let tmp = TempDir::new("load-bad");
+        let bad = tmp.join("bad.csv");
         std::fs::write(&bad, "hello\n").unwrap();
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let load = PlaybackLoad::start(bad.clone(), move || tx.send(()).unwrap());
         rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
         assert_eq!(load.poll().unwrap().err().as_deref(), Some("not a TMOP recording"));
-        let _ = std::fs::remove_file(&bad);
         let missing = std::env::temp_dir().join("tmop-load-missing-269.csv");
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let load = PlaybackLoad::start(missing.clone(), move || tx.send(()).unwrap());
@@ -849,8 +845,8 @@ mod tests {
     /// (the recording played back before), and only "Close playback" then closes that.
     #[test]
     fn a_stale_or_cancelled_load_never_replaces_what_is_shown() {
-        let a = temp_recording("stale-a", 10);
-        let b = temp_recording("stale-b", 20);
+        let (_tmp_a, a) = temp_recording("stale-a", 10);
+        let (_tmp_b, b) = temp_recording("stale-b", 20);
         let mut pro = crate::ui::pro_pages::ProState::default();
         assert!(pro.take_loaded().is_none(), "nothing is being read");
         // A playback is shown; reading another starts, then is cancelled: the first stays.
@@ -876,9 +872,6 @@ mod tests {
         // "Close playback" closes it.
         pro.close_or_cancel();
         assert!(pro.playback.is_none());
-        for p in [a, b] {
-            let _ = std::fs::remove_dir_all(p.parent().unwrap());
-        }
     }
 
     /// Rule 72: a worker that panics leaves no "Loading" for ever: the page gets an error.
