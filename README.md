@@ -113,14 +113,16 @@ recorded are left out (up to N days of lines after N days back); a file dated in
 until that date has passed; and with the date wrongly far ahead for more than ten minutes, the
 older files are deleted.
 
-TMOP can also keep the list of what the *Candidates* view of *Disk Space* found, for `TMOP --mcp`
-(see [Let your own assistant read TMOP](#let-your-own-assistant-read-tmop)). This is off until you
-switch on *Settings → History → Keep the list of clean-up candidates*. While it is on, TMOP writes the
-file `cleanup-candidates.json` into its data folder: the paths, sizes and reasons of the largest
-candidates (at most 2,400, and at most 4 MiB), the totals, and when the scan finished. TMOP never sends
-it anywhere. A newer scan replaces it, and an open TMOP writes it again after you compared the files
-or removed something, also if you deleted the file yourself. Switch it off and the file is deleted
-(an empty `cleanup-candidates.lock` can stay). Importing settings never switches it on.
+TMOP can also keep the list of what the *Candidates* view of *Disk Space* found, for `TMOP --mcp` (see
+[Let your own assistant read TMOP](#let-your-own-assistant-read-tmop)). This is off until you switch on
+*Settings → History → Keep the list of clean-up candidates*. While it is on, TMOP writes the file
+`cleanup-candidates.json` into its data folder: the paths, sizes and reasons of the largest candidates
+(at most 2,400, and at most 4 MiB), the totals, and when the scan finished. TMOP never sends it
+anywhere. It is a snapshot: TMOP writes it when it has worked out the candidates of a scan and when a
+comparison of the files ended, and what you delete later stays in it until the next time. With several
+TMOP windows open, the last one to write wins. Switch it off and the file is deleted. If another
+program holds it open just then, it goes when TMOP starts the next time, and `TMOP --mcp` says nothing
+of it meanwhile. Importing settings never switches it on.
 
 ## Get TMOP
 
@@ -425,7 +427,7 @@ The assistant gets six tools. Each only reads:
 | `list_findings` | the recorded problems of the [*Findings*](#findings-problems-your-pc-recorded) page for a time range, how devices and drives are now, and for each source whether it could be read (Windows only for now) |
 | `get_history` | TMOP's [history](#privacy) for a time range, one row per minute or several minutes combined |
 | `get_busiest_processes` | the busiest programs around a point in time, from the history |
-| `get_cleanup_candidates` | what *Disk Space → Candidates* suggested for the last scan you looked at there, with the time of that scan and the totals per category and safety level |
+| `get_cleanup_candidates` | what *Disk Space → Candidates* suggested for the last scan you looked at there, with the time of that scan and the totals per category and safety level; what is gone since is left out of the list |
 | `get_drives_and_devices` | every drive with what it reports about its health, and the devices with a problem code, as they are now (Windows only for now) |
 
 You choose what the tools show when you start the server. The assistant cannot change it:
@@ -440,7 +442,7 @@ For the two newest tools that means:
 
 | `--privacy=` | `get_cleanup_candidates` | `get_drives_and_devices` |
 |---|---|---|
-| `numbers` | totals, the time of the scan and what was not read; no list | health and problem codes, no model or device name |
+| `numbers` | totals, the time of the scan and what was not read; no list, and no look at the disk | health and problem codes, no model or device name |
 | `names` | adds the list: category, safety level, reason, size and age. A leftover folder of a program and a setup file show their own name, never the folder they are in. Of your own files (large files, duplicates, archives, disk images, anything marked *Your decision*) only the file extension shows, if it is a common one | adds models, device names and classes |
 | `paths` | adds full paths and the full reasons | the same as *names* |
 
@@ -450,21 +452,26 @@ A setup file of yours that TMOP's delete check warns about is marked *Check firs
 decision*, so its name does show at *names*.
 
 For the candidates, first switch on *Settings → History → Keep the list of clean-up candidates*. Then
-scan in *Disk Space* and look at *Candidates*. The server never scans a disk: it reads the list of the
-last scan, so files can have changed since, and the answer says how old the scan is. They are
-suggestions, and only you can delete them, in TMOP itself.
+scan in *Disk Space* and look at *Candidates*. The server never scans a disk and opens none of the
+files. It reads the list of the last scan, and before it shows an entry it asks the system for one
+thing: whether that file or folder is still there (for a duplicate, also the copy that was to stay). It
+looks at nothing that is not in the list, except the scanned folder itself, and stops looking after 3
+seconds. What is gone is left out and counted. If the scanned drive is not connected or gives no
+answer, the entries stay and are marked as not checked. If you scanned a network folder, that question
+goes to that folder. Sizes, reasons and totals are those of the time of the scan, and the answer says
+how old that is. They are suggestions, and only you can delete them, in TMOP itself.
 
 At *names* and *paths* your user name, profile folder and computer name are replaced, with the same
 limits as in the JSON document (see [Command line](#command-line)): a name joined to other text
 (`ann-tool.exe`) is not replaced.
 
-**What TMOP does not do here:** it has no model and talks to none, it makes no network request, and
-no tool changes, deletes, stops or starts anything. It opens no window and writes no file (on Linux
-without a usable home folder it creates an empty folder in the temp folder). On macOS it runs the
-system's `scutil` once to read the computer's name, so that it can replace it. Command
-lines, window titles and file contents are never given. **What your assistant does with the answers is
-up to it:** if it uses a model on the internet, it sends what it read there. Choose the level with that
-in mind.
+**What TMOP does not do here:** it has no model and talks to none, it makes no network request (except
+the question about a scanned network folder above), and no tool changes, deletes, stops or starts
+anything. It opens no window and writes no file (on Linux without a usable home folder it creates an
+empty folder in the temp folder). On macOS it runs the system's `scutil` once to read the computer's
+name, so that it can replace it. Command lines, window titles and file contents are never given. **What
+your assistant does with the answers is up to it:** if it uses a model on the internet, it sends what
+it read there. Choose the level with that in mind.
 
 What could not be read is marked as not readable, with the reason: an empty list is not a promise
 that there are no problems. TMOP cannot see over this server how the CPU's clock behaved, because
