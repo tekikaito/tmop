@@ -355,6 +355,11 @@ pub(super) fn severity_word(s: Severity) -> &'static str {
     SEVERITIES.iter().find(|(_, x)| *x == s).map_or("info", |(w, _)| w)
 }
 
+/// The severity behind the word of a result; the least one for any other word.
+pub(crate) fn severity_of(word: &Text) -> Severity {
+    SEVERITIES.iter().find(|(w, _)| *w == word.as_str()).map_or(Severity::Info, |(_, s)| *s)
+}
+
 /// A number of [`NUMBERS`] as evidence: its name from the table, its value a number.
 fn number(name: &str, value: &str) -> Option<Datum> {
     let (event, bare) = match name.split_once('.') {
