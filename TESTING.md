@@ -423,6 +423,13 @@ never 0 (rule 46); one without starts a line only above 0) and the Summary timel
 (`event_line`: the text and colour role of a start, an exit and a note, `event_clock`: the time
 under it). An empty or white-space process name in the table reads "Process N" like an unknown PID (#328; the Connections page's process column the same with "PID N"). The same on Linux and macOS at the source (#330): the pure `process::name_or_pid` (empty, white space or only NULs; a name with text is not trimmed) behind `procfs::row_name` and `darwin::row_name`; Windows keeps its own rule in `windecode`.
 
+What a click does to the app's state is tested the same way (#301): the change is a function of the
+fields it may touch, with each target or menu entry listed in its doc comment, and the tests
+compare the whole state afterwards, so a change to any other field fails too. That is `click`
+(every place a click on the Summary page leads, `src/ui/summary.rs`), and `apply_menu` in
+`src/ui/gpu_activity.rs` and `src/ui/disk_drives.rs` (the entries of the GPU and disk context
+menus).
+
 A doc comment that says "Recorded fault" describes behaviour that looks wrong against the rules
 and is kept as it is until its own issue. The tests either leave such a case out or, where an
 assertion covers it, say in its message that it is the recorded fault, so a fix changes that test

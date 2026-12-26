@@ -8,11 +8,12 @@ use super::gpu_activity::{gpu_menu, GpuMenu};
 use super::health::{self, app_groups, level_of, AppGroup, Bottleneck, Health, Level, CPU_LEVELS, DISK_LEVELS, GPU_LEVELS, MEMORY_LEVELS};
 use super::theme::{self, lighten, with_alpha, Status};
 use super::widgets::{self, Button, ButtonSize, Icon};
+use super::performance::PerfState;
 use super::{kit, App, Device, FrameData, Page};
 use crate::metrics::reading::{pct0, Total};
 use crate::metrics::{GpuRead, History, Series};
 use crate::pro::recorder::EventKind;
-use crate::process::{format_bytes, format_rate, Action, Column};
+use crate::process::{format_bytes, format_rate, Action, Column, ProcessRow};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke};
 use super::widgets::ScrollArea029 as _;
 use std::sync::Arc;
@@ -63,6 +64,85 @@ enum Go {
     Dismiss,
     /// Open the Findings page (#336).
     Findings,
+}
+
+/// The parts of [`App`] a click on the page changes directly.
+struct Clicked<'a> {
+    page: &'a mut Page,
+    device: &'a mut Device,
+    perf: &'a mut PerfState,
+    selected: &'a mut Option<(u32, i64)>,
+    sort: &'a mut (Column, bool),
+    filter: &'a mut String,
+    summary: &'a mut SummaryState,
+}
+
+/// What a click leaves for [`App`] to do.
+#[cfg_attr(test, derive(Debug, PartialEq))]
+enum Then<'a> {
+    GpuMenu(GpuMenu),
+    DisksSeparated(bool),
+    /// Run a process action, after its question where it has one ([`App::request`]).
+    Request(Action, &'a ProcessRow),
+}
+
+/// What a click on the page does. Only what is listed here changes; everything else, the search,
+/// sort and selection included, stays as it was.
+///
+/// - `Device(d)`: Performance on device `d`.
+/// - `Gpu(id)`, `Disk(id)`: Performance on the GPU or disk device, with `id` as the one selected.
+///   An `id` that is gone is kept; the page then shows the first one.
+/// - `Processes`: Processes, as it was left. `Findings`: Findings.
+/// - `Select(pid, created)`: Processes with that process selected, also when it has exited since
+///   or has no known start time (0).
+/// - `Sort(column)`: Processes sorted by `column`, largest first.
+/// - `See(name)`: Processes searching for `name`.
+/// - `ToggleExplain`: opens or closes "What is my PC doing?".
+/// - `Dismiss`: "This is expected". The hero stays neutral for [`DISMISS`] from `now` and the
+///   explanation closes.
+/// - `GpuMenu`, `DisksSeparated`: nothing here, the menu entry is applied by [`App`].
+/// - `End(i)`: asks to end the process tree of row `i` of `rows`; nothing when there is no such
+///   row.
+fn click<'a>(go: Go, s: Clicked<'_>, rows: &'a [ProcessRow], now: Instant) -> Option<Then<'a>> {
+    match go {
+        Go::Device(d) => {
+            *s.device = d;
+            *s.page = Page::Performance;
+        }
+        Go::Gpu(id) => {
+            *s.device = Device::Gpu;
+            s.perf.gpu_selected = Some(id);
+            *s.page = Page::Performance;
+        }
+        Go::GpuMenu(m) => return Some(Then::GpuMenu(m)),
+        Go::Disk(id) => {
+            *s.device = Device::Disk;
+            s.perf.disk_selected = Some(id);
+            *s.page = Page::Performance;
+        }
+        Go::DisksSeparated(on) => return Some(Then::DisksSeparated(on)),
+        Go::Processes => *s.page = Page::Processes,
+        Go::Select(pid, created) => {
+            *s.selected = Some((pid, created));
+            *s.page = Page::Processes;
+        }
+        Go::Sort(col) => {
+            *s.sort = (col, true);
+            *s.page = Page::Processes;
+        }
+        Go::See(name) => {
+            *s.filter = name;
+            *s.page = Page::Processes;
+        }
+        Go::End(i) => return rows.get(i).map(|row| Then::Request(Action::EndTree, row)),
+        Go::ToggleExplain => s.summary.explain = !s.summary.explain,
+        Go::Findings => *s.page = Page::Findings,
+        Go::Dismiss => {
+            s.summary.dismissed_until = Some(now + DISMISS);
+            s.summary.explain = false;
+        }
+    }
+    None
 }
 
 /// Everything the sections need to know about the verdict.
@@ -131,50 +211,15 @@ impl App {
         Verdict { health, levels, pressure, explain: st.explain || pressure }
     }
 
-    /// Applies the click the page recorded.
+    /// Applies the click the page recorded ([`click`], which says what each one does).
     fn go(&mut self, go: Option<Go>, fd: &FrameData<'_>, now: Instant) {
         let Some(go) = go else { return };
-        match go {
-            Go::Device(d) => {
-                self.device = d;
-                self.page = Page::Performance;
-            }
-            Go::Gpu(id) => {
-                self.device = Device::Gpu;
-                self.perf.gpu_selected = Some(id);
-                self.page = Page::Performance;
-            }
-            Go::GpuMenu(m) => self.apply_gpu_menu(m),
-            Go::Disk(id) => {
-                self.device = Device::Disk;
-                self.perf.disk_selected = Some(id);
-                self.page = Page::Performance;
-            }
-            Go::DisksSeparated(on) => self.apply_disk_menu(on),
-            Go::Processes => self.page = Page::Processes,
-            Go::Select(pid, created) => {
-                self.selected = Some((pid, created));
-                self.page = Page::Processes;
-            }
-            Go::Sort(col) => {
-                self.sort = (col, true);
-                self.page = Page::Processes;
-            }
-            Go::See(name) => {
-                self.filter = name;
-                self.page = Page::Processes;
-            }
-            Go::End(i) => {
-                if let Some(row) = fd.rows.get(i) {
-                    self.request(Action::EndTree, row.clone());
-                }
-            }
-            Go::ToggleExplain => self.summary.explain = !self.summary.explain,
-            Go::Findings => self.page = Page::Findings,
-            Go::Dismiss => {
-                self.summary.dismissed_until = Some(now + DISMISS);
-                self.summary.explain = false;
-            }
+        let state = Clicked { page: &mut self.page, device: &mut self.device, perf: &mut self.perf, selected: &mut self.selected, sort: &mut self.sort, filter: &mut self.filter, summary: &mut self.summary };
+        match click(go, state, fd.rows, now) {
+            Some(Then::GpuMenu(m)) => self.apply_gpu_menu(m),
+            Some(Then::DisksSeparated(on)) => self.apply_disk_menu(on),
+            Some(Then::Request(action, row)) => self.request(action, row.clone()),
+            None => {}
         }
     }
 
@@ -2399,5 +2444,166 @@ mod tests {
         assert_eq!(t(Level::Critical, false, "97", "", 0), ("Critical \u{b7} 0 s".to_string(), Tone::Danger, true));
         assert_eq!(t(Level::Critical, false, "97", "", 3 * 3600 + 59), ("Critical \u{b7} 180 min".to_string(), Tone::Danger, true));
         assert_eq!(t(Level::Critical, false, "93", "1.1 GB free", 120), ("Critical \u{b7} 1.1 GB free".to_string(), Tone::Danger, true));
+    }
+
+    /// Everything a click could change, to compare as a whole.
+    #[derive(Clone, Debug, PartialEq)]
+    struct State {
+        page: Page,
+        device: Device,
+        gpu: Option<String>,
+        disk: Option<String>,
+        gpu_activity: bool,
+        core_view: super::super::performance::CoreView,
+        thermal_peak: Option<(f32, String)>,
+        tables: String,
+        selected: Option<(u32, i64)>,
+        sort: (Column, bool),
+        filter: String,
+        explain: bool,
+        dismissed_until: Option<Instant>,
+    }
+
+    /// Something in every field, none of it what a click would set.
+    fn busy(now: Instant) -> State {
+        State {
+            page: Page::Summary,
+            device: Device::Network,
+            gpu: Some("old-gpu".into()),
+            disk: Some("old-disk".into()),
+            gpu_activity: true,
+            core_view: super::super::performance::CoreView::Graphs,
+            thermal_peak: Some((71.0, "12:34".into())),
+            tables: tables(&perf_with_table()),
+            selected: Some((900, 77)),
+            sort: (Column::Name, false),
+            filter: "old search".into(),
+            explain: true,
+            dismissed_until: Some(now + Duration::from_secs(5)),
+        }
+    }
+
+    /// Nothing selected, searched for or dismissed.
+    fn untouched() -> State {
+        State {
+            page: Page::Summary,
+            device: Device::Cpu,
+            gpu: None,
+            disk: None,
+            gpu_activity: false,
+            core_view: Default::default(),
+            thermal_peak: None,
+            tables: tables(&PerfState::default()),
+            selected: None,
+            sort: (Column::Cpu, true),
+            filter: String::new(),
+            explain: false,
+            dismissed_until: None,
+        }
+    }
+
+    fn tables(p: &PerfState) -> String {
+        format!("{:?} {:?}", p.gpu_overview_table, p.gpu_table)
+    }
+
+    /// A Performance state with the GPU process table sorted.
+    fn perf_with_table() -> PerfState {
+        let mut perf = PerfState::default();
+        perf.gpu_table = Some(super::super::table::TableState::sorted_by(2, false));
+        perf
+    }
+
+    fn clicked<'a>(go: Go, before: &State, rows: &'a [ProcessRow], now: Instant) -> (State, Option<Then<'a>>) {
+        let mut a = before.clone();
+        let mut perf = if a.tables == tables(&PerfState::default()) { PerfState::default() } else { perf_with_table() };
+        (perf.core_view, perf.gpu_selected, perf.disk_selected) = (a.core_view, a.gpu.clone(), a.disk.clone());
+        (perf.gpu_activity, perf.thermal_peak) = (a.gpu_activity, a.thermal_peak.clone());
+        let mut summary = SummaryState { explain: a.explain, dismissed_until: a.dismissed_until, ..Default::default() };
+        let state = Clicked { page: &mut a.page, device: &mut a.device, perf: &mut perf, selected: &mut a.selected, sort: &mut a.sort, filter: &mut a.filter, summary: &mut summary };
+        let then = click(go, state, rows, now);
+        a.core_view = perf.core_view;
+        a.gpu = perf.gpu_selected.clone();
+        a.disk = perf.disk_selected.clone();
+        a.gpu_activity = perf.gpu_activity;
+        a.thermal_peak = perf.thermal_peak.clone();
+        a.tables = tables(&perf);
+        a.explain = summary.explain;
+        a.dismissed_until = summary.dismissed_until;
+        (a, then)
+    }
+
+    /// The click changes the state to `expect(before)` and nothing else, and asks nothing more
+    /// of the app, from a busy state and from an untouched one.
+    #[track_caller]
+    fn changes(go: impl Fn() -> Go, expect: impl Fn(State) -> State) {
+        let now = Instant::now();
+        for before in [busy(now), untouched()] {
+            assert_eq!(clicked(go(), &before, &[], now), (expect(before.clone()), None), "from {before:?}");
+        }
+    }
+
+    /// A card, tile or link that opens a device or a page (#301).
+    #[test]
+    fn a_click_that_opens_a_device_or_page() {
+        for d in Device::ALL {
+            changes(|| Go::Device(d), |s| State { page: Page::Performance, device: d, ..s });
+        }
+        changes(|| Go::Processes, |s| State { page: Page::Processes, ..s });
+        changes(|| Go::Findings, |s| State { page: Page::Findings, ..s });
+    }
+
+    /// A card of one GPU or disk selects it, also one that is gone by now (#301).
+    #[test]
+    fn a_click_on_one_gpu_or_disk() {
+        changes(|| Go::Gpu("gone".into()), |s| State { page: Page::Performance, device: Device::Gpu, gpu: Some("gone".into()), ..s });
+        changes(|| Go::Disk("gone".into()), |s| State { page: Page::Performance, device: Device::Disk, disk: Some("gone".into()), ..s });
+    }
+
+    /// The clicks that open Processes with a selection, a sort order or a search (#301).
+    #[test]
+    fn a_click_that_opens_processes() {
+        // No row list is needed: an exited process, and one without a start time, are selected too.
+        changes(|| Go::Select(42, 1234), |s| State { page: Page::Processes, selected: Some((42, 1234)), ..s });
+        changes(|| Go::Select(4, 0), |s| State { page: Page::Processes, selected: Some((4, 0)), ..s });
+        for col in [Column::Cpu, Column::Memory, Column::Disk, Column::Gpu] {
+            changes(|| Go::Sort(col), |s| State { page: Page::Processes, sort: (col, true), ..s });
+        }
+        changes(|| Go::See("chrome.exe".into()), |s| State { page: Page::Processes, filter: "chrome.exe".into(), ..s });
+        changes(|| Go::See(String::new()), |s| State { page: Page::Processes, filter: String::new(), ..s });
+    }
+
+    /// "What is my PC doing?", "Hide" and "This is expected" (#301).
+    #[test]
+    fn a_click_on_the_explanation() {
+        changes(|| Go::ToggleExplain, |s| State { explain: !s.explain, ..s });
+        let now = Instant::now();
+        // Also a second time: the thirty minutes start over.
+        for before in [busy(now), untouched()] {
+            let expect = State { explain: false, dismissed_until: Some(now + Duration::from_secs(30 * 60)), ..before.clone() };
+            assert_eq!(clicked(Go::Dismiss, &before, &[], now), (expect, None));
+        }
+    }
+
+    /// The entries of the two context menus and "End" change nothing here; the app does the rest.
+    /// "End" takes its row, and does nothing without one (#301).
+    #[test]
+    fn a_click_the_app_finishes() {
+        let now = Instant::now();
+        let row = |pid: u32, create_time: i64| ProcessRow { pid, create_time, name: format!("p{pid}"), ..Default::default() };
+        let rows = [row(10, 100), row(11, 0)];
+        for before in [busy(now), untouched()] {
+            let same = |go: Go, rows: &[ProcessRow], then: Option<Then<'_>>| assert_eq!(clicked(go, &before, rows, now), (before.clone(), then));
+            for m in [GpuMenu::Separated(true), GpuMenu::Separated(false), GpuMenu::Activity(true), GpuMenu::Activity(false)] {
+                same(Go::GpuMenu(m), &rows, Some(Then::GpuMenu(m)));
+            }
+            for on in [true, false] {
+                same(Go::DisksSeparated(on), &rows, Some(Then::DisksSeparated(on)));
+            }
+            same(Go::End(0), &rows, Some(Then::Request(Action::EndTree, &rows[0])));
+            same(Go::End(1), &rows, Some(Then::Request(Action::EndTree, &rows[1])));
+            same(Go::End(2), &rows, None);
+            same(Go::End(usize::MAX), &rows, None);
+            same(Go::End(0), &[], None);
+        }
     }
 }
