@@ -394,7 +394,7 @@ pub const SURFACE_ROLES: [&str; 7] = ["chrome", "body", "sidebar", "card", "pane
 pub const MIN_CONTRAST: f32 = 4.5;
 /// Minimum contrast of muted and faint text.
 pub const MUTED_CONTRAST: f32 = 3.0;
-/// Alpha of the accent wash of the hottest heat-map cell.
+/// Alpha of the accent wash of the hottest heat-map cell, where the text allows it.
 const HEAT_ALPHA: f32 = 0.18;
 /// Share of `text` washed over a light card for [`Palette::well`].
 const WELL_WASH_LIGHT: f32 = 0.05;
@@ -519,45 +519,99 @@ impl Palette {
         with_alpha(self.accent, 0.07)
     }
 
-    /// The wash over a heat-map cell of intensity `heat` (0..1).
+    /// The strongest alpha (of 255) the heat wash has on this palette: [`HEAT_ALPHA`], or less
+    /// where the table's text would lose its contrast on the hottest cell ([`heat_cap`]).
+    pub fn heat_cap(&self) -> u8 {
+        // The search costs some hundred contrasts and every heat cell of every frame asks.
+        thread_local!(static LAST: std::cell::Cell<Option<(Palette, u8)>> = const { std::cell::Cell::new(None) });
+        LAST.with(|last| match last.get() {
+            Some((pal, cap)) if pal == *self => cap,
+            _ => {
+                let cap = heat_cap(self);
+                last.set(Some((*self, cap)));
+                cap
+            }
+        })
+    }
+
+    /// The wash over a heat-map cell of intensity `heat` (0..1) on a plain row: the accent, from
+    /// nothing up to [`Palette::heat_cap`] (rule 120).
     pub fn heat_wash(&self, heat: f32) -> Color32 {
-        with_alpha(self.accent, heat * HEAT_ALPHA)
+        accent_wash(self.accent, unit(heat) * f32::from(self.heat_cap()) / 255.0)
+    }
+
+    /// The fill of a heat-map cell (rule 120). `nested` and `mark` are what the row is washed
+    /// with below and above the fill (transparent for none), `ink` the colour of the cell's
+    /// quietest text.
+    ///
+    /// That is [`Palette::heat_wash`] where the text keeps its contrast with it. On a row that is
+    /// lighter than a plain one (a nested row) it can be the way to the plain row's hottest cell
+    /// instead, and where neither does, the cell gets no heat.
+    pub fn heat_fill(&self, heat: f32, nested: Color32, mark: Color32, ink: Color32) -> Color32 {
+        let heat = unit(heat);
+        let row = self.table_row();
+        let under = [over(nested, row), over(nested, over(self.hover, row))];
+        let mut inks = vec![(self.text, MIN_CONTRAST), (self.text_table(), MIN_CONTRAST)];
+        if ink == self.text_faint || ink == self.text_dim {
+            inks.push((ink, MUTED_CONTRAST));
+        }
+        // No worse than the target, or than the row is without heat where that is already less.
+        let fits = |fill: Color32| {
+            inks.iter().all(|&(ink, least)| {
+                under.iter().zip([least, MUTED_CONTRAST]).all(|(under, least)| {
+                    let bare = contrast(ink, over(mark, *under));
+                    contrast(ink, over(mark, over(fill, *under))) >= least.min(bare)
+                })
+            })
+        };
+        let wash = self.heat_wash(heat);
+        let fill = if fits(self.heat_wash(1.0)) {
+            wash
+        } else {
+            let hottest = over(self.heat_wash(1.0), row);
+            let part = |v: u8| (f32::from(v) * heat).round() as u8;
+            Color32::from_rgba_premultiplied(part(hottest.r()), part(hottest.g()), part(hottest.b()), part(255))
+        };
+        if fits(fill) {
+            fill
+        } else {
+            Color32::TRANSPARENT
+        }
+    }
+
+    /// The colour of text in a heat-map cell that would be `preferred` without the heat.
+    /// `washes` are what the cell paints over its row, the heat fill among them. The table's own
+    /// text colours stay; another colour (the yellow of a hot figure) stays where it reads on the
+    /// cell, and is the table's text where it does not (rule 120).
+    pub fn heat_text(&self, preferred: Color32, washes: &[Color32]) -> Color32 {
+        if [self.text, self.text_table(), self.text_dim, self.text_faint].contains(&preferred) {
+            return preferred;
+        }
+        let row = self.table_row();
+        let reads = |under: Color32, least: f32| contrast(preferred, washes.iter().fold(under, |u, w| over(*w, u))) >= least;
+        if reads(row, MIN_CONTRAST) && reads(over(self.hover, row), MUTED_CONTRAST) {
+            preferred
+        } else {
+            self.text_table()
+        }
     }
 
     /// The colour for text that would be `preferred`, on `behind` (opaque). `preferred` where it
     /// has a contrast of `least` there; otherwise the first of `text` and the background colour
     /// that has it (the theme's own light and dark), otherwise black or white, one of which has
     /// 4.5:1 on any colour (#354).
-    ///
-    /// `also` is what is behind the same text at other times (a row under the pointer): of the
-    /// colours that have `least` on `behind`, the first that has 3:1 there too is taken, and when
-    /// none has, the one that reads best there.
-    pub fn readable(&self, preferred: Color32, behind: Color32, also: Color32, least: f32) -> Color32 {
-        let all = [preferred, self.text, self.ground_color(), Color32::WHITE, Color32::BLACK];
-        let fit = || all.into_iter().filter(|c| contrast(*c, behind) >= least);
-        fit()
-            .find(|c| contrast(*c, also) >= MUTED_CONTRAST)
-            .or_else(|| fit().max_by(|a, b| contrast(*a, also).total_cmp(&contrast(*b, also))))
+    pub fn readable(&self, preferred: Color32, behind: Color32, least: f32) -> Color32 {
+        [preferred, self.text, self.ground_color(), Color32::WHITE, Color32::BLACK]
+            .into_iter()
+            .find(|c| contrast(*c, behind) >= least)
             // Only for a `least` above 4.5.
             .unwrap_or_else(|| self.on_selection())
-    }
-
-    /// The colour of text in a heat-map cell that would be `preferred` without the heat.
-    /// `washes` are what the cell paints over its row, the heat wash among them. The text reaches
-    /// its target on the row as it rests, and where one colour can also has 3:1 under the
-    /// pointer (rule 120).
-    pub fn heat_text(&self, preferred: Color32, washes: &[Color32]) -> Color32 {
-        let row = self.table_row();
-        let cell = |under: Color32| washes.iter().fold(under, |u, w| over(*w, u));
-        let least = if preferred == self.text_faint || preferred == self.text_dim { MUTED_CONTRAST } else { MIN_CONTRAST };
-        self.readable(preferred, cell(row), cell(over(self.hover, row)), least)
     }
 
     /// The colour of a label or icon on a [`Palette::selection`] fill: `preferred` where it
     /// reads there, otherwise as [`Palette::readable`] picks (rule 121).
     pub fn text_on_selection(&self, preferred: Color32) -> Color32 {
-        let fill = over(self.selection, self.ground_color());
-        self.readable(preferred, fill, fill, MIN_CONTRAST)
+        self.readable(preferred, over(self.selection, self.ground_color()), MIN_CONTRAST)
     }
 
     /// The lowest text contrast that involves role `key`, if it is a text or surface role:
@@ -783,6 +837,39 @@ pub fn darken_for(pal: &Palette, c: Color32) -> Color32 {
         c
     } else {
         dim(c, 0.62)
+    }
+}
+
+/// The largest alpha, up to [`HEAT_ALPHA`], at which the accent washed over a table row leaves
+/// the table's text ([`Palette::text`], [`Palette::text_table`]) 4.5:1 on it, and 3:1 on the row
+/// under the pointer; every weaker wash does too. A palette whose text has less on the bare row
+/// keeps what it has there.
+fn heat_cap(pal: &Palette) -> u8 {
+    let row = pal.table_row();
+    let rows = [(row, MIN_CONTRAST), (over(pal.hover, row), MUTED_CONTRAST)];
+    let reads = |alpha: u8| {
+        let wash = accent_wash(pal.accent, f32::from(alpha) / 255.0);
+        [pal.text, pal.text_table()].iter().all(|&ink| rows.iter().all(|&(under, least)| contrast(ink, over(wash, under)) >= least.min(contrast(ink, under))))
+    };
+    let full = (HEAT_ALPHA * 255.0).round() as u8;
+    (1..=full).take_while(|&a| reads(a)).last().unwrap_or(0)
+}
+
+/// [`with_alpha`] without rounding the colour to the steps of the alpha byte first, so a capped
+/// heat scale of a few alpha steps still has its shades.
+fn accent_wash(c: Color32, alpha: f32) -> Color32 {
+    use egui::ecolor::{gamma_u8_from_linear_f32, linear_f32_from_gamma_u8};
+    let [r, g, b, _] = srgba_unmultiplied(c);
+    let m = |v: u8| gamma_u8_from_linear_f32(linear_f32_from_gamma_u8(v) * alpha);
+    Color32::from_rgba_premultiplied(m(r), m(g), m(b), (alpha * 255.0).round() as u8)
+}
+
+/// `v` within 0..1; 0 for no number.
+fn unit(v: f32) -> f32 {
+    if v.is_nan() {
+        0.0
+    } else {
+        v.clamp(0.0, 1.0)
     }
 }
 
@@ -1113,13 +1200,48 @@ mod tests {
         }
     }
 
+    /// The washes a table row can have below and above the heat fill: none, a nested row, and
+    /// the new and exited marks at their strongest and while they fade.
+    pub(super) fn heat_rows(pal: &Palette) -> Vec<(Color32, Color32)> {
+        let st = status(pal);
+        let none = Color32::TRANSPARENT;
+        let marks = [none, with_alpha(st.ok, 0.24), with_alpha(st.ok, 0.06), with_alpha(st.danger, 0.24), with_alpha(st.danger, 0.08)];
+        [none, with_alpha(pal.text, 0.025)].iter().flat_map(|&n| marks.map(|m| (n, m))).collect()
+    }
+
+    /// Rule 120 for one heat cell: what is short on it, if anything.
+    pub(super) fn heat_short(pal: &Palette, heat: f32, nested: Color32, mark: Color32) -> Option<String> {
+        let row = pal.table_row();
+        let plain = nested == Color32::TRANSPARENT && mark == Color32::TRANSPARENT;
+        let yellow = status(pal).yellow;
+        for (ink, least) in [(pal.text, MIN_CONTRAST), (pal.text_table(), MIN_CONTRAST), (yellow, MIN_CONTRAST), (pal.text_faint, MUTED_CONTRAST)] {
+            let fill = pal.heat_fill(heat, nested, mark, ink);
+            let picked = pal.heat_text(ink, &[nested, fill, mark]);
+            if ink == yellow {
+                if picked != yellow && picked != pal.text_table() {
+                    return Some(format!("a hot figure turned {picked:?}"));
+                }
+            } else if picked != ink {
+                return Some(format!("heat {heat}: {ink:?} became {picked:?}"));
+            }
+            for (under, place, least) in [(row, "resting", least), (over(pal.hover, row), "hovered", MUTED_CONTRAST)] {
+                let under = over(nested, under);
+                // A hot figure that fell back to the table's text is held to that text's row.
+                let bare = contrast(picked, over(mark, under));
+                let need = if plain { least } else { least.min(bare) };
+                let c = contrast(picked, over(mark, over(fill, under)));
+                if fill != Color32::TRANSPARENT && c < need {
+                    return Some(format!("heat {heat} {place} {ink:?} on {nested:?}/{mark:?} is {c:.2}:1, needs {need:.2}"));
+                }
+            }
+        }
+        None
+    }
+
     /// Text colours that stay below the 4.5:1 of normal text, with the least they have instead.
     /// Solarized's blue, green and orange are fixed by its design: they are held at 3:1, what
     /// WCAG asks of large text, as darker shades that reach 4.5:1 would not be Solarized.
-    ///
-    /// The one other exception is a heat-map cell under the pointer, held at 3:1 (see
-    /// [`Palette::heat_text`]): the row's colour changes there, the text does not, and on a
-    /// cell of middle brightness no colour has 4.5:1 on both.
+    /// A heat-map cell under the pointer, whose row changes colour, is held at 3:1.
     const EXCEPTIONS: [(&str, &str, f32); 3] = [("solarized-light", "accent", 3.0), ("solarized-light", "ok", 3.0), ("solarized-light", "warn", 3.0)];
 
     /// Rules 120 to 122, and the targets of #354 at 100 %, for every built-in palette. Text and
@@ -1161,23 +1283,9 @@ mod tests {
                 }
             }
             // Heat-map cells of every strength, on a plain, a nested, a new and an exited row.
-            let tints = [Color32::TRANSPARENT, pal.raise(0.025), with_alpha(st.ok, 0.24), with_alpha(st.danger, 0.24)];
-            let preferred = [(pal.text, MIN_CONTRAST), (pal.text_table(), MIN_CONTRAST), (st.yellow, MIN_CONTRAST), (pal.text_faint, MUTED_CONTRAST), (pal.text_dim, MUTED_CONTRAST)];
-            for step in 1..=50 {
-                for tint in tints {
-                    let washes = [pal.heat_wash(step as f32 / 50.0), tint];
-                    let row = pal.table_row();
-                    for (under, place) in [(row, "resting"), (over(pal.hover, row), "hovered")] {
-                        let cell = washes.iter().fold(under, |u, w| over(*w, u));
-                        for (color, least) in preferred {
-                            let c = contrast(pal.heat_text(color, &washes), cell);
-                            // Under the pointer no one colour always reaches the target.
-                            let least = if place == "hovered" { MUTED_CONTRAST } else { least };
-                            if c < least {
-                                short.push(format!("{}: heat {step}/50 {place} {color:?} is {c:.2}:1, needs {least}", p.id));
-                            }
-                        }
-                    }
+            for step in 0..=50 {
+                for (nested, mark) in heat_rows(&pal) {
+                    short.extend(heat_short(&pal, step as f32 / 50.0, nested, mark).map(|e| format!("{}: {e}", p.id)));
                 }
             }
         }
@@ -1188,14 +1296,57 @@ mod tests {
     /// Text that reads where it stands keeps its colour; else the theme's light or dark is taken.
     #[test]
     fn readable_keeps_what_reads() {
-        assert_eq!(DARK.readable(DARK.accent, DARK.card, DARK.card, MIN_CONTRAST), DARK.accent);
+        assert_eq!(DARK.readable(DARK.accent, DARK.card, MIN_CONTRAST), DARK.accent);
         assert_eq!(DARK.text_on_selection(DARK.accent), DARK.accent);
         assert_eq!(SOLARIZED_LIGHT.text_on_selection(SOLARIZED_LIGHT.accent), Color32::WHITE);
         assert_eq!(CLASSIC_LIGHT.text_on_selection(CLASSIC_LIGHT.accent), CLASSIC_LIGHT.ground_color());
         assert_eq!(NORD.text_on_selection(NORD.accent), NORD.text);
-        // The hottest cell of Dark is light: dark text.
-        assert_eq!(DARK.heat_text(DARK.text, &[DARK.heat_wash(1.0)]), DARK.ground_color());
-        assert_eq!(DARK.heat_text(DARK.text, &[DARK.heat_wash(0.05)]), DARK.text);
+    }
+
+    /// The heat scale of every built-in palette runs from the bare row to its strongest cell,
+    /// each step at least as far from the row as the one before, and the cap is in use.
+    #[test]
+    fn heat_scale_runs_from_nothing_to_the_cap() {
+        for p in crate::palette::built_in() {
+            let pal = p.palette;
+            let row = pal.table_row();
+            let away = |heat: f32| {
+                let c = over(pal.heat_wash(heat), row);
+                [(c.r(), row.r()), (c.g(), row.g()), (c.b(), row.b())].map(|(a, b)| u32::from(a.abs_diff(b))).iter().sum::<u32>()
+            };
+            assert!(pal.heat_cap() > 0 && pal.heat_cap() <= 46, "{}: {}", p.id, pal.heat_cap());
+            assert_eq!(away(0.0), 0, "{}", p.id);
+            let steps: Vec<u32> = (0..=20).map(|i| away(i as f32 / 20.0)).collect();
+            // Two units of play: each channel is rounded on its own.
+            assert!(steps.windows(2).all(|w| w[1] + 2 >= w[0]), "{}: {steps:?}", p.id);
+            assert!(steps[20] >= 15 && steps[20] > steps[5], "{}: {steps:?}", p.id);
+            assert_eq!(pal.heat_wash(1.0).a(), pal.heat_cap(), "{}", p.id);
+        }
+    }
+
+    /// The caps of the built-in palettes, so a change to one is seen.
+    #[test]
+    fn heat_caps_of_the_built_in_palettes() {
+        let caps: Vec<(String, u8)> = crate::palette::built_in().into_iter().map(|p| (p.id, p.palette.heat_cap())).collect();
+        let caps: Vec<(&str, u8)> = caps.iter().map(|(id, c)| (id.as_str(), *c)).collect();
+        assert_eq!(caps, [("dark", 10), ("light", 46), ("high-contrast", 15), ("nord", 1), ("solarized-light", 46), ("classic-dark", 19), ("classic-light", 46)]);
+    }
+
+    /// An extreme accent of a palette file, and a heat that is no share at all, stay in range.
+    #[test]
+    fn heat_of_an_odd_palette_is_in_range() {
+        for accent in [Color32::BLACK, Color32::WHITE, Color32::TRANSPARENT, rgb(0xFF00FF), rgba_unmultiplied(255, 255, 0, 3)] {
+            for base in [DARK, LIGHT, Palette { text: DARK.body, ..DARK }] {
+                let pal = Palette { accent, ..base };
+                for heat in [f32::NAN, f32::NEG_INFINITY, -1.0, 0.0, 0.5, 1.0, 7.0, f32::INFINITY] {
+                    assert!(pal.heat_wash(heat).a() <= 46);
+                    let fill = pal.heat_fill(heat, pal.raise(0.025), pal.raise(0.2), pal.text_faint);
+                    let _ = pal.heat_text(pal.accent, &[fill]);
+                }
+                assert_eq!(pal.heat_wash(f32::NAN), pal.heat_wash(0.0));
+                assert_eq!(pal.heat_wash(7.0), pal.heat_wash(1.0));
+            }
+        }
     }
 
     /// A palette that says it is light and has a dark background keeps its status colours: no
@@ -1220,17 +1371,40 @@ mod props {
     proptest! {
         #![proptest_config(crate::metrics::props::config(512))]
 
-        /// Rules 120 and 121 for any palette: on one opaque colour the text picked always has the
-        /// contrast asked for on the first colour behind it (black or white has 4.5:1 on anything),
-        /// and a colour that has it there and 3:1 on the other is kept.
+        /// Rule 121 for any palette: on one opaque colour the text picked always has the contrast
+        /// asked for (black or white has 4.5:1 on anything), and a colour that has it is kept.
         #[test]
-        fn picked_text_reads(preferred in color(), text in color(), body in color(), behind in color(), also in color(), least in 1.0f32..=MIN_CONTRAST) {
+        fn picked_text_reads(preferred in color(), text in color(), body in color(), behind in color(), least in 1.0f32..=MIN_CONTRAST) {
             let pal = Palette { text, body, backdrop: None, ..DARK };
-            let picked = pal.readable(preferred, behind, also, least);
+            let picked = pal.readable(preferred, behind, least);
             prop_assert!(contrast(picked, behind) >= least, "{picked:?}");
-            if contrast(preferred, behind) >= least && contrast(preferred, also) >= MUTED_CONTRAST {
+            if contrast(preferred, behind) >= least {
                 prop_assert_eq!(picked, preferred);
             }
+        }
+
+        /// Rule 120 for every built-in palette and every heat: the table's text keeps its colour
+        /// and its contrast, a dimmed row's faint text too, with and without the nested wash and
+        /// the marks.
+        #[test]
+        fn heat_cells_of_built_in_palettes_read(which in 0usize..7, heat in 0.0f32..=1.0, row in 0usize..10) {
+            let p = &crate::palette::built_in()[which];
+            let (nested, mark) = super::tests::heat_rows(&p.palette)[row];
+            let short = super::tests::heat_short(&p.palette, heat, nested, mark);
+            prop_assert!(short.is_none(), "{}: {}", p.id, short.unwrap_or_default());
+        }
+
+        /// Rule 120 for any palette: the capped wash never takes the table's text below 4.5:1,
+        /// or below what it has on the bare row, and no heat gives an alpha above the cap.
+        #[test]
+        fn any_palette_heat_stays_readable(accent in color(), text in color(), body in color(), hover in color(), heat in any::<f32>()) {
+            let pal = Palette { accent, text, text_dim: text, body, hover, backdrop: None, ..DARK };
+            let row = pal.table_row();
+            let wash = pal.heat_wash(heat);
+            prop_assert!(wash.a() <= pal.heat_cap() && pal.heat_cap() <= 46);
+            let had = contrast(pal.text, row);
+            let has = contrast(pal.text, over(pal.heat_wash(1.0), row));
+            prop_assert!(has >= had.min(MIN_CONTRAST), "{has} after {had}");
         }
 
         /// Rule 122: a darkened colour is never lighter than it was, and reads where any shade of

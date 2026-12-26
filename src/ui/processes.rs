@@ -2104,6 +2104,12 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, cx: CellC
             _ => 0.0,
         }
     };
+    // A nested row of an app group (tree rows are full rows at every depth).
+    let child = cx.depth > 0 && !cx.tree;
+    let nested = if child { with_alpha(pal.text, NESTED_WASH) } else { Color32::TRANSPARENT };
+    let mark = cx.mark.map_or(Color32::TRANSPARENT, |m| mark_tint(m, &cx.st));
+    // Limited so the text of the cell keeps its contrast (rule 120).
+    let fill = if !cx.selected && heat > HEAT_SHOWN { pal.heat_fill(heat, nested, mark, if cx.dim { pal.text_faint } else { pal.text_table() }) } else { Color32::TRANSPARENT };
     {
         let p = ui.painter();
         if cx.selected {
@@ -2118,13 +2124,13 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, cx: CellC
                 p.line_segment([pos2(rect.right() - 0.5, rect.top()), pos2(rect.right() - 0.5, rect.bottom())], s);
             }
         } else {
-            if cx.depth > 0 && !cx.tree {
-                p.rect_filled(rect, 0.0, with_alpha(pal.text, NESTED_WASH));
+            if child {
+                p.rect_filled(rect, 0.0, nested);
             } else {
                 p.line_segment([pos2(rect.left(), rect.top() + 0.5), pos2(rect.right(), rect.top() + 0.5)], Stroke::new(1.0_f32, pal.row_rule()));
             }
-            if heat > HEAT_SHOWN {
-                p.rect_filled(rect, 0.0, pal.heat_wash(heat));
+            if fill != Color32::TRANSPARENT {
+                p.rect_filled(rect, 0.0, fill);
             }
         }
         if let Some(m) = cx.mark {
@@ -2134,8 +2140,6 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, cx: CellC
     if filler {
         return false;
     }
-    // A nested row of an app group (tree rows are full rows at every depth).
-    let child = cx.depth > 0 && !cx.tree;
     let mono = c.numeric() && !pc.is_trend();
     let font = if mono { theme::mono(12.0) } else { theme::ui(13.0) };
     let dimmed = matches!(c, Column::User | Column::Priority | Column::Architecture | Column::CommandLine | Column::Path | Column::Description);
@@ -2272,14 +2276,8 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, cx: CellC
             let text = cell_text(r, c, &cx);
             // A dash is quieter than a figure: the table reads no noisier for it.
             let color = if text == NONE_TEXT && !cx.selected { pal.text_faint } else { color };
-            // On a heat-map cell the text is picked from the cell's colour (#354).
-            let color = if !cx.selected && heat > HEAT_SHOWN {
-                let nested = if cx.depth > 0 && !cx.tree { with_alpha(pal.text, NESTED_WASH) } else { Color32::TRANSPARENT };
-                let mark = cx.mark.map_or(Color32::TRANSPARENT, |m| mark_tint(m, &cx.st));
-                pal.heat_text(color, &[nested, pal.heat_wash(heat), mark])
-            } else {
-                color
-            };
+            // The yellow of a hot figure stays only where it reads on the cell (rule 120).
+            let color = if fill != Color32::TRANSPARENT { pal.heat_text(color, &[nested, fill, mark]) } else { color };
             let p = ui.painter();
             if pc.right() {
                 p.with_clip_rect(rect).text(pos2(rect.right() - 10.0, cy), Align2::RIGHT_CENTER, &text, font, color);

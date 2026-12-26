@@ -606,11 +606,13 @@ Its `EXCEPTIONS` list is all that stays below, and an entry that is not needed a
 test. It does not cover selected rows, buttons, chips, or accents and status colours as text on the
 dark palettes.
 
-- 120. The text of a heat-map cell is picked from the cell's colour (`Palette::heat_text`): its
-  usual colour where that reaches the target, otherwise the theme's text or background colour,
-  otherwise black or white. It reaches the target on the row as it rests. Under the pointer the
-  row's colour changes and the text does not: there it has 3:1 where one colour can, and the
-  built-in palettes have it in every case.
+- 120. On a heat-map cell the text keeps its colour and the fill is limited. The accent wash goes
+  from nothing to a cap worked out from the palette (`Palette::heat_cap`): the largest alpha, up
+  to 46 of 255, at which the table's text has 4.5:1 on the row as it rests and 3:1 under the
+  pointer. A nested row, a new or exited mark and faint text are looked at cell by cell
+  (`Palette::heat_fill`): heat never takes the text below 4.5:1 (faint 3:1), or below what it has
+  on that row without heat. The yellow of a hot figure stays where it reads on the cell, and is
+  the table's text colour where it does not. It is never turned into the opposite light or dark.
 - 121. A label or icon on a selection fill (the selected rail entry, header button, Settings section
   and terminal tab) keeps its colour where it has 4.5:1, otherwise it is picked the same way
   (`Palette::text_on_selection`).
