@@ -918,8 +918,7 @@ impl App {
             }
         }
         if let Some(sel) = open {
-            self.selected = Some(sel);
-            self.page = Page::Processes;
+            super::show_process(sel, &mut self.selected, &mut self.page, &mut self.filter);
         }
     }
 
