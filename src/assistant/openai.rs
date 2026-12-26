@@ -10,7 +10,10 @@
 //!   left out when nothing is chosen. Ollama documents `none` as no thinking, except for models that cannot.
 //! - Ollama does not support `tool_choice` and has no field for the context length, so neither is sent.
 //! - `message.reasoning` is in neither document; Ollama 0.40.25 was seen to send it. Other servers name
-//!   it `reasoning_content` (unconfirmed). Both are only looked at to say that the model thought.
+//!   it `reasoning_content` (unconfirmed). Both are looked at to say that the model thought, and kept as
+//!   [`Opaque`] to be sent back.
+//! - The forms of an error that [`reported`] reads besides `{"error": {"message": ...}}` are not
+//!   documented by either: they are tolerated because servers of this kind are said to use them.
 
 use super::provider::*;
 use serde_json::{json, Map, Value};
@@ -19,6 +22,10 @@ pub struct OpenAiChat;
 
 const START: &str = "<think>";
 const END: &str = "</think>";
+/// Fields of a message that hold a model's thinking.
+const THINKING: [&str; 3] = ["reasoning", "reasoning_content", "reasoning_details"];
+/// Fields of a tool call that are read here; any other goes back as it came.
+const CALL_FIELDS: [&str; 4] = ["id", "type", "index", "function"];
 
 impl Adapter for OpenAiChat {
     fn models_request(&self, cfg: &Endpoint) -> Outgoing {
@@ -28,7 +35,7 @@ impl Adapter for OpenAiChat {
     fn parse_models(&self, cfg: &Endpoint, status: u16, body: &[u8]) -> Result<Vec<String>, ProviderError> {
         let v = document(cfg, status, body)?;
         let list = v.get("data").and_then(Value::as_array).ok_or(ProviderError::Shape("there is no list of models"))?;
-        Ok(list.iter().filter_map(|m| m.get("id")?.as_str()).filter(|id| !id.trim().is_empty() && !id.chars().any(crate::mcp::pctext::hidden)).map(str::to_string).collect())
+        Ok(list.iter().filter_map(|m| m.get("id")?.as_str()).filter(|id| !id.trim().is_empty() && !id.chars().any(crate::mcp::pctext::hidden)).filter(|id| cfg.scrub_answer(id) == *id).map(str::to_string).collect())
     }
 
     fn chat_request(&self, cfg: &Endpoint, req: &ChatRequest) -> Outgoing {
@@ -68,6 +75,10 @@ impl Adapter for OpenAiChat {
     fn parse_chat(&self, cfg: &Endpoint, status: u16, body: &[u8]) -> Result<ChatResponse, ProviderError> {
         let v = document(cfg, status, body)?;
         let choice = v.get("choices").and_then(Value::as_array).and_then(|c| c.first()).ok_or(ProviderError::Shape("there is no answer in it"))?;
+        let error = choice.get("error").filter(|e| is_error(e));
+        if error.is_some() || choice.get("finish_reason").and_then(Value::as_str) == Some("error") {
+            return Err(ProviderError::Status { status, message: error.and_then(words).and_then(|m| server_text(cfg, m)) });
+        }
         let message = choice.get("message").and_then(Value::as_object).ok_or(ProviderError::Shape("there is no message in it"))?;
         let finish = match choice.get("finish_reason").and_then(Value::as_str) {
             Some("stop") => Finish::Stop,
@@ -85,18 +96,20 @@ impl Adapter for OpenAiChat {
             return Err(ProviderError::Refused(server_text(cfg, r).unwrap_or_default()));
         }
         let (content, inline) = without_thinking(written);
-        let field = |name: &str| message.get(name).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
-        let thought = inline || field("reasoning") || field("reasoning_content");
+        // Only what is not empty: a server that says it did not think is not told of thinking.
+        let thinking = |name: &&str| message.get(*name).is_some_and(|v| v.as_str().map_or(v.is_array() || v.is_object(), |s| !s.trim().is_empty()));
+        let opaque = Opaque(THINKING.iter().filter(|n| thinking(n)).map(|n| (n.to_string(), message[*n].clone())).collect());
+        let thought = inline || !opaque.is_empty();
         let tool_calls = match message.get("tool_calls") {
             None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(calls)) => calls.iter().map(tool_call).collect::<Result<_, _>>()?,
+            Some(Value::Array(calls)) => calls.iter().zip(1..).map(|(c, n)| tool_call(c, n)).collect(),
             Some(_) => return Err(ProviderError::Shape("the tool calls are not a list")),
         };
         if content.is_empty() && tool_calls.is_empty() {
             return Err(if finish == Finish::Length { ProviderError::CutOffEmpty { thought } } else { ProviderError::Empty });
         }
         let count = |name: &str| v.get("usage")?.get(name)?.as_u64();
-        Ok(ChatResponse { content: content.to_string(), tool_calls, finish, usage: Usage { prompt: count("prompt_tokens"), completion: count("completion_tokens") }, thought })
+        Ok(ChatResponse { content: cfg.scrub_answer(content), tool_calls, finish, usage: Usage { prompt: count("prompt_tokens"), completion: count("completion_tokens") }, thought, opaque })
     }
 }
 
@@ -113,15 +126,52 @@ fn message(m: &Message) -> Value {
     match m {
         Message::System(s) => json!({"role": "system", "content": s}),
         Message::User(s) => json!({"role": "user", "content": s}),
-        Message::Assistant { content, tool_calls } => {
-            let mut v = json!({"role": "assistant", "content": content});
+        Message::Assistant { content, tool_calls, opaque } => {
+            let mut v = opaque.0.clone();
+            v.insert("role".into(), "assistant".into());
+            v.insert("content".into(), content.clone().into());
             if !tool_calls.is_empty() {
-                v["tool_calls"] = tool_calls.iter().map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": Value::Object(c.arguments.clone()).to_string()}})).collect();
+                v.insert("tool_calls".into(), tool_calls.iter().map(call).collect());
             }
-            v
+            Value::Object(v)
         }
-        Message::Tool { call_id, content } => json!({"role": "tool", "tool_call_id": call_id, "content": content}),
+        Message::Tool { call_id, content } => json!({"role": "tool", "tool_call_id": call_id, "content": content.as_str()}),
     }
+}
+
+/// A tool call as it goes back to the server. Arguments that could not be read go back as none: a server
+/// can refuse the whole request because of them.
+fn call(c: &ToolCall) -> Value {
+    let arguments = if c.arguments.is_ok() && !c.raw.trim().is_empty() { c.raw.as_str() } else { "{}" };
+    let name = if c.name.is_empty() { "unknown" } else { c.name.as_str() };
+    let mut v = c.opaque.0.clone();
+    v.insert("id".into(), c.id.clone().into());
+    v.insert("type".into(), "function".into());
+    v.insert("function".into(), json!({"name": name, "arguments": arguments}));
+    Value::Object(v)
+}
+
+/// Whether the value of a field `error` reports one: some servers send `null` or `false` with a good answer.
+fn is_error(e: &Value) -> bool {
+    !matches!(e, Value::Null | Value::Bool(false)) && e.as_str() != Some("")
+}
+
+/// The words of an error: a text, or an object (or a list whose first entry is one) with a `message` or `msg`.
+fn words(e: &Value) -> Option<&str> {
+    let e = e.as_array().map_or(Some(e), |a| a.first())?;
+    e.as_str().or_else(|| e.get("message")?.as_str()).or_else(|| e.get("msg")?.as_str())
+}
+
+/// Whether `v` reports an error, and its words. `detail` counts only without an answer beside it.
+fn reported(v: &Value) -> Option<Option<&str>> {
+    if let Some(e) = v.get("error").filter(|e| is_error(e)) {
+        return Some(words(e));
+    }
+    if v.get("object").and_then(Value::as_str) == Some("error") {
+        return Some(words(v));
+    }
+    let answer = v.get("choices").is_some() || v.get("data").is_some();
+    v.get("detail").filter(|d| !answer && is_error(d)).map(words)
 }
 
 /// The JSON object of a good response, or the error the server reported.
@@ -130,11 +180,12 @@ fn document(cfg: &Endpoint, status: u16, body: &[u8]) -> Result<Value, ProviderE
         return Err(ProviderError::TooLarge);
     }
     let v = serde_json::from_slice::<Value>(body);
-    // `{"error": {"message": "..."}}` or `{"error": "..."}`; some servers send it with status 200.
-    let error = v.as_ref().ok().and_then(|v| v.get("error")).filter(|e| !e.is_null());
+    // One error in a list.
+    let whole = v.as_ref().ok().map(|v| v.as_array().filter(|a| a.len() == 1).map_or(v, |a| &a[0]));
+    let error = whole.and_then(reported);
     if error.is_some() || !(200..300).contains(&status) {
-        let message = error.and_then(|e| e.as_str().or_else(|| e.get("message")?.as_str())).and_then(|m| server_text(cfg, m));
-        return Err(ProviderError::Status { status, message });
+        let said = error.flatten().or_else(|| words(whole?)).and_then(|m| server_text(cfg, m));
+        return Err(ProviderError::Status { status, message: said });
     }
     match v {
         Ok(v) if v.is_object() => Ok(v),
@@ -143,26 +194,31 @@ fn document(cfg: &Endpoint, status: u16, body: &[u8]) -> Result<Value, ProviderE
     }
 }
 
-/// The answer without a `<think>` part before it, and whether there was one. One without an end is
-/// all thinking.
+/// The answer without the thinking written into it, and whether there was any (rule 123). The answer is
+/// what follows the last end of thinking: some templates send that without its beginning. Thinking
+/// that begins after it has no end, so it goes to the end of the text.
 fn without_thinking(content: &str) -> (&str, bool) {
-    let content = content.trim();
-    match content.strip_prefix(START) {
-        None => (content, false),
-        Some(rest) => (rest.split_once(END).map_or("", |(_, answer)| answer.trim()), true),
-    }
+    let (rest, ended) = content.rsplit_once(END).map_or((content, false), |(_, rest)| (rest, true));
+    let (answer, begun) = rest.split_once(START).map_or((rest, false), |(answer, _)| (answer, true));
+    (answer.trim(), ended || begun)
 }
 
-fn tool_call(v: &Value) -> Result<ToolCall, ProviderError> {
-    let function = v.get("function").ok_or(ProviderError::Shape("a tool call without a function"))?;
-    let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_string).filter(|s| !s.is_empty());
-    let id = text(v.get("id")).ok_or(ProviderError::Shape("a tool call without an id"))?;
-    let name = text(function.get("name")).ok_or(ProviderError::Shape("a tool call without a name"))?;
-    let arguments = function.get("arguments").and_then(Value::as_str).ok_or(ProviderError::ToolArguments)?;
-    match serde_json::from_str(arguments) {
-        Ok(Value::Object(arguments)) => Ok(ToolCall { id, name, arguments }),
+/// The `n`th call of an answer. A call that cannot be read keeps what there is, so that it can be
+/// answered with an error and the others carried out.
+fn tool_call(v: &Value, n: usize) -> ToolCall {
+    let text = |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or_default().to_string();
+    let function = v.get("function");
+    let id = Some(text(v.get("id"))).filter(|id| !id.is_empty()).unwrap_or_else(|| format!("tmop_call_{n}"));
+    let name = text(function.and_then(|f| f.get("name")));
+    let arguments = function.and_then(|f| f.get("arguments"));
+    let raw = arguments.map_or_else(String::new, |a| a.as_str().map_or_else(|| a.to_string(), str::to_string));
+    let read = match arguments.and_then(Value::as_str).map(|a| (a, serde_json::from_str(a))) {
+        _ if name.trim().is_empty() => Err(BadCall::NoName),
+        Some((_, Ok(Value::Object(o)))) => Ok(o),
         // A tool without arguments.
-        _ if arguments.trim().is_empty() => Ok(ToolCall { id, name, arguments: Map::new() }),
-        _ => Err(ProviderError::ToolArguments),
-    }
+        Some((a, _)) if a.trim().is_empty() => Ok(Map::new()),
+        _ => Err(BadCall::Arguments),
+    };
+    let others = v.as_object().into_iter().flatten().filter(|(k, _)| !CALL_FIELDS.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+    ToolCall { id, name, raw, arguments: read, opaque: Opaque(others) }
 }

@@ -1086,44 +1086,76 @@ in it can send: the network is the trait `Transport`, which only the tests imple
 `src/assistant/tests.rs` gives queued responses and records every request, so no test uses the network. The
 rules are written out at the top of `src/assistant/mod.rs`.
 
-- **Rule 120, the key is never shown.** The type `Secret` prints as `(hidden)` and cannot be serialized; the
-  preview has the mask in its place. A server's own error message is shown without the key and without any part
-  of it of 8 characters or more. An address with a name, a password, a query or a fragment, and a key with a
-  space, a line break or a character outside ASCII, are refused with a fixed message that quotes nothing.
+- **Rule 120, the key is never shown.** The type `Secret` prints as `(hidden)` and cannot be serialized;
+  the preview has the mask in its place, also for a header of its own (`x-api-key`). In a server's error
+  message every part of the key of 8 characters or more is masked. When such a part is there in another
+  spelling (letter case, URL or JSON escapes, invisible characters in it), a fixed text replaces the
+  whole message. Answers and model names are searched the same way for a key of 16 characters or more: a
+  shorter one is a word that a local server ignores (`lm-studio`), and an answer may use it. An address
+  with a name, a password, a query or a fragment, and a key with a space, a line break or a character
+  outside ASCII, are refused with a fixed message that quotes nothing.
 - **Rule 121, what is previewed is what is sent.** One `Outgoing` is made; the preview borrows its body and
   `exchange` sends that same value. An answer that comes after a cancel is dropped.
-- **Rule 122, any response is an answer or an error**, never a panic: an error status (its message made visible
-  and cut to 300 characters), a page, JSON cut at every length, wrong types, tool arguments that are no JSON
-  object, more than 2 MB. An `error` in a response with status 200 is an error too.
-- **Rule 123, thinking is not the answer.** `reasoning`, `reasoning_content` and a `<think>` part before the
-  answer are never taken for it. No answer with the token limit used up is an error of its own, not an empty
-  answer.
-- **Rule 124, data comes only from the results of the tools** (`Cleanup`, `Findings`), so after the privacy gate
-  (rule 110). Text of the PC is only inside `pc_text` (rule 85). The data is one JSON document on the last
-  line of the message; a `<` in it that does not begin a placeholder of TMOP, and a `[` before a capital or a
-  `/`, are written as JSON escapes, so a file name cannot hold a mark of a chat template (`<|im_start|>`,
-  `[INST]`).
+- **Rule 122, any response is an answer or an error**, never a panic: an error status (its message made
+  visible and cut to 300 characters), a page, JSON cut at every length, wrong types, more than 2 MB. An
+  `error` in a response with status 200 is an error too, `null` or `false` there is not. Some other
+  forms of an error are tolerated, though not documented: `{"object":"error"}`, `detail`, a list with
+  one error, and an answer whose `finish_reason` is `error`.
+- **Rule 123, thinking is not the answer.** `reasoning`, `reasoning_content` and everything up to the
+  last `</think>` are never taken for it, also when the beginning of the thinking is missing. No answer
+  with the token limit used up is an error of its own, not an empty answer.
+- **Rule 124, data comes only from the results of the tools** (`Cleanup`, `Findings`), so after the
+  privacy gate (rule 110). Text of the PC is only inside `pc_text` (rule 85). A list that was not read,
+  and its total, are "not readable", never empty and never 0. Unless everything was read, the conclusion
+  is not the tool's sentence ("0 problems recorded ...") but one that begins with what was not read. The
+  document for the clean-up task also has the folders not read, whether the list is complete, what is
+  gone, and whether the tool cut the list. The data is one JSON document on the last line of the
+  message; a `<` in it that does not begin a placeholder of TMOP, and a `[` before a capital or a `/`,
+  are written as JSON escapes, so a file name cannot hold a mark of a chat template (`<|im_start|>`,
+  `[INST]`). The type `DataLine` does that, and the result of a tool can only be one.
 - **Rule 125, fixed words.** The system messages, tasks and schemas have a version. A test holds a hash of
   them: after a change it fails until the version and the hash are changed too.
-- **Rule 126, bounded and said.** The messages have at most the characters the caller allows. An entry takes at
-  most a quarter of that; a larger one loses its long fields and says `shortened`, so one event that anybody can
-  write does not push out the others. Then the least severe findings go first, of equal ones the last listed;
-  of the candidates the smallest. What was left out is counted, in the document and for the preview. With nothing
-  to ask about, or no room for one entry, there is no request.
+- **Rule 126, bounded and said.** The messages have at most the characters the caller allows. An entry
+  takes at most a quarter of that, and so do all sources of findings together. When there is no room,
+  all entries are shortened before one is left out; what room is left goes to the first ones in full.
+  The least severe findings go first; of one severity those that any program could have written, then
+  the last listed. Of the candidates the smallest go. Entries left out, entries shortened and sources
+  without their reason are counted for the preview. With nothing to ask about, or no room for one entry,
+  there is no request. Known limit: the tool's own list is cut before that (at most 200 findings and
+  200,000 bytes, the newest first in one severity), so a flood of events can keep a finding of the same
+  severity out of it; the total in the document counts it.
 - **Rule 127, one answer format per request.** A JSON schema, plain JSON mode or neither; without a schema the
   shape is described in the system message. A request with tools has no answer format.
-- **Rule 128, a suggestion is never less careful than TMOP.** *Remove* only for *Safe to remove* without a
-  warning of the delete check. Any other *remove*, and a word that is not known, becomes *check* and is marked.
-  An unknown id is dropped and counted. Of two entries for one item the more careful suggestion holds.
-- **Rule 129, no statement without evidence.** A statement without a finding id, or with one that was not sent (a
-  finding left out for size is one of those), is dropped and counted. A next step with an unknown id is dropped,
-  one without ids is general advice. A confidence that is not known is low.
-- **Rule 130, no numbers of the model.** A text with a number with a unit is dropped, wherever in the answer
-  it is; the suggestion or the other entries stay. Invisible characters, full-width digits, Markdown marks and
-  number words do not hide it. Known limits (`src/assistant/amount.rs`): units are symbols and English words,
-  "40 more GB" is not found, and neither is a count of things ("3 crashes").
-- **Rule 131, an answer is plain, short text**: no invisible, control or direction characters, at most 1,000
-  characters a text and 30 entries a list. An answer without the JSON asked for is "no checkable answer".
+- **Rule 128, a suggestion is never less careful than TMOP.** *Remove* only for *Safe to remove* without
+  a warning of the delete check. Any other *remove*, and a word that is not known, becomes *check* and
+  is marked, and its explanation is dropped. An unknown id is dropped and counted. Of two entries for
+  one item the more careful suggestion holds, with its own text. The meaning of a text is not checked
+  otherwise ("this is safe" next to *check* passes), so a page must always show TMOP's own level next to
+  the model's text.
+- **Rule 129, no statement without evidence.** A statement without a finding id, or with one that was
+  not sent (a finding left out for size is one of those), is dropped and counted. A confidence that is
+  not known is low.
+  - With evidence: statements, and next steps that name findings (`Basis::Findings`). A next step with
+    an unknown id is dropped.
+  - Without: next steps that name none (`Basis::GeneralAdvice`), the summary, the explanations of
+    candidates, and what the model says was not measured (`ModelWords`). A page must show them with
+    their label and never as findings. What TMOP itself could not read is in the sources of the
+    findings; the two are never one list.
+- **Rule 130, no amounts of the model.** A text with a number with a unit ("40 GB", "GB: 40", "dozens of
+  gigabytes"), or with a number right after a measured quantity ("a temperature of 85"), is dropped,
+  wherever in the answer it is; the suggestion or the other entries stay. Invisible characters,
+  full-width digits, Markdown marks, HTML and punctuation between the two do not hide it. When in doubt
+  the text is dropped. Known limits (`src/assistant/amount.rs`), not found: other words in between ("40
+  more GB"), amounts without a number ("several days"), counts ("1,000 errors", "92 of 100"), letters of
+  another script that look like a unit, and unit words of other languages than English.
+- **Rule 131, an answer is plain, short text**: no invisible, control or direction characters, at most
+  1,000 characters a text and 30 entries a list. An answer without the JSON asked for is "no checkable
+  answer". To find it at most 1 MiB is read, of an answer of at most 256 KiB, 12 levels deep; a cancel
+  ends it.
+- **Rule 132, a chat can go on.** One tool call that cannot be read (no name, arguments that are no JSON object) does
+  not take the others with it: it keeps its id, name and raw arguments and says why. Fields that only the provider
+  understands (a model's thinking, a signature) go back to it unchanged. They are never shown as an answer, but the
+  preview has them, since it is the exact body.
 
 The properties in `src/assistant/props.rs` check rules 120 to 131 with generated names, responses and answers.
 

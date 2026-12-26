@@ -1,10 +1,12 @@
 //! What every provider of a model shares: the key, the address, the request and response shapes and
 //! the traits for a provider's format ([`Adapter`]) and for the network ([`Transport`]). Rules 120 to 123.
 
+use super::data::DataLine;
 use crate::findings::shorten;
-use crate::mcp::pctext::make_visible;
+use crate::mcp::pctext::{hidden, make_visible};
 use crate::mcp::Cancel;
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 use std::fmt;
 
 /// What stands in place of a key wherever one could be seen.
@@ -13,8 +15,13 @@ pub const MASK: &str = "(hidden)";
 pub const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 /// The most characters of a server's own error message that are kept.
 pub const MAX_ERROR_TEXT: usize = 300;
-/// The shortest part of a key that is taken out of a server's message.
-const KEY_PART: usize = 8;
+/// The shortest part of a key that is taken out of a server's text.
+pub(super) const KEY_PART: usize = 8;
+/// A shorter key is a word a local server ignores ("ollama", "lm-studio"), which an answer may well use:
+/// answers and model names are searched only for a longer one.
+pub(super) const REAL_KEY: usize = 16;
+/// What stands in place of a text that held the key in another spelling.
+pub const KEY_IN_TEXT: &str = "(not shown: the text had the key in it)";
 
 /// A key or token. It cannot be printed or serialized; only [`Secret::expose`] gives the value.
 #[derive(Clone, PartialEq, Eq)]
@@ -161,18 +168,20 @@ impl Endpoint {
         self.key.as_ref()
     }
 
-    /// `text` without the key and without any part of it of [`KEY_PART`] characters or more (rule 120).
+    /// `text` without the key (rule 120): each part of it of [`KEY_PART`] characters or more is masked.
+    /// When the key or such a part is still there in another spelling (other letter case, URL or JSON
+    /// escapes, invisible characters in it), the whole text is replaced by [`KEY_IN_TEXT`]. That second
+    /// look is not made for a key shorter than [`KEY_PART`].
     pub fn scrub(&self, text: &str) -> String {
         let Some(key) = self.key.as_ref().map(Secret::expose) else { return text.to_string() };
         let part = key.len().min(KEY_PART);
+        let pieces: HashSet<&[u8]> = key.as_bytes().windows(part).collect();
         // Which bytes of the text belong to a part of the key. The key is ASCII, so a match never
         // begins or ends inside a character.
         let mut covered = vec![false; text.len()];
-        for piece in key.as_bytes().windows(part) {
-            for (at, w) in text.as_bytes().windows(part).enumerate() {
-                if w == piece {
-                    covered[at..at + part].fill(true);
-                }
+        for (at, w) in text.as_bytes().windows(part).enumerate() {
+            if pieces.contains(w) {
+                covered[at..at + part].fill(true);
             }
         }
         let mut out = String::with_capacity(text.len());
@@ -185,19 +194,73 @@ impl Endpoint {
             }
             inside = covered[at];
         }
+        if key.len() >= KEY_PART && self.disguised(&out) {
+            return KEY_IN_TEXT.to_string();
+        }
         out
     }
+
+    /// Whether a part of the key is in `text` when letter case, escapes and invisible characters are
+    /// taken away.
+    fn disguised(&self, text: &str) -> bool {
+        let Some(key) = self.key.as_ref().map(|k| k.expose().to_ascii_lowercase()) else { return false };
+        let pieces: HashSet<&[u8]> = key.as_bytes().windows(KEY_PART).collect();
+        let mut text: String = text.to_string();
+        // Escapes can be in escapes ("%2573"); three rounds are more than any server makes.
+        for _ in 0..4 {
+            text = text.chars().filter(|c| !hidden(*c)).collect::<String>().to_ascii_lowercase();
+            if text.as_bytes().windows(KEY_PART).any(|w| pieces.contains(w)) {
+                return true;
+            }
+            let next = unescaped(&text);
+            if next == text {
+                break;
+            }
+            text = next;
+        }
+        false
+    }
+
+    /// An answer of the model without the key, see [`REAL_KEY`].
+    pub(super) fn scrub_answer(&self, text: &str) -> String {
+        if self.key.as_ref().is_some_and(|k| k.expose().len() >= REAL_KEY) {
+            self.scrub(text)
+        } else {
+            text.to_string()
+        }
+    }
+}
+
+/// `text` with its URL escapes ("%41") and JSON escapes ("\u0041", "\/") undone once. An escape of
+/// something that is not ASCII stays: a key has none.
+fn unescaped(text: &str) -> String {
+    let ascii = |hex: Option<&str>| hex.filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit())).and_then(|h| u8::from_str_radix(h, 16).ok()).filter(u8::is_ascii).map(char::from);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let (c, len) = match c {
+            '%' => ascii(rest.get(1..3)).map_or((c, 1), |c| (c, 3)),
+            '\\' if rest[1..].starts_with("u00") => ascii(rest.get(4..6)).map_or((c, 1), |c| (c, 6)),
+            '\\' if rest[1..].starts_with(['/', '\\', '"']) => (rest[1..].chars().next().unwrap_or(c), 2),
+            c => (c, c.len_utf8()),
+        };
+        out.push(c);
+        rest = &rest[len..];
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------------------------
 // A request and its preview (rule 121).
 
-/// The value of a header: one that may be shown, or one with the key in it.
+/// The value of a header: one that may be shown, or one with the key in it, which the preview masks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HeaderValue {
     Plain(&'static str),
     /// `Bearer` and the key.
     Bearer(Secret),
+    /// The key alone, for a header with a name of its own ("x-api-key").
+    Key(Secret),
 }
 
 impl HeaderValue {
@@ -206,6 +269,7 @@ impl HeaderValue {
         match self {
             HeaderValue::Plain(v) => v.to_string(),
             HeaderValue::Bearer(key) => format!("Bearer {}", key.expose()),
+            HeaderValue::Key(key) => key.expose().to_string(),
         }
     }
 
@@ -214,6 +278,7 @@ impl HeaderValue {
         match self {
             HeaderValue::Plain(v) => v.to_string(),
             HeaderValue::Bearer(key) => format!("Bearer {key}"),
+            HeaderValue::Key(key) => key.to_string(),
         }
     }
 }
@@ -242,11 +307,28 @@ impl Outgoing {
     }
 }
 
-/// What came back: the status and the body.
+/// What came back: the status, the body, and the one header that is used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Incoming {
     pub status: u16,
     pub body: Vec<u8>,
+    /// `Retry-After` in seconds ([`retry_after`]).
+    pub retry_after: Option<u64>,
+}
+
+impl Incoming {
+    /// A response without `Retry-After`.
+    pub fn new(status: u16, body: Vec<u8>) -> Self {
+        Self { status, body, retry_after: None }
+    }
+}
+
+/// The seconds of a `Retry-After` header, at most a day. `None` for a date (the other form it can have)
+/// and for anything else.
+pub fn retry_after(value: &str) -> Option<u64> {
+    let value = value.trim();
+    let digits = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    digits.then(|| value.parse::<u64>().unwrap_or(u64::MAX).min(86_400))
 }
 
 /// Why there is no response. The words are fixed: no address, header or body is in them.
@@ -290,9 +372,28 @@ pub enum Message {
     System(String),
     User(String),
     /// What the model said earlier in the chat (for the tool loop).
-    Assistant { content: Option<String>, tool_calls: Vec<ToolCall> },
-    /// The result of a tool call, as JSON text.
-    Tool { call_id: String, content: String },
+    Assistant { content: Option<String>, tool_calls: Vec<ToolCall>, opaque: Opaque },
+    /// The result of a tool call.
+    Tool { call_id: String, content: DataLine },
+}
+
+/// Fields of a response that only its provider understands, such as a model's thinking. Some servers
+/// refuse the next request without them, so they are sent back as they came. They are never shown as an
+/// answer and never checked as one. Only the provider they came from gets them; what a model wrote in them
+/// about the PC is not in `pc_text`.
+#[derive(Clone, Default, PartialEq)]
+pub struct Opaque(pub(super) Map<String, Value>);
+
+impl Opaque {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for Opaque {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "Opaque({} fields)", self.0.len())
+    }
 }
 
 /// A tool the model may ask for.
@@ -304,12 +405,36 @@ pub struct ToolSpec {
     pub parameters: Value,
 }
 
+/// Why a tool call cannot be carried out. The others of the same answer can.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadCall {
+    /// It names no tool.
+    NoName,
+    /// Its arguments are no JSON object.
+    Arguments,
+}
+
+impl fmt::Display for BadCall {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            BadCall::NoName => "The call does not name a tool",
+            BadCall::Arguments => "The arguments are not a JSON object",
+        })
+    }
+}
+
 /// The model asks for a tool. Name and arguments are the model's: check them before use.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolCall {
+    /// The server's id, or one TMOP gave when there was none.
     pub id: String,
+    /// Empty when there was none.
     pub name: String,
-    pub arguments: Map<String, Value>,
+    /// The arguments as they came.
+    pub raw: String,
+    /// The arguments read, or why the call has to be answered with an error.
+    pub arguments: Result<Map<String, Value>, BadCall>,
+    pub opaque: Opaque,
 }
 
 /// The format of the answer in one request.
@@ -389,8 +514,10 @@ pub struct ChatResponse {
     pub tool_calls: Vec<ToolCall>,
     pub finish: Finish,
     pub usage: Usage,
-    /// The model also gave its thinking, which is not kept.
+    /// The model also gave its thinking, which is not part of `content`.
     pub thought: bool,
+    /// For [`Message::Assistant`], when the chat goes on.
+    pub opaque: Opaque,
 }
 
 /// Why a response is no answer (rules 122 and 123). A text in it is the server's, made visible, short
@@ -409,8 +536,6 @@ pub enum ProviderError {
     Empty,
     /// The model refused.
     Refused(String),
-    /// The arguments of a tool call are no JSON object.
-    ToolArguments,
 }
 
 impl fmt::Display for ProviderError {
@@ -425,7 +550,6 @@ impl fmt::Display for ProviderError {
             ProviderError::CutOffEmpty { thought: false } => f.write_str("Empty answer, cut off at the token limit"),
             ProviderError::Empty => f.write_str("The model gave an empty answer"),
             ProviderError::Refused(m) => write!(f, "The model refused: {m}"),
-            ProviderError::ToolArguments => f.write_str("The model asked for a tool with arguments that are not a JSON object"),
         }
     }
 }
@@ -458,14 +582,15 @@ pub trait Adapter: Send + Sync {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     Net(NetError),
-    Provider(ProviderError),
+    /// The response is no answer. `retry_after`: the seconds after which the server wants to be asked again.
+    Provider { error: ProviderError, retry_after: Option<u64> },
 }
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Failure::Net(e) => e.fmt(f),
-            Failure::Provider(e) => e.fmt(f),
+            Failure::Provider { error, .. } => error.fmt(f),
         }
     }
 }
@@ -480,5 +605,5 @@ pub fn exchange(adapter: &dyn Adapter, transport: &dyn Transport, cfg: &Endpoint
     let got = transport.send(request, cancel);
     cancelled()?;
     let got = got.map_err(Failure::Net)?;
-    adapter.parse_chat(cfg, got.status, &got.body).map_err(Failure::Provider)
+    adapter.parse_chat(cfg, got.status, &got.body).map_err(|error| Failure::Provider { error, retry_after: got.retry_after })
 }
