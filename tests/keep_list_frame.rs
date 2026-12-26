@@ -130,17 +130,18 @@ fn the_app_follows_the_switch_for_the_list_of_candidates() {
     assert!(app.status.starts_with("Could not save settings"), "{}", app.status);
     assert_eq!((on_disk(), app.settings.candidates.keep_list), (Some(true), true));
     app.settings.read_only = false;
-    // That click is not kept for later either.
+    // That click is not kept for later either: what another TMOP says since counts.
+    stored(false);
     app.save_settings();
-    assert_eq!((on_disk(), app.settings.candidates.keep_list, list.exists()), (Some(true), true, true));
+    assert_eq!((on_disk(), app.settings.candidates.keep_list, list.exists()), (Some(false), false, true));
 
-    // Switched off with a click: saved, and the list goes.
+    // Switched on with a click: saved, and a list that is there stays.
+    assert!(click(&ctx, &mut app, &|a| a.settings.candidates.keep_list), "the switch was not clicked");
+    assert_eq!((on_disk(), list.exists()), (Some(true), true));
+    // Switched off: saved, and the list goes.
     assert!(click(&ctx, &mut app, &|a| !a.settings.candidates.keep_list), "the switch was not clicked");
     assert_eq!(on_disk(), Some(false));
     wait_until_gone(&list, "switched off");
-    // And on again.
-    assert!(click(&ctx, &mut app, &|a| a.settings.candidates.keep_list), "the switch was not clicked");
-    assert_eq!(on_disk(), Some(true));
 
     drop(app);
     let _ = std::fs::remove_dir_all(home);

@@ -992,6 +992,7 @@ pub(crate) mod tests {
         assert_eq!(first, "1 false");
         // These would wait for ever if they waited for the write.
         rec.tidy();
+        assert!(done.recv_timeout(Duration::from_millis(200)).is_err(), "a second writer");
         for gen in 1..200 {
             rec.compared(gen, Compared::Cancelled);
             rec.groups(scan(gen), &some_groups());

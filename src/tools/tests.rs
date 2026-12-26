@@ -798,6 +798,9 @@ fn a_scan_says_when_it_was_and_who_can_delete() {
     }
     let info = &infos()[4].description;
     assert!(info.contains("Only the person can delete them, in TMOP itself") && info.contains("does not scan a disk"));
+    // A year later the days are still those up to the scan.
+    let v = call(Fake { now: T0 + 86_400 * 365, ..Fake::seeded() }, "get_cleanup_candidates", json!({}));
+    assert_eq!(v["candidates"]["value"][0]["unchanged_days_at_scan"]["value"], 400);
     // Dated after the clock: no age, and said.
     let v = call(Fake { now: T0 - 60, ..Fake::seeded() }, "get_cleanup_candidates", json!({}));
     assert_eq!(v["scan"]["age_minutes"], json!({"reading": "not readable", "value": null}));
