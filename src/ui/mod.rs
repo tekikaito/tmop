@@ -711,7 +711,7 @@ fn main_hwnd(cc: &eframe::CreationContext<'_>) -> isize {
 fn sampler_hook(alerts: impl Fn(&Snapshot, &[ProcessRow]) + Send + 'static, repaint: impl Fn() + Send + 'static) -> impl Fn(&Snapshot, &[ProcessRow]) + Send + 'static {
     move |snap, rows| {
         alerts(snap, rows);
-        crate::findings::cpulimit::feed(snap, crate::findings::now_secs());
+        crate::findings::cpulimit::feed(snap);
         repaint();
     }
 }
@@ -1825,14 +1825,15 @@ mod tests {
             },
         );
         let mut snap = Snapshot { rate_secs: 1.0, ..Snapshot::default() };
-        snap.cpu.per_core_pct = vec![Some(100.0); 2];
-        snap.cpu.per_core_mhz = vec![1000; 2];
+        let n = crate::pro::inventory::processor_layout().expect("the processors").classes.len();
+        snap.cpu.per_core_pct = vec![Some(100.0); n];
+        snap.cpu.per_core_mhz = vec![1000; n];
         snap.cpu.base_mhz = Some(3000);
         snap.cpu.max_mhz = Some(3000);
         hook(&snap, &[]);
         assert_eq!(calls.load(Ordering::SeqCst), 11);
         let s = last_fed().expect("the sample was taken in");
-        assert!(s.held() && s.secs == 1.0 && s.wall > 0);
+        assert!(s.held() && s.secs == 1.0);
         assert_eq!(s.on_battery, crate::pro::power::plan_caps().map(|c| c.on_battery), "the plan was read");
     }
 

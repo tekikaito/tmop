@@ -300,9 +300,10 @@ impl Report {
         !self.sources.is_empty() && self.sources.iter().all(SourceStatus::complete)
     }
 
-    /// How many sources were read only in part, and how many not at all.
+    /// How many sources were read only in part because something went wrong, and how many not at all.
+    /// What TMOP does not read, or did not watch, is said in the source's line only.
     pub fn gaps(&self) -> (usize, usize) {
-        (self.sources.iter().filter(|s| s.partial()).count(), self.sources.iter().filter(|s| s.state != SourceState::Readable).count())
+        (self.sources.iter().filter(|s| s.partial() && !s.by_design).count(), self.sources.iter().filter(|s| s.state != SourceState::Readable).count())
     }
 
     /// How many errors and warnings were read that no rule judges.
@@ -395,13 +396,15 @@ pub const TIME_LIMIT: Duration = Duration::from_secs(10);
 pub struct Timed<S> {
     source: Arc<S>,
     limit: Duration,
+    /// Who did not answer, and what that means for the rest.
+    who: (&'static str, &'static str),
     /// A read of this source is still running. Static, because the sources are made anew per read.
     running: &'static AtomicBool,
 }
 
 impl<S: Source + Sync + 'static> Timed<S> {
-    pub fn new(source: S, running: &'static AtomicBool) -> Self {
-        Self { source: Arc::new(source), limit: TIME_LIMIT, running }
+    pub fn new(source: S, who: (&'static str, &'static str), running: &'static AtomicBool) -> Self {
+        Self { source: Arc::new(source), limit: TIME_LIMIT, who, running }
     }
 }
 
@@ -422,7 +425,7 @@ impl<S: Source + Sync + 'static> Source for Timed<S> {
     fn read(&self, now: i64) -> SourceReport {
         let not = |why: String| SourceReport::without(self.source.id(), SourceState::NotReadable(why), 0);
         if self.running.swap(true, Ordering::AcqRel) {
-            return not("still no answer to an earlier read, so it was not asked again".into());
+            return not(format!("{} still has not answered an earlier read, so nothing was asked again", self.who.0));
         }
         let running = Running(self.running);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -438,7 +441,7 @@ impl<S: Source + Sync + 'static> Source for Timed<S> {
         }
         match rx.recv_timeout(self.limit) {
             Ok(r) => r,
-            Err(RecvTimeoutError::Timeout) => not(format!("did not answer in {} s", self.limit.as_secs())),
+            Err(RecvTimeoutError::Timeout) => not(format!("{} did not answer in {} s{}", self.who.0, self.limit.as_secs(), self.who.1)),
             Err(RecvTimeoutError::Disconnected) => not("the read failed".into()),
         }
     }
@@ -454,9 +457,9 @@ pub fn default_sources() -> Vec<Box<dyn Source>> {
     let mut all = eventlog::sources();
     static DEVICES: AtomicBool = AtomicBool::new(false);
     static DRIVES: AtomicBool = AtomicBool::new(false);
-    all.push(Box::new(Timed::new(devices::Devices, &DEVICES)));
+    all.push(Box::new(Timed::new(devices::Devices, ("Windows", ""), &DEVICES)));
     all.push(Box::new(cpulimit::CpuLimit));
-    all.push(Box::new(Timed::new(drives::DriveHealth, &DRIVES)));
+    all.push(Box::new(Timed::new(drives::DriveHealth, drives::HANGS, &DRIVES)));
     all
 }
 
@@ -767,11 +770,11 @@ mod tests {
             fn id(&self) -> SourceId {
                 SRC
             }
-            fn read(&self, _: i64) -> SourceReport {
+            fn read(&self, now: i64) -> SourceReport {
                 self.1.fetch_add(1, Ordering::SeqCst);
                 // Not for ever, so that a read without the time limit fails here and does not hang.
                 let _ = self.0.lock().unwrap().recv_timeout(Duration::from_secs(20));
-                readable(SRC, vec![])
+                readable(SRC, vec![obs(&DISK, "late", now)])
             }
         }
         struct Fine;
@@ -787,13 +790,14 @@ mod tests {
         static FINE: AtomicBool = AtomicBool::new(false);
         let (release, wait) = std::sync::mpsc::channel();
         let asked = Arc::new(AtomicU32::new(0));
-        let hangs = Timed { limit: Duration::from_millis(20), ..Timed::new(Hangs(Mutex::new(wait), asked.clone()), &HANG) };
-        let sources: Vec<Box<dyn Source>> = vec![Box::new(hangs), Box::new(Timed::new(Fine, &FINE))];
+        let hangs = Timed { limit: Duration::from_millis(20), ..Timed::new(Hangs(Mutex::new(wait), asked.clone()), drives::HANGS, &HANG) };
+        let patient = Timed { source: hangs.source.clone(), limit: Duration::from_secs(60), who: drives::HANGS, running: &HANG };
+        let sources: Vec<Box<dyn Source>> = vec![Box::new(hangs), Box::new(Timed::new(Fine, ("x", ""), &FINE))];
         let r = collect(&sources, 7);
-        assert_eq!(r.sources[0].state, SourceState::NotReadable("did not answer in 0 s".into()));
+        assert_eq!(r.sources[0].state, SourceState::NotReadable("one drive did not answer in 0 s, and the others were not read because of it".into()));
         assert_eq!((r.sources[1].state.clone(), r.findings.len()), (SourceState::Readable, 1));
         let r = collect(&sources, 8);
-        assert_eq!(r.sources[0].state, SourceState::NotReadable("still no answer to an earlier read, so it was not asked again".into()));
+        assert_eq!(r.sources[0].state, SourceState::NotReadable("one drive still has not answered an earlier read, so nothing was asked again".into()));
         assert_eq!(r.sources[1].state, SourceState::Readable);
         assert!(asked.load(Ordering::SeqCst) <= 1, "one thread at most");
         drop(release);
@@ -802,8 +806,8 @@ mod tests {
             assert!(began.elapsed() < Duration::from_secs(60), "the read never ended");
             std::thread::sleep(Duration::from_millis(5));
         }
-        let again = Timed { source: Arc::new(Fine), limit: Duration::from_secs(60), running: &HANG };
-        assert_eq!(again.read(9).state, SourceState::Readable, "asked again");
+        // Asked again, with an answer of its own and not the late one of the first read.
+        assert_eq!(patient.read(9).observations.iter().map(|o| o.time).collect::<Vec<_>>(), [9]);
     }
 
     #[test]
@@ -818,7 +822,7 @@ mod tests {
             }
         }
         static P: AtomicBool = AtomicBool::new(false);
-        let t = Timed { limit: Duration::from_secs(60), ..Timed::new(Panics, &P) };
+        let t = Timed { limit: Duration::from_secs(60), ..Timed::new(Panics, ("x", ""), &P) };
         assert_eq!(t.read(1).state, SourceState::NotReadable("the read failed".into()));
         assert!(!P.load(Ordering::Acquire));
     }

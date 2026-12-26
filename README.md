@@ -343,8 +343,8 @@ A source that could not be read says so, with the reason.
   what the code means. A device you disabled yourself is shown as information.
 - **CPU held below its limit:** TMOP tells you when at least half of the processors were busy but ran
   at less than 80 % of the base clock on average, for a minute or longer. When the power plan or
-  Windows sets a limit and the clock stayed at it, TMOP says so. Otherwise it says that it does not
-  know why. TMOP sees only the time while it runs, and tells you how long it watched. A load on only
+  Windows sets a limit and the clock stayed at it the whole time, TMOP says so. Otherwise it says that
+  it does not know why. On a CPU with two kinds of cores only the performance cores are judged. TMOP sees only the time while it runs, and tells you how long it watched. A load on only
   a few cores is not judged.
 - **Drive health:** for NVMe drives, how much of the rated life is used, whether the spare is running
   out, how often data could not be recovered, and the drive's own warnings. TMOP does not read the

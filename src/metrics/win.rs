@@ -1065,15 +1065,15 @@ fn display_class_keys() -> Vec<windecode::DisplayClassKey> {
 mod tests {
     use super::*;
 
-    /// The offsets read from SYSTEM_PERFORMANCE_INFORMATION are the structure's: its commit
-    /// charge (`CommittedPages`) matches GlobalMemoryStatusEx's, and the page-read counters
-    /// count up from boot, with pages read (`PageReadCount`, just before) at least the reads.
     /// Devices are never opened for reading or writing (#337).
     #[test]
     fn devices_are_opened_without_access() {
         assert_eq!(DEVICE_ACCESS, 0);
     }
 
+    /// The offsets read from SYSTEM_PERFORMANCE_INFORMATION are the structure's: its commit
+    /// charge (`CommittedPages`) matches GlobalMemoryStatusEx's, and the page-read counters
+    /// count up from boot, with pages read (`PageReadCount`, just before) at least the reads.
     #[test]
     fn performance_information_lines_up_with_the_memory_status() {
         let (buf, len) = query_performance_information().expect("SystemPerformanceInformation");

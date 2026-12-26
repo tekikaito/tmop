@@ -31,10 +31,14 @@
 //!   image is no drive and is left out.
 //! - A RAID or vendor driver can answer with something else. A reply that does not repeat the
 //!   question (NVMe, log page, health log, 512 bytes) is no reading, and neither is a log that
-//!   cannot be one ([`plausible`]): a temperature outside [`KELVIN`], a reserved warning bit, spare,
-//!   threshold and used all 0 (which includes an empty log), or a counter whose 16 bytes are all
-//!   the same and not 0. A spare or threshold above 100 is not a percentage: that figure is not
-//!   read and the source is read in part.
+//!   cannot be one ([`plausible`]): a temperature outside [`KELVIN`] and not 0 (0 is one the drive
+//!   does not report), only reserved warning bits, spare, threshold and used all 0 (which includes
+//!   an empty log), or every counter filled with one byte that is not 0. With other warning bits a
+//!   reserved one is "an unknown warning bit". Media errors filled with one byte that is not 0 are
+//!   not read, and the source is read in part. A spare or threshold above 100 is not a percentage: that figure is not
+//!   read either.
+//! - One drive that does not answer holds up the others: then no drive is read, and the source says
+//!   that it was one of them.
 //! - Every drive Windows has a name for (`PhysicalDriveN`) is asked, whatever its number.
 //! - No drive read, or none found, is "not readable" with the reasons, never "nothing found".
 //! - The drive's serial number and firmware version, which stand in the same reply as its model,
@@ -56,6 +60,9 @@ pub const LOG: usize = 512;
 pub const KELVIN: std::ops::RangeInclusive<u16> = 223..=423;
 
 pub const SOURCE: SourceId = SourceId { id: "drive-health", name: "Drive health" };
+
+/// The words of the time limit ([`super::Timed`]): the drives are asked one after the other.
+pub const HANGS: (&str, &str) = ("one drive", ", and the others were not read because of it");
 
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
@@ -151,15 +158,25 @@ pub struct Health {
     pub spare_threshold: Option<u8>,
     /// Per cent of the rated life used; 255 stands for 255 or more.
     pub used: u8,
-    pub media_errors: u128,
+    /// `None` when the counter cannot be one.
+    pub media_errors: Option<u128>,
+}
+
+/// The warning bits without a meaning in the specification.
+const RESERVED: u8 = 0b1100_0000;
+
+/// A counter filled with one byte that is not 0, which no drive counts up to.
+fn filled(c: &[u8; 16]) -> bool {
+    c[0] != 0 && c.iter().all(|x| *x == c[0])
 }
 
 /// Whether 512 bytes can be a drive's health log (rule 97).
 fn plausible(b: &[u8]) -> bool {
     let kelvin = u16::from_le_bytes([b[1], b[2]]);
     // From the data read (32) to the number of error log entries (176): 128 bits each.
-    let filled = b[32..192].as_chunks::<16>().0.iter().any(|c| c[0] != 0 && c.iter().all(|x| *x == c[0]));
-    KELVIN.contains(&kelvin) && b[0] & 0b1100_0000 == 0 && b[3..6] != [0, 0, 0] && !filled
+    let all_filled = b[32..192].as_chunks::<16>().0.iter().all(filled);
+    let only_reserved = b[0] & RESERVED != 0 && b[0] & !RESERVED == 0;
+    (kelvin == 0 || KELVIN.contains(&kelvin)) && !only_reserved && b[3..6] != [0, 0, 0] && !all_filled
 }
 
 impl Health {
@@ -169,8 +186,9 @@ impl Health {
         if !plausible(b) {
             return None;
         }
+        let media: [u8; 16] = b[160..176].try_into().ok()?;
         let pct = |v: u8| (v <= 100).then_some(v);
-        Some(Health { warning: b[0], spare: pct(b[3]), spare_threshold: pct(b[4]), used: b[5], media_errors: u128::from_le_bytes(b[160..176].try_into().ok()?) })
+        Some(Health { warning: b[0], spare: pct(b[3]), spare_threshold: pct(b[4]), used: b[5], media_errors: (!filled(&media)).then(|| u128::from_le_bytes(media)) })
     }
 
     /// Whether the spare could be compared with its threshold.
@@ -195,13 +213,14 @@ rule!(WORN_OUT, "F-drive-worn-out", Severity::Error, "{} has used up its rated l
 fn warning_words(bits: u8) -> String {
     const WORDS: [&str; 5] = ["its temperature is outside its limits", "its reliability is degraded", "it is read-only now", "the backup of its volatile memory failed", "its persistent memory is read-only or unreliable"];
     let set: Vec<&str> = (1..).zip(WORDS).filter(|(bit, _)| bits & (1 << bit) != 0).map(|(_, w)| w).collect();
-    set.join("; ")
+    let unknown = (bits & RESERVED != 0).then_some("an unknown warning bit is set");
+    set.into_iter().chain(unknown).collect::<Vec<_>>().join("; ")
 }
 
 /// The rules a health log meets, each with what was measured (rule 96).
 pub fn judge(h: &Health) -> Vec<(&'static Rule, String)> {
     let mut out = Vec::new();
-    if h.warning & !1 != 0 {
+    if h.warning & !(1 | RESERVED) != 0 {
         out.push((&CRITICAL_WARNING, warning_words(h.warning)));
     }
     match (h.spare, h.spare_threshold) {
@@ -209,8 +228,8 @@ pub fn judge(h: &Health) -> Vec<(&'static Rule, String)> {
         _ if h.warning & 1 != 0 => out.push((&SPARE_LOW, "the drive says it is below its own limit".into())),
         _ => {}
     }
-    if h.media_errors > 0 {
-        out.push((&MEDIA_ERRORS, if h.media_errors == 1 { "1 media error so far, over the drive's life".into() } else { format!("{} media errors so far, over the drive's life", h.media_errors) }));
+    if let Some(n) = h.media_errors.filter(|n| *n > 0) {
+        out.push((&MEDIA_ERRORS, if n == 1 { "1 media error so far, over the drive's life".into() } else { format!("{n} media errors so far, over the drive's life") }));
     }
     let used = if h.used == u8::MAX { "255 % or more".to_string() } else { format!("{} %", h.used) };
     if h.used >= WORN_OUT_PCT {
@@ -328,13 +347,16 @@ pub fn report(drives: Result<&[RawDrive], u32>, now: i64) -> SourceReport {
                 if !h.spare_read() {
                     missing.entry(NoHealth::Failed("its available spare could not be read".into())).or_default().push(d.number);
                 }
+                if h.media_errors.is_none() {
+                    missing.entry(NoHealth::Failed("its media errors could not be read".into())).or_default().push(d.number);
+                }
                 let spare = |v: Option<u8>| v.map_or("not readable".to_string(), |v| v.to_string());
                 let data = vec![
                     ("CriticalWarning".to_string(), format!("0x{:02x}", h.warning)),
                     ("AvailableSparePercent".into(), spare(h.spare)),
                     ("AvailableSpareThresholdPercent".into(), spare(h.spare_threshold)),
                     ("PercentageUsed".into(), h.used.to_string()),
-                    ("MediaErrors".into(), h.media_errors.to_string()),
+                    ("MediaErrors".into(), h.media_errors.map_or("not readable".into(), |n| n.to_string())),
                 ];
                 r.observations.extend(judge(&h).into_iter().map(|(rule, detail)| Observation { rule, subject: name.clone(), time: now, data: data.clone(), detail: Some(format!(": {detail}")), severity: None, forgeable: false }));
             }
@@ -453,7 +475,7 @@ mod tests {
         for (i, x) in b[160..176].iter_mut().enumerate() {
             *x = i as u8 + 1;
         }
-        assert_eq!(Health::decode(&b), Some(Health { warning: 0b1010, spare: Some(71), spare_threshold: Some(12), used: 34, media_errors: 0x100f_0e0d_0c0b_0a09_0807_0605_0403_0201 }));
+        assert_eq!(Health::decode(&b), Some(Health { warning: 0b1010, spare: Some(71), spare_threshold: Some(12), used: 34, media_errors: Some(0x100f_0e0d_0c0b_0a09_0807_0605_0403_0201) }));
     }
 
     #[test]
@@ -475,20 +497,40 @@ mod tests {
         let mut only_temperature = vec![0u8; LOG];
         only_temperature[1..3].copy_from_slice(&310u16.to_le_bytes());
         assert!(!ok(&only_temperature));
-        assert_eq!([0, 222, 223, 423, 424, 0x2020].map(|k| ok(&kelvin(k))), [false, false, true, true, false, false]);
-        assert!(!ok(&with(&[(0, 0x40)])) && !ok(&with(&[(0, 0x80)])) && ok(&with(&[(0, 0x3f)])), "the reserved bits");
+        assert_eq!([0, 222, 223, 423, 424, 0x2020].map(|k| ok(&kelvin(k))), [true, false, true, true, false, false], "0 is not reported");
+        assert!(!ok(&with(&[(0, 0x40)])) && !ok(&with(&[(0, 0x80)])) && ok(&with(&[(0, 0x3f)])) && ok(&with(&[(0, 0x44)])), "only reserved bits");
         assert!(ok(&with(&[(3, 0), (4, 0)])) && ok(&with(&[(3, 0), (4, 0), (5, 100)])) && !ok(&with(&[(3, 0), (4, 0), (5, 0)])));
         for at in (32..192).step_by(16) {
             let fill = |v: u8, n: usize| with(&(at..at + n).map(|i| (i, v)).collect::<Vec<_>>());
-            assert!(!ok(&fill(0x20, 16)) && !ok(&fill(0xFF, 16)), "the counter at {at}");
-            assert!(ok(&fill(0x20, 15)), "a large number is not refused");
+            // One such counter does not lose the log; only the media errors are not read.
+            for v in [0x20, 0xFF] {
+                assert_eq!(Health::decode(&fill(v, 16)).unwrap().media_errors, (at != 160).then_some(0), "the counter at {at}");
+            }
+            assert!(Health::decode(&fill(0x20, 15)).unwrap().media_errors.is_some(), "a large number is not refused");
         }
+        assert!(!ok(&with(&(32..192).map(|i| (i, 0x20)).collect::<Vec<_>>())), "every counter filled");
         // A new drive: nothing written yet. A worn one: no spare left, far past its rated life.
         assert!(ok(&with(&[(5, 0)])));
         let worn = with(&[(0, 0x0d), (3, 0), (5, 255), (32, 0x20), (33, 0x4e), (128, 0x60), (160, 9)]);
         assert_eq!(judge(&Health::decode(&worn).unwrap()).len(), 4);
         let r = read(&[nvme(0, &[0x20; LOG])]);
         assert!(r.findings.is_empty());
+    }
+
+    /// What the drive does say is not lost with what it does not.
+    #[test]
+    fn a_log_with_a_gap_keeps_the_rest() {
+        let ids = |r: &Report| r.findings.iter().map(|f| f.rule).collect::<Vec<_>>();
+        let r = read(&[nvme(0, &with(&[(1, 0), (2, 0), (5, 101), (160, 9)]))]);
+        assert_eq!(ids(&r), ["F-drive-worn-out", "F-drive-media-errors"], "no temperature");
+        let r = read(&[nvme(0, &with(&[(0, 0x84)]))]);
+        assert!(r.findings[0].text.ends_with("reports a critical warning: its reliability is degraded; an unknown warning bit is set"));
+        assert_eq!(rules(&[(0, 0x41), (3, 5)]), [("F-drive-spare-low", Severity::Error)], "the unknown bit alone is no finding");
+        let filled: Vec<(usize, u8)> = (160..176).map(|i| (i, 0xFF)).chain([(5, 101)]).collect();
+        let r = read(&[nvme(0, &with(&filled))]);
+        assert_eq!(ids(&r), ["F-drive-worn-out"]);
+        assert_eq!(r.sources[0].stopped.as_deref(), Some("Disk 0: its media errors could not be read"));
+        assert_eq!(r.findings[0].data[4].1, "not readable");
     }
 
     #[test]
@@ -663,10 +705,13 @@ mod props {
             let mut b = b;
             if likely && b.len() >= LOG {
                 b[0] &= 0x3f;
+                b[3] |= 1;
+                b[1] &= 0x7f;
                 b[2] = 1;
             }
             let h = Health::decode(&b);
             prop_assert!(b.len() >= LOG || h.is_none());
+            prop_assert!(!likely || h.is_some() == (b.len() >= LOG && !b[32..192].as_chunks::<16>().0.iter().all(filled)));
             if let Some(h) = h {
                 prop_assert_eq!(judge(&h).iter().any(|(r, _)| r.id == WORN.id || r.id == WORN_OUT.id), b[5] >= WORN_PCT);
                 prop_assert!(h.warning == 0 || !judge(&h).is_empty());

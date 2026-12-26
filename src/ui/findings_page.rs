@@ -349,6 +349,18 @@ fn tone_color(pal: &Palette, t: Tone) -> Color32 {
     }
 }
 
+/// Draws the source lines in `card`, each cut to its width with the whole line in the hover.
+fn draw_sources(ui: &egui::Ui, pal: &Palette, card: Rect, sources: &[(String, Tone)]) {
+    let p = ui.painter();
+    for (i, (text, tone)) in sources.iter().enumerate() {
+        let cy = card.top() + 8.0 + SOURCE_H * (i as f32 + 0.5);
+        p.circle_filled(pos2(card.left() + 18.0, cy), 4.0, tone_color(pal, *tone));
+        widgets::text_fit(p, pos2(card.left() + 32.0, cy), Align2::LEFT_CENTER, text, theme::ui(13.0), pal.text_dim, card.width() - 48.0);
+        let line = Rect::from_center_size(pos2(card.center().x, cy), vec2(card.width(), SOURCE_H));
+        ui.interact(line, ui.scope_id().with(("finding-source", i)), Sense::hover()).on_hover_text(text);
+    }
+}
+
 impl App {
     pub fn findings_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
         let pal = fd.pal;
@@ -375,13 +387,7 @@ impl App {
         if !sources.is_empty() {
             let card = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), 16.0 + SOURCE_H * sources.len() as f32));
             widgets::card(&p, card, &pal);
-            for (i, (text, tone)) in sources.iter().enumerate() {
-                let cy = card.top() + 8.0 + SOURCE_H * (i as f32 + 0.5);
-                p.circle_filled(pos2(card.left() + 18.0, cy), 4.0, tone_color(&pal, *tone));
-                widgets::text_fit(&p, pos2(card.left() + 32.0, cy), Align2::LEFT_CENTER, text, theme::ui(13.0), pal.text_dim, card.width() - 48.0);
-                let line = Rect::from_center_size(pos2(card.center().x, cy), vec2(card.width(), SOURCE_H));
-                ui.interact(line, ui.scope_id().with(("finding-source", i)), Sense::hover()).on_hover_text(text);
-            }
+            draw_sources(ui, &pal, card, &sources);
             y = card.bottom() + 14.0;
         }
 
@@ -527,6 +533,40 @@ mod tests {
         }
     }
 
+    /// The pointer over a source's line shows the whole line, which the row itself cuts.
+    #[test]
+    fn a_source_line_has_its_text_in_the_hover() {
+        let long = "many words ".repeat(60);
+        let sources = [("short".to_string(), Tone::Ok), (long.clone(), Tone::Muted)];
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx, None);
+        ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        fn texts(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) if !t.galley.elided => out.push(t.galley.job.text.clone()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let card = Rect::from_min_size(pos2(10.0, 10.0), vec2(500.0, 16.0 + SOURCE_H * 2.0));
+        let shown = |at: egui::Pos2, from: u8| {
+            let mut found = Vec::new();
+            for i in from..from + 4 {
+                let input = egui::RawInput { time: Some(f64::from(i)), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0))), events: vec![egui::Event::PointerMoved(at)], ..Default::default() };
+                let out = ctx.run_ui(input, |root| draw_sources(root, &theme::DARK, card, &sources));
+                found.clear();
+                out.shapes.iter().for_each(|s| texts(&s.shape, &mut found));
+                out.drop_without_applying_deltas();
+            }
+            found.iter().any(|t| t.trim() == long.trim())
+        };
+        assert!(!shown(pos2(300.0, 300.0), 0), "the row cuts it");
+        assert!(shown(pos2(200.0, 10.0 + 8.0 + SOURCE_H * 1.5), 4));
+    }
+
     /// The text of every rule of every source, with the longest names a text shows.
     fn every_text() -> Vec<(Severity, String)> {
         use crate::findings::{cpulimit, devices, drives, eventlog, quoted, MAX_NAME};
@@ -552,22 +592,22 @@ mod tests {
             let o = devices::observe(&d, T).unwrap();
             finding(o.rule, &o.subject, &o.detail.unwrap());
         }
-        let all = drives::Health { warning: 0x3f, spare: Some(3), spare_threshold: Some(10), used: 255, media_errors: u128::from(u64::MAX) };
+        let all = drives::Health { warning: 0x3f, spare: Some(3), spare_threshold: Some(10), used: 255, media_errors: Some(u128::from(u64::MAX)) };
         for h in [all, drives::Health { used: 95, spare: None, ..all }] {
             for (rule, detail) in drives::judge(&h) {
                 // The model number of an NVMe drive has 40 characters.
                 finding(rule, &format!("Disk 12 ({})", quoted(&name[..40])), &format!(": {detail}"));
             }
         }
-        for limits in [(None, None), (Some(50.0), None), (None, Some(50))] {
+        for (limit, state, mhz) in [(None, None, None), (Some(50.0), None, None), (None, Some(50), None), (None, None, Some(1500))] {
             let mut t = cpulimit::Tracker::new();
             for i in 0..8000 {
-                let caps = crate::pro::power::PlanCaps { max_state_pct: limits.1, max_mhz: None, on_battery: true };
-                let s = cpulimit::Sample { secs: f64::from(i), wall: T, cores: Some(cpulimit::Cores { busy: 100.0, clock: 50.0 }), limit: limits.0, ..Default::default() };
-                t.push(&s.with_plan(caps, Some(3000), Some(3000)));
+                let caps = crate::pro::power::PlanCaps { max_state_pct: state, max_mhz: mhz, on_battery: true };
+                let s = cpulimit::Sample { secs: f64::from(i), cores: Some(cpulimit::Cores { busy: 100.0, clock: 50.0, clocks: cpulimit::Span { low: 50.0, high: 50.0 } }), limit, ..Default::default() };
+                t.push(&s.with_plan(caps, Some(3000)));
             }
-            let o = t.report(T).observations.remove(0);
-            finding(o.rule, "", &o.detail.unwrap());
+            let o = t.report(T, 0.0).observations.remove(0);
+            finding(o.rule, &o.subject, &o.detail.unwrap());
         }
         out
     }
@@ -578,7 +618,7 @@ mod tests {
     fn no_text_loses_its_end_at_the_smallest_window() {
         let row = 900.0 - crate::ui::RAIL_W - 40.0 - 12.0;
         let texts = every_text();
-        for id in ["TMOP does not know why", "power plan allows", "Windows reports a limit", "problem code 55", "rated life", "blue screen", "power button"] {
+        for id in ["TMOP does not know why", "power plan allows", "maximum processor state", "Windows reports a limit", "problem code 55", "rated life", "blue screen", "power button"] {
             assert!(texts.iter().any(|(_, t)| t.contains(id)), "{id} is missing");
         }
         with_painter(|p| {

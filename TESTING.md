@@ -547,10 +547,12 @@ of its file:
     (`Finding::is_state`: devices, drives) says "As of the read at 18:02", never "seen 2 times".
   - The devices and the drives are read on threads of their own with a limit of 10 seconds each
     (`Timed`). Without an answer the source is not readable and the others are shown; while the old
-    read still hangs, it is not asked again.
+    read still hangs, it is not asked again, and its late answer is thrown away. One drive that
+    hangs holds up the other drives; the line says so.
   - The page wraps a finding's text to at most three lines, and the hover has all of it, also for the
     source lines. A test lays out the text of every rule at the smallest window with the longest
-    names. What TMOP does not read by design, or could not judge yet, is muted, not a warning.
+    names. What TMOP does not read by design, or did not watch, is muted, not a warning, and does
+    not count as "read in part" in the summary.
 - Rule 58, the Windows Event Log (`src/findings/eventlog/mod.rs`):
   - Channels System and Application, the last 7 days, at most 5000 events each, newest first. One
     call waits at most 10 seconds and one channel takes at most 60 seconds. What was read before an
@@ -617,25 +619,32 @@ of its file:
 - Rule 93, the CPU held below its limit (`src/findings/cpulimit.rs`): in every sample for at least 60
   seconds, at least half of the processors are busy (their own load is 50 % or more), and the average
   clock of those busy processors is below 80 % of the base clock. Idle processors run low on purpose
-  and are left out. The price is that a load on a few cores is not judged. The base clock and not the
-  boost clock is the measure, because a CPU does not promise to boost. Time comes only from the
-  samples.
-- Rule 94, the cause. A limit is named only as a fact beside the clock, and only when every sample had
-  one, it was always below 80 %, and the average clock is within 3 points of it on either side:
-  - What the power plan allows: information, because it is a setting. On a CPU with more than one kind
-    of core every kind must have the limit; with one kind the values for a second kind are ignored.
-    Microsoft does not say whether the maximum processor state is a percentage of the base or of the
-    highest clock, so it must fit read either way.
-  - A frequency limit Windows reports: a warning, and information on battery. The text says that this
-    does not tell heat from other reasons.
+  and are left out. On a CPU with two or more kinds of cores only the performance cores are judged,
+  because it is not known what Windows measures the clock of the other cores against; nobody has
+  tried this on such a CPU yet. The price is that a load on a few cores, or on efficiency cores only,
+  is not judged. The base clock and not the boost clock is the measure, because a CPU does not
+  promise to boost.
+- Rule 94, the cause. A limit fits when every sample had one, it was always below 80 %, and the lowest
+  and the highest clock of any busy processor in any sample are within 3 points of it. The average
+  alone proves nothing.
+  - The power plan's maximum processor frequency fits: "the power plan allows at most 50 % and the
+    clock stayed there", information. With two kinds of cores both must have the limit; with one
+    kind the values for a second kind are ignored.
+  - The plan's maximum processor state fits: both figures, and "TMOP cannot tell whether that setting
+    explains it", information. Microsoft does not say whether the state is a percentage of the base or
+    of the highest clock, and the maximum clock Windows reports can be just the base clock.
+  - A frequency limit Windows reports fits: a warning, and information on battery. The text says that
+    this does not tell heat from other reasons.
   - Otherwise TMOP does not know why, and names what can do it: information.
-  - A change between mains and battery ends the run.
+  - A change between mains and battery ends the run. Runs on battery are a finding of their own.
 - Rule 95, what was not watched: the source says how long it watched and how long the CPU was busy in the
-  last 7 days. Watched for less than 60 seconds, or without a reading of each processor, it is not
-  readable. It is read in part when the last sample is older than 30 seconds, when there were gaps
-  (more than 10 seconds between samples, or a sample without a reading; forgotten after 7 days), and
-  when the CPU was never busy for 60 seconds without a break, which is not long enough to judge. The
-  last 100 runs are kept.
+  last 7 days, timed only by the sampler's clock and never by the time of day.
+  - Not readable: watched for less than 60 seconds, no reading of each processor, more than 64
+    processors (the clocks are those of the first group only), or kinds of cores not known.
+  - Read in part, muted: the last sample is older than 30 seconds, gaps of 10 seconds or more (a pause,
+    sleep; forgotten after 7 days), or the CPU was never busy for 60 seconds without a break, which is
+    not long enough to judge. A warning only when samples come without a reading for over 30 seconds.
+  - The last 100 runs are kept.
 - Rule 96, drive health (`src/findings/drives/mod.rs`), from an NVMe drive's 512-byte health log:
   - Error: spare below the drive's own threshold, any critical warning bit, 100 % or more of the rated
     life used. Warning: more than 0 media errors over the drive's life, 90 % or more used.
@@ -644,9 +653,11 @@ of its file:
     named by its number with the reason, and the others are read all the same. No drive read is not
     readable. Every drive Windows has a name for is asked, whatever its number.
   - A reply that does not repeat the question (NVMe, log page, health log, 512 bytes) is no reading.
-    Neither is a log that cannot be a drive's: a temperature outside -50 to 150 degrees Celsius, a
-    reserved warning bit, spare, threshold and used all 0, or a counter filled with one byte. A spare
-    above 100 is not read, and the source is read in part.
+    Neither is a log that cannot be a drive's: a temperature outside -50 to 150 degrees Celsius
+    (0 kelvins is "not reported"), only reserved warning bits, spare, threshold and used all 0, or
+    every counter filled with one byte. With other warning bits a reserved one is said as an unknown
+    bit. A spare above 100, or media errors filled with one byte that is not 0, are not read, and the
+    source is read in part.
   - Serial number and firmware version are not decoded.
 
 Rules 91-97 are tested with made-up device lists, samples and health logs, each threshold on both
