@@ -3,6 +3,7 @@
 
 use super::history::{Read, Recording};
 use super::tests::{id, readable, row, NOW};
+use super::presence::Look;
 use super::*;
 use crate::findings::devices::{DevStatus, Raw, RawDevice, DN_HAS_PROBLEM};
 use crate::findings::{drives, Asked, Observation, Rule, Severity};
@@ -39,6 +40,9 @@ impl Data for Any {
     fn last_scan(&self) -> LastScan {
         let items = || self.0.iter().flat_map(|s| [Level::CheckFirst, Level::YourDecision].map(|l| crate::pro::candidates::Candidate { reason: s.clone(), ..cand(s, 1, l) })).collect();
         LastScan::Scan(Saved::new(&scan(1), &GroupKind::ALL.map(|k| Group { note: self.0.concat(), ..group(k, items()) }), None))
+    }
+    fn disk(&self, _: &Path, _: &Cancel) -> Box<dyn presence::Disk> {
+        super::tests::disk(|_| Look::There)
     }
     fn hardware(&self, _: &Cancel) -> Option<hardware::Read> {
         let wide = |s: &String| s.encode_utf16().flat_map(u16::to_le_bytes).collect();

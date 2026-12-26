@@ -680,7 +680,7 @@ fn history_card(ui: &mut egui::Ui, pal: &Palette, h: &mut settings::History, his
 }
 
 /// What [`candidates_row`] says about the list.
-const KEEP_LIST_HINT: &str = "Saves what Disk Space, Candidates found in the last scan, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. Nothing is sent. Off: nothing is saved, and a saved list is deleted.";
+const KEEP_LIST_HINT: &str = "From the next scan on, saves what Disk Space, Candidates found, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. Nothing is sent. Off: nothing is saved, and a saved list is deleted.";
 
 /// The switch for the list of clean-up candidates (#341). Returns whether it was flipped.
 fn candidates_row(ui: &mut egui::Ui, pal: &Palette, c: &mut settings::Candidates) -> bool {

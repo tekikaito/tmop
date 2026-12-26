@@ -870,7 +870,7 @@ impl App {
         }
         app.pro.del.delete_safe = caps.delete_safe;
         // Switched off meanwhile, the list of candidates goes.
-        app.pro.cand.recorder.later();
+        app.pro.cand.recorder.tidy();
         if !app.settings.general.recording_folder.is_empty() {
             app.recorder.dir = std::path::PathBuf::from(&app.settings.general.recording_folder);
         }
@@ -1041,13 +1041,19 @@ impl App {
             p.saves += 1;
         }
         let path = settings::default_path();
-        if !self.keep_list_switched {
-            self.settings.candidates.take_switch(crate::pro::candidates::saved::is_on(&path));
+        let stored = || crate::pro::candidates::saved::is_on(&path);
+        let switched = std::mem::take(&mut self.keep_list_switched);
+        if !switched {
+            self.settings.candidates.take_switch(stored());
         }
         match self.settings.save(&path) {
-            Ok(()) if std::mem::take(&mut self.keep_list_switched) => self.pro.cand.recorder.later(),
+            Ok(()) if switched => self.pro.cand.recorder.tidy(),
             Ok(()) => {}
-            Err(e) => self.status = format!("Could not save settings: {e}"),
+            Err(e) => {
+                self.status = format!("Could not save settings: {e}");
+                // The list is kept as the file says, so the switch must not show anything else.
+                self.settings.candidates.take_switch(stored());
+            }
         }
         self.settings_dirty = false;
     }
@@ -1385,7 +1391,6 @@ impl eframe::App for App {
         if self.settings_dirty {
             self.save_settings();
         }
-        self.pro.cand.recorder.finish(Duration::from_secs(2));
     }
 }
 

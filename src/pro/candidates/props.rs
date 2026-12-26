@@ -93,7 +93,7 @@ proptest! {
         let ext = if kind == GroupKind::OldInstallers { "/setup.msi" } else { "" };
         let found = items.iter().map(|(name, l, _, size)| {
             let l = if kind != GroupKind::OldInstallers && *l == Level::SafeToRemove { Level::CheckFirst } else { *l };
-            (l, "why".to_string(), Candidate { path: PathBuf::from(format!("{name}{ext}")), size: *size, is_dir: kind == GroupKind::Leftovers, level: l, reason: String::new(), files: 1, newest: None, node: None, file: None, warned: false, kept: (kind == GroupKind::Duplicates).then(|| "kept\u{0}".into()) })
+            (l, "why".to_string(), Candidate { path: PathBuf::from(format!("d/{name}{ext}")), size: *size, is_dir: kind == GroupKind::Leftovers, level: l, reason: String::new(), files: 1, newest: None, node: None, file: None, warned: false, kept: (kind == GroupKind::Duplicates).then(|| "kept\u{0}".into()) })
         });
         let g = Group::new(kind, GroupState::Ready);
         let mut g = Group { items: found.zip(&items).filter_map(|((l, why, c), (_, _, v, _))| capped(l, v).map(|l| Candidate { level: l, reason: with_warnings(&why, v), warned: matches!(v, Verdict::Warn(_)), ..c })).collect(), ..g };

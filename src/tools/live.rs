@@ -2,10 +2,12 @@
 //! tested on made-up data).
 //!
 //! It only reads: no settings are written or migrated, the history's writer lock is never taken, a
-//! running TMOP is not asked, and nothing goes over a network.
+//! running TMOP is not asked, and nothing goes over a network. One exception: when the last scan was of
+//! a network folder, the look whether its candidates are still there asks that folder.
 
 use super::hardware;
 use super::history::{recording, Read};
+use super::presence::{Disk, Looks};
 use super::Data;
 use crate::findings::devices::Raw;
 use crate::findings::drives::RawDrive;
@@ -15,6 +17,7 @@ use crate::mcp::Cancel;
 use crate::metrics::{Collector, Snapshot};
 use crate::pro::candidates::saved::{self, LastScan};
 use crate::process::ProcessRow;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// The time between the two samples of a snapshot, as `--dump` has it.
@@ -74,6 +77,10 @@ impl Data for Live {
 
     fn last_scan(&self) -> LastScan {
         saved::last_scan(&saved::default_path(), &crate::settings::default_path())
+    }
+
+    fn disk(&self, root: &Path, cancel: &Cancel) -> Box<dyn Disk> {
+        Box::new(Looks::new(root, cancel))
     }
 
     fn hardware(&self, cancel: &Cancel) -> Option<hardware::Read> {

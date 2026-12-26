@@ -6,16 +6,15 @@
 //! - It is kept only while the person has switched it on ([`SWITCH`], off by default). What the
 //!   settings file says counts, so also for a TMOP that was open before. Off: nothing is written, and
 //!   a list that is there is deleted with its temporary files.
-//! - The app writes it when the candidates of a finished scan are worked out, again when the
-//!   duplicates were compared, and again when it removed something ([`Recorder`]). It is one JSON
-//!   document with a format name, a format [`VERSION`] of its own, the time the scan finished, what
-//!   the scan covered and how many folders it could not read.
-//! - A newer scan is never replaced by an older one. What the app removed goes from the list that is
-//!   on disk, whichever TMOP wrote it and whether or not this one knows the scan, and stays out of
-//!   all that is written of that scan later. A duplicate goes with the copy that was to stay. A list
-//!   that something has to go from and that cannot be read or written is deleted.
+//! - It is a plain snapshot: what the Candidates view worked out for one scan. The app writes it when
+//!   the candidates of a finished scan are worked out and again when a comparison of that scan ended,
+//!   and at no other time ([`Recorder`]). What is deleted later stays in it; the reader looks
+//!   whether each item is still there (rule 116). The last finished result wins: in one TMOP never one of an earlier
+//!   scan, between two TMOPs the last write. It is one JSON document with a format name, a format
+//!   [`VERSION`] of its own, the time the scan finished, what the scan covered and how many folders
+//!   it could not read. A file of a newer version is left alone.
 //! - It is written beside its place and then renamed ([`write`]), so a reader finds the old file
-//!   or the new one, never half of one. A lock file keeps two TMOPs from writing at once.
+//!   or the new one, never half of one.
 //! - It is bounded: of each category and level at most the [`ROWS_PER_LEVEL`] largest items, so at
 //!   most [`MAX_ROWS`] rows, and at most [`MAX_BYTES`]; when long names would take more, fewer rows
 //!   of each. The count and bytes of each category and level are those of all items, and the file
@@ -26,15 +25,12 @@
 //!   the delete check warns about, is such a thing.
 
 use super::{file_kind, FileKind, Group, GroupKind, GroupState, Level};
-use crate::pro::diskdelete::norm_path;
 use crate::pro::diskspace::ScanProgress;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FILE_NAME: &str = "cleanup-candidates.json";
 /// The name of the switch in Settings, History.
@@ -66,8 +62,6 @@ pub struct Saved {
     pub whole_drive: bool,
     /// Folders the scan could not read.
     pub folders_not_read: u64,
-    /// The app removed something later that the list does not name: the totals may still count it.
-    pub totals_may_count_removed: bool,
     pub categories: Vec<Category>,
     /// The largest first.
     pub rows: Vec<Row>,
@@ -132,15 +126,16 @@ pub struct Row {
     pub kept: Option<String>,
 }
 
-/// The last part of a path, whichever way the slashes go.
-pub fn last_part(path: &str) -> &str {
-    path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or_default()
+/// The file or folder name in `path` as this system splits it: a `\` is part of a name on Linux and
+/// macOS.
+pub fn name_of(path: &str) -> &str {
+    Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or_default()
 }
 
 impl Row {
     /// Whether the rules of its category can give it.
     fn holds(&self) -> bool {
-        let kind = file_kind(last_part(&self.path));
+        let kind = file_kind(name_of(&self.path));
         let of_category = match self.category {
             GroupKind::Leftovers => self.is_dir,
             GroupKind::OldInstallers => !self.is_dir && kind.is_some(),
@@ -153,31 +148,6 @@ impl Row {
             && (!self.warned || self.level == Level::CheckFirst)
             && (self.level != Level::SafeToRemove || (self.category == GroupKind::OldInstallers && kind == Some(FileKind::Installer)))
     }
-
-    /// The copy that was to stay is the last one now, or the item itself is gone.
-    fn gone(&self, gone: &Gone) -> bool {
-        gone.covers(&self.path) || self.kept.as_deref().is_some_and(|k| gone.covers(k))
-    }
-}
-
-/// Paths the app removed, in the comparison form of this OS.
-#[derive(Clone, Debug, Default)]
-struct Gone(Vec<String>);
-
-impl Gone {
-    /// `path` is one of them or inside one.
-    fn covers(&self, path: &str) -> bool {
-        if self.0.is_empty() {
-            return false;
-        }
-        let path = norm_path(Path::new(path));
-        self.0.iter().any(|g| inside(&path, g))
-    }
-}
-
-/// `path` is `of` or in it; both in the comparison form.
-fn inside(path: &str, of: &str) -> bool {
-    path.strip_prefix(of).is_some_and(|rest| rest.is_empty() || rest.starts_with(super::SEP) || of.ends_with(super::SEP))
 }
 
 /// Why the file could not be read.
@@ -213,7 +183,6 @@ pub enum LastScan {
 pub struct Scan {
     /// The scanner's generation of its tree.
     pub gen: u64,
-    pub started: Instant,
     pub finished: SystemTime,
     pub root: PathBuf,
     pub folders_not_read: u64,
@@ -222,7 +191,7 @@ pub struct Scan {
 impl Scan {
     /// The finished scan `progress` tells of; `None` when it did not finish.
     pub fn of(progress: &ScanProgress, gen: u64, root: &Path) -> Option<Scan> {
-        Some(Scan { gen, started: progress.started?, finished: progress.finished_at?, root: root.to_path_buf(), folders_not_read: progress.denied })
+        Some(Scan { gen, finished: progress.finished_at?, root: root.to_path_buf(), folders_not_read: progress.denied })
     }
 }
 
@@ -241,11 +210,6 @@ fn secs(t: SystemTime) -> Option<i64> {
 impl Saved {
     /// The file for the groups of `scan`; without `compared` the duplicates were not compared.
     pub fn new(scan: &Scan, groups: &[Group], compared: Option<&Compared>) -> Saved {
-        Saved::without_rows(scan, groups, compared, &|_| false)
-    }
-
-    /// [`Saved::new`] without the items `gone` says are gone.
-    fn without_rows(scan: &Scan, groups: &[Group], compared: Option<&Compared>, gone: &dyn Fn(&Row) -> bool) -> Saved {
         let mut out = Saved {
             format: FORMAT.into(),
             version: VERSION,
@@ -253,7 +217,6 @@ impl Saved {
             root: scan.root.to_string_lossy().into_owned(),
             whole_drive: scan.root.parent().is_none(),
             folders_not_read: scan.folders_not_read,
-            totals_may_count_removed: false,
             categories: Vec::new(),
             rows: Vec::new(),
         };
@@ -285,7 +248,6 @@ impl Saved {
                     reason: c.reason.clone(),
                     kept: c.kept.as_ref().map(|k| k.to_string_lossy().into_owned()),
                 })
-                .filter(|r| !gone(r))
                 .collect();
             let total = |level: Level| {
                 let of = rows.iter().filter(|r| r.level == level);
@@ -322,9 +284,9 @@ impl Saved {
         }
     }
 
-    /// The content and the bytes of the file, with fewer rows when they would be more than `max`.
-    /// What [`decode`] would refuse is an error here.
-    fn encode(mut self, max: usize) -> io::Result<(Saved, Vec<u8>)> {
+    /// The bytes of the file, with fewer rows when they would be more than `max`. What [`decode`]
+    /// would refuse is an error here.
+    fn encode(mut self, max: usize) -> io::Result<Vec<u8>> {
         let wrong = |what| io::Error::new(ErrorKind::InvalidData, what);
         if !self.holds() {
             return Err(wrong("the candidates are not what the rules can give"));
@@ -333,32 +295,10 @@ impl Saved {
             self.keep(most);
             let bytes = serde_json::to_vec(&self)?;
             if bytes.len() <= max {
-                return Ok((self, bytes));
+                return Ok(bytes);
             }
         }
         Err(wrong("the candidates do not fit into their file"))
-    }
-
-    /// The same scan without what is `gone`; `None` when that changes nothing. A total of which the
-    /// file has not all rows can only lose what is listed.
-    fn without(&self, gone: &Gone) -> Option<Saved> {
-        let mut out = self.clone();
-        let (left, lost): (Vec<Row>, Vec<Row>) = out.rows.drain(..).partition(|r| !r.gone(gone));
-        out.rows = left;
-        let root = norm_path(Path::new(&self.root));
-        for c in &mut out.categories {
-            for t in &mut c.totals {
-                for r in lost.iter().filter(|r| r.category == c.category && r.level == t.level) {
-                    t.count = t.count.saturating_sub(1);
-                    t.rows = t.rows.saturating_sub(1);
-                    t.bytes = t.bytes.saturating_sub(r.size);
-                }
-                let listed = out.rows.iter().filter(|r| r.category == c.category && r.level == t.level).fold(0u64, |n, r| n.saturating_add(r.size));
-                t.bytes = if t.rows == t.count { listed } else { t.bytes.max(listed) };
-                out.totals_may_count_removed |= t.rows < t.count && gone.0.iter().any(|g| inside(g, &root) || inside(&root, g));
-            }
-        }
-        (out != *self).then_some(out)
     }
 
     /// Whether the content is one the rules can give: every category once, totals for every level of a
@@ -476,26 +416,10 @@ fn delete(list: &Path) {
     }
 }
 
-fn lock_path(list: &Path) -> PathBuf {
-    list.with_extension("lock")
-}
-
-/// Keeps other TMOPs from changing `list` until it is dropped. Where a file cannot be locked the
-/// list is written all the same.
-fn lock(list: &Path) -> Option<std::fs::File> {
-    let path = lock_path(list);
-    // Something else of that name could make the open wait.
-    if path.exists() && !path.is_file() {
-        return None;
-    }
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
-    f.lock().ok().map(|()| f)
-}
-
-/// Writes `saved` beside `path` and renames it into place; gives what was written. It holds paths, so
-/// on Linux and macOS only the user can read it. Temporary files of a TMOP that ended are deleted.
-pub fn write(path: &Path, saved: Saved) -> io::Result<Saved> {
-    let (saved, bytes) = saved.encode(MAX_BYTES)?;
+/// Writes `saved` beside `path` and renames it into place. It holds paths, so on Linux and macOS
+/// only the user can read it. Temporary files of a TMOP that ended are deleted.
+pub fn write(path: &Path, saved: Saved) -> io::Result<()> {
+    let bytes = saved.encode(MAX_BYTES)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -516,93 +440,54 @@ pub fn write(path: &Path, saved: Saved) -> io::Result<Saved> {
     };
     done().inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
-    })?;
-    Ok(saved)
+    })
 }
 
-/// Whether a scan that finished at `mine` may take the place of what is on disk: not of a newer one.
-/// One dated after `now` says nothing about which is newer: the clock was changed.
-fn replaces(disk: &LastScan, mine: i64, now: i64) -> bool {
-    !matches!(disk, LastScan::Scan(d) if d.scan_finished > mine && d.scan_finished <= now)
+/// The groups of a scan.
+type Groups = Arc<(Scan, Vec<Group>)>;
+
+/// What there is to do with the file.
+enum Job {
+    /// Only what a switch that is off asks for.
+    Tidy,
+    Write(Groups, Option<Arc<Compared>>),
 }
 
-/// What to do with the file.
-#[derive(Debug)]
-enum Step {
-    Leave,
-    Write(Box<Saved>),
-    Delete,
+/// Brings the file at `list` in line. What the settings say now counts.
+fn carry_out(list: &Path, settings: &Path, job: Job) {
+    match (is_on(settings), job) {
+        // What cannot be deleted now goes at the next start; a reader looks at the switch itself.
+        (Some(false), _) => delete(list),
+        (Some(true), Job::Write(of, compared)) if read(list) != LastScan::NotReadable(Why::Newer) => {
+            // The old one stays when it cannot be written, with the time of its own scan.
+            let _ = write(list, Saved::new(&of.0, &of.1, compared.as_deref()));
+        }
+        _ => {}
+    }
 }
 
 /// What this TMOP knows for the file.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Memory {
     /// The last scan whose groups are worked out.
-    last: Option<(Scan, Vec<Group>)>,
+    last: Option<Groups>,
     /// The last comparison and the scan it is for; it can end before the groups are worked out.
-    compared: Option<(u64, Compared)>,
-    /// What the app removed, and when.
-    gone: Vec<(Instant, String)>,
-    /// What of it still has to go from the file.
-    pending: Vec<String>,
-    /// What was last written, to see what another TMOP took out of it since.
-    written: Option<Saved>,
-    /// Rows of `last` that another TMOP took out.
-    taken: HashSet<(GroupKind, String)>,
+    compared: Option<(u64, Arc<Compared>)>,
+    /// The one job that waits for the writer.
+    waiting: Option<Job>,
+    /// There is a writer thread, and it takes what waits before it ends.
+    writing: bool,
 }
 
-impl Memory {
-    /// What to do with the file that is `disk` now; `on`: a new list may be written.
-    fn step(&mut self, disk: &LastScan, on: bool, now: i64) -> Step {
-        let pending = Gone(std::mem::take(&mut self.pending));
-        let same = |a: &Saved, b: &Saved| (a.scan_finished, &a.root) == (b.scan_finished, &b.root);
-        let written = self.written.as_ref().filter(|w| matches!(disk, LastScan::Scan(d) if same(d, w)));
-        if let (LastScan::Scan(d), Some(w)) = (disk, written) {
-            let there: HashSet<(GroupKind, &str)> = d.rows.iter().map(|r| (r.category, r.path.as_str())).collect();
-            self.taken.extend(w.rows.iter().filter(|r| !there.contains(&(r.category, r.path.as_str()))).map(|r| (r.category, r.path.clone())));
-        }
-        if let Some((scan, groups)) = self.last.as_ref().filter(|(s, _)| on && replaces(disk, secs(s.finished).unwrap_or(0), now)) {
-            // Older ones went when the scan came ([`Recorder::groups`]).
-            let gone = Gone(self.gone.iter().map(|(_, p)| p.clone()).collect());
-            let compared = self.compared.as_ref().filter(|(gen, _)| *gen == scan.gen).map(|(_, c)| c);
-            let taken = |r: &Row| !self.taken.is_empty() && self.taken.contains(&(r.category, r.path.clone()));
-            return Step::Write(Box::new(Saved::without_rows(scan, groups, compared, &|r| r.gone(&gone) || taken(r))));
-        }
-        match disk {
-            LastScan::Scan(d) if !pending.0.is_empty() => d.without(&pending).map_or(Step::Leave, |s| Step::Write(Box::new(s))),
-            LastScan::NotReadable(_) if !pending.0.is_empty() => Step::Delete,
-            _ => Step::Leave,
-        }
-    }
-}
+type Act = Arc<dyn Fn(Job) + Send + Sync>;
 
-#[derive(Debug)]
-struct Files {
-    list: PathBuf,
-    settings: PathBuf,
-    /// One change of the file at a time.
-    turn: Mutex<()>,
-    /// Threads that still have to bring the file in line.
-    running: AtomicUsize,
-}
-
-/// Counts one of them until it is dropped, also when it could not be started.
-struct Running(Arc<Files>);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        self.0.running.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-/// Keeps the file as the Candidates view and the removals have it. Its methods only note what
-/// happened and write on a thread of their own, so a slow data folder holds nothing up. Each write
-/// takes the newest there is, whatever the order. A file that cannot be written is no error for the
-/// view: the old one stays, with the time of its own scan, unless something had to go from it.
-#[derive(Clone, Debug)]
+/// Writes what the Candidates view worked out. Its methods only note the result and leave the rest to
+/// one writer thread, which holds no lock while it works: a slow data folder holds nothing up, and a
+/// newer result takes the place of one that waits.
+#[derive(Clone)]
 pub struct Recorder {
-    /// `None`: nothing is written.
-    files: Option<Arc<Files>>,
+    /// Does a job; `None`: nothing is written.
+    act: Option<Act>,
     memory: Arc<Mutex<Memory>>,
 }
 
@@ -614,132 +499,101 @@ fn places(test: bool) -> Option<(PathBuf, PathBuf)> {
 impl Default for Recorder {
     /// The one of the app; in tests of the library one that writes nothing.
     fn default() -> Recorder {
-        Recorder { files: places(cfg!(test)).map(|(list, settings)| Files { list, settings, turn: Mutex::default(), running: AtomicUsize::new(0) }.into()), memory: Arc::default() }
+        places(cfg!(test)).map_or(Recorder { act: None, memory: Arc::default() }, |(list, settings)| Recorder::new(list, settings))
     }
 }
 
-fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+fn locked(m: &Mutex<Memory>) -> MutexGuard<'_, Memory> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Recorder {
     /// For the list at `list`, kept when the settings file at `settings` says so.
     pub fn new(list: PathBuf, settings: PathBuf) -> Recorder {
-        Recorder { files: Some(Files { list, settings, turn: Mutex::default(), running: AtomicUsize::new(0) }.into()), memory: Arc::default() }
+        Recorder::with(move |job| carry_out(&list, &settings, job))
     }
 
-    /// The groups of a finished scan. Worked out again for the same scan, its comparison stays.
+    fn with(act: impl Fn(Job) + Send + Sync + 'static) -> Recorder {
+        Recorder { act: Some(Arc::new(act)), memory: Arc::default() }
+    }
+
+    /// The groups of a finished scan, unless those of a later one are known. Worked out again for the
+    /// same scan, its comparison stays.
     pub fn groups(&self, scan: Scan, groups: &[Group]) {
-        let mut m = locked(&self.memory);
-        let known = m.last.as_ref().map(|(s, _)| s.gen);
-        if known.is_some_and(|gen| gen > scan.gen) {
-            return;
-        }
-        if known != Some(scan.gen) {
-            m.taken.clear();
-        }
-        // What went before the scan began is not in it.
-        m.gone.retain(|(t, _)| *t >= scan.started);
-        m.last = Some((scan, groups.to_vec()));
-        drop(m);
-        self.later();
+        let new: Groups = Arc::new((scan, groups.to_vec()));
+        // Dropped after the lock: it can be large.
+        let mut old = None;
+        self.note(|m| {
+            let gen = new.0.gen;
+            if m.last.as_ref().is_some_and(|l| l.0.gen > gen) {
+                return None;
+            }
+            old = m.last.replace(new.clone());
+            Some(Job::Write(new, m.compared.as_ref().filter(|(g, _)| *g == gen).map(|(_, c)| c.clone())))
+        });
     }
 
     /// How the comparison of the scan `gen` ended, also before its groups are worked out.
     pub fn compared(&self, gen: u64, how: Compared) {
-        let mut m = locked(&self.memory);
-        if m.compared.as_ref().is_some_and(|(g, _)| *g > gen) || m.last.as_ref().is_some_and(|(s, _)| s.gen > gen) {
-            return;
-        }
-        m.compared = Some((gen, how));
-        // It read the files itself.
-        m.taken.retain(|(kind, _)| *kind != GroupKind::Duplicates);
-        if let Some(w) = &mut m.written {
-            w.rows.retain(|r| r.category != GroupKind::Duplicates);
-        }
-        drop(m);
-        self.later();
-    }
-
-    /// The app removed `gone`.
-    pub fn removed<'a>(&self, gone: impl IntoIterator<Item = &'a Path>) {
-        let gone: Vec<String> = gone.into_iter().map(norm_path).filter(|p| !p.is_empty()).collect();
-        if gone.is_empty() {
-            return;
-        }
-        let mut m = locked(&self.memory);
-        let now = Instant::now();
-        m.gone.extend(gone.iter().map(|p| (now, p.clone())));
-        m.pending.extend(gone);
-        drop(m);
-        self.later();
-    }
-
-    /// Brings the file in line on a thread of its own: also when the switch was flipped and when the
-    /// app starts.
-    pub fn later(&self) {
-        if let Some(f) = &self.files {
-            f.running.fetch_add(1, Ordering::AcqRel);
-            let (me, running) = (self.clone(), Running(f.clone()));
-            let _ = std::thread::Builder::new().name("tmop-candidates-file".into()).spawn(move || {
-                me.flush();
-                drop(running);
-            });
-        }
-    }
-
-    /// Brings the file in line with the switch and what is known now.
-    pub fn flush(&self) {
-        let Some(f) = &self.files else { return };
-        let _turn = locked(&f.turn);
-        let there = || lock_path(&f.list).exists() || f.list.symlink_metadata().is_ok() || !temps(&f.list).is_empty();
-        let work = |on: Option<bool>| {
-            let m = locked(&self.memory);
-            match on {
-                Some(false) => there(),
-                Some(true) => m.last.is_some() || !m.pending.is_empty(),
-                None => !m.pending.is_empty() && there(),
+        let how = Arc::new(how);
+        let mut old = None;
+        self.note(|m| {
+            if m.compared.as_ref().is_some_and(|(g, _)| *g > gen) {
+                return None;
             }
-        };
-        let on = is_on(&f.settings);
-        if !work(on) {
-            return locked(&self.memory).pending.clear();
-        }
-        if on == Some(true) {
-            let _ = f.list.parent().map(std::fs::create_dir_all);
-        }
-        let _lock = lock(&f.list);
-        // Asked again: another TMOP may have switched it off and deleted the list meanwhile.
-        let on = is_on(&f.settings);
-        if on == Some(false) {
-            locked(&self.memory).pending.clear();
-            return delete(&f.list);
-        }
-        let disk = read(&f.list);
-        let now = secs(SystemTime::now()).unwrap_or(0);
-        let (step, must) = {
-            let mut m = locked(&self.memory);
-            let must = !m.pending.is_empty();
-            (m.step(&disk, on == Some(true), now), must)
-        };
-        match step {
-            Step::Leave => {}
-            Step::Delete => delete(&f.list),
-            Step::Write(s) => match write(&f.list, *s) {
-                Ok(s) => locked(&self.memory).written = Some(s),
-                // Rather no list than one with what was removed.
-                Err(_) if must => delete(&f.list),
-                Err(_) => {}
-            },
+            old = m.compared.replace((gen, how.clone()));
+            m.last.as_ref().filter(|l| l.0.gen == gen).map(|l| Job::Write(l.clone(), Some(how)))
+        });
+    }
+
+    /// Deletes the list if the switch is off: when the app starts and when the switch was flipped.
+    pub fn tidy(&self) {
+        // A write that waits looks at the switch too.
+        self.note(|m| m.waiting.is_none().then_some(Job::Tidy));
+    }
+
+    /// Notes something, and hands the writer the job that comes of it.
+    fn note(&self, what: impl FnOnce(&mut Memory) -> Option<Job>) {
+        let Some(act) = self.act.clone() else { return };
+        let mut m = locked(&self.memory);
+        let Some(job) = what(&mut m) else { return };
+        let replaced = m.waiting.replace(job);
+        let start = !std::mem::replace(&mut m.writing, true);
+        drop(m);
+        drop(replaced);
+        if start {
+            let memory = self.memory.clone();
+            if std::thread::Builder::new().name("tmop-candidates-file".into()).spawn(move || work(&memory, &act)).is_err() {
+                // What waits is done with the next one.
+                locked(&self.memory).writing = false;
+            }
         }
     }
 
-    /// Waits until the file is in line with all that happened, at most `limit`: when the app ends.
-    pub fn finish(&self, limit: Duration) {
-        let began = Instant::now();
-        while self.files.as_ref().is_some_and(|f| f.running.load(Ordering::Acquire) > 0) && began.elapsed() < limit {
-            std::thread::sleep(Duration::from_millis(5));
+    /// Waits until nothing waits and no thread writes, so that a test can look at its folder and let
+    /// go of it.
+    #[cfg(test)]
+    pub(crate) fn settle(&self) {
+        let began = std::time::Instant::now();
+        while locked(&self.memory).writing {
+            assert!(began.elapsed().as_secs() < 60, "the writer does not end");
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+}
+
+/// The writer thread: does what waits until nothing does.
+fn work(memory: &Mutex<Memory>, act: &Act) {
+    loop {
+        let job = {
+            let mut m = locked(memory);
+            let job = m.waiting.take();
+            m.writing = job.is_some();
+            job
+        };
+        let Some(job) = job else { return };
+        // A panic must not leave a writer that is none.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| act(job)));
     }
 }
 
@@ -770,7 +624,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn scan(gen: u64) -> Scan {
-        Scan { gen, started: Instant::now(), finished: at(T0), root: if cfg!(windows) { "C:\\".into() } else { "/".into() }, folders_not_read: 3 }
+        Scan { gen, finished: at(T0), root: if cfg!(windows) { "C:\\".into() } else { "/".into() }, folders_not_read: 3 }
     }
 
     fn some_groups() -> Vec<Group> {
@@ -833,7 +687,7 @@ pub(crate) mod tests {
         for level in [Level::CheckFirst, Level::YourDecision] {
             assert_eq!(s.rows.iter().filter(|r| r.level == level).map(|r| r.size).collect::<Vec<_>>(), (301..=500).rev().collect::<Vec<_>>());
         }
-        assert_eq!(decode(&s.clone().encode(MAX_BYTES).unwrap().1), Ok(s));
+        assert_eq!(decode(&s.clone().encode(MAX_BYTES).unwrap()), Ok(s));
     }
 
     /// Names that take a lot of room: fewer rows of each, said in the file, and never over the size.
@@ -841,7 +695,7 @@ pub(crate) mod tests {
     fn the_file_stays_below_its_size() {
         let long = "\u{1}".repeat(30_000);
         let g = group(GroupKind::LargeUntouched, (0..400u64).map(|n| cand(&format!("{n}{long}"), n, Level::CheckFirst)).collect());
-        let bytes = Saved::new(&scan(1), &[g], None).encode(MAX_BYTES).unwrap().1;
+        let bytes = Saved::new(&scan(1), &[g], None).encode(MAX_BYTES).unwrap();
         assert!(bytes.len() <= MAX_BYTES);
         let s = decode(&bytes).unwrap();
         assert_eq!((s.rows.len(), s.categories[2].totals[1].rows, s.categories[2].totals[1].count), (20, 20, 400));
@@ -849,7 +703,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_file_that_is_not_whole_or_not_ours_is_not_readable() {
-        let good = saved().encode(MAX_BYTES).unwrap().1;
+        let good = saved().encode(MAX_BYTES).unwrap();
         for n in 0..good.len() {
             assert_eq!(decode(&good[..n]), Err(Why::Damaged), "cut after {n} bytes");
         }
@@ -940,7 +794,7 @@ pub(crate) mod tests {
             assert_eq!(judge(Err(kind)), LastScan::NotReadable(why));
         }
         assert_eq!(judge(Ok(vec![])), LastScan::NotReadable(Why::Damaged));
-        assert!(matches!(judge(Ok(saved().encode(MAX_BYTES).unwrap().1)), LastScan::Scan(_)));
+        assert!(matches!(judge(Ok(saved().encode(MAX_BYTES).unwrap())), LastScan::Scan(_)));
         // The read stops one byte past the limit, which is enough to refuse it.
         let dir = TempDir::new("saved");
         std::fs::File::create(dir.join("f")).unwrap().set_len(MAX_BYTES as u64 * 3).unwrap();
@@ -992,49 +846,32 @@ pub(crate) mod tests {
         vec![group(GroupKind::LargeUntouched, items.iter().map(|p| cand(p, 5, Level::CheckFirst)).collect())]
     }
 
-    /// The file is in line and no thread of `rec` is left that could still write into the folder.
-    fn settle(rec: &Recorder) {
-        rec.finish(Duration::from_secs(60));
-        assert!(rec.files.as_ref().is_none_or(|f| f.running.load(Ordering::Acquire) == 0));
-        rec.flush();
-    }
-
-    fn removed(rec: &Recorder, paths: &[&str]) {
-        rec.removed(paths.iter().map(Path::new));
-        settle(rec);
-    }
-
     #[test]
-    fn the_file_follows_what_the_view_worked_out() {
+    fn the_file_is_what_the_view_worked_out() {
         let p = Place::new();
         let rec = p.tmop();
-        rec.groups(scan(5), &some_groups());
-        settle(&rec);
-        assert_eq!((p.paths().len(), p.now().categories[3].state), (2, State::NotCompared));
-        rec.compared(4, dup(&["x"]));
-        settle(&rec);
-        assert_eq!(p.now().categories[3].state, State::NotCompared, "of another scan");
-        rec.compared(5, dup(&["x", "y"]));
-        settle(&rec);
+        let then = |what: &dyn Fn(&Recorder)| {
+            what(&rec);
+            rec.settle();
+            (p.paths().len(), p.now().categories[3].state)
+        };
+        assert_eq!(then(&|r| r.groups(scan(5), &some_groups())), (2, State::NotCompared));
+        assert_eq!(then(&|r| r.compared(4, dup(&["x"]))), (2, State::NotCompared), "of another scan");
+        assert_eq!(then(&|r| r.compared(5, dup(&["x", "y"]))), (4, State::WorkedOut));
         assert_eq!(p.paths(), ["d/a.zip", "d/setup.exe", "x", "y"]);
-        // Worked out again after a removal: the duplicates stay.
-        rec.groups(scan(5), &some_groups());
-        settle(&rec);
-        assert_eq!(p.paths().len(), 4);
-        removed(&rec, &["d", "x"]);
-        assert_eq!(p.paths(), ["y"], "what the app removed is no candidate any more");
-        assert_eq!(p.now().categories[1].totals[0].count, 0);
-        rec.groups(scan(6), &some_groups());
-        settle(&rec);
-        assert_eq!(p.now().categories[3].state, State::NotCompared, "a new scan");
-        rec.groups(Scan { finished: at(T0 + 9), ..scan(5) }, &[]);
-        settle(&rec);
-        assert_eq!(p.now().scan_finished, T0, "an older scan of this TMOP");
+        assert_eq!(then(&|r| r.groups(scan(5), &large(&["z"]))), (3, State::WorkedOut), "worked out again, the comparison stays");
+        assert_eq!(then(&|r| r.groups(scan(6), &some_groups())), (2, State::NotCompared), "a new scan");
+        assert_eq!(then(&|r| r.groups(scan(5), &[])), (2, State::NotCompared), "an earlier scan of this TMOP");
+        assert_eq!(then(&|r| r.compared(5, dup(&["x"]))), (2, State::NotCompared));
+        // A scan is newer by its generation, not by a clock that was set back.
+        rec.groups(Scan { finished: at(T0 - 60), ..scan(7) }, &[]);
+        rec.settle();
+        assert_eq!(p.now().scan_finished, T0 - 60);
+        assert!(p.others().is_empty(), "nothing else is left in the folder: {:?}", p.others());
         // Without a place nothing is written.
-        let off = Recorder { files: None, memory: Arc::default() };
+        let off = Recorder { act: None, memory: Arc::default() };
         off.groups(scan(1), &some_groups());
-        settle(&off);
-        assert_eq!(p.others(), ["cleanup-candidates.lock"]);
+        off.settle();
     }
 
     /// The comparison may end before the groups are worked out, be stopped or fail.
@@ -1043,119 +880,46 @@ pub(crate) mod tests {
         let p = Place::new();
         let rec = p.tmop();
         rec.compared(5, dup(&["x"]));
-        settle(&rec);
+        rec.settle();
         assert_eq!(read(&p.list), LastScan::None, "nothing without a scan");
         rec.compared(4, Compared::Cancelled);
         rec.groups(scan(5), &some_groups());
-        settle(&rec);
+        rec.settle();
         assert_eq!((p.now().categories[3].state, p.paths().len()), (State::WorkedOut, 3));
         rec.compared(5, Compared::Cancelled);
-        settle(&rec);
+        rec.settle();
         assert_eq!((p.now().categories[3].state, p.now().categories[3].totals.len(), p.paths().len()), (State::Cancelled, 0, 2));
         rec.compared(5, Compared::Failed("no thread".into()));
-        settle(&rec);
+        rec.settle();
         assert_eq!((p.now().categories[3].state, p.now().categories[3].why.as_str()), (State::Failed, "no thread"));
     }
 
-    /// After a restart TMOP knows nothing of the scan in the file.
+    /// Two TMOPs: the last write wins, and the file says of which scan it is.
     #[test]
-    fn a_removal_goes_from_the_file_of_an_earlier_run() {
-        let p = Place::new();
-        let rec = p.tmop();
-        rec.groups(scan(1), &some_groups());
-        rec.compared(1, dup(&["x", "y"]));
-        settle(&rec);
-        removed(&p.tmop(), &["d/a.zip"]);
-        assert_eq!(p.paths(), ["d/setup.exe", "x", "y"]);
-        let c = p.now().categories[1].clone();
-        assert_eq!((c.totals[1], p.now().totals_may_count_removed), (Total { level: Level::CheckFirst, count: 0, bytes: 0, rows: 0 }, false));
-        removed(&p.tmop(), &["elsewhere"]);
-        assert_eq!(p.paths().len(), 3);
-        // The kept copy of the duplicates: each other one may be the last now.
-        removed(&p.tmop(), &["kept/x"]);
-        assert_eq!(p.paths(), ["d/setup.exe", "y"]);
-        // The first TMOP, still open, does not bring them back.
-        rec.groups(scan(1), &some_groups());
-        settle(&rec);
-        assert_eq!(p.paths(), ["d/setup.exe", "y"]);
-        // Comparing again reads the files, so what it finds counts.
-        rec.compared(1, dup(&["x"]));
-        settle(&rec);
-        assert_eq!(p.paths(), ["d/setup.exe", "x"]);
-        if cfg!(windows) {
-            removed(&p.tmop(), &["D\\SETUP.exe"]);
-            assert_eq!(p.paths(), ["x"], "the same file, spelled otherwise");
-        }
-    }
-
-    /// Of a total that is not listed in full TMOP cannot tell whether what went was counted.
-    #[test]
-    fn a_removal_past_the_listed_rows_is_said() {
-        let p = Place::new();
-        let root = if cfg!(windows) { "C:\\" } else { "/" };
-        let names: Vec<String> = (0..201).map(|n| format!("{root}f{n}")).collect();
-        let rec = p.tmop();
-        rec.groups(scan(1), &large(&names.iter().map(String::as_str).collect::<Vec<_>>()));
-        settle(&rec);
-        let gone = p.paths()[0].clone();
-        assert_eq!((p.now().categories[2].totals[1], p.now().totals_may_count_removed), (Total { level: Level::CheckFirst, count: 201, bytes: 1005, rows: 200 }, false));
-        removed(&p.tmop(), &[&gone]);
-        assert_eq!((p.now().categories[2].totals[1], p.now().totals_may_count_removed), (Total { level: Level::CheckFirst, count: 200, bytes: 1000, rows: 199 }, true));
-        // The one that knows the scan has the true totals.
-        removed(&rec, &["other"]);
-        assert_eq!((p.now().categories[2].totals[1], p.now().totals_may_count_removed), (Total { level: Level::CheckFirst, count: 200, bytes: 1000, rows: 200 }, false));
-    }
-
-    /// A removal while the groups are worked out or the files are compared.
-    #[test]
-    fn a_later_result_of_the_scan_does_not_bring_back_what_went() {
-        let p = Place::new();
-        let rec = p.tmop();
-        removed(&rec, &["d/a.zip"]);
-        rec.groups(scan(1), &some_groups());
-        settle(&rec);
-        assert_eq!(p.paths(), ["d/a.zip", "d/setup.exe"], "removed before the scan began, so it is there again");
-        let old = Scan { started: Instant::now(), ..scan(2) };
-        removed(&rec, &["d/a.zip", "x", "kept/y"]);
-        rec.groups(old.clone(), &some_groups());
-        rec.compared(2, dup(&["x", "y", "z"]));
-        settle(&rec);
-        assert_eq!(p.paths(), ["d/setup.exe", "z"]);
-        rec.groups(old, &some_groups());
-        settle(&rec);
-        assert_eq!(p.paths(), ["d/setup.exe", "z"]);
-    }
-
-    #[test]
-    fn a_list_that_something_must_go_from_and_cannot_be_read_is_deleted() {
-        let p = Place::new();
-        std::fs::write(&p.list, "{").unwrap();
-        settle(&p.tmop());
-        assert!(p.list.exists());
-        removed(&p.tmop(), &["x"]);
-        assert_eq!(read(&p.list), LastScan::None);
-    }
-
-    /// Two TMOPs: the newer scan stays, whoever writes last.
-    #[test]
-    fn an_older_scan_does_not_replace_a_newer_one() {
+    fn between_two_windows_the_last_write_wins() {
         let p = Place::new();
         let (a, b) = (p.tmop(), p.tmop());
-        a.groups(scan(1), &large(&["old"]));
-        settle(&a);
-        b.groups(Scan { finished: at(T0 + 60), ..scan(1) }, &large(&["new", "new2"]));
-        settle(&b);
-        a.compared(1, dup(&["x"]));
-        settle(&a);
-        assert_eq!(p.paths(), ["new", "new2"]);
-        removed(&a, &["new"]);
-        assert_eq!(p.paths(), ["new2"], "a removal applies to the scan that is there");
-        // Dated in the future (the clock was wrong), a file does not stay for ever.
-        let disk = |t| LastScan::Scan(Saved { scan_finished: t, ..saved() });
-        for (theirs, now, want) in [(T0, T0, true), (T0 + 1, T0 + 1, false), (T0 + 1, T0, true), (T0 - 1, T0, true)] {
-            assert_eq!(replaces(&disk(theirs), T0, now), want, "{theirs} {now}");
-        }
-        assert!(replaces(&LastScan::None, T0, T0) && replaces(&LastScan::NotReadable(Why::Damaged), T0, T0));
+        a.groups(Scan { finished: at(T0 + 60), ..scan(9) }, &large(&["a"]));
+        a.settle();
+        b.groups(scan(1), &large(&["b"]));
+        b.settle();
+        assert_eq!((p.paths(), p.now().scan_finished), (vec!["b".to_string()], T0));
+    }
+
+    #[test]
+    fn a_file_of_a_newer_tmop_is_left_alone() {
+        let p = Place::new();
+        let newer = format!("{{\"format\":\"{FORMAT}\",\"version\":2}}");
+        std::fs::write(&p.list, &newer).unwrap();
+        let rec = p.tmop();
+        rec.groups(scan(1), &some_groups());
+        rec.settle();
+        assert_eq!(std::fs::read_to_string(&p.list).unwrap(), newer);
+        // One that is damaged is not.
+        std::fs::write(&p.list, "{").unwrap();
+        rec.compared(1, Compared::Cancelled);
+        rec.settle();
+        assert_eq!(p.paths().len(), 2);
     }
 
     #[test]
@@ -1165,46 +929,116 @@ pub(crate) mod tests {
         assert_eq!(is_on(&p.settings), Some(false), "the default");
         let rec = p.tmop();
         rec.groups(scan(1), &some_groups());
-        settle(&rec);
-        removed(&rec, &["x"]);
+        rec.settle();
         assert!(p.others().is_empty() && !p.list.exists());
-        // Switched on, what the view has worked out already is written.
+        // Switched on, the next result is written.
         p.switch(true);
-        settle(&rec);
-        assert_eq!((p.paths().len(), matches!(last_scan(&p.list, &p.settings), LastScan::Scan(_))), (2, true));
+        rec.tidy();
+        rec.settle();
+        assert_eq!(read(&p.list), LastScan::None);
+        rec.compared(1, dup(&["x"]));
+        rec.settle();
+        assert_eq!((p.paths().len(), matches!(last_scan(&p.list, &p.settings), LastScan::Scan(_))), (3, true));
         for name in ["cleanup-candidates.json.tmp.12", "cleanup-candidates.json.tmp.a", "cleanup-candidates.json.tmp.1x", "cleanup-candidates.json.bak", "x.cleanup-candidates.json.tmp.1"] {
             std::fs::write(p.dir.join(name), "").unwrap();
         }
+        rec.tidy();
+        rec.settle();
+        assert_eq!((p.paths().len(), p.others().len()), (3, 5), "while it is on nothing goes");
         p.switch(false);
         assert_eq!(last_scan(&p.list, &p.settings), LastScan::Off, "also while the file is there");
-        // Another TMOP, that had it on when it started and knows no scan.
-        settle(&p.tmop());
+        // A TMOP that starts.
+        p.tmop().settle();
+        let start = p.tmop();
+        start.tidy();
+        start.settle();
         assert!(!p.list.exists());
-        assert_eq!(p.others(), ["cleanup-candidates.json.bak", "cleanup-candidates.json.tmp.1x", "cleanup-candidates.json.tmp.a", "cleanup-candidates.lock", "x.cleanup-candidates.json.tmp.1"], "only TMOP's own temporary files go");
-        // Settings that cannot be read say nothing: no new list, and no word about an old one.
-        p.switch(true);
-        settle(&rec);
-        std::fs::write(&p.settings, "{").unwrap();
+        assert_eq!(p.others(), ["cleanup-candidates.json.bak", "cleanup-candidates.json.tmp.1x", "cleanup-candidates.json.tmp.a", "x.cleanup-candidates.json.tmp.1"], "only TMOP's own temporary files go");
+        // A result while it is off: nothing is written, and what is there goes.
+        std::fs::write(&p.list, "x").unwrap();
         rec.compared(1, dup(&["y"]));
-        settle(&rec);
+        rec.settle();
+        assert!(!p.list.exists());
+        // Settings that cannot be read say nothing: no new list, and an old one stays.
+        std::fs::write(&p.settings, "{").unwrap();
+        std::fs::write(&p.list, "x").unwrap();
+        rec.compared(1, dup(&["y"]));
+        rec.settle();
         assert_eq!((is_on(&p.settings), last_scan(&p.list, &p.settings)), (None, LastScan::NotReadable(Why::Settings)));
-        assert_eq!(p.now().categories[3].state, State::NotCompared);
-        removed(&rec, &["d/a.zip"]);
-        assert_eq!(p.paths(), ["d/setup.exe"]);
+        assert_eq!(std::fs::read_to_string(&p.list).unwrap(), "x");
+    }
+
+    /// What a job is, for a writer that does nothing with it.
+    fn name(job: &Job) -> String {
+        match job {
+            Job::Tidy => "tidy".into(),
+            Job::Write(of, how) => format!("{} {}", of.0.gen, how.is_some()),
+        }
+    }
+
+    /// A data folder that does not answer: the view goes on, there is one thread, and of all that
+    /// came meanwhile the newest is written.
+    #[test]
+    fn a_write_that_hangs_holds_nothing_up() {
+        let (did, done) = std::sync::mpsc::channel();
+        let (free, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let rec = Recorder::with(move |job| {
+            did.send((name(&job), std::thread::current().id())).unwrap();
+            let _ = held.lock().unwrap().recv();
+        });
+        rec.groups(scan(1), &some_groups());
+        let (first, thread) = done.recv().unwrap();
+        assert_eq!(first, "1 false");
+        // These would wait for ever if they waited for the write.
+        rec.tidy();
+        for gen in 1..200 {
+            rec.compared(gen, Compared::Cancelled);
+            rec.groups(scan(gen), &some_groups());
+        }
+        rec.tidy();
+        rec.groups(scan(1), &[]);
+        drop(free);
+        rec.settle();
+        let rest: Vec<_> = done.try_iter().collect();
+        assert_eq!(rest, [("199 true".to_string(), thread)], "one job waited, for the same thread");
+        // And the next one has a writer again, also after one that panicked.
+        rec.tidy();
+        rec.settle();
+        assert_eq!(done.try_iter().map(|(n, _)| n).collect::<Vec<_>>(), ["tidy"]);
+        let (did, done) = std::sync::mpsc::channel();
+        let odd = Recorder::with(move |job| {
+            did.send(name(&job)).unwrap();
+            assert!(matches!(job, Job::Tidy), "a made-up fault");
+        });
+        odd.groups(scan(1), &[]);
+        odd.settle();
+        odd.tidy();
+        odd.settle();
+        assert_eq!(done.try_iter().collect::<Vec<_>>(), ["1 false", "tidy"]);
+    }
+
+    /// The file name as this system splits the path (a `\` is part of a name on Linux and macOS).
+    #[test]
+    fn the_name_is_the_one_the_rules_see() {
+        assert_eq!((name_of("a/b.exe"), name_of("a/b/"), name_of("/"), name_of("")), ("b.exe", "b", "", ""));
+        assert_eq!(name_of(r"d/MySetup\app.exe"), if cfg!(windows) { "app.exe" } else { r"MySetup\app.exe" });
+        // The rules saw a setup file there only where the whole is the name.
+        let g = group(GroupKind::OldInstallers, vec![cand(r"d/MySetup\app.exe", 1, Level::SafeToRemove)]);
+        assert_eq!(Saved::new(&scan(1), &[g], None).encode(MAX_BYTES).is_ok(), !cfg!(windows));
     }
 
     #[test]
     fn the_app_keeps_its_list_beside_its_settings_and_a_test_writes_nothing() {
         assert_eq!(places(false), Some((default_path(), crate::settings::default_path())));
-        assert!(Recorder::default().files.is_none());
+        assert!(Recorder::default().act.is_none());
     }
 
     /// What is written is what the scan says of itself.
     #[test]
     fn a_scan_is_taken_from_its_progress() {
-        let started = Instant::now();
-        let p = ScanProgress { finished: true, finished_at: Some(at(T0)), started: Some(started), denied: 7, ..Default::default() };
-        assert_eq!(Scan::of(&p, 3, Path::new("r")), Some(Scan { gen: 3, started, finished: at(T0), root: "r".into(), folders_not_read: 7 }));
+        let p = ScanProgress { finished: true, finished_at: Some(at(T0)), denied: 7, ..Default::default() };
+        assert_eq!(Scan::of(&p, 3, Path::new("r")), Some(Scan { gen: 3, finished: at(T0), root: "r".into(), folders_not_read: 7 }));
         assert_eq!(Scan::of(&ScanProgress { finished_at: None, ..p }, 3, Path::new("r")), None);
     }
 

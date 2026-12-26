@@ -31,7 +31,7 @@
 //!   the range, or after this PC's clock, is said. A source that ended early covers a range only as
 //!   far back as its last record.
 //! - **Rules 116 and 117, the clean-up candidates** ([`cleanup`]), from the file of rule 115
-//!   ([`crate::pro::candidates::saved`]).
+//!   ([`crate::pro::candidates::saved`]); whether an item is still there, from [`presence`].
 //! - **Rule 118, drives and devices** ([`hardware`]).
 
 pub mod cleanup;
@@ -39,6 +39,7 @@ pub mod findings;
 pub mod hardware;
 pub mod history;
 pub mod live;
+pub mod presence;
 pub mod time;
 
 #[cfg(test)]
@@ -54,6 +55,7 @@ use crate::pro::candidates::Level;
 use crate::process::ProcessRow;
 use crate::snapshot::{output, Document, Gate, Identity, Privacy, Safe, Text};
 use serde_json::{json, Map, Value};
+use std::path::Path;
 
 pub use crate::mcp::ToolError;
 
@@ -81,6 +83,8 @@ pub trait Data: Send + Sync {
     fn history(&self, from: i64, to: i64, cancel: &Cancel) -> Option<history::Read>;
     /// What the app wrote about the candidates of its last scan. No disk is scanned.
     fn last_scan(&self) -> LastScan;
+    /// The one that looks whether a path in the folder `root` is still there.
+    fn disk(&self, root: &Path, cancel: &Cancel) -> Box<dyn presence::Disk>;
     /// What the readers of drives and devices give; `None` when `cancel` was raised.
     fn hardware(&self, cancel: &Cancel) -> Option<hardware::Read>;
 }
@@ -145,10 +149,11 @@ impl<D: Data> Tools<D> {
         finish(&history::busiest(read, &ask, now, &gate))
     }
 
-    fn cleanup(&self, args: &Map<String, Value>) -> Result<Map<String, Value>, ToolError> {
+    fn cleanup(&self, args: &Map<String, Value>, cancel: &Cancel) -> Result<Map<String, Value>, ToolError> {
         let gate = self.gate()?;
         let ask = cleanup::Ask::from_args(args)?;
-        finish(&cleanup::build(&self.data.last_scan(), &ask, self.data.now(), &gate))
+        let made = cleanup::build(&self.data.last_scan(), &ask, self.data.now(), &gate, |root| self.data.disk(root, cancel), cancel);
+        finish(&made.ok_or_else(|| ToolError::new(CANCELLED))?)
     }
 
     fn hardware(&self, cancel: &Cancel) -> Result<Map<String, Value>, ToolError> {
@@ -170,7 +175,7 @@ impl<D: Data> ToolRegistry for Tools<D> {
             "list_findings" => self.findings(arguments, cancel),
             "get_history" => self.history(arguments, cancel),
             "get_busiest_processes" => self.busiest(arguments, cancel),
-            "get_cleanup_candidates" => self.cleanup(arguments),
+            "get_cleanup_candidates" => self.cleanup(arguments, cancel),
             "get_drives_and_devices" => self.hardware(cancel),
             _ => Err(ToolError::new("There is no such tool")),
         }
@@ -311,7 +316,7 @@ pub fn infos() -> Vec<ToolInfo> {
             NAMES[4],
             "Clean-up candidates of the last scan",
             "Lists what TMOP suggested in its Disk Space page (Candidates) for the last scan it worked them out for: possible leftovers of removed apps, old installers and archives, large files not changed for a year and duplicates, with totals per category and safety level. \
-             It does not scan a disk and does not look at the files again: the result says when the scan finished, or that there is none, or that the person has not switched on that TMOP keeps such a list. These are candidates, not files to delete. Only the person can delete them, in TMOP itself; no tool can. \
+             It does not scan a disk and opens none of the files: it only looks whether the listed ones are still there, leaves out and counts what is gone, and marks what it could not check. Sizes, reasons and totals are those of the time of the scan. The result says when that finished, or that there is no list, or that the person has not switched on that TMOP keeps one. These are candidates, not files to delete. Only the person can delete them, in TMOP itself; no tool can. \
              Never call an item safer than its safety says, and say how old the scan is."
                 .into(),
             json!({

@@ -89,12 +89,15 @@ fn switch_list(home: &Path, on: bool) {
     std::fs::write(path, format!("{{\"version\":1,\"candidates\":{{\"keepList\":{on}}}}}")).unwrap();
 }
 
-/// Writes that file with one made-up large file, and switches it on.
+/// Writes that file with two made-up large files, of which the smaller is on the disk, and switches it on.
 fn seed_candidates(home: &Path) {
+    let root = home.join("someplace");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("wexlerfilm.mkv"), "").unwrap();
     let at = SystemTime::UNIX_EPOCH + Duration::from_secs(T0 as u64);
-    let film = Candidate { path: "someplace/wexlerfilm.mkv".into(), size: 5000, is_dir: false, level: Level::YourDecision, reason: "Not changed for 2 years".into(), files: 1, newest: Some(at), node: None, file: None, warned: false, kept: None };
-    let group = Group { items: vec![film], bytes: 5000, ..Group::new(GroupKind::LargeUntouched, GroupState::Ready) };
-    let scan = Scan { gen: 1, started: Instant::now(), finished: at, root: "someplace".into(), folders_not_read: 2 };
+    let film = |name: &str, size| Candidate { path: root.join(name), size, is_dir: false, level: Level::YourDecision, reason: "Not changed for 2 years".into(), files: 1, newest: Some(at), node: None, file: None, warned: false, kept: None };
+    let group = Group { items: vec![film("gone.mkv", 9000), film("wexlerfilm.mkv", 5000)], bytes: 14000, ..Group::new(GroupKind::LargeUntouched, GroupState::Ready) };
+    let scan = Scan { gen: 1, finished: at, root, folders_not_read: 2 };
     saved::write(&candidates_file(home), Saved::new(&scan, &[group], None)).unwrap();
     switch_list(home, true);
 }
@@ -196,8 +199,10 @@ fn a_client_calls_every_tool_of_the_built_program() {
     assert_eq!(sources[3]["state"], "not readable");
     assert!(sources[3]["reason"]["value"].as_str().unwrap().starts_with("only an open TMOP window watches the CPU's clock"));
     let c = s.call(7, "get_cleanup_candidates", json!({}))["structuredContent"].clone();
-    assert_eq!((&c["state"], &c["scan"]["finished_utc"], &c["total"]["value"]), (&json!("a scan"), &json!("2025-12-25T10:00:00Z"), &json!(1)));
+    assert_eq!((&c["state"], &c["scan"]["finished_utc"], &c["total_at_scan"]["value"]), (&json!("a scan"), &json!("2025-12-25T10:00:00Z"), &json!(2)));
+    assert_eq!((&c["shown"], &c["left_out_gone"]["value"], &c["not_checked"]), (&json!(1), &json!(1), &json!(0)), "one of them is not there");
     let film = &c["candidates"]["value"][0];
+    assert_eq!((&film["size_bytes"], &film["still_there_checked"]), (&json!(5000), &json!(true)));
     assert_eq!((&film["safety"], &film["name"]["reading"], &film["extension"]["value"]), (&json!("your_decision"), &json!("withheld"), &json!("mkv")));
     let d = s.call(8, "get_drives_and_devices", json!({}));
     assert!(d["isError"] == false, "get_drives_and_devices failed");

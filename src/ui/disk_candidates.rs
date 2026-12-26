@@ -214,7 +214,6 @@ impl CandidatesUi {
         let gone: HashSet<&Path> = rep.deleted.iter().map(|t| t.path.as_path()).collect();
         self.dupes.forget(&gone);
         self.choices.retain(|p, _| !gone_covers(&gone, p));
-        self.recorder.removed(gone);
     }
 }
 
@@ -775,29 +774,36 @@ mod tests {
         assert_eq!((run.view(), run.gen), (DupView::NotStarted, None));
     }
 
-    /// The view's three writers of the file for `TMOP --mcp`: the groups, the duplicates, a removal.
+    /// What the view writes for `TMOP --mcp`: the groups and the duplicates, and nothing after a removal.
     #[test]
     fn what_the_view_works_out_goes_to_the_file() {
-        use crate::pro::candidates::saved::{read, LastScan, Saved, State};
+        use crate::pro::candidates::saved::{read, LastScan, State};
         let dir = crate::testenv::TempDir::new("candfile");
         let (path, settings) = (dir.join("f"), dir.join("s"));
         std::fs::write(&settings, r#"{"version":1,"candidates":{"keepList":true}}"#).unwrap();
         let mut ui = CandidatesUi { recorder: Recorder::new(path.clone(), settings), ..Default::default() };
-        let until = |what: &str, ok: &dyn Fn(&Saved) -> bool| {
-            let t0 = std::time::Instant::now();
-            while !matches!(read(&path), LastScan::Scan(s) if ok(&s)) {
-                assert!(t0.elapsed() < Duration::from_secs(30), "{what} did not reach the file");
-                std::thread::sleep(Duration::from_millis(5));
-            }
+        let now = |ui: &CandidatesUi| {
+            ui.recorder.settle();
+            let LastScan::Scan(s) = read(&path) else { panic!("{:?}", read(&path)) };
+            (s.rows.len(), s.categories[3].state)
         };
-        let scan = Scan { gen: 1, started: std::time::Instant::now(), finished: SystemTime::UNIX_EPOCH, root: "x".into(), folders_not_read: 0 };
+        let scan = Scan { gen: 1, finished: SystemTime::UNIX_EPOCH, root: "x".into(), folders_not_read: 0 };
         ui.work_out(1, Some(scan), || vec![group(GroupKind::LargeUntouched, vec![cand("a", 1, Level::CheckFirst), cand("b", 2, Level::CheckFirst)])]);
-        until("the groups", &|s| s.rows.len() == 2 && s.categories[3].state == State::NotCompared);
+        while ui.groups.is_loading() {
+            ui.groups.poll();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(now(&ui), (2, State::NotCompared));
         ui.dupes.start(Arc::new(Tree::default()), Arc::new(Rules::default()), 1, ui.recorder.clone());
-        until("the duplicates", &|s| s.rows.len() == 2 && s.categories[3].state == State::WorkedOut);
+        let began = std::time::Instant::now();
+        while now(&ui).1 != State::WorkedOut {
+            assert!(began.elapsed() < Duration::from_secs(30), "the duplicates did not reach the file");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::fs::write(&path, "x").unwrap();
         ui.after_delete(&Report { deleted: vec![Target { path: "a".into(), size: 1, is_dir: false, node: None, file: None }], ..Default::default() });
-        ui.recorder.finish(Duration::from_secs(60));
-        until("the removal", &|s| s.rows.len() == 1 && s.rows[0].path == "b");
+        ui.recorder.settle();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x", "a removal writes nothing");
     }
 
     /// What the view hands to the delete dialog: a check for every target and the guards of the

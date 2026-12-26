@@ -1,25 +1,32 @@
 //! `get_cleanup_candidates`: what the app last worked out in Disk Space, Candidates, from the file it
-//! wrote then ([`crate::pro::candidates::saved`]). Pure: what the file gave is passed in. No disk is
-//! scanned and no candidate is looked at here.
+//! wrote then ([`crate::pro::candidates::saved`]). Pure: what the file gave and what a look at an item
+//! gave ([`super::presence`]) are passed in.
 //!
 //! - **Rule 116, a list from the past, and never a permission.** The result has the time the scan
-//!   finished, in UTC, with its age, and says that files can have changed since. It repeats that
-//!   these are candidates and that only the person can delete them, in TMOP itself. Each item keeps
-//!   the level TMOP gave it; one the delete check warns about says so. "Switched off", "no
-//!   scan" and "not readable" (with the reason) are told apart, and none is an empty list. The totals of a category count
-//!   all its items, whatever the list leaves out.
+//!   finished, in UTC, with its age. The reasons and the totals are those of that time, and are said
+//!   to be. It repeats that these are candidates and that only the person can delete them, in TMOP
+//!   itself. Each item keeps the level TMOP gave it; one the delete check warns about says so.
+//!   "Switched off", "no scan" and "not readable" (with the reason) are told apart, and none is an
+//!   empty list. Before an item is listed there is a look whether it is still there: no scan, no file
+//!   opened, only the items of the file. What is gone is left out and counted, and so is a duplicate
+//!   whose copy that was to stay is gone. Where the look cannot tell (the scanned folder is not
+//!   there, the system gives another error, the time is over) the item stays, marked as not checked.
 //! - **Rule 117, whose name it is.** At `numbers` there are only totals, times and what was not
-//!   read. At `names` an item that belongs to a program (a folder left in the app data folders, a
-//!   setup file) shows its own name, never the folder it is in; of every other item, and of one
-//!   that is a personal file ([`Level::YourDecision`]), only the file extension, and that only when it is a known one ([`EXTENSIONS`]). The reason is
-//!   TMOP's own fixed text. At `paths` the path and the reason in full.
+//!   read, and nothing is looked at. At `names` an item that belongs to a program (a folder left in
+//!   the app data folders, a setup file) shows its own name, never the folder it is in; of every
+//!   other item, and of one that is a personal file ([`Level::YourDecision`]), only the file
+//!   extension, and that only when it is a known one ([`EXTENSIONS`]). The reason is TMOP's own fixed
+//!   text. At `paths` the path and the reason in full.
 
 use super::findings::shape;
+use super::presence::{check, Checked, Disk, Unchecked};
 use super::{count, fit, limit, ToolError, LIST_BYTES};
-use crate::pro::candidates::saved::{last_part, Category, LastScan, Row, Saved, State, Why};
+use crate::pro::candidates::saved::{name_of, Category, LastScan, Row, Saved, State, Why};
+use crate::mcp::Cancel;
 use crate::pro::candidates::{file_kind, FileKind, GroupKind, Level};
 use crate::snapshot::{output, Figure, Gate, Privacy, Text};
 use serde_json::{Map, Value};
+use std::path::Path;
 
 pub const DEFAULT_LIMIT: usize = 50;
 /// The rows the file keeps of each category and level, so the largest of any choice are there.
@@ -65,9 +72,13 @@ output! {
         pub categories: Figure<Vec<CategoryLine>>,
         /// The safety levels the list is about.
         pub safety_asked: Vec<Text>,
-        /// How many entries of the asked levels there are, and how many of them are in the list.
-        pub total: Figure<u64>,
+        /// How many entries of the asked levels the scan gave, and how many are in the list.
+        pub total_at_scan: Figure<u64>,
         pub shown: u64,
+        /// Entries left out because a look found them gone; "not readable" when nothing was looked at.
+        pub left_out_gone: Figure<u64>,
+        /// Entries in the list of which it is not known whether they are still there.
+        pub not_checked: u64,
         pub cut: bool,
         pub note: Option<Text>,
         /// The largest first.
@@ -97,7 +108,7 @@ output! {
         pub left_out: Option<Figure<Text>>,
         /// Items the delete check protects: they are no candidates and not in the totals.
         pub protected: Figure<u64>,
-        pub totals: Figure<Vec<TotalLine>>,
+        pub totals_at_scan: Figure<Vec<TotalLine>>,
     }
 
     pub struct TotalLine {
@@ -111,13 +122,16 @@ output! {
         pub category: Text,
         /// "safe_to_remove", "check_first" or "your_decision".
         pub safety: Text,
-        /// Why it is a candidate, in TMOP's fixed words.
+        /// It was looked for now and is there; `false`: that is not known.
+        pub still_there_checked: bool,
+        /// Why it was a candidate, in TMOP's fixed words.
         pub reason: Text,
         /// The delete check has a concern about it.
         pub delete_check_warns: bool,
+        /// Size and change as the scan found them.
         pub size_bytes: u64,
         pub last_changed_utc: Figure<Text>,
-        pub unchanged_days: Figure<u64>,
+        pub unchanged_days_at_scan: Figure<u64>,
         pub is_folder: bool,
         pub name: Figure<Text>,
         /// The ending of a file's name, withheld when TMOP does not know it; `null` for a folder and for
@@ -130,12 +144,16 @@ output! {
 }
 
 pub const RULE: &str = "These are candidates, not files to delete: TMOP only suggests them. Only the person at the computer can delete them, in TMOP itself (Disk Space, Candidates), where TMOP checks each one again first. No tool of this server can delete anything. safe_to_remove: TMOP knows what it is and that nothing needs it. check_first: probably not needed, but the person has to look first. your_decision: a personal file, which TMOP does not judge.";
-pub const NO_SCAN: &str = "There is no scan in TMOP's data folder yet, so nothing is known about what could be cleaned up. The person can make one in TMOP: Disk Space, Scan, then Candidates. This server never scans a disk.";
-const SINCE: &str = "This server did not look at the disk: files can have changed, come or gone since. The totals of the categories count all their items; an item can be in more than one category, so do not add them up.";
+pub const NO_SCAN: &str = "There is no list of clean-up candidates in TMOP's data folder yet, so nothing is known about what could be cleaned up. TMOP writes it when the person makes a scan (Disk Space, Scan) and then opens Candidates. This server never scans a disk.";
+const SINCE: &str = "The sizes and reasons are those of that time, and files can have changed since. The totals are those at the time of the scan: they count all items, also ones that are gone since; an item can be in more than one category, so do not add them up.";
+const LOOKED: &str = "This server scanned nothing and opened no file: it only looked whether the entries of the list are still there.";
+const NOT_LOOKED: &str = "This server did not look at the disk.";
+const NO_ROOT: &str = "The scanned folder cannot be reached now, so it is not known whether the entries are still there.";
+const NO_TIME: &str = "Looking whether the entries are still there took too long, so it is not known of those with still_there_checked false.";
+const UNCLEAR: &str = "The system did not say of every entry whether it is still there: it is not known of those with still_there_checked false.";
 const AFTER_CLOCK: &str = "It is dated after this PC's clock, so the clock was changed and the age of the scan is not known.";
 const NUMBERS: &str = "the privacy level leaves the list out: the totals are in categories";
-pub const OFF: &str = "TMOP keeps no list of clean-up candidates: that is switched off, so nothing is known here about what could be cleaned up. The person can switch it on in TMOP: Settings, History, \"Keep the list of clean-up candidates\". After that TMOP keeps the list when the person looks at Disk Space, Candidates after a scan.";
-const REMOVED: &str = "TMOP removed something after that scan, and the totals may still count it.";
+pub const OFF: &str = "TMOP keeps no list of clean-up candidates: that is switched off, so nothing is known here about what could be cleaned up. The person can switch it on in TMOP: Settings, History, \"Keep the list of clean-up candidates\". From then on TMOP writes the list when the person makes a scan (Disk Space, Scan) and then opens Candidates.";
 
 fn not_readable(why: Why) -> &'static str {
     match why {
@@ -229,7 +247,7 @@ fn category(c: &Category, g: &Gate) -> CategoryLine {
         },
         left_out: (!c.note.trim().is_empty()).then(|| words(&c.note, g)),
         protected: if worked_out { Figure::known(c.protected) } else { Figure::not_readable() },
-        totals: if worked_out { Figure::known(totals) } else { Figure::not_readable() },
+        totals_at_scan: if worked_out { Figure::known(totals) } else { Figure::not_readable() },
     }
 }
 
@@ -262,38 +280,40 @@ fn belongs_to_a_program(r: &Row) -> bool {
         && match r.category {
             GroupKind::Leftovers => true,
             // Archives and disk images in Downloads can be anything.
-            GroupKind::OldInstallers => file_kind(last_part(&r.path)) == Some(FileKind::Installer),
+            GroupKind::OldInstallers => file_kind(name_of(&r.path)) == Some(FileKind::Installer),
             GroupKind::LargeUntouched | GroupKind::Duplicates => false,
         }
 }
 
-fn reason(r: &Row) -> Text {
+fn reason(r: &Row, there: bool) -> Text {
     let why = match r.category {
         GroupKind::Leftovers => "TMOP found no installed app, service, startup entry or running program for this folder; it may still hold the data of an app",
-        GroupKind::OldInstallers if r.level == Level::SafeToRemove => "the setup file of an app that is installed already, in the same or a newer version (compared by name and version)",
-        GroupKind::OldInstallers => match file_kind(last_part(&r.path)) {
-            Some(FileKind::Installer) => "a setup file that has been there for a long time",
-            Some(FileKind::DiskImage) => "a disk image that has been there for a long time",
-            _ => "an archive that has been there for a long time; it may be the only copy of what is in it",
+        GroupKind::OldInstallers if r.level == Level::SafeToRemove => "the setup file of an app that was already installed, in the same or a newer version (compared by name and version)",
+        GroupKind::OldInstallers => match file_kind(name_of(&r.path)) {
+            Some(FileKind::Installer) => "a setup file that had been there for a long time",
+            Some(FileKind::DiskImage) => "a disk image that had been there for a long time",
+            _ => "an archive that had been there for a long time; it may be the only copy of what is in it",
         },
-        GroupKind::LargeUntouched => "a large file not changed for at least a year; it may still be in use",
-        GroupKind::Duplicates => "when TMOP compared the files, another file had the same content; whether that one is still there was not looked at since",
+        GroupKind::LargeUntouched => "a large file that had not changed for at least a year; it may still be in use",
+        GroupKind::Duplicates if there => "when TMOP compared the files, another file had the same content; that one is still there too, but the contents were not compared again",
+        GroupKind::Duplicates => "when TMOP compared the files, another file had the same content; it is not known whether both are still there, so this may be the only copy",
     };
     let warns = r.warned.then(|| Text::fixed("; TMOP's delete check warns about it, so look at it in TMOP first"));
     Text::joined(&[Some(Text::fixed(why)), warns].into_iter().flatten().collect::<Vec<_>>(), "")
 }
 
-fn line(r: &Row, now: i64, g: &Gate) -> Line {
-    let name = last_part(&r.path);
+fn line(r: &Row, there: bool, scanned: i64, g: &Gate) -> Line {
+    let name = name_of(&r.path);
     let shown = g.privacy == Privacy::Paths || belongs_to_a_program(r);
     Line {
         category: Text::fixed(r.category.id()),
         safety: Text::fixed(r.level.id()),
-        reason: reason(r),
+        still_there_checked: there,
+        reason: reason(r, there),
         delete_check_warns: r.warned,
         size_bytes: r.size,
         last_changed_utc: r.changed.map_or_else(Figure::not_readable, |t| Figure::known(Text::utc(t))),
-        unchanged_days: Figure::measured(r.changed.and_then(|t| u64::try_from(now - t).ok()).map(|s| s / 86_400)),
+        unchanged_days_at_scan: Figure::measured(r.changed.and_then(|t| u64::try_from(scanned - t).ok()).map(|s| s / 86_400)),
         is_folder: r.is_dir,
         name: if shown { g.value(name) } else { Figure::withheld() },
         extension: if r.is_dir { None } else { extension(name, g) },
@@ -312,7 +332,7 @@ fn ago(minutes: u64) -> Text {
     Text::counts(if n == 1 { one } else { many }, &[n])
 }
 
-/// What a list that is not whole says. `more`: a larger limit would show more; `full`: the result has
+/// What a list that is not whole says, `total` without what is gone. `more`: a larger limit would show more; `full`: the result has
 /// no room for more. Otherwise the file has no more rows of which TMOP can say they come next.
 fn cut(shown: u64, total: u64, ask: &Ask, more: bool, full: bool) -> Option<Text> {
     if shown >= total {
@@ -333,13 +353,10 @@ fn cut(shown: u64, total: u64, ask: &Ask, more: bool, full: bool) -> Option<Text
     Some(Text::joined(&[said, Text::fixed(hint)], ""))
 }
 
-fn of_scan(s: &Saved, ask: &Ask, now: i64, g: &Gate) -> Cleanup {
+fn of_scan(s: &Saved, ask: &Ask, now: i64, g: &Gate, disk: impl FnOnce(&Path) -> Box<dyn Disk>, cancel: &Cancel) -> Option<Cleanup> {
     let age = u64::try_from(now - s.scan_finished).ok().map(|secs| secs / 60);
     let finished = Text::utc(s.scan_finished);
     let mut explanation = vec![Text::fixed("The candidates are from the last scan TMOP worked them out for. It finished at"), finished.clone(), age.map_or(Text::fixed(AFTER_CLOCK), ago), Text::fixed(SINCE)];
-    if s.totals_may_count_removed {
-        explanation.push(Text::fixed(REMOVED));
-    }
     let asked = || s.categories.iter().flat_map(|c| c.totals.iter().map(move |t| (c.category, t))).filter(|(_, t)| ask.levels.contains(&t.level));
     let total = asked().fold(0u64, |n, (_, t)| n.saturating_add(t.count));
     // Below the smallest row of a total that is not listed in full, the next largest may be one the
@@ -348,10 +365,32 @@ fn of_scan(s: &Saved, ask: &Ask, now: i64, g: &Gate) -> Cleanup {
     let floor = asked().filter(|(_, t)| t.rows < t.count).map(|(k, t)| smallest(k, t.level)).max().unwrap_or(0);
     let numbers = g.privacy == Privacy::Numbers;
     let sure: Vec<&Row> = s.rows.iter().filter(|r| !numbers && ask.levels.contains(&r.level) && r.size >= floor).collect();
-    let picked = sure.len().min(ask.limit);
-    let lines = fit(sure[..picked].iter().map(|r| line(r, now, g)).collect(), picked, LIST_BYTES);
+    let looked = if sure.is_empty() {
+        explanation.push(Text::fixed(NOT_LOOKED));
+        Checked { rows: Vec::new(), gone: None, unchecked: None, rest: 0 }
+    } else {
+        let root = Path::new(&s.root);
+        let looked = check(&sure, ask.limit, root, &mut *disk(root), cancel)?;
+        explanation.push(Text::fixed(LOOKED));
+        looked
+    };
+    match looked.gone {
+        Some(1) => explanation.push(Text::fixed("1 entry is gone and left out; a duplicate also goes when the copy that was to stay is gone.")),
+        Some(n) if n > 0 => explanation.push(Text::counts("{} entries are gone and left out; a duplicate also goes when the copy that was to stay is gone.", &[n])),
+        _ => {}
+    }
+    explanation.extend(looked.unchecked.map(|why| {
+        Text::fixed(match why {
+            Unchecked::Root => NO_ROOT,
+            Unchecked::Time => NO_TIME,
+            Unchecked::Unclear => UNCLEAR,
+        })
+    }));
+    let picked = looked.rows.len();
+    let lines = fit(looked.rows.iter().map(|(r, there)| line(r, *there, s.scan_finished, g)).collect(), picked, LIST_BYTES);
     let shown = count(lines.len());
-    Cleanup {
+    let left = total.saturating_sub(looked.gone.unwrap_or(0));
+    Some(Cleanup {
         privacy: g.privacy,
         read_at_utc: Text::utc(now),
         state: Text::fixed("a scan"),
@@ -366,23 +405,26 @@ fn of_scan(s: &Saved, ask: &Ask, now: i64, g: &Gate) -> Cleanup {
         }),
         categories: Figure::known(s.categories.iter().map(|c| category(c, g)).collect()),
         safety_asked: ask.levels.iter().map(|l| Text::fixed(l.id())).collect(),
-        total: Figure::known(total),
+        total_at_scan: Figure::known(total),
         shown,
-        cut: shown < total,
-        note: if numbers && total > 0 { Some(Text::fixed(NUMBERS)) } else { cut(shown, total, ask, sure.len() > picked, lines.len() < picked) },
+        left_out_gone: if numbers { Figure::withheld() } else { Figure::measured(looked.gone) },
+        not_checked: count(lines.iter().filter(|l| !l.still_there_checked).count()),
+        cut: shown < left,
+        note: if numbers && total > 0 { Some(Text::fixed(NUMBERS)) } else { cut(shown, left, ask, looked.rest > 0, lines.len() < picked) },
         candidates: if numbers { Figure::withheld() } else { Figure::known(lines) },
-    }
+    })
 }
 
-/// The result from what the file gave.
-pub fn build(last: &LastScan, ask: &Ask, now: i64, g: &Gate) -> Cleanup {
+/// The result from what the file gave. `disk` gives the one that looks at what is in the scanned folder;
+/// it is asked for only when there is something to look at. `None` when `cancel` was raised.
+pub fn build(last: &LastScan, ask: &Ask, now: i64, g: &Gate, disk: impl FnOnce(&Path) -> Box<dyn Disk>, cancel: &Cancel) -> Option<Cleanup> {
     let (state, explanation) = match last {
-        LastScan::Scan(s) => return of_scan(s, ask, now, g),
+        LastScan::Scan(s) => return of_scan(s, ask, now, g, disk, cancel),
         LastScan::None => ("no scan", NO_SCAN),
         LastScan::Off => ("switched off", OFF),
         LastScan::NotReadable(why) => ("not readable", not_readable(*why)),
     };
-    Cleanup {
+    Some(Cleanup {
         privacy: g.privacy,
         read_at_utc: Text::utc(now),
         state: Text::fixed(state),
@@ -391,10 +433,12 @@ pub fn build(last: &LastScan, ask: &Ask, now: i64, g: &Gate) -> Cleanup {
         scan: None,
         categories: Figure::not_readable(),
         safety_asked: ask.levels.iter().map(|l| Text::fixed(l.id())).collect(),
-        total: Figure::not_readable(),
+        total_at_scan: Figure::not_readable(),
         shown: 0,
+        left_out_gone: Figure::not_readable(),
+        not_checked: 0,
         cut: false,
         note: None,
         candidates: Figure::not_readable(),
-    }
+    })
 }
