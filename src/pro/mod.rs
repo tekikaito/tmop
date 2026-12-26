@@ -12,6 +12,7 @@
 //! * [`drivers`]      drivers and services (SCM; systemd and kernel modules; launchd and kexts)
 //! * [`plist`]        property-list reader (XML and binary) for the macOS backends
 //! * [`cleanup`]      Disk Space cleanup categories and their measuring
+//! * [`candidates`]   Disk Space clean-up candidates: leftovers, old installers, large files, duplicates
 //! * [`volcache`]     Windows Disk Cleanup handlers (helper process, `--volume-caches=`)
 //! * [`mft`]          NTFS Master File Table reader (fast scan method when elevated)
 //! * [`walker`]       parallel directory walker (scan method otherwise)
@@ -24,6 +25,7 @@
 
 pub mod apps;
 pub mod bench;
+pub mod candidates;
 pub mod cleanup;
 pub mod connections;
 pub mod diskdelete;

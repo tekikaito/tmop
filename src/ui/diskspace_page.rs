@@ -25,8 +25,8 @@ const DISK_SIZE_W: f32 = 74.0;
 const FOLDER_SPLIT: f32 = 0.55;
 const DISK_NARROW_W: f32 = 330.0;
 const DISK_TINY_W: f32 = 240.0;
-/// Width the toolbar needs: path field, Scan and the Analyze / Clean up switch.
-const TOOLBAR_W: f32 = 600.0;
+/// Width the toolbar needs: path field, Scan and the Analyze / Clean up / Candidates switch.
+const TOOLBAR_W: f32 = 690.0;
 const VOLUME_H: f32 = 76.0;
 const VOLUME_MIN_W: f32 = 250.0;
 const BANNER_H: f32 = 44.0;
@@ -66,7 +66,7 @@ impl App {
         toolbar(ui, tools, |ui| {
             // Clean up wherever this OS has categories; its actions stay off while deleting is (delete_safe).
             if !crate::pro::cleanup::Category::all().is_empty() {
-                mode_click = widgets::segmented(ui, &["Analyze", "Clean up"], self.pro.disk_mode as usize, &pal, false);
+                mode_click = widgets::segmented(ui, &["Analyze", "Clean up", "Candidates"], self.pro.disk_mode as usize, &pal, false);
             }
             if progress.running {
                 stop = Button::danger("Stop scan").icon(Icon::Stop).show(ui, &pal).clicked();
@@ -85,6 +85,7 @@ impl App {
                 self.pro.disk_mode = super::disk_cleanup::DiskMode::Cleanup;
                 self.pro.clean.started = false;
             }
+            Some(2) => self.pro.disk_mode = super::disk_cleanup::DiskMode::Candidates,
             Some(_) => self.pro.disk_mode = super::disk_cleanup::DiskMode::Analyze,
             None => {}
         }
@@ -120,7 +121,11 @@ impl App {
         }
         // Folder map and details, or the Clean up view.
         let main = Rect::from_min_max(pos2(area.left(), y), area.max);
-        if self.pro.disk_mode == super::disk_cleanup::DiskMode::Cleanup {
+        if self.pro.disk_mode == super::disk_cleanup::DiskMode::Candidates {
+            if self.candidates_page(ui, main, fd, tree.as_ref(), &progress) && !progress.running {
+                start_scan = Some(self.pro.disk_root.clone());
+            }
+        } else if self.pro.disk_mode == super::disk_cleanup::DiskMode::Cleanup {
             if self.cleanup_page(ui, main, fd, tree.as_ref(), progress.running, elevated) && !progress.running {
                 self.pro.disk_mode = super::disk_cleanup::DiskMode::Analyze;
                 start_scan = Some(self.pro.disk_root.clone());
@@ -907,7 +912,7 @@ mod tests {
             .iter()
             .map(|(n, size, t)| {
                 let (name_off, name_len) = names.push(n);
-                FileRec { size: *size, mtime: t.map_or(0, |s| diskspace::system_to_filetime(at(s))), dir: 1, name_off, name_len, flags: 0 }
+                FileRec { size: *size, mtime: t.map_or(0, |s| diskspace::system_to_filetime(at(s))), dir: 1, name_off, name_len, atime: 0, flags: 0 }
             })
             .collect();
         let nodes = vec![Node { name: "root".into(), parent: NO_PARENT, children: vec![1], ..Default::default() }, Node { name: "sub".into(), parent: 0, ..Default::default() }];

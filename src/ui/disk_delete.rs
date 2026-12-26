@@ -5,6 +5,8 @@ use super::pro_pages::confirm_row;
 use super::theme::{self, Palette};
 use super::widgets::{self, draw_icon, Button, ButtonKind, ButtonSize, Icon};
 use super::{kit, App};
+use crate::pro::candidates::live::{Asks, Keeper, LastLook};
+use crate::pro::candidates;
 use crate::pro::diskdelete::{self, Assessed, ItemMeta, Mode, Report, Rules, Target, Verdict};
 use crate::pro::trash;
 use crate::pro::diskspace::Tree;
@@ -14,9 +16,9 @@ use crate::process::{format_bytes, ProcessRow};
 use eframe::egui::{self, pos2, vec2, Align2, Rect, RichText, Sense, Stroke};
 use super::widgets::ScrollArea029 as _;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Inventory and system paths older than this are rebuilt on the next request.
 const RULES_MAX_AGE: Duration = Duration::from_secs(120);
@@ -91,6 +93,76 @@ pub struct PendingDelete {
     pub assessed: Option<Vec<Assessed>>,
     /// Scan tree version the targets were taken from.
     pub epoch: u64,
+    /// From the Candidates view (#339): Recycle Bin / Trash only, the dialog offers no permanent
+    /// delete for items without a bin (they are skipped).
+    pub recycle_only: bool,
+    /// With `recycle_only`: what must still hold right before each item goes.
+    pub look: LastLook,
+}
+
+/// [`trash::Volumes::check`]: why a path has no bin, and whether its bin keeps everything.
+type BinCheck<'a> = dyn FnMut(&Path) -> (Option<String>, bool) + 'a;
+/// [`diskdelete::run_checked`] with the rules filled in: targets, mode, the question before each
+/// item, bin only.
+type Runner<'a> = dyn Fn(Vec<Target>, Mode, &dyn Fn(&Target) -> Option<String>, bool) -> Report + 'a;
+
+impl PendingDelete {
+    /// The dialog's check, to hand to the worker.
+    fn check_job(&self) -> CheckJob {
+        CheckJob { targets: self.targets.clone(), id: self.id, mode: self.mode, strict: self.recycle_only }
+    }
+
+    /// The confirmed job, to hand to the worker: what the check did not block, and for the
+    /// Candidates view the last look with it. `None` while the check still runs.
+    fn move_job(self) -> Option<MoveJob> {
+        let targets = self.assessed?.into_iter().filter(|a| !matches!(a.verdict, Verdict::Blocked(_))).map(|a| a.target).collect();
+        Some(MoveJob { targets, mode: self.mode, look: self.recycle_only.then_some(self.look) })
+    }
+}
+
+struct CheckJob {
+    targets: Vec<Target>,
+    id: u64,
+    mode: Mode,
+    strict: bool,
+}
+
+impl CheckJob {
+    /// Classifies the targets (`assess`: [`diskdelete::assess`]), then (a Recycle) skips what has no bin, and for the Candidates view
+    /// (`strict`) also what its bin would not keep next to what is in it. Nothing is ever deleted
+    /// permanently instead.
+    fn run(self, assess: &dyn Fn(Vec<Target>) -> Vec<Assessed>, bin: &mut BinCheck<'_>, room: &dyn Fn(&Path) -> trash::Room) -> AssessOut {
+        let mut items = assess(self.targets);
+        let (mut stay, mut bin_capped) = if self.mode == Mode::Recycle { diskdelete::block_untrashable_with(&mut items, bin) } else { (0, true) };
+        if self.strict {
+            stay += diskdelete::block_over_limit(&mut items, room);
+            bin_capped = true; // what is left has a known limit and fits
+        }
+        AssessOut { id: self.id, items, has_bin: stay == 0, bin_capped }
+    }
+}
+
+struct MoveJob {
+    targets: Vec<Target>,
+    mode: Mode,
+    /// Set for the Candidates view, and only then.
+    look: Option<LastLook>,
+}
+
+impl MoveJob {
+    /// Runs the job through `run` ([`diskdelete::run_checked`]). For the Candidates view every item
+    /// is looked at again right before it goes and must fit into the bin ([`Keeper::skip`]).
+    /// Otherwise the mode is the dialog's, never downgraded: items without a bin were blocked by
+    /// the check and are left alone.
+    fn run(self, asks: Asks<'_>, run: &Runner<'_>) -> Report {
+        match &self.look {
+            Some(look) => {
+                let keeper = Keeper::new(look, asks);
+                run(self.targets, Mode::Recycle, &|t| keeper.skip(&t.path), true)
+            }
+            None => run(self.targets, self.mode, &|_| None, false),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -123,8 +195,10 @@ pub struct DiskDeleteUi {
     pub pending: Option<PendingDelete>,
     pub assess: Loader<AssessOut>,
     pub job: Loader<JobOut>,
-    /// Report with skipped items, shown after a job.
-    pub result: Option<Report>,
+    /// What a job did and its report with skipped items, shown after it.
+    pub result: Option<(String, Report)>,
+    /// The running job moves items to the bin (it deletes nothing).
+    moving: bool,
     /// Bytes freed since the last scan started.
     pub freed: u64,
     next_id: u64,
@@ -155,6 +229,60 @@ pub fn summary_text(n: usize, size: u64, mode: Mode, has_bin: bool, capped: bool
         (Mode::Recycle, true) => (first, format!("Items go to the {} and can be restored.", trash_word()), false),
         (Mode::Recycle, false) => (first, format!("Items with no {} on their volume are skipped and left where they are; nothing is deleted permanently.", trash_word()), false),
         (Mode::Permanent, _) => (first, "Items are deleted permanently. This cannot be undone.".into(), true),
+    }
+}
+
+/// The confirm dialog offers "Delete all permanently instead": some items have no bin, and the
+/// request did not come from the Candidates view.
+pub fn offers_permanent(mode: Mode, has_bin: bool, assessed: bool, recycle_only: bool) -> bool {
+    assessed && mode == Mode::Recycle && !has_bin && !recycle_only
+}
+
+/// The words of the confirm dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ConfirmText {
+    title: String,
+    dest: String,
+    goes_to: &'static str,
+    button: String,
+    permanent: bool,
+}
+
+/// What the confirm dialog says for `n` items. `assessed`: the check is done. A request from the
+/// Candidates view (`recycle_only`) never speaks of a permanent delete, also not while the check
+/// still runs and it is not known what the bin keeps.
+fn confirm_text(n: usize, size: u64, mode: Mode, has_bin: bool, capped: bool, assessed: bool, recycle_only: bool) -> ConfirmText {
+    let (_, mut dest, mut permanent) = summary_text(n, size, mode, has_bin, capped);
+    if recycle_only {
+        permanent = false;
+        dest = match (assessed, has_bin) {
+            (false, _) => format!("Checking what can go to the {}\u{2026}", trash_word()),
+            (true, true) => format!("Items go to the {} and can be restored. Space is freed when the bin is emptied.", trash_word()),
+            (true, false) => format!("Items the {} may not keep are skipped and left where they are.", trash_word()),
+        };
+    }
+    let items = format!("{n} item{}", if n == 1 { "" } else { "s" });
+    let title = if permanent {
+        format!("Delete **{items}** permanently?")
+    } else if assessed && mode == Mode::Recycle && !has_bin && n == 0 {
+        format!("Can't move these items to the {}", trash_word())
+    } else {
+        format!("Move **{items}** to the {}?", trash_word())
+    };
+    let button = if permanent { "Delete permanently".to_string() } else { format!("Move to {}", trash_word()) };
+    ConfirmText { title, dest, goes_to: if permanent { "Deleted for good" } else { trash_word() }, button, permanent }
+}
+
+/// What a finished job did: (status line, first line of the skipped-items dialog). Moving to the
+/// bin frees nothing yet. `clean`: a Clean up, which also empties and purges.
+fn done_text(rep: &Report, clean: bool) -> (String, String) {
+    let (n, skipped, size) = (rep.deleted.len(), rep.skipped.len(), format_bytes(rep.freed as f64));
+    if rep.mode == Mode::Recycle && !clean {
+        let moved = format!("{n} item{} ({size}) moved to the {}; space is freed when the bin is emptied", if n == 1 { "" } else { "s" }, trash_word());
+        let status = if n == 0 { "Nothing was moved".to_string() } else { moved.clone() };
+        (status, format!("{moved}. {skipped} skipped"))
+    } else {
+        (format!("{size} freed"), format!("{n} deleted, {skipped} skipped ({size} freed)"))
     }
 }
 
@@ -209,7 +337,7 @@ pub fn item_menu(ui: &mut egui::Ui, t: &Target, rules: Option<&Rules>, delete_sa
     let blocked = if !delete_safe {
         Some(delete_off_reason())
     } else {
-        rules.and_then(|r| match diskdelete::classify(&t.path, ItemMeta { is_dir: t.is_dir, size: t.size, is_reparse: false }, r) {
+        rules.and_then(|r| match diskdelete::classify(&t.path, ItemMeta { is_dir: t.is_dir, size: t.size }, r) {
             Verdict::Blocked(why) => Some(why),
             _ => None,
         })
@@ -310,7 +438,19 @@ impl DiskDeleteUi {
         }
         self.next_id += 1;
         self.procs = rows.iter().map(|r| (r.pid, r.name.clone(), r.path.clone())).collect();
-        self.pending = Some(PendingDelete { id: self.next_id, targets, mode, ack: false, has_bin: true, bin_capped: false, assessed: None, epoch });
+        self.pending = Some(PendingDelete { id: self.next_id, targets, mode, ack: false, has_bin: true, bin_capped: false, assessed: None, epoch, recycle_only: false, look: LastLook::default() });
+    }
+
+    /// Opens the confirm dialog for moving `targets` to the Recycle Bin / Trash, with no way to a
+    /// permanent delete (the Candidates view).
+    pub fn request_recycle_only(&mut self, targets: Vec<Target>, look: LastLook, epoch: u64, rows: &[ProcessRow]) {
+        let before = self.next_id;
+        self.request(targets, Mode::Recycle, epoch, rows);
+        // Only the dialog this call opened (another one may be open already).
+        if let Some(p) = self.pending.as_mut().filter(|p| self.next_id != before && p.id == self.next_id) {
+            p.recycle_only = true;
+            p.look = look;
+        }
     }
 
     /// Plain/Ctrl/Shift click on row `i`. True for a plain click.
@@ -425,12 +565,10 @@ impl App {
                 d.rules.start(move || Ok(Arc::new(diskdelete::build_rules(procs))));
             } else if p.assessed.is_none() && !d.assess.is_loading() && !d.rules.is_loading() {
                 if let Some(rules) = d.rules.ok().cloned() {
-                    let (targets, id, mode) = (p.targets.clone(), p.id, p.mode);
+                    let job = p.check_job();
                     d.assess.start(move || {
-                        let mut items = diskdelete::assess(targets, &rules);
-                        // A Recycle skips what has no bin (with the reason); it never deletes it permanently.
-                        let (no_bin, bin_capped) = if mode == Mode::Recycle { diskdelete::block_untrashable(&mut items, &mut trash::Volumes::default()) } else { (0, true) };
-                        Ok(AssessOut { id, items, has_bin: no_bin == 0, bin_capped })
+                        let mut vols = trash::Volumes::default();
+                        Ok(job.run(&|t| diskdelete::assess(t, &rules), &mut |p| vols.check(p), &trash::room))
                     });
                 }
             }
@@ -442,7 +580,10 @@ impl App {
         if self.pro.del.job.poll() {
             match self.pro.del.job.ok().cloned() {
                 Some(out) => self.disk_job_done(out),
-                None => self.status = self.pro.del.job.error().unwrap_or("delete failed").to_string(),
+                None => {
+                    self.pro.del.moving = false;
+                    self.status = self.pro.del.job.error().unwrap_or("delete failed").to_string();
+                }
             }
         }
         self.clean_dialogs(ctx, pal);
@@ -460,18 +601,23 @@ impl App {
                 }
             }
         }
+        let (status, head) = done_text(&rep, out.clean.is_some());
         let d = &mut self.pro.del;
-        d.freed += rep.freed;
+        d.moving = false;
+        if rep.mode == Mode::Permanent || out.clean.is_some() {
+            d.freed += rep.freed;
+        }
         d.sel.clear();
+        self.pro.cand.after_delete(&rep);
         match out.clean {
             Some(done) => self.pro.clean.after_clean(&rep, done, self.caps.volcache),
             None => self.pro.clean.started = false, // Cleanup measures again
         }
-        self.status = format!("{} freed", format_bytes(rep.freed as f64));
+        self.status = status;
         self.pro.disk_files_for = None;
         self.pro.volumes.start(|| Ok(crate::pro::diskspace::volumes()));
         if !rep.skipped.is_empty() {
-            self.pro.del.result = Some(rep);
+            self.pro.del.result = Some((head, rep));
         }
     }
 
@@ -484,7 +630,7 @@ impl App {
             None => p.targets.iter().collect(),
         };
         let size: u64 = all.iter().map(|t| t.size).sum();
-        let (_, dest, permanent) = summary_text(all.len(), size, p.mode, p.has_bin, p.bin_capped);
+        let ConfirmText { title, dest, goes_to, button, permanent } = confirm_text(all.len(), size, p.mode, p.has_bin, p.bin_capped, assessed.is_some(), p.recycle_only);
         let warns: Vec<&Assessed> = assessed.map(|a| a.iter().filter(|x| matches!(x.verdict, Verdict::Warn(_))).collect()).unwrap_or_default();
         let blocked: Vec<&Assessed> = assessed.map(|a| a.iter().filter(|x| matches!(x.verdict, Verdict::Blocked(_))).collect()).unwrap_or_default();
         let skipped_in_use = assessed.map(diskdelete::in_use_skipped).unwrap_or(0);
@@ -492,19 +638,10 @@ impl App {
         let ok_to_go = assessed.map(|a| can_confirm(a, ack)).unwrap_or(false);
         let mut answer = None;
         let n = all.len();
-        let items = format!("{n} item{}", if n == 1 { "" } else { "s" });
         // Some items have no bin: they are skipped, and the user may choose a permanent delete instead.
         let no_bin = assessed.is_some() && p.mode == Mode::Recycle && !p.has_bin;
         let mut go_permanent = false;
-        let title = if permanent {
-            format!("Delete **{items}** permanently?")
-        } else if no_bin && n == 0 {
-            format!("Can't move these items to the {}", trash_word())
-        } else {
-            format!("Move **{items}** to the {}?", trash_word())
-        };
         let icon = if permanent { (Icon::Octagon, st.danger) } else if no_bin { (Icon::Alert, st.warn) } else { (Icon::Disk, st.info) };
-        let goes_to = if permanent { "Deleted for good" } else { trash_word() };
         let warn_count = if assessed.is_none() { "Checking\u{2026}".to_string() } else if warns.is_empty() { "None".to_string() } else { warns.len().to_string() };
         kit::dialog(ctx, "disk-delete", |ui| {
             kit::dialog_header(ui, pal, Some(icon), &title, &dest);
@@ -532,7 +669,7 @@ impl App {
                 ui.checkbox(&mut ack, theme::button_text("I know what I'm doing"));
                 ui.add_space(4.0);
             }
-            if no_bin {
+            if offers_permanent(p.mode, p.has_bin, assessed.is_some(), p.recycle_only) {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("Items without a {} can only be deleted for good.", trash_word())).font(theme::ui(12.0)).color(pal.text_dim));
                     // It turns the whole selection into a permanent delete (shown again to confirm).
@@ -540,7 +677,7 @@ impl App {
                 });
                 ui.add_space(4.0);
             }
-            answer = confirm_row(ui, pal, "Cancel", if permanent { "Delete permanently".to_string() } else { format!("Move to {}", trash_word()) }.as_str(), if permanent { ButtonKind::DangerFill } else { ButtonKind::Primary }, ok_to_go);
+            answer = confirm_row(ui, pal, "Cancel", &button, if permanent { ButtonKind::DangerFill } else { ButtonKind::Primary }, ok_to_go);
         });
         p.ack = ack;
         if go_permanent {
@@ -575,15 +712,14 @@ impl App {
             return;
         }
         let Some(p) = self.pro.del.pending.take() else { return };
-        let Some(items) = p.assessed else { return };
-        // Never downgraded: items without a bin were blocked by the assessment and are left alone.
-        let mode = p.mode;
-        let targets: Vec<Target> = items.into_iter().filter(|a| !matches!(a.verdict, Verdict::Blocked(_))).map(|a| a.target).collect();
         let epoch = p.epoch;
+        let Some(job) = p.move_job() else { return };
         let rules = self.pro.del.rules.ok().cloned();
+        self.pro.del.moving = job.mode == Mode::Recycle;
         let tree = self.pro.disk_tree.as_ref().filter(|_| self.pro.disk_epoch() == epoch).map(|(t, _)| t.clone());
         self.pro.del.job.start(move || {
-            let report = diskdelete::run(targets, mode, rules.as_deref());
+            let asks = Asks { inputs: &candidates::inputs_now, room: &trash::room, clock: &Instant::now };
+            let report = job.run(asks, &|t, m, skip, bin_only| diskdelete::run_checked(t, m, rules.as_deref(), skip, bin_only));
             let tree = tree.map(|t| Arc::new(apply_report(&t, &report)));
             Ok(JobOut { report, tree, epoch, clean: None })
         });
@@ -592,17 +728,18 @@ impl App {
     fn disk_progress_and_result_windows(&mut self, ctx: &egui::Context, pal: &Palette) {
         let st = theme::status(pal);
         if self.pro.del.job.is_loading() {
+            let title = if self.pro.del.moving { format!("**Moving** to the {}\u{2026}", trash_word()) } else { "**Deleting**\u{2026}".to_string() };
             kit::dialog(ctx, "disk-deleting", |ui| {
-                kit::dialog_header(ui, pal, None, "**Deleting**\u{2026}", "");
+                kit::dialog_header(ui, pal, None, &title, "");
                 ui.add_space(6.0);
                 ui.spinner();
             });
             return;
         }
-        let Some(rep) = &self.pro.del.result else { return };
+        let Some((head, rep)) = &self.pro.del.result else { return };
         let mut close = false;
         kit::dialog(ctx, "disk-skipped", |ui| {
-            kit::dialog_header(ui, pal, Some((Icon::Alert, st.warn)), "Some items were **skipped**", &format!("{} deleted, {} skipped ({} freed)", rep.deleted.len(), rep.skipped.len(), format_bytes(rep.freed as f64)));
+            kit::dialog_header(ui, pal, Some((Icon::Alert, st.warn)), "Some items were **skipped**", head);
             ui.add_space(10.0);
             egui::ScrollArea::vertical().max_height(300.0).auto_shrink([true, true]).show_029(ui, [false, true], |ui| {
                 for (t, why) in &rep.skipped {
@@ -623,6 +760,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pro::candidates::live::ItemCheck;
+    use crate::pro::candidates::{GroupKind, Level};
     use crate::pro::diskspace::{FileRec, Names, Node, ScanMethod, NO_PARENT};
 
     fn asm(path: &str, verdict: Verdict) -> Assessed {
@@ -678,6 +817,103 @@ mod tests {
         assert!(b.contains("may be deleted permanently") && !b.contains("can be restored"));
     }
 
+    /// The Candidates view's request is Recycle only and marked so; it never takes over a dialog
+    /// that is already open.
+    #[test]
+    fn recycle_only_requests() {
+        let mut d = DiskDeleteUi { delete_safe: true, ..Default::default() };
+        let t = Target { path: PathBuf::from("c:\\x"), size: 1, is_dir: false, node: None, file: None };
+        let look = LastLook { checks: vec![ItemCheck { path: t.path.clone(), is_dir: false, size: 1, files: 1, newest: None, kind: GroupKind::OldInstallers, level: Level::CheckFirst }], guards: vec![] };
+        d.request_recycle_only(vec![t.clone()], look, 0, &[]);
+        let p = d.pending.as_ref().unwrap();
+        assert!(p.recycle_only && p.mode == Mode::Recycle);
+        assert_eq!(p.look.checks.len(), 1, "what must still hold comes along");
+        // The dialog's check asks what the bin still takes; the normal delete does not.
+        let allowed = |t: Vec<Target>| t.into_iter().map(|target| Assessed { target, verdict: Verdict::Allowed }).collect::<Vec<_>>();
+        let full = |_: &Path| trash::Room::Unknown("not known".into());
+        let out = p.check_job().run(&allowed, &mut |_| (None, false), &full);
+        assert!(matches!(&out.items[0].verdict, Verdict::Blocked(_)) && !out.has_bin);
+        d.pending = None;
+        d.request(vec![t.clone()], Mode::Recycle, 0, &[]);
+        let out = d.pending.as_ref().unwrap().check_job().run(&allowed, &mut |_| (None, false), &full);
+        assert!(!out.bin_capped && out.has_bin, "it warns instead");
+        d.pending = None;
+        d.request(vec![t.clone()], Mode::Permanent, 0, &[]);
+        d.request_recycle_only(vec![t], LastLook::default(), 0, &[]);
+        let p = d.pending.as_ref().unwrap();
+        assert!(!p.recycle_only && p.mode == Mode::Permanent, "the open dialog is left as it was");
+    }
+
+    /// The permanent way out of the dialog exists only after the check, for items without a bin,
+    /// and never for the Candidates view.
+    #[test]
+    fn candidates_are_never_offered_a_permanent_delete() {
+        assert!(offers_permanent(Mode::Recycle, false, true, false));
+        assert!(!offers_permanent(Mode::Recycle, false, true, true), "from the Candidates view");
+        assert!(!offers_permanent(Mode::Recycle, true, true, false) && !offers_permanent(Mode::Recycle, false, false, false) && !offers_permanent(Mode::Permanent, false, true, false));
+        // Not in any state of the dialog, also while the check runs and nothing is known yet.
+        for (n, has_bin, capped, assessed) in (0..24).map(|i| (i / 8, i & 1 != 0, i & 2 != 0, i & 4 != 0)) {
+            let t = confirm_text(n, 5, Mode::Recycle, has_bin, capped, assessed, true);
+            let all = format!("{t:?}").replace("permanent: false", "").to_lowercase();
+            assert!(!t.permanent && !all.contains("permanent") && !all.contains("for good"), "{t:?}");
+        }
+        assert!(confirm_text(3, 5, Mode::Permanent, true, true, true, false).permanent);
+    }
+
+    /// The hand-over from the confirmed dialog to the worker: a Candidates request always carries
+    /// its last look, the bin's budget and the bin-only mode; any other delete keeps its own mode
+    /// and has no such question (a made-up runner: nothing is touched).
+    #[test]
+    fn the_job_carries_the_last_look() {
+        let d = crate::testenv::TempDir::new("handover");
+        std::fs::write(d.join("a.img"), vec![1u8; 5000]).unwrap();
+        let md = std::fs::metadata(d.join("a.img")).unwrap();
+        let size = crate::pro::diskspace::allocated(&md);
+        let t = |p: &str| Target { path: d.join(p), size, is_dir: false, node: None, file: None };
+        let look = LastLook { checks: vec![ItemCheck { path: d.join("a.img"), is_dir: false, size, files: 1, newest: md.modified().ok(), kind: GroupKind::LargeUntouched, level: Level::CheckFirst }], guards: vec![] };
+        let ok = |t: Target| Assessed { target: t, verdict: Verdict::Allowed };
+        let inputs = || candidates::Inputs::new(&Rules::default(), Ok(vec![]), candidates::AccessClock::Unknown, true, std::time::SystemTime::UNIX_EPOCH);
+        // (mode, bin only, the reasons to skip) as the runner gets them.
+        let job = |d: &mut DiskDeleteUi, limit: u64| {
+            let mut p = d.pending.take().unwrap();
+            assert!(p.assessed.is_none());
+            p.assessed = Some(vec![ok(t("a.img")), ok(t("unknown.img")), Assessed { target: t("blocked"), verdict: Verdict::Blocked("x".into()) }]);
+            let seen = std::cell::RefCell::new(None);
+            let room = move |_: &Path| trash::Room::Limited { drive: "x:".into(), limit, used: 0 };
+            p.move_job().unwrap().run(Asks { inputs: &inputs, room: &room, clock: &Instant::now }, &|targets, mode, skip, bin_only| {
+                *seen.borrow_mut() = Some((mode, bin_only, targets.iter().map(skip).collect::<Vec<_>>()));
+                Report::default()
+            });
+            seen.into_inner().unwrap()
+        };
+        let mut ui = DiskDeleteUi { delete_safe: true, ..Default::default() };
+        ui.request_recycle_only(vec![t("a.img")], look.clone(), 0, &[]);
+        let (mode, bin_only, why) = job(&mut ui, u64::MAX);
+        assert!(mode == Mode::Recycle && bin_only && why.len() == 2, "the blocked item is not handed over");
+        assert!(why[0].is_none() && why[1].as_ref().unwrap().contains("scan again"), "{why:?}");
+        ui.request_recycle_only(vec![t("a.img")], look, 0, &[]);
+        assert!(job(&mut ui, 1).2[0].as_ref().unwrap().contains("would not fit"), "the budget comes along");
+        ui.request(vec![t("a.img")], Mode::Permanent, 0, &[]);
+        assert_eq!(job(&mut ui, 1), (Mode::Permanent, false, vec![None, None]));
+        ui.request(vec![t("a.img")], Mode::Recycle, 0, &[]);
+        assert!(ui.pending.take().unwrap().move_job().is_none(), "not before the check is done");
+    }
+
+    /// Moving to the bin frees nothing yet, and the texts say so.
+    #[test]
+    fn a_move_to_the_bin_is_not_freed_space() {
+        let t = Target { path: "a".into(), size: 1024, is_dir: false, node: None, file: None };
+        let rep = |mode| Report { mode, deleted: vec![t.clone()], freed: 1024, ..Default::default() };
+        let (status, head) = done_text(&rep(Mode::Recycle), false);
+        for s in [&status, &head] {
+            assert!(s.contains(&format!("moved to the {}; space is freed when the bin is emptied", trash_word())) && !s.contains("deleted"), "{s}");
+        }
+        let (status, head) = done_text(&rep(Mode::Permanent), false);
+        assert!(status.ends_with("freed") && head.contains("1 deleted"));
+        assert!(done_text(&rep(Mode::Recycle), true).0.ends_with("freed"), "a Clean up also empties");
+        assert_eq!(done_text(&Report::default(), false).0, "Nothing was moved");
+    }
+
     #[test]
     fn confirm_gating() {
         let blocked = asm("c:\\a", Verdict::Blocked("x".into()));
@@ -696,7 +932,7 @@ mod tests {
         let mut files = Vec::new();
         for (dir, name, size) in [(0u32, "r.txt", 1u64), (1, "a.bin", 10), (1, "b.bin", 100)] {
             let (o, l) = names.push(name);
-            files.push(FileRec { size, mtime: 0, dir, name_off: o, name_len: l, flags: 0 });
+            files.push(FileRec { size, mtime: 0, dir, name_off: o, name_len: l, atime: 0, flags: 0 });
         }
         let mk = |name: &str, parent: u32, size: u64, own: u64, files: u64, children: Vec<u32>| Node { name: name.into(), parent, size, own, files, children, ..Default::default() };
         let nodes = vec![mk("r", NO_PARENT, 111, 1, 3, vec![1]), mk("a", 0, 110, 110, 2, vec![])];

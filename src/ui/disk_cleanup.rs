@@ -27,12 +27,13 @@ const ROW_H: f32 = 56.0;
 const LIST_ROW_H: f32 = 22.0;
 const RULES_MAX_AGE: Duration = Duration::from_secs(120);
 
-/// Analyze (treemap and lists) or Clean up.
+/// Analyze (treemap and lists), Clean up or Candidates (#339); in the order of the switch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DiskMode {
     #[default]
     Analyze,
     Cleanup,
+    Candidates,
 }
 
 /// Result of the background measuring of the fixed locations.

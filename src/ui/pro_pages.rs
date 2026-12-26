@@ -61,6 +61,7 @@ pub struct ProState {
     pub del: super::disk_delete::DiskDeleteUi,
     pub disk_mode: super::disk_cleanup::DiskMode,
     pub clean: super::disk_cleanup::CleanupUi,
+    pub cand: super::disk_candidates::CandidatesUi,
     pub recordings: Vec<RecordingInfo>,
     pub recordings_listed: bool,
     pub playback: Option<super::recorder_page::Playback>,
