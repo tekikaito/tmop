@@ -158,12 +158,95 @@ pub fn describe(setting: &str, v: u32) -> String {
     }
 }
 
+/// The CPU limits the active power plan sets for the power source in use (#337). `None` in a field:
+/// the plan sets no such limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanCaps {
+    /// The maximum processor state, when below 100 %.
+    pub max_state_pct: Option<u32>,
+    /// The maximum processor frequency, MHz.
+    pub max_mhz: Option<u32>,
+    pub on_battery: bool,
+}
+
+/// The limits from the plan's values: the maximum state and the maximum frequency, each for the two
+/// kinds of cores Windows knows. On a CPU with one kind (`kinds`) the second value does nothing and
+/// is ignored; with more, or when that is not known, there is a limit only when both values are one,
+/// and the higher counts, so no core is said to be limited that is not. A state of 100 % or more
+/// and a frequency of 0 are no limit.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn caps_of(states: [Option<u32>; 2], freqs: [Option<u32>; 2], kinds: usize, on_battery: bool) -> PlanCaps {
+    let of_all = |v: [Option<u32>; 2], is_limit: fn(u32) -> bool| {
+        let [first, second] = v.map(|x| x.filter(|x| is_limit(*x)));
+        if kinds == 1 { first } else { first.zip(second).map(|(a, b)| a.max(b)) }
+    };
+    PlanCaps { max_state_pct: of_all(states, |p| p < 100), max_mhz: of_all(freqs, |f| f > 0), on_battery }
+}
+
+/// Of a setting's two values the one for the power source in use.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn in_use<T>(mains: bool, ac: T, dc: T) -> T {
+    if mains { ac } else { dc }
+}
+
+/// The CPU's kinds of cores, read once.
+#[cfg(windows)]
+fn core_kinds() -> usize {
+    static KINDS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *KINDS.get_or_init(|| super::inventory::cpu_details().kinds)
+}
+
+/// The active plan's CPU limits; `None` when the plan, its maximum state or the power source in use
+/// cannot be read. Reading only.
+#[cfg(windows)]
+pub fn plan_caps() -> Option<PlanCaps> {
+    use windows::core::GUID;
+    use windows::Win32::System::Power::{PowerReadACValueIndex, PowerReadDCValueIndex};
+    const SUB_PROCESSOR: GUID = GUID::from_u128(0x54533251_82be_4824_96c1_47b60b740d00);
+    // PROCTHROTTLEMAX and PROCTHROTTLEMAX1, PROCFREQMAX and PROCFREQMAX1.
+    const STATES: [GUID; 2] = [GUID::from_u128(0xbc5038f7_23e0_4960_96da_33abaf5935ec), GUID::from_u128(0xbc5038f7_23e0_4960_96da_33abaf5935ed)];
+    const FREQS: [GUID; 2] = [GUID::from_u128(0x75b0ae3f_bce0_45a7_8c89_c9611c25e100), GUID::from_u128(0x75b0ae3f_bce0_45a7_8c89_c9611c25e101)];
+    let mains = windecode::decode_power_status(&power_status_bytes()?)?.0?;
+    let plan = active_scheme()?;
+    let value = |setting: &GUID| {
+        let (mut ac, mut dc) = (0u32, 0u32);
+        // SAFETY: plain reads into u32 outputs.
+        let ac_ok = unsafe { PowerReadACValueIndex(None, Some(&plan), Some(&SUB_PROCESSOR), Some(setting), &mut ac) }.0 == 0;
+        // SAFETY: as above.
+        let dc_ok = unsafe { PowerReadDCValueIndex(None, Some(&plan), Some(&SUB_PROCESSOR), Some(setting), &mut dc) } == 0;
+        in_use(mains, ac_ok.then_some(ac), dc_ok.then_some(dc))
+    };
+    let states = STATES.each_ref().map(value);
+    states[0]?;
+    Some(caps_of(states, FREQS.each_ref().map(value), core_kinds(), !mains))
+}
+
+#[cfg(not(windows))]
+pub fn plan_caps() -> Option<PlanCaps> {
+    None
+}
+
+/// The active power scheme's id.
+#[cfg(windows)]
+fn active_scheme() -> Option<windows::core::GUID> {
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    let mut p: *mut windows::core::GUID = std::ptr::null_mut();
+    // SAFETY: PowerGetActiveScheme allocates a GUID that we free with LocalFree.
+    unsafe {
+        if windows::Win32::System::Power::PowerGetActiveScheme(None, &mut p).0 != 0 || p.is_null() {
+            return None;
+        }
+        let g = *p;
+        let _ = LocalFree(Some(HLOCAL(p as *mut _)));
+        Some(g)
+    }
+}
+
 #[cfg(windows)]
 pub fn read() -> Result<PowerInfo, String> {
     use windows::core::GUID;
-    use windows::Win32::Foundation::{LocalFree, HLOCAL};
     use windows::Win32::System::Power::{
-        PowerEnumerate, PowerGetActiveScheme, PowerReadACValueIndex, PowerReadDCValueIndex, PowerReadFriendlyName, ACCESS_SCHEME,
+        PowerEnumerate, PowerReadACValueIndex, PowerReadDCValueIndex, PowerReadFriendlyName, ACCESS_SCHEME,
     };
 
     const SUB_PROCESSOR: GUID = GUID::from_u128(0x54533251_82be_4824_96c1_47b60b740d00);
@@ -199,17 +282,7 @@ pub fn read() -> Result<PowerInfo, String> {
     }
 
     let mut info = PowerInfo { note: DEFAULT_NOTE.into(), ..Default::default() };
-    // SAFETY: PowerGetActiveScheme allocates a GUID that we free with LocalFree.
-    let active: Option<GUID> = unsafe {
-        let mut p: *mut GUID = std::ptr::null_mut();
-        if PowerGetActiveScheme(None, &mut p).0 == 0 && !p.is_null() {
-            let g = *p;
-            let _ = LocalFree(Some(HLOCAL(p as *mut _)));
-            Some(g)
-        } else {
-            None
-        }
-    };
+    let active = active_scheme();
     if let Some(g) = active {
         info.scheme_guid = guid_text(&g);
         info.scheme_name = friendly(&g);
@@ -351,6 +424,35 @@ pub fn source() -> Source {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_limits_are_the_lower_of_the_two_and_only_real_ones() {
+        let caps = |max_state_pct, max_mhz| PlanCaps { max_state_pct, max_mhz, on_battery: false };
+        assert_eq!(caps_of([Some(100), Some(100)], [Some(0), Some(0)], 1, false), PlanCaps::default());
+        assert_eq!(caps_of([Some(99), None], [Some(0), None], 1, true), PlanCaps { max_state_pct: Some(99), max_mhz: None, on_battery: true });
+        assert_eq!(caps_of([None, None], [None, None], 2, false), PlanCaps::default());
+        // One kind of core: the value for the second kind does nothing.
+        assert_eq!(caps_of([Some(100), Some(60)], [Some(0), Some(1800)], 1, false), caps(None, None));
+        assert_eq!(caps_of([Some(70), Some(60)], [Some(2400), Some(1800)], 1, false), caps(Some(70), Some(2400)));
+        // Two kinds: a limit on one of them only is none, else the higher one counts.
+        for kinds in [0, 2, 3] {
+            assert_eq!(caps_of([Some(100), Some(60)], [Some(2400), Some(0)], kinds, false), caps(None, None));
+            assert_eq!(caps_of([Some(50), Some(100)], [None, Some(1800)], kinds, false), caps(None, None));
+            assert_eq!(caps_of([Some(50), Some(60)], [Some(2400), Some(1800)], kinds, false), caps(Some(60), Some(2400)));
+        }
+        assert_eq!((in_use(true, 1, 2), in_use(false, 1, 2)), (1, 2));
+    }
+
+    /// The real plan answers; only its limits are looked at, nothing is changed.
+    #[cfg(windows)]
+    #[test]
+    fn the_live_plan_gives_only_real_limits() {
+        // None where Windows does not say what powers the machine (some virtual machines).
+        println!("plan read: {}", plan_caps().is_some());
+        if let Some(c) = plan_caps() {
+            assert!(c.max_state_pct.is_none_or(|p| p < 100) && c.max_mhz.is_none_or(|f| f > 0));
+        }
+    }
 
     #[test]
     fn descriptions() {

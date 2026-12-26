@@ -16,6 +16,11 @@ pub fn from_wide(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
+/// The Win32 error code of a `windows` error; the whole HRESULT when it holds none.
+pub fn win32_code(e: &windows::core::Error) -> u32 {
+    windows::Win32::Foundation::WIN32_ERROR::from_error(e).map_or(e.code().0 as u32, |w| w.0)
+}
+
 /// Registry view to open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -251,6 +256,13 @@ pub(crate) fn make_junction(link: &std::path::Path, target: &std::path::Path) ->
 mod tests {
     use super::*;
     use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+
+    #[test]
+    fn a_windows_error_gives_its_win32_code() {
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, E_UNEXPECTED};
+        assert_eq!(win32_code(&ERROR_ACCESS_DENIED.into()), 5);
+        assert_eq!(win32_code(&E_UNEXPECTED.into()), 0x8000_ffff);
+    }
 
     #[test]
     fn reads_current_version() {

@@ -630,8 +630,8 @@ cargo test --locked --lib -- windecode   # the decoders, their fixtures and rule
 ## Findings (#336)
 
 Findings are short facts about real problems the PC recorded, each with a severity, a source, a
-first and last time and a count (`src/findings/`). Three rules, each written out at the top of its
-file:
+first and last time and a count (`src/findings/`). Rules 57-59 and 91-97, each written out at the top
+of its file:
 
 - Rule 57, the core (`src/findings/mod.rs`):
   - A source that was not read is "not readable" with the reason, or "not available on this system
@@ -645,9 +645,19 @@ file:
     that sorts last, so the input order does not matter). Findings are ordered by severity, then the
     newest, then rule id and subject, the same for any input order.
   - The text is built by TMOP from the data. A name from a record stands in quotes, without control,
-    direction or invisible characters and quotes of its own, cut to 100 characters. A finding says
+    direction or invisible characters and quotes of its own, cut to 100 characters. What the latest
+    observation measured follows at the end (`Observation::detail`). A finding says
     when any program could have written its record (`Finding::forgeable`), and when its time is that
-    of the next start of the computer (`Finding::at_next_start`).
+    of the next start of the computer (`Finding::at_next_start`). One about how something is now
+    (`Finding::is_state`: devices, drives) says "As of the read at 18:02", never "seen 2 times".
+  - The devices and the drives are read on threads of their own with a limit of 10 seconds each
+    (`Timed`). Without an answer the source is not readable and the others are shown; while the old
+    read still hangs, it is not asked again, and its late answer is thrown away. One drive that
+    hangs holds up the other drives; the line says so.
+  - The page wraps a finding's text to at most three lines, and the hover has all of it, also for the
+    source lines. A test lays out the text of every rule at the smallest window with the longest
+    names. What TMOP does not read by design, or did not watch, is muted, not a warning, and does
+    not count as "read in part" in the summary.
 - Rule 58, the Windows Event Log (`src/findings/eventlog/mod.rs`):
   - Channels System and Application, the last 7 days, at most 5000 events each, newest first. One
     call waits at most 10 seconds and one channel takes at most 60 seconds. What was read before an
@@ -687,16 +697,80 @@ file:
     passed over, plus `/home/<name>` and `/Users/<name>`; not Public or Default.
   - `Report::redacted` and `Finding::redacted` replace them in every text field, and what the caller
     knows from the system (`privacy::Known`): the profile folder (also one moved elsewhere), and as
-    whole words the user name and the profile folder's own name, which can differ.
+    whole words the user name, the profile folder's own name (they can differ) and the computer's
+    name (the short one, the DNS host name and the full DNS name).
   - Spellings compare equal in any case (Unicode case folding), with either slash and any number of
     them, with an accent written as part of the letter or apart, URL-encoded once, and with
     invisible characters in between. Where a name cannot be told from what follows, more is
     replaced, never less; no placeholder is put inside another.
   - Limits: letters with two accents or outside the listed Latin ones are not matched across the two
-    accent spellings; text encoded otherwise (base64, encoded twice) and nicknames are not found; a
+    accent spellings; text encoded otherwise (base64, encoded twice) and nicknames are not found; nor
+    is a name with letters added ("alexs phone"; "alex's phone" is found) or a part of the full name
+    that is not in the account name ("Alex Sample's phone" keeps "Sample" for the account "alex"); a
     name that is a common word is replaced wherever that word stands.
+- Rule 91, devices with a problem (`src/findings/devices/mod.rs`):
+  - A present device is a finding when Windows flags a problem and its code is not 0. The code's name,
+    meaning and severity stand in one table, written from Microsoft's list of Device Manager errors.
+    A code that is not in it says "problem code N" and nothing more, as a warning.
+  - Error: Windows could not start the device or stopped it. Warning: a driver, resources or a setting
+    is missing, something shut it down, or it is being reset. Information: the user's own choice, or a state that passes.
+    A disabled device (code 22) is the user's own choice, so it is information.
+  - The device's name and class are cleaned and quoted. Its instance id, which can hold a serial
+    number, is never read. Devices of the same name, class and code are "2 devices".
+- Rule 92, devices that were not read: a device that is not there is left out (not listed, gone
+  meanwhile, or code 45). One whose state could not be read, or that is flagged without a code, is
+  counted, and the source is read in part.
+  A list that fails or is empty is not readable, never "nothing found".
+- Rule 93, the CPU held below its limit (`src/findings/cpulimit.rs`): in every sample for at least 60
+  seconds, at least half of the processors are busy (their own load is 50 % or more), and the average
+  clock of those busy processors is below 80 % of the base clock. Idle processors run low on purpose
+  and are left out. On a CPU with two or more kinds of cores only the performance cores are judged,
+  because it is not known what Windows measures the clock of the other cores against; nobody has
+  tried this on such a CPU yet. The price is that a load on a few cores, or on efficiency cores only,
+  is not judged. The base clock and not the boost clock is the measure, because a CPU does not
+  promise to boost.
+- Rule 94, the cause. A limit fits when every sample had one, it was always below 80 %, and the lowest
+  and the highest clock of any busy processor in any sample are within 3 points of it. The average
+  alone proves nothing.
+  - The power plan's maximum processor frequency fits: "the power plan allows at most 50 % and the
+    clock stayed there", information. With two kinds of cores both must have the limit; with one
+    kind the values for a second kind are ignored.
+  - The plan's maximum processor state fits: both figures, and "TMOP cannot tell whether that setting
+    explains it", information. Microsoft does not say whether the state is a percentage of the base or
+    of the highest clock, and the maximum clock Windows reports can be just the base clock.
+  - A frequency limit Windows reports fits: a warning, and information on battery. The text says that
+    this does not tell heat from other reasons.
+  - Otherwise TMOP does not know why, and names what can do it: information.
+  - A change between mains and battery ends the run. Runs on battery are a finding of their own.
+- Rule 95, what was not watched: the source says how long it watched and how long the CPU was busy in the
+  last 7 days, timed only by the sampler's clock and never by the time of day.
+  - Not readable: watched for less than 60 seconds, no reading of each processor, more than 64
+    processors (the clocks are those of the first group only), or kinds of cores not known.
+  - Read in part, muted: the last sample is older than 30 seconds, gaps of 10 seconds or more (a pause,
+    sleep; forgotten after 7 days), or the CPU was never busy for 60 seconds without a break, which is
+    not long enough to judge. A warning only when samples come without a reading for over 30 seconds.
+  - The last 100 runs are kept.
+- Rule 96, drive health (`src/findings/drives/mod.rs`), from an NVMe drive's 512-byte health log:
+  - Error: spare below the drive's own threshold, any critical warning bit, 100 % or more of the rated
+    life used. Warning: more than 0 media errors over the drive's life, 90 % or more used.
+- Rule 97, drives that were not read:
+  - TMOP does not read SATA drives yet and cannot read other kinds (USB, SD, storage pools). Each is
+    named by its number with the reason, and the others are read all the same. No drive read is not
+    readable. Every drive Windows has a name for is asked, whatever its number.
+  - A reply that does not repeat the question (NVMe, log page, health log, 512 bytes) is no reading.
+    Neither is a log that cannot be a drive's: a temperature outside -50 to 150 degrees Celsius
+    (0 kelvins is "not reported"), only reserved warning bits, spare, threshold and used all 0, or
+    every counter filled with one byte. With other warning bits a reserved one is said as an unknown
+    bit. A spare above 100, or media errors filled with one byte that is not 0, are not read, and the
+    source is read in part.
+  - Serial number and firmware version are not decoded.
 
-The decoder and the rules are tested with made-up XML in the shape `EvtRender` writes
+Rules 91-97 are tested with made-up device lists, samples and health logs, each threshold on both
+sides, plus property tests for any bytes and samples. On Windows live tests list the real devices, ask
+the real drives (printing only counts) and compare the layouts with the Windows headers. No live test
+can show a device with a problem, a throttled CPU or a worn drive.
+
+The Event Log decoder and its rules are tested with made-up XML in the shape `EvtRender` writes
 (`src/findings/eventlog/tests.rs`); no event of a real PC is in the repository. On Windows two
 tests call the real API. One reads the last day of both channels and requires every event to decode
 and to name its channel, printing nothing it read. The other requires a channel that does not exist
@@ -745,6 +819,7 @@ The tests added for the review findings of #346 were each checked to fail with t
 
 ```sh
 cargo test --locked --lib -- history:: settings:: ui::settings_page
+cargo test --locked --lib -- findings   # rules 57-59 and 91-97 and the Findings page
 ```
 
 ## Measuring coverage

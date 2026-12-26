@@ -2,7 +2,8 @@
 //! source and a severity ("Disk 0 reported a bad block 14 times").
 //!
 //! The core here knows nothing about where a finding comes from. A source (the Windows Event Log
-//! in [`eventlog`]; later device problems, CPU limits, drive health, history) implements
+//! in [`eventlog`], devices with a problem in [`devices`], the CPU held below its limit in
+//! [`cpulimit`], drive health in [`drives`]; later history) implements
 //! [`Source`]: it reads what it can and hands back a [`SourceReport`], its state and the
 //! [`Observation`]s it made. [`collect`] runs the sources, and [`Report::build`] turns their
 //! observations into findings: one per rule and subject, with a count and the first and last
@@ -29,18 +30,32 @@
 //! - A finding's text is built by TMOP from the data ([`Rule::text`]), never copied from the
 //!   source's own message. A name that comes from a record stands in quotes, without control,
 //!   direction or invisible characters and quotes of its own, and is cut to [`MAX_NAME`]
-//!   characters ([`quoted`]), so a name cannot pass for a sentence of TMOP.
+//!   characters ([`quoted`]), so a name cannot pass for a sentence of TMOP. What the latest
+//!   observation measured ([`Observation::detail`], also built by TMOP) follows at the end.
 //! - A finding says when an ordinary desktop program could have written the record it rests on
 //!   ([`Finding::forgeable`]), and when its time is the next start of the computer and not the
-//!   moment of the problem ([`Finding::at_next_start`]).
+//!   moment of the problem ([`Finding::at_next_start`]). A finding about how something is at the
+//!   time of the read ([`Finding::is_state`]) has no other time and is not "seen N times".
+//! - A source that can hang runs on a thread of its own with a time limit ([`Timed`]): without an
+//!   answer it is not readable and the others are shown. While it still hangs, it is not asked
+//!   again, so no more than one thread waits per source.
+//! - What is missing only because TMOP does not read it, or could not judge it yet
+//!   ([`SourceStatus::by_design`]) still makes a source read in part, but nothing went wrong.
 //!
 //! Times are seconds since 1970-01-01 UTC. Nothing here reads a clock: the caller passes the time.
 
+pub mod cpulimit;
+pub mod devices;
+pub mod drives;
 pub mod eventlog;
 pub mod privacy;
 
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::Arc;
+use std::time::Duration;
 
 /// How bad a finding is. Ordered from the least to the worst.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -113,6 +128,9 @@ pub struct Rule {
     /// The record is written at the next start of the computer, so its time is not the time of
     /// the problem itself.
     pub at_next_start: bool,
+    /// It describes how something is at the time of the read, not something that was recorded: its
+    /// time is the read's, and its count is a number of things, not of sightings.
+    pub is_state: bool,
     /// The one-line text from the subject and the count, see [`Rule::text`].
     #[serde(skip)]
     pub describe: fn(&str, u32) -> String,
@@ -136,6 +154,9 @@ pub struct Observation {
     pub time: i64,
     /// The raw data behind it, as (name, value) pairs: provider, event id, record id, fields.
     pub data: Vec<(String, String)>,
+    /// What was measured, in TMOP's words (": 92 % used"): the finding's text ends with that of the
+    /// latest observation, added as it is. Not part of what makes two observations one finding.
+    pub detail: Option<String>,
     /// A severity that overrides the rule's, for rules whose events carry their own level.
     pub severity: Option<Severity>,
     /// An ordinary desktop program could have written the record ([`Finding::forgeable`]).
@@ -159,6 +180,10 @@ pub struct SourceReport {
     pub unjudged: u32,
     /// Why the read ended early, with the records read until then kept; `None` when it did not.
     pub stopped: Option<String>,
+    /// What is missing is only what TMOP never reads or could not judge yet, and nothing failed.
+    pub by_design: bool,
+    /// What the source looked at, in its own words ("read 3 drives"); `None` for `examined` records.
+    pub scope: Option<String>,
     /// The time range the source covered, in days back from the read.
     pub days: u32,
 }
@@ -166,7 +191,7 @@ pub struct SourceReport {
 impl SourceReport {
     /// A report for a source that could not be read or is not there.
     pub fn without(source: SourceId, state: SourceState, days: u32) -> Self {
-        Self { source, state, observations: Vec::new(), examined: 0, skipped: 0, capped: false, unjudged: 0, stopped: None, days }
+        Self { source, state, observations: Vec::new(), examined: 0, skipped: 0, capped: false, unjudged: 0, stopped: None, by_design: false, scope: None, days }
     }
 }
 
@@ -202,6 +227,8 @@ pub struct Finding {
     pub forgeable: bool,
     /// The times are those of the next start of the computer, not of the problem itself.
     pub at_next_start: bool,
+    /// How something is at the time of the read ([`Rule::is_state`]).
+    pub is_state: bool,
 }
 
 /// The state of one source, as the page and the snapshot show it.
@@ -216,6 +243,10 @@ pub struct SourceStatus {
     pub unjudged: u32,
     /// Why the read ended early; what was read until then is in the report.
     pub stopped: Option<String>,
+    /// What is missing is only what TMOP never reads or could not judge yet.
+    pub by_design: bool,
+    /// What the source looked at, in its own words.
+    pub scope: Option<String>,
     pub days: u32,
 }
 
@@ -258,7 +289,7 @@ impl Report {
             if r.state == SourceState::Readable {
                 findings.extend(group(r.source, r.observations));
             }
-            sources.push(SourceStatus { source: r.source, state: r.state, examined: r.examined, skipped: r.skipped, capped: r.capped, unjudged: r.unjudged, stopped: r.stopped, days: r.days });
+            sources.push(SourceStatus { source: r.source, state: r.state, examined: r.examined, skipped: r.skipped, capped: r.capped, unjudged: r.unjudged, stopped: r.stopped, by_design: r.by_design, scope: r.scope, days: r.days });
         }
         order(&mut findings);
         Self { findings, sources, read_at }
@@ -269,9 +300,10 @@ impl Report {
         !self.sources.is_empty() && self.sources.iter().all(SourceStatus::complete)
     }
 
-    /// How many sources were read only in part, and how many not at all.
+    /// How many sources were read only in part because something went wrong, and how many not at all.
+    /// What TMOP does not read, or did not watch, is said in the source's line only.
     pub fn gaps(&self) -> (usize, usize) {
-        (self.sources.iter().filter(|s| s.partial()).count(), self.sources.iter().filter(|s| s.state != SourceState::Readable).count())
+        (self.sources.iter().filter(|s| s.partial() && !s.by_design).count(), self.sources.iter().filter(|s| s.state != SourceState::Readable).count())
     }
 
     /// How many errors and warnings were read that no rule judges.
@@ -356,6 +388,65 @@ pub fn quoted(name: &str) -> String {
     format!("\u{201c}{}\u{201d}", shorten(&plain, MAX_NAME))
 }
 
+/// How long a source that asks devices or drives may take.
+pub const TIME_LIMIT: Duration = Duration::from_secs(10);
+
+/// A source that may hang (a drive or a driver that does not answer), read on a thread of its own
+/// with a time limit (rule 57).
+pub struct Timed<S> {
+    source: Arc<S>,
+    limit: Duration,
+    /// Who did not answer, and what that means for the rest.
+    who: (&'static str, &'static str),
+    /// A read of this source is still running. Static, because the sources are made anew per read.
+    running: &'static AtomicBool,
+}
+
+impl<S: Source + Sync + 'static> Timed<S> {
+    pub fn new(source: S, who: (&'static str, &'static str), running: &'static AtomicBool) -> Self {
+        Self { source: Arc::new(source), limit: TIME_LIMIT, who, running }
+    }
+}
+
+/// Clears the flag when the read ends, also by a panic.
+struct Running(&'static AtomicBool);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl<S: Source + Sync + 'static> Source for Timed<S> {
+    fn id(&self) -> SourceId {
+        self.source.id()
+    }
+
+    fn read(&self, now: i64) -> SourceReport {
+        let not = |why: String| SourceReport::without(self.source.id(), SourceState::NotReadable(why), 0);
+        if self.running.swap(true, Ordering::AcqRel) {
+            return not(format!("{} still has not answered an earlier read, so nothing was asked again", self.who.0));
+        }
+        let running = Running(self.running);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let source = self.source.clone();
+        let spawned = std::thread::Builder::new().name("tmop-finding-source".into()).spawn(move || {
+            let r = source.read(now);
+            // Before the answer, so a read right after it is not refused.
+            drop(running);
+            let _ = tx.send(r);
+        });
+        if let Err(e) = spawned {
+            return not(format!("could not start a thread: {e}"));
+        }
+        match rx.recv_timeout(self.limit) {
+            Ok(r) => r,
+            Err(RecvTimeoutError::Timeout) => not(format!("{} did not answer in {} s{}", self.who.0, self.limit.as_secs(), self.who.1)),
+            Err(RecvTimeoutError::Disconnected) => not("the read failed".into()),
+        }
+    }
+}
+
 /// Runs each source and builds the report. Meant for a worker thread.
 pub fn collect(sources: &[Box<dyn Source>], now: i64) -> Report {
     Report::build(sources.iter().map(|s| s.read(now)).collect(), now)
@@ -363,7 +454,13 @@ pub fn collect(sources: &[Box<dyn Source>], now: i64) -> Report {
 
 /// The sources TMOP reads on this system.
 pub fn default_sources() -> Vec<Box<dyn Source>> {
-    eventlog::sources()
+    let mut all = eventlog::sources();
+    static DEVICES: AtomicBool = AtomicBool::new(false);
+    static DRIVES: AtomicBool = AtomicBool::new(false);
+    all.push(Box::new(Timed::new(devices::Devices, ("Windows", ""), &DEVICES)));
+    all.push(Box::new(cpulimit::CpuLimit));
+    all.push(Box::new(Timed::new(drives::DriveHealth, drives::HANGS, &DRIVES)));
+    all
 }
 
 /// Reads every source now (the clock is read here, the one place it is).
@@ -379,22 +476,25 @@ pub fn now_secs() -> i64 {
 /// Groups the observations of one source into findings (rule 57).
 pub fn group(source: SourceId, observations: Vec<Observation>) -> Vec<Finding> {
     // Keyed by rule id and subject; a BTreeMap so the result does not depend on hashing.
-    let mut groups: BTreeMap<(&'static str, String), (&'static Rule, Finding)> = BTreeMap::new();
+    let mut groups: BTreeMap<(&'static str, String), (&'static Rule, Option<String>, Finding)> = BTreeMap::new();
     for o in observations {
         let severity = o.severity.unwrap_or(o.rule.severity);
         let key = (o.rule.id, o.subject.clone());
         match groups.get_mut(&key) {
-            Some((_, f)) => add_to(f, o, severity),
+            Some((_, detail, f)) => add_to(f, detail, o, severity),
             None => {
-                let f = Finding { rule: o.rule.id, testing_rule: o.rule.testing_rule, severity, source, subject: o.subject, first: o.time, last: o.time, count: 1, text: String::new(), data: o.data, user_folders: Vec::new(), forgeable: o.forgeable, at_next_start: o.rule.at_next_start };
-                groups.insert(key, (o.rule, f));
+                let f = Finding { rule: o.rule.id, testing_rule: o.rule.testing_rule, severity, source, subject: o.subject, first: o.time, last: o.time, count: 1, text: String::new(), data: o.data, user_folders: Vec::new(), forgeable: o.forgeable, at_next_start: o.rule.at_next_start, is_state: o.rule.is_state };
+                groups.insert(key, (o.rule, o.detail, f));
             }
         }
     }
     groups
         .into_values()
-        .map(|(rule, mut f)| {
+        .map(|(rule, detail, mut f)| {
             f.text = rule.text(&f.subject, f.count);
+            if let Some(d) = detail {
+                f.text = format!("{}{d}", f.text);
+            }
             f.user_folders = privacy::user_folders([f.text.as_str(), f.subject.as_str()].into_iter().chain(f.data.iter().flat_map(|(k, v)| [k.as_str(), v.as_str()])));
             f
         })
@@ -402,16 +502,17 @@ pub fn group(source: SourceId, observations: Vec<Observation>) -> Vec<Finding> {
 }
 
 /// Adds one more observation to a finding of its rule and subject (rule 57).
-fn add_to(f: &mut Finding, o: Observation, severity: Severity) {
+fn add_to(f: &mut Finding, detail: &mut Option<String>, o: Observation, severity: Severity) {
     f.count = f.count.saturating_add(1);
     f.first = f.first.min(o.time);
     f.severity = f.severity.max(severity);
     f.forgeable |= o.forgeable;
     // The latest observation's data; of two at the same time the one whose data sorts last, so
     // the result does not depend on the order they came in.
-    if o.time > f.last || (o.time == f.last && o.data > f.data) {
+    if o.time > f.last || (o.time == f.last && (&o.data, &o.detail) > (&f.data, &*detail)) {
         f.last = o.time;
         f.data = o.data;
+        *detail = o.detail;
     }
 }
 
@@ -438,18 +539,18 @@ pub fn times(n: u32) -> String {
 mod tests {
     use super::*;
 
-    static DISK: Rule = Rule { id: "F-a-disk", testing_rule: 57, severity: Severity::Error, at_next_start: false, describe: |s, n| format!("{s} failed {}", times(n)) };
-    static NOTE: Rule = Rule { id: "F-b-note", testing_rule: 57, severity: Severity::Info, at_next_start: false, describe: |_, n| counted(u64::from(n), "note", "notes") };
-    static CRASH: Rule = Rule { id: "F-c-crash", testing_rule: 57, severity: Severity::Critical, at_next_start: false, describe: |_, n| format!("crashed {}", times(n)) };
+    static DISK: Rule = Rule { id: "F-a-disk", testing_rule: 57, severity: Severity::Error, at_next_start: false, is_state: false, describe: |s, n| format!("{s} failed {}", times(n)) };
+    static NOTE: Rule = Rule { id: "F-b-note", testing_rule: 57, severity: Severity::Info, at_next_start: false, is_state: false, describe: |_, n| counted(u64::from(n), "note", "notes") };
+    static CRASH: Rule = Rule { id: "F-c-crash", testing_rule: 57, severity: Severity::Critical, at_next_start: false, is_state: false, describe: |_, n| format!("crashed {}", times(n)) };
     const SRC: SourceId = SourceId { id: "test/one", name: "Test one" };
     const SRC2: SourceId = SourceId { id: "test/two", name: "Test two" };
 
     fn obs(rule: &'static Rule, subject: &str, time: i64) -> Observation {
-        Observation { rule, subject: subject.into(), time, data: vec![("t".into(), time.to_string())], severity: None, forgeable: false }
+        Observation { rule, subject: subject.into(), time, data: vec![("t".into(), time.to_string())], detail: None, severity: None, forgeable: false }
     }
 
     fn readable(source: SourceId, observations: Vec<Observation>) -> SourceReport {
-        SourceReport { source, state: SourceState::Readable, observations, examined: 0, skipped: 0, capped: false, unjudged: 0, stopped: None, days: 7 }
+        SourceReport { source, state: SourceState::Readable, observations, examined: 0, skipped: 0, capped: false, unjudged: 0, stopped: None, by_design: false, scope: None, days: 7 }
     }
 
     #[test]
@@ -476,8 +577,8 @@ mod tests {
         // u32::MAX observations are too many to make; the step that adds one is the same.
         let mut f = group(SRC, vec![obs(&DISK, "d", 1)]).remove(0);
         f.count = u32::MAX - 1;
-        add_to(&mut f, obs(&DISK, "d", 2), Severity::Error);
-        add_to(&mut f, obs(&DISK, "d", 3), Severity::Error);
+        add_to(&mut f, &mut None, obs(&DISK, "d", 2), Severity::Error);
+        add_to(&mut f, &mut None, obs(&DISK, "d", 3), Severity::Error);
         assert_eq!(f.count, u32::MAX);
         assert_eq!(f.last, 3);
     }
@@ -525,6 +626,23 @@ mod tests {
         assert_eq!(ab, group(SRC, vec![b, a]));
         assert_eq!(ab[0].data, vec![("k".to_string(), "b".to_string())]);
         assert_eq!(ab[0].severity, Severity::Error);
+    }
+
+    #[test]
+    fn the_text_ends_with_the_latest_detail_in_any_order() {
+        let mut a = obs(&DISK, "d", 5);
+        a.detail = Some(": 80 % used".into());
+        let mut b = obs(&DISK, "d", 9);
+        b.detail = Some(": 92 % used".into());
+        for v in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
+            let f = group(SRC, v);
+            assert_eq!(f.len(), 1, "the detail does not split a finding");
+            assert_eq!(f[0].text, "d failed twice: 92 % used");
+        }
+        // At equal times and data the detail decides, not the order.
+        b.time = 5;
+        b.data = a.data.clone();
+        assert_eq!(group(SRC, vec![a.clone(), b.clone()]), group(SRC, vec![b, a]));
     }
 
     #[test]
@@ -631,6 +749,82 @@ mod tests {
         assert_eq!(r.findings.len(), 1);
         assert_eq!(r.findings[0].last, 77);
         assert_eq!(r.sources.len(), 2);
+    }
+
+    /// The list the page reads: every source is in it, once, in this order.
+    #[test]
+    fn the_default_sources_are_all_there() {
+        let ids: Vec<&str> = default_sources().iter().map(|s| s.id().id).collect();
+        assert_eq!(ids, ["windows-event-log/system", "windows-event-log/application", "windows-devices", "cpu-limit", "drive-health"]);
+        assert_eq!(TIME_LIMIT, Duration::from_secs(10));
+    }
+
+    /// A source that hangs is not readable, the next one is read, and no second thread is started
+    /// while it hangs. Once it has answered, it is asked again.
+    #[test]
+    fn a_hanging_source_does_not_hold_up_the_others() {
+        use std::sync::atomic::AtomicU32;
+        use std::sync::Mutex;
+        struct Hangs(Mutex<std::sync::mpsc::Receiver<()>>, Arc<AtomicU32>);
+        impl Source for Hangs {
+            fn id(&self) -> SourceId {
+                SRC
+            }
+            fn read(&self, now: i64) -> SourceReport {
+                self.1.fetch_add(1, Ordering::SeqCst);
+                // Not for ever, so that a read without the time limit fails here and does not hang.
+                let _ = self.0.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                readable(SRC, vec![obs(&DISK, "late", now)])
+            }
+        }
+        struct Fine;
+        impl Source for Fine {
+            fn id(&self) -> SourceId {
+                SRC2
+            }
+            fn read(&self, now: i64) -> SourceReport {
+                readable(SRC2, vec![obs(&DISK, "d", now)])
+            }
+        }
+        static HANG: AtomicBool = AtomicBool::new(false);
+        static FINE: AtomicBool = AtomicBool::new(false);
+        let (release, wait) = std::sync::mpsc::channel();
+        let asked = Arc::new(AtomicU32::new(0));
+        let hangs = Timed { limit: Duration::from_millis(20), ..Timed::new(Hangs(Mutex::new(wait), asked.clone()), drives::HANGS, &HANG) };
+        let patient = Timed { source: hangs.source.clone(), limit: Duration::from_secs(60), who: drives::HANGS, running: &HANG };
+        let sources: Vec<Box<dyn Source>> = vec![Box::new(hangs), Box::new(Timed::new(Fine, ("x", ""), &FINE))];
+        let r = collect(&sources, 7);
+        assert_eq!(r.sources[0].state, SourceState::NotReadable("one drive did not answer in 0 s, and the others were not read because of it".into()));
+        assert_eq!((r.sources[1].state.clone(), r.findings.len()), (SourceState::Readable, 1));
+        let r = collect(&sources, 8);
+        assert_eq!(r.sources[0].state, SourceState::NotReadable("one drive still has not answered an earlier read, so nothing was asked again".into()));
+        assert_eq!(r.sources[1].state, SourceState::Readable);
+        assert!(asked.load(Ordering::SeqCst) <= 1, "one thread at most");
+        drop(release);
+        let began = std::time::Instant::now();
+        while HANG.load(Ordering::Acquire) {
+            assert!(began.elapsed() < Duration::from_secs(60), "the read never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Asked again, with an answer of its own and not the late one of the first read.
+        assert_eq!(patient.read(9).observations.iter().map(|o| o.time).collect::<Vec<_>>(), [9]);
+    }
+
+    #[test]
+    fn a_source_that_panics_is_not_readable() {
+        struct Panics;
+        impl Source for Panics {
+            fn id(&self) -> SourceId {
+                SRC
+            }
+            fn read(&self, _: i64) -> SourceReport {
+                panic!("made up")
+            }
+        }
+        static P: AtomicBool = AtomicBool::new(false);
+        let t = Timed { limit: Duration::from_secs(60), ..Timed::new(Panics, ("x", ""), &P) };
+        assert_eq!(t.read(1).state, SourceState::NotReadable("the read failed".into()));
+        assert!(!P.load(Ordering::Acquire));
     }
 
     #[test]
