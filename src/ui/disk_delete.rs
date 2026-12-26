@@ -6,7 +6,7 @@ use super::theme::{self, Palette};
 use super::widgets::{self, draw_icon, Button, ButtonKind, ButtonSize, Icon};
 use super::{kit, App};
 use crate::pro::candidates::live::{Asks, Keeper, LastLook};
-use crate::pro::candidates::{self, Inputs};
+use crate::pro::candidates;
 use crate::pro::diskdelete::{self, Assessed, ItemMeta, Mode, Report, Rules, Target, Verdict};
 use crate::pro::trash;
 use crate::pro::diskspace::Tree;
@@ -18,7 +18,7 @@ use super::widgets::ScrollArea029 as _;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant};
 
 /// Inventory and system paths older than this are rebuilt on the next request.
 const RULES_MAX_AGE: Duration = Duration::from_secs(120);
@@ -111,6 +111,13 @@ impl PendingDelete {
     fn check_job(&self) -> CheckJob {
         CheckJob { targets: self.targets.clone(), id: self.id, mode: self.mode, strict: self.recycle_only }
     }
+
+    /// The confirmed job, to hand to the worker: what the check did not block, and for the
+    /// Candidates view the last look with it. `None` while the check still runs.
+    fn move_job(self) -> Option<MoveJob> {
+        let targets = self.assessed?.into_iter().filter(|a| !matches!(a.verdict, Verdict::Blocked(_))).map(|a| a.target).collect();
+        Some(MoveJob { targets, mode: self.mode, look: self.recycle_only.then_some(self.look) })
+    }
 }
 
 struct CheckJob {
@@ -135,15 +142,26 @@ impl CheckJob {
     }
 }
 
-/// Runs the confirmed job through `run` ([`diskdelete::run_checked`]). For the Candidates view
-/// (`look`) every item is looked at again right before it goes ([`Keeper::skip`]).
-fn move_job(targets: Vec<Target>, mode: Mode, look: Option<&LastLook>, asks: Asks<'_>, run: &Runner<'_>) -> Report {
-    match look {
-        Some(look) => {
-            let keeper = Keeper::new(look, asks);
-            run(targets, Mode::Recycle, &|t| keeper.skip(&t.path), true)
+struct MoveJob {
+    targets: Vec<Target>,
+    mode: Mode,
+    /// Set for the Candidates view, and only then.
+    look: Option<LastLook>,
+}
+
+impl MoveJob {
+    /// Runs the job through `run` ([`diskdelete::run_checked`]). For the Candidates view every item
+    /// is looked at again right before it goes and must fit into the bin ([`Keeper::skip`]).
+    /// Otherwise the mode is the dialog's, never downgraded: items without a bin were blocked by
+    /// the check and are left alone.
+    fn run(self, asks: Asks<'_>, run: &Runner<'_>) -> Report {
+        match &self.look {
+            Some(look) => {
+                let keeper = Keeper::new(look, asks);
+                run(self.targets, Mode::Recycle, &|t| keeper.skip(&t.path), true)
+            }
+            None => run(self.targets, self.mode, &|_| None, false),
         }
-        None => run(targets, mode, &|_| None, false),
     }
 }
 
@@ -694,20 +712,14 @@ impl App {
             return;
         }
         let Some(p) = self.pro.del.pending.take() else { return };
-        let Some(items) = p.assessed else { return };
-        // Never downgraded: items without a bin were blocked by the assessment and are left alone.
-        let mode = p.mode;
-        let targets: Vec<Target> = items.into_iter().filter(|a| !matches!(a.verdict, Verdict::Blocked(_))).map(|a| a.target).collect();
         let epoch = p.epoch;
+        let Some(job) = p.move_job() else { return };
         let rules = self.pro.del.rules.ok().cloned();
-        let look = p.recycle_only.then_some(p.look);
-        let procs = self.pro.del.procs.clone();
-        self.pro.del.moving = mode == Mode::Recycle;
+        self.pro.del.moving = job.mode == Mode::Recycle;
         let tree = self.pro.disk_tree.as_ref().filter(|_| self.pro.disk_epoch() == epoch).map(|(t, _)| t.clone());
         self.pro.del.job.start(move || {
-            let inputs = || Inputs::new(&diskdelete::build_rules(procs.clone()), candidates::read_installed(), candidates::AccessClock::Unknown, cfg!(windows), SystemTime::now());
-            let asks = Asks { inputs: &inputs, room: &trash::room };
-            let report = move_job(targets, mode, look.as_ref(), asks, &|t, m, skip, bin_only| diskdelete::run_checked(t, m, rules.as_deref(), skip, bin_only));
+            let asks = Asks { inputs: &candidates::inputs_now, room: &trash::room, clock: &Instant::now };
+            let report = job.run(asks, &|t, m, skip, bin_only| diskdelete::run_checked(t, m, rules.as_deref(), skip, bin_only));
             let tree = tree.map(|t| Arc::new(apply_report(&t, &report)));
             Ok(JobOut { report, tree, epoch, clean: None })
         });
@@ -848,22 +860,46 @@ mod tests {
         assert!(confirm_text(3, 5, Mode::Permanent, true, true, true, false).permanent);
     }
 
-    /// The delete job asks the last look for every item of a Candidates removal and moves to the
-    /// bin only; any other delete has no such question (a made-up runner: nothing is touched).
+    /// The hand-over from the confirmed dialog to the worker: a Candidates request always carries
+    /// its last look, the bin's budget and the bin-only mode; any other delete keeps its own mode
+    /// and has no such question (a made-up runner: nothing is touched).
     #[test]
-    fn the_job_looks_again_at_every_item() {
-        let t = |p: &str| Target { path: PathBuf::from(p), size: 1, is_dir: false, node: None, file: None };
-        let asked = std::cell::RefCell::new(Vec::new());
-        let run = |targets: Vec<Target>, mode: Mode, skip: &dyn Fn(&Target) -> Option<String>, bin_only: bool| {
-            asked.borrow_mut().push((mode, bin_only, targets.iter().filter_map(skip).count()));
-            Report::default()
+    fn the_job_carries_the_last_look() {
+        let d = std::env::temp_dir().join(format!("tmop-handover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.img"), vec![1u8; 5000]).unwrap();
+        let md = std::fs::metadata(d.join("a.img")).unwrap();
+        let size = crate::pro::diskspace::allocated(&md);
+        let t = |p: &str| Target { path: d.join(p), size, is_dir: false, node: None, file: None };
+        let look = LastLook { checks: vec![ItemCheck { path: d.join("a.img"), is_dir: false, size, files: 1, newest: md.modified().ok(), kind: GroupKind::LargeUntouched, level: Level::CheckFirst }], guards: vec![] };
+        let ok = |t: Target| Assessed { target: t, verdict: Verdict::Allowed };
+        let inputs = || candidates::Inputs::new(&Rules::default(), Ok(vec![]), candidates::AccessClock::Unknown, true, std::time::SystemTime::UNIX_EPOCH);
+        // (mode, bin only, the reasons to skip) as the runner gets them.
+        let job = |d: &mut DiskDeleteUi, limit: u64| {
+            let mut p = d.pending.take().unwrap();
+            assert!(p.assessed.is_none());
+            p.assessed = Some(vec![ok(t("a.img")), ok(t("unknown.img")), Assessed { target: t("blocked"), verdict: Verdict::Blocked("x".into()) }]);
+            let seen = std::cell::RefCell::new(None);
+            let room = move |_: &Path| trash::Room::Limited { drive: "x:".into(), limit, used: 0 };
+            p.move_job().unwrap().run(Asks { inputs: &inputs, room: &room, clock: &Instant::now }, &|targets, mode, skip, bin_only| {
+                *seen.borrow_mut() = Some((mode, bin_only, targets.iter().map(skip).collect::<Vec<_>>()));
+                Report::default()
+            });
+            seen.into_inner().unwrap()
         };
-        let inputs = || Inputs::new(&Rules::default(), Ok(vec![]), candidates::AccessClock::Unknown, true, SystemTime::UNIX_EPOCH);
-        let asks = || Asks { inputs: &inputs, room: &|_| trash::Room::Unlimited };
-        // No item is known to the last look: each must be stopped by it.
-        move_job(vec![t("a"), t("b")], Mode::Permanent, Some(&LastLook::default()), asks(), &run);
-        move_job(vec![t("a"), t("b")], Mode::Permanent, None, asks(), &run);
-        assert_eq!(*asked.borrow(), vec![(Mode::Recycle, true, 2), (Mode::Permanent, false, 0)]);
+        let mut ui = DiskDeleteUi { delete_safe: true, ..Default::default() };
+        ui.request_recycle_only(vec![t("a.img")], look.clone(), 0, &[]);
+        let (mode, bin_only, why) = job(&mut ui, u64::MAX);
+        assert!(mode == Mode::Recycle && bin_only && why.len() == 2, "the blocked item is not handed over");
+        assert!(why[0].is_none() && why[1].as_ref().unwrap().contains("scan again"), "{why:?}");
+        ui.request_recycle_only(vec![t("a.img")], look, 0, &[]);
+        assert!(job(&mut ui, 1).2[0].as_ref().unwrap().contains("would not fit"), "the budget comes along");
+        ui.request(vec![t("a.img")], Mode::Permanent, 0, &[]);
+        assert_eq!(job(&mut ui, 1), (Mode::Permanent, false, vec![None, None]));
+        ui.request(vec![t("a.img")], Mode::Recycle, 0, &[]);
+        assert!(ui.pending.take().unwrap().move_job().is_none(), "not before the check is done");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Moving to the bin frees nothing yet, and the texts say so.

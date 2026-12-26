@@ -417,10 +417,13 @@ finder on files in a temporary folder only.
   only: no text of the dialog, in any state, speaks of a permanent delete (`confirm_text`), and no
   skip reason or log line advises one. A link or junction is never offered (`item_facts`). Right
   before each item goes, `live::Keeper` measures it again (a folder is walked) and compares kind,
-  size, newest time and file count with the scan; a leftover passes rule 75 again on an inventory
-  read then, a *Safe to remove* setup file rule 76. Running programs are those of the moment the
-  dialog opened. `trash::Budget` keeps the whole removal under the bin's limit next to what is in
-  the bin; an unknown limit or content blocks. The tests use temporary folders and made-up bins,
+  size, newest time and file count with the time it was listed (a folder is walked with the normal
+  walker then too, `live::walk`, because an administrator scan counts hard links differently); a
+  leftover passes rule 75 again, a *Safe to remove* setup file rule 76, on an inventory not older
+  than 30 seconds, running programs included (`inputs_now`). `PendingDelete::move_job` hands all
+  this to the worker. `trash::Budget` keeps the whole removal under the bin's limit next to what is in
+  the bin; an unknown limit or content blocks, and so do a policy that sets the bin's size and a
+  folder with bin settings of its own (`decide_limits`, `decide_room`, on made-up registry answers). The tests use temporary folders and made-up bins,
   never the real one.
 - Rule 75: possible leftovers (`leftover_call`): a folder directly in ProgramData or the user's
   Roaming, Local or LocalLow (never Program Files or Local\Programs) that no uninstall entry
@@ -430,7 +433,8 @@ finder on files in a temporary folder only.
   keep-worthy contents (`keep`: saves, licences, databases, mail, keys, backups, environments, or more
   than five personal files, by names from the scan only), fully read, created and last changed
   more than 180 days ago. An install folder that is a drive, a profile or another broad folder counts
-  for nothing (`area::broad_folder`). When services, drivers or startup entries cannot be read there
+  for nothing (`area::broad_folder`). When services, drivers, startup
+  entries or running programs cannot be read, or the configuration of a single service, there
   are no leftovers, and the row says why. Always *Check first*; Windows only, elsewhere "Not available on this
   system yet".
 - Rule 76: old installers and archives in Downloads and on the Desktop (`installer_call`): neither
@@ -438,12 +442,14 @@ finder on files in a temporary folder only.
   setup-like name ("setup" or "installer" as a word, or a Windows package), the rest of the name equal
   to exactly one installed app's without architecture and version (`names::match_installer`), a named
   architecture the app's, major and minor version equal and the file's version not newer than the
-  registry's nor the app name's (`names::pair`), and the app's folder or uninstaller on disk. The
-  publisher is not compared; the reason says so. An `.exe` without a setup-like name is not listed.
+  registry's nor the app name's (`names::pair`), and the app's uninstaller, or its folder with a program in it, on disk
+  (`app_is_at`). Two entries with different publishers are never Safe. Files in program and tool
+  folders are left out. The publisher is not compared; the reason says so. An `.exe` without a setup-like name is not listed.
 - Rule 77: large files (256 MB+) in the user area (`area::Area`: not the folder of anything the
   inventory uses, no app data, dot, tool or game library folder; short tool names like `go` or
   `models` count only at the top of a drive or profile), no program file and in no program folder
-  (`area::program_folders`: an executable, library or environment marker in it or above), not
+  (`area::program_folders`: an executable, library or environment marker in it or above; for `bin`, `lib`,
+  `x64` and the like also the folder above), not
   changed for a year (`untouched_call`); a last access within the year keeps a file off, a missing
   or possibly stale one is never "never used". The scan record keeps its size (32 bytes; the
   last-access day uses what was padding) and the scan its speed (`scan_bench`, run by hand).

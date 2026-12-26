@@ -454,6 +454,7 @@ mod tests {
             kind: kind.into(),
             pid,
             path: r"C:\Windows\System32\svchost.exe".into(),
+            unread: false,
             company: company.into(),
             version: "10.0.1".into(),
             description: "A driver".into(),

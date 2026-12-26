@@ -198,8 +198,9 @@ pub fn match_installer(name: &str, apps: &[AppRef]) -> InstallerMatch {
     }
     let mut hits = apps.iter().filter(|a| product_words(&a.name) == want);
     let Some(first) = hits.next() else { return InstallerMatch::None };
-    // One app listed twice the same way is still one app; another version or architecture is not.
-    let other = hits.any(|a| !a.name.eq_ignore_ascii_case(&first.name) || a.version != first.version || a.arch != first.arch);
+    // One app listed twice the same way is still one app; another version, architecture
+    // or publisher is not.
+    let other = hits.any(|a| !a.name.eq_ignore_ascii_case(&first.name) || a.version != first.version || a.arch != first.arch || !a.publisher.trim().eq_ignore_ascii_case(first.publisher.trim()));
     if other || (marker.is_some() && apps.iter().any(|a| product_words(&a.name) == full)) {
         return InstallerMatch::Several;
     }
@@ -330,6 +331,8 @@ mod tests {
         assert_eq!(match_installer("Example Studio Setup 1.0.exe", &twins), InstallerMatch::Several, "two different apps match: no guess");
         let doubled = [app("Example Studio", "", "1.0"), app("Example Studio", "", "1.0")];
         assert!(matches!(match_installer("example-studio-1.0.msi", &doubled), InstallerMatch::One(_)), "one app listed twice is one app");
+        let vendors = [app("Example Studio", "Example", "1.0"), app("Example Studio", "Other Example", "1.0")];
+        assert_eq!(match_installer("example-studio-1.0.msi", &vendors), InstallerMatch::Several, "two publishers are two apps");
         assert_eq!(match_installer("", &apps), InstallerMatch::None);
         assert_eq!(match_installer("no-extension", &[]), InstallerMatch::None);
     }

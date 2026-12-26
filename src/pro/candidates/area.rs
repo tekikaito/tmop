@@ -47,8 +47,8 @@ fn program_marker(name: &str) -> bool {
 }
 
 /// `dir` is too broad to be one app's folder: the delete classifier's own guard ([`skip_broad`]),
-/// or a folder that is or holds the Windows folder, a profile, an AppData folder, Temp or a known
-/// user folder. One careless uninstall entry (install location `C:\`) must protect nothing.
+/// or a folder that is or holds the Windows folder, a profile, an AppData folder, Temp, a known
+/// user folder or a mount point. One careless uninstall entry (install location `C:\`) must protect nothing.
 pub fn broad_folder(dir: &str, sys: &SystemPaths, sep: char) -> bool {
     let d = if dir.len() > 1 && !dir.ends_with(':') && dir.split(sep).filter(|c| !c.is_empty()).count() > 1 { dir.trim_end_matches(sep) } else { dir };
     if skip_broad(d, sys) || d.split(sep).filter(|c| !c.is_empty()).count() < 2 {
@@ -64,7 +64,7 @@ pub fn broad_folder(dir: &str, sys: &SystemPaths, sep: char) -> bool {
     if !sys.local_appdata.is_empty() {
         held.push(&programs);
     }
-    held.extend(sys.program_files.iter().chain(&sys.profiles).chain(&sys.appdata).chain(&sys.onedrive).chain(&sys.unix.homes));
+    held.extend(sys.program_files.iter().chain(&sys.profiles).chain(&sys.appdata).chain(&sys.onedrive).chain(&sys.unix.homes).chain(&sys.unix.mounts));
     held.extend(l.iter().chain(&r).chain(&w).chain(sys.known.iter().map(|(k, _)| k)));
     held.into_iter().any(|p| !p.is_empty() && inside(p, d, sep))
 }
@@ -130,8 +130,12 @@ impl<'a> Area<'a> {
     }
 }
 
+/// Sub-folders of a program that hold its executables or libraries: the program is the folder above.
+const PROGRAM_PARTS: &[&str] = &["bin", "binaries", "x64", "x86", "win32", "win64", "lib", "libs"];
+
 /// Per scan tree node: a program folder, that is one holding an executable, a library or an
-/// environment marker, or anything below such a folder. A broad folder (Downloads, the Desktop, a
+/// environment marker, or anything below such a folder; for one called like
+/// [`PROGRAM_PARTS`] (`Portable\bin`) also the folder above it. A broad folder (Downloads, the Desktop, a
 /// drive) is none for one program lying in it.
 pub fn program_folders(t: &Tree, sys: &SystemPaths) -> Vec<bool> {
     let mut v = vec![false; t.nodes.len()];
@@ -140,10 +144,15 @@ pub fn program_folders(t: &Tree, sys: &SystemPaths) -> Vec<bool> {
             *x = *x || program_marker(t.file_name(f));
         }
     }
-    for i in 0..v.len() {
-        if v[i] && broad_folder(&norm_path(&t.path_of(i as u32)), sys, SEP) {
-            v[i] = false;
+    // Children come after their parent: upwards first (`Tool\bin\x64`), then down.
+    for i in (0..v.len()).rev() {
+        v[i] = v[i] && !broad_folder(&norm_path(&t.path_of(i as u32)), sys, SEP);
+        let n = &t.nodes[i];
+        if v[i] && n.parent != NO_PARENT && (n.parent as usize) < i && PROGRAM_PARTS.contains(&n.name.to_lowercase().as_str()) {
+            v[n.parent as usize] = true;
         }
+    }
+    for i in 0..v.len() {
         let p = t.nodes[i].parent;
         if p != NO_PARENT && (p as usize) < i {
             v[i] = v[i] || v[p as usize];
@@ -226,6 +235,20 @@ impl<'a> Picker<'a> {
         Picker { t, area: Area::new(sys, used, SEP, windows), program: program_folders(t, sys), folders: HashMap::new(), out }
     }
 
+    /// (in the user area and no program folder, a key, wallet or mail folder) for folder `dir`.
+    fn folder(&mut self, dir: u32) -> (bool, bool) {
+        *self.folders.entry(dir).or_insert_with(|| {
+            let norm = norm_path(&self.t.path_of(dir));
+            (!self.program[dir as usize] && self.area.holds(&norm), norm.split(SEP).any(sensitive_dir))
+        })
+    }
+
+    /// Whether `f` is no part of a program by where it is (rule 76: a setup file is a program
+    /// itself, so its name does not count).
+    pub fn outside_programs(&mut self, f: &FileRec) -> bool {
+        self.folder(f.dir).0 && self.area.holds(&norm_path(&self.t.file_path(f)))
+    }
+
     /// Whether `f`, already known to be large enough, may be looked at. `read`: its content would
     /// be read (Compare), so keys, wallets, password databases and mail stores are left out.
     pub fn takes(&mut self, f: &FileRec, read: bool) -> bool {
@@ -238,10 +261,7 @@ impl<'a> Picker<'a> {
             self.out.hidden += 1;
             return false;
         }
-        let (own, secret) = *self.folders.entry(f.dir).or_insert_with(|| {
-            let norm = norm_path(&self.t.path_of(f.dir));
-            (!self.program[f.dir as usize] && self.area.holds(&norm), norm.split(SEP).any(sensitive_dir))
-        });
+        let (own, secret) = self.folder(f.dir);
         if !own || program_file(name) || !self.area.holds(&norm_path(&self.t.file_path(f))) {
             self.out.program += 1;
             return false;

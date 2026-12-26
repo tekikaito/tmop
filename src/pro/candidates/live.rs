@@ -32,8 +32,30 @@ pub fn checks_for(g: &Group, path: &Path) -> Vec<ItemCheck> {
     g.items.iter().filter(|c| c.path == path).map(|c| ItemCheck { path: c.path.clone(), is_dir: c.is_dir, size: c.size, files: c.files, newest: c.newest, kind: g.kind, level: c.level }).collect()
 }
 
+/// A folder as the normal walker sees it now. A folder candidate is measured this way when it is
+/// listed and again right before it goes: an administrator (MFT) scan counts hard links, special
+/// files and unreadable records differently, so its numbers cannot be compared with a walk.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Walked {
+    pub size: u64,
+    pub files: u64,
+    pub newest: Option<SystemTime>,
+    /// Something at or below it could not be read.
+    pub denied: bool,
+    /// Something in it is keep-worthy by name.
+    pub keep: bool,
+}
+
+/// Walks the folder at `path` (names, sizes and times only).
+pub fn walk(path: &Path) -> Option<Walked> {
+    let t = crate::pro::walker::scan_blocking(path);
+    let r = rollups(&t);
+    let root = t.nodes.first()?;
+    Some(Walked { size: root.size, files: root.files, newest: filetime_to_system(*r.newest.first()?), denied: *r.denied.first()?, keep: *r.keep.first()? })
+}
+
 /// `Ok` when the item may still go: same kind, size, time and (a folder, walked again) file count
-/// as in the scan; a leftover still passes its whole rule and a *Safe to remove* installer its own,
+/// as when it was listed; a leftover still passes its whole rule and a *Safe to remove* installer its own,
 /// both on `inp`, which the caller read just now.
 pub fn check(c: &ItemCheck, inp: &Inputs) -> Result<(), String> {
     let changed = || CHANGED.to_string();
@@ -59,20 +81,17 @@ pub fn check(c: &ItemCheck, inp: &Inputs) -> Result<(), String> {
         }
         return Ok(());
     }
-    let t = crate::pro::walker::scan_blocking(&c.path);
-    let r = rollups(&t);
-    let (Some(root), Some(newest)) = (t.nodes.first(), r.newest.first()) else { return Err(changed()) };
-    if r.denied[0] {
+    let w = (inp.measure)(&c.path).ok_or_else(changed)?;
+    if w.denied {
         return Err("part of it could not be read".into());
     }
-    let newest = filetime_to_system(*newest);
-    if root.size != c.size || root.files != c.files || newest != c.newest {
+    if w.size != c.size || w.files != c.files || w.newest != c.newest {
         return Err(changed());
     }
     if c.kind == GroupKind::Leftovers {
         let apps = inp.leftover_apps()?;
         let norm = norm_path(&c.path);
-        let f = FolderFacts { name: &name, norm: &norm, size: root.size, newest, created, unreadable: false, keep: r.keep[0] };
+        let f = FolderFacts { name: &name, norm: &norm, size: w.size, newest: w.newest, created, unreadable: false, keep: w.keep };
         leftover_call(&f, &super::leftover_bases(&inp.sys, SEP), &apps, &inp.used, SEP, inp.now).map_err(|why| format!("{CHANGED} ({why})"))?;
     }
     Ok(())
@@ -95,6 +114,8 @@ pub struct Asks<'a> {
     pub inputs: &'a dyn Fn() -> Inputs,
     /// What the Recycle Bin still takes ([`trash::room`]).
     pub room: &'a dyn Fn(&Path) -> Room,
+    /// The time now, for the age of the inventory.
+    pub clock: &'a dyn Fn() -> Instant,
 }
 
 /// A [`LastLook`] in use by one removal. Fails closed: an item it knows nothing about stays.
@@ -120,8 +141,9 @@ impl<'a> Keeper<'a> {
         let mut size = None;
         for c in self.look.checks.iter().filter(|c| c.path == path) {
             let mut held = self.inputs.borrow_mut();
-            if held.as_ref().is_none_or(|(at, _)| at.elapsed() > INVENTORY_MAX_AGE) {
-                *held = Some((Instant::now(), (self.asks.inputs)()));
+            let now = (self.asks.clock)();
+            if held.as_ref().is_none_or(|(at, _)| now.saturating_duration_since(*at) > INVENTORY_MAX_AGE) {
+                *held = Some((now, (self.asks.inputs)()));
             }
             if let Some((_, inp)) = held.as_ref() {
                 check(c, inp)?;

@@ -576,6 +576,40 @@ fn an_item_of_another_kind_stays() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// Clean up lists a link to a folder as a file: the link goes, its target stays.
+#[test]
+fn a_link_to_a_folder_goes_and_its_target_stays() {
+    let d = std::env::temp_dir().join(format!("tmop-linkdel-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let real = d.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("f"), b"x").unwrap();
+    let link = d.join("link");
+    #[cfg(windows)]
+    assert!(crate::pro::winutil::make_junction(&link, &real));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let rep = run_with_log(vec![target(&link, 0, false)], Mode::Permanent, None, None, &|_| None, false);
+    assert_eq!(rep.deleted.len(), 1, "{:?}", rep.skipped);
+    assert!(std::fs::symlink_metadata(&link).is_err() && real.join("f").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// One service whose configuration nobody can read makes the list unread; one the registry still
+/// describes, or one that just has no path, does not.
+#[test]
+fn a_service_without_a_configuration_is_unread() {
+    use crate::pro::drivers::Service;
+    let exe = if cfg!(windows) { r"C:\Agent\a.exe" } else { "/agent/a" };
+    let svc = |name: &str, unread: bool, path: &str| Service { name: name.into(), unread, path: path.into(), ..Default::default() };
+    let registry = |n: &str| (n == "known").then(|| exe.to_string());
+    let mut inv = Inventory::default();
+    inv.add_services(vec![svc("known", true, ""), svc("plain", false, exe), svc("none", false, "")], &registry);
+    assert_eq!((inv.service_images.len(), inv.unread.len()), (2, 0));
+    inv.add_services(vec![svc("dark", true, ""), svc("dark2", true, "")], &registry);
+    assert_eq!(inv.unread, vec!["the configuration of 2 services or drivers"]);
+}
+
 /// A list that could not be read is noted by name.
 #[test]
 fn an_unread_list_is_noted() {

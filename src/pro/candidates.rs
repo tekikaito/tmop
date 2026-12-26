@@ -17,7 +17,8 @@
 //!     is never a candidate, a Warn item is at most *Check first*, with the classifier's reasons
 //!     added to its own. Links and junctions are never offered: they have no creation time here
 //!     ([`item_facts`]). Right before an item goes it is measured again ([`live::check`]): another
-//!     kind, size, time or file count than in the scan and it stays. All of a removal must fit into
+//!     kind, size, time or file count than when it was listed and it stays (a
+//!     folder is walked when it is listed, too: an administrator scan counts differently). All of a removal must fit into
 //!     the Recycle Bin next to what is in it already ([`super::trash::Budget`]).
 //! 75. Possible leftovers of removed apps ([`leftover_call`]): a folder directly in ProgramData or
 //!     the current user's Roaming, Local or LocalLow folder (never Program Files or
@@ -38,7 +39,8 @@
 //!     of the name, without architecture and version, equals exactly one installed app's
 //!     ([`names::match_installer`]); an architecture in the file name is the app's; major and minor
 //!     version are equal and the file's version is not newer than the registry's nor than one in the
-//!     app's name ([`names::pair`]); the app's folder or uninstaller exists on disk. The publisher
+//!     app's name ([`names::pair`]); the app's uninstaller, or its folder with a program in it, is
+//!     on disk ([`app_is_at`]). Files in program and tool folders are left out. The publisher
 //!     is not compared (that needs the file's signature), and the reason says so. AppImages are
 //!     programs, not setup files.
 //! 77. Large files not touched for a long time ([`untouched_call`]): at least [`LARGE_MIN`] bytes,
@@ -286,7 +288,7 @@ pub struct AppRef {
     pub version: String,
     /// The architecture its name or registry view names, if any.
     pub arch: Option<names::Arch>,
-    /// Its install folder and uninstaller file: one must exist for the app to be there.
+    /// Its install folder and uninstaller file: the app must be at one of them ([`app_is_at`]).
     #[serde(skip)]
     pub home: Vec<PathBuf>,
 }
@@ -462,8 +464,10 @@ pub struct Inputs {
     pub unread: Vec<String>,
     /// [`item_facts`]; tests put made-up facts in its place.
     pub facts: fn(&Path) -> Option<Option<SystemTime>>,
-    /// A path exists.
+    /// [`app_is_at`].
     pub exists: fn(&Path) -> bool,
+    /// [`live::walk`].
+    pub measure: fn(&Path) -> Option<live::Walked>,
 }
 
 /// A real file or folder at `p` and when it was created (`Some(None)`: not known). `None` for
@@ -478,9 +482,32 @@ pub fn item_facts(p: &Path) -> Option<Option<SystemTime>> {
     (md.is_dir() || md.is_file()).then(|| md.created().ok())
 }
 
-/// Something is at `p`.
-pub fn path_exists(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).is_ok()
+/// An app is really at `p`: a file (its uninstaller), or a folder with at least one executable or
+/// library in it, at most three levels down. The empty install folder of a removed app is no app.
+pub fn app_is_at(p: &Path) -> bool {
+    let Ok(md) = std::fs::symlink_metadata(p) else { return false };
+    if md.is_file() {
+        return true;
+    }
+    let mut todo = vec![(p.to_path_buf(), 0)];
+    let mut looked = 0;
+    while let Some((dir, depth)) = todo.pop() {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            looked += 1;
+            if looked > 5000 {
+                return false;
+            }
+            let Ok(kind) = e.file_type() else { continue };
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            if kind.is_file() && matches!(ext_of(&name).as_str(), "exe" | "dll" | "com" | "so" | "dylib" | "jar") {
+                return true;
+            }
+            if kind.is_dir() && depth < 3 {
+                todo.push((e.path(), depth + 1));
+            }
+        }
+    }
+    false
 }
 
 impl Inputs {
@@ -497,7 +524,7 @@ impl Inputs {
             used.extend(traces);
             apps
         });
-        Inputs { sys: rules.sys.clone(), apps, used, access, windows, now, hints: inv.startup_targets.iter().map(|(_, n)| AppRef { name: n.clone(), ..Default::default() }).chain(inv.startup_names.iter().map(|n| AppRef { name: n.clone(), ..Default::default() })).collect(), unread: inv.unread.clone(), facts: item_facts, exists: path_exists }
+        Inputs { sys: rules.sys.clone(), apps, used, access, windows, now, hints: inv.startup_targets.iter().map(|(_, n)| AppRef { name: n.clone(), ..Default::default() }).chain(inv.startup_names.iter().map(|n| AppRef { name: n.clone(), ..Default::default() })).collect(), unread: inv.unread.clone(), facts: item_facts, exists: app_is_at, measure: live::walk }
     }
 
     /// The names a leftover must not match, or why there can be no leftovers now: a list that
@@ -834,8 +861,11 @@ fn leftovers(t: &Tree, inp: &Inputs, classify: &dyn Fn(&Path, ItemMeta) -> Verdi
                 continue;
             }
             facts.created = (inp.facts)(&path).flatten();
+            // Measured as the last look will measure it, and judged on that.
+            let Some(w) = (inp.measure)(&path) else { continue };
+            facts = FolderFacts { size: w.size, newest: w.newest, unreadable: w.denied, keep: w.keep || facts.keep, ..facts };
             if let Ok(reason) = leftover_call(&facts, &bases, &apps, &inp.used, SEP, inp.now) {
-                found.push((Level::CheckFirst, reason, Candidate { path, size: n.size, is_dir: true, level: Level::CheckFirst, reason: String::new(), files: n.files, newest: facts.newest, node: Some(k), file: None }));
+                found.push((Level::CheckFirst, reason, Candidate { path, size: w.size, is_dir: true, level: Level::CheckFirst, reason: String::new(), files: w.files, newest: facts.newest, node: Some(k), file: None }));
             }
         }
     }
@@ -922,7 +952,9 @@ fn old_installers(t: &Tree, inp: &Inputs, classify: &dyn Fn(&Path, ItemMeta) -> 
         return Group::new(kind, GroupState::NotRead("Downloads and the Desktop are not inside the scanned folder".into()));
     }
     let apps = if inp.windows { inp.apps.as_ref().ok().map(|a| a.as_slice()) } else { None };
-    let note = unread_note(denied_under(t, &places));
+    let mut note = unread_note(denied_under(t, &places));
+    let mut pick = Picker::new(t, &inp.sys, &inp.used, inp.windows);
+    let mut in_programs = 0u64;
     let mut found = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for p in places {
@@ -936,6 +968,10 @@ fn old_installers(t: &Tree, inp: &Inputs, classify: &dyn Fn(&Path, ItemMeta) -> 
             if installer_call(t.file_name(f), f.modified(), inp.now, apps, &inp.exists).is_none() {
                 continue;
             }
+            if !pick.outside_programs(f) {
+                in_programs += 1;
+                continue;
+            }
             let path = t.file_path(f);
             let Some(created) = (inp.facts)(&path) else { continue };
             if let Some((level, reason)) = installer_call(t.file_name(f), f.modified().max(created), inp.now, apps, &inp.exists) {
@@ -945,6 +981,9 @@ fn old_installers(t: &Tree, inp: &Inputs, classify: &dyn Fn(&Path, ItemMeta) -> 
                 found.push((level, reason, Candidate { path, size: f.size, is_dir: false, level, reason: String::new(), files: 1, newest: f.modified(), node: None, file: Some(i) }));
             }
         }
+    }
+    if in_programs > 0 {
+        note = format!("Not looked at: files in program folders ({in_programs}){}{note}", if note.is_empty() { "" } else { ". " });
     }
     Group { note, ..Group::ready(kind, found, &inp.sys, classify) }
 }
@@ -1014,6 +1053,26 @@ pub fn from_tree(tree: &Tree, inp: &Inputs, classify: &dyn Fn(&Path, ItemMeta) -
         return vec![Group::new(GroupKind::Leftovers, none()), Group::new(GroupKind::OldInstallers, none()), Group::new(GroupKind::LargeUntouched, none())];
     }
     vec![leftovers(tree, inp, classify), old_installers(tree, inp, classify), large_untouched(tree, inp, classify)]
+}
+
+/// The inputs of this moment, running programs included (the last look, [`live::Keeper`]). When the
+/// programs cannot be listed there are no leftovers.
+pub fn inputs_now() -> Inputs {
+    let procs = crate::process::Enumerator::new().collect(1, None).map(|(rows, _)| rows.into_iter().map(|r| (r.pid, r.name, r.path)).collect());
+    inputs_with(procs, read_installed(), SystemTime::now(), &super::diskdelete::build_rules)
+}
+
+/// Running programs as (pid, name, path).
+type Programs = Vec<(u32, String, Option<String>)>;
+
+fn inputs_with(procs: Result<Programs, String>, entries: Result<Vec<UninstallEntry>, String>, now: SystemTime, rules: &dyn Fn(Programs) -> Rules) -> Inputs {
+    let (procs, failed) = match procs {
+        Ok(p) => (p, None),
+        Err(e) => (Vec::new(), Some(format!("running programs ({e})"))),
+    };
+    let mut rules = rules(procs);
+    rules.inv.unread.extend(failed);
+    Inputs::new(&rules, entries, AccessClock::Unknown, cfg!(windows), now)
 }
 
 /// What the Candidates view runs on its worker thread: the inputs from the delete rules and the

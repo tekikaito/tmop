@@ -274,6 +274,26 @@ impl Inventory {
         })
     }
 
+    /// Adds the image paths. A service whose configuration could not be read is looked up with
+    /// `registry` (its `ImagePath` value); without an answer there either, it is unread.
+    fn add_services(&mut self, svcs: Vec<super::drivers::Service>, registry: &dyn Fn(&str) -> Option<String>) {
+        let mut unread = 0u64;
+        for s in svcs {
+            let path = if s.unread { registry(&s.name).filter(|p| !p.trim().is_empty()) } else { Some(s.path.clone()) };
+            let Some(path) = path else {
+                unread += 1;
+                continue;
+            };
+            let p = super::drivers::normalize_image_path(&path);
+            if !path.is_empty() && Path::new(&p).is_absolute() {
+                self.service_images.push((norm_path_long(Path::new(&p)), if s.display.is_empty() { s.name } else { s.display }));
+            }
+        }
+        if unread > 0 {
+            self.unread.push(format!("the configuration of {unread} service{s} or driver{s}", s = if unread == 1 { "" } else { "s" }));
+        }
+    }
+
     /// Runs the readers; slow, call from a worker thread. `procs` are (pid, name, exe path) rows.
     pub fn build(procs: Vec<(u32, String, Option<String>)>) -> Inventory {
         let mut inv = Inventory::default();
@@ -287,14 +307,7 @@ impl Inventory {
         }
         let mut svcs = inv.take("drivers", super::drivers::read(super::drivers::Kind::Drivers));
         svcs.extend(inv.take("services", super::inventory::services()));
-        for s in svcs {
-            if !s.path.is_empty() {
-                let p = super::drivers::normalize_image_path(&s.path);
-                if Path::new(&p).is_absolute() {
-                    inv.service_images.push((norm_path_long(Path::new(&p)), if s.display.is_empty() { s.name } else { s.display }));
-                }
-            }
-        }
+        inv.add_services(svcs, &super::drivers::registry_image);
         if let Err(e) = super::inventory::startup_readable() {
             inv.unread.push(format!("startup entries ({e})"));
         }
@@ -853,9 +866,9 @@ fn run_with_log(targets: Vec<Target>, mode: Mode, log: Option<&Path>, rules: Opt
 fn act(t: &Target, mode: Mode, rules: Option<&Rules>, trasher: Option<&super::trash::Trasher>) -> Result<(), String> {
     #[cfg(windows)]
     if let Ok(md) = std::fs::symlink_metadata(verbatim(&t.path)) {
-        // A link to a folder is a folder here, as in the scan.
+        // A link is neither: only the link itself goes, and Clean up lists one to a folder as a file.
         let is_dir = std::os::windows::fs::MetadataExt::file_attributes(&md) & 0x10 != 0;
-        if is_dir != t.is_dir {
+        if !md.file_type().is_symlink() && is_dir != t.is_dir {
             return Err(format!("it is now a {} (changed since the scan); scan again", if is_dir { "folder" } else { "file" }));
         }
     }

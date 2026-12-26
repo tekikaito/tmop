@@ -353,6 +353,11 @@ fn tree(dirs: &[(&str, u32)], files: &[(u32, &str, u64, u64, Option<u64>)]) -> T
     Tree { root: root(), nodes, files: recs, names, extensions: vec![], method: ScanMethod::Walker }
 }
 
+/// A folder as walked: 20 MB in one file changed `days` ago.
+fn walked(days: u64) -> live::Walked {
+    live::Walked { size: 20 << 20, files: 1, newest: Some(ago(days)), denied: false, keep: false }
+}
+
 #[test]
 fn groups_from_a_made_up_tree() {
     // 0 scan, 1 ProgramData, 2 ProgramData\Gone Tool, 3 ProgramData\Example Studio,
@@ -384,7 +389,7 @@ fn groups_from_a_made_up_tree() {
         known: vec![(at(&["Users", "me", "Downloads"]), "Downloads"), (at(&["Users", "me", "Videos"]), "Videos"), (at(&["Users", "me", "Desktop"]), "Desktop")],
         ..Default::default()
     };
-    let inp = Inputs { sys, apps: Ok(vec![app("Example Studio", "Example", "2.0")]), used: vec![], access: AccessClock::Kept, windows: true, now: now(), hints: vec![], unread: vec![], facts: |_| Some(Some(ago(900))), exists: |_| true };
+    let inp = Inputs { sys, apps: Ok(vec![app("Example Studio", "Example", "2.0")]), used: vec![], access: AccessClock::Kept, windows: true, now: now(), hints: vec![], unread: vec![], facts: |_| Some(Some(ago(900))), exists: |_| true, measure: |_| Some(walked(900)) };
     let blocked = at(&["ProgramData", "Blocked Vendor"]);
     let classify = |p: &Path, _: ItemMeta| if norm_path(p) == blocked { Verdict::Blocked("protected".into()) } else { Verdict::Allowed };
     let groups = from_tree(&t, &inp, &classify);
@@ -401,6 +406,10 @@ fn groups_from_a_made_up_tree() {
     assert!(from_tree(&t, &links, &classify)[..2].iter().all(|g| g.items.is_empty()), "links and junctions are never offered");
     let undated = Inputs { facts: |_| Some(None), ..inp.clone() };
     assert!(from_tree(&t, &undated, &classify)[..2].iter().all(|g| g.items.iter().all(|c| c.level != Level::SafeToRemove && !c.is_dir)), "an unknown creation time is never safe");
+    // The walk of now decides, not the scan: changed, kept or unreadable since.
+    for w in [|_: &Path| Some(walked(3)), |_: &Path| Some(live::Walked { keep: true, ..walked(900) }), |_: &Path| Some(live::Walked { denied: true, ..walked(900) }), |_: &Path| None] {
+        assert!(from_tree(&t, &Inputs { measure: w, ..inp.clone() }, &classify)[0].items.is_empty());
+    }
     // A stale uninstall entry makes nothing safe.
     let stale = Inputs { exists: |_| false, ..inp.clone() };
     assert!(from_tree(&t, &stale, &classify)[1].items.iter().all(|c| c.level != Level::SafeToRemove));
@@ -898,7 +907,8 @@ fn broad_folders_are_never_one_apps() {
     for d in [r"c:\program files\tool", r"d:\tool", r"c:\users\me\appdata\local\programs\tool", r"c:\users\me\documents\tool"] {
         assert!(!broad_folder(d, &sys, '\\'), "{d}");
     }
-    let unix = SystemPaths { unix: crate::pro::diskdelete::unix::UnixPaths { homes: vec!["/home/me".into()], ..Default::default() }, ..Default::default() };
+    let unix = SystemPaths { unix: crate::pro::diskdelete::unix::UnixPaths { homes: vec!["/home/me".into()], mounts: vec!["/".into(), "/media/me/disk".into()], ..Default::default() }, ..Default::default() };
+    assert!(broad_folder("/media/me/disk", &unix, '/') && !broad_folder("/media/me/disk/tool", &unix, '/'), "one library at the top of a mounted drive hides no drive");
     assert!(["/", "/home", "/home/me", "/opt", "/usr/bin"].iter().all(|d| broad_folder(d, &unix, '/')) && !broad_folder("/opt/tool", &unix, '/'));
 }
 
@@ -962,6 +972,66 @@ fn program_files_and_folders_are_left_out() {
     assert_eq!(g.note, "Not looked at: programs and files in program folders (3)");
 }
 
+/// A program's `bin`, `lib`, `x64` ... folder makes the folder above it a program's too, unless
+/// that one is broad.
+#[test]
+fn the_folder_above_bin_is_the_programs() {
+    // 1 Portable, 2 bin, 3 data, 4 Downloads, 5 lib, 6 Tool, 7 Bin, 8 x64, 9 res, 10 Deep, 11 inner, 12 own
+    let dirs = [("scan", NO_PARENT), ("Portable", 0), ("bin", 1), ("data", 1), ("Downloads", 0), ("lib", 4), ("Tool", 0), ("Bin", 6), ("x64", 7), ("res", 6), ("Deep", 0), ("inner", 10), ("own", 4)];
+    let files = [(2, "app.exe", 1, 900, None), (5, "a.dll", 1, 900, None), (8, "t.exe", 1, 900, None), (11, "i.exe", 1, 900, None)];
+    let sys = SystemPaths { known: vec![(norm_path(&root().join("Downloads")), "Downloads")], ..Default::default() };
+    let v = program_folders(&tree(&dirs, &files), &sys);
+    let marked: Vec<usize> = (0..v.len()).filter(|&i| v[i]).collect();
+    assert_eq!(marked, vec![1, 2, 3, 5, 6, 7, 8, 9, 11]);
+}
+
+/// Archives and setup files inside a program or tool folder in Downloads belong to it.
+#[test]
+fn installers_in_program_folders_are_left_out() {
+    let dirs = [("scan", NO_PARENT), ("Downloads", 0), ("Tool", 1), ("node_modules", 1), ("plain", 1)];
+    let files = [
+        (1, "other-setup.exe", 5, 900, None), (1, "photos.zip", 4, 900, None), (1, "portable.exe", 1, 900, None),
+        (2, "tool.exe", 1, 900, None), (2, "assets.zip", 9, 900, None), (3, "p.tgz", 9, 900, None), (4, "old.zip", 3, 900, None),
+    ];
+    let t = tree(&dirs, &files);
+    let sys = SystemPaths { known: vec![(norm_path(&root().join("Downloads")), "Downloads")], ..Default::default() };
+    let inp = Inputs { facts: |_| Some(Some(ago(900))), ..Inputs::new(&Rules { sys, ..Default::default() }, Ok(vec![]), AccessClock::Kept, true, now()) };
+    let g = from_tree(&t, &inp, &|_, _| Verdict::Allowed).remove(1);
+    assert_eq!(g.items.iter().map(|c| c.path.file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(), vec!["other-setup.exe", "photos.zip", "old.zip"]);
+    assert_eq!(g.note, "Not looked at: files in program folders (2)");
+}
+
+/// An empty install folder, or one with only settings left, is no installed app (temporary folder).
+#[test]
+fn an_app_needs_a_program_on_disk() {
+    let d = scratch("present");
+    let dir = d.join("App");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let asks = Inputs::new(&Rules::default(), Ok(vec![]), AccessClock::Unknown, true, now()).exists;
+    assert!(!app_is_at(&dir) && !app_is_at(&d.join("none")) && !asks(&dir), "an empty folder, also as the view asks");
+    std::fs::write(dir.join("sub").join("settings.ini"), b"x").unwrap();
+    assert!(!app_is_at(&dir));
+    std::fs::write(dir.join("sub").join("app.exe"), b"x").unwrap();
+    assert!(app_is_at(&dir) && app_is_at(&dir.join("sub").join("app.exe")));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The last look's inventory has the programs that run now; when they cannot be listed there are
+/// no leftovers.
+#[test]
+fn running_programs_are_read_again() {
+    let exe = root().join("tool").join("t.exe").display().to_string();
+    let rules = |procs: Programs| {
+        let mut r = Rules::default();
+        r.inv.process_exes = procs.into_iter().map(|(pid, n, p)| (norm_path(Path::new(&p.unwrap())), pid, n)).collect();
+        r
+    };
+    let inp = inputs_with(Ok(vec![(7, "t".into(), Some(exe.clone()))]), Ok(vec![]), now(), &rules);
+    assert!(inp.used.iter().any(|u| u.path == norm_path(Path::new(&exe))) && inp.leftover_apps().is_ok());
+    let inp = inputs_with(Err("denied".into()), Ok(vec![]), now(), &rules);
+    assert!(inp.leftover_apps().unwrap_err().contains("running programs (denied)"));
+}
+
 #[test]
 fn the_large_list_says_when_it_stops() {
     let names: Vec<String> = (0..LARGE_LIMIT + 1).map(|i| format!("{i}.img")).collect();
@@ -1021,6 +1091,7 @@ mod live_tests {
     use super::super::live::*;
     use super::*;
     use crate::pro::trash::Room;
+    use std::time::Instant;
     use std::fs::{create_dir, remove_dir_all, write, File};
 
     fn inputs(base: &Path) -> Inputs {
@@ -1035,6 +1106,7 @@ mod live_tests {
             unread: vec![],
             facts: item_facts,
             exists: |_| true,
+            measure: walk,
         }
     }
 
@@ -1146,20 +1218,85 @@ mod live_tests {
         let look = LastLook { checks, guards: vec![DupGuard { item: dup(&files[0]), kept: dup(&files[3]) }] };
         let inp = || inputs(Path::new("x"));
         let endless = |_: &Path| Room::Unlimited;
-        let k = Keeper::new(&look, Asks { inputs: &inp, room: &endless });
+        let k = Keeper::new(&look, Asks { inputs: &inp, room: &endless, clock: &Instant::now });
         assert!(files[..3].iter().all(|p| k.skip(p).is_none()));
         assert!(k.skip(&files[3]).unwrap().contains("scan again"), "an item without a check stays");
         // Two fit, the third does not; the bin reports the old contents all the time.
         let room = |_: &Path| Room::Limited { drive: "x:".into(), limit: 10 + 2 * size + 1, used: 10 };
-        let k = Keeper::new(&look, Asks { inputs: &inp, room: &room });
+        let k = Keeper::new(&look, Asks { inputs: &inp, room: &room, clock: &Instant::now });
         assert_eq!([0, 1].map(|i| k.skip(&files[i])), [None, None]);
         assert!(k.skip(&files[2]).unwrap().contains("would not fit into the"));
-        let k = Keeper::new(&look, Asks { inputs: &inp, room: &|_| Room::Unknown("not readable".into()) });
+        let k = Keeper::new(&look, Asks { inputs: &inp, room: &|_| Room::Unknown("not readable".into()), clock: &Instant::now });
         assert!(k.skip(&files[0]).unwrap().contains("not readable"));
         // The kept copy went.
         std::fs::remove_file(&files[3]).unwrap();
-        let k = Keeper::new(&look, Asks { inputs: &inp, room: &endless });
+        let k = Keeper::new(&look, Asks { inputs: &inp, room: &endless, clock: &Instant::now });
         assert!(k.skip(&files[0]).unwrap().contains("gone") && k.skip(&files[1]).is_none());
+        let _ = remove_dir_all(&d);
+    }
+
+    /// Contents worth keeping and unreadable parts are looked at again, whatever the numbers say.
+    #[test]
+    fn a_folder_is_judged_again_on_its_contents() {
+        let d = scratch("live-again");
+        let p = d.join("Gone Tool");
+        create_dir(&p).unwrap();
+        aged(&p.join("a.dat"), LEFTOVER_MIN as usize + 4096);
+        let inp = Inputs { facts: |_| Some(Some(ago(900))), ..inputs(&d) };
+        let c = seen(&p, GroupKind::Leftovers, Level::CheckFirst);
+        assert_eq!(check(&c, &inp), Ok(()));
+        let dark = Inputs { measure: |p| walk(p).map(|w| Walked { denied: true, ..w }), ..inp.clone() };
+        assert!(check(&c, &dark).unwrap_err().contains("could not be read"));
+        std::fs::rename(p.join("a.dat"), p.join("slot1.dat")).unwrap();
+        assert!(check(&c, &inp).unwrap_err().contains("scan again"), "same size, time and count, but a save");
+        let _ = remove_dir_all(&d);
+    }
+
+    /// A folder with a hard-linked file: an administrator (MFT) scan counts the file once, a walk
+    /// may count it per name. Listed with the walk's numbers, it can go when unchanged.
+    #[test]
+    fn a_folder_with_hard_links_can_go() {
+        let d = scratch("live-links");
+        let p = d.join("Gone Tool");
+        create_dir(&p).unwrap();
+        aged(&p.join("a.dat"), LEFTOVER_MIN as usize + 4096);
+        std::fs::hard_link(p.join("a.dat"), p.join("b.dat")).unwrap();
+        // The scan's numbers as the MFT reader has them: one file.
+        let mut t = crate::pro::walker::scan_blocking(&d).as_ref().clone();
+        let i = t.nodes.iter().position(|n| n.name == "Gone Tool").unwrap();
+        t.nodes[i].files = 1;
+        t.nodes[i].size = 7 << 20;
+        let inp = Inputs { facts: |_| Some(Some(ago(900))), ..inputs(&d) };
+        let g = from_tree(&t, &inp, &|_, _| Verdict::Allowed).remove(0);
+        let checks = checks_for(&g, &p);
+        assert_eq!(checks.len(), 1, "{g:?}");
+        assert_eq!(check(&checks[0], &inp), Ok(()));
+        let _ = remove_dir_all(&d);
+    }
+
+    /// The inventory is read once and again when it is older than half a minute (a made-up clock).
+    #[test]
+    fn an_old_inventory_is_read_again() {
+        let d = scratch("live-clock");
+        let p = d.join("a.img");
+        aged(&p, 5000);
+        let look = LastLook { checks: vec![seen(&p, GroupKind::LargeUntouched, Level::CheckFirst)], guards: vec![] };
+        let (reads, late) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let start = Instant::now();
+        let inp = || {
+            reads.set(reads.get() + 1);
+            inputs(Path::new("x"))
+        };
+        let clock = || start + Duration::from_secs(late.get());
+        let k = Keeper::new(&look, Asks { inputs: &inp, room: &|_| Room::Unlimited, clock: &clock });
+        let got: Vec<i32> = [0, 29, 31, 40, 62]
+            .map(|s| {
+                late.set(s);
+                assert_eq!(k.skip(&p), None);
+                reads.get()
+            })
+            .to_vec();
+        assert_eq!(got, vec![1, 1, 2, 2, 3]);
         let _ = remove_dir_all(&d);
     }
 }
