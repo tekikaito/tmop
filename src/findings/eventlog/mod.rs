@@ -14,43 +14,64 @@
 //! - Only an event in the channel of a row of [`TABLE`], whose provider `Name` or
 //!   `EventSourceName` is the row's name exactly as Windows registers it (case ignored, nothing
 //!   else), and whose id is the row's, becomes an observation. Every row cites the Microsoft page
-//!   that documents it. Any other event is looked at and left out. An event of a System row found
-//!   in the Application log never matches: any program can write to Application under any source
-//!   name, so a row of System cannot be forged from there. (The Application rows can be: an app
-//!   crash there is what the log says, not more.)
+//!   that documents it. Any other event is left out, and an error or warning among them is
+//!   counted (`unjudged`), so the page can say how many it does not judge.
+//! - An event whose own `Channel` is not the one that was asked for is skipped and counted. This
+//!   matters because of who may write where: by Windows' default access lists any program of a
+//!   signed-in user can write to the Application log, under any source name, while such users can
+//!   only read the System log; services, administrators and backup operators can write there
+//!   (<https://learn.microsoft.com/en-us/windows/win32/wes/eventmanifestschema-channeltype-complextype>).
+//!   So a finding of an Application row is marked as one an ordinary program could have written
+//!   ([`Row::forgeable`]) and says "the Application log records"; one of a System row is not, which
+//!   does not mean that nothing could have forged it.
 //! - One unexpected restart is one finding, however many of its events Windows wrote
-//!   ([`restart_incidents`]): Kernel-Power 41, EventLog 6008 and BugCheck 1001, sorted by time,
-//!   form incidents; an event joins the open incident when it comes at most [`PAIR_WINDOW`] after
-//!   the incident's first event and the incident has no event with its id yet, otherwise it starts
-//!   a new incident. The incident is a blue screen when the 41 has a non-zero `BugcheckCode` or a
-//!   1001 belongs to it (Critical), the power button held when the 41 has a non-zero
-//!   `PowerButtonTimestamp` and no bug check code (Warning), else a restart without a known cause
-//!   (Error), as Microsoft's page on event 41 describes its three scenarios.
+//!   ([`restart_incidents`]): Kernel-Power 41, EventLog 6008 and BugCheck 1001.
+//!   1. Every 41 is an incident of its own.
+//!   2. A 6008 joins the 41 nearest in time, at most [`PAIR_WINDOW`] away, that has no 6008 yet;
+//!      otherwise it is an incident of its own.
+//!   3. A 1001 joins the nearest earlier 41 with the same stop code that has no 1001 yet, however
+//!      long ago; else such a 41 at most [`PAIR_WINDOW`] later.
+//!   4. Only a 1001 that no code can decide joins by time: one without a readable code joins the
+//!      nearest 41 that has a code; else, like one with a code, the nearest incident without a 41,
+//!      at most [`PAIR_WINDOW`] from the incident's first event. Otherwise it is an incident of its
+//!      own. A 1001 never joins a 41 with another code or with code 0: Windows recorded no blue
+//!      screen for that restart, so TMOP does not claim one.
+//!
+//!   The incident is a blue screen when its 41 has a `BugcheckCode` or it has a 1001 (Critical), the
+//!   power button held when the 41 has a non-zero `PowerButtonTimestamp` and no code (Warning), else
+//!   a restart without a known cause (Error), as Microsoft's page on event 41 describes its three
+//!   scenarios. Windows writes these events at the next start of the computer, so the time (the
+//!   41's, else the first event's) is that of the next start and is shown as such.
 //! - A finding's text says what the event proves: a count of events is "N times", never a count
 //!   of bad blocks or errors inside them. Disk numbers come from the event and can change between
 //!   restarts (a disk added or removed); a volume can appear under its drive letter and its device
 //!   name. Neither is resolved here. App names are grouped without regard to case.
 //! - Where a row says so, the event's level decides the severity (NTFS: a warning stays a
-//!   warning). A per-user service instance (its name ends in `_` and hexadecimal digits) is grouped
-//!   under its base name and shown as information when it stops unexpectedly.
+//!   warning). An instance of a per-user service Microsoft lists ([`PER_USER_SERVICES`], then `_`
+//!   and at least four hexadecimal digits) is grouped under its base name and shown as information
+//!   when it stops unexpectedly. Any other name is an ordinary service, also one that ends the
+//!   same way, and also the translated name of a per-user service on a Windows in another language.
 //! - The read is capped: [`DAYS`] days back and at most [`MAX_EVENTS`] events per channel, newest
 //!   first. A read that stopped at the cap says so (`capped`), so the page says "read in part".
-//! - A channel that cannot be opened (access denied, not there, no answer within
+//! - A channel that cannot be read at all (access denied, not there, no answer within
 //!   [`NEXT_TIMEOUT_MS`], any other error) is [`SourceState::NotReadable`] with the reason in plain
-//!   words, never an empty "no problems"; a read that fails part way is not readable as a whole.
+//!   words, never an empty "nothing found". A read that fails after some events, or that takes
+//!   longer than [`READ_LIMIT_MS`] in all, keeps what it read and is read in part, with the reason.
 //!   Linux and macOS have no Event Log: there the source is [`SourceState::NotAvailable`].
 //! - An event whose XML is not what Windows writes is skipped and counted, never a finding and
 //!   never a panic (rule 53): cut short, not well formed, too large, too deep, the root not
 //!   `Event`, no provider, id or time, a System field twice or not a number or date. System fields
 //!   count only at `Event/System`, so a copy inside `EventData` or `UserData` changes nothing. A
 //!   value longer than [`MAX_VALUE`] characters is cut, at most [`MAX_DATA`] values are kept, and
-//!   the computer name and user id in the event are never kept.
+//!   the computer name and user id in the event are never kept. An event of a row whose data
+//!   Windows could not write out (`ProcessingErrorData`), and a 41 without a readable
+//!   `BugcheckCode`, are skipped and counted too: they do not say what happened.
 
 pub mod xml;
 #[cfg(windows)]
 mod win;
 
-use super::{times, Observation, Rule, Severity, Source, SourceId, SourceReport, SourceState};
+use super::{clean, quoted, shorten, times, Observation, Rule, Severity, Source, SourceId, SourceReport, SourceState};
 use xml::Token;
 
 /// How many days back the read goes.
@@ -63,10 +84,12 @@ pub const MAX_VALUE: usize = 1024;
 pub const MAX_DATA: usize = 64;
 /// How long one `EvtNext` call may wait for the Event Log service, in milliseconds.
 pub const NEXT_TIMEOUT_MS: u32 = 10_000;
+/// How long the read of one channel may take in all, in milliseconds.
+pub const READ_LIMIT_MS: u64 = 60_000;
 /// Events fetched per call.
 pub const BATCH: usize = 64;
-/// How far after an unexpected restart's first event its other events may come, in seconds (the
-/// dump is written and reported after the restart, which takes minutes on a large machine).
+/// How far from an unexpected restart's first event its other events may be, in seconds, when no
+/// stop code pairs them.
 pub const PAIR_WINDOW: i64 = 30 * 60;
 /// The numbered rule in TESTING.md.
 const RULE: u32 = 58;
@@ -120,6 +143,8 @@ pub struct Event {
     pub channel: String,
     /// `EventData/Data` (or `UserData` leaves): the name where it has one, and the value.
     pub data: Vec<(Option<String>, String)>,
+    /// Windows could not write out the event's data (`ProcessingErrorData`).
+    pub data_failed: bool,
 }
 
 impl Event {
@@ -174,6 +199,7 @@ pub fn decode(text: &str) -> Result<Event, DecodeError> {
     // A System field being read: its name and its text so far (a comment may split it).
     let mut field: Option<(&str, String)> = None;
     let mut data: Vec<(Option<String>, String)> = Vec::new();
+    let mut data_failed = false;
     let mut item: Option<Item> = None;
     let mark = |seen: &mut Vec<&'static str>, f: &'static str| -> Result<(), DecodeError> {
         if seen.contains(&f) {
@@ -212,6 +238,7 @@ pub fn decode(text: &str) -> Result<Event, DecodeError> {
                         }
                     }
                 }
+                data_failed |= path == ["Event"] && name == "ProcessingErrorData";
                 let in_user_data = path.len() >= 2 && path[..2] == ["Event", "UserData"];
                 if path == ["Event", "EventData"] {
                     if name == "Data" {
@@ -275,7 +302,7 @@ pub fn decode(text: &str) -> Result<Event, DecodeError> {
             }
         }
     }
-    Ok(Event { provider: provider.ok_or(DecodeError::NoProvider)?, source_name, id: id.ok_or(DecodeError::NoId)?, level, time: time.ok_or(DecodeError::NoTime)?, record, channel, data })
+    Ok(Event { provider: provider.ok_or(DecodeError::NoProvider)?, source_name, id: id.ok_or(DecodeError::NoId)?, level, time: time.ok_or(DecodeError::NoTime)?, record, channel, data, data_failed })
 }
 
 fn push_data(data: &mut Vec<(Option<String>, String)>, name: Option<String>, value: String) {
@@ -284,12 +311,9 @@ fn push_data(data: &mut Vec<(Option<String>, String)>, name: Option<String>, val
     }
 }
 
-/// `s` cut to [`MAX_VALUE`] characters, with "…" where it was cut.
+/// `s` cut to [`MAX_VALUE`] characters, with "\u{2026}" where it was cut.
 fn cap(s: &str) -> String {
-    match s.char_indices().nth(MAX_VALUE) {
-        Some((i, _)) => format!("{}\u{2026}", &s[..i]),
-        None => s.to_string(),
-    }
+    shorten(s, MAX_VALUE)
 }
 
 /// `YYYY-MM-DDTHH:MM:SS[.fraction]Z` (the form of `TimeCreated/@SystemTime`) as seconds since 1970
@@ -339,9 +363,21 @@ fn or_a<'a>(s: &'a str, fallback: &'a str) -> &'a str {
     }
 }
 
+/// A name from the event's data in quotes ([`quoted`]), or `fallback` without one.
+fn name_or(s: &str, fallback: &str) -> String {
+    if s.is_empty() {
+        fallback.to_string()
+    } else {
+        quoted(s)
+    }
+}
+
 macro_rules! rule {
     ($name:ident, $id:literal, $sev:expr, $describe:expr) => {
-        pub static $name: Rule = Rule { id: $id, testing_rule: RULE, severity: $sev, describe: $describe };
+        rule!($name, $id, $sev, $describe, false);
+    };
+    ($name:ident, $id:literal, $sev:expr, $describe:expr, $next_start:expr) => {
+        pub static $name: Rule = Rule { id: $id, testing_rule: RULE, severity: $sev, at_next_start: $next_start, describe: $describe };
     };
 }
 
@@ -364,24 +400,24 @@ fn restart_text(s: &str, n: u32) -> String {
 
 fn service_crash_text(s: &str, n: u32) -> String {
     match s.strip_suffix(PER_USER) {
-        Some(base) => format!("An instance of the per-user service \u{201c}{}\u{201d} stopped unexpectedly {}", or_a(base, "?"), times(n)),
-        None => format!("The service \u{201c}{}\u{201d} stopped unexpectedly {}", or_a(s, "?"), times(n)),
+        Some(base) => format!("An instance of the per-user service {} stopped unexpectedly {}", quoted(base), times(n)),
+        None => format!("The service {} stopped unexpectedly {}", name_or(s, "without a name"), times(n)),
     }
 }
 
-rule!(UNEXPECTED_RESTART, "F-unexpected-restart", Severity::Error, restart_text);
+rule!(UNEXPECTED_RESTART, "F-unexpected-restart", Severity::Error, restart_text, true);
 rule!(DISK_BAD_BLOCK, "F-disk-bad-block", Severity::Error, |s, n| format!("{} reported a bad block {}", or_a(s, "A disk"), times(n)));
 rule!(DISK_CONTROLLER, "F-disk-controller-error", Severity::Error, |s, n| format!("The driver of {} detected a controller error {}", or_a(s, "a disk"), times(n)));
 rule!(DISK_PAGING, "F-disk-paging-error", Severity::Warning, |s, n| format!("An error was detected on {} during a paging operation {}", or_a(s, "a disk"), times(n)));
 rule!(DISK_RETRIED, "F-disk-io-retried", Severity::Warning, |s, n| format!("A request to {} failed and was retried {}", or_a(s, "a disk"), times(n)));
 rule!(DISK_REMOVED, "F-disk-surprise-removed", Severity::Warning, |s, n| format!("{} was removed unexpectedly {}", or_a(s, "A disk"), times(n)));
-rule!(FILE_SYSTEM, "F-file-system-error", Severity::Error, |s, n| format!("NTFS reported a problem with {} {}", or_a(s, "a volume"), times(n)));
+rule!(FILE_SYSTEM, "F-file-system-error", Severity::Error, |s, n| format!("NTFS reported a problem with {} {}", name_or(s, "a volume"), times(n)));
 rule!(HARDWARE_ERROR, "F-hardware-error", Severity::Error, |_, n| format!("Windows logged a hardware error {}", times(n)));
 rule!(HARDWARE_CORRECTED, "F-hardware-corrected", Severity::Warning, |_, n| format!("Windows logged a corrected hardware error {}", times(n)));
-rule!(APP_CRASH, "F-app-crash", Severity::Warning, |s, n| format!("{} crashed {}", or_a(s, "An app"), times(n)));
+rule!(APP_CRASH, "F-app-crash", Severity::Warning, |s, n| format!("The Application log records a crash of {} {}", name_or(s, "an unnamed app"), times(n)));
 rule!(SERVICE_CRASH, "F-service-crash", Severity::Warning, service_crash_text);
-rule!(SERVICE_START, "F-service-start-failed", Severity::Error, |s, n| format!("The service \u{201c}{}\u{201d} failed to start or hung while starting {}", or_a(s, "?"), times(n)));
-rule!(SERVICE_FAILED, "F-service-failed", Severity::Error, |s, n| format!("The service \u{201c}{}\u{201d} stopped with an error {}", or_a(s, "?"), times(n)));
+rule!(SERVICE_START, "F-service-start-failed", Severity::Error, |s, n| format!("The service {} failed to start or hung while starting {}", name_or(s, "without a name"), times(n)));
+rule!(SERVICE_FAILED, "F-service-failed", Severity::Error, |s, n| format!("The service {} stopped with an error {}", name_or(s, "without a name"), times(n)));
 
 /// A part of an unexpected restart ([`restart_incidents`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -430,6 +466,14 @@ pub struct Row {
     pub subject: Subject,
     /// The event's level decides the severity.
     pub by_level: bool,
+}
+
+impl Row {
+    /// Whether an ordinary desktop program could have written an event of this row: by default a
+    /// signed-in user may write to the Application log and only read the System log (rule 58).
+    pub fn forgeable(&self) -> bool {
+        self.channel == Channel::Application
+    }
 }
 
 const fn row(channel: Channel, provider: &'static str, ids: &'static [u32], pick: Pick, subject: Subject) -> Row {
@@ -550,26 +594,65 @@ pub fn observe(e: &Event) -> Option<Observation> {
         // A critical event of a rule that is less than critical is raised to it.
         (e.level == Some(1) && rule.severity < Severity::Critical).then_some(Severity::Critical)
     };
-    Some(Observation { rule, subject, time: e.time, data: event_data(e, ""), severity })
+    Some(Observation { rule, subject, time: e.time, data: event_data(e, ""), severity, forgeable: row.forgeable() })
 }
 
-/// The subject of an event for a row's [`Subject`].
+/// The subject of an event for a row's [`Subject`], on one line and without invisible characters.
 pub fn subject(kind: Subject, e: &Event) -> String {
     match kind {
         Subject::None => String::new(),
         Subject::Disk => e.data.iter().find_map(|(_, v)| disk_number(v)).map(|n| format!("Disk {n}")).unwrap_or_default(),
-        Subject::Volume => e.named("DriveName").map(str::trim).filter(|v| !v.is_empty()).map(str::to_string).or_else(|| e.data.iter().map(|(_, v)| v.trim()).find(|v| is_drive(v) || v.to_ascii_lowercase().starts_with("\\device\\harddiskvolume")).map(str::to_string)).unwrap_or_default(),
+        Subject::Volume => e.named("DriveName").map(clean).filter(|v| !v.is_empty()).or_else(|| e.data.iter().map(|(_, v)| v.trim()).find(|v| is_drive(v) || v.to_ascii_lowercase().starts_with("\\device\\harddiskvolume")).map(clean)).unwrap_or_default(),
         // File names on Windows do not differ by case: "Tool.exe" and "tool.exe" are one app.
-        Subject::App => e.value("AppName", 0).map(|v| file_name(v.trim()).to_lowercase()).unwrap_or_default(),
-        Subject::Service => e.value("param1", 0).map(|v| per_user_base(v.trim()).map_or_else(|| v.trim().to_string(), |b| format!("{b}{PER_USER}"))).unwrap_or_default(),
+        Subject::App => e.value("AppName", 0).map(|v| clean(file_name(v)).to_lowercase()).unwrap_or_default(),
+        Subject::Service => {
+            let name = e.value("param1", 0).map(clean).unwrap_or_default();
+            match per_user_base(&name) {
+                Some(b) => format!("{b}{PER_USER}"),
+                // The words that mark a per-user service are TMOP's, not a name's.
+                None => name.strip_suffix(PER_USER).map(str::to_string).unwrap_or(name),
+            }
+        }
     }
 }
 
-/// The base name of a per-user service instance ("Sync Host_1a2b3c" -> "Sync Host"): a name that
-/// ends in `_` and at least four hexadecimal digits.
+/// The per-user services Microsoft lists, by display name and service name:
+/// https://learn.microsoft.com/en-us/windows/application-management/per-user-services-in-windows
+/// ("The display name and the service name for all per-user services include the same LUID suffix",
+/// as in "Contact Data_443f50"; "When the user signs out, these services are stopped and deleted").
+pub const PER_USER_SERVICES: [(&str, &str); 24] = [
+    ("Agent Activation Runtime", "AarSvc"),
+    ("Bluetooth User Support Service", "BluetoothUserService"),
+    ("OneCore Capture Service", "CaptureService"),
+    ("Clipboard User Service", "cbdhsvc"),
+    ("Cloud Backup and Restore Service", "CloudBackupRestoreSvc"),
+    ("Connected Devices Platform User Service", "CDPUserSvc"),
+    ("Consent UX User Service", "ConsentUxUserSvc"),
+    ("Contact Data", "PimIndexMaintenanceSvc"),
+    ("Credential Enrollment Manager", "CredentialEnrollmentManagerUserSvc"),
+    ("Device Association Broker", "DeviceAssociationBrokerSvc"),
+    ("Device Picker", "DevicePickerUserSvc"),
+    ("Devices Flow", "DevicesFlowUserSvc"),
+    ("Game DVR and Broadcast User Service", "BcastDVRUserService"),
+    ("Messaging Service", "MessagingService"),
+    ("Now Playing Session Manager", "NPSMSvc"),
+    ("Plan 9 Redirector Service", "P9RdrService"),
+    ("Pen Service", "PenService"),
+    ("Print Workflow", "PrintWorkflowUserSvc"),
+    ("Sync Host", "OneSyncSvc"),
+    ("UDK User Service", "UdkUserSvc"),
+    ("User Data Access", "UserDataSvc"),
+    ("User Data Storage", "UnistoreSvc"),
+    ("Web Threat Defense User Service", "webthreatdefusersvc"),
+    ("Windows Push Notifications User Service", "WpnUserService"),
+];
+
+/// The base name of an instance of a listed per-user service ("Sync Host_1a2b3c" -> "Sync Host"):
+/// a name of [`PER_USER_SERVICES`] (case ignored), `_` and four to sixteen hexadecimal digits.
 pub fn per_user_base(name: &str) -> Option<&str> {
     let (base, suffix) = name.rsplit_once('_')?;
-    (suffix.len() >= 4 && suffix.bytes().all(|b| b.is_ascii_hexdigit()) && !base.trim().is_empty()).then_some(base)
+    let listed = PER_USER_SERVICES.iter().any(|(d, s)| base.eq_ignore_ascii_case(d) || base.eq_ignore_ascii_case(s));
+    (listed && (4..=16).contains(&suffix.len()) && suffix.bytes().all(|b| b.is_ascii_hexdigit())).then_some(base)
 }
 
 /// N of the first `HarddiskN` in `v` (not `HarddiskVolumeN`).
@@ -605,13 +688,48 @@ fn file_name(v: &str) -> &str {
     v.rsplit(['\\', '/']).next().unwrap_or(v)
 }
 
-/// A number in an event's data; anything that is not one is 0.
-fn number(v: Option<&str>) -> u64 {
-    v.and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+/// A decimal number of a 41's data (`Err` when it is there but is no number).
+fn number(v: Option<&str>) -> Result<Option<u64>, DecodeError> {
+    v.map(|v| v.trim().parse().map_err(|_| DecodeError::BadField)).transpose()
 }
 
-/// One finding per unexpected restart (rule 58): the events of [`RestartPart`]s, paired by
-/// [`PAIR_WINDOW`] as the rule says.
+/// Whether a matched event says what its row needs (rule 58): Windows wrote out its data, and a 41
+/// has a readable stop code and power button time.
+fn judgeable(e: &Event, row: &Row) -> bool {
+    !e.data_failed
+        && match row.pick {
+            Pick::Restart(RestartPart::Unclean) => matches!(number(e.named("BugcheckCode")), Ok(Some(_))) && number(e.named("PowerButtonTimestamp")).is_ok(),
+            _ => true,
+        }
+}
+
+/// The events of one restart, in the order they were put together.
+struct Incident<'a> {
+    parts: Vec<(&'a Event, RestartPart)>,
+}
+
+impl<'a> Incident<'a> {
+    fn part(&self, p: RestartPart) -> Option<&'a Event> {
+        self.parts.iter().find(|(_, q)| *q == p).map(|(e, _)| *e)
+    }
+
+    /// The incident's first event: the one the window is measured from.
+    fn start(&self) -> i64 {
+        self.parts[0].0.time
+    }
+
+    /// The stop code of its 41: `None` without a 41, 0 when Windows recorded none.
+    fn code41(&self) -> Option<u64> {
+        self.part(RestartPart::Unclean).map(|e| number(e.named("BugcheckCode")).ok().flatten().unwrap_or(0))
+    }
+}
+
+/// The stop code of a 1001.
+fn code1001(e: &Event) -> Option<u64> {
+    e.value("param1", 0).and_then(stop_code_hex)
+}
+
+/// One observation per unexpected restart, its events paired as rule 58 says.
 pub fn restart_incidents(events: &[&Event]) -> Vec<Observation> {
     let mut parts: Vec<(&Event, RestartPart)> = events
         .iter()
@@ -622,27 +740,47 @@ pub fn restart_incidents(events: &[&Event]) -> Vec<Observation> {
         .collect();
     // A total order, so the incidents do not depend on the order the events came in.
     parts.sort_by(|(a, _), (b, _)| a.time.cmp(&b.time).then(a.id.cmp(&b.id)).then(a.record.cmp(&b.record)).then_with(|| a.data.cmp(&b.data)));
-    let mut incidents: Vec<Vec<(&Event, RestartPart)>> = Vec::new();
-    for (e, p) in parts {
-        match incidents.last_mut() {
-            Some(open) if e.time - open[0].0.time <= PAIR_WINDOW && !open.iter().any(|(_, q)| *q == p) => open.push((e, p)),
-            _ => incidents.push(vec![(e, p)]),
+    let of = |p: RestartPart| parts.iter().filter(move |(_, q)| *q == p).map(|(e, _)| *e);
+    let mut incidents: Vec<Incident> = of(RestartPart::Unclean).map(|e| Incident { parts: vec![(e, RestartPart::Unclean)] }).collect();
+
+    // The nearest incident in time (the earlier of two as near) that `fits`.
+    fn nearest(incidents: &[Incident], t: i64, fits: impl Fn(&Incident) -> bool) -> Option<usize> {
+        (0..incidents.len()).filter(|i| fits(&incidents[*i])).min_by_key(|i| (t.abs_diff(incidents[*i].start()), incidents[*i].start()))
+    }
+    let in_window = |i: &Incident, t: i64| t.abs_diff(i.start()) <= PAIR_WINDOW as u64;
+
+    for e in of(RestartPart::Shutdown) {
+        match nearest(&incidents, e.time, |i| i.code41().is_some() && i.part(RestartPart::Shutdown).is_none() && in_window(i, e.time)) {
+            Some(i) => incidents[i].parts.push((e, RestartPart::Shutdown)),
+            None => incidents.push(Incident { parts: vec![(e, RestartPart::Shutdown)] }),
         }
     }
-    incidents.iter().map(|inc| incident(inc)).collect()
+    // Those with a code first, so one without cannot take the place of one that belongs there.
+    let code_of = |e: &Event| code1001(e).filter(|c| *c != 0);
+    for e in of(RestartPart::BugCheck).filter(|e| code_of(e).is_some()).chain(of(RestartPart::BugCheck).filter(|e| code_of(e).is_none())) {
+        let code = code_of(e);
+        let free = |i: &Incident| i.part(RestartPart::BugCheck).is_none();
+        let same_code = |i: &Incident| free(i) && code.is_some() && i.code41() == code;
+        let to = nearest(&incidents, e.time, |i| same_code(i) && i.start() <= e.time)
+            .or_else(|| nearest(&incidents, e.time, |i| same_code(i) && in_window(i, e.time)))
+            .or_else(|| nearest(&incidents, e.time, |i| free(i) && code.is_none() && i.code41().is_some_and(|c| c != 0) && in_window(i, e.time)))
+            .or_else(|| nearest(&incidents, e.time, |i| free(i) && i.code41().is_none() && in_window(i, e.time)));
+        match to {
+            Some(i) => incidents[i].parts.push((e, RestartPart::BugCheck)),
+            None => incidents.push(Incident { parts: vec![(e, RestartPart::BugCheck)] }),
+        }
+    }
+    incidents.iter().map(incident).collect()
 }
 
 /// The observation of one incident.
-fn incident(inc: &[(&Event, RestartPart)]) -> Observation {
-    let part = |p: RestartPart| inc.iter().find(|(_, q)| *q == p).map(|(e, _)| *e);
-    let unclean = part(RestartPart::Unclean);
-    let bugcheck = part(RestartPart::BugCheck);
-    let code41 = number(unclean.and_then(|e| e.named("BugcheckCode")));
-    let power = number(unclean.and_then(|e| e.named("PowerButtonTimestamp")));
-    let code1001 = bugcheck.and_then(|e| e.value("param1", 0)).and_then(stop_code_hex);
-    let code = code1001.or((code41 != 0).then_some(code41));
-    let (subject, severity) = if bugcheck.is_some() || code41 != 0 {
-        let s = match code {
+fn incident(inc: &Incident) -> Observation {
+    let bugcheck = inc.part(RestartPart::BugCheck);
+    let code41 = inc.code41().filter(|c| *c != 0);
+    let power = inc.part(RestartPart::Unclean).and_then(|e| number(e.named("PowerButtonTimestamp")).ok().flatten()).unwrap_or(0);
+    let (subject, severity) = if bugcheck.is_some() || code41.is_some() {
+        // Where both have a code it is the same one: that is what paired them.
+        let s = match bugcheck.and_then(code1001).or(code41) {
             Some(c) => format!("{BLUE_SCREEN} (stop code 0x{c:08x})"),
             None => BLUE_SCREEN.to_string(),
         };
@@ -652,9 +790,9 @@ fn incident(inc: &[(&Event, RestartPart)]) -> Observation {
     } else {
         (String::new(), Severity::Error)
     };
-    let time = unclean.map_or(inc[0].0.time, |e| e.time);
-    let data = inc.iter().flat_map(|(e, _)| event_data(e, &format!("{}.", e.id))).collect();
-    Observation { rule: &UNEXPECTED_RESTART, subject, time, data, severity: Some(severity) }
+    let data = inc.parts.iter().flat_map(|(e, _)| event_data(e, &format!("{}.", e.id))).collect();
+    let forgeable = inc.parts.iter().any(|(e, _)| row_for(e).is_some_and(Row::forgeable));
+    Observation { rule: &UNEXPECTED_RESTART, subject, time: inc.start(), data, severity: Some(severity), forgeable }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -670,6 +808,17 @@ pub struct Raw {
     pub unrendered: u32,
     /// The read stopped at [`MAX_EVENTS`] with more events left.
     pub capped: bool,
+    /// The read ended early after some events, which are kept.
+    pub stopped: Option<Stop>,
+}
+
+/// Why a read ended early.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// The call failed.
+    Error(ReadError),
+    /// The read took longer than [`READ_LIMIT_MS`]; how many events had been read.
+    TimeLimit { after: u32 },
 }
 
 /// The failure of a channel's read: the Windows error code, and how many events had been read.
@@ -688,20 +837,33 @@ pub enum Batch {
     End,
 }
 
-/// The system call, one batch at a time: `Err` is a Windows error code.
+/// The system call, one batch at a time, and its clock.
 pub trait Fetch {
-    fn next(&mut self, want: usize) -> Result<Batch, u32>;
+    /// Up to `want` events, waiting at most `timeout_ms`; `Err` is a Windows error code.
+    fn next(&mut self, want: usize, timeout_ms: u32) -> Result<Batch, u32>;
+    /// Milliseconds since the read began.
+    fn elapsed_ms(&self) -> u64;
 }
 
-/// Reads at most `max` events (rule 58): stops at the end, at the cap (then `capped` only when an
-/// event is left), or at an error, which fails the whole read with how many events came before.
+/// Reads at most `max` events (rule 58): stops at the end, at the cap (then `capped` unless the
+/// end is certain), at an error or at [`READ_LIMIT_MS`]. What was read before an error or the time
+/// limit is kept; an error before the first event fails the read.
 pub fn read_loop(f: &mut dyn Fetch, max: u32) -> Result<Raw, ReadError> {
-    let mut raw = Raw { events: Vec::new(), unrendered: 0, capped: false };
+    let mut raw = Raw { events: Vec::new(), unrendered: 0, capped: false, stopped: None };
     let mut seen: u32 = 0;
     loop {
+        let left = READ_LIMIT_MS.saturating_sub(f.elapsed_ms());
+        if left == 0 {
+            if seen == 0 {
+                return Err(ReadError { code: ERROR_TIMEOUT, after: 0 });
+            }
+            raw.stopped = Some(Stop::TimeLimit { after: seen });
+            return Ok(raw);
+        }
+        let timeout = NEXT_TIMEOUT_MS.min(u32::try_from(left).unwrap_or(u32::MAX));
         if seen >= max {
-            // One more look: only an event that is left makes the read capped.
-            raw.capped = match f.next(1) {
+            // One more look: only a certain end makes the read complete.
+            raw.capped = match f.next(1, timeout) {
                 Ok(Batch::Events(v)) => !v.is_empty(),
                 Ok(Batch::End) => false,
                 Err(_) => true,
@@ -709,8 +871,12 @@ pub fn read_loop(f: &mut dyn Fetch, max: u32) -> Result<Raw, ReadError> {
             return Ok(raw);
         }
         let want = BATCH.min((max - seen) as usize);
-        match f.next(want) {
-            Err(code) => return Err(ReadError { code, after: seen }),
+        match f.next(want, timeout) {
+            Err(code) if seen == 0 => return Err(ReadError { code, after: 0 }),
+            Err(code) => {
+                raw.stopped = Some(Stop::Error(ReadError { code, after: seen }));
+                return Ok(raw);
+            }
             Ok(Batch::End) => return Ok(raw),
             Ok(Batch::Events(v)) if v.is_empty() => return Ok(raw),
             Ok(Batch::Events(v)) => {
@@ -745,9 +911,17 @@ pub fn reason(e: ReadError) -> String {
         c => format!("Windows error {c}"),
     };
     if e.after > 0 {
-        format!("{what}, after {} had been read", super::counted(u64::from(e.after), "event", "events"))
+        format!("{what}, after {} had been read", super::counted(u64::from(e.after), "record", "records"))
     } else {
         what
+    }
+}
+
+/// Why a read ended early, in plain words.
+pub fn stop_reason(s: Stop) -> String {
+    match s {
+        Stop::Error(e) => reason(e),
+        Stop::TimeLimit { after } => format!("stopped after {} seconds, when {} had been read", READ_LIMIT_MS / 1000, super::counted(u64::from(after), "record", "records")),
     }
 }
 
@@ -761,18 +935,25 @@ pub fn report(channel: Channel, raw: Result<Raw, ReadError>, now: i64, days: u32
     let oldest = now - i64::from(days) * 86_400;
     let mut events = Vec::new();
     let mut skipped = raw.unrendered;
+    let mut unjudged: u32 = 0;
     for x in &raw.events {
         match decode(x) {
+            Ok(e) if !e.channel.eq_ignore_ascii_case(channel.path()) => skipped = skipped.saturating_add(1),
             // The query filtered by time already; an event older than the range is left out here too.
-            Ok(e) if e.time >= oldest => events.push(e),
-            Ok(_) => {}
+            Ok(e) if e.time < oldest => {}
+            Ok(e) => match row_for(&e) {
+                Some(row) if judgeable(&e, row) => events.push(e),
+                Some(_) => skipped = skipped.saturating_add(1),
+                None if matches!(e.level, Some(1..=3)) => unjudged = unjudged.saturating_add(1),
+                None => {}
+            },
             Err(_) => skipped = skipped.saturating_add(1),
         }
     }
     let mut observations: Vec<Observation> = events.iter().filter_map(observe).collect();
     observations.extend(restart_incidents(&events.iter().collect::<Vec<_>>()));
     let examined = u32::try_from(raw.events.len()).unwrap_or(u32::MAX).saturating_add(raw.unrendered);
-    SourceReport { source, state: SourceState::Readable, observations, examined, skipped, capped: raw.capped, days }
+    SourceReport { source, state: SourceState::Readable, observations, examined, skipped, capped: raw.capped, unjudged, stopped: raw.stopped.map(stop_reason), days }
 }
 
 /// One channel of the Event Log as a [`Source`].

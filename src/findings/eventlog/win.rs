@@ -2,7 +2,8 @@
 //! rendered as XML, a batch at a time behind [`super::Fetch`]. Nothing here decides anything:
 //! [`super::read_loop`] keeps to the cap and [`super::report`] decides the rest (#244).
 
-use super::{xml::MAX_INPUT, Batch, Fetch, Raw, ReadError, BATCH, NEXT_TIMEOUT_MS};
+use super::{xml::MAX_INPUT, Batch, Fetch, Raw, ReadError, BATCH};
+use std::time::Instant;
 use windows::core::HSTRING;
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS};
 use windows::Win32::System::EventLog::{EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection, EvtRender, EvtRenderEventXml, EVT_HANDLE};
@@ -34,16 +35,17 @@ fn code(e: &windows::core::Error) -> u32 {
 struct Query {
     results: Handle,
     buf: Vec<u16>,
+    began: Instant,
 }
 
 impl Fetch for Query {
-    fn next(&mut self, want: usize) -> Result<Batch, u32> {
+    fn next(&mut self, want: usize, timeout_ms: u32) -> Result<Batch, u32> {
         let want = want.clamp(1, BATCH);
         let mut handles = [0isize; BATCH];
         let mut returned = 0u32;
         // SAFETY: `handles` has room for `want` handles; each returned one is closed below. The
-        // call waits at most NEXT_TIMEOUT_MS and then fails with ERROR_TIMEOUT.
-        if let Err(e) = unsafe { EvtNext(self.results.0, &mut handles[..want], NEXT_TIMEOUT_MS, 0, &mut returned) } {
+        // call waits at most `timeout_ms` and then fails with ERROR_TIMEOUT.
+        if let Err(e) = unsafe { EvtNext(self.results.0, &mut handles[..want], timeout_ms, 0, &mut returned) } {
             let c = code(&e);
             return if c == ERROR_NO_MORE_ITEMS.0 { Ok(Batch::End) } else { Err(c) };
         }
@@ -51,10 +53,15 @@ impl Fetch for Query {
         let owned: Vec<Handle> = handles[..got].iter().map(|h| Handle(EVT_HANDLE(*h))).collect();
         Ok(Batch::Events(owned.iter().map(|h| render(h.0, &mut self.buf)).collect()))
     }
+
+    fn elapsed_ms(&self) -> u64 {
+        u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
 }
 
 /// Reads at most `max` events of the channel at `path` matching `query`, newest first.
 pub fn read(path: &str, query: &str, max: u32) -> Result<Raw, ReadError> {
+    let began = Instant::now();
     let path = HSTRING::from(path);
     let q = HSTRING::from(query);
     // SAFETY: both strings outlive the call; the returned handle is owned by `Handle`.
@@ -62,7 +69,7 @@ pub fn read(path: &str, query: &str, max: u32) -> Result<Raw, ReadError> {
         Ok(h) => Handle(h),
         Err(e) => return Err(ReadError { code: code(&e), after: 0 }),
     };
-    super::read_loop(&mut Query { results, buf: vec![0; 8 * 1024] }, max)
+    super::read_loop(&mut Query { results, buf: vec![0; 8 * 1024], began }, max)
 }
 
 /// The event's XML, or `None` when it cannot be rendered or is larger than the decoder takes.
@@ -101,9 +108,9 @@ mod tests {
     fn the_live_read_reads_both_channels_and_every_event_decodes() {
         for ch in Channel::ALL {
             let raw = read(ch.path(), &query(1), 50).unwrap_or_else(|e| panic!("{} could not be read: {}", ch.path(), super::super::reason(e)));
-            assert!(raw.events.len() <= 50);
-            let bad = raw.events.iter().filter(|x| decode(x).is_err()).count();
-            assert_eq!(bad, 0, "{bad} of the live events of {} did not decode", ch.path());
+            assert!(raw.events.len() <= 50 && raw.stopped.is_none());
+            let bad = raw.events.iter().filter(|x| !decode(x).is_ok_and(|e| e.channel == ch.path())).count();
+            assert_eq!(bad, 0, "{bad} of the live events of {} did not decode or name another channel", ch.path());
         }
     }
 

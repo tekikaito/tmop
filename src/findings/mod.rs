@@ -12,9 +12,11 @@
 //!
 //! - A source that was not read says so: its state is [`SourceState::NotReadable`] with the reason,
 //!   or [`SourceState::NotAvailable`] where the system has no such source. Such a source has no
-//!   findings. A source that was read but stopped at its limit or could not decode some records
-//!   was read only in part ([`SourceStatus::complete`]). No part of TMOP says "no problems" or
-//!   "none found" unless every source was read completely ([`Report::complete`],
+//!   findings. A source that stopped at its limit, stopped early ([`SourceStatus::stopped`]) or
+//!   could not decode some records was read only in part ([`SourceStatus::complete`]). A source
+//!   also counts the errors and warnings no rule of TMOP judges ([`SourceStatus::unjudged`]).
+//!   TMOP never says "no problems": with nothing found it says "none of the problems TMOP looks
+//!   for", and only when every source was read completely ([`Report::complete`],
 //!   [`Report::summary`]).
 //! - Observations of the same rule about the same subject from the same source are one finding:
 //!   its count is the number of observations (saturating, never wrapping), its first and last time
@@ -25,7 +27,12 @@
 //!   rule id and subject, so the order is total and does not depend on the order the sources or
 //!   observations came in.
 //! - A finding's text is built by TMOP from the data ([`Rule::text`]), never copied from the
-//!   source's own message.
+//!   source's own message. A name that comes from a record stands in quotes, without control,
+//!   direction or invisible characters and quotes of its own, and is cut to [`MAX_NAME`]
+//!   characters ([`quoted`]), so a name cannot pass for a sentence of TMOP.
+//! - A finding says when an ordinary desktop program could have written the record it rests on
+//!   ([`Finding::forgeable`]), and when its time is the next start of the computer and not the
+//!   moment of the problem ([`Finding::at_next_start`]).
 //!
 //! Times are seconds since 1970-01-01 UTC. Nothing here reads a clock: the caller passes the time.
 
@@ -103,6 +110,9 @@ pub struct Rule {
     /// The numbered rule of TESTING.md that says how it is decided.
     pub testing_rule: u32,
     pub severity: Severity,
+    /// The record is written at the next start of the computer, so its time is not the time of
+    /// the problem itself.
+    pub at_next_start: bool,
     /// The one-line text from the subject and the count, see [`Rule::text`].
     #[serde(skip)]
     pub describe: fn(&str, u32) -> String,
@@ -128,6 +138,8 @@ pub struct Observation {
     pub data: Vec<(String, String)>,
     /// A severity that overrides the rule's, for rules whose events carry their own level.
     pub severity: Option<Severity>,
+    /// An ordinary desktop program could have written the record ([`Finding::forgeable`]).
+    pub forgeable: bool,
 }
 
 /// What one source returned.
@@ -143,6 +155,10 @@ pub struct SourceReport {
     pub skipped: u32,
     /// The read stopped at its limit, so older records were not looked at.
     pub capped: bool,
+    /// Errors and warnings that were read but that no rule of the source judges.
+    pub unjudged: u32,
+    /// Why the read ended early, with the records read until then kept; `None` when it did not.
+    pub stopped: Option<String>,
     /// The time range the source covered, in days back from the read.
     pub days: u32,
 }
@@ -150,7 +166,7 @@ pub struct SourceReport {
 impl SourceReport {
     /// A report for a source that could not be read or is not there.
     pub fn without(source: SourceId, state: SourceState, days: u32) -> Self {
-        Self { source, state, observations: Vec::new(), examined: 0, skipped: 0, capped: false, days }
+        Self { source, state, observations: Vec::new(), examined: 0, skipped: 0, capped: false, unjudged: 0, stopped: None, days }
     }
 }
 
@@ -181,6 +197,11 @@ pub struct Finding {
     /// The user-profile folders found in the text and the data ("C:\Users\name"), so a later
     /// feature can replace them ([`privacy`]). Empty when there are none.
     pub user_folders: Vec<String>,
+    /// An ordinary desktop program could have written the record this rests on, so it is a claim
+    /// of the log and not a fact about the system.
+    pub forgeable: bool,
+    /// The times are those of the next start of the computer, not of the problem itself.
+    pub at_next_start: bool,
 }
 
 /// The state of one source, as the page and the snapshot show it.
@@ -191,16 +212,20 @@ pub struct SourceStatus {
     pub examined: u32,
     pub skipped: u32,
     pub capped: bool,
+    /// Errors and warnings read that no rule judges.
+    pub unjudged: u32,
+    /// Why the read ended early; what was read until then is in the report.
+    pub stopped: Option<String>,
     pub days: u32,
 }
 
 impl SourceStatus {
-    /// Read, and read completely: not stopped at the limit, no record left out (rule 57).
+    /// Read, and read completely: not stopped at the limit or early, no record left out (rule 57).
     pub fn complete(&self) -> bool {
-        self.state == SourceState::Readable && !self.capped && self.skipped == 0
+        self.state == SourceState::Readable && !self.capped && self.skipped == 0 && self.stopped.is_none()
     }
 
-    /// Read, but only in part (stopped at the limit, or records left out).
+    /// Read, but only in part (stopped at the limit or early, or records left out).
     pub fn partial(&self) -> bool {
         self.state == SourceState::Readable && !self.complete()
     }
@@ -233,13 +258,13 @@ impl Report {
             if r.state == SourceState::Readable {
                 findings.extend(group(r.source, r.observations));
             }
-            sources.push(SourceStatus { source: r.source, state: r.state, examined: r.examined, skipped: r.skipped, capped: r.capped, days: r.days });
+            sources.push(SourceStatus { source: r.source, state: r.state, examined: r.examined, skipped: r.skipped, capped: r.capped, unjudged: r.unjudged, stopped: r.stopped, days: r.days });
         }
         order(&mut findings);
         Self { findings, sources, read_at }
     }
 
-    /// Every source was read completely. Only then can "nothing found" be said without a "but".
+    /// Every source was read completely. Only then can "nothing found" be said of all of it.
     pub fn complete(&self) -> bool {
         !self.sources.is_empty() && self.sources.iter().all(SourceStatus::complete)
     }
@@ -247,6 +272,11 @@ impl Report {
     /// How many sources were read only in part, and how many not at all.
     pub fn gaps(&self) -> (usize, usize) {
         (self.sources.iter().filter(|s| s.partial()).count(), self.sources.iter().filter(|s| s.state != SourceState::Readable).count())
+    }
+
+    /// How many errors and warnings were read that no rule judges.
+    pub fn unjudged(&self) -> u32 {
+        self.sources.iter().fold(0, |n, s| n.saturating_add(s.unjudged))
     }
 
     /// A copy safe to hand to another program: every finding redacted (rule 59).
@@ -259,30 +289,71 @@ impl Report {
         self.findings.iter().map(|f| f.severity).max()
     }
 
-    /// One short line about the report (rule 57): the number of findings, and the sources read
-    /// only in part or not at all. "No problems" only when every source was read completely.
+    /// One short line about the report (rule 57): the number of findings, the sources read only in
+    /// part or not at all, and the records not judged. Never "no problems".
     pub fn summary(&self) -> String {
         let (partial, unread) = self.gaps();
-        let read = self.sources.len() - unread;
-        let found = counted(self.findings.len() as u64, "finding", "findings");
         if self.sources.is_empty() {
             return "No sources to read".into();
         }
-        if read == 0 {
+        if unread == self.sources.len() {
             return "No source could be read".into();
         }
-        if self.complete() {
-            return if self.findings.is_empty() { "No problems found in the sources read".into() } else { found };
-        }
-        let mut parts = vec![found];
+        let mut parts = vec![if self.findings.is_empty() && self.complete() { "None of the problems TMOP looks for".to_string() } else { counted(self.findings.len() as u64, "finding", "findings") }];
         if partial > 0 {
             parts.push(format!("{} read in part", counted(partial as u64, "source", "sources")));
         }
         if unread > 0 {
             parts.push(format!("{} not read", counted(unread as u64, "source", "sources")));
         }
+        if self.unjudged() > 0 {
+            parts.push(not_judged(self.unjudged()));
+        }
         parts.join(" \u{b7} ")
     }
+}
+
+/// "412 other warnings and errors not judged".
+pub fn not_judged(n: u32) -> String {
+    format!("{} not judged", counted(u64::from(n), "other warning or error", "other warnings and errors"))
+}
+
+/// The most characters of a name a finding's text shows.
+pub const MAX_NAME: usize = 100;
+
+/// Characters that show nothing or change the direction of the text around them.
+pub(crate) fn invisible(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// `s` on one line, without control, direction and invisible characters.
+pub fn clean(s: &str) -> String {
+    let kept: String = s.chars().filter(|c| !invisible(*c)).map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c }).collect();
+    kept.trim().to_string()
+}
+
+/// `s` cut to at most `max` characters, with "\u{2026}" where it was cut. The cut goes back to the end
+/// of a word, so a name is not left half (redaction finds only whole names); a single word longer
+/// than `max` is cut inside.
+pub fn shorten(s: &str, max: usize) -> String {
+    let Some((end, next)) = s.char_indices().nth(max) else { return s.to_string() };
+    let head = &s[..end];
+    let head = if next.is_alphanumeric() {
+        match head.char_indices().rev().find(|(_, c)| !c.is_alphanumeric()) {
+            Some((i, c)) => &head[..i + c.len_utf8()],
+            None => head,
+        }
+    } else {
+        head
+    };
+    format!("{head}\u{2026}")
+}
+
+/// A name from a record as a finding's text shows it (rule 57): cleaned, its own quotes made
+/// plain, cut to [`MAX_NAME`] characters, in quotes.
+pub fn quoted(name: &str) -> String {
+    let plain: String = clean(name).chars().map(|c| if matches!(c, '"' | '\u{201c}'..='\u{201f}' | '\u{ff02}' | '\u{ab}' | '\u{bb}') { '\'' } else { c }).collect();
+    format!("\u{201c}{}\u{201d}", shorten(&plain, MAX_NAME))
 }
 
 /// Runs each source and builds the report. Meant for a worker thread.
@@ -315,7 +386,7 @@ pub fn group(source: SourceId, observations: Vec<Observation>) -> Vec<Finding> {
         match groups.get_mut(&key) {
             Some((_, f)) => add_to(f, o, severity),
             None => {
-                let f = Finding { rule: o.rule.id, testing_rule: o.rule.testing_rule, severity, source, subject: o.subject, first: o.time, last: o.time, count: 1, text: String::new(), data: o.data, user_folders: Vec::new() };
+                let f = Finding { rule: o.rule.id, testing_rule: o.rule.testing_rule, severity, source, subject: o.subject, first: o.time, last: o.time, count: 1, text: String::new(), data: o.data, user_folders: Vec::new(), forgeable: o.forgeable, at_next_start: o.rule.at_next_start };
                 groups.insert(key, (o.rule, f));
             }
         }
@@ -335,6 +406,7 @@ fn add_to(f: &mut Finding, o: Observation, severity: Severity) {
     f.count = f.count.saturating_add(1);
     f.first = f.first.min(o.time);
     f.severity = f.severity.max(severity);
+    f.forgeable |= o.forgeable;
     // The latest observation's data; of two at the same time the one whose data sorts last, so
     // the result does not depend on the order they came in.
     if o.time > f.last || (o.time == f.last && o.data > f.data) {
@@ -366,18 +438,18 @@ pub fn times(n: u32) -> String {
 mod tests {
     use super::*;
 
-    static DISK: Rule = Rule { id: "F-a-disk", testing_rule: 57, severity: Severity::Error, describe: |s, n| format!("{s} failed {}", times(n)) };
-    static NOTE: Rule = Rule { id: "F-b-note", testing_rule: 57, severity: Severity::Info, describe: |_, n| counted(u64::from(n), "note", "notes") };
-    static CRASH: Rule = Rule { id: "F-c-crash", testing_rule: 57, severity: Severity::Critical, describe: |_, n| format!("crashed {}", times(n)) };
+    static DISK: Rule = Rule { id: "F-a-disk", testing_rule: 57, severity: Severity::Error, at_next_start: false, describe: |s, n| format!("{s} failed {}", times(n)) };
+    static NOTE: Rule = Rule { id: "F-b-note", testing_rule: 57, severity: Severity::Info, at_next_start: false, describe: |_, n| counted(u64::from(n), "note", "notes") };
+    static CRASH: Rule = Rule { id: "F-c-crash", testing_rule: 57, severity: Severity::Critical, at_next_start: false, describe: |_, n| format!("crashed {}", times(n)) };
     const SRC: SourceId = SourceId { id: "test/one", name: "Test one" };
     const SRC2: SourceId = SourceId { id: "test/two", name: "Test two" };
 
     fn obs(rule: &'static Rule, subject: &str, time: i64) -> Observation {
-        Observation { rule, subject: subject.into(), time, data: vec![("t".into(), time.to_string())], severity: None }
+        Observation { rule, subject: subject.into(), time, data: vec![("t".into(), time.to_string())], severity: None, forgeable: false }
     }
 
     fn readable(source: SourceId, observations: Vec<Observation>) -> SourceReport {
-        SourceReport { source, state: SourceState::Readable, observations, examined: 0, skipped: 0, capped: false, days: 7 }
+        SourceReport { source, state: SourceState::Readable, observations, examined: 0, skipped: 0, capped: false, unjudged: 0, stopped: None, days: 7 }
     }
 
     #[test]
@@ -473,7 +545,7 @@ mod tests {
         assert!(!Report::build(vec![], 9).complete());
         let ok = Report::build(vec![readable(SRC, vec![])], 9);
         assert!(ok.complete());
-        assert_eq!(ok.summary(), "No problems found in the sources read");
+        assert_eq!(ok.summary(), "None of the problems TMOP looks for");
         let one = Report::build(vec![readable(SRC, vec![obs(&DISK, "d", 1)])], 9);
         assert_eq!(one.summary(), "1 finding");
         assert_eq!(SourceState::NotReadable("  ".into()).text(), "not readable");
@@ -495,7 +567,47 @@ mod tests {
         gone.state = SourceState::NotReadable("x".into());
         assert_eq!(Report::build(vec![capped, gone], 9).summary(), "0 findings \u{b7} 1 source read in part \u{b7} 1 source not read");
         let r = Report::build(vec![skipped], 9);
-        assert_ne!(r.summary(), "No problems found in the sources read");
+        assert_eq!(r.summary(), "0 findings \u{b7} 1 source read in part");
+        let mut stopped = readable(SRC, vec![obs(&DISK, "d", 1)]);
+        stopped.stopped = Some("no answer".into());
+        let r = Report::build(vec![stopped], 9);
+        assert!(!r.complete() && r.sources[0].partial());
+        assert_eq!(r.summary(), "1 finding \u{b7} 1 source read in part", "what was read until then is kept");
+    }
+
+    /// Errors no rule judges are counted and said: nothing found is not "no problems".
+    #[test]
+    fn records_no_rule_judges_are_said() {
+        let mut a = readable(SRC, vec![]);
+        a.unjudged = 400;
+        let mut b = readable(SRC2, vec![]);
+        b.unjudged = 12;
+        let r = Report::build(vec![a.clone(), b], 9);
+        assert!(r.complete());
+        assert_eq!(r.summary(), "None of the problems TMOP looks for \u{b7} 412 other warnings and errors not judged");
+        a.unjudged = 1;
+        assert_eq!(Report::build(vec![a], 9).summary(), "None of the problems TMOP looks for \u{b7} 1 other warning or error not judged");
+    }
+
+    #[test]
+    fn a_forgeable_record_marks_its_finding() {
+        let mut a = obs(&DISK, "d", 1);
+        a.forgeable = true;
+        let b = obs(&DISK, "d", 2);
+        assert!(group(SRC, vec![b.clone(), a])[0].forgeable);
+        assert!(!group(SRC, vec![b])[0].forgeable);
+    }
+
+    #[test]
+    fn names_from_records_are_quoted_and_made_harmless() {
+        assert_eq!(quoted("tool.exe"), "\u{201c}tool.exe\u{201d}");
+        assert_eq!(quoted("a\u{202e}b\u{200b}c\u{7}\nd\u{2028}e"), "\u{201c}abc  d e\u{201d}");
+        assert_eq!(quoted("x\u{201d} crashed. \"y"), "\u{201c}x' crashed. 'y\u{201d}", "a name cannot close its quotes");
+        let long = quoted(&"x".repeat(500));
+        assert_eq!(long.chars().count(), MAX_NAME + 3);
+        assert_eq!(shorten("one two three", 9), "one two \u{2026}", "cut at the end of a word");
+        assert_eq!(shorten("one two three", 7), "one two\u{2026}");
+        assert_eq!(shorten("one", 3), "one");
     }
 
     #[test]

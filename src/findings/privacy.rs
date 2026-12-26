@@ -14,8 +14,15 @@
 //!   All Users) are not a user's. [`user_folders`] finds each such folder once (case ignored).
 //! - What no pattern can find (a profile moved to `D:\Profiles\name`, the name outside a path) the
 //!   caller passes in from the system ([`Known`]): the profile folder is replaced wherever it
-//!   occurs, with either slash, single or doubled; the user name wherever it stands as a whole word
-//!   (not inside a longer word), case ignored.
+//!   occurs; the user name and the profile folder's own name (they can differ) wherever they stand
+//!   as a whole word (not inside a longer word).
+//! - Spellings compare equal ([`units`]) whatever their case (Unicode case folding), slash or
+//!   number of slashes, when a letter with an accent is written as one character or as letter and
+//!   accent, when URL-encoded once ("%5CUsers%5Cname"), and with invisible characters in between.
+//!   Limits: the accent rule covers the Latin letters in [`ACCENTED`] with one accent; text
+//!   encoded in another way (base64, encoded twice) and nicknames are not found.
+//! - A name that is a common word ("user", "admin") is replaced where that word stands: the text
+//!   loses sense, but nothing is leaked, and no placeholder is put inside another.
 //! - [`redacted`] replaces them in every text field of a finding: subject, text, the data's names
 //!   and values, and it empties `user_folders`. When a folder name cannot be told apart from what
 //!   follows (no slash after it), more is replaced, never less.
@@ -23,6 +30,7 @@
 //! Nothing here reads the environment or the file system except [`Known::from_system`].
 
 use super::Finding;
+use std::collections::HashSet;
 
 /// What a user folder is replaced with.
 pub const PLACEHOLDER: &str = "<user folder>";
@@ -59,9 +67,10 @@ impl Known {
 /// The user-profile folders in `texts`, each once (the first spelling), in the order found.
 pub fn user_folders<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<Vec<char>> = HashSet::new();
     for t in texts {
-        for f in folders_in(cut(t, MAX_SCAN)) {
-            if !out.iter().any(|o| o.eq_ignore_ascii_case(&f)) {
+        for f in folders_in(&url_decoded(cut(t, MAX_SCAN))) {
+            if seen.insert(folded(&f)) {
                 out.push(f);
             }
         }
@@ -69,26 +78,19 @@ pub fn user_folders<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<String>
     out
 }
 
-/// `text` with every occurrence of each of `folders` (case ignored) replaced by [`PLACEHOLDER`].
+/// `text` with every occurrence of each of `folders` replaced by [`PLACEHOLDER`].
 pub fn redact(text: &str, folders: &[String]) -> String {
-    replace_longest_first(text, folders.iter().map(|s| s.as_str()).collect(), PLACEHOLDER)
+    replace_all(text, folders.iter().map(String::as_str).collect(), Vec::new())
 }
 
-/// `text` with the folders, the known profile and the known user name replaced (rule 59).
+/// `text` with the folders, the known profile and the known names replaced (rule 59).
 pub fn redact_with(text: &str, folders: &[String], known: &Known) -> String {
-    let mut all: Vec<String> = folders.to_vec();
-    all.extend(user_folders([text]));
-    if let Some(p) = known.profile.as_deref().map(|p| p.trim_end_matches(['\\', '/'])).filter(|p| !p.is_empty()) {
-        all.push(p.to_string());
-        all.push(p.replace('\\', "\\\\"));
-        all.push(p.replace('\\', "/"));
-        all.push(p.replace('/', "\\"));
-    }
-    let out = replace_longest_first(text, all.iter().map(|s| s.as_str()).collect(), PLACEHOLDER);
-    match known.user_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-        Some(name) => replace_word(&out, name, USER_PLACEHOLDER),
-        None => out,
-    }
+    let found = user_folders([text]);
+    let profile = known.profile.as_deref().map(|p| p.trim().trim_end_matches(['\\', '/'])).filter(|p| !p.is_empty());
+    let all = folders.iter().chain(&found).map(String::as_str).chain(profile).collect();
+    let profile_name = profile.and_then(|p| p.rsplit_once(['\\', '/'])).map(|(_, n)| n);
+    let names = [known.user_name.as_deref(), profile_name].into_iter().flatten().map(str::trim).collect();
+    replace_all(text, all, names)
 }
 
 /// A finding's text with its user folders replaced.
@@ -124,6 +126,7 @@ fn segment(t: &str, mut k: usize) -> (usize, usize, usize) {
 fn folders_in(t: &str) -> Vec<String> {
     let b = t.as_bytes();
     let mut out = Vec::new();
+    let mut found_to = 0;
     let mut i = 0;
     while i < b.len() {
         if !is_sep(b[i]) {
@@ -175,11 +178,13 @@ fn folders_in(t: &str) -> Vec<String> {
         match name_end {
             Some(end) => {
                 // The prefix: the drive or device in front ("C:", "\Device\HarddiskVolume3", "\\?\C:").
+                // Not into the folder found before, so a long text costs no more than its length.
                 let mut start = i;
-                while start > 0 && !starts_path(b[start - 1]) {
+                while start > found_to && !starts_path(b[start - 1]) {
                     start -= 1;
                 }
                 out.push(t[start..end].to_string());
+                found_to = end;
                 i = end;
             }
             None => i = k.max(j),
@@ -214,51 +219,169 @@ fn cut(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
-/// Replaces each of `pats` (the longest first, so one that contains another goes whole).
-fn replace_longest_first(text: &str, mut pats: Vec<&str>, with: &str) -> String {
-    pats.retain(|p| !p.is_empty());
-    pats.sort_by_key(|p| std::cmp::Reverse(p.len()));
-    pats.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    let mut out = text.to_string();
-    for p in pats {
-        out = replace_ignore_case(&out, p, with, false);
-    }
-    out
+/// The lower-case Latin letters with one accent, each followed by its letter and its accent.
+const ACCENTED: &str = "\
+àa\u{300}áa\u{301}âa\u{302}ãa\u{303}äa\u{308}åa\u{30a}āa\u{304}ăa\u{306}ąa\u{328}ǎa\u{30c}\
+çc\u{327}ćc\u{301}ĉc\u{302}ċc\u{307}čc\u{30c}ďd\u{30c}\
+èe\u{300}ée\u{301}êe\u{302}ëe\u{308}ēe\u{304}ĕe\u{306}ėe\u{307}ęe\u{328}ěe\u{30c}\
+ĝg\u{302}ğg\u{306}ġg\u{307}ģg\u{327}ĥh\u{302}\
+ìi\u{300}íi\u{301}îi\u{302}ïi\u{308}ĩi\u{303}īi\u{304}ĭi\u{306}įi\u{328}ǐi\u{30c}ĵj\u{302}\
+ķk\u{327}ĺl\u{301}ļl\u{327}ľl\u{30c}ñn\u{303}ńn\u{301}ņn\u{327}ňn\u{30c}\
+òo\u{300}óo\u{301}ôo\u{302}õo\u{303}öo\u{308}ōo\u{304}ŏo\u{306}őo\u{30b}ǒo\u{30c}\
+ŕr\u{301}ŗr\u{327}řr\u{30c}śs\u{301}ŝs\u{302}şs\u{327}šs\u{30c}șs\u{326}ţt\u{327}ťt\u{30c}țt\u{326}\
+ùu\u{300}úu\u{301}ûu\u{302}üu\u{308}ũu\u{303}ūu\u{304}ŭu\u{306}ůu\u{30a}űu\u{30b}ųu\u{328}ǔu\u{30c}\
+ŵw\u{302}ýy\u{301}ÿy\u{308}ŷy\u{302}źz\u{301}żz\u{307}žz\u{30c}";
+
+/// One compared character of a text and the bytes it comes from. A character that folds to more
+/// than one unit marks its first and last, so a match never splits it.
+#[derive(Clone, Copy, Debug)]
+struct Unit {
+    c: char,
+    from: usize,
+    to: usize,
+    first: bool,
+    last: bool,
 }
 
-/// `s` with `word` replaced where it stands as a whole word (no letter or digit on either side).
-fn replace_word(s: &str, word: &str, with: &str) -> String {
-    replace_ignore_case(s, word, with, true)
-}
-
-/// `s` with each occurrence of `pat` (ASCII case ignored) replaced by `with`; with `whole`, only
-/// where no letter or digit touches it.
-fn replace_ignore_case(s: &str, pat: &str, with: &str, whole: bool) -> String {
-    let (b, p) = (s.as_bytes(), pat.as_bytes());
-    if p.is_empty() || p.len() > b.len() {
-        return s.to_string();
-    }
-    let word_char = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-    let mut out = String::with_capacity(s.len());
-    let mut last = 0;
-    let mut i = 0;
-    while i + p.len() <= b.len() {
-        let end = i + p.len();
-        // A match starts and ends on a char boundary: `pat` is valid UTF-8 and only ASCII bytes are
-        // compared without case.
-        let hit = s.is_char_boundary(i) && s.is_char_boundary(end) && b[i..end].eq_ignore_ascii_case(p);
-        let bounded = hit && (!whole || (!word_char(s[..i].chars().next_back()) && !word_char(s[end..].chars().next())));
-        if hit && bounded {
-            out.push_str(&s[last..i]);
-            out.push_str(with);
-            i = end;
-            last = i;
-        } else {
-            i += 1;
+/// The character at the start of `s`, a URL escape ("%5C", or several for one character) decoded,
+/// and its length in bytes.
+fn next_char(s: &str) -> Option<(char, usize)> {
+    let c = s.chars().next()?;
+    if c == '%' {
+        let hex = |i: usize| s.as_bytes().get(i).and_then(|b| (*b as char).to_digit(16)).map(|d| d as u8);
+        let mut bytes = Vec::with_capacity(4);
+        while bytes.len() < 4 && s.as_bytes().get(bytes.len() * 3) == Some(&b'%') {
+            let at = bytes.len() * 3;
+            let (Some(a), Some(b)) = (hex(at + 1), hex(at + 2)) else { break };
+            bytes.push(a * 16 + b);
+            if let Some(d) = std::str::from_utf8(&bytes).ok().and_then(|t| t.chars().next()) {
+                return Some((d, bytes.len() * 3));
+            }
         }
     }
-    out.push_str(&s[last..]);
+    Some((c, c.len_utf8()))
+}
+
+/// `s` with its URL escapes decoded once.
+fn url_decoded(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while let Some((c, n)) = next_char(&s[i..]) {
+        out.push(c);
+        i += n;
+    }
     out
+}
+
+/// The text as it is compared (rule 59): case folded, accents apart, URL escapes decoded, a run of
+/// slashes as one "/", invisible characters left out.
+fn units(s: &str) -> Vec<Unit> {
+    let mut out: Vec<Unit> = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while let Some((c, n)) = next_char(&s[i..]) {
+        let (from, to) = (i, i + n);
+        i = to;
+        if super::invisible(c) {
+            continue;
+        }
+        if c == '\\' || c == '/' {
+            match out.last_mut() {
+                Some(u) if u.c == '/' => u.to = to,
+                _ => out.push(Unit { c: '/', from, to, first: true, last: true }),
+            }
+            continue;
+        }
+        let start = out.len();
+        // Upper then lower case folds the special cases too ("ß" and "SS", the two forms of sigma).
+        for f in c.to_uppercase().flat_map(char::to_lowercase) {
+            let mut push = |c| out.push(Unit { c, from, to, first: false, last: false });
+            match accented(f) {
+                Some((base, mark)) => {
+                    push(base);
+                    push(mark);
+                }
+                None => push(f),
+            }
+        }
+        if let Some(u) = out.get_mut(start) {
+            u.first = true;
+        }
+        if let Some(u) = out.last_mut() {
+            u.last = true;
+        }
+    }
+    out
+}
+
+/// The letter and the accent of a letter of [`ACCENTED`].
+fn accented(c: char) -> Option<(char, char)> {
+    if c.is_ascii() {
+        return None;
+    }
+    let mut it = ACCENTED.chars();
+    while let (Some(whole), Some(base), Some(mark)) = (it.next(), it.next(), it.next()) {
+        if whole == c {
+            return Some((base, mark));
+        }
+    }
+    None
+}
+
+/// The characters `s` is compared by; two spellings are the same when these are.
+fn folded(s: &str) -> Vec<char> {
+    units(s).iter().map(|u| u.c).collect()
+}
+
+/// `text` with the folders replaced by [`PLACEHOLDER`], then the names (as whole words) by
+/// [`USER_PLACEHOLDER`], the longest first. What one replacement took, no other touches, nor a
+/// placeholder that is already there, so none is ever put inside another.
+fn replace_all(text: &str, folders: Vec<&str>, names: Vec<&str>) -> String {
+    let t = units(text);
+    let mut taken: Vec<(usize, usize, &str)> = Vec::new();
+    for p in [PLACEHOLDER, USER_PLACEHOLDER] {
+        taken.extend(text.match_indices(p).map(|(i, _)| (i, i + p.len(), p)));
+    }
+    // Which bytes are taken, so the check costs the length of a match and not all matches so far.
+    let mut used = vec![false; text.len()];
+    for (from, to, _) in &taken {
+        used[*from..*to].fill(true);
+    }
+    for (pats, with, whole) in [(folders, PLACEHOLDER, false), (names, USER_PLACEHOLDER, true)] {
+        let mut pats: Vec<Vec<char>> = pats.iter().map(|p| folded(p)).filter(|p| !p.is_empty()).collect();
+        pats.sort_by_key(|p| std::cmp::Reverse(p.len()));
+        pats.dedup();
+        for p in &pats {
+            let mut i = 0;
+            while i + p.len() <= t.len() {
+                let m = &t[i..i + p.len()];
+                let (from, to) = (m[0].from, m[m.len() - 1].to);
+                let hit = m.iter().map(|u| u.c).eq(p.iter().copied()) && m[0].first && m[m.len() - 1].last;
+                let bounded = !whole || (!(i > 0 && word_char(t[i - 1].c)) && !t.get(i + p.len()).is_some_and(|u| word_char(u.c)));
+                if hit && bounded && !used[from..to].contains(&true) {
+                    used[from..to].fill(true);
+                    taken.push((from, to, with));
+                    i += p.len();
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    taken.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for (from, to, with) in taken {
+        out.push_str(&text[last..from]);
+        out.push_str(with);
+        last = to;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// A letter, a digit or an accent: what makes a name part of a longer word.
+fn word_char(c: char) -> bool {
+    c.is_alphanumeric() || ('\u{300}'..='\u{36f}').contains(&c)
 }
 
 #[cfg(test)]
@@ -347,6 +470,48 @@ mod tests {
         assert_eq!(redact_with("Jürgen-tool.exe; xJürgen", &[], &known), "<user>-tool.exe; xJürgen");
     }
 
+    /// Names compare without case in every alphabet, and with accents written either way.
+    #[test]
+    fn names_are_found_in_any_case_and_accent_spelling() {
+        let k = |n: &str| Known { user_name: Some(n.into()), profile: None };
+        for (name, text) in [("Özlem", "özlem-tool.exe"), ("özlem", "ÖZLEM-tool.exe"), ("JÜRGEN", "Jürgen-tool.exe"), ("Jürgen", "ju\u{308}rgen-tool.exe"), ("Ju\u{308}rgen", "JÜRGEN-tool.exe"), ("Groß", "GROSS-tool.exe"), ("Νίκος", "ΝΊΚΟΣ-tool.exe"), ("Łukasz", "łukasz-tool.exe"), ("alex", "al\u{200b}ex-tool.exe")] {
+            assert_eq!(redact_with(text, &[], &k(name)).to_lowercase(), "<user>-tool.exe", "{name} in {text}");
+        }
+        assert_eq!(redact_with("jose\u{301}", &[], &k("jose")), "jose\u{301}", "another name is not a whole word");
+        let f = Known { user_name: None, profile: Some("D:\\Profile\\Özlem".into()) };
+        assert_eq!(redact_with("d:/PROFILE/ÖZLEM/x", &[], &f), "<user folder>/x");
+        assert_eq!(ACCENTED.chars().count() % 3, 0);
+        for t in ACCENTED.chars().collect::<Vec<_>>().chunks(3) {
+            assert!(!t[0].is_ascii() && t[1].is_ascii_lowercase() && ('\u{300}'..='\u{36f}').contains(&t[2]), "{t:?}");
+        }
+    }
+
+    /// The profile folder's name can differ from the account's; both are names.
+    #[test]
+    fn the_profile_folders_own_name_is_replaced_too() {
+        let known = Known { user_name: Some("Zed Phyr".into()), profile: Some("C:\\Users\\zephyr1".into()) };
+        assert_eq!(redact_with("zephyr1-tool.exe of Zed Phyr in C:\\Users\\zephyr1\\x", &[], &known), "<user>-tool.exe of <user> in <user folder>\\x");
+        assert_eq!(redact_with("zephyr12", &[], &known), "zephyr12");
+    }
+
+    #[test]
+    fn placeholders_are_never_nested() {
+        let known = Known { user_name: Some("User".into()), profile: Some("C:\\Users\\folder".into()) };
+        let once = redact_with("the user at C:\\Users\\folder\\x in a folder", &[], &known);
+        assert_eq!(once, "the <user> at <user folder>\\x in a <user>");
+        assert_eq!(redact_with(&once, &[], &known), once, "redacting twice changes nothing");
+    }
+
+    #[test]
+    fn url_encoded_paths_and_names_are_found() {
+        assert_eq!(user_folders(["C:%5CUsers%5Calex%5Cx"]), vec!["C:\\Users\\alex"]);
+        assert_eq!(redact_with("at C:%5CUsers%5Calex%5Cx", &[], &Known::default()), "at <user folder>%5Cx");
+        assert_eq!(redact_with("file:///C%3A/Users/alex%20b/x", &[], &Known::default()), "<user folder>/x");
+        let known = Known { user_name: Some("Özlem K".into()), profile: Some("D:\\P\\ok1".into()) };
+        assert_eq!(redact_with("q=%C3%96zlem%20K&p=d%3a%5cp%5cok1%5cx&n=%5Cok1", &[], &known), "q=<user>&p=<user folder>%5cx&n=%5C<user>");
+        assert_eq!(redact_with("100% %zz %C3 %", &[], &known), "100% %zz %C3 %");
+    }
+
     #[test]
     fn a_name_without_a_separator_after_it_takes_the_rest() {
         // More is replaced, never less: the name is not leaked.
@@ -362,12 +527,12 @@ mod tests {
         let _ = redact_with(&big, &[], &Known { user_name: Some("U".into()), profile: Some("C:\\".into()) });
     }
 
-    static RULE: Rule = Rule { id: "F-test", testing_rule: 59, severity: Severity::Warning, describe: |s, _| format!("{s} crashed") };
+    static RULE: Rule = Rule { id: "F-test", testing_rule: 59, severity: Severity::Warning, at_next_start: false, describe: |s, _| format!("{s} crashed") };
     const SRC: SourceId = SourceId { id: "test", name: "Test" };
 
     #[test]
     fn a_finding_is_redacted_in_text_subject_and_data() {
-        let o = Observation { rule: &RULE, subject: "C:\\Users\\alex\\tool.exe".into(), time: 10, data: vec![("AppPath".into(), "C:\\Users\\alex\\tool.exe".into())], severity: None };
+        let o = Observation { rule: &RULE, subject: "C:\\Users\\alex\\tool.exe".into(), time: 10, data: vec![("AppPath".into(), "C:\\Users\\alex\\tool.exe".into())], severity: None, forgeable: false };
         let f = crate::findings::group(SRC, vec![o]).remove(0);
         assert_eq!(f.user_folders, vec!["C:\\Users\\alex"]);
         assert_eq!(f.text, "C:\\Users\\alex\\tool.exe crashed", "shown on this PC as it is");
@@ -382,10 +547,10 @@ mod tests {
     /// A path that appears only in the data, not in the text or the subject, is found and replaced.
     #[test]
     fn a_path_only_in_the_data_is_redacted() {
-        let o = Observation { rule: &RULE, subject: "tool.exe".into(), time: 10, data: vec![("AppPath".into(), "C:\\Users\\alex\\tool.exe".into()), ("Module".into(), "C:\\\\Users\\\\alex\\\\m.dll".into())], severity: None };
-        let report = Report::build(vec![SourceReport { source: SRC, state: SourceState::Readable, observations: vec![o], examined: 1, skipped: 0, capped: false, days: 7 }], 20);
+        let o = Observation { rule: &RULE, subject: "tool.exe".into(), time: 10, data: vec![("AppPath".into(), "C:\\Users\\alex\\tool.exe".into()), ("Module".into(), "C:\\\\Users\\\\alex\\\\m.dll".into())], severity: None, forgeable: false };
+        let report = Report::build(vec![SourceReport { source: SRC, state: SourceState::Readable, observations: vec![o], examined: 1, skipped: 0, capped: false, unjudged: 0, stopped: None, days: 7 }], 20);
         assert!(!report.findings[0].text.contains("alex"));
-        assert_eq!(report.findings[0].user_folders.len(), 2);
+        assert_eq!(report.findings[0].user_folders, vec!["C:\\Users\\alex"], "the escaped spelling is the same folder");
         let r = report.redacted(&Known::default());
         let all = serde_json::to_string(&r).unwrap();
         assert!(!all.contains("alex"), "{all}");
@@ -397,8 +562,8 @@ mod tests {
     #[test]
     fn the_redacted_report_holds_the_name_in_no_field() {
         let known = Known { user_name: Some("alex".into()), profile: Some("D:\\Profiles\\alex".into()) };
-        let o = Observation { rule: &RULE, subject: "alex-tool.exe".into(), time: 10, data: vec![("alex".into(), "D:\\Profiles\\alex\\x".into())], severity: None };
-        let report = Report::build(vec![SourceReport { source: SRC, state: SourceState::Readable, observations: vec![o], examined: 1, skipped: 0, capped: false, days: 7 }], 20);
+        let o = Observation { rule: &RULE, subject: "alex-tool.exe".into(), time: 10, data: vec![("alex".into(), "D:\\Profiles\\alex\\x".into())], severity: None, forgeable: false };
+        let report = Report::build(vec![SourceReport { source: SRC, state: SourceState::Readable, observations: vec![o], examined: 1, skipped: 0, capped: false, unjudged: 0, stopped: None, days: 7 }], 20);
         let all = serde_json::to_string(&report.redacted(&known)).unwrap().to_lowercase();
         assert!(!all.contains("alex"), "{all}");
     }

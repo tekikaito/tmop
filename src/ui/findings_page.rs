@@ -11,7 +11,8 @@ use super::pro_pages::{page_layout, toolbar};
 use super::theme::{self, with_alpha, Palette};
 use super::widgets::{self, Icon};
 use super::{App, FrameData};
-use crate::findings::{Finding, Report, Severity, SourceState, SourceStatus};
+use crate::findings::{clean, counted, not_judged, Finding, Report, Severity, SourceState, SourceStatus};
+use crate::pro::Loader;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense};
 
 /// Width the toolbar needs: the Refresh button.
@@ -47,6 +48,39 @@ pub struct View<'a> {
     pub error: Option<&'a str>,
     /// This system has a source TMOP can read (Windows); elsewhere "not available on this system yet".
     pub available: bool,
+    /// The time now, seconds since 1970 UTC: how old the read is.
+    pub now: i64,
+}
+
+/// Takes a finished read in and says what the loader holds. The page and the Summary link get their
+/// view only here, so neither can show a loader it forgot to poll.
+pub fn polled(load: &mut Loader<Report>, now: i64) -> View<'_> {
+    load.poll();
+    View { report: load.ok(), loading: load.is_loading(), error: load.error(), available: AVAILABLE, now }
+}
+
+/// The findings link of the Summary hero: its text and its tooltip. Only [`polled_link`] makes one,
+/// so the hero cannot be drawn without the loader having been polled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    text: String,
+    tooltip: String,
+}
+
+impl Link {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn tooltip(&self) -> &str {
+        &self.tooltip
+    }
+}
+
+/// The Summary hero's link from the loader, polled.
+pub fn polled_link(load: &mut Loader<Report>, now: i64, offset: i64) -> Link {
+    let v = polled(load, now);
+    Link { text: summary_link(v), tooltip: link_tooltip(v, offset) }
 }
 
 /// Whether this system has a source TMOP can read.
@@ -56,8 +90,7 @@ pub const AVAILABLE: bool = cfg!(windows);
 const NOT_AVAILABLE: &str = "not available on this system yet";
 
 /// The subtitle: what is being done, or how many findings over how many days, the sources read in
-/// part or not at all, and when it was read. Never "no problems" unless every source was read
-/// completely (rule 57).
+/// part or not at all, the records not judged, and when it was read (rule 57).
 pub fn subtitle(v: View<'_>, offset: i64) -> String {
     match v {
         View { loading: true, .. } => "Reading the sources\u{2026}".into(),
@@ -65,7 +98,7 @@ pub fn subtitle(v: View<'_>, offset: i64) -> String {
         View { available: false, .. } => format!("Recorded problems are {NOT_AVAILABLE}"),
         View { report: Some(r), .. } => {
             let days = r.sources.iter().map(|s| s.days).max().unwrap_or(0);
-            format!("Last {} \u{b7} {} \u{b7} read at {}", crate::findings::counted(u64::from(days), "day", "days"), r.summary(), clock(r.read_at, offset))
+            format!("Last {} \u{b7} {} \u{b7} read at {}", counted(u64::from(days), "day", "days"), r.summary(), clock(r.read_at, offset))
         }
         View { report: None, .. } => "Not read yet".into(),
     }
@@ -76,15 +109,21 @@ pub fn subtitle(v: View<'_>, offset: i64) -> String {
 pub fn source_line(s: &SourceStatus) -> (String, Tone) {
     match &s.state {
         SourceState::Readable => {
-            let mut t = format!("{}: read {}", s.source.name, crate::findings::counted(u64::from(s.examined), "record", "records"));
+            let mut t = format!("{}: read {}", s.source.name, counted(u64::from(s.examined), "record", "records"));
             if s.skipped > 0 {
                 t.push_str(&format!(", {} could not be decoded", s.skipped));
             }
             if s.capped {
                 t.push_str(" (stopped at the limit, older records were not read)");
             }
+            if s.unjudged > 0 {
+                t.push_str(&format!(" \u{b7} {}", not_judged(s.unjudged)));
+            }
             if s.partial() {
                 t.push_str(" \u{b7} read in part");
+            }
+            if let Some(why) = &s.stopped {
+                t.push_str(&format!(": {why}"));
             }
             (t, if s.partial() { Tone::Warn } else { Tone::Ok })
         }
@@ -94,42 +133,80 @@ pub fn source_line(s: &SourceStatus) -> (String, Tone) {
 }
 
 /// The text in place of the list when there are no findings: what can and cannot be said.
-/// "No problems" only when every source was read completely (rule 57).
+/// Never "no problems" (rule 57).
 pub fn empty_text(v: View<'_>) -> String {
-    match v {
-        View { loading: true, .. } => "Reading\u{2026}".into(),
-        View { error: Some(e), .. } => format!("The sources could not be read: {e}\nTMOP cannot say whether there were problems."),
-        View { available: false, .. } => format!("Recorded problems are {NOT_AVAILABLE}."),
-        View { report: None, .. } => "Not read yet. Press Refresh to read the sources.".into(),
-        View { report: Some(r), .. } if r.sources.iter().all(|s| s.state != SourceState::Readable) => "No source could be read, so TMOP cannot say whether there were problems.".into(),
-        View { report: Some(r), .. } if r.complete() => "No problems found in the sources read.".into(),
-        View { report: Some(_), .. } => "Nothing found in what could be read.\nSome sources were read only in part or not at all (see above), so this is not a clean bill of health.".into(),
+    let Some(r) = v.report.filter(|_| !v.loading && v.error.is_none() && v.available) else {
+        return match v {
+            View { loading: true, .. } => "Reading\u{2026}".into(),
+            View { error: Some(e), .. } => format!("The sources could not be read: {e}\nTMOP cannot say whether there were problems."),
+            View { available: false, .. } => format!("Recorded problems are {NOT_AVAILABLE}."),
+            _ => "Not read yet. Press Refresh to read the sources.".into(),
+        };
+    };
+    if r.sources.iter().all(|s| s.state != SourceState::Readable) {
+        return "No source could be read, so TMOP cannot say whether there were problems.".into();
+    }
+    let mut t = if r.complete() {
+        "None of the problems TMOP looks for were found.".to_string()
+    } else {
+        "None of the problems TMOP looks for were found in what could be read.\nSome sources were read only in part or not at all (see above), so there may be more.".to_string()
+    };
+    if r.unjudged() > 0 {
+        let (count, verb) = (counted(u64::from(r.unjudged()), "other warning or error", "other warnings and errors"), if r.unjudged() == 1 { "was" } else { "were" });
+        t.push_str(&format!("\n{count} in the log {verb} not judged."));
+    }
+    t
+}
+
+/// How old a read is, once it is older than an hour: "read 3 h ago".
+pub fn age_text(read_at: i64, now: i64) -> Option<String> {
+    let hours = now.saturating_sub(read_at) / 3600;
+    match hours {
+        i64::MIN..=0 => None,
+        1..=47 => Some(format!("read {hours} h ago")),
+        _ => Some(format!("read {} days ago", hours / 24)),
     }
 }
 
-/// The link on the Summary hero: how the findings stand, in a few words. "None found" only when
-/// every source was read completely (rule 57).
+/// The link on the Summary hero: how the findings stand, in a few words, with what was not read or
+/// not judged, and the age of an old read (rule 57).
 pub fn summary_link(v: View<'_>) -> String {
     let state = match v {
         View { loading: true, .. } => "reading\u{2026}".to_string(),
         View { error: Some(_), .. } => "could not be read".into(),
         View { available: false, .. } => NOT_AVAILABLE.into(),
         View { report: None, .. } => "not read yet".into(),
-        View { report: Some(r), .. } if r.sources.iter().all(|s| s.state != SourceState::Readable) => "not readable".into(),
         View { report: Some(r), .. } => {
             let (partial, unread) = r.gaps();
-            let mut parts = vec![if r.findings.is_empty() {
-                if r.complete() { "none found".to_string() } else { "none found so far".to_string() }
+            let mut t = if unread == r.sources.len() {
+                "not readable".to_string()
             } else {
-                crate::findings::counted(r.findings.len() as u64, "finding", "findings")
-            }];
-            if partial > 0 {
-                parts.push(format!("{} read in part", crate::findings::counted(partial as u64, "source", "sources")));
+                let mut t = if !r.findings.is_empty() {
+                    counted(r.findings.len() as u64, "finding", "findings")
+                } else if r.complete() {
+                    "none of those TMOP looks for".to_string()
+                } else {
+                    "none found in what was read".to_string()
+                };
+                let mut notes = Vec::new();
+                if partial > 0 {
+                    notes.push(format!("{} read in part", counted(partial as u64, "source", "sources")));
+                }
+                if unread > 0 {
+                    notes.push(format!("{} not read", counted(unread as u64, "source", "sources")));
+                }
+                if r.findings.is_empty() && r.unjudged() > 0 {
+                    notes.push(not_judged(r.unjudged()));
+                }
+                if !notes.is_empty() {
+                    t.push_str(&format!(" ({})", notes.join(", ")));
+                }
+                t
+            };
+            if let Some(age) = age_text(r.read_at, v.now) {
+                t.push_str(&format!(", {age}"));
             }
-            if unread > 0 {
-                parts.push(format!("{} not read", crate::findings::counted(unread as u64, "source", "sources")));
-            }
-            parts.join(", ")
+            t
         }
     };
     format!("Recorded problems: {state} \u{203a}")
@@ -168,15 +245,27 @@ pub fn when_text(f: &Finding, offset: i64) -> String {
     }
 }
 
-/// The line under a finding's text: how often, when, and where it was recorded.
+/// The line under a finding's text: how often, when, where it was recorded, and whether an ordinary
+/// program could have written the record. The time of a record Windows writes at the next start is
+/// said to be that (rule 58).
 pub fn detail_line(f: &Finding, offset: i64) -> String {
     let seen = if f.count == 1 { "Seen once".to_string() } else { format!("Seen {} times", f.count) };
-    format!("{seen} \u{b7} {} \u{b7} {} \u{b7} {}", when_text(f, offset), f.source.name, f.rule)
+    let when = when_text(f, offset);
+    let when = match (f.at_next_start, f.count) {
+        (false, _) => when,
+        (true, 1) => format!("recorded at the next start, {when}"),
+        (true, _) => format!("recorded at the next start each time, {when}"),
+    };
+    let mut t = format!("{seen} \u{b7} {when} \u{b7} {} \u{b7} {}", f.source.name, f.rule);
+    if f.forgeable {
+        t.push_str(" \u{b7} any program can write such a record");
+    }
+    t
 }
 
 /// The hover text of a finding: the data behind it, one "name: value" per line.
 pub fn data_text(f: &Finding) -> String {
-    f.data.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("\n")
+    f.data.iter().map(|(k, v)| format!("{}: {}", clean(k), clean(v))).collect::<Vec<_>>().join("\n")
 }
 
 /// The civil date (year, month 1-12, day) of `days` since 1970-01-01 (Howard Hinnant's algorithm).
@@ -211,16 +300,12 @@ fn tone_color(pal: &Palette, t: Tone) -> Color32 {
 }
 
 impl App {
-    /// What the findings loader holds.
-    pub(super) fn view(&self) -> View<'_> {
-        View { report: self.pro.findings.ok(), loading: self.pro.findings.is_loading(), error: self.pro.findings.error(), available: AVAILABLE }
-    }
-
     pub fn findings_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
         let pal = fd.pal;
-        self.pro.findings.poll();
         let offset = local_offset();
-        let body = self.page_title(ui, &pal, "Findings", &subtitle(self.view(), offset));
+        let now = crate::findings::now_secs();
+        let sub = subtitle(polled(&mut self.pro.findings, now), offset);
+        let body = self.page_title(ui, &pal, "Findings", &sub);
         let (tools, area) = page_layout(body, TOOLBAR_W);
         let mut refresh = false;
         toolbar(ui, tools, |ui| {
@@ -230,7 +315,8 @@ impl App {
         if wants_read(load.get().is_some(), load.is_loading(), refresh) {
             load.start(|| Ok(crate::findings::read_now()));
         }
-        let report = self.pro.findings.ok();
+        let view = polled(&mut self.pro.findings, now);
+        let report = view.report;
         let p = ui.painter().clone();
 
         // The sources and their state.
@@ -250,7 +336,7 @@ impl App {
         let list = Rect::from_min_max(pos2(area.left(), y), area.max);
         let findings: &[Finding] = report.map(|r| r.findings.as_slice()).unwrap_or(&[]);
         if findings.is_empty() {
-            empty_state(&p, list, &pal, &empty_text(self.view()));
+            empty_state(&p, list, &pal, &empty_text(view));
             return;
         }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
@@ -281,14 +367,14 @@ mod tests {
     use super::*;
     use crate::findings::{Observation, Rule, SourceId, SourceReport};
 
-    static RULE: Rule = Rule { id: "F-test", testing_rule: 57, severity: Severity::Error, describe: |s, n| format!("{s} failed {}", crate::findings::times(n)) };
+    static RULE: Rule = Rule { id: "F-test", testing_rule: 57, severity: Severity::Error, at_next_start: false, describe: |s, n| format!("{s} failed {}", crate::findings::times(n)) };
     const SRC: SourceId = SourceId { id: "t", name: "Test log" };
     const SRC2: SourceId = SourceId { id: "u", name: "Other log" };
     /// 2026-12-24 18:02:00 UTC.
     const T: i64 = 1_798_135_320;
 
     fn status(state: SourceState, examined: u32, skipped: u32, capped: bool) -> SourceStatus {
-        SourceStatus { source: SRC, state, examined, skipped, capped, days: 7 }
+        SourceStatus { source: SRC, state, examined, skipped, capped, unjudged: 0, stopped: None, days: 7 }
     }
 
     fn report(states: &[SourceState], n: usize) -> Report {
@@ -299,7 +385,7 @@ mod tests {
                 let src = if i == 0 { SRC } else { SRC2 };
                 let mut r = SourceReport::without(src, s.clone(), 7);
                 if i == 0 {
-                    r.observations = (0..n).map(|k| Observation { rule: &RULE, subject: format!("d{k}"), time: T, data: vec![], severity: None }).collect();
+                    r.observations = (0..n).map(|k| Observation { rule: &RULE, subject: format!("d{k}"), time: T, data: vec![], severity: None, forgeable: false }).collect();
                 }
                 r
             })
@@ -308,7 +394,7 @@ mod tests {
     }
 
     fn finding(first: i64, last: i64, count: u32) -> Finding {
-        Finding { rule: "F-test", testing_rule: 57, severity: Severity::Error, source: SRC, subject: "x".into(), first, last, count, text: "x".into(), data: vec![("Provider".into(), "disk".into()), ("EventID".into(), "7".into())], user_folders: vec![] }
+        Finding { rule: "F-test", testing_rule: 57, severity: Severity::Error, source: SRC, subject: "x".into(), first, last, count, text: "x".into(), data: vec![("Provider".into(), "disk".into()), ("EventID".into(), "7".into())], user_folders: vec![], forgeable: false, at_next_start: false }
     }
 
     #[test]
@@ -320,14 +406,15 @@ mod tests {
     }
 
     fn v(report: Option<&Report>) -> View<'_> {
-        View { report, loading: false, error: None, available: true }
+        View { report, loading: false, error: None, available: true, now: T }
     }
 
-    fn partly(capped: bool, skipped: u32) -> Report {
+    fn partly(capped: bool, skipped: u32, stopped: Option<&str>) -> Report {
         let mut r = SourceReport::without(SRC, SourceState::Readable, 7);
         r.capped = capped;
         r.skipped = skipped;
         r.examined = 10;
+        r.stopped = stopped.map(str::to_string);
         Report::build(vec![r], T)
     }
 
@@ -341,7 +428,7 @@ mod tests {
         assert_eq!(subtitle(v(Some(&ok)), 3600), "Last 7 days \u{b7} 2 findings \u{b7} read at 24 Dec 19:02", "in local time");
         let half = report(&[SourceState::Readable, SourceState::NotReadable("access denied".into())], 0);
         assert_eq!(subtitle(v(Some(&half)), 0), "Last 7 days \u{b7} 0 findings \u{b7} 1 source not read \u{b7} read at 24 Dec 18:02");
-        assert_eq!(subtitle(v(Some(&partly(true, 0))), 0), "Last 7 days \u{b7} 0 findings \u{b7} 1 source read in part \u{b7} read at 24 Dec 18:02");
+        assert_eq!(subtitle(v(Some(&partly(true, 0, None))), 0), "Last 7 days \u{b7} 0 findings \u{b7} 1 source read in part \u{b7} read at 24 Dec 18:02");
         assert_eq!(subtitle(View { available: false, ..v(None) }, 0), "Recorded problems are not available on this system yet");
     }
 
@@ -361,9 +448,9 @@ mod tests {
         let none = report(&[SourceState::NotAvailable, SourceState::NotReadable("x".into())], 0);
         assert_eq!(empty_text(v(Some(&none))), "No source could be read, so TMOP cannot say whether there were problems.");
         let ok = report(&[SourceState::Readable], 0);
-        assert_eq!(empty_text(v(Some(&ok))), "No problems found in the sources read.");
+        assert_eq!(empty_text(v(Some(&ok))), "None of the problems TMOP looks for were found.");
         let half = report(&[SourceState::Readable, SourceState::NotReadable("x".into())], 0);
-        assert!(empty_text(v(Some(&half))).contains("not a clean bill of health"));
+        assert!(empty_text(v(Some(&half))).contains("there may be more"));
         let empty = report(&[], 0);
         assert!(empty_text(v(Some(&empty))).starts_with("No source could be read"));
     }
@@ -371,11 +458,60 @@ mod tests {
     /// Rule 57: a capped read, or one with records it could not decode, is never "no problems".
     #[test]
     fn a_partly_read_source_is_never_no_problems_on_the_page() {
-        for r in [partly(true, 0), partly(false, 2), partly(true, 2)] {
+        for r in [partly(true, 0, None), partly(false, 2, None), partly(true, 2, None), partly(false, 0, Some("no answer"))] {
             let t = empty_text(v(Some(&r)));
-            assert!(!t.starts_with("No problems") && t.contains("not a clean bill of health"), "{t}");
+            assert!(t.contains("in what could be read") && t.contains("there may be more"), "{t}");
             let link = summary_link(v(Some(&r)));
-            assert!(!link.contains("none found \u{203a}") && link.contains("read in part"), "{link}");
+            assert_eq!(link, "Recorded problems: none found in what was read (1 source read in part) \u{203a}");
+        }
+    }
+
+    /// Rule 57: errors no rule judges are said wherever nothing was found.
+    #[test]
+    fn records_not_judged_are_said_everywhere() {
+        let make = |n| {
+            let mut r = SourceReport::without(SRC, SourceState::Readable, 7);
+            r.examined = 500;
+            r.unjudged = n;
+            Report::build(vec![r], T)
+        };
+        let r = make(412);
+        assert_eq!(empty_text(v(Some(&r))), "None of the problems TMOP looks for were found.\n412 other warnings and errors in the log were not judged.");
+        assert_eq!(empty_text(v(Some(&make(1)))), "None of the problems TMOP looks for were found.\n1 other warning or error in the log was not judged.");
+        assert_eq!(summary_link(v(Some(&r))), "Recorded problems: none of those TMOP looks for (412 other warnings and errors not judged) \u{203a}");
+        assert_eq!(subtitle(v(Some(&r)), 0), "Last 7 days \u{b7} None of the problems TMOP looks for \u{b7} 412 other warnings and errors not judged \u{b7} read at 24 Dec 18:02");
+        assert_eq!(source_line(&r.sources[0]), ("Test log: read 500 records \u{b7} 412 other warnings and errors not judged".into(), Tone::Ok));
+        let p = partly(false, 0, Some("no answer, after 10 records had been read"));
+        assert_eq!(source_line(&p.sources[0]), ("Test log: read 10 records \u{b7} read in part: no answer, after 10 records had been read".into(), Tone::Warn));
+    }
+
+    #[test]
+    fn an_old_read_says_its_age() {
+        let r = report(&[SourceState::Readable], 2);
+        let link = |now| summary_link(View { now, ..v(Some(&r)) });
+        assert_eq!(link(T + 3599), "Recorded problems: 2 findings \u{203a}");
+        assert_eq!(link(T + 3 * 3600 + 5), "Recorded problems: 2 findings, read 3 h ago \u{203a}");
+        assert_eq!(age_text(T, T + 3600).as_deref(), Some("read 1 h ago"));
+        assert_eq!(age_text(T, T + 48 * 3600).as_deref(), Some("read 2 days ago"));
+        assert_eq!(age_text(T, T - 90_000), None, "a clock that was set back");
+        let _ = age_text(i64::MIN, i64::MAX);
+    }
+
+    /// The Summary link and the page take a finished read in themselves: neither waits for the other.
+    #[test]
+    fn the_view_and_the_link_poll_the_loader() {
+        for link in [false, true] {
+            let mut l: Loader<Report> = Loader::default();
+            l.start(|| Err("boom".into()));
+            let mut done = false;
+            for _ in 0..500 {
+                done = if link { AVAILABLE && polled_link(&mut l, T, 0).text.contains("could not be read") || !l.is_loading() } else { polled(&mut l, T).error == Some("boom") };
+                if done {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(done, "the finished read was never taken in (link: {link})");
         }
     }
 
@@ -408,10 +544,10 @@ mod tests {
     fn the_summary_link_for_each_state() {
         assert_eq!(summary_link(v(None)), "Recorded problems: not read yet \u{203a}");
         assert_eq!(summary_link(View { loading: true, ..v(None) }), "Recorded problems: reading\u{2026} \u{203a}");
-        assert_eq!(summary_link(v(Some(&report(&[SourceState::Readable], 0)))), "Recorded problems: none found \u{203a}");
+        assert_eq!(summary_link(v(Some(&report(&[SourceState::Readable], 0)))), "Recorded problems: none of those TMOP looks for \u{203a}");
         assert_eq!(summary_link(v(Some(&report(&[SourceState::Readable], 1)))), "Recorded problems: 1 finding \u{203a}");
-        assert_eq!(summary_link(v(Some(&report(&[SourceState::Readable, SourceState::NotAvailable], 3)))), "Recorded problems: 3 findings, 1 source not read \u{203a}");
-        assert_eq!(summary_link(v(Some(&report(&[SourceState::Readable, SourceState::NotAvailable], 0)))), "Recorded problems: none found so far, 1 source not read \u{203a}");
+        assert_eq!(summary_link(v(Some(&report(&[SourceState::Readable, SourceState::NotAvailable], 3)))), "Recorded problems: 3 findings (1 source not read) \u{203a}");
+        assert_eq!(summary_link(v(Some(&report(&[SourceState::Readable, SourceState::NotAvailable], 0)))), "Recorded problems: none found in what was read (1 source not read) \u{203a}");
         assert_eq!(summary_link(v(Some(&report(&[SourceState::NotAvailable, SourceState::NotAvailable], 0)))), "Recorded problems: not readable \u{203a}");
     }
 
@@ -445,6 +581,16 @@ mod tests {
         assert_eq!(when_text(&finding(T + 1, T + 2, 2), 0), "24 Dec 18:02", "the same minute once");
         assert_eq!(detail_line(&finding(T, T, 1), 0), "Seen once \u{b7} 24 Dec 18:02 \u{b7} Test log \u{b7} F-test");
         assert_eq!(detail_line(&finding(T - 3600, T, 4), 0), "Seen 4 times \u{b7} 24 Dec 17:02 \u{2013} 24 Dec 18:02 \u{b7} Test log \u{b7} F-test");
+        let mut f = finding(T, T, 1);
+        f.at_next_start = true;
+        assert_eq!(detail_line(&f, 0), "Seen once \u{b7} recorded at the next start, 24 Dec 18:02 \u{b7} Test log \u{b7} F-test");
+        f.count = 2;
+        assert!(detail_line(&f, 0).contains("recorded at the next start each time, 24 Dec 18:02"));
+        let mut f = finding(T, T, 1);
+        f.forgeable = true;
+        assert_eq!(detail_line(&f, 0), "Seen once \u{b7} 24 Dec 18:02 \u{b7} Test log \u{b7} F-test \u{b7} any program can write such a record");
+        f.data = vec![("a\u{202e}".into(), "x\ny".into())];
+        assert_eq!(data_text(&f), "a: x y", "a value cannot pass for a second line");
         assert_eq!(data_text(&finding(T, T, 1)), "Provider: disk\nEventID: 7");
     }
 }
