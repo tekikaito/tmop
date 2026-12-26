@@ -148,12 +148,19 @@ fn the_app_follows_the_switch_for_the_list_of_candidates() {
     assert_eq!(on_disk(), Some(false));
     wait_until_gone(&list, "switched off");
 
-    // Settings of a newer TMOP: what is stored is not known, so the click changes nothing.
-    std::fs::write(&file, r#"{"version":99}"#).unwrap();
+    // A click that cannot be saved, after another TMOP switched it on: what is stored counts, not what was
+    // shown here before the click.
+    stored(true);
     app.settings.read_only = true;
     app.status.clear();
     assert!(click(&ctx, &mut app, &|a| !a.status.is_empty()), "the switch was not clicked");
-    assert_eq!((on_disk(), app.settings.candidates.keep_list), (None, false));
+    assert_eq!((on_disk(), app.settings.candidates.keep_list), (Some(true), true));
+
+    // Settings of a newer TMOP: what is stored is not known, so the click changes nothing.
+    std::fs::write(&file, r#"{"version":99}"#).unwrap();
+    app.status.clear();
+    assert!(click(&ctx, &mut app, &|a| !a.status.is_empty()), "the switch was not clicked");
+    assert_eq!((on_disk(), app.settings.candidates.keep_list), (None, true));
     app.settings.read_only = false;
 
     stored(true);

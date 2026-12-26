@@ -388,6 +388,15 @@ mod tests {
         }
     }
 
+    /// Whatever the system would say of such a path, it is not asked.
+    #[test]
+    fn a_path_that_climbs_out_is_not_looked_at() {
+        static RUNNING: AtomicUsize = AtomicUsize::new(0);
+        let mut disk = Looks::with(Path::new("r"), &Cancel::new(), LIMIT, &RUNNING, |_| Ok(()));
+        assert_eq!(disk.look(&Path::new("r").join("..").join("x")), Look::CannotTell);
+        assert_eq!(disk.look(&Path::new("r").join("x")), Look::There);
+    }
+
     /// A drive that does not answer: the call goes on, and calls after it start no thread without end.
     #[test]
     fn a_look_that_hangs_is_left_alone() {
