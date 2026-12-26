@@ -3,6 +3,7 @@
 use super::{App, FrameData};
 use crate::metrics::DiskDrive;
 use crate::process::{format_bytes, format_rate};
+use crate::settings;
 use eframe::egui;
 
 /// The menu is only there to be offered with more than one disk: one disk is its own group.
@@ -84,10 +85,17 @@ pub fn active_times(drives: &[DiskDrive]) -> String {
     crate::metrics::reading::Reading::measured(busiest).text(|v| format!("max {v:.0}%"))
 }
 
+/// What the disk menu entry ("Show disks separately" or "grouped") does: the setting, to be
+/// saved. Nothing else changes, the page, the device and the selected disk included.
+fn apply_menu(separated: bool, window: &mut settings::Window, settings_dirty: &mut bool) {
+    window.disks_separated = separated;
+    *settings_dirty = true;
+}
+
 impl App {
+    /// Applies the disk menu entry ([`apply_menu`]).
     pub fn apply_disk_menu(&mut self, separated: bool) {
-        self.settings.window.disks_separated = separated;
-        self.settings_dirty = true;
+        apply_menu(separated, &mut self.settings.window, &mut self.settings_dirty);
     }
 }
 
@@ -134,5 +142,19 @@ mod tests {
         // A Windows disk PDH lists with an active time but no write rate (#244, rule 55).
         let no_write = DiskDrive { read_bps: Some(0.0), ..some(3.0) };
         assert_eq!(drive_footer(&no_write), format!("R {} \u{b7} W \u{2014}", format_rate(0.0)));
+    }
+
+    /// The disk menu entry changes its setting, to be saved, and no other (#301).
+    #[test]
+    fn disk_menu_entry() {
+        for (before, on) in [(false, false), (false, true), (true, false), (true, true)] {
+            for dirty0 in [false, true] {
+                let window0 = settings::Window { disks_separated: before, gpus_separated: true, ..settings::Settings::default().window };
+                let (mut window, mut dirty) = (window0.clone(), dirty0);
+                apply_menu(on, &mut window, &mut dirty);
+                assert_eq!(window, settings::Window { disks_separated: on, ..window0 });
+                assert!(dirty, "{before} -> {on}");
+            }
+        }
     }
 }
