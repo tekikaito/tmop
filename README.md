@@ -72,7 +72,7 @@ curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
 - **Start, stop or restart a service:** on *Services*, select it and press *Start*, *Stop* or *Restart* above the list, or right-click it. Only what the service's state allows is offered: a service that does not accept Stop, or (macOS) a KeepAlive job that launchd would start again at once, is greyed out with the reason. Stop and Restart ask first and name the running services that stop with it (Windows). TMOP then reads the service again and shows what the system says, or the system's error. It never asks for more rights: without administrator (Windows) or root (Linux system units, macOS daemons) the buttons are greyed out. On Linux the list also holds your own systemd user units (from `~/.config/systemd/user`, `/usr/lib/systemd/user` and the other user unit folders), marked *User* in the *Scope* column; TMOP starts and stops them with `systemctl --user`, without root. A unit name can appear twice, once per scope; each row acts only on its own. When there is no user session to ask (TMOP run through `sudo` or `pkexec`, a container), the list has just the system units.
 - **Find what is using a file:** if a file cannot be moved or deleted because it is open, choose *Find what's using a file…* in the *More* menu (the dots) or on *Processes*, then type, browse to or drop the file. TMOP lists the programs that have it open, each with *Show in Processes* and *End task*. Only files are checked; on Linux and macOS without administrator rights only your own processes are.
 - **Find out what fills your disk:** go to *Disk Space* and start a scan.
-- **See what you may be able to remove:** after a complete scan, the *Candidates* view in *Disk Space* lists possible leftovers of removed apps (Windows), old installers and archives, large files not touched for a year and, when you press *Compare*, duplicates. Each item has a reason and a level (*Safe to remove*, *Check first*, *Your decision*), and nothing is ticked for you. *Compare* reads the contents of files of the same size on this PC; it stores, logs and sends nothing, and leaves out keys, wallets, password databases, mail stores and cloud files. Items only ever go to the Recycle Bin / Trash, and each is checked once more right before it goes.
+- **See what you may be able to remove:** after a complete scan, the *Candidates* view in *Disk Space* lists possible leftovers of removed apps (Windows), old installers and archives, large files not touched for a year and, when you press *Compare*, duplicates. Each item has a reason and a level (*Safe to remove*, *Check first*, *Your decision*), and nothing is ticked for you. *Compare* reads the contents of files of the same size on this PC; it stores, logs and sends nothing of them, and leaves out keys, wallets, password databases, mail stores and cloud files. Items only ever go to the Recycle Bin / Trash, and each is checked once more right before it goes.
 - **Watch how much power the CPU draws:** *Power & Freq* shows a *CPU package power (est.)* graph in watts under the clock history, on the same time axis, so you can see when the clock drops along with the power. It is the processor's own estimate (RAPL), as the system reports it, so its title says "(est.)"; where the system reports none, the card is not there (see the table below).
 - **See which programs drain the CPU's power:** on *Processes*, open *Columns* and tick *Power (est.)*. It is an estimate in watts, shown where the CPU package power is (see the table below): the CPU's power above its idle level, split between the programs by CPU time. With *Group by app* an app's row adds up its processes. Hover the column header for the CPU package figure of the moment and the part no program was given (*system idle / not attributed*). See *Good to know* for how it is worked out and what it leaves out.
 - **Check your laptop battery's health:** *Power & Freq* shows a *Battery health (est.)* tile with the full charge against the design capacity (in percent and Wh) and the cycle count, where the system reports them. The health is an estimate (the full charge is what the battery's fuel gauge has learned), and so is the time left or to full under *Power source* ("1 h 30 min left (est.)").
@@ -113,12 +113,14 @@ recorded are left out (up to N days of lines after N days back); a file dated in
 until that date has passed; and with the date wrongly far ahead for more than ten minutes, the
 older files are deleted.
 
-When the *Candidates* view of *Disk Space* has worked out what could be cleaned up, TMOP keeps that
-list in the file `cleanup-candidates.json` in its data folder: the paths, sizes and reasons of the
-largest candidates (at most 2,400, and at most 4 MiB), the totals, and when the scan finished. The
-next scan you look at there replaces it. It is there for `TMOP --mcp` (see
-[Let your own assistant read TMOP](#let-your-own-assistant-read-tmop)) and is never sent anywhere by
-TMOP. You can delete it at any time.
+TMOP can also keep the list of what the *Candidates* view of *Disk Space* found, for `TMOP --mcp`
+(see [Let your own assistant read TMOP](#let-your-own-assistant-read-tmop)). This is off until you
+switch on *Settings → History → Keep the list of clean-up candidates*. While it is on, TMOP writes the
+file `cleanup-candidates.json` into its data folder: the paths, sizes and reasons of the largest
+candidates (at most 2,400, and at most 4 MiB), the totals, and when the scan finished. TMOP never sends
+it anywhere. A newer scan replaces it, and an open TMOP writes it again after you compared the files
+or removed something, also if you deleted the file yourself. Switch it off and the file is deleted
+(an empty `cleanup-candidates.lock` can stay). Importing settings never switches it on.
 
 ## Get TMOP
 
@@ -328,7 +330,7 @@ table shows what differs. Where a system can't provide something, TMOP hides it,
 | | Windows | Linux | macOS |
 |---|---|---|---|
 | Settings and palettes | `%LOCALAPPDATA%\TMOP` | `~/.config/tmop` (`$XDG_CONFIG_HOME`) | `~/Library/Application Support/TMOP` |
-| Recordings, benchmarks, logs, the candidates of the last scan | `%LOCALAPPDATA%\TMOP` | `~/.local/share/tmop` (`$XDG_DATA_HOME`) | `~/Library/Application Support/TMOP` |
+| Recordings, benchmarks, logs, the list of clean-up candidates (if switched on) | `%LOCALAPPDATA%\TMOP` | `~/.local/share/tmop` (`$XDG_DATA_HOME`) | `~/Library/Application Support/TMOP` |
 | Your skins | `%LOCALAPPDATA%\TMOP\Skins` | `~/.local/share/tmop/skins` | `~/Library/Application Support/TMOP/Skins` |
 | Installed by the install command | `%LOCALAPPDATA%\Programs\TMOP` | `~/.local/bin/tmop`, `~/.local/share/applications/tmop.desktop`, icons in `~/.local/share/icons/hicolor` | `~/Applications/TMOP.app` |
 
@@ -439,14 +441,18 @@ For the two newest tools that means:
 | `--privacy=` | `get_cleanup_candidates` | `get_drives_and_devices` |
 |---|---|---|
 | `numbers` | totals, the time of the scan and what was not read; no list | health and problem codes, no model or device name |
-| `names` | adds the list: category, safety level, reason, size and age. A leftover folder of a program and a setup file show their own name, never the folder they are in. Of your own files (large files, duplicates, archives, disk images, anything marked *Your decision*) only the file extension shows | adds models, device names and classes |
+| `names` | adds the list: category, safety level, reason, size and age. A leftover folder of a program and a setup file show their own name, never the folder they are in. Of your own files (large files, duplicates, archives, disk images, anything marked *Your decision*) only the file extension shows, if it is a common one | adds models, device names and classes |
 | `paths` | adds full paths and the full reasons | the same as *names* |
 
 Serial numbers are not given by these two at any level.
 
-The candidates come from the last scan made in TMOP's window: open *Disk Space*, scan, and look at
-*Candidates*. The server never scans a disk, so files can have changed since; the answer says how old
-the scan is. They are suggestions, and only you can delete them, in TMOP itself.
+A setup file of yours that TMOP's delete check warns about is marked *Check first*, not *Your
+decision*, so its name does show at *names*.
+
+For the candidates, first switch on *Settings → History → Keep the list of clean-up candidates*. Then
+scan in *Disk Space* and look at *Candidates*. The server never scans a disk: it reads the list of the
+last scan, so files can have changed since, and the answer says how old the scan is. They are
+suggestions, and only you can delete them, in TMOP itself.
 
 At *names* and *paths* your user name, profile folder and computer name are replaced, with the same
 limits as in the JSON document (see [Command line](#command-line)): a name joined to other text
