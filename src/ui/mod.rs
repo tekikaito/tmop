@@ -709,11 +709,9 @@ impl App {
         csv::set_owner(&ctx, main_hwnd(cc));
         let alert_cfg = std::sync::Arc::new(std::sync::Mutex::new(crate::alerts::Config::from_settings(&settings.alerts, settings.fahrenheit())));
         let alerts_hook = crate::alerts::hook(alert_cfg.clone());
-        let history = crate::history::Handle::start(crate::history::Config::from_settings(&settings.history));
-        let history_hook = history.hook();
-        // An off switch left its marker (an older TMOP may have dropped the key since): show it off.
         let mut settings = settings;
-        settings.history.enabled &= !history.off_marked();
+        let history = crate::history::Handle::start(&mut settings.history);
+        let history_hook = history.hook();
         let start_interval = crate::lowpower::interval(settings.update_speed().interval(), settings.general.low_power, false);
         let battery_ctx = cc.egui_ctx.clone();
         let battery = crate::lowpower::BatteryWatch::start(crate::pro::power::source, move || battery_ctx.request_repaint());
@@ -1737,7 +1735,8 @@ impl App {
                 *shared = cfg;
             }
         }
-        self.history.set_config(crate::history::Config::from_settings(&self.settings.history));
+        // Another TMOP may have switched the history off: the switch here follows.
+        self.settings_dirty |= self.history.sync(&mut self.settings.history);
         // Sampled at once, so that switching off closes the device even while updates are paused.
         if crate::metrics::pawnio::set_enabled(self.caps.pawnio && self.settings.general.pawnio_cpu_temperature) {
             self.sampler.refresh();

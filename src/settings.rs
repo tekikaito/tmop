@@ -282,7 +282,7 @@ pub struct Tray {
 pub struct History {
     /// Keep one row of readings per minute on disk.
     pub enabled: bool,
-    /// Days to keep; held to 1..=365 at use ([`crate::history::Config::from_settings`]).
+    /// Days to keep; held to 1..=90 at use ([`crate::history::Config::from_settings`]).
     pub keep_days: u32,
 }
 

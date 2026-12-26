@@ -15,7 +15,7 @@ use crate::process::ProcessRow;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -93,6 +93,10 @@ pub struct Store {
     last: Option<(Day, i64)>,
     /// A file was deleted for size since the start or the last Delete history.
     size_limited: bool,
+    /// The last day file that could not be deleted, and why; until it is gone.
+    undeleted: Option<(PathBuf, String)>,
+    /// Deletes a day file; another function only in tests (a file that cannot be deleted).
+    remove: fn(&Path) -> std::io::Result<()>,
 }
 
 /// The day files in `dir` (other names are left out, and so left alone), with their paths.
@@ -150,7 +154,7 @@ impl Store {
     }
 
     pub fn with_limits(dir: PathBuf, limits: Limits) -> Self {
-        Self { dir, lock: None, token: new_token(), limits, last: None, size_limited: false }
+        Self { dir, lock: None, token: new_token(), limits, last: None, size_limited: false, undeleted: None, remove: |p| std::fs::remove_file(p) }
     }
 
     pub fn dir(&self) -> &Path {
@@ -164,6 +168,11 @@ impl Store {
     /// A file was deleted for size (rule 89) since the start or the last Delete history.
     pub fn size_limited(&self) -> bool {
         self.size_limited
+    }
+
+    /// The day file that could not be deleted, while it is there: its name and the reason.
+    pub fn undeleted(&self) -> Option<String> {
+        self.undeleted.as_ref().map(|(p, e)| format!("could not delete {}: {e}", p.file_name().unwrap_or_default().to_string_lossy()))
     }
 
     /// Whether the lock this store holds is still the lock of its folder: the lock file is
@@ -207,7 +216,8 @@ impl Store {
     /// Appends `row` to its day file (rule 87, 89, 90) for `today`; `keep_days` is `None` while
     /// the clock is not steady. First checks the lock; leaves out a row whose minute is not later
     /// than the last one in its file; deletes the oldest files until the line fits the total
-    /// (never the file it goes to); refuses only when that file is full. A file whose last line
+    /// (never the file it goes to; one that cannot be deleted is passed over); refuses only when
+    /// that file is full or no room could be made. A file whose last line
     /// was cut short (a crash) gets a line end first, so the cut line stays one damaged line.
     pub fn append(&mut self, row: &Row, today: Day, keep_days: Option<u32>) -> std::io::Result<Append> {
         if self.try_lock() != Role::Writer {
@@ -240,7 +250,7 @@ impl Store {
         if text.len() > MAX_LINE + HEADER.len() + 2 || len.saturating_add(n) > self.limits.max_file {
             return Ok(Append::Full);
         }
-        self.prune_within(today, keep_days, self.limits.max_total.saturating_sub(n), Some(day))?;
+        self.prune_within(today, keep_days, self.limits.max_total.saturating_sub(n), Some(day));
         if !may_append(len, size(&self.dir), n, self.limits.max_file, self.limits.max_total) {
             return Ok(Append::Full);
         }
@@ -251,23 +261,40 @@ impl Store {
 
     /// Deletes what rule 89 says for `today` (by age only with `keep_days`); only the writer
     /// deletes by age or size.
-    pub fn prune(&mut self, today: Day, keep_days: Option<u32>) -> std::io::Result<()> {
-        if self.try_lock() != Role::Writer {
-            return Ok(());
+    pub fn prune(&mut self, today: Day, keep_days: Option<u32>) {
+        if self.try_lock() == Role::Writer {
+            self.prune_within(today, keep_days, self.limits.max_total, None);
         }
-        self.prune_within(today, keep_days, self.limits.max_total, None)
     }
 
-    fn prune_within(&mut self, today: Day, keep_days: Option<u32>, max_total: u64, protect: Option<Day>) -> std::io::Result<()> {
-        let files = list(&self.dir);
-        let days: Vec<DayFile> = files.iter().map(|(f, _)| *f).collect();
-        for (day, why) in plan_prune(&days, today, keep_days, max_total, protect) {
-            if let Some((_, path)) = files.iter().find(|(f, _)| f.day == day) {
-                std::fs::remove_file(path)?;
-                self.size_limited |= why == Why::Size;
+    /// Deletes what [`plan_prune`] says. A file that cannot be deleted (held open by another
+    /// program, no access) is noted and passed over, and the plan is made again without it, so
+    /// the next oldest makes the room instead.
+    fn prune_within(&mut self, today: Day, keep_days: Option<u32>, max_total: u64, target: Option<Day>) {
+        let mut spared: Vec<Day> = target.into_iter().collect();
+        loop {
+            let files = list(&self.dir);
+            let days: Vec<DayFile> = files.iter().map(|(f, _)| *f).collect();
+            let mut failed = false;
+            for (day, why) in plan_prune(&days, today, keep_days, max_total, &spared) {
+                let Some((_, path)) = files.iter().find(|(f, _)| f.day == day) else { continue };
+                match (self.remove)(path) {
+                    Ok(()) => self.size_limited |= why == Why::Size,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        self.undeleted = Some((path.clone(), e.to_string()));
+                        spared.push(day);
+                        failed = true;
+                    }
+                }
+            }
+            if !failed {
+                break;
             }
         }
-        Ok(())
+        if self.undeleted.as_ref().is_some_and(|(p, _)| !p.exists()) {
+            self.undeleted = None;
+        }
     }
 
     /// Deletes every day file ("Delete history", from any TMOP). The lock, its id and the off
@@ -277,7 +304,7 @@ impl Store {
         self.last = None;
         let mut first_error = None;
         for (_, path) in list(&self.dir) {
-            if let Err(e) = std::fs::remove_file(&path) {
+            if let Err(e) = (self.remove)(&path) {
                 first_error.get_or_insert(e);
             }
         }
@@ -333,9 +360,12 @@ pub struct Status {
     pub dir: PathBuf,
     /// The rows this TMOP wrote since it started.
     pub rows_written: u64,
-    /// The rows this TMOP had but did not write: another TMOP writes, or the minute was in the
-    /// file already.
+    /// The rows this TMOP had but did not write: another TMOP writes, the minute was in the
+    /// file already, the day file is full, or writing failed.
     pub rows_dropped: u64,
+    /// Something the user should know that does not stop the writing (or the being off): the off
+    /// marker could not be written or removed, or a file could not be deleted.
+    pub problem: Option<String>,
     /// The size limit, not the days to keep, deleted files (rule 89).
     pub size_limited: bool,
 }
@@ -350,17 +380,45 @@ enum Cmd {
     Stop,
 }
 
+/// The off marker as this TMOP knows it (rule 89). Pure: the caller looks at the disk.
+#[derive(Clone, Copy, Debug, Default)]
+struct OffSwitch {
+    /// The marker is there, or is being left: the history is off whatever the settings say.
+    off: bool,
+    /// Switches by the user that the writer thread has not brought to the disk yet.
+    pending: u32,
+}
+
+impl OffSwitch {
+    /// The user flipped the switch in this TMOP.
+    fn user(&mut self, on: bool) {
+        self.off = !on;
+        self.pending += 1;
+    }
+
+    /// The writer thread left or removed the marker for one [`OffSwitch::user`].
+    fn done(&mut self) {
+        self.pending = self.pending.saturating_sub(1);
+    }
+
+    /// The writer thread looked at the disk. A marker found there (another TMOP left it) switches
+    /// off, except while a switch of this TMOP waits: the disk is behind the user then. A marker
+    /// that is gone switches nothing on: only the user of this TMOP does.
+    fn seen(&mut self, marker: bool) {
+        self.off |= marker && self.pending == 0;
+    }
+}
+
 struct Shared {
     config: Mutex<Config>,
-    /// The off marker is there (or is being left): the history is off whatever the settings say.
-    off_marker: AtomicBool,
+    switch: Mutex<OffSwitch>,
     status: Mutex<Status>,
     agg: Mutex<Aggregator>,
 }
 
 impl Shared {
     fn enabled(&self) -> bool {
-        effective_enabled(lock(&self.config).enabled, self.off_marker.load(Ordering::Relaxed))
+        effective_enabled(lock(&self.config).enabled, lock(&self.switch).off)
     }
 }
 
@@ -384,9 +442,16 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// Starts the writer thread for TMOP's own folder.
-    pub fn start(config: Config) -> Self {
-        Self::start_in(super::default_dir(), config, RETRY)
+    /// Starts the writer thread for TMOP's own folder. With the off marker there, `settings` is
+    /// switched off, so Settings shows what is so.
+    pub fn start(settings: &mut crate::settings::History) -> Self {
+        Self::start_for(super::default_dir(), settings, RETRY)
+    }
+
+    fn start_for(dir: PathBuf, settings: &mut crate::settings::History, retry: Duration) -> Self {
+        let h = Self::start_in(dir, Config::from_settings(settings), retry);
+        h.sync(settings);
+        h
     }
 
     /// Starts the writer thread for `dir`; a TMOP that is not the writer tries again every `retry`.
@@ -399,8 +464,8 @@ impl Handle {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Shared {
             config: Mutex::new(config),
-            off_marker: AtomicBool::new(off_marked(&dir)),
-            status: Mutex::new(Status { writing: Writing::Starting, bytes: 0, dir: dir.clone(), rows_written: 0, rows_dropped: 0, size_limited: false }),
+            switch: Mutex::new(OffSwitch { off: off_marked(&dir), pending: 0 }),
+            status: Mutex::new(Status { writing: Writing::Starting, bytes: 0, dir: dir.clone(), rows_written: 0, rows_dropped: 0, problem: None, size_limited: false }),
             agg: Mutex::new(Aggregator::default()),
         });
         let s = shared.clone();
@@ -413,7 +478,17 @@ impl Handle {
 
     /// Whether the off marker was found or left: Settings shows the switch off then.
     pub fn off_marked(&self) -> bool {
-        self.shared.off_marker.load(Ordering::Relaxed)
+        lock(&self.shared.switch).off
+    }
+
+    /// Brings the settings and the history together; cheap when nothing changed (call it every
+    /// frame). An off marker, also one another TMOP left since, switches `settings` off; the
+    /// history then takes the settings. Returns whether `settings` changed (and should be saved).
+    pub fn sync(&self, settings: &mut crate::settings::History) -> bool {
+        let changed = settings.enabled && self.off_marked();
+        settings.enabled &= !changed;
+        self.set_config(Config::from_settings(settings));
+        changed
     }
 
     /// The sampler hook: sums each sample into the current minute and hands a finished row to
@@ -439,8 +514,7 @@ impl Handle {
         }
     }
 
-    /// Takes the settings; cheap when nothing changed (call it every frame).
-    pub fn set_config(&self, config: Config) {
+    fn set_config(&self, config: Config) {
         let mut c = lock(&self.shared.config);
         if *c != config {
             *c = config;
@@ -452,7 +526,7 @@ impl Handle {
     /// The user switched the history on or off in Settings: the off marker is removed or left
     /// (on the writer thread); the history follows at once.
     pub fn user_switched(&self, on: bool) {
-        self.shared.off_marker.store(!on, Ordering::Relaxed);
+        lock(&self.shared.switch).user(on);
         let _ = self.tx.send(Cmd::UserSwitch(on));
     }
 
@@ -490,7 +564,8 @@ impl Drop for Handle {
 fn run(mut store: Store, rx: Receiver<Cmd>, shared: &Shared, retry: Duration, mut guard: ClockGuard) {
     let started = Instant::now();
     let (mut written, mut dropped) = (0u64, 0u64);
-    let mut error: Option<String> = None;
+    // Why the last row was not written; the last trouble with the off marker; with Delete history.
+    let (mut error, mut marker_error, mut delete_error) = (None::<String>, None::<String>, None::<String>);
     let mut role = Role::Other;
     let mut first = true;
     let mut off_pruned: Option<Instant> = None;
@@ -508,41 +583,46 @@ fn run(mut store: Store, rx: Receiver<Cmd>, shared: &Shared, retry: Duration, mu
         let today = day_of(now_unix());
         let keep_days = lock(&shared.config).keep_days;
         let keep = guard.look(started.elapsed().as_secs_f64(), today).then_some(keep_days);
+        if let Some(Cmd::UserSwitch(on)) = &cmd {
+            marker_error = set_off_marker(store.dir(), !on).err().map(|e| match on {
+                true => format!("switching on could not be saved: {e}"),
+                false => format!("switching off could not be saved, it may be on again after a restart: {e}"),
+            });
+            lock(&shared.switch).done();
+        }
+        // Another TMOP may have switched the history off since the last look.
+        let marker = off_marked(store.dir());
+        lock(&shared.switch).seen(marker);
         match cmd {
-            Some(Cmd::UserSwitch(on)) => {
-                if let Err(e) = set_off_marker(store.dir(), !on) {
-                    error = Some(format!("could not {} the off marker: {e}", if on { "remove" } else { "leave" }));
-                }
-            }
             Some(Cmd::Row(row)) if shared.enabled() => match store.append(&row, today, keep) {
                 Ok(Append::Written) => {
                     written += 1;
                     error = None;
                 }
                 Ok(Append::NotWriter | Append::Duplicate) => dropped += 1,
-                Ok(Append::Full) => error = Some("the day file is full".into()),
-                Err(e) => error = Some(e.to_string()),
-            },
-            Some(Cmd::Delete) => {
-                if let Err(e) = store.delete_all() {
-                    error = Some(format!("could not delete every file: {e}"));
+                Ok(Append::Full) => {
+                    dropped += 1;
+                    error = Some("the size limit is reached".into());
                 }
-            }
+                Err(e) => {
+                    dropped += 1;
+                    error = Some(e.to_string());
+                }
+            },
+            Some(Cmd::Delete) => delete_error = store.delete_all().err().map(|e| format!("could not delete every file: {e}")),
             _ => {}
         }
         let enabled = shared.enabled();
         if enabled {
             role = store.try_lock();
-            if let Err(e) = store.prune(today, keep) {
-                error = Some(format!("could not delete old files: {e}"));
-            }
+            store.prune(today, keep);
         } else {
             store.unlock();
             // Off: no rows, but what exists still ages out (rule 89), once the clock is steady and
             // at most once an hour, holding the lock only for that.
             if keep.is_some() && off_pruned.is_none_or(|t| t.elapsed() >= OFF_PRUNE) && !list(store.dir()).is_empty() {
                 off_pruned = Some(Instant::now());
-                let _ = store.prune(today, keep);
+                store.prune(today, keep);
                 store.unlock();
             }
         }
@@ -559,6 +639,7 @@ fn run(mut store: Store, rx: Receiver<Cmd>, shared: &Shared, retry: Duration, mu
         st.bytes = bytes;
         st.rows_written = written;
         st.rows_dropped = dropped;
+        st.problem = marker_error.clone().or_else(|| delete_error.clone()).or_else(|| store.undeleted());
         st.size_limited = store.size_limited();
     }
 }
@@ -621,12 +702,12 @@ mod tests {
         assert_eq!(add(&mut a, &row(T0, 1.0)), Append::Written);
         assert_eq!(add(&mut b, &row(T0 + 60, 2.0)), Append::NotWriter, "the second writes nothing");
         assert_eq!(add(&mut a, &row(T0 - 30 * 86_400, 3.0)), Append::Written);
-        b.prune(TODAY, KEEP).unwrap();
+        b.prune(TODAY, KEEP);
         assert_eq!(list(&dir).len(), 2, "the second deletes nothing");
         drop(a);
         assert_eq!(b.try_lock(), Role::Writer, "the lock went with the first");
         assert_eq!(add(&mut b, &row(T0 + 60, 2.0)), Append::Written);
-        b.prune(TODAY, KEEP).unwrap();
+        b.prune(TODAY, KEEP);
         let got: Vec<i64> = read_range_in(&dir, i64::MIN, i64::MAX).iter().map(|r| r.start).collect();
         assert_eq!(got, [T0, T0 + 60]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -648,7 +729,7 @@ mod tests {
         assert!(!a.is_writer());
         assert_eq!(a.try_lock(), Role::Other);
         assert_eq!(add(&mut b, &row(T0 + 120, 3.0)), Append::Written);
-        a.prune(TODAY, Some(0)).unwrap();
+        a.prune(TODAY, Some(0));
         assert_eq!(read_range_in(&dir, i64::MIN, i64::MAX).len(), 1, "only the second wrote, the first deleted nothing");
         drop(b);
         assert_eq!(add(&mut a, &row(T0 + 180, 4.0)), Append::Written, "the first takes over when the second is gone");
@@ -753,9 +834,9 @@ mod tests {
             assert_eq!(s.append(&row(T0 - age * 86_400, 1.0), TODAY, None).unwrap(), Append::Written);
         }
         std::fs::write(dir.join("keep-me.txt"), "x").unwrap();
-        s.prune(TODAY + 4000, None).unwrap();
+        s.prune(TODAY + 4000, None);
         assert_eq!(list(&dir).len(), 5, "no clock to trust: nothing goes by age");
-        s.prune(TODAY, KEEP).unwrap();
+        s.prune(TODAY, KEEP);
         let mut days: Vec<i64> = list(&dir).iter().map(|(f, _)| TODAY - f.day).collect();
         days.sort();
         assert_eq!(days, [0, 1, 14]);
@@ -797,6 +878,229 @@ mod tests {
         let mut days: Vec<i64> = list(&dir).iter().map(|(f, _)| TODAY - f.day).collect();
         days.sort();
         assert_eq!(days.first(), Some(&0), "today is always kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Rule 89: a file that cannot be deleted costs no row: the next oldest makes the room, and
+    /// it is named until it is gone. When nothing can be deleted, the row does not fit.
+    #[test]
+    fn a_file_that_cannot_be_deleted_does_not_stop_the_writing() {
+        fn stuck(p: &Path) -> std::io::Result<()> {
+            if p.ends_with("2025-12-20.tmh") {
+                return Err(std::io::Error::other("held open"));
+            }
+            std::fs::remove_file(p)
+        }
+        let dir = scratch("stuck");
+        let line = encode(&row(T0, 1.0)).len() as u64;
+        let mut s = Store::with_limits(dir.clone(), Limits { max_file: MAX_FILE, max_total: 5 * line });
+        s.remove = stuck;
+        for age in [5, 4, 3] {
+            assert_eq!(s.append(&row(T0 - age * 86_400, 1.0), TODAY, None).unwrap(), Append::Written);
+        }
+        let ages = || {
+            let mut a: Vec<i64> = list(&dir).iter().map(|(f, _)| TODAY - f.day).collect();
+            a.sort();
+            a
+        };
+        // By size: the stuck day 5 stays, day 4 goes instead.
+        for m in 0..2 {
+            assert_eq!(s.append(&row(T0 + m * 60, 1.0), TODAY, None).unwrap(), Append::Written, "minute {m}");
+        }
+        assert!(size(&dir) <= 5 * line && ages().contains(&5) && !ages().contains(&4), "{:?}", ages());
+        assert_eq!(s.undeleted().as_deref(), Some("could not delete 2025-12-20.tmh: held open"));
+        // By age: the stuck file is passed over, the other old one goes, the row is written.
+        assert_eq!(s.append(&row(T0 + 120, 1.0), TODAY, Some(1)).unwrap(), Append::Written);
+        assert_eq!(ages(), [0, 5]);
+        s.remove = |p| std::fs::remove_file(p);
+        s.prune(TODAY, Some(1));
+        assert_eq!((ages(), s.undeleted()), (vec![0], None), "no longer held");
+        s.remove = |_| Err(std::io::Error::other("held open"));
+        s.limits.max_total = size(&dir);
+        assert_eq!(s.append(&row(T0 + 86_400, 1.0), TODAY, None).unwrap(), Append::Full, "the room decides");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same with a file really held open without delete sharing.
+    #[cfg(windows)]
+    #[test]
+    fn an_old_file_held_open_does_not_stop_the_writing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = scratch("held");
+        let mut s = Store::new(dir.clone());
+        assert_eq!(s.append(&row(T0 - 30 * 86_400, 1.0), TODAY, None).unwrap(), Append::Written);
+        let held = OpenOptions::new().read(true).share_mode(3).open(dir.join("2025-11-25.tmh")).unwrap();
+        assert_eq!(add(&mut s, &row(T0, 1.0)), Append::Written);
+        assert!(s.undeleted().is_some());
+        drop(held);
+        assert_eq!(add(&mut s, &row(T0 + 60, 1.0)), Append::Written);
+        assert_eq!((list(&dir).len(), s.undeleted()), (1, None));
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Rule 90: the id file alone does not make the lock ours: with the lock file gone, another
+    /// TMOP could lock a new one. The writer makes and takes it again before it writes.
+    #[test]
+    fn a_missing_lock_file_is_made_and_locked_again() {
+        let dir = scratch("no-lock-file");
+        let mut a = Store::new(dir.clone());
+        assert_eq!(add(&mut a, &row(T0, 1.0)), Append::Written);
+        std::fs::remove_file(dir.join(LOCK_FILE)).unwrap();
+        assert!(dir.join(ID_FILE).is_file());
+        assert_eq!(add(&mut a, &row(T0 + 60, 1.0)), Append::Written);
+        assert_eq!(Store::new(dir.clone()).try_lock(), Role::Other, "the lock file is there and held");
+        drop(a);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Rule 90: a writer that cannot leave its token is none (it could not tell later whether the
+    /// lock is still its own), and it keeps no lock.
+    #[test]
+    fn without_its_token_a_store_is_no_writer() {
+        let dir = scratch("no-token");
+        std::fs::create_dir_all(dir.join(ID_FILE)).unwrap();
+        let mut a = Store::new(dir.clone());
+        assert!(matches!(a.try_lock(), Role::Failed(_)));
+        assert!(!a.is_writer());
+        assert_eq!(add(&mut a, &row(T0, 1.0)), Append::NotWriter);
+        std::fs::remove_dir(dir.join(ID_FILE)).unwrap();
+        assert_eq!(Store::new(dir.clone()).try_lock(), Role::Writer, "the lock was given back");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The off switch: a marker found on disk switches off, one that is gone switches nothing
+    /// on, and the disk does not overrule a switch that has not reached it yet.
+    #[test]
+    fn the_disk_never_overrules_a_waiting_switch() {
+        let mut s = OffSwitch::default();
+        s.seen(false);
+        assert!(!s.off);
+        s.seen(true);
+        assert!(s.off, "another TMOP switched off");
+        s.seen(false);
+        assert!(s.off, "another TMOP switched on: this one stays off");
+        s.user(true);
+        s.seen(true);
+        assert!(!s.off, "the marker is about to be removed");
+        s.done();
+        s.seen(false);
+        assert!(!s.off);
+        s.seen(true);
+        assert!(s.off, "the marker is there after all");
+    }
+
+    /// Rule 89 with two TMOPs: one switches the history off, and the running writer stops, gives
+    /// the lock up and shows its switch off. It stays off when the other switches on again,
+    /// until it is switched on itself.
+    #[test]
+    fn switched_off_in_one_tmop_stops_the_other() {
+        use crate::settings::History;
+        let dir = scratch("off-both");
+        let tick = Duration::from_millis(20);
+        let (mut sa, mut sb) = (History::default(), History::default());
+        let a = Handle::start_for(dir.clone(), &mut sa, tick);
+        wait_for(&a, "the first writes", |s| s.writing == Writing::Writing);
+        let b = Handle::start_for(dir.clone(), &mut sb, tick);
+        assert!(!a.sync(&mut sa) && sa.enabled);
+        sb.enabled = false;
+        b.user_switched(false);
+        wait_for(&a, "the first stops", |s| s.writing == Writing::Off);
+        assert!(a.sync(&mut sa) && !sa.enabled, "its own switch shows off, and is to be saved");
+        assert!(!a.sync(&mut sa), "once");
+        a.send_row(row(now_unix() / 60 * 60, 1.0));
+        assert_eq!(Store::new(dir.clone()).try_lock(), Role::Writer, "nobody holds the lock");
+        sb.enabled = true;
+        b.user_switched(true);
+        b.sync(&mut sb);
+        wait_for(&b, "the second writes", |s| s.writing == Writing::Writing);
+        assert!(!off_marked(&dir));
+        assert_eq!(a.status().writing, Writing::Off, "the first stays off");
+        assert_eq!((a.status().rows_written, list(&dir).len()), (0, 0));
+        b.stop_and_wait();
+        sa.enabled = true;
+        a.user_switched(true);
+        a.sync(&mut sa);
+        wait_for(&a, "switched on in the first itself", |s| s.writing == Writing::Writing);
+        a.stop_and_wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Started with the off marker there, the settings are switched off too (the App shows them).
+    #[test]
+    fn a_start_with_the_off_marker_switches_the_settings_off() {
+        let dir = scratch("start-off");
+        set_off_marker(&dir, true).unwrap();
+        let mut s = crate::settings::History::default();
+        let h = Handle::start_for(dir.clone(), &mut s, Duration::from_millis(20));
+        assert!(!s.enabled);
+        h.stop_and_wait();
+        set_off_marker(&dir, false).unwrap();
+        let mut s = crate::settings::History::default();
+        let h = Handle::start_for(dir.clone(), &mut s, Duration::from_millis(20));
+        assert!(s.enabled);
+        h.stop_and_wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An off marker that cannot be left is said, although the history is off for now.
+    #[test]
+    fn an_off_switch_that_cannot_be_saved_is_said() {
+        let dir = scratch("no-marker");
+        std::fs::create_dir_all(dir.join(OFF_MARKER)).unwrap(); // a folder of that name
+        let h = Handle::start_in(dir.clone(), Config::default(), Duration::from_millis(20));
+        wait_for(&h, "on", |s| s.writing == Writing::Writing);
+        h.user_switched(false);
+        let s = wait_for(&h, "off", |s| s.writing == Writing::Off);
+        assert!(s.problem.is_some_and(|p| p.starts_with("switching off could not be saved")));
+        std::fs::remove_dir(dir.join(OFF_MARKER)).unwrap();
+        h.user_switched(false);
+        wait_for(&h, "saved now", |s| s.problem.is_none());
+        assert!(off_marked(&dir));
+        // Delete history leaves the marker: it deletes readings, not the switch.
+        std::fs::write(dir.join("2025-12-25.tmh"), format!("{HEADER}\n")).unwrap();
+        wait_for(&h, "a file", |s| s.bytes > 0);
+        h.delete();
+        wait_for(&h, "deleted", |s| s.bytes == 0);
+        assert!(off_marked(&dir));
+        h.stop_and_wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Rows lost to an error or a full file count as dropped, and the reason shows.
+    #[test]
+    fn lost_rows_are_counted() {
+        let dir = scratch("lost");
+        let h = Handle::start_in(dir.clone(), Config::default(), Duration::from_millis(20));
+        wait_for(&h, "on", |s| s.writing == Writing::Writing);
+        let now = now_unix() / 60 * 60;
+        let day = |n: i64| dir.join(super::super::file_name(day_of(now) + n));
+        std::fs::create_dir(day(0)).unwrap(); // opening it as a file fails
+        h.send_row(row(now, 1.0));
+        wait_for(&h, "an error", |s| s.rows_dropped == 1 && matches!(s.writing, Writing::Failed(_)));
+        File::create(day(1)).unwrap().set_len(MAX_FILE).unwrap(); // full
+        h.send_row(row(now + 86_400, 1.0));
+        let s = wait_for(&h, "full", |s| s.rows_dropped == 2);
+        assert_eq!((s.rows_written, s.writing), (0, Writing::Failed("the size limit is reached".into())));
+        h.stop_and_wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Rule 89 in the writer thread: before the clock was steady for ten minutes, a file older
+    /// than the days to keep stays.
+    #[test]
+    fn the_writer_thread_waits_for_a_steady_clock() {
+        let dir = scratch("guarded");
+        let now = now_unix() / 60 * 60;
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join(super::super::file_name(day_of(now) - 30));
+        std::fs::write(&old, format!("{HEADER}\n")).unwrap();
+        let h = Handle::start_in(dir.clone(), Config::default(), Duration::from_millis(20));
+        h.send_row(row(now, 1.0));
+        wait_for(&h, "written", |s| s.rows_written == 1);
+        assert!(old.exists());
+        h.stop_and_wait();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -518,8 +518,8 @@ of `src/history/mod.rs`) continue the numbered list.
 - **Rule 87, a row says only what was read**: a figure no sample of the minute had is an empty field,
   never 0; averages are over the samples that had the figure; a process is named by its name
   alone (never its command line) and only with a figure; no minute is written twice (the writer
-  reads the last minute of a day file it takes over) and the range read gives one row per minute,
-  the later one winning. `Aggregator` is fed made-up snapshots with made-up times.
+  reads the last minute of a day file it takes over; after the clock was set back by N days, up to
+  N days of rows are left out) and the range read gives one row per minute, the later one winning. `Aggregator` is fed made-up snapshots with made-up times.
 - **Rule 88, damage stays local**: a line cut short, changed, not UTF-8, too long, of another version
   or with NaN, an infinite or a negative figure is skipped; a damaged file never stops the read.
   Tested on hand-written lines and files, on files cut and changed in a scratch folder, and with
@@ -529,8 +529,12 @@ of `src/history/mod.rs`) continue the numbered list.
   the line, so at the limit the oldest day goes and new rows are written; `may_append` keeps a day
   file under 8 MiB. Files go by age only on a steady clock (`ClockGuard`: not in the first ten
   minutes after a start, nor for ten minutes after the date moved by more than a day), also while
-  the history is off. An off switch leaves a marker file that keeps the history off even when an
-  older TMOP dropped the setting. "Today" and the time since the start are passed in.
+  the history is off. The guard covers a short jump, not a clock that stays far ahead: after ten
+  minutes the older files go. A TMOP that never runs ten minutes in a row deletes none by age, and
+  a file dated in the future stays until its date has passed; the size limit still holds. A file
+  that cannot be deleted is passed over and named in Settings. An off switch leaves a marker file:
+  it holds against an older TMOP that dropped the setting, and every running writer looks for it
+  before each row and stops. "Today" and the time since the start are passed in.
 - **Rule 90, one writer**: only the TMOP holding the lock on `history/writer.lock` writes or deletes
   files by age or size (`File::try_lock`); the others write nothing and try again. Before each
   write the writer checks that the folder's lock is still its own (`writer.id`), so a folder
@@ -538,7 +542,7 @@ of `src/history/mod.rs`) continue the numbered list.
   Tested with two stores (also with the folder deleted under the first) and with two writer
   threads on one scratch folder, waiting for what the threads report.
 
-Each of these tests was checked to fail with its rule's code taken out.
+The tests added for the review findings of #346 were each checked to fail with their fix taken out.
 
 ```sh
 cargo test --locked --lib -- history:: settings:: ui::settings_page

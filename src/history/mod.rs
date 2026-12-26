@@ -12,21 +12,27 @@
 //! * **Rule 87, a row says only what was read.** A figure no sample of the minute had is no reading
 //!   in the row (an empty field), never 0; an average is over the samples that had it. A process
 //!   is named by its name alone, never its command line, and only with a figure. The writer adds
-//!   no row for a minute that is not later than the last one in that day's file, and the range
-//!   read gives at most one row per minute (the later one in the files wins).
+//!   no row for a minute that is not later than the last one in that day's file, so after the
+//!   clock was set back the rows are left out until it has passed that point again (up to N days
+//!   of rows after N days back); the range read gives at most one row per minute (the later one in the files wins).
 //! * **Rule 88, damage stays local.** A line cut short, changed on disk, not UTF-8, too long, of
 //!   another version or with a figure that is not a finite number is skipped, and so is a file
 //!   that does not read: never a panic, never an error for the whole history.
 //! * **Rule 89, the history stays small, and the newest is kept.** A day file older than the days
 //!   to keep is deleted, also while the history is switched off; whatever its age, the files never
 //!   take more than [`MAX_TOTAL`] together: before a row is added, the oldest files go until it
-//!   fits (never the file it goes to), so new rows are always written; a day file never takes
+//!   fits (never the file it goes to). A file that cannot be deleted is passed over and the next
+//!   oldest goes; the row is left out only when no room could be made. A day file never takes
 //!   more than [`MAX_FILE`] (no row is added past it). Files are deleted by age only on a clock
 //!   that has been steady for [`STEADY_SECS`] ([`ClockGuard`]): not in the first ten minutes after
-//!   a start, nor in the ten minutes after the date moved by more than a day, so a clock set
-//!   years ahead by mistake does not wipe the history at once. Switched off (in the settings,
-//!   or by the marker file an off switch leaves, which an older TMOP's settings cannot undo),
-//!   TMOP adds no rows.
+//!   a start, nor in the ten minutes after the date moved by more than a day. That covers a short
+//!   jump, not a clock that stays wrong: ten minutes on a date far ahead do delete the older
+//!   files. A TMOP that never runs ten minutes in a row deletes none by age, and a file dated in
+//!   the future is not old until its date has passed; the size limit and "Delete history" reach
+//!   both. Switched off, TMOP adds no rows: in the settings, or by the marker file an off switch
+//!   leaves. The marker holds against an older TMOP's settings and for every running TMOP: the
+//!   writer looks for it before each row, stops and gives the lock up. Switching on in one TMOP
+//!   does not switch on another that is running.
 //! * **Rule 90, one writer.** Only the TMOP that holds the exclusive lock on `history/writer.lock`
 //!   writes rows or deletes files by age or size; another TMOP (a second start, a test
 //!   instance) writes nothing and tries again later, so it takes over when the first one
@@ -237,21 +243,21 @@ pub enum Why {
 ///   than `keep_days` days before today (14: today and the 14 days before are kept, at least 14
 ///   whole days);
 /// * then, while the rest take more than `max_total`, the oldest of the rest, but never
-///   `protect` (the file the next row goes to). A file dated after today (the clock was set
+///   one of `spared` (the file the next row goes to, files that could not be deleted). A file dated after today (the clock was set
 ///   back) is not old, but it is not spared by the size limit.
 ///
 /// Pure: the caller lists the folder and deletes. To make room for a line of `n` bytes, pass
 /// `max_total - n`.
-pub fn plan_prune(files: &[DayFile], today: Day, keep_days: Option<u32>, max_total: u64, protect: Option<Day>) -> Vec<(Day, Why)> {
+pub fn plan_prune(files: &[DayFile], today: Day, keep_days: Option<u32>, max_total: u64, spared: &[Day]) -> Vec<(Day, Why)> {
     let mut sorted = files.to_vec();
     sorted.sort_by_key(|f| f.day);
-    let old = |f: &DayFile| keep_days.is_some_and(|k| today.saturating_sub(f.day) > i64::from(k)) && Some(f.day) != protect;
+    let old = |f: &DayFile| keep_days.is_some_and(|k| today.saturating_sub(f.day) > i64::from(k)) && !spared.contains(&f.day);
     let (gone, mut kept): (Vec<DayFile>, Vec<DayFile>) = sorted.into_iter().partition(old);
     let mut out: Vec<(Day, Why)> = gone.iter().map(|f| (f.day, Why::Age)).collect();
     // Summed again each time: a saturated sum minus one size would be too small.
     let total = |k: &[DayFile]| k.iter().fold(0u64, |t, f| t.saturating_add(f.size));
     while total(&kept) > max_total {
-        let Some(i) = kept.iter().position(|f| Some(f.day) != protect) else { break };
+        let Some(i) = kept.iter().position(|f| !spared.contains(&f.day)) else { break };
         out.push((kept.remove(i).day, Why::Size));
     }
     out
@@ -661,18 +667,18 @@ mod tests {
         let f = |age: i64, size: u64| DayFile { day: today - age, size };
         let files = [f(0, 10), f(1, 10), f(14, 10), f(15, 10), f(400, 10), f(-1, 10)];
         let k = Some(14);
-        assert_eq!(plan_prune(&files, today, k, 1_000, None), vec![(today - 400, Age), (today - 15, Age)], "older than 14 days");
-        assert_eq!(plan_prune(&files, today, Some(1), 1_000, None), vec![(today - 400, Age), (today - 15, Age), (today - 14, Age)]);
+        assert_eq!(plan_prune(&files, today, k, 1_000, &[]), vec![(today - 400, Age), (today - 15, Age)], "older than 14 days");
+        assert_eq!(plan_prune(&files, today, Some(1), 1_000, &[]), vec![(today - 400, Age), (today - 15, Age), (today - 14, Age)]);
         // Size: the oldest of what is left go until the rest fits.
-        assert_eq!(plan_prune(&files, today, k, 25, None), vec![(today - 400, Age), (today - 15, Age), (today - 14, Size), (today - 1, Size)]);
+        assert_eq!(plan_prune(&files, today, k, 25, &[]), vec![(today - 400, Age), (today - 15, Age), (today - 14, Size), (today - 1, Size)]);
         // A file from the future is not old, but goes last when space is short.
-        assert_eq!(plan_prune(&[f(-3, 50), f(0, 50)], today, k, 60, None), vec![(today, Size)]);
-        assert_eq!(plan_prune(&[f(-3, 50), f(0, 50)], today, k, 10, None), vec![(today, Size), (today + 3, Size)]);
-        assert!(plan_prune(&[], today, k, 0, None).is_empty());
+        assert_eq!(plan_prune(&[f(-3, 50), f(0, 50)], today, k, 60, &[]), vec![(today, Size)]);
+        assert_eq!(plan_prune(&[f(-3, 50), f(0, 50)], today, k, 10, &[]), vec![(today, Size), (today + 3, Size)]);
+        assert!(plan_prune(&[], today, k, 0, &[]).is_empty());
         // Hostile sizes and days do not overflow.
-        assert_eq!(plan_prune(&[f(0, u64::MAX), f(1, u64::MAX)], today, k, MAX_TOTAL, None), vec![(today - 1, Size), (today, Size)]);
-        assert_eq!(plan_prune(&[DayFile { day: i64::MIN, size: 1 }, DayFile { day: i64::MAX, size: 1 }], today, k, MAX_TOTAL, None), vec![(i64::MIN, Age)]);
-        assert!(plan_prune(&files, i64::MIN, k, 1_000, None).is_empty());
+        assert_eq!(plan_prune(&[f(0, u64::MAX), f(1, u64::MAX)], today, k, MAX_TOTAL, &[]), vec![(today - 1, Size), (today, Size)]);
+        assert_eq!(plan_prune(&[DayFile { day: i64::MIN, size: 1 }, DayFile { day: i64::MAX, size: 1 }], today, k, MAX_TOTAL, &[]), vec![(i64::MIN, Age)]);
+        assert!(plan_prune(&files, i64::MIN, k, 1_000, &[]).is_empty());
     }
 
     /// Rule 89: the file the next row goes to is never deleted, by age or size; the others go
@@ -682,10 +688,10 @@ mod tests {
         let today = 20_447;
         let f = |age: i64, size: u64| DayFile { day: today - age, size };
         let files = [f(0, 40), f(1, 40), f(2, 40)];
-        assert_eq!(plan_prune(&files, today, Some(14), 50, Some(today)), vec![(today - 2, Why::Size), (today - 1, Why::Size)]);
-        assert_eq!(plan_prune(&files, today, Some(14), 0, Some(today)).len(), 2, "today stays even when it alone is too big");
+        assert_eq!(plan_prune(&files, today, Some(14), 50, &[today]), vec![(today - 2, Why::Size), (today - 1, Why::Size)]);
+        assert_eq!(plan_prune(&files, today, Some(14), 0, &[today]).len(), 2, "today stays even when it alone is too big");
         // A row for an old day (the clock went back) is not deleted by age under it.
-        assert!(plan_prune(&[f(30, 1)], today, Some(14), 100, Some(today - 30)).is_empty());
+        assert!(plan_prune(&[f(30, 1)], today, Some(14), 100, &[today - 30]).is_empty());
     }
 
     /// Without a steady clock nothing goes by age; the size limit still applies.
@@ -693,8 +699,8 @@ mod tests {
     fn no_age_pruning_without_a_steady_clock() {
         let today = 20_447;
         let files = [DayFile { day: today - 4000, size: 10 }, DayFile { day: today, size: 10 }];
-        assert!(plan_prune(&files, today, None, 1_000, None).is_empty());
-        assert_eq!(plan_prune(&files, today, None, 15, None), vec![(today - 4000, Why::Size)]);
+        assert!(plan_prune(&files, today, None, 1_000, &[]).is_empty());
+        assert_eq!(plan_prune(&files, today, None, 15, &[]), vec![(today - 4000, Why::Size)]);
     }
 
     /// Rule 89, the clock guard: not in the first ten minutes, not for ten minutes after the
