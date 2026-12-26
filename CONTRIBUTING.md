@@ -37,6 +37,8 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
+- The Docker tests create containers and are skipped unless `TMOP_DOCKER_TESTS=1` is set; CI
+  runs them.
 - How the tests are organised, how to run them and measure coverage: [TESTING.md](TESTING.md).
 - Keep a pull request to one change, and say what it does and why.
 - Files are stored with LF line endings, and CI checks it (`scripts/check-line-endings.sh`). If the check fails, convert the named files back to LF (for example with `dos2unix`) and commit again.

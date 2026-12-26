@@ -2,9 +2,10 @@
 //! `tmop::docker::backend`): the real stats stream of a busybox container, read the way TMOP
 //! reads it (`StatsReader`, `ContainerStats`), for a few seconds.
 //!
-//! Skips when no engine answers (fails instead with `TMOP_TEST_REQUIRE_DOCKER`, see
-//! `tests/common`). The container is named `tmop-test-stats-*` and force-removed when the test
-//! ends, even on failure.
+//! Runs only with `TMOP_DOCKER_TESTS=1`, and skips when no engine answers (fails instead with
+//! `TMOP_TEST_REQUIRE_DOCKER`, see `tests/common`). The container is named `tmop-test-stats-*`
+//! and force-removed when the test ends, even on failure; it also ends by itself after a few
+//! minutes.
 
 mod common;
 
@@ -12,14 +13,28 @@ use bollard::container::{StartContainerResult, StopContainerResult};
 use bollard::models::ContainerCreateBody;
 use bollard::query_parameters::{CreateContainerOptionsBuilder, StatsOptionsBuilder, StopContainerOptionsBuilder};
 use bollard::Docker;
-use common::{engine, ensure_image, remove_container, suffix, TEST_IMAGE};
+use common::{assert_removed, engine, ensure_image, remove_container, suffix, TEST_IMAGE};
 use futures_util::StreamExt;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tmop::docker::backend::{ContainerStats, StatsReader};
 use tmop::docker::model::StatsSample;
 
-/// Keeps one CPU busy and writes now and then, so CPU and block I/O move.
-const CMD: &str = "i=0; while true; do i=$((i+1)); if [ $((i % 50000)) -eq 0 ]; then echo $i > /tmp/tick; sync; fi; done";
+/// Uses some CPU and writes 1 MiB a round, then sleeps, so CPU and block I/O move without a
+/// full core. `conv=fsync` flushes only this file, on the container's writable layer (`/tmp` is
+/// not a tmpfs). Never a global `sync`: it flushes every file system of the engine's machine,
+/// and a process blocked in it cannot be killed (#349). The loop ends by itself after
+/// [`LIFETIME_SECS`]. It checks the clock itself because `timeout` would not do: busybox
+/// `timeout` turns the command into PID 1, which ignores a signal it has no handler for.
+fn workload() -> String {
+    format!(
+        "trap 'exit 0' TERM; end=$(($(date +%s)+{LIFETIME_SECS})); while [ $(date +%s) -lt $end ]; do \
+         j=0; while [ $j -lt 20000 ]; do j=$((j+1)); done; \
+         dd if=/dev/zero of=/tmp/f bs=64k count=16 conv=fsync 2>/dev/null || exit 1; sleep 0.1; done"
+    )
+}
+
+/// How long the container lives if nothing removes it.
+const LIFETIME_SECS: u32 = 300;
 
 /// Samples to read before stopping the container.
 const SAMPLES: usize = 5;
@@ -33,7 +48,8 @@ struct Cleanup<'a> {
 
 impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
-        self.rt.block_on(remove_container(&self.docker, &self.name));
+        let removed = self.rt.block_on(remove_container(&self.docker, &self.name));
+        assert_removed(removed);
     }
 }
 
@@ -48,7 +64,7 @@ struct Read {
 
 async fn read_stats(docker: &Docker, name: &str) -> Result<Read, String> {
     let opts = CreateContainerOptionsBuilder::default().name(name).build();
-    let body = ContainerCreateBody { image: Some(TEST_IMAGE.into()), cmd: Some(vec!["sh".into(), "-c".into(), CMD.into()]), ..Default::default() };
+    let body = ContainerCreateBody { image: Some(TEST_IMAGE.into()), cmd: Some(vec!["sh".into(), "-c".into(), workload()]), stop_timeout: Some(2), ..Default::default() };
     docker.create_container(Some(opts), body).await.map_err(|e| e.to_string())?;
     docker.start_container(name, None).await.map_err(|e| e.to_string())?;
     // Rule 71: a second start answers "already started" (the engine's 304), which TMOP shows as
@@ -101,6 +117,8 @@ async fn read_stats(docker: &Docker, name: &str) -> Result<Read, String> {
     Ok(Read { running, hist, after_stop, stopped_at })
 }
 
+/// Block I/O: an engine need not report it (it depends on its cgroup controllers), so a missing
+/// figure is allowed. Where the engine reports write rates, the workload's writes must show.
 #[test]
 fn stats_of_a_live_container_follow_the_rules() {
     let Some((rt, docker)) = engine() else { return };
@@ -108,6 +126,10 @@ fn stats_of_a_live_container_follow_the_rules() {
     let name = format!("tmop-test-stats-{}", suffix());
     let cleanup = Cleanup { rt: &rt, docker: docker.clone(), name: name.clone() };
     let read = rt.block_on(read_stats(&docker, &name));
+    // Said before the clean-up, which panics on its own when it cannot remove the container.
+    if let Err(e) = &read {
+        eprintln!("docker stats: {e}");
+    }
     drop(cleanup);
     let Read { running, hist, after_stop, stopped_at } = read.expect("read the stats of a running container");
 
@@ -128,7 +150,8 @@ fn stats_of_a_live_container_follow_the_rules() {
     for s in &running {
         log.push_str(&format!("docker stats: cpu {:?} mem {:?}/{:?} net {:?}/{:?} blk {:?}/{:?} pids {:?}\n", s.cpu_pct, s.mem_used, s.mem_limit, s.net_rx_bps, s.net_tx_bps, s.blk_read_bps, s.blk_write_bps, s.pids));
     }
-    eprint!("{log}");
+    // Past the harness's capture, so the CI log has the figures of a passing run too.
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), log.as_bytes());
     if let Ok(summary) = std::env::var("GITHUB_STEP_SUMMARY") {
         use std::io::Write as _;
         if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(summary) {
@@ -153,6 +176,9 @@ fn stats_of_a_live_container_follow_the_rules() {
         assert!(s.mem_pct.is_none_or(|p| p.is_finite() && p >= 0.0), "{s:?}");
     }
     assert!(running[1..].iter().any(|s| s.cpu_pct.is_some_and(|c| c > 1.0)), "the busy loop shows: {running:?}");
+
+    let writes: Vec<f64> = running[1..].iter().filter_map(|s| s.blk_write_bps).collect();
+    assert!(writes.is_empty() || writes.iter().any(|&w| w > 0.0), "the writes show: {running:?}");
 
     // A stopped container yields no further samples: what the stream sends after the stop
     // carries no stats (or the stream ends). One taken just before the stop may still come.

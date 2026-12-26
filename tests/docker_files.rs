@@ -7,7 +7,7 @@ use bollard::query_parameters::{
     CreateContainerOptionsBuilder, ListContainersOptionsBuilder, RemoveVolumeOptionsBuilder,
 };
 use bollard::Docker;
-use common::{engine, ensure_image, remove_container, suffix, TEST_IMAGE};
+use common::{assert_removed, engine, ensure_image, remove_container, suffix, TEST_IMAGE};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -30,11 +30,12 @@ struct Cleanup {
 impl Drop for Cleanup {
     fn drop(&mut self) {
         let docker = self.docker.clone();
+        let mut removed = true;
         for name in &self.containers {
-            self.handle.block_on(remove_container(&docker, name));
+            removed &= self.handle.block_on(remove_container(&docker, name));
         }
         for id in self.handle.block_on(helpers_of(&docker, &self.volumes)) {
-            self.handle.block_on(remove_container(&docker, &id));
+            removed &= self.handle.block_on(remove_container(&docker, &id));
         }
         for name in &self.volumes {
             let opts = RemoveVolumeOptionsBuilder::default().force(true).build();
@@ -43,6 +44,8 @@ impl Drop for Cleanup {
         for path in &self.paths {
             let _ = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
         }
+        // Last, so the volumes and files are cleaned up first.
+        assert_removed(removed);
     }
 }
 
