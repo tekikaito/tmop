@@ -118,10 +118,11 @@ TMOP can also keep the list of what the *Candidates* view of *Disk Space* found,
 *Settings → History → Keep the list of clean-up candidates*. While it is on, TMOP writes the file
 `cleanup-candidates.json` into its data folder: the paths, sizes and reasons of the largest candidates
 (at most 2,400, and at most 4 MiB), the totals, and when the scan finished. TMOP never sends it
-anywhere. It is a snapshot: TMOP writes it when it has worked out the candidates of a scan and when a
-comparison of the files ended, and what you delete later stays in it until the next time. With several
-TMOP windows open, the last one to write wins. Switch it off and the file is deleted. If another
-program holds it open just then, it goes when TMOP starts the next time, and `TMOP --mcp` says nothing
+anywhere. It is a snapshot of what *Candidates* last worked out for a scan: TMOP writes it when you open
+*Candidates* after a scan or after you deleted something in TMOP, and when a comparison of the files
+ended. What you delete outside TMOP stays in it until the next scan. With several TMOP windows open, the last one to
+write wins. Switch it off and the file is deleted. If you close TMOP right away, or another program
+holds the file open just then, it goes when TMOP starts the next time, and `TMOP --mcp` says nothing
 of it meanwhile. Importing settings never switches it on.
 
 ## Get TMOP
@@ -458,8 +459,9 @@ thing: whether that file or folder is still there (for a duplicate, also the cop
 looks at nothing that is not in the list, except the scanned folder itself, and stops looking after 3
 seconds. What is gone is left out and counted. If the scanned drive is not connected or gives no
 answer, the entries stay and are marked as not checked. If you scanned a network folder, that question
-goes to that folder. Sizes, reasons and totals are those of the time of the scan, and the answer says
-how old that is. They are suggestions, and only you can delete them, in TMOP itself.
+goes to that folder. Sizes are those of the scan, reasons and totals those of when *Candidates* last
+worked them out, and the answer says how old the scan is. They are suggestions, and only you can delete
+them, in TMOP itself.
 
 At *names* and *paths* your user name, profile folder and computer name are replaced, with the same
 limits as in the JSON document (see [Command line](#command-line)): a name joined to other text
