@@ -37,6 +37,7 @@ const VALUE_OPTIONS: &[&str] = &[
     "--record=",
     "--record-seconds=",
     "--bench=",
+    "--json-level=",
     // Aliases and test hooks.
     "--start-page=",
     "--start-device=",
@@ -52,6 +53,8 @@ const VALUE_OPTIONS: &[&str] = &[
 /// Options without a value.
 const FLAG_OPTIONS: &[&str] = &[
     "--dump",
+    "--json",
+    "--json-level",
     "--popout",
     "--maximized",
     "--opaque",
@@ -140,6 +143,12 @@ Options:
   --popout-skin=<id>       use this pop-out skin
   --dump                   print two samples of CPU, memory, disk, network, GPU and the
                            biggest processes to stdout and exit (no window)
+  --dump --json            print the same facts as one JSON document and exit;
+                           --json-level=numbers|names|paths chooses what it holds
+                           (default names; paths adds program paths). Your user name
+                           and computer name are replaced in names and paths, and must
+                           be readable, else use numbers. --json and --json-level also
+                           work without --dump
   --screenshot=<file.png>  render the window's own frame to a PNG and exit; with
                            --theme=dark|light, --settings-section=<name>, --wait=<s>,
                            --frames=<n> --every=<ms> and --shot-home=<dir>; without

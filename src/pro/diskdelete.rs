@@ -153,22 +153,99 @@ pub struct SystemPaths {
     /// Known folders of the current user: (path, "Documents" | "Pictures" | ...).
     pub known: Vec<(String, &'static str)>,
     pub onedrive: Vec<String>,
+    /// `%TEMP%`; see [`clean_temp`] before anything in it is offered.
     pub temp: String,
-    /// `%LOCALAPPDATA%` of the current user (Cleanup).
+    /// The current user's Local, Roaming and LocalLow folders as the system has them.
     pub local_appdata: String,
+    pub roaming: String,
+    pub local_low: String,
+    /// Other folders the environment names as app-data folders (a TMOP started with a
+    /// `LOCALAPPDATA` of its own keeps its data there): protected like the real ones, never searched.
+    pub other_appdata: Vec<String>,
+    /// Everything only the environment names: protected, but a folder that merely holds one of
+    /// them is no broad folder ([`super::candidates::area::broad_folder`]).
+    pub env_only: Vec<String>,
     /// What the Linux and macOS rules need (empty on Windows).
     pub unix: UnixPaths,
+}
+
+impl SystemPaths {
+    /// Every app-data folder known by its own path.
+    pub fn appdata_dirs(&self) -> impl Iterator<Item = &String> {
+        [&self.local_appdata, &self.roaming, &self.local_low].into_iter().chain(&self.other_appdata).filter(|p| !p.is_empty())
+    }
+}
+
+/// What the system and the environment say about the user's folders (normalised).
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, Default)]
+struct UserAnswers {
+    profile: Option<String>,
+    local: Option<String>,
+    roaming: Option<String>,
+    low: Option<String>,
+    env_profile: Option<String>,
+    env_local: Option<String>,
+    env_roaming: Option<String>,
+    env_temp: Option<String>,
+}
+
+/// Picks the user's folders: the system's answer first, the environment only without one. Windows
+/// itself expands the Local, Roaming, Documents ... folders with this process's `USERPROFILE`, so
+/// when that is not the profile the system names, those answers are not trusted either: the
+/// profile's own `AppData` is taken. Whatever else was named stays protected. Returns whether
+/// `USERPROFILE` was wrong.
+#[cfg(any(windows, test))]
+fn decide_user(sp: &mut SystemPaths, a: UserAnswers) -> bool {
+    let moved = a.profile.is_some() && a.env_profile.is_some() && a.profile != a.env_profile;
+    let own = |sub: &str| a.profile.as_ref().filter(|_| moved).map(|p| join(&join(p, "appdata"), sub));
+    let pick = |sub: &str, system: &Option<String>, env: &Option<String>| own(sub).or_else(|| system.clone()).or_else(|| env.clone()).unwrap_or_default();
+    sp.local_appdata = pick("local", &a.local, &a.env_local);
+    sp.roaming = pick("roaming", &a.roaming, &a.env_roaming);
+    sp.local_low = pick("locallow", &a.low, &None);
+    for p in [&a.local, &a.env_local, &a.roaming, &a.env_roaming, &a.low].into_iter().flatten() {
+        if ![&sp.local_appdata, &sp.roaming, &sp.local_low].contains(&p) && !sp.other_appdata.contains(p) {
+            sp.other_appdata.push(p.clone());
+        }
+    }
+    sp.env_only.extend(sp.other_appdata.iter().cloned());
+    if moved || a.profile.is_none() {
+        sp.env_only.extend(a.env_profile.clone());
+    }
+    sp.env_only.extend(a.env_temp.clone());
+    sp.profiles.extend(a.profile.into_iter().chain(a.env_profile));
+    sp.temp = a.env_temp.unwrap_or_default();
+    moved
+}
+
+/// The temp folder whose old contents Clean up may offer. `%TEMP%` is whatever the environment
+/// says, so never one that is or holds a system, profile, app-data or personal folder, nor one
+/// inside a personal folder, Program Files or the Windows folder (its own `Temp` aside).
+/// `Ok(None)`: no temp folder is set.
+pub fn clean_temp(sys: &SystemPaths) -> Result<Option<&str>, String> {
+    let t = sys.temp.as_str();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    let personal = || sys.known.iter().map(|(k, _)| k).chain(&sys.onedrive);
+    let holds = [&sys.system_root, &sys.program_data, &sys.users_root].into_iter().chain(&sys.program_files).chain(&sys.profiles).chain(&sys.appdata).chain(sys.appdata_dirs()).chain(personal()).any(|p| !p.is_empty() && under(p, t));
+    let inside = sys.program_files.iter().chain(personal()).any(|p| !p.is_empty() && under(t, p));
+    let windows = !sys.system_root.is_empty() && under(t, &sys.system_root) && !under(t, &join(&sys.system_root, "temp"));
+    if is_drive_root(t) || components(t).len() < 2 || holds || inside || windows {
+        return Err("The temp folder is set to a system or personal folder; TMOP does not clean it".into());
+    }
+    Ok(Some(t))
 }
 
 #[cfg(windows)]
 pub fn system_paths() -> SystemPaths {
     use windows::Win32::UI::Shell::{
-        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
-        FOLDERID_RoamingAppData, FOLDERID_SavedGames, FOLDERID_UserProfiles, FOLDERID_Videos,
+        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
+        FOLDERID_RoamingAppData, FOLDERID_SavedGames, FOLDERID_SkyDrive, FOLDERID_UserProfiles, FOLDERID_Videos, FOLDERID_Windows,
     };
     let kf = |id| super::winutil::known_folder(id).map(|p| norm_path_long(&p));
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(|v| norm_path_long(Path::new(&v)));
-    let mut sp = SystemPaths { system_root: env("SystemRoot").or_else(|| env("windir")).unwrap_or_default(), ..Default::default() };
+    let mut sp = SystemPaths { system_root: kf(&FOLDERID_Windows).or_else(|| env("SystemRoot")).or_else(|| env("windir")).unwrap_or_default(), ..Default::default() };
     for p in [kf(&FOLDERID_ProgramFiles), kf(&FOLDERID_ProgramFilesX86), env("ProgramW6432")].into_iter().flatten() {
         if !sp.program_files.contains(&p) {
             sp.program_files.push(p);
@@ -196,12 +273,21 @@ pub fn system_paths() -> SystemPaths {
                 }
             }
         }
-        if let Some(u) = env("USERPROFILE") {
-            sp.profiles.push(u);
-        }
-        sp.profiles.sort();
-        sp.profiles.dedup();
     }
+    let profile = kf(&FOLDERID_Profile);
+    let user = UserAnswers {
+        profile: profile.clone(),
+        local: kf(&FOLDERID_LocalAppData),
+        roaming: kf(&FOLDERID_RoamingAppData),
+        low: kf(&FOLDERID_LocalAppDataLow),
+        env_profile: env("USERPROFILE"),
+        env_local: env("LOCALAPPDATA"),
+        env_roaming: env("APPDATA"),
+        env_temp: env("TEMP"),
+    };
+    let moved = decide_user(&mut sp, user);
+    sp.profiles.sort();
+    sp.profiles.dedup();
     sp.appdata = sp.profiles.iter().map(|p| join(p, "appdata")).collect();
     if let Some(r) = kf(&FOLDERID_RoamingAppData) {
         if let Some((parent, _)) = r.rsplit_once('\\') {
@@ -219,19 +305,21 @@ pub fn system_paths() -> SystemPaths {
         (&FOLDERID_Videos, "Videos"),
         (&FOLDERID_SavedGames, "Saved Games"),
     ] {
-        if let Some(p) = kf(id) {
-            sp.known.push((p, name));
-        }
-    }
-    for k in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
-        if let Some(p) = env(k) {
-            if !sp.onedrive.contains(&p) {
-                sp.onedrive.push(p);
+        let own = profile.as_ref().filter(|_| moved).map(|p| join(p, &name.to_lowercase()));
+        for p in [kf(id), own].into_iter().flatten() {
+            if !sp.known.iter().any(|(k, _)| *k == p) {
+                sp.known.push((p, name));
             }
         }
     }
-    sp.temp = env("TEMP").unwrap_or_default();
-    sp.local_appdata = env("LOCALAPPDATA").unwrap_or_default();
+    let system = kf(&FOLDERID_SkyDrive);
+    for p in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"].into_iter().filter_map(env) {
+        if !sp.onedrive.contains(&p) && system.as_ref() != Some(&p) {
+            sp.env_only.push(p.clone());
+            sp.onedrive.push(p);
+        }
+    }
+    sp.onedrive.extend(system);
     sp
 }
 
@@ -258,9 +346,42 @@ pub struct Inventory {
     pub startup_targets: Vec<(String, String)>,
     /// (normalised exe path, pid, process name)
     pub process_exes: Vec<(String, u32, String)>,
+    /// Names of startup entries whose program is not known: shortcuts in a Startup folder, and
+    /// commands without a full path.
+    pub startup_names: Vec<String>,
+    /// The lists that could not be read, by name: an empty list above then means nothing.
+    pub unread: Vec<String>,
 }
 
 impl Inventory {
+    /// The list, or an empty one with its name noted in [`Inventory::unread`].
+    fn take<T>(&mut self, what: &str, list: Result<Vec<T>, String>) -> Vec<T> {
+        list.unwrap_or_else(|e| {
+            self.unread.push(format!("{what} ({e})"));
+            Vec::new()
+        })
+    }
+
+    /// Adds the image paths. A service whose configuration could not be read is looked up with
+    /// `registry` (its `ImagePath` value); without an answer there either, it is unread.
+    fn add_services(&mut self, svcs: Vec<super::drivers::Service>, registry: &dyn Fn(&str) -> Option<String>) {
+        let mut unread = 0u64;
+        for s in svcs {
+            let path = if s.unread { registry(&s.name).filter(|p| !p.trim().is_empty()) } else { Some(s.path.clone()) };
+            let Some(path) = path else {
+                unread += 1;
+                continue;
+            };
+            let p = super::drivers::normalize_image_path(&path);
+            if !path.is_empty() && Path::new(&p).is_absolute() {
+                self.service_images.push((norm_path_long(Path::new(&p)), if s.display.is_empty() { s.name } else { s.display }));
+            }
+        }
+        if unread > 0 {
+            self.unread.push(format!("the configuration of {unread} service{s} or driver{s}", s = if unread == 1 { "" } else { "s" }));
+        }
+    }
+
     /// Runs the readers; slow, call from a worker thread. `procs` are (pid, name, exe path) rows.
     pub fn build(procs: Vec<(u32, String, Option<String>)>) -> Inventory {
         let mut inv = Inventory::default();
@@ -272,18 +393,17 @@ impl Inventory {
                 }
             }
         }
-        let mut svcs = super::drivers::read(super::drivers::Kind::Drivers).unwrap_or_default();
-        svcs.extend(super::inventory::services().unwrap_or_default());
-        for s in svcs {
-            if !s.path.is_empty() {
-                let p = super::drivers::normalize_image_path(&s.path);
-                if Path::new(&p).is_absolute() {
-                    inv.service_images.push((norm_path_long(Path::new(&p)), if s.display.is_empty() { s.name } else { s.display }));
-                }
-            }
+        let mut svcs = inv.take("drivers", super::drivers::read(super::drivers::Kind::Drivers));
+        svcs.extend(inv.take("services", super::inventory::services()));
+        inv.add_services(svcs, &super::drivers::registry_image);
+        if let Err(e) = super::inventory::startup_readable() {
+            inv.unread.push(format!("startup entries ({e})"));
         }
-        for s in super::inventory::startup_apps().unwrap_or_default() {
+        for s in inv.take("startup entries", super::inventory::startup_apps()) {
             let p = super::inventory::command_path(&s.command);
+            if !Path::new(&p).is_absolute() || p.to_lowercase().ends_with(".lnk") {
+                inv.startup_names.push(s.name.clone());
+            }
             if Path::new(&p).is_absolute() {
                 inv.startup_targets.push((norm_path_long(Path::new(&p)), s.name));
             }
@@ -321,7 +441,6 @@ pub enum Verdict {
 pub struct ItemMeta {
     pub is_dir: bool,
     pub size: u64,
-    pub is_reparse: bool,
 }
 
 const WU_REASON: &str = "Windows Update download cache; Windows re-downloads what it needs";
@@ -424,6 +543,12 @@ pub fn strip_verbatim(p: PathBuf) -> PathBuf {
     }
 }
 
+/// `d` is too broad to be one app's install folder: a drive root, Program Files itself,
+/// ProgramData, the Users folder.
+pub fn skip_broad(d: &str, sys: &SystemPaths) -> bool {
+    is_drive_root(d) || d.is_empty() || sys.program_files.iter().any(|p| p == d) || d == sys.program_data || d == sys.users_root
+}
+
 fn classify_norm(n: &str, meta: ItemMeta, rules: &Rules) -> Verdict {
     let sys = &rules.sys;
     let comps = components(n);
@@ -472,26 +597,25 @@ fn classify_norm(n: &str, meta: ItemMeta, rules: &Rules) -> Verdict {
     if sys.profiles.iter().any(|p| n == p) {
         return blocked("user profile root");
     }
-    if sys.appdata.iter().any(|a| n == a || ["roaming", "local", "locallow"].iter().any(|s| *n == join(a, s))) {
+    if sys.appdata.iter().any(|a| n == a || ["roaming", "local", "locallow"].iter().any(|s| *n == join(a, s))) || sys.appdata_dirs().any(|a| n == a) {
         return blocked("user AppData folder");
     }
     if name.starts_with("ntuser.dat") || name.starts_with("usrclass.dat") {
         return blocked("registry hive of a user profile");
     }
-    for a in &sys.appdata {
-        for base in ["roaming", "local"] {
-            let b = join(&join(a, base), "microsoft");
-            let (cred, prot) = (join(&b, "credentials"), join(&b, "protect"));
-            if under(n, &cred) || under(n, &prot) {
-                return blocked("Windows credential / DPAPI store");
-            }
-            if meta.is_dir && (under(&cred, n) || under(&prot, n)) {
-                return blocked("contains the Windows credential / DPAPI store");
-            }
+    let bases = sys.appdata.iter().flat_map(|a| ["roaming", "local"].map(|b| join(a, b))).chain(sys.appdata_dirs().cloned());
+    for base in bases {
+        let b = join(&base, "microsoft");
+        let (cred, prot) = (join(&b, "credentials"), join(&b, "protect"));
+        if under(n, &cred) || under(n, &prot) {
+            return blocked("Windows credential / DPAPI store");
+        }
+        if meta.is_dir && (under(&cred, n) || under(&prot, n)) {
+            return blocked("contains the Windows credential / DPAPI store");
         }
     }
     // The user's Temp folder itself (its contents are fair game).
-    if (!sys.temp.is_empty() && n == sys.temp) || sys.appdata.iter().any(|a| *n == join(&join(a, "local"), "temp")) {
+    if (!sys.temp.is_empty() && n == sys.temp) || sys.appdata.iter().any(|a| *n == join(&join(a, "local"), "temp")) || sys.appdata_dirs().any(|a| *n == join(a, "temp")) {
         return blocked("Temp folder itself; delete its contents instead");
     }
     // A folder that contains a protected location (relocated profiles, Users or Program Files under
@@ -531,9 +655,8 @@ fn classify_norm(n: &str, meta: ItemMeta, rules: &Rules) -> Verdict {
 
     // --- warn: inventory
     let inv = &rules.inv;
-    let skip_broad = |d: &str| is_drive_root(d) || d.is_empty() || sys.program_files.iter().any(|p| p == d) || d == sys.program_data || d == sys.users_root;
     for (d, app) in &inv.app_dirs {
-        if skip_broad(d) {
+        if skip_broad(d, sys) {
             continue;
         }
         if under(n, d) {
@@ -599,7 +722,7 @@ fn classify_norm(n: &str, meta: ItemMeta, rules: &Rules) -> Verdict {
     if on_drive && comps.len() >= 2 && comps[1] == "windows.old" {
         warn.push("previous Windows installation (use Disk Cleanup to remove it safely)".into());
     }
-    let pkg_cache = (!sys.program_data.is_empty() && under(n, &join(&sys.program_data, "package cache"))) || sys.appdata.iter().any(|a| under(n, &join(&join(a, "local"), "package cache")));
+    let pkg_cache = (!sys.program_data.is_empty() && under(n, &join(&sys.program_data, "package cache"))) || sys.appdata.iter().any(|a| under(n, &join(&join(a, "local"), "package cache"))) || sys.appdata_dirs().any(|a| under(n, &join(a, "package cache")));
     if pkg_cache {
         warn.push("installer Package Cache (uninstall or repair may need it)".into());
     }
@@ -668,7 +791,7 @@ pub fn assess(targets: Vec<Target>, rules: &Rules) -> Vec<Assessed> {
     let mut out: Vec<Assessed> = targets
         .into_iter()
         .map(|t| {
-            let verdict = classify_resolved(&t.path, ItemMeta { is_dir: t.is_dir, size: t.size, is_reparse: false }, rules);
+            let verdict = classify_resolved(&t.path, ItemMeta { is_dir: t.is_dir, size: t.size }, rules);
             Assessed { target: t, verdict }
         })
         .collect();
@@ -750,6 +873,12 @@ pub fn default_log() -> PathBuf {
 /// is classified once more right before it is deleted and Blocked ones are skipped. Where
 /// [`Caps::delete_safe`](crate::platform::Caps) is off nothing is touched and every target is skipped.
 pub fn run(targets: Vec<Target>, mode: Mode, rules: Option<&Rules>) -> Report {
+    run_checked(targets, mode, rules, &|_| None, false)
+}
+
+/// [`run`] with one more question right before each item: `skip` gives the reason to leave it.
+/// `bin_only` (the Candidates view): no reason, in the report or the log, advises a permanent delete.
+pub fn run_checked(targets: Vec<Target>, mode: Mode, rules: Option<&Rules>, skip: &dyn Fn(&Target) -> Option<String>, bin_only: bool) -> Report {
     if !crate::platform::Caps::get().delete_safe {
         return refuse_all(targets, mode);
     }
@@ -763,7 +892,12 @@ pub fn run(targets: Vec<Target>, mode: Mode, rules: Option<&Rules>) -> Report {
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let rules = Some(&fresh);
-    run_with_log(targets, mode, Some(&default_log()), rules)
+    run_with_log(targets, mode, Some(&default_log()), rules, skip, bin_only)
+}
+
+/// A skip reason without the advice to delete permanently (the Candidates view never does).
+pub fn bin_only_reason(why: &str) -> String {
+    why.replace("; use permanent delete", "")
 }
 
 /// Every target skipped, nothing deleted or logged: deleting is not offered on this OS yet.
@@ -782,7 +916,7 @@ pub(crate) fn refuse_reason(path: &Path) -> Option<&'static str> {
     }
 }
 
-fn run_with_log(targets: Vec<Target>, mode: Mode, log: Option<&Path>, rules: Option<&Rules>) -> Report {
+fn run_with_log(targets: Vec<Target>, mode: Mode, log: Option<&Path>, rules: Option<&Rules>, skip: &dyn Fn(&Target) -> Option<String>, bin_only: bool) -> Report {
     let mut rep = Report { mode, ..Default::default() };
     let mut log_file = log.and_then(|p| {
         if let Some(d) = p.parent() {
@@ -793,10 +927,11 @@ fn run_with_log(targets: Vec<Target>, mode: Mode, log: Option<&Path>, rules: Opt
     let stamp = super::display_stamp();
     let trasher = (mode == Mode::Recycle).then(super::trash::Trasher::new);
     for t in targets {
-        let result = match refuse_reason(&t.path) {
-            Some(why) => Err(why.to_string()),
+        let result = match refuse_reason(&t.path).map(str::to_string).or_else(|| skip(&t)) {
+            Some(why) => Err(why),
             None => act(&t, mode, rules, trasher.as_ref()),
-        };
+        }
+        .map_err(|e| if bin_only { bin_only_reason(&e) } else { e });
         if let Some(f) = log_file.as_mut() {
             use std::io::Write;
             let _ = writeln!(f, "{}", log_line(&stamp, mode, t.size, &result, &t.path));
@@ -816,8 +951,16 @@ fn run_with_log(targets: Vec<Target>, mode: Mode, log: Option<&Path>, rules: Opt
 /// delete: what cannot go to the bin stays.
 #[cfg(not(unix))]
 fn act(t: &Target, mode: Mode, rules: Option<&Rules>, trasher: Option<&super::trash::Trasher>) -> Result<(), String> {
+    #[cfg(windows)]
+    if let Ok(md) = std::fs::symlink_metadata(verbatim(&t.path)) {
+        // A link is neither: only the link itself goes, and Clean up lists one to a folder as a file.
+        let is_dir = std::os::windows::fs::MetadataExt::file_attributes(&md) & 0x10 != 0;
+        if !md.file_type().is_symlink() && is_dir != t.is_dir {
+            return Err(format!("it is now a {} (changed since the scan); scan again", if is_dir { "folder" } else { "file" }));
+        }
+    }
     if let Some(r) = rules {
-        if let Verdict::Blocked(why) = classify_resolved(&t.path, ItemMeta { is_dir: t.is_dir, size: t.size, is_reparse: false }, r) {
+        if let Verdict::Blocked(why) = classify_resolved(&t.path, ItemMeta { is_dir: t.is_dir, size: t.size }, r) {
             return Err(format!("blocked ({why})"));
         }
     }
@@ -840,7 +983,7 @@ fn act(t: &Target, mode: Mode, rules: Option<&Rules>, trasher: Option<&super::tr
         return Err(format!("it is now a {} (changed since the scan); scan again", if is_dir { "folder" } else { "file or link" }));
     }
     if let Some(r) = rules {
-        let meta = ItemMeta { is_dir, size: t.size, is_reparse: false };
+        let meta = ItemMeta { is_dir, size: t.size };
         let real = a.path();
         for p in std::iter::once(t.path.as_path()).chain((real != t.path).then_some(real.as_path())) {
             if let Verdict::Blocked(why) = classify_resolved(p, meta, r) {
@@ -942,9 +1085,15 @@ pub use super::trash::has_recycle_bin;
 /// the reason: they are left where they are, never deleted permanently instead. Returns how
 /// many it blocked and whether every bin involved keeps everything ([`super::trash::limit_known`]).
 pub fn block_untrashable(items: &mut [Assessed], vols: &mut super::trash::Volumes) -> (usize, bool) {
+    block_untrashable_with(items, &mut |p| vols.check(p))
+}
+
+/// [`block_untrashable`] with the question put to `check` (reason the path has no bin, the bin
+/// keeps everything).
+pub fn block_untrashable_with(items: &mut [Assessed], check: &mut dyn FnMut(&Path) -> (Option<String>, bool)) -> (usize, bool) {
     let (mut blocked, mut capped) = (0, true);
     for a in items.iter_mut().filter(|a| !matches!(a.verdict, Verdict::Blocked(_))) {
-        let (why, keeps) = vols.check(&a.target.path);
+        let (why, keeps) = check(&a.target.path);
         match why {
             Some(why) => {
                 a.verdict = Verdict::Blocked(format!("can't go to the {}: {why}", crate::platform::trash_word()));
@@ -954,6 +1103,21 @@ pub fn block_untrashable(items: &mut [Assessed], vols: &mut super::trash::Volume
         }
     }
     (blocked, capped)
+}
+
+/// Blocks the items that would not fit into their drive's bin next to what is in it and the items
+/// before them, or whose bin cannot tell ([`super::trash::Budget`]; the Candidates view). Returns
+/// how many.
+pub fn block_over_limit(items: &mut [Assessed], room: &dyn Fn(&Path) -> super::trash::Room) -> usize {
+    let mut budget = super::trash::Budget::default();
+    let mut n = 0;
+    for a in items.iter_mut().filter(|a| !matches!(a.verdict, Verdict::Blocked(_))) {
+        if let Err(why) = budget.take(&room(&a.target.path), a.target.size) {
+            a.verdict = Verdict::Blocked(why);
+            n += 1;
+        }
+    }
+    n
 }
 
 // ---------------------------------------------------------------- elevation

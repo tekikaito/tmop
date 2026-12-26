@@ -37,6 +37,28 @@ mod imp;
 
 pub use imp::*;
 
+/// Every name the system has for this computer, without repeats: [`hostname`], and on Windows the
+/// DNS host name (the short one is cut to 15 characters) and the full DNS name.
+pub fn hostnames() -> Vec<String> {
+    each_name(hostname(), dns_names())
+}
+
+/// The names and the first part of each full DNS name, without repeats (any case).
+fn each_name(short: Option<String>, dns: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in short.into_iter().chain(dns).flat_map(|n| [n.split('.').next().unwrap_or_default().trim().to_string(), n.trim().to_string()]) {
+        if !n.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(&n)) {
+            out.push(n);
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn dns_names() -> Vec<String> {
+    Vec::new()
+}
+
 /// The operating system this build targets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Os {
@@ -264,6 +286,20 @@ mod tests {
     fn run(script: &str, timeout: Duration) -> Result<String, String> {
         let (cmd, args) = shell(script);
         run_capture(cmd, &args.iter().map(String::as_str).collect::<Vec<_>>(), timeout)
+    }
+
+    #[test]
+    fn the_computers_names_hold_the_short_one_once() {
+        let made_up = each_name(Some("LONGCOMPUTERNAM".into()), vec!["longcomputername-7".into(), "LongComputerName-7.example.test".into(), " ".into()]);
+        assert_eq!(made_up, ["LONGCOMPUTERNAM", "longcomputername-7", "LongComputerName-7.example.test"]);
+        assert_eq!(each_name(Some("desk".into()), vec!["DESK".into()]), ["desk"]);
+        assert!(each_name(None, vec![]).is_empty());
+        let all = hostnames();
+        if let Some(h) = hostname() {
+            assert_eq!(all.iter().filter(|n| n.eq_ignore_ascii_case(h.trim())).count(), 1);
+        }
+        #[cfg(windows)]
+        assert!(!dns_names().is_empty() && dns_names().iter().all(|n| all.iter().any(|a| a.eq_ignore_ascii_case(n))));
     }
 
     #[test]

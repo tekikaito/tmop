@@ -163,7 +163,7 @@ be started by hand (Actions, Nightly properties, Run workflow) with a seed and a
 
 - **Which tests.** `scripts/property-tests.sh` runs every test whose path contains `props::` (the
   `props` modules: `metrics::props`, `metrics::reading::props`, `metrics::windecode::props`,
-  `process::windecode::props`, `docker::props`, `ui::graph_map::props`, `ui::health::props`,
+  `process::windecode::props`, `docker::props`, `ui::ground::props`, `ui::graph_map::props`, `ui::health::props`,
   `ui::processes::props`, `metrics::nvml::props`, `metrics::pawnio::props`,
   `pro::power::windecode::props`, `pro::drivers::windecode::props`) plus the six property tests
   that sit in the `tests` module of `alerts.rs`, `docker/backend.rs`, `pro/recorder.rs` and
@@ -341,6 +341,32 @@ text in the same commit.
 cargo test --locked --lib -- metrics::reading dump:: pro::recorder pro::power alerts:: ui::processes::props   # the readings
 ```
 
+## The JSON snapshot (#340)
+
+`TMOP --dump --json` prints `src/snapshot.rs`'s `Document`, a pure function (`build`) of one
+sample, its processes, a privacy level and an `Identity` (user name, profile folder, computer
+name, serial numbers). Rules 79-82, written out at the top of that file: a value without a reading
+is `{"reading": "not readable", "value": null}`, never 0 (79); three levels, `numbers`, `names`
+and `paths`, none with a command line, a window title or a process's account (80); `redact`
+replaces the profile folder, the user and computer names and serials by fixed placeholders, whole
+words only, and a common-word or short name only as a whole path component (81); `version` is 1
+and a new section is an optional field, and every string is a `Text` that a raw `String` cannot
+stand in for (82). Without the user or computer name from the system there is no snapshot at
+`names` or `paths`: the start option says so and exits with 1 (80). The tests build the document from made-up input:
+a golden list of every field path, the same shape at every level, a sample without readings
+where every figure is "not readable", the leaks of each level, and `redact` on user names in
+paths, letter case, common words, UNC paths, short names, file names and serials. One test runs
+the test binary again as a child process with the identity variables set to other values, to check
+that the system calls, not the environment, name the user and the PC; the refusal's exit code is
+tested on the function `main` calls (`snapshot::run`), as the built program cannot be made to
+lose its identity. `tests/dump_json.rs` runs the built
+program with `--dump --json` and parses its output, on every CI system.
+
+```sh
+cargo test --locked --lib snapshot::
+cargo test --locked --test dump_json
+```
+
 ## What the pages decide
 
 A page's drawing code also decides what is shown: which text for a state, which columns, which
@@ -409,6 +435,85 @@ code to raise the coverage figure are not wanted.
 cargo test --locked --lib -- ui::summary ui::gpu_activity ui::performance ui::power_page pro::inventory
 ```
 
+## Clean-up candidates (#339)
+
+Disk Space's Candidates view lists what TMOP works out from the scan and from what it knows about
+the PC. The rules are written out at the top of `src/pro/candidates.rs`; each is a pure function
+tested with made-up trees, inventories and times (a fixed "now", no wall clock), the duplicate
+finder on files in a temporary folder only.
+
+- Rule 73: every candidate has a reason in plain English and one level: *Safe to remove*, *Check
+  first* or *Your decision*. Personal files (by extension, or in a personal user folder, the Desktop
+  included) are *Your decision* in every group, through one function (`judged`). Nothing is ticked
+  for the user: the view asks `is_ticked` only. Candidates need a complete scan (`scan_gate`): a
+  running, stopped or partial one gives none, and the view says so. "Nothing found" is said only when
+  everything was looked at: each row names what was left out (`area::Skips`, `Group::note`), the
+  folders that could not be read, and that the large-file list stops at 500. A few records an
+  administrator (MFT) scan cannot decode are not counted in the rows, only in the scan's own note.
+- Rule 74: a candidate is never safer than the delete classifier allows (`capped`): Blocked is no
+  candidate, Warn is *Check first* with the classifier's reasons added. Tested over every level and
+  verdict, with generated groups in `pro::candidates::props`, and through the function the view runs
+  (`build_groups`). Removing uses the manual delete's dialog, check and worker, Recycle Bin / Trash
+  only: no text of the dialog, in any state, speaks of a permanent delete (`confirm_text`), and no
+  skip reason or log line advises one. A link or junction is never offered (`item_facts`). Right
+  before each item goes, `live::Keeper` measures it again (a folder is walked) and compares kind,
+  size, newest time and file count with the time it was listed (a folder is walked with the normal
+  walker then too, `live::walk`, because an administrator scan counts hard links differently); a
+  leftover passes rule 75 again, a *Safe to remove* setup file rule 76, on an inventory not older
+  than 30 seconds, running programs included (`inputs_now`). `PendingDelete::move_job` hands all
+  this to the worker. `trash::Budget` keeps the whole removal under the bin's limit next to what is in
+  the bin; an unknown limit or content blocks, and so do a policy that sets the bin's size and a
+  folder with bin settings of its own (`decide_limits`, `decide_room`, on made-up registry answers). The tests use temporary folders and made-up bins,
+  never the real one.
+- Rule 75: possible leftovers (`leftover_call`): a folder directly in ProgramData or the user's
+  Roaming, Local or LocalLow (never Program Files or Local\Programs) that no uninstall entry
+  (hidden and nameless ones included, with uninstaller and icon paths), service, driver, startup
+  entry or running program points to, whose name matches no app, publisher or startup entry (`names::folder_app`, generous
+  on purpose), no shared, licence, key, mail, browser, game or tool folder (`shared_name`), without
+  keep-worthy contents (`keep`: saves, licences, databases, mail, keys, backups, environments, or more
+  than five personal files, by names from the scan only), fully read, created and last changed
+  more than 180 days ago. The folders are the system's own answers (`SystemPaths`, chosen by
+  `decide_user` from made-up answers in the tests): a TMOP started with another `LOCALAPPDATA`,
+  `APPDATA` or `USERPROFILE` still searches the real ones, and what the environment names is only
+  protected as well. Clean up refuses a `TEMP` that is or holds a system, profile, app-data or
+  personal folder (`clean_temp`). An install folder that is a drive, a profile or another broad folder counts
+  for nothing (`area::broad_folder`). When services, drivers, startup
+  entries or running programs cannot be read, or the configuration of a single service, there
+  are no leftovers, and the row says why. Always *Check first*; Windows only, elsewhere "Not available on this
+  system yet".
+- Rule 76: old installers and archives in Downloads and on the Desktop (`installer_call`): neither
+  created nor changed for 90 days *Check first*. *Safe to remove* after 7 days only when all holds: a
+  setup-like name ("setup" or "installer" as a word, or a Windows package), the rest of the name equal
+  to exactly one installed app's without architecture and version (`names::match_installer`), a named
+  architecture the app's, major and minor version equal and the file's version not newer than the
+  registry's nor the app name's (`names::pair`), and the app's uninstaller, or its folder with a program in it, on disk
+  (`app_is_at`). Two entries with different publishers are never Safe. Files in program and tool
+  folders are left out. The publisher is not compared; the reason says so. An `.exe` without a setup-like name is not listed.
+- Rule 77: large files (256 MB+) in the user area (`area::Area`: not the folder of anything the
+  inventory uses, no app data, dot, tool or game library folder; short tool names like `go` or
+  `models` count only at the top of a drive or profile), no program file and in no program folder
+  (`area::program_folders`: an executable, library or environment marker in it or above; for `bin`, `lib`,
+  `x64` and the like also the folder above), not
+  changed for a year (`untouched_call`); a last access within the year keeps a file off, a missing
+  or possibly stale one is never "never used". The scan record keeps its size (32 bytes; the
+  last-access day uses what was padding) and the scan its speed (`scan_bench`, run by hand).
+- Rule 78: duplicates (`dupes`) only when the user starts them, with progress and cancel: same size,
+  then a std hash of the head and of the whole file, then byte by byte (tested with a hash that
+  always collides). Contents are read on this PC only; nothing is stored, logged or sent. Keys,
+  wallets, password databases and mail stores are never read (`keep::sensitive_file`), programs are
+  left out. Equal files that take different space on disk (sparse or compressed, off Windows) are not
+  found. Cloud placeholders and offline files are never opened
+  (tested on a made-up disk that notes every open). Files that are unreadable, changed, blocked, a
+  further hard link or carry other data streams are skipped and counted by reason. One copy always
+  stays (`dupes::keeper`, `dupes::protect_kept`, folder targets included; a generated test checks
+  it), and right before each duplicate goes the kept copy must exist and both files be unchanged
+  (`dupes::check_guard`).
+
+```sh
+cargo test --locked --lib -- candidates disk_delete
+cargo test --locked --release --lib scan_bench -- --ignored --nocapture   # scan speed and record size
+```
+
 ## Background opacity (#291)
 
 Whether the main window is created see-through, and what follows, are pure functions in
@@ -449,6 +554,23 @@ take the settings path, and their tests use a folder of their own under the temp
 - `Palette::background` (`src/ui/theme.rs`): at 100 % the clear colour, the gradient and the
   Summary page's warm pressure gradient are bit for bit the old ones for every built-in palette;
   below, the clear colour has exactly that alpha and keeps the pressure tint.
+- `src/ui/ground.rs` (#352): what is painted behind text while the window is see-through.
+  - Rule 106 (`Palette::ground`): at every opacity below 100 %, over a white and a black desktop,
+    every text colour (normal, muted, faint, accent, status, on-accent) of every built-in palette
+    has a contrast of at least 4.5:1, muted and faint text 3:1, against what is behind it, on the
+    page and on each translucent fill (table row, selected row, hottest cell, side card, buttons).
+    Where a palette has less at 100 %, it has no less than that. For any palette, a user's
+    included, what is behind text is exactly what is behind it at 100 % (margin 0, a property
+    test). `skin::contrast` is the WCAG 2 formula, tested against known values.
+  - Rule 107 (`plates`): every text, icon and translucent fill a frame draws outside the header,
+    rail and status bar has an opaque surface behind it, one drawn before it or a ground. This is
+    read from the shapes drawn, not asked for by the pages, so it holds for a new page too.
+  - Rule 108: at 100 % nothing is added to the frame, and dialogs, menus and tooltips keep their
+    glass (`Palette::window_fill`); below 100 % that fill is opaque.
+  - `tests/see_through_frame.rs` runs the real `App::ui` without a window, with private folders,
+    at 30 %, 100 % and 30 % again: the ground is the first shape of the frame with the header,
+    rail and status bar in it, at 100 % the frame starts with what follows it otherwise, and an
+    open dialog is opaque only below 100 %.
 - `shot::check_background`: the alpha of the background pixel the smoke runs check, within 2.
 
 The CI smoke runs then start the program: with defaults (background pixel alpha 255), with
@@ -461,7 +583,7 @@ window with the option switched off. Nothing here runs on Windows or macOS windo
 covered by the pure tests only.
 
 ```sh
-cargo test --locked --lib -- platform::transparency settings:: ui::theme shot:: startup:: cli::
+cargo test --locked --lib -- platform::transparency settings:: ui::theme ui::ground shot:: startup:: cli::
 ```
 
 ## Reader fixtures
@@ -521,6 +643,202 @@ again: `tests/fixtures/README.md`.
 
 ```sh
 cargo test --locked --lib -- windecode   # the decoders, their fixtures and rule 53
+```
+
+## Findings (#336)
+
+Findings are short facts about real problems the PC recorded, each with a severity, a source, a
+first and last time and a count (`src/findings/`). Rules 57-59 and 91-97, each written out at the top
+of its file:
+
+- Rule 57, the core (`src/findings/mod.rs`):
+  - A source that was not read is "not readable" with the reason, or "not available on this system
+    yet", and has no findings. A source that stopped at its limit, stopped early or could not decode
+    some records was read only in part, with the reason.
+  - TMOP never says "no problems". With nothing found it says "none of the problems TMOP looks for"
+    when every source was read completely, and "none found in what was read" otherwise. Errors and
+    warnings that no rule judges are counted and shown ("412 other warnings and errors not judged").
+  - Observations of the same rule about the same subject from the same source are one finding: count
+    saturating, first and last time, the worst severity, the latest data (at equal times, the data
+    that sorts last, so the input order does not matter). Findings are ordered by severity, then the
+    newest, then rule id and subject, the same for any input order.
+  - The text is built by TMOP from the data. A name from a record stands in quotes, without control,
+    direction or invisible characters and quotes of its own, cut to 100 characters. What the latest
+    observation measured follows at the end (`Observation::detail`). A finding says
+    when any program could have written its record (`Finding::forgeable`), and when its time is that
+    of the next start of the computer (`Finding::at_next_start`). One about how something is now
+    (`Finding::is_state`: devices, drives) says "As of the read at 18:02", never "seen 2 times".
+  - The devices and the drives are read on threads of their own with a limit of 10 seconds each
+    (`Timed`). Without an answer the source is not readable and the others are shown; while the old
+    read still hangs, it is not asked again, and its late answer is thrown away. One drive that
+    hangs holds up the other drives; the line says so.
+  - The page wraps a finding's text to at most three lines, and the hover has all of it, also for the
+    source lines. A test lays out the text of every rule at the smallest window with the longest
+    names. What TMOP does not read by design, or did not watch, is muted, not a warning, and does
+    not count as "read in part" in the summary.
+- Rule 58, the Windows Event Log (`src/findings/eventlog/mod.rs`):
+  - Channels System and Application, the last 7 days, at most 5000 events each, newest first. One
+    call waits at most 10 seconds and one channel takes at most 60 seconds. What was read before an
+    error or the time limit is kept and the source is read in part; an error before the first event
+    makes the channel not readable, with the reason. The loop runs against a fake source in tests.
+  - An event becomes an observation only when it matches a row of the fixed table on all three: the
+    row's channel, the provider name as Windows registers it (case ignored, nothing else, so "Event
+    Log" or "D I S K" do not match), and the event id. Each row cites the Microsoft page it was
+    checked against. An event that names another channel than the one asked for is skipped.
+  - By Windows' default access lists any program of a signed-in user can write to the Application
+    log under any source name. The System log such a user can only read; services, administrators and
+    backup operators can write there. So a finding from the Application log is marked as one any
+    program could have written. One from the System log is not, which does not prove it genuine.
+  - One unexpected restart is one finding. Every Kernel-Power 41 is an incident. An EventLog 6008
+    joins the nearest 41 without one, at most 30 minutes away. A BugCheck 1001 joins the nearest
+    earlier 41 with the same stop code that has none yet, however long ago, else such a 41 at most
+    30 minutes later. Only when no code can decide does the time: a 1001 without a readable code
+    joins the nearest 41 that has a code, and any 1001 the nearest incident without a 41, at most 30
+    minutes from the incident's first event. Whatever joins nothing is an incident of its own. A
+    1001 never joins a 41 with another code or with code 0. The kind comes from the 41's
+    `BugcheckCode` or a 1001 (blue screen, critical), else `PowerButtonTimestamp` (power button
+    held, warning), else the cause is unknown (error). The time shown is that of the next start.
+  - Texts say what the events prove ("reported a bad block 3 times", "The Application log records a
+    crash of ..."). Disk numbers can change between restarts and a volume can appear under two
+    names; neither is resolved. App names are grouped without case. NTFS severity follows the
+    event's level. An instance of a per-user service Microsoft lists (its name, `_`, at least four
+    hexadecimal digits) is grouped under its base name, as information; any other service that ends
+    alike is an ordinary one, and so are the translated names on a Windows in another language.
+  - An event whose XML is not what Windows writes is skipped and counted, never a panic or a finding
+    (rule 53): cut at every length, not well formed, too large, too deep, with hostile entities, a
+    System field twice or not a number. System fields count only at `Event/System`. An event of a
+    row whose data Windows could not write out, and a 41 without a readable stop code, are skipped
+    too. The computer name and user id of an event are not kept.
+- Rule 59, the user's folder and name (`src/findings/privacy.rs`):
+  - Each finding lists the user-profile folders in its subject, text and data: `C:\Users\<name>` or
+    `C:\Documents and Settings\<name>` with any drive or device prefix, `.` segments and `Public\..`
+    passed over, plus `/home/<name>` and `/Users/<name>`; not Public or Default.
+  - `Report::redacted` and `Finding::redacted` replace them in every text field, and what the caller
+    knows from the system (`privacy::Known`): the profile folder (also one moved elsewhere), and as
+    whole words the user name, the profile folder's own name (they can differ) and the computer's
+    name (the short one, the DNS host name and the full DNS name).
+  - Spellings compare equal in any case (Unicode case folding), with either slash and any number of
+    them, with an accent written as part of the letter or apart, URL-encoded once, and with
+    invisible characters in between. Where a name cannot be told from what follows, more is
+    replaced, never less; no placeholder is put inside another.
+  - Limits: letters with two accents or outside the listed Latin ones are not matched across the two
+    accent spellings; text encoded otherwise (base64, encoded twice) and nicknames are not found; nor
+    is a name with letters added ("alexs phone"; "alex's phone" is found) or a part of the full name
+    that is not in the account name ("Alex Sample's phone" keeps "Sample" for the account "alex"); a
+    name that is a common word is replaced wherever that word stands.
+- Rule 91, devices with a problem (`src/findings/devices/mod.rs`):
+  - A present device is a finding when Windows flags a problem and its code is not 0. The code's name,
+    meaning and severity stand in one table, written from Microsoft's list of Device Manager errors.
+    A code that is not in it says "problem code N" and nothing more, as a warning.
+  - Error: Windows could not start the device or stopped it. Warning: a driver, resources or a setting
+    is missing, something shut it down, or it is being reset. Information: the user's own choice, or a state that passes.
+    A disabled device (code 22) is the user's own choice, so it is information.
+  - The device's name and class are cleaned and quoted. Its instance id, which can hold a serial
+    number, is never read. Devices of the same name, class and code are "2 devices".
+- Rule 92, devices that were not read: a device that is not there is left out (not listed, gone
+  meanwhile, or code 45). One whose state could not be read, or that is flagged without a code, is
+  counted, and the source is read in part.
+  A list that fails or is empty is not readable, never "nothing found".
+- Rule 93, the CPU held below its limit (`src/findings/cpulimit.rs`): in every sample for at least 60
+  seconds, at least half of the processors are busy (their own load is 50 % or more), and the average
+  clock of those busy processors is below 80 % of the base clock. Idle processors run low on purpose
+  and are left out. On a CPU with two or more kinds of cores only the performance cores are judged,
+  because it is not known what Windows measures the clock of the other cores against; nobody has
+  tried this on such a CPU yet. The price is that a load on a few cores, or on efficiency cores only,
+  is not judged. The base clock and not the boost clock is the measure, because a CPU does not
+  promise to boost.
+- Rule 94, the cause. A limit fits when every sample had one, it was always below 80 %, and the lowest
+  and the highest clock of any busy processor in any sample are within 3 points of it. The average
+  alone proves nothing.
+  - The power plan's maximum processor frequency fits: "the power plan allows at most 50 % and the
+    clock stayed there", information. With two kinds of cores both must have the limit; with one
+    kind the values for a second kind are ignored.
+  - The plan's maximum processor state fits: both figures, and "TMOP cannot tell whether that setting
+    explains it", information. Microsoft does not say whether the state is a percentage of the base or
+    of the highest clock, and the maximum clock Windows reports can be just the base clock.
+  - A frequency limit Windows reports fits: a warning, and information on battery. The text says that
+    this does not tell heat from other reasons.
+  - Otherwise TMOP does not know why, and names what can do it: information.
+  - A change between mains and battery ends the run. Runs on battery are a finding of their own.
+- Rule 95, what was not watched: the source says how long it watched and how long the CPU was busy in the
+  last 7 days, timed only by the sampler's clock and never by the time of day.
+  - Not readable: watched for less than 60 seconds, no reading of each processor, more than 64
+    processors (the clocks are those of the first group only), or kinds of cores not known.
+  - Read in part, muted: the last sample is older than 30 seconds, gaps of 10 seconds or more (a pause,
+    sleep; forgotten after 7 days), or the CPU was never busy for 60 seconds without a break, which is
+    not long enough to judge. A warning only when samples come without a reading for over 30 seconds.
+  - The last 100 runs are kept.
+- Rule 96, drive health (`src/findings/drives/mod.rs`), from an NVMe drive's 512-byte health log:
+  - Error: spare below the drive's own threshold, any critical warning bit, 100 % or more of the rated
+    life used. Warning: more than 0 media errors over the drive's life, 90 % or more used.
+- Rule 97, drives that were not read:
+  - TMOP does not read SATA drives yet and cannot read other kinds (USB, SD, storage pools). Each is
+    named by its number with the reason, and the others are read all the same. No drive read is not
+    readable. Every drive Windows has a name for is asked, whatever its number.
+  - A reply that does not repeat the question (NVMe, log page, health log, 512 bytes) is no reading.
+    Neither is a log that cannot be a drive's: a temperature outside -50 to 150 degrees Celsius
+    (0 kelvins is "not reported"), only reserved warning bits, spare, threshold and used all 0, or
+    every counter filled with one byte. With other warning bits a reserved one is said as an unknown
+    bit. A spare above 100, or media errors filled with one byte that is not 0, are not read, and the
+    source is read in part.
+  - Serial number and firmware version are not decoded.
+
+Rules 91-97 are tested with made-up device lists, samples and health logs, each threshold on both
+sides, plus property tests for any bytes and samples. On Windows live tests list the real devices, ask
+the real drives (printing only counts) and compare the layouts with the Windows headers. No live test
+can show a device with a problem, a throttled CPU or a worn drive.
+
+The Event Log decoder and its rules are tested with made-up XML in the shape `EvtRender` writes
+(`src/findings/eventlog/tests.rs`); no event of a real PC is in the repository. On Windows two
+tests call the real API. One reads the last day of both channels and requires every event to decode
+and to name its channel, printing nothing it read. The other requires a channel that does not exist
+to fail with "channel not found". What the Findings page shows (`src/ui/findings_page.rs`) is
+decided by pure functions with tests: the subtitle with the time of the read, the source lines, the
+empty text, the Summary hero's link and its tooltip (a loader error, "not available on this system
+yet" off Windows, the age of an old read), when a read starts, and the local times. The page and
+the link get what they show only from functions that poll the loader.
+
+```sh
+cargo test --locked --lib -- findings   # rules 57-59 and 91-97 and the Findings page
+```
+
+## History over days (#338)
+
+TMOP writes one row per minute to day files under its data folder (`src/history/`; the line
+format is described at the top of `src/history/format.rs`). Rules 87-90 (written out at the top
+of `src/history/mod.rs`) continue the numbered list.
+
+- **Rule 87, a row says only what was read**: a figure no sample of the minute had is an empty field,
+  never 0; averages are over the samples that had the figure; a process is named by its name
+  alone (never its command line) and only with a figure; no minute is written twice (the writer
+  reads the last minute of a day file it takes over; after the clock was set back by N days, up to
+  N days of rows are left out) and the range read gives one row per minute, the later one winning. `Aggregator` is fed made-up snapshots with made-up times.
+- **Rule 88, damage stays local**: a line cut short, changed, not UTF-8, too long, of another version
+  or with NaN, an infinite or a negative figure is skipped; a damaged file never stops the read.
+  Tested on hand-written lines and files, on files cut and changed in a scratch folder, and with
+  generated rows, one changed byte and any bytes (`history::props`).
+- **Rule 89, the history stays small, and the newest is kept**: `plan_prune` (age, then a total of
+  64 MiB, oldest first, never the file the next row goes to) runs before each append with room for
+  the line, so at the limit the oldest day goes and new rows are written; `may_append` keeps a day
+  file under 8 MiB. Files go by age only on a steady clock (`ClockGuard`: not in the first ten
+  minutes after a start, nor for ten minutes after the date moved by more than a day), also while
+  the history is off. The guard covers a short jump, not a clock that stays far ahead: after ten
+  minutes the older files go. A TMOP that never runs ten minutes in a row deletes none by age, and
+  a file dated in the future stays until its date has passed; the size limit still holds. A file
+  that cannot be deleted is passed over and named in Settings. An off switch leaves a marker file:
+  it holds against an older TMOP that dropped the setting, and every running writer looks for it
+  before each row and stops. "Today" and the time since the start are passed in.
+- **Rule 90, one writer**: only the TMOP holding the lock on `history/writer.lock` writes or deletes
+  files by age or size (`File::try_lock`); the others write nothing and try again. Before each
+  write the writer checks that the folder's lock is still its own (`writer.id`), so a folder
+  deleted or moved while TMOP runs never leads to two writers, and the writer recovers by itself.
+  Tested with two stores (also with the folder deleted under the first) and with two writer
+  threads on one scratch folder, waiting for what the threads report.
+
+The tests added for the review findings of #346 were each checked to fail with their fix taken out.
+
+```sh
+cargo test --locked --lib -- history:: settings:: ui::settings_page
 ```
 
 ## Measuring coverage

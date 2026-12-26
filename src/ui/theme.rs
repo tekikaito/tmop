@@ -555,7 +555,8 @@ impl Palette {
     /// The main window's background at `opacity` percent (#291): the clear colour and the
     /// backdrop gradient, the only see-through parts. Panels, cards, tiles, text, graphs, icons
     /// and status colours keep this palette as it is: they are drawn opaque on top, so the page
-    /// stays readable. At 100 % this is exactly the background TMOP always drew.
+    /// stays readable. What is drawn straight on the background gets the theme's own colour
+    /// behind it ([`super::ground`]). At 100 % this is exactly the background TMOP always drew.
     ///
     /// Below 100 % the clear colour gets that alpha (premultiplied, as the compositors read it)
     /// and the gradient of built-in Dark and Light is left out: drawn over a see-through clear
@@ -581,11 +582,17 @@ impl Palette {
     /// Applies the palette to egui's own widgets (combos, sliders, text edits, menus). egui keeps
     /// one style per OS theme; both get this palette, so a Windows theme change can't swap it out.
     pub fn apply(&self, ctx: &egui::Context) {
+        self.apply_at(ctx, 100);
+    }
+
+    /// [`Palette::apply`] for a window whose background is drawn at `opacity` percent: dialogs,
+    /// menus and tooltips are opaque below 100 % ([`Palette::window_fill`], #352).
+    pub fn apply_at(&self, ctx: &egui::Context, opacity: u32) {
         let mut style = (*ctx.global_style()).clone();
         let mut v = if self.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
         v.panel_fill = self.body;
         // Glass: dialogs, menus and popups let the backdrop show through a little.
-        v.window_fill = with_alpha(mix(self.body, self.card, 0.6), 0.95);
+        v.window_fill = self.window_fill(opacity);
         v.window_stroke = Stroke::new(1.0_f32, with_alpha(self.text, 0.10));
         v.window_corner_radius = CornerRadius::same(10);
         v.menu_corner_radius = CornerRadius::same(8);
