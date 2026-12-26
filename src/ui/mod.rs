@@ -7,6 +7,7 @@ pub mod bench_page;
 pub mod chrome;
 pub mod connections_page;
 pub mod csv;
+pub mod disk_candidates;
 pub mod disk_cleanup;
 pub mod disk_delete;
 pub mod disk_drives;
@@ -17,6 +18,7 @@ pub mod graph_map;
 pub mod ground;
 pub mod drivers_page;
 pub mod elide;
+pub mod findings_page;
 mod flat_icons;
 pub mod hardware;
 pub mod health;
@@ -84,6 +86,8 @@ pub enum Page {
     Drivers,
     DiskSpace,
     Benchmarks,
+    /// Findings (#336): not in the rail, reached from the Summary hero.
+    Findings,
     Settings,
 }
 
@@ -125,6 +129,7 @@ impl Page {
             "drivers" | "kernel-modules" => Page::Drivers,
             "disk-space" => Page::DiskSpace,
             "benchmarks" => Page::Benchmarks,
+            "findings" => Page::Findings,
             "settings" => Page::Settings,
             _ => Page::Summary,
         }
@@ -168,6 +173,7 @@ impl Page {
             Page::Drivers => "drivers",
             Page::DiskSpace => "disk-space",
             Page::Benchmarks => "benchmarks",
+            Page::Findings => "findings",
             Page::Settings => "settings",
         }
     }
@@ -189,6 +195,7 @@ impl Page {
             Page::Drivers => crate::pro::drivers::DRIVERS_TITLE,
             Page::DiskSpace => "Disk Space",
             Page::Benchmarks => "Benchmarks",
+            Page::Findings => "Findings",
             Page::Settings => "Settings",
         }
     }
@@ -210,6 +217,7 @@ impl Page {
             Page::Drivers => Icon::Driver,
             Page::DiskSpace => Icon::Disk,
             Page::Benchmarks => Icon::Gauge,
+            Page::Findings => Icon::Alert,
             Page::Settings => Icon::Gear,
         }
     }
@@ -232,6 +240,7 @@ impl Page {
             Page::Drivers => crate::pro::drivers::DRIVERS_RAIL,
             Page::DiskSpace => "Disk",
             Page::Benchmarks => "Bench",
+            Page::Findings => "Findings",
             Page::Settings => "Settings",
         }
     }
@@ -566,6 +575,8 @@ pub struct App {
     pub sampler: Sampler,
     /// What the alerts on the sampler thread read; kept current from the settings every frame.
     alert_cfg: std::sync::Arc<std::sync::Mutex<crate::alerts::Config>>,
+    /// The history on disk (#338): fed on the sampler thread, written on its own thread.
+    pub history: crate::history::Handle,
     pub page: Page,
     pub device: Device,
     pub popout_open: bool,
@@ -699,6 +710,16 @@ fn main_hwnd(cc: &eframe::CreationContext<'_>) -> isize {
     }
 }
 
+/// What runs on the sampler's thread after each sample: the alerts, the CPU source of the Findings
+/// page, then `repaint`.
+fn sampler_hook(alerts: impl Fn(&Snapshot, &[ProcessRow]) + Send + 'static, repaint: impl Fn() + Send + 'static) -> impl Fn(&Snapshot, &[ProcessRow]) + Send + 'static {
+    move |snap, rows| {
+        alerts(snap, rows);
+        crate::findings::cpulimit::feed(snap);
+        repaint();
+    }
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings, status: String, launch: Launch) -> Self {
         let popout_only = launch.popout_only;
@@ -708,13 +729,19 @@ impl App {
         csv::set_owner(&ctx, main_hwnd(cc));
         let alert_cfg = std::sync::Arc::new(std::sync::Mutex::new(crate::alerts::Config::from_settings(&settings.alerts, settings.fahrenheit())));
         let alerts_hook = crate::alerts::hook(alert_cfg.clone());
+        let mut settings = settings;
+        let history = crate::history::Handle::start(&mut settings.history);
+        let history_hook = history.hook();
         let start_interval = crate::lowpower::interval(settings.update_speed().interval(), settings.general.low_power, false);
         let battery_ctx = cc.egui_ctx.clone();
         let battery = crate::lowpower::BatteryWatch::start(crate::pro::power::source, move || battery_ctx.request_repaint());
-        let sampler = Sampler::start(start_interval, history_capacity(settings.graphs.history_multiplier), move |snap, rows| {
-            alerts_hook(snap, rows);
-            ctx.request_repaint();
-        });
+        let sampler = Sampler::start(start_interval, history_capacity(settings.graphs.history_multiplier), sampler_hook(
+            move |snap, rows| {
+                alerts_hook(snap, rows);
+                history_hook(snap, rows);
+            },
+            move || ctx.request_repaint(),
+        ));
         let catalog = skin::scan(&skin::default_skin_dirs());
         let palettes = palette::scan(&palette::default_dir());
         let caps = Caps::get();
@@ -773,6 +800,7 @@ impl App {
             palette_ui: settings_page::PaletteUi::new(main_hwnd(cc)),
             sampler,
             alert_cfg,
+            history,
             page,
             device,
             popout_open: popout_only || settings_popout_on,
@@ -1708,6 +1736,7 @@ impl App {
                 Page::Drivers => self.drivers_page(ui, &fd),
                 Page::DiskSpace => self.diskspace_page(ui, &fd),
                 Page::Docker => self.docker_page(ui, &fd),
+                Page::Findings => self.findings_page(ui, &fd),
             });
             if let Some(ground) = ground {
                 ground.finish(ctx, page_area);
@@ -1737,6 +1766,8 @@ impl App {
                 *shared = cfg;
             }
         }
+        // Another TMOP may have switched the history off: the switch here follows.
+        self.settings_dirty |= self.history.sync(&mut self.settings.history);
         // Sampled at once, so that switching off closes the device even while updates are paused.
         if crate::metrics::pawnio::set_enabled(self.caps.pawnio && self.settings.general.pawnio_cpu_temperature) {
             self.sampler.refresh();
@@ -1799,6 +1830,36 @@ pub(crate) fn app_span(now: f64, seen: Option<f64>, rate_span: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #337: each sample reaches the CPU source of the Findings page, with the power source the plan
+    /// was read for. The only test that feeds the shared tracker.
+    #[cfg(windows)]
+    #[test]
+    fn the_samplers_hook_feeds_the_cpu_source() {
+        use crate::findings::cpulimit::last_fed;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let calls = std::sync::Arc::new(AtomicU32::new(0));
+        let (a, b) = (calls.clone(), calls.clone());
+        let hook = sampler_hook(
+            move |_, _| {
+                a.fetch_add(1, Ordering::SeqCst);
+            },
+            move || {
+                b.fetch_add(10, Ordering::SeqCst);
+            },
+        );
+        let mut snap = Snapshot { rate_secs: 1.0, ..Snapshot::default() };
+        let n = crate::pro::inventory::processor_layout().expect("the processors").classes.len();
+        snap.cpu.per_core_pct = vec![Some(100.0); n];
+        snap.cpu.per_core_mhz = vec![1000; n];
+        snap.cpu.base_mhz = Some(3000);
+        snap.cpu.max_mhz = Some(3000);
+        hook(&snap, &[]);
+        assert_eq!(calls.load(Ordering::SeqCst), 11);
+        let s = last_fed().expect("the sample was taken in");
+        assert!(s.held() && s.secs == 1.0);
+        assert_eq!(s.on_battery, crate::pro::power::plan_caps().map(|c| c.on_battery), "the plan was read");
+    }
 
     /// #291: the pressure cue belongs to the Summary page alone, and a value it left behind
     /// counts on no other page.

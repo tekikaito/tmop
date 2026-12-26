@@ -16,8 +16,8 @@ pub fn local_time() -> (u16, u16, u16, u16, u16, u16) {
     ((tm.tm_year + 1900) as u16, (tm.tm_mon + 1) as u16, tm.tm_mday as u16, tm.tm_hour as u16, tm.tm_min as u16, tm.tm_sec.min(59) as u16)
 }
 
-/// The host name from `gethostname`, else `$HOSTNAME`.
-pub fn hostname() -> Option<String> {
+/// The host name from `gethostname` alone, never from the environment.
+pub fn system_hostname() -> Option<String> {
     let mut buf = [0u8; 256];
     // SAFETY: the buffer is valid for its length; the name is NUL-terminated when it fits.
     let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
@@ -25,7 +25,12 @@ pub fn hostname() -> Option<String> {
         let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
         String::from_utf8_lossy(&buf[..end]).trim().to_string()
     });
-    name.filter(|n| !n.is_empty()).or_else(|| std::env::var("HOSTNAME").ok().filter(|v| !v.trim().is_empty()))
+    name.filter(|n| !n.is_empty())
+}
+
+/// The host name from `gethostname`, else `$HOSTNAME`.
+pub fn hostname() -> Option<String> {
+    system_hostname().or_else(|| std::env::var("HOSTNAME").ok().filter(|v| !v.trim().is_empty()))
 }
 
 /// True when running as root (effective uid 0).
@@ -48,6 +53,34 @@ pub(super) fn spawn_reaped(cmd: &mut Command) -> Result<(), String> {
 /// `$HOME` when it is absolute, else the home directory in the passwd entry of the effective uid.
 pub fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute()).or_else(passwd_home)
+}
+
+/// The account of the real uid: its name and home directory from the passwd entry (not from the
+/// environment). `None` without an entry.
+pub fn account() -> Option<(String, Option<String>)> {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    passwd(|pw, buf, res| unsafe { libc::getpwuid_r(libc::getuid(), pw, buf.as_mut_ptr().cast(), buf.len(), res) })
+}
+
+/// The name and home directory of the account `name` (for the user `sudo` was started from).
+pub fn account_named(name: &str) -> Option<(String, Option<String>)> {
+    let c = std::ffi::CString::new(name).ok()?;
+    // SAFETY: `c` is NUL-terminated; the buffers are valid for their length.
+    passwd(|pw, buf, res| unsafe { libc::getpwnam_r(c.as_ptr(), pw, buf.as_mut_ptr().cast(), buf.len(), res) })
+}
+
+fn passwd(call: impl FnOnce(&mut libc::passwd, &mut [u8], &mut *mut libc::passwd) -> libc::c_int) -> Option<(String, Option<String>)> {
+    let mut buf = vec![0u8; 16 * 1024];
+    // SAFETY: an all-zero passwd is valid; the call fills it and `buf` and sets `res` on success.
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut res: *mut libc::passwd = std::ptr::null_mut();
+    if call(&mut pw, &mut buf, &mut res) != 0 || res.is_null() || pw.pw_name.is_null() {
+        return None;
+    }
+    // SAFETY: pw_name and pw_dir point into `buf` and are NUL-terminated.
+    let name = unsafe { std::ffi::CStr::from_ptr(pw.pw_name) }.to_string_lossy().into_owned();
+    let dir = (!pw.pw_dir.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(pw.pw_dir) }.to_string_lossy().into_owned());
+    Some((name, dir)).filter(|(n, _)| !n.is_empty())
 }
 
 fn passwd_home() -> Option<PathBuf> {

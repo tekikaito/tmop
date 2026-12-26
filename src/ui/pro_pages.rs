@@ -61,6 +61,7 @@ pub struct ProState {
     pub del: super::disk_delete::DiskDeleteUi,
     pub disk_mode: super::disk_cleanup::DiskMode,
     pub clean: super::disk_cleanup::CleanupUi,
+    pub cand: super::disk_candidates::CandidatesUi,
     pub recordings: Vec<RecordingInfo>,
     pub recordings_listed: bool,
     pub playback: Option<super::recorder_page::Playback>,
@@ -73,6 +74,8 @@ pub struct ProState {
     pub rec_limit: usize,
     pub inv: super::inventory_pages::InventoryState,
     pub cpu_details: Option<crate::pro::inventory::CpuDetails>,
+    /// The Findings page's read (#336), shared with the Summary hero's link.
+    pub findings: Loader<crate::findings::Report>,
 }
 
 /// (scan generation, folder, sort column, ascending) a sorted listing was built for.

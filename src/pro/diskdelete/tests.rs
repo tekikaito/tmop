@@ -21,7 +21,7 @@ fn sys() -> SystemPaths {
         onedrive: vec![r"d:\onedrive".into()],
         temp: r"d:\users\me\appdata\local\temp".into(),
         local_appdata: r"d:\users\me\appdata\local".into(),
-        unix: UnixPaths::default(),
+        ..Default::default()
     }
 }
 
@@ -265,7 +265,7 @@ fn permanent_delete_in_temp() {
     assert!(linked, "junctions need no privilege");
     let log = base.join("deletions.log");
     let missing = base.join("missing");
-    let rep = run_with_log(vec![target(&victim, 100, true), target(&lone, 7, false), target(&missing, 5, false)], Mode::Permanent, Some(&log), None);
+    let rep = run_with_log(vec![target(&victim, 100, true), target(&lone, 7, false), target(&missing, 5, false)], Mode::Permanent, Some(&log), None, &|_| None, false);
     assert_eq!(rep.deleted.len(), 2);
     assert_eq!(rep.freed, 107);
     assert_eq!(rep.skipped.len(), 1);
@@ -329,7 +329,7 @@ fn run_rechecks_rules_before_deleting() {
         r.sys.unix.mounts.push(norm_path(&std::fs::canonicalize(&guarded).unwrap()));
         r
     };
-    let rep = run_with_log(vec![target(&guarded, 1, true), target(&plain, 1, false)], Mode::Permanent, None, Some(&r));
+    let rep = run_with_log(vec![target(&guarded, 1, true), target(&plain, 1, false)], Mode::Permanent, None, Some(&r), &|_| None, false);
     assert_eq!(rep.deleted.len(), 1);
     assert_eq!(rep.skipped.len(), 1);
     assert!(rep.skipped[0].1.starts_with("blocked"), "{:?}", rep.skipped);
@@ -345,7 +345,7 @@ fn run_refuses_an_item_whose_type_changed_since_the_scan() {
     std::fs::create_dir_all(base.join("stuff").join("inner")).unwrap();
     std::fs::write(base.join("stuff").join("inner").join("x"), b"x").unwrap();
     std::fs::write(base.join("file"), b"f").unwrap();
-    let rep = run_with_log(vec![target(&base.join("stuff"), 1, false), target(&base.join("file"), 1, true)], Mode::Permanent, None, None);
+    let rep = run_with_log(vec![target(&base.join("stuff"), 1, false), target(&base.join("file"), 1, true)], Mode::Permanent, None, None, &|_| None, false);
     assert!(rep.deleted.is_empty(), "{:?}", rep.deleted);
     assert_eq!(rep.skipped.len(), 2);
     assert!(rep.skipped.iter().all(|(_, why)| why.contains("changed since the scan")), "{:?}", rep.skipped);
@@ -442,7 +442,7 @@ fn recycle_delete_in_temp() {
     let tmp = TempDir::new("recycle");
     let f = tmp.join("file.txt");
     std::fs::write(&f, b"x").unwrap();
-    let rep = run_with_log(vec![target(&f, 1, false)], Mode::Recycle, None, None);
+    let rep = run_with_log(vec![target(&f, 1, false)], Mode::Recycle, None, None, &|_| None, false);
     assert_eq!(rep.deleted.len(), 1, "{:?}", rep.skipped);
     assert!(!f.exists());
 }
@@ -512,4 +512,228 @@ fn run_deletes_nothing_while_delete_is_off() {
     assert!(f.exists());
     assert!(rep.deleted.is_empty());
     assert_eq!(rep.skipped.len(), 1);
+}
+
+/// The Candidates view's check: what does not fit into the bin next to its contents and the items
+/// before it, or whose bin cannot tell, is blocked; no reason advises a permanent delete.
+#[test]
+fn items_that_do_not_fit_into_the_bin_are_blocked() {
+    use crate::pro::trash::Room;
+    let item = |p: &str, size: u64, v: Verdict| Assessed { target: target(Path::new(p), size, false), verdict: v };
+    let mut v = vec![item("a", 40, Verdict::Allowed), item("gone", 900, Verdict::Blocked("x".into())), item("b", 40, Verdict::Warn(vec![])), item("c", 10, Verdict::Allowed), item("other", 40, Verdict::Allowed), item("dark", 1, Verdict::Allowed)];
+    let room = |p: &Path| match p.to_str() {
+        Some("other") => Room::Limited { drive: "y:".into(), limit: 100, used: 0 },
+        Some("dark") => Room::Unknown("the contents could not be read".into()),
+        _ => Room::Limited { drive: "x:".into(), limit: 100, used: 30 },
+    };
+    assert_eq!(block_over_limit(&mut v, &room), 2);
+    let why = |a: &Assessed| match &a.verdict {
+        Verdict::Blocked(w) => w.clone(),
+        _ => String::new(),
+    };
+    assert_eq!(why(&v[0]), "");
+    assert!(why(&v[2]).contains("would not fit into the") && why(&v[2]).contains("nothing was removed"));
+    assert_eq!((why(&v[3]), why(&v[4])), (String::new(), String::new()), "a smaller item and another drive still fit");
+    assert!(why(&v[5]).contains("could not be read") && v.iter().all(|a| !why(a).contains("permanent")));
+}
+
+/// The log of a Candidates removal never advises a permanent delete either (everything is
+/// skipped here: nothing is moved).
+#[test]
+fn a_bin_only_log_has_no_permanent_advice() {
+    let d = crate::testenv::TempDir::new("binlog");
+    let log = d.join("deletions.log");
+    let skip = |_: &Target| Some("too large for the Recycle Bin; use permanent delete".to_string());
+    let rep = run_with_log(vec![target(&d.join("a"), 1, false)], Mode::Recycle, Some(&log), None, &skip, true);
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("too large") && !text.contains("permanent"), "{text}");
+    assert_eq!(rep.skipped[0].1, "too large for the Recycle Bin");
+}
+
+/// Windows too: a folder where the scan had a file, and the other way round, stays.
+#[cfg(windows)]
+#[test]
+fn an_item_of_another_kind_stays() {
+    let d = crate::testenv::TempDir::new("kind");
+    std::fs::create_dir_all(d.join("dir")).unwrap();
+    std::fs::write(d.join("file"), b"x").unwrap();
+    let rep = run_with_log(vec![target(&d.join("dir"), 1, false), target(&d.join("file"), 1, true)], Mode::Permanent, None, None, &|_| None, false);
+    assert!(rep.deleted.is_empty() && d.join("dir").exists() && d.join("file").exists());
+    assert!(rep.skipped.iter().all(|(_, w)| w.contains("changed since the scan")), "{:?}", rep.skipped);
+}
+
+/// Clean up lists a link to a folder as a file: the link goes, its target stays.
+#[test]
+fn a_link_to_a_folder_goes_and_its_target_stays() {
+    let d = crate::testenv::TempDir::new("linkdel");
+    let real = d.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("f"), b"x").unwrap();
+    let link = d.join("link");
+    #[cfg(windows)]
+    assert!(crate::pro::winutil::make_junction(&link, &real));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let rep = run_with_log(vec![target(&link, 0, false)], Mode::Permanent, None, None, &|_| None, false);
+    assert_eq!(rep.deleted.len(), 1, "{:?}", rep.skipped);
+    assert!(std::fs::symlink_metadata(&link).is_err() && real.join("f").exists());
+}
+
+/// One service whose configuration nobody can read makes the list unread; one the registry still
+/// describes, or one that just has no path, does not.
+#[test]
+fn a_service_without_a_configuration_is_unread() {
+    use crate::pro::drivers::Service;
+    let exe = if cfg!(windows) { r"C:\Agent\a.exe" } else { "/agent/a" };
+    let svc = |name: &str, unread: bool, path: &str| Service { name: name.into(), unread, path: path.into(), ..Default::default() };
+    let registry = |n: &str| (n == "known").then(|| exe.to_string());
+    let mut inv = Inventory::default();
+    inv.add_services(vec![svc("known", true, ""), svc("plain", false, exe), svc("none", false, "")], &registry);
+    assert_eq!((inv.service_images.len(), inv.unread.len()), (2, 0));
+    inv.add_services(vec![svc("dark", true, ""), svc("dark2", true, "")], &registry);
+    assert_eq!(inv.unread, vec!["the configuration of 2 services or drivers"]);
+}
+
+/// A list that could not be read is noted by name.
+#[test]
+fn an_unread_list_is_noted() {
+    let mut inv = Inventory::default();
+    assert_eq!(inv.take("services", Ok(vec![1])), vec![1]);
+    assert!(inv.unread.is_empty());
+    assert!(inv.take::<u8>("drivers", Err("access denied".into())).is_empty());
+    assert_eq!(inv.unread, vec!["drivers (access denied)"]);
+}
+
+/// The question right before each item keeps the item and gives the reason.
+#[test]
+fn run_asks_right_before_each_item() {
+    let d = crate::testenv::TempDir::new("runcheck");
+    let (a, b) = (d.join("a"), d.join("b"));
+    std::fs::write(&a, b"x").unwrap();
+    std::fs::write(&b, b"x").unwrap();
+    let skip = |t: &Target| (t.path == a).then(|| "kept copy is gone".to_string());
+    let rep = run_with_log(vec![target(&a, 1, false), target(&b, 1, false)], Mode::Permanent, None, None, &skip, false);
+    assert!(a.exists() && !b.exists());
+    assert_eq!((rep.deleted.len(), rep.skipped[0].1.as_str()), (1, "kept copy is gone"));
+}
+
+// ---------------------------------------------------------------- the system's folders, not the environment's
+
+fn answers() -> UserAnswers {
+    let s = |p: &str| Some(p.to_string());
+    UserAnswers {
+        profile: s(r"d:\users\me"),
+        local: s(r"d:\users\me\appdata\local"),
+        roaming: s(r"d:\users\me\appdata\roaming"),
+        low: s(r"d:\users\me\appdata\locallow"),
+        env_profile: s(r"d:\users\me"),
+        env_local: s(r"d:\users\me\appdata\local"),
+        env_roaming: s(r"d:\users\me\appdata\roaming"),
+        env_temp: s(r"d:\users\me\appdata\local\temp"),
+    }
+}
+
+fn decided(a: UserAnswers) -> (SystemPaths, bool) {
+    let mut sp = SystemPaths::default();
+    let moved = decide_user(&mut sp, a);
+    (sp, moved)
+}
+
+fn three(sp: &SystemPaths) -> [&str; 3] {
+    [&sp.local_appdata, &sp.roaming, &sp.local_low]
+}
+
+const REAL: [&str; 3] = [r"d:\users\me\appdata\local", r"d:\users\me\appdata\roaming", r"d:\users\me\appdata\locallow"];
+
+/// The system's answer wins, the environment is the fallback, and what differs is only protected.
+#[test]
+fn app_data_folders_come_from_the_system() {
+    let (sp, moved) = decided(answers());
+    assert_eq!((three(&sp), sp.other_appdata.len(), moved), (REAL, 0, false), "both agree");
+    // A TMOP started with a LOCALAPPDATA (and APPDATA) of its own.
+    let (sp, moved) = decided(UserAnswers { env_local: Some(r"e:\scratch\local".into()), env_roaming: Some(r"e:\scratch\roam".into()), ..answers() });
+    assert_eq!((three(&sp), moved), (REAL, false));
+    assert_eq!(sp.other_appdata, vec![r"e:\scratch\local", r"e:\scratch\roam"]);
+    // No answer from the system: the environment, and no guess for LocalLow here.
+    let (sp, _) = decided(UserAnswers { profile: None, local: None, roaming: None, low: None, ..answers() });
+    assert_eq!((three(&sp), sp.other_appdata.len()), ([REAL[0], REAL[1], ""], 0));
+    let (sp, _) = decided(UserAnswers::default());
+    assert_eq!((three(&sp), sp.appdata_dirs().count()), (["", "", ""], 0), "nothing known stays nothing");
+}
+
+/// Windows expands Local and Roaming with this process's `USERPROFILE`: with a wrong one its
+/// answers are wrong too, and the real profile's own folders are taken.
+#[test]
+fn a_wrong_userprofile_does_not_move_the_app_data_folders() {
+    let fake = |s: &str| Some(format!(r"e:\fake{s}"));
+    for (local, roaming) in [(fake(r"\appdata\local"), fake(r"\appdata\roaming")), (None, None)] {
+        let (sp, moved) = decided(UserAnswers { local: local.clone(), roaming, env_profile: fake(""), ..answers() });
+        assert_eq!((three(&sp), moved), (REAL, true));
+        assert_eq!(sp.other_appdata.len(), if local.is_some() { 2 } else { 0 });
+        assert!(sp.profiles.iter().any(|p| p == r"d:\users\me") && sp.profiles.iter().any(|p| p == r"e:\fake"), "both are profiles");
+    }
+}
+
+/// The classifier protects the environment's app-data folder like the real ones.
+#[test]
+fn a_differing_app_data_folder_is_protected_too() {
+    let mut r = rules();
+    r.sys.roaming = r"f:\redirected\roam".into();
+    r.sys.other_appdata = vec![r"e:\scratch\local".into()];
+    for base in [r"E:\Scratch\Local", r"F:\Redirected\Roam", r"D:\Users\me\AppData\Local"] {
+        for sub in ["", r"\Temp", r"\Microsoft\Protect", r"\Microsoft\Credentials\x", r"\Microsoft"] {
+            assert!(is_blocked(&dir(&format!("{base}{sub}"), &r)), "{base}{sub}");
+        }
+        assert!(reasons(&dir(&format!(r"{base}\Package Cache\x"), &r)).iter().any(|w| w.contains("Package Cache")), "{base}");
+        assert_eq!(dir(&format!(r"{base}\Tool"), &r), Verdict::Allowed, "{base}");
+        assert!(is_blocked(&file(base, &r)), "a link in its place: {base}");
+    }
+    assert!(is_blocked(&dir(r"E:\Scratch", &r)), "holds it");
+    assert_eq!(dir(r"E:\Scratch", &rules()), Verdict::Allowed);
+}
+
+/// `%TEMP%` set to a folder that is no temp folder is not one to clean.
+#[test]
+fn a_broad_or_personal_temp_folder_is_not_cleaned() {
+    let mut s = sys();
+    s.other_appdata = vec![r"e:\scratch\local".into()];
+    let mut call = |t: &str| {
+        s.temp = t.into();
+        clean_temp(&s).map(|t| t.map(str::to_string))
+    };
+    for t in [
+        r"d:\", r"e:\", r"d:\users", r"d:\users\me", r"d:\users\me\appdata", r"d:\users\me\appdata\local", r"d:\users\me\documents", r"d:\users\me\downloads\tmp", r"d:\onedrive\x", r"d:\windows", r"d:\windows\system32",
+        r"d:\program files", r"d:\program files\tool", r"d:\programdata", r"e:\scratch", r"e:\scratch\local",
+    ] {
+        assert!(call(t).is_err(), "{t}");
+    }
+    for t in [r"d:\users\me\appdata\local\temp", r"d:\users\me\appdata\local\temp\2", r"d:\windows\temp", r"e:\temp", r"e:\scratch\local\temp"] {
+        assert_eq!(call(t), Ok(Some(t.to_string())), "{t}");
+    }
+    assert_eq!(call(""), Ok(None));
+}
+
+/// The real reads, in a process of its own with a changed `LOCALAPPDATA` (nothing is written).
+#[cfg(windows)]
+#[test]
+fn a_changed_localappdata_does_not_move_the_real_folders() {
+    const CHILD: &str = "TMOP_TEST_APPDATA_CHILD";
+    if let Some(real) = std::env::var_os(CHILD) {
+        let sp = system_paths();
+        let env = norm_path_long(Path::new(&std::env::var_os("LOCALAPPDATA").unwrap()));
+        assert!(sp.local_appdata == norm_path_long(Path::new(&real)), "the system's folder");
+        assert!(sp.other_appdata.contains(&env) && !sp.roaming.is_empty() && !sp.local_low.is_empty());
+        return;
+    }
+    use windows::Win32::UI::Shell::FOLDERID_LocalAppData;
+    let real = crate::pro::winutil::known_folder(&FOLDERID_LocalAppData).expect("a Local folder");
+    let d = TempDir::new("appdata");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "pro::diskdelete::tests::a_changed_localappdata_does_not_move_the_real_folders"])
+        .env("LOCALAPPDATA", d.path())
+        .env(CHILD, &real)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("1 passed"), "{text}");
 }

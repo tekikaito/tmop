@@ -238,6 +238,57 @@ pub fn limit_known(path: &Path) -> bool {
     }
 }
 
+/// What the bin of an item's drive still takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Room {
+    /// No size limit (the Linux and macOS Trash).
+    Unlimited,
+    Limited { drive: String, limit: u64, used: u64 },
+    /// Why it is not known.
+    Unknown(String),
+}
+
+/// The [`Room`] for `path`, read now.
+pub fn room(path: &Path) -> Room {
+    #[cfg(windows)]
+    {
+        windows_room(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Room::Unlimited
+    }
+}
+
+/// Adds up what one removal puts into each drive's bin. Windows deletes for good what goes over
+/// the limit (the item itself, or older items in the bin), without saying so.
+#[derive(Debug, Default)]
+pub struct Budget {
+    /// Per drive: what the bin held at the first item, and what was taken since.
+    drives: std::collections::HashMap<String, (u64, u64)>,
+}
+
+impl Budget {
+    /// Takes `size` bytes of `room`, or says why the item stays. The bin's contents are the larger
+    /// of what it reports now and what it held at first plus what this removal took.
+    pub fn take(&mut self, room: &Room, size: u64) -> Result<(), String> {
+        match room {
+            Room::Unlimited => Ok(()),
+            Room::Unknown(why) => Err(format!("{why}, so it could be deleted for good; nothing was removed")),
+            Room::Limited { drive, limit, used } => {
+                let e = self.drives.entry(drive.clone()).or_insert((*used, 0));
+                let now = (*used).max(e.0.saturating_add(e.1));
+                if now.saturating_add(size) >= *limit {
+                    return Err(format!("would not fit into the {}; nothing was removed", trash_word()));
+                }
+                e.1 = e.1.saturating_add(size);
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Bytes and items in the bin (Windows: every drive; Linux: the home Trash). `None` when it
 /// cannot be read.
 pub fn size() -> Option<(u64, u64)> {
@@ -399,12 +450,64 @@ impl Default for Trasher {
 // ---------------------------------------------------------------- Windows: the Recycle Bin
 
 /// How the Recycle Bin of a volume is configured.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct BinLimits {
     /// "Don't move files to the Recycle Bin" (volume setting or policy): the shell deletes for good.
     nuke: bool,
     /// MaxCapacity in bytes; bigger items are deleted for good by the shell.
     max_bytes: Option<u64>,
+    /// Why `max_bytes` may not be the limit that applies here.
+    unsure: Option<&'static str>,
+}
+
+/// What the registry says about the bin of one path.
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, Default)]
+struct BinAnswers {
+    /// Policy `NoRecycleFiles` (user or machine).
+    policy_off: bool,
+    /// Policy `RecycleBinSize` is there (user or machine): it overrules the volume's own limit.
+    policy_size: bool,
+    /// The volume's `NukeOnDelete` and `MaxCapacity` (MB), when it has a key.
+    volume: Option<(bool, Option<u32>)>,
+    /// The folders with a bin setting of their own (`BitBucket\KnownFolder`, normalised); `None`
+    /// for one whose place is not known.
+    folders: Vec<Option<String>>,
+}
+
+/// The limits for the item at `path` (normalised), from what the registry says.
+#[cfg(any(windows, test))]
+fn decide_limits(a: &BinAnswers, path: &str) -> BinLimits {
+    let (nuke, mb) = a.volume.unwrap_or_default();
+    let own = |f: &Option<String>| f.as_ref().is_none_or(|f| super::candidates::inside(path, f, '\\'));
+    BinLimits {
+        nuke: a.policy_off || nuke,
+        max_bytes: mb.filter(|&m| m > 0).map(|m| m as u64 * 1024 * 1024),
+        unsure: if a.policy_size {
+            Some("a policy sets the size of the Recycle Bin")
+        } else if a.folders.iter().any(own) {
+            Some("this folder has Recycle Bin settings of its own")
+        } else {
+            None
+        },
+    }
+}
+
+/// The [`Room`] from the limits, the drive, whether the item is on that drive's own volume, and
+/// what the bin holds (`None`: not readable).
+#[cfg(any(windows, test))]
+fn decide_room(limits: Option<BinLimits>, drive: &str, own_volume: bool, used: Option<u64>) -> Room {
+    let unknown = |why: &str| Room::Unknown(why.into());
+    match (limits, used) {
+        (None, _) => unknown("this drive's Recycle Bin settings could not be read"),
+        (Some(l), _) if l.nuke => unknown("the Recycle Bin is turned off for this drive"),
+        (Some(BinLimits { unsure: Some(why), .. }), _) => unknown(why),
+        (Some(BinLimits { max_bytes: None, .. }), _) => unknown("the size limit of this drive's Recycle Bin is not known"),
+        _ if !own_volume => unknown("it is on a volume without a drive letter of its own, whose Recycle Bin limit is not known"),
+        (_, None) => unknown("the contents of this drive's Recycle Bin could not be read"),
+        (Some(BinLimits { max_bytes: Some(limit), .. }), Some(used)) => Room::Limited { drive: drive.into(), limit, used },
+    }
 }
 
 #[cfg(windows)]
@@ -419,11 +522,19 @@ fn bin_limits(path: &Path) -> Option<BinLimits> {
     if b.len() < 3 || b[1] != b':' {
         return None;
     }
-    let mut limits = BinLimits { nuke: false, max_bytes: None };
+    let mut ans = BinAnswers::default();
     for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
         if let Some(k) = Key::open(root, r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", View::Default) {
-            limits.nuke |= k.u32("NoRecycleFiles").unwrap_or(0) != 0;
+            ans.policy_off |= k.u32("NoRecycleFiles").unwrap_or(0) != 0;
+            ans.policy_size |= k.value("RecycleBinSize").is_some();
         }
+    }
+    if let Some(k) = Key::open(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\KnownFolder", View::Default) {
+        let place = |guid: &str| {
+            let id = windows::core::GUID::try_from(guid.trim_matches(['{', '}'])).ok()?;
+            super::winutil::known_folder(&id).map(|p| super::diskdelete::norm_path_long(&p))
+        };
+        ans.folders = k.subkeys().iter().map(|g| place(g)).collect();
     }
     let mount = super::winutil::wide(&format!("{}:\\", b[0] as char));
     let mut vol = [0u16; 64];
@@ -434,12 +545,11 @@ fn bin_limits(path: &Path) -> Option<BinLimits> {
         if let (Some(a), Some(z)) = (name.find('{'), name.find('}')) {
             let sub = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{}", &name[a..=z]);
             if let Some(k) = Key::open(HKEY_CURRENT_USER, &sub, View::Default) {
-                limits.nuke |= k.u32("NukeOnDelete").unwrap_or(0) != 0;
-                limits.max_bytes = k.u32("MaxCapacity").filter(|&m| m > 0).map(|m| m as u64 * 1024 * 1024);
+                ans.volume = Some((k.u32("NukeOnDelete").unwrap_or(0) != 0, k.u32("MaxCapacity")));
             }
         }
     }
-    Some(limits)
+    Some(decide_limits(&ans, &super::diskdelete::norm_path_long(path)))
 }
 
 /// False for network, optical and RAM volumes, when the volume has no Recycle Bin (removable FAT
@@ -473,7 +583,24 @@ pub fn has_recycle_bin(path: &Path) -> bool {
 /// Without one the shell may delete large items for good, so the dialogs must not promise a restore.
 #[cfg(windows)]
 fn recycle_limit_known(path: &Path) -> bool {
-    bin_limits(path).is_some_and(|l| l.max_bytes.is_some())
+    bin_limits(path).is_some_and(|l| l.max_bytes.is_some() && l.unsure.is_none())
+}
+
+#[cfg(windows)]
+fn windows_room(path: &Path) -> Room {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetVolumePathNameW;
+    use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
+    let drive: String = super::diskdelete::norm_path(path).chars().take(2).collect();
+    let root = super::winutil::wide(&format!("{drive}\\"));
+    let mut mount = vec![0u16; 1024];
+    // SAFETY: NUL-terminated path, output buffer sized as passed.
+    let on = unsafe { GetVolumePathNameW(PCWSTR(super::winutil::wide(&path.to_string_lossy()).as_ptr()), &mut mount) }.map(|_| super::winutil::from_wide(&mount).to_lowercase());
+    let own_volume = on.ok() == Some(format!("{drive}\\"));
+    let mut info = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+    // SAFETY: NUL-terminated root; the info struct has cbSize set. Only reads.
+    let used = unsafe { SHQueryRecycleBinW(PCWSTR(root.as_ptr()), &mut info) }.ok().map(|_| info.i64Size.max(0) as u64);
+    decide_room(bin_limits(path), &drive, own_volume, used)
 }
 
 #[cfg(windows)]
@@ -1188,5 +1315,34 @@ mod tests {
         if std::fs::symlink_metadata("/proc").is_ok() {
             assert!(fdo::locate(Path::new("/proc"), None, false).unwrap_err().contains("mount point"));
         }
+    }
+
+    /// The bin's limit from made-up registry answers: a policy or a folder with settings of its
+    /// own makes it unknown, a volume without an answer has none.
+    #[test]
+    fn bin_limits_from_the_registry() {
+        const DOC: &str = r"c:\users\me\documents\a.img";
+        let vol = |nuke, mb| BinAnswers { volume: Some((nuke, mb)), ..Default::default() };
+        let room = |a: &BinAnswers, used| decide_room(Some(decide_limits(a, DOC)), "c:", true, used);
+        let why = |r: Room| match r {
+            Room::Unknown(w) => w,
+            r => panic!("{r:?}"),
+        };
+        let fine = vol(false, Some(100));
+        assert_eq!(room(&fine, Some(7)), Room::Limited { drive: "c:".into(), limit: 100 << 20, used: 7 }, "with what the bin holds");
+        assert!(why(room(&fine, None)).contains("contents"));
+        assert!(why(room(&BinAnswers { policy_size: true, ..fine.clone() }, Some(0))).contains("policy"));
+        assert!(why(room(&BinAnswers { policy_off: true, ..fine.clone() }, Some(0))).contains("turned off"));
+        assert!(why(room(&vol(true, Some(100)), Some(0))).contains("turned off"), "delete immediately");
+        assert!(why(room(&vol(false, None), Some(0))).contains("size limit") && why(room(&vol(false, Some(0)), Some(0))).contains("size limit"));
+        assert!(why(room(&BinAnswers::default(), Some(0))).contains("size limit"));
+        let folder = |f: Option<&str>| BinAnswers { folders: vec![f.map(str::to_string)], ..fine.clone() };
+        assert!(why(room(&folder(Some(r"c:\users\me\documents")), Some(0))).contains("of its own"));
+        assert!(why(room(&folder(None), Some(0))).contains("of its own"), "a folder whose place is not known may be this one");
+        assert!(matches!(room(&folder(Some(r"c:\users\me\pictures")), Some(0)), Room::Limited { .. }));
+        assert!(why(decide_room(None, "c:", true, Some(0))).contains("settings"));
+        assert!(why(decide_room(Some(decide_limits(&fine, DOC)), "c:", false, Some(0))).contains("volume"));
+        // The limit itself is kept for the ordinary delete's "too large" check.
+        assert_eq!(decide_limits(&BinAnswers { policy_size: true, ..fine }, DOC).max_bytes, Some(100 << 20));
     }
 }

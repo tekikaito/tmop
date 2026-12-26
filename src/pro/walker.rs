@@ -28,6 +28,8 @@ struct Entry {
     dir: bool,
     size: u64,
     mtime: u64,
+    /// Last access day ([`super::diskspace::access_day`]); 0 = no reading.
+    atime: u32,
     flags: u8,
     /// (device, inode) of a file with more than one hard link: its bytes count once per scan.
     link: Option<(u64, u64)>,
@@ -284,7 +286,7 @@ fn append(g: &mut Shared, f: Found) {
             x.1 += 1;
         }
         let (name_off, name_len) = g.names.push(&e.name);
-        g.files.push(FileRec { size: e.size, mtime: e.mtime, dir, name_off, name_len, flags: e.flags });
+        g.files.push(FileRec { size: e.size, mtime: e.mtime, dir, name_off, name_len, atime: e.atime, flags: e.flags });
         let n = &mut g.nodes[dir as usize];
         n.own += e.size;
         n.files += 1;
@@ -355,7 +357,7 @@ fn enumerate_std(dir: &Path, out: &mut Vec<Entry>, bounds: &Bounds) -> bool {
             if entry.metadata().is_ok_and(|md| !bounds.same_fs(&md)) {
                 continue;
             }
-            out.push(Entry { name, dir: true, size: 0, mtime: 0, flags: 0, link: None });
+            out.push(Entry { name, dir: true, size: 0, mtime: 0, atime: 0, flags: 0, link: None });
         } else if let Ok(md) = entry.metadata() {
             #[cfg(unix)]
             if !bounds.same_fs(&md) {
@@ -363,7 +365,8 @@ fn enumerate_std(dir: &Path, out: &mut Vec<Entry>, bounds: &Bounds) -> bool {
             }
             let flags = if super::diskspace::is_hidden(&md, &name) { F_HIDDEN } else { 0 } | reparse_flag(&md);
             let mtime = md.modified().map(super::diskspace::system_to_filetime).unwrap_or(0);
-            out.push(Entry { name, dir: false, size: super::diskspace::allocated(&md), mtime, flags, link: link_key(&md) });
+            let atime = md.accessed().map(|t| super::diskspace::access_day(super::diskspace::system_to_filetime(t))).unwrap_or(0);
+            out.push(Entry { name, dir: false, size: super::diskspace::allocated(&md), mtime, atime, flags, link: link_key(&md) });
         }
     }
     let _ = bounds;
@@ -419,7 +422,7 @@ fn enumerate_win(dir: &Path, buf: &mut [u64], out: &mut Vec<Entry>) -> bool {
                     if reparse {
                         flags |= super::diskspace::F_REPARSE;
                     }
-                    out.push(Entry { name: String::from_utf16_lossy(name16), dir: is_dir, size: if is_dir { 0 } else { e.EndOfFile.max(0) as u64 }, mtime: e.LastWriteTime.max(0) as u64, flags, link: None });
+                    out.push(Entry { name: String::from_utf16_lossy(name16), dir: is_dir, size: if is_dir { 0 } else { e.EndOfFile.max(0) as u64 }, mtime: e.LastWriteTime.max(0) as u64, atime: super::diskspace::access_day(e.LastAccessTime.max(0) as u64), flags, link: None });
                 }
             }
             if e.NextEntryOffset == 0 {
@@ -448,8 +451,8 @@ fn long_form(p: &Path) -> String {
     }
 }
 
-/// Runs the walker to completion on this thread (tests: deterministic method, no MFT).
-#[cfg(test)]
+/// Runs the walker to completion on this thread (no MFT): the last look at a folder before it is
+/// moved to the bin, and tests.
 pub(crate) fn scan_blocking(root: &Path) -> std::sync::Arc<super::diskspace::Tree> {
     let shared = Mutex::new(super::diskspace::ScanShared::default());
     let publish = Publisher::new(&shared, root);
@@ -621,5 +624,33 @@ mod tests {
         let t = run(&dir.join("real"));
         assert_eq!(t.files.len(), 1, "link target must not be descended");
         assert_eq!(t.nodes.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod scan_bench {
+    /// Scan speed and memory on a made-up tree (run by hand: `cargo test --release --lib scan_bench -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn scan_bench() {
+        let dir = crate::testenv::TempDir::new("scan-bench");
+        for d in 0..100 {
+            let sub = dir.join(format!("d{d:03}")).join("inner");
+            std::fs::create_dir_all(&sub).unwrap();
+            for f in 0..500 {
+                std::fs::write(sub.join(format!("file-{f:04}.bin")), [0u8; 16]).unwrap();
+            }
+        }
+        let mut times = Vec::new();
+        let mut mem = 0;
+        for _ in 0..7 {
+            let t0 = std::time::Instant::now();
+            let t = super::scan_blocking(&dir);
+            times.push(t0.elapsed().as_secs_f64() * 1000.0);
+            mem = t.files.len() * std::mem::size_of::<super::FileRec>() + t.nodes.len() * std::mem::size_of::<super::Node>();
+            assert_eq!(t.files.len(), 50_000);
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!("BENCH files=50000 median_ms={:.1} min_ms={:.1} filerec={}B records+nodes={}B", times[3], times[0], std::mem::size_of::<super::FileRec>(), mem);
     }
 }

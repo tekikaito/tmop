@@ -7,7 +7,8 @@
 # Which tests: every test whose path contains `props::` (the modules `metrics::props`,
 # `metrics::reading::props`, `metrics::windecode::props`, `process::windecode::props`,
 # `docker::props`, `ui::ground::props`, `ui::graph_map::props`, `ui::health::props`, `ui::processes::props`, `metrics::nvml::props`,
-# `metrics::pawnio::props`, `pro::power::windecode::props`, `pro::drivers::windecode::props`) plus the property tests that live in the
+# `metrics::pawnio::props`, `pro::power::windecode::props`, `pro::drivers::windecode::props`,
+# `findings::devices::props`, `findings::cpulimit::props`, `findings::drives::props`) plus the property tests that live in the
 # `tests` module of their file (listed in EXTRA below). A new property test goes in a module named
 # `props`; the check below fails when a file with a `proptest!` block is not known here.
 #
@@ -45,7 +46,7 @@ KNOWN="src/alerts.rs src/docker/backend.rs src/pro/recorder.rs src/ui/mod.rs"
 for f in $(grep -rl 'proptest!' src); do
   case "$f" in
     */props.rs) ;;
-    src/metrics/reading.rs | src/ui/processes.rs | src/ui/ground.rs | src/metrics/nvml.rs | src/metrics/pawnio.rs | src/pro/power/windecode.rs | src/pro/drivers/windecode.rs) ;;
+    src/metrics/reading.rs | src/ui/processes.rs | src/ui/ground.rs | src/metrics/nvml.rs | src/metrics/pawnio.rs | src/pro/power/windecode.rs | src/pro/drivers/windecode.rs | src/findings/devices/mod.rs | src/findings/cpulimit.rs | src/findings/drives/mod.rs) ;;
     *) case " $KNOWN " in *" $f "*) ;; *) echo "::warning::$f has property tests the nightly run does not select (scripts/property-tests.sh)";; esac;;
   esac
 done

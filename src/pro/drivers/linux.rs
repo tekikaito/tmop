@@ -115,6 +115,7 @@ pub fn modules_to_services(mods: &[Module], infos: &[ModInfo]) -> Vec<Service> {
                 kind: kind.into(),
                 pid: 0,
                 path: if path.starts_with('/') { path } else { String::new() },
+                unread: false,
                 company: field("author"),
                 version,
                 description: field("description"),

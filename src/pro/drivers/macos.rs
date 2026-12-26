@@ -187,6 +187,7 @@ pub fn kexts_to_services(kexts: &[Kext], paths: &HashMap<String, String>) -> Vec
             kind: if k.builtin { "Built in" } else { "Extension" }.into(),
             pid: 0,
             path: paths.get(&k.id).cloned().unwrap_or_default(),
+            unread: false,
             company: vendor(&k.id),
             version: k.version.clone(),
             description: String::new(),
