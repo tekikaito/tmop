@@ -166,7 +166,7 @@ be started by hand (Actions, Nightly properties, Run workflow) with a seed and a
   `props` modules: `metrics::props`, `metrics::reading::props`, `metrics::windecode::props`,
   `process::windecode::props`, `docker::props`, `ui::ground::props`, `ui::graph_map::props`, `ui::health::props`,
   `ui::processes::props`, `metrics::nvml::props`, `metrics::pawnio::props`,
-  `pro::power::windecode::props`, `pro::drivers::windecode::props`) plus the six property tests
+  `pro::power::windecode::props`, `pro::drivers::windecode::props`, `assistant::props`) plus the six property tests
   that sit in the `tests` module of `alerts.rs`, `docker/backend.rs`, `pro/recorder.rs` and
   `ui/mod.rs` (listed by name in the script). Put a new property test in a module named `props`
   and it is picked up; the script warns when a file with a `proptest!` block is not known to it.
@@ -1066,6 +1066,59 @@ Where the user name or the computer name cannot be read, the tests that need nam
 ```sh
 cargo test --locked --lib -- mcp:: tools::
 cargo test --locked --test mcp
+```
+
+## Assistant (#342)
+
+`src/assistant/` is the pure part of an assistant inside TMOP: the request to a model, the reading of its
+response and the check of its answer. Nothing in the window or on the command line reaches it yet, and nothing
+in it can send: the network is the trait `Transport`, which only the tests implement. `ScriptedTransport` in
+`src/assistant/tests.rs` gives queued responses and records every request, so no test uses the network. The
+rules are written out at the top of `src/assistant/mod.rs`.
+
+- **Rule 120, the key is never shown.** The type `Secret` prints as `(hidden)` and cannot be serialized; the
+  preview has the mask in its place. A server's own error message is shown without the key and without any part
+  of it of 8 characters or more. An address with a name, a password, a query or a fragment, and a key with a
+  space, a line break or a character outside ASCII, are refused with a fixed message that quotes nothing.
+- **Rule 121, what is previewed is what is sent.** One `Outgoing` is made; the preview borrows its body and
+  `exchange` sends that same value. An answer that comes after a cancel is dropped.
+- **Rule 122, any response is an answer or an error**, never a panic: an error status (its message made visible
+  and cut to 300 characters), a page, JSON cut at every length, wrong types, tool arguments that are no JSON
+  object, more than 2 MB. An `error` in a response with status 200 is an error too.
+- **Rule 123, thinking is not the answer.** `reasoning`, `reasoning_content` and a `<think>` part before the
+  answer are never taken for it. No answer with the token limit used up is an error of its own, not an empty
+  answer.
+- **Rule 124, data comes only from the results of the tools** (`Cleanup`, `Findings`), so after the privacy gate
+  (rule 110). Text of the PC is only inside `pc_text` (rule 85). The data is one JSON document on the last
+  line of the message; a `<` in it that does not begin a placeholder of TMOP, and a `[` before a capital or a
+  `/`, are written as JSON escapes, so a file name cannot hold a mark of a chat template (`<|im_start|>`,
+  `[INST]`).
+- **Rule 125, fixed words.** The system messages, tasks and schemas have a version. A test holds a hash of
+  them: after a change it fails until the version and the hash are changed too.
+- **Rule 126, bounded and said.** The messages have at most the characters the caller allows. An entry takes at
+  most a quarter of that; a larger one loses its long fields and says `shortened`, so one event that anybody can
+  write does not push out the others. Then the least severe findings go first, of equal ones the last listed;
+  of the candidates the smallest. What was left out is counted, in the document and for the preview. With nothing
+  to ask about, or no room for one entry, there is no request.
+- **Rule 127, one answer format per request.** A JSON schema, plain JSON mode or neither; without a schema the
+  shape is described in the system message. A request with tools has no answer format.
+- **Rule 128, a suggestion is never less careful than TMOP.** *Remove* only for *Safe to remove* without a
+  warning of the delete check. Any other *remove*, and a word that is not known, becomes *check* and is marked.
+  An unknown id is dropped and counted. Of two entries for one item the more careful suggestion holds.
+- **Rule 129, no statement without evidence.** A statement without a finding id, or with one that was not sent (a
+  finding left out for size is one of those), is dropped and counted. A next step with an unknown id is dropped,
+  one without ids is general advice. A confidence that is not known is low.
+- **Rule 130, no numbers of the model.** A text with a number with a unit is dropped, wherever in the answer
+  it is; the suggestion or the other entries stay. Invisible characters, full-width digits, Markdown marks and
+  number words do not hide it. Known limits (`src/assistant/amount.rs`): units are symbols and English words,
+  "40 more GB" is not found, and neither is a count of things ("3 crashes").
+- **Rule 131, an answer is plain, short text**: no invisible, control or direction characters, at most 1,000
+  characters a text and 30 entries a list. An answer without the JSON asked for is "no checkable answer".
+
+The properties in `src/assistant/props.rs` check rules 120 to 131 with generated names, responses and answers.
+
+```sh
+cargo test --locked --lib -- assistant::
 ```
 
 ## Measuring coverage
