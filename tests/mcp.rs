@@ -243,7 +243,10 @@ fn the_program_ends_after_an_answer_nobody_reads() {
     let mut child = command(&home, &["--mcp", "--privacy=numbers"]).stderr(Stdio::null()).spawn().unwrap();
     drop(child.stdout.take());
     let mut input = child.stdin.take().unwrap();
-    writeln!(input, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})).unwrap();
+    // Takes a second, so the program waits for more input when the answer fails; were it still between
+    // two lines then, it would end by itself at once.
+    let meta = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}});
+    writeln!(input, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_snapshot", "arguments": {}, "_meta": meta}})).unwrap();
     let began = Instant::now();
     let mut server = Server { child, lines: mpsc::channel().1 };
     let status = loop {
@@ -254,6 +257,7 @@ fn the_program_ends_after_an_answer_nobody_reads() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert_eq!(status.code(), Some(0));
+    assert!(began.elapsed() > Duration::from_secs(5), "it ended by itself: this did not test the end after the grace time");
     drop(input);
 }
 
