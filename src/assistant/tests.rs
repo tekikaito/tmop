@@ -167,6 +167,11 @@ fn a_server_that_quotes_the_key_is_shown_without_it() {
             assert!(!KEY.as_bytes().windows(8).any(|w| text.contains(std::str::from_utf8(w).unwrap())), "{text}");
         }
     }
+    // A cut leaves no beginning of the key either, wherever it falls.
+    for said in (MAX_ERROR_TEXT - 40..MAX_ERROR_TEXT + 5).map(|n| format!("{}{KEY}", "x".repeat(n))).chain([KEY.repeat(1_000), format!("{}{}", "-".repeat(25), KEY.repeat(1_000))]) {
+        let e = parse(401, json!({"error": said}).to_string().as_bytes()).unwrap_err();
+        assert!(!e.to_string().contains(&KEY[..2]), "{e}");
+    }
     assert_eq!(cfg.scrub(&format!("a é{KEY}é b")), "a é(hidden)é b");
     assert_eq!(cfg.scrub("nothing in it"), "nothing in it");
     let short = Endpoint::new("http://localhost/v1", "m", Some(Secret::new("abc")), Capabilities::default()).unwrap();

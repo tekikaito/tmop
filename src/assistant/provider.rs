@@ -434,9 +434,14 @@ impl std::error::Error for ProviderError {}
 
 /// A server's own words, safe to show: without the key, visible, short.
 pub(super) fn server_text(cfg: &Endpoint, text: &str) -> Option<String> {
-    // The key goes first: a cut could leave a part of it that is too short to be found.
-    let near: String = text.chars().take(MAX_ERROR_TEXT * 20).collect();
-    let text = cfg.scrub(near.trim());
+    // The key goes before the cut, which could leave a part of it that is too short to be found. Of a
+    // very long text only the beginning is looked at; the end of that can be such a part, so it goes.
+    let near = text.char_indices().nth(MAX_ERROR_TEXT * 20).map(|(at, _)| &text[..at]);
+    let mut text = cfg.scrub(near.unwrap_or(text).trim());
+    if near.is_some() {
+        let keep = text.chars().count().saturating_sub(KEY_PART);
+        text = text.chars().take(keep).collect();
+    }
     (!text.is_empty()).then(|| shorten(&make_visible(&text), MAX_ERROR_TEXT))
 }
 
