@@ -703,8 +703,10 @@ pub fn summary_backdrop(pal: &Palette, opacity: u32, pressure: bool) -> Option<[
 }
 
 /// Opens Processes with the process `key` (PID and start time) selected. The search in the
-/// header is emptied, as it could hide the selected row (#368).
-fn show_process(key: (u32, i64), selected: &mut Option<(u32, i64)>, page: &mut Page, filter: &mut String) {
+/// header is emptied, as it could hide the selected row (#368), and `jump`
+/// ([`processes::ProcState::jump`]) has the page bring that row into view (#370).
+pub fn show_process(key: (u32, i64), selected: &mut Option<(u32, i64)>, page: &mut Page, filter: &mut String, jump: &mut Option<(u32, i64)>) {
+    *jump = Some(key);
     *selected = Some(key);
     *page = Page::Processes;
     filter.clear();

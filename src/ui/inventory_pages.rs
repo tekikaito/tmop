@@ -918,7 +918,7 @@ impl App {
             }
         }
         if let Some(sel) = open {
-            super::show_process(sel, &mut self.selected, &mut self.page, &mut self.filter);
+            super::show_process(sel, &mut self.selected, &mut self.page, &mut self.filter, &mut self.proc.jump);
         }
     }
 

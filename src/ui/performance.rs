@@ -308,7 +308,7 @@ impl App {
                 self.settings_dirty = true;
             }
             Some(Act::View(v)) => self.perf.core_view = v,
-            Some(Act::Select(pid, created)) => super::show_process((pid, created), &mut self.selected, &mut self.page, &mut self.filter),
+            Some(Act::Select(pid, created)) => super::show_process((pid, created), &mut self.selected, &mut self.page, &mut self.filter, &mut self.proc.jump),
             Some(Act::SortCpu) => {
                 self.sort = (crate::process::Column::Cpu, true);
                 self.page = super::Page::Processes;

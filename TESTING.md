@@ -453,6 +453,30 @@ cargo test --locked --lib -- ui::summary ui::gpu_activity ui::performance ui::po
 
 Pure tests in `ui::processes::row_band_tests`; the painted frame is not tested.
 
+## A jump to Processes (#370)
+
+A click elsewhere that selects a process (`ui::show_process`) leaves a jump for the next frame of the
+Processes page, which acts on it once:
+
+- 155. The tab shown stays if it lists the process, otherwise *All* is shown. A process that is not
+  in the live list any more, or is not listed at all, changes nothing: no tab, no group, no scrolling.
+- 156. Only what hides the row is opened: the closed groups or tree nodes above it, and "show all
+  members" of its group if the row would be behind the "more" line. It lasts for the session, as a
+  click does, and is no setting.
+- 157. The list scrolls to the row once. A row already in view does not move it. Scrolling by hand
+  afterwards, a new sample and a new order do not bring the list back; a selection made on the page
+  itself does not start a jump.
+- 158. The details view, if open, gives way to the list.
+
+The decisions are pure (`reveal`, `tabs_of`, `jump_path`), with tests in `ui::processes::tests` and a
+generated one in `ui::processes::props`. `tests/jump_frame.rs` draws the page without a window with a
+made-up list and checks that the row lies inside the visible part of the list.
+
+```sh
+cargo test --locked --lib -- ui::processes
+cargo test --locked --test jump_frame
+```
+
 ## Clean-up candidates (#339)
 
 Disk Space's Candidates view lists what TMOP works out from the scan and from what it knows about
