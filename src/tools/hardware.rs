@@ -210,8 +210,8 @@ fn counted(n: u64, one: &'static str, many: &'static str) -> Text {
     Text::counts(if n == 1 { one } else { many }, &[n])
 }
 
-const DRIVES_CUT: &str = "showing the first {} of {} drives: a result has at most 100";
-const DEVICES_CUT: &str = "showing {} of {} lines, the worst first: a result has at most 200";
+const DRIVES_CUT: &str = "showing the first {} of {} drives: a result has at most 100, fewer when there is much to say about them";
+const DEVICES_CUT: &str = "showing {} of {} lines, the worst first: a result has at most 200, fewer when their names are long";
 const FIRST_TOO_LARGE: &str = "the first of {} alone is larger than this server sends in one list, so none is shown";
 
 /// The result at `now`.
@@ -234,7 +234,7 @@ pub fn build(read: Read, now: i64, g: &Gate) -> Hardware {
             if unread > 0 {
                 said.push(Text::counts("The health of {} of {} drives was not read, so nothing is known about it.", &[unread, total]));
             }
-            let list = fit(all.iter().take(MAX_DRIVES).map(|d| drive(d, g)).collect(), MAX_DRIVES, LIST_BYTES / 2);
+            let list = fit(all.iter().map(|d| drive(d, g)).collect(), MAX_DRIVES, LIST_BYTES / 2);
             let shown = count(list.len());
             Drives { state: Text::fixed(state), reason: why, total: Figure::known(total), shown, cut: shown < total, note: cut_note(shown, total, DRIVES_CUT, FIRST_TOO_LARGE), list: Figure::known(list) }
         }
@@ -258,7 +258,7 @@ pub fn build(read: Read, now: i64, g: &Gate) -> Hardware {
             let mut all: Vec<(Problem, u64)> = same.into_iter().collect();
             all.sort_by_key(|(p, _)| std::cmp::Reverse(severity(p)));
             let total = count(all.len());
-            let list = fit(all.iter().take(MAX_DEVICES).map(|(p, n)| device(p, *n, g)).collect(), MAX_DEVICES, LIST_BYTES / 2);
+            let list = fit(all.iter().map(|(p, n)| device(p, *n, g)).collect(), MAX_DEVICES, LIST_BYTES / 2);
             let shown = count(list.len());
             Devices {
                 state: Text::fixed(state),

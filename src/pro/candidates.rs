@@ -160,13 +160,10 @@ pub fn capped(proposed: Level, verdict: &Verdict) -> Option<Level> {
     }
 }
 
-/// What stands between a reason and the classifier's warnings.
-const WARNS: &str = ". The delete check warns: ";
-
 /// The rule's reason with the classifier's warnings added ("...; the delete check warns: ...").
 pub fn with_warnings(reason: &str, verdict: &Verdict) -> String {
     match verdict {
-        Verdict::Warn(w) if !w.is_empty() => format!("{reason}{WARNS}{}", w.join("; ")),
+        Verdict::Warn(w) if !w.is_empty() => format!("{reason}. The delete check warns: {}", w.join("; ")),
         _ => reason.to_string(),
     }
 }
@@ -232,14 +229,15 @@ pub struct Candidate {
     pub node: Option<u32>,
     #[serde(skip)]
     pub file: Option<usize>,
+    /// The delete classifier warned about it ([`Group::ready`]).
+    #[serde(skip)]
+    pub warned: bool,
+    /// The copy of a duplicate that stays.
+    #[serde(skip)]
+    pub kept: Option<PathBuf>,
 }
 
 impl Candidate {
-    /// The delete classifier warned about it ([`with_warnings`]).
-    pub fn warned(&self) -> bool {
-        self.reason.contains(WARNS)
-    }
-
     pub fn target(&self) -> Target {
         Target { path: self.path.clone(), size: self.size, is_dir: self.is_dir, node: self.node, file: self.file }
     }
@@ -287,6 +285,7 @@ impl Group {
                 Some(level) => {
                     c.level = level;
                     c.reason = with_warnings(&reason, &v);
+                    c.warned = matches!(v, Verdict::Warn(_));
                     g.items.push(c);
                 }
                 None => g.blocked += 1,
@@ -900,7 +899,7 @@ fn leftovers(t: &Tree, inp: &Inputs, classify: &dyn Fn(&Path, ItemMeta) -> Verdi
             let Some(w) = (inp.measure)(&path) else { continue };
             facts = FolderFacts { size: w.size, newest: w.newest, unreadable: w.denied, keep: w.keep || facts.keep, ..facts };
             if let Ok(reason) = leftover_call(&facts, &bases, &apps, &inp.used, SEP, inp.now) {
-                found.push((Level::CheckFirst, reason, Candidate { path, size: w.size, is_dir: true, level: Level::CheckFirst, reason: String::new(), files: w.files, newest: facts.newest, node: Some(k), file: None }));
+                found.push((Level::CheckFirst, reason, Candidate { path, size: w.size, is_dir: true, level: Level::CheckFirst, reason: String::new(), files: w.files, newest: facts.newest, node: Some(k), file: None, warned: false, kept: None }));
             }
         }
     }
@@ -1013,7 +1012,7 @@ fn old_installers(t: &Tree, inp: &Inputs, classify: &dyn Fn(&Path, ItemMeta) -> 
                 if level == Level::SafeToRemove && created.is_none() {
                     continue; // not known since when it is here
                 }
-                found.push((level, reason, Candidate { path, size: f.size, is_dir: false, level, reason: String::new(), files: 1, newest: f.modified(), node: None, file: Some(i) }));
+                found.push((level, reason, Candidate { path, size: f.size, is_dir: false, level, reason: String::new(), files: 1, newest: f.modified(), node: None, file: Some(i), warned: false, kept: None }));
             }
         }
     }
@@ -1064,7 +1063,7 @@ fn large_untouched(t: &Tree, inp: &Inputs, classify: &dyn Fn(&Path, ItemMeta) ->
                 full = true;
                 break;
             }
-            found.push((level, reason, Candidate { path: t.file_path(f), size: f.size, is_dir: false, level, reason: String::new(), files: 1, newest: f.modified(), node: None, file: Some(i) }));
+            found.push((level, reason, Candidate { path: t.file_path(f), size: f.size, is_dir: false, level, reason: String::new(), files: 1, newest: f.modified(), node: None, file: Some(i), warned: false, kept: None }));
         }
     }
     let mut note = pick.out.text();

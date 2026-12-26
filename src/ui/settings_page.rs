@@ -679,6 +679,14 @@ fn history_card(ui: &mut egui::Ui, pal: &Palette, h: &mut settings::History, his
     a.changed
 }
 
+/// What [`candidates_row`] says about the list.
+const KEEP_LIST_HINT: &str = "Saves what Disk Space, Candidates found in the last scan, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. Nothing is sent. Off: nothing is saved, and a saved list is deleted.";
+
+/// The switch for the list of clean-up candidates (#341). Returns whether it was flipped.
+fn candidates_row(ui: &mut egui::Ui, pal: &Palette, c: &mut settings::Candidates) -> bool {
+    toggle_row_hint(ui, pal, &mut c.keep_list, crate::pro::candidates::saved::SWITCH, KEEP_LIST_HINT)
+}
+
 /// "1 day", "14 days".
 fn days_label(d: u32) -> String {
     widgets::counted(u64::from(d), "day", "days")
@@ -987,7 +995,13 @@ impl App {
                         if caps.taskmgr_replace {
                             section(ui, &pal, &mut sections, TASK_MANAGER, |ui| self.replace_section(ui, &pal));
                         }
-                        section(ui, &pal, &mut sections, HISTORY, |ui| changed |= history_card(ui, &pal, &mut self.settings.history, &self.history));
+                        section(ui, &pal, &mut sections, HISTORY, |ui| {
+                            changed |= history_card(ui, &pal, &mut self.settings.history, &self.history);
+                            if candidates_row(ui, &pal, &mut self.settings.candidates) {
+                                self.keep_list_switched = true;
+                                changed = true;
+                            }
+                        });
                         section(ui, &pal, &mut sections, SECTIONS[9], |ui| {
                             ui.add_space(2.0);
                             ui.horizontal_wrapped(|ui| {
@@ -1273,6 +1287,34 @@ mod tests {
         }
         history.stop_and_wait();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The switch for the list of candidates (#341) flips the setting and says what is kept, where, and
+    /// what off does.
+    #[test]
+    fn the_switch_for_the_list_of_candidates() {
+        let ctx = egui::Context::default();
+        theme::DARK.apply(&ctx);
+        theme::install_fonts(&ctx, None);
+        let mut c = settings::Candidates::default();
+        let mut flips = 0;
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        for y in (0..120).step_by(8) {
+            let pos = pos2(875.0, y as f32);
+            for events in [vec![egui::Event::PointerMoved(pos)], vec![press(pos, true)], vec![press(pos, false)]] {
+                let mut out = ctx.run_ui(egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0))), ..Default::default() }, |root| {
+                    egui::CentralPanel::default().show(root, |ui| flips += u32::from(candidates_row(ui, &theme::DARK, &mut c)));
+                });
+                out.textures_delta.clear();
+            }
+            if flips > 0 {
+                break;
+            }
+        }
+        assert_eq!((flips, c.keep_list), (1, true));
+        for part in ["the paths of the files", crate::pro::candidates::saved::FILE_NAME, "TMOP's data folder", "only TMOP --mcp on this computer", "a saved list is deleted"] {
+            assert!(KEEP_LIST_HINT.contains(part), "{part}");
+        }
     }
 
     /// Delete history needs a second click (#338): a click on "Delete history" only asks, the

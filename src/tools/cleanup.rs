@@ -5,18 +5,18 @@
 //! - **Rule 116, a list from the past, and never a permission.** The result has the time the scan
 //!   finished, in UTC, with its age, and says that files can have changed since. It repeats that
 //!   these are candidates and that only the person can delete them, in TMOP itself. Each item keeps
-//!   the level TMOP gave it; one the delete check warns about says so. "No scan" and "not readable"
-//!   (with the reason) are told apart, and neither is an empty list. The totals of a category count
+//!   the level TMOP gave it; one the delete check warns about says so. "Switched off", "no
+//!   scan" and "not readable" (with the reason) are told apart, and none is an empty list. The totals of a category count
 //!   all its items, whatever the list leaves out.
 //! - **Rule 117, whose name it is.** At `numbers` there are only totals, times and what was not
 //!   read. At `names` an item that belongs to a program (a folder left in the app data folders, a
 //!   setup file) shows its own name, never the folder it is in; of every other item, and of one
-//!   that is a personal file ([`Level::YourDecision`]), only the file extension. The reason is
+//!   that is a personal file ([`Level::YourDecision`]), only the file extension, and that only when it is a known one ([`EXTENSIONS`]). The reason is
 //!   TMOP's own fixed text. At `paths` the path and the reason in full.
 
 use super::findings::shape;
-use super::{count, cut_note, fit, limit, ToolError, LIST_BYTES};
-use crate::pro::candidates::saved::{Category, LastScan, Row, Saved, State, Why};
+use super::{count, fit, limit, ToolError, LIST_BYTES};
+use crate::pro::candidates::saved::{last_part, Category, LastScan, Row, Saved, State, Why};
 use crate::pro::candidates::{file_kind, FileKind, GroupKind, Level};
 use crate::snapshot::{output, Figure, Gate, Privacy, Text};
 use serde_json::{Map, Value};
@@ -54,7 +54,7 @@ output! {
     pub struct Cleanup {
         pub privacy: Privacy,
         pub read_at_utc: Text,
-        /// "a scan", "no scan" or "not readable".
+        /// "a scan", "no scan", "switched off" or "not readable".
         pub state: Text,
         pub explanation: Text,
         /// What a candidate is and who can delete it.
@@ -88,7 +88,8 @@ output! {
     pub struct CategoryLine {
         pub category: Text,
         pub title: Text,
-        /// "worked out", "not compared", "not readable" or "not available on this system".
+        /// "worked out", "not readable" or "not available on this system"; duplicates also "not
+        /// compared", "comparison stopped" or "comparison failed".
         pub state: Text,
         /// Why it was not worked out.
         pub reason: Option<Figure<Text>>,
@@ -119,7 +120,8 @@ output! {
         pub unchanged_days: Figure<u64>,
         pub is_folder: bool,
         pub name: Figure<Text>,
-        /// The ending of a file's name; `null` for a folder and for a file without one.
+        /// The ending of a file's name, withheld when TMOP does not know it; `null` for a folder and for
+        /// a file without one.
         pub extension: Option<Figure<Text>>,
         pub path: Figure<Text>,
         /// The reason as TMOP shows it, with the names in it.
@@ -132,8 +134,8 @@ pub const NO_SCAN: &str = "There is no scan in TMOP's data folder yet, so nothin
 const SINCE: &str = "This server did not look at the disk: files can have changed, come or gone since. The totals of the categories count all their items; an item can be in more than one category, so do not add them up.";
 const AFTER_CLOCK: &str = "It is dated after this PC's clock, so the clock was changed and the age of the scan is not known.";
 const NUMBERS: &str = "the privacy level leaves the list out: the totals are in categories";
-const CUT: &str = "showing the largest {} of {} entries; ask for fewer safety levels or a larger limit (at most 200)";
-const FIRST_TOO_LARGE: &str = "the first of {} entries alone is larger than this server sends in one list, or the file keeps none, so none is shown";
+pub const OFF: &str = "TMOP keeps no list of clean-up candidates: that is switched off, so nothing is known here about what could be cleaned up. The person can switch it on in TMOP: Settings, History, \"Keep the list of clean-up candidates\". After that TMOP keeps the list when the person looks at Disk Space, Candidates after a scan.";
+const REMOVED: &str = "TMOP removed something after that scan, and the totals may still count it.";
 
 fn not_readable(why: Why) -> &'static str {
     match why {
@@ -142,6 +144,7 @@ fn not_readable(why: Why) -> &'static str {
         Why::NotAFile => "The file with the candidates of the last scan could not be read: something else has its name. It is not known whether there are any.",
         Why::TooLarge => "The file with the candidates of the last scan could not be read: it is larger than TMOP writes it. It is not known whether there are any.",
         Why::Damaged => "The file with the candidates of the last scan could not be read: it is damaged or not as TMOP writes it. It is not known whether there are any; opening Candidates after a new scan in TMOP writes it again.",
+        Why::Settings => "TMOP's settings could not be read, so it is not known whether TMOP keeps a list of clean-up candidates. It is not known whether there are any.",
         Why::Newer => "The file with the candidates of the last scan could not be read: a newer version of TMOP wrote it. It is not known whether there are any.",
     }
 }
@@ -171,6 +174,7 @@ const PARTS: &[&str] = &[
     "The app data folders are not inside the scanned folder",
     "Downloads and the Desktop are not inside the scanned folder",
     "Not available on this system yet",
+    "the duplicate search stopped unexpectedly",
 ];
 
 /// `s` written again from [`PARTS`]; `None` when anything else is in it.
@@ -211,12 +215,15 @@ fn category(c: &Category, g: &Gate) -> CategoryLine {
         state: Text::fixed(match c.state {
             State::WorkedOut => "worked out",
             State::NotCompared => "not compared",
+            State::Cancelled => "comparison stopped",
+            State::Failed => "comparison failed",
             State::NotAvailable => "not available on this system",
             State::NotRead => "not readable",
         }),
         reason: match c.state {
             State::WorkedOut => None,
-            State::NotCompared => Some(Figure::known(Text::fixed("The person has not compared the files of this scan: TMOP does that only when asked, in Disk Space, Candidates"))),
+            State::NotCompared => Some(Figure::known(Text::fixed("TMOP had no finished comparison of the files when it wrote this list: it compares them only when the person asks for it in Disk Space, Candidates"))),
+            State::Cancelled => Some(Figure::known(Text::fixed("The comparison was stopped before it finished, and TMOP keeps nothing of an unfinished one"))),
             _ if c.why.trim().is_empty() => Some(Figure::not_readable()),
             _ => Some(words(&c.why, g)),
         },
@@ -226,14 +233,26 @@ fn category(c: &Category, g: &Gate) -> CategoryLine {
     }
 }
 
-/// The last part of a path, whichever way the slashes go.
-fn last_part(path: &str) -> &str {
-    path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or_default()
-}
+/// The endings of file names that are shown at `names`. What follows the last dot can also be part
+/// of what a person wrote ("Letter to Dr.Miller"), so any other is withheld.
+pub const EXTENSIONS: &[&str] = &[
+    "3gp", "7z", "aac", "aax", "accdb", "ai", "aiff", "apk", "appx", "appxbundle", "arw", "avi", "avif", "avhdx", "bak", "bin", "blend", "bmp", "bz2", "cab", "cbr", "cbz", "cpio", "cr2", "cr3",
+    "csv", "db", "dat", "deb", "dll", "dmg", "dmp", "dng", "doc", "docm", "docx", "dwg", "dxf", "epub", "etl", "evtx", "exe", "fbx", "flac", "flv", "gguf", "gho", "gif", "gpx", "gz", "h5", "heic",
+    "heif", "htm", "html", "img", "indd", "ini", "ipa", "iso", "jar", "jpeg", "jpg", "json", "key", "log", "lz4", "m2ts", "m4a", "m4b", "m4v", "mbox", "mdb", "mid", "midi", "mkv", "mobi", "mov",
+    "mp3", "mp4", "mpeg", "mpg", "msg", "msi", "msix", "msixbundle", "mts", "nef", "nrg", "obj", "odp", "ods", "odt", "ogg", "ogv", "old", "onnx", "opus", "orf", "ost", "ova", "ovf", "pak",
+    "parquet", "pdb", "pdf", "pkg", "png", "ppt", "pptx", "prproj", "psb", "psd", "pst", "qcow2", "rar", "raw", "rpm", "rtf", "rw2", "safetensors", "sav", "sql", "sqlite", "srt", "stl", "svg",
+    "swf", "sys", "tar", "tbz2", "tgz", "tib", "tibx", "tif", "tiff", "tmp", "ts", "txt", "txz", "vdi", "vhd", "vhdx", "vmdk", "vob", "wav", "wbfs", "webm", "webp", "wim", "wma", "wmv", "xls",
+    "xlsm", "xlsx", "xml", "xz", "zip", "zst",
+];
 
-/// The ending of a file name: 1 to 8 letters and digits after its last dot.
-fn extension(name: &str) -> Option<&str> {
-    name.rsplit_once('.').filter(|(stem, e)| !stem.is_empty() && (1..=8).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphanumeric())).map(|(_, e)| e)
+/// The ending of a file name, when it has one: a known one in TMOP's own words, any other as text of
+/// the PC, which only `paths` shows.
+fn extension(name: &str, g: &Gate) -> Option<Figure<Text>> {
+    let (_, ext) = name.rsplit_once('.').filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty())?;
+    Some(match EXTENSIONS.iter().find(|e| ext.eq_ignore_ascii_case(e)) {
+        Some(e) => Figure::known(Text::fixed(e)),
+        None => g.path(Some(ext)),
+    })
 }
 
 /// Whether an item belongs to a program, so its name may be shown at `names` (rule 117). What is
@@ -258,7 +277,7 @@ fn reason(r: &Row) -> Text {
             _ => "an archive that has been there for a long time; it may be the only copy of what is in it",
         },
         GroupKind::LargeUntouched => "a large file not changed for at least a year; it may still be in use",
-        GroupKind::Duplicates => "another file with the same content was found and stays",
+        GroupKind::Duplicates => "when TMOP compared the files, another file had the same content; whether that one is still there was not looked at since",
     };
     let warns = r.warned.then(|| Text::fixed("; TMOP's delete check warns about it, so look at it in TMOP first"));
     Text::joined(&[Some(Text::fixed(why)), warns].into_iter().flatten().collect::<Vec<_>>(), "")
@@ -277,7 +296,7 @@ fn line(r: &Row, now: i64, g: &Gate) -> Line {
         unchanged_days: Figure::measured(r.changed.and_then(|t| u64::try_from(now - t).ok()).map(|s| s / 86_400)),
         is_folder: r.is_dir,
         name: if shown { g.value(name) } else { Figure::withheld() },
-        extension: if r.is_dir { None } else { extension(name).map(|e| g.name(e)) },
+        extension: if r.is_dir { None } else { extension(name, g) },
         path: g.path(Some(&r.path)),
         reason_in_full: if g.privacy == Privacy::Paths { g.sentence(&r.reason) } else { Figure::withheld() },
     }
@@ -293,18 +312,44 @@ fn ago(minutes: u64) -> Text {
     Text::counts(if n == 1 { one } else { many }, &[n])
 }
 
+/// What a list that is not whole says. `more`: a larger limit would show more; `full`: the result has
+/// no room for more. Otherwise the file has no more rows of which TMOP can say they come next.
+fn cut(shown: u64, total: u64, ask: &Ask, more: bool, full: bool) -> Option<Text> {
+    if shown >= total {
+        return None;
+    }
+    let fewer = ask.levels.len() > 1;
+    let said = if shown == 0 { Text::counts("none of the {} entries is shown", &[total]) } else { Text::counts("showing the largest {} of {} entries", &[shown, total]) };
+    let hint = match (full, more, fewer) {
+        (true, _, true) => "; the result has no room for more, so ask for fewer safety levels",
+        (true, _, false) => "; the result has no room for more",
+        (_, true, true) if ask.limit < MAX_LIMIT => "; ask for fewer safety levels or a larger limit (at most 200)",
+        (_, true, false) if ask.limit < MAX_LIMIT => "; ask for a larger limit (at most 200)",
+        (_, true, true) => "; a result lists at most 200, so ask for fewer safety levels",
+        (_, true, false) => "; a result lists at most 200",
+        (_, false, true) => "; the file TMOP keeps has no more for all of these safety levels, so ask for fewer of them",
+        (_, false, false) => "; the file TMOP keeps has no more of them",
+    };
+    Some(Text::joined(&[said, Text::fixed(hint)], ""))
+}
+
 fn of_scan(s: &Saved, ask: &Ask, now: i64, g: &Gate) -> Cleanup {
     let age = u64::try_from(now - s.scan_finished).ok().map(|secs| secs / 60);
     let finished = Text::utc(s.scan_finished);
-    let explanation = [Text::fixed("The candidates are from the last scan TMOP worked them out for. It finished at"), finished.clone(), age.map_or(Text::fixed(AFTER_CLOCK), ago), Text::fixed(SINCE)];
-    let asked = || s.categories.iter().flat_map(|c| &c.totals).filter(|t| ask.levels.contains(&t.level));
-    let total = asked().fold(0u64, |n, t| n.saturating_add(t.count));
-    // Past the rows the file keeps of a level, the next largest may be one it left out.
-    let kept = if asked().any(|t| t.count > count(s.rows_per_level)) { s.rows_per_level } else { ask.limit };
-    let most = ask.limit.min(kept);
+    let mut explanation = vec![Text::fixed("The candidates are from the last scan TMOP worked them out for. It finished at"), finished.clone(), age.map_or(Text::fixed(AFTER_CLOCK), ago), Text::fixed(SINCE)];
+    if s.totals_may_count_removed {
+        explanation.push(Text::fixed(REMOVED));
+    }
+    let asked = || s.categories.iter().flat_map(|c| c.totals.iter().map(move |t| (c.category, t))).filter(|(_, t)| ask.levels.contains(&t.level));
+    let total = asked().fold(0u64, |n, (_, t)| n.saturating_add(t.count));
+    // Below the smallest row of a total that is not listed in full, the next largest may be one the
+    // file left out.
+    let smallest = |k: GroupKind, l: Level| s.rows.iter().rfind(|r| r.category == k && r.level == l).map_or(u64::MAX, |r| r.size);
+    let floor = asked().filter(|(_, t)| t.rows < t.count).map(|(k, t)| smallest(k, t.level)).max().unwrap_or(0);
     let numbers = g.privacy == Privacy::Numbers;
-    let picked = s.rows.iter().filter(|r| !numbers && ask.levels.contains(&r.level)).take(most);
-    let lines = fit(picked.map(|r| line(r, now, g)).collect(), most, LIST_BYTES);
+    let sure: Vec<&Row> = s.rows.iter().filter(|r| !numbers && ask.levels.contains(&r.level) && r.size >= floor).collect();
+    let picked = sure.len().min(ask.limit);
+    let lines = fit(sure[..picked].iter().map(|r| line(r, now, g)).collect(), picked, LIST_BYTES);
     let shown = count(lines.len());
     Cleanup {
         privacy: g.privacy,
@@ -324,7 +369,7 @@ fn of_scan(s: &Saved, ask: &Ask, now: i64, g: &Gate) -> Cleanup {
         total: Figure::known(total),
         shown,
         cut: shown < total,
-        note: if numbers && total > 0 { Some(Text::fixed(NUMBERS)) } else { cut_note(shown, total, CUT, FIRST_TOO_LARGE) },
+        note: if numbers && total > 0 { Some(Text::fixed(NUMBERS)) } else { cut(shown, total, ask, sure.len() > picked, lines.len() < picked) },
         candidates: if numbers { Figure::withheld() } else { Figure::known(lines) },
     }
 }
@@ -334,6 +379,7 @@ pub fn build(last: &LastScan, ask: &Ask, now: i64, g: &Gate) -> Cleanup {
     let (state, explanation) = match last {
         LastScan::Scan(s) => return of_scan(s, ask, now, g),
         LastScan::None => ("no scan", NO_SCAN),
+        LastScan::Off => ("switched off", OFF),
         LastScan::NotReadable(why) => ("not readable", not_readable(*why)),
     };
     Cleanup {

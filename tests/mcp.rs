@@ -82,13 +82,21 @@ fn candidates_file(home: &Path) -> PathBuf {
     history_dir(home).parent().unwrap().join(saved::FILE_NAME)
 }
 
-/// Writes that file with one made-up large file.
+/// The settings file with the switch of the list.
+fn switch_list(home: &Path, on: bool) {
+    let path = if cfg!(target_os = "linux") { home.join("tmop/settings.json") } else { candidates_file(home).with_file_name("settings.json") };
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!("{{\"version\":1,\"candidates\":{{\"keepList\":{on}}}}}")).unwrap();
+}
+
+/// Writes that file with one made-up large file, and switches it on.
 fn seed_candidates(home: &Path) {
     let at = SystemTime::UNIX_EPOCH + Duration::from_secs(T0 as u64);
-    let film = Candidate { path: "someplace/wexlerfilm.mkv".into(), size: 5000, is_dir: false, level: Level::YourDecision, reason: "Not changed for 2 years".into(), files: 1, newest: Some(at), node: None, file: None };
+    let film = Candidate { path: "someplace/wexlerfilm.mkv".into(), size: 5000, is_dir: false, level: Level::YourDecision, reason: "Not changed for 2 years".into(), files: 1, newest: Some(at), node: None, file: None, warned: false, kept: None };
     let group = Group { items: vec![film], bytes: 5000, ..Group::new(GroupKind::LargeUntouched, GroupState::Ready) };
-    let scan = Scan { gen: 1, finished: at, root: "someplace".into(), folders_not_read: 2 };
+    let scan = Scan { gen: 1, started: Instant::now(), finished: at, root: "someplace".into(), folders_not_read: 2 };
     saved::write(&candidates_file(home), Saved::new(&scan, &[group], None)).unwrap();
+    switch_list(home, true);
 }
 
 /// The range of [`seed`].
@@ -190,7 +198,7 @@ fn a_client_calls_every_tool_of_the_built_program() {
     let c = s.call(7, "get_cleanup_candidates", json!({}))["structuredContent"].clone();
     assert_eq!((&c["state"], &c["scan"]["finished_utc"], &c["total"]["value"]), (&json!("a scan"), &json!("2025-12-25T10:00:00Z"), &json!(1)));
     let film = &c["candidates"]["value"][0];
-    assert_eq!((&film["safety"], &film["name"]["reading"], &film["extension"]["value"]["pc_text"]), (&json!("your_decision"), &json!("withheld"), &json!("mkv")));
+    assert_eq!((&film["safety"], &film["name"]["reading"], &film["extension"]["value"]), (&json!("your_decision"), &json!("withheld"), &json!("mkv")));
     let d = s.call(8, "get_drives_and_devices", json!({}));
     assert!(d["isError"] == false, "get_drives_and_devices failed");
     for part in ["drives", "devices"] {
@@ -216,7 +224,7 @@ fn numbers_names_nothing_and_a_missing_history_says_so() {
     assert_eq!(h["structuredContent"]["privacy"], "numbers");
     assert_eq!(h["structuredContent"]["source"]["state"], "no history yet");
     let c = s.call(4, "get_cleanup_candidates", json!({}));
-    assert_eq!((&c["structuredContent"]["state"], &c["structuredContent"]["candidates"]["value"]), (&json!("no scan"), &Value::Null));
+    assert_eq!((&c["structuredContent"]["state"], &c["structuredContent"]["candidates"]["value"]), (&json!("switched off"), &Value::Null));
     let d = s.call(5, "get_drives_and_devices", json!({}))["structuredContent"].to_string();
     assert!(!d.contains("pc_text"), "text of the PC at numbers");
     assert_eq!(s.end(), Some(0));
@@ -239,6 +247,15 @@ fn a_candidates_file_that_cannot_be_read_says_so() {
         assert!(c["explanation"].as_str().unwrap().contains(why), "{}", c["explanation"]);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "the file was changed");
     }
+    // Switched off it says nothing of the file, also while that is there; without a file no scan.
+    let mut state = |id| s.call(id, "get_cleanup_candidates", json!({}))["structuredContent"]["state"].clone();
+    std::fs::write(&file, &good).unwrap();
+    switch_list(&home, false);
+    assert_eq!(state(8), "switched off");
+    switch_list(&home, true);
+    assert_eq!(state(9), "a scan");
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(state(10), "no scan");
     assert_eq!(s.end(), Some(0));
 }
 

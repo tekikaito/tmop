@@ -21,7 +21,7 @@ proptest! {
         let found: Vec<(Level, String, Candidate)> = items
             .iter()
             .enumerate()
-            .map(|(i, (l, _, size))| (*l, "why".to_string(), Candidate { path: PathBuf::from(format!("f{i}")), size: *size, is_dir: false, level: *l, reason: String::new(), files: 1, newest: None, node: None, file: None }))
+            .map(|(i, (l, _, size))| (*l, "why".to_string(), Candidate { path: PathBuf::from(format!("f{i}")), size: *size, is_dir: false, level: *l, reason: String::new(), files: 1, newest: None, node: None, file: None, warned: false, kept: None }))
             .collect();
         let verdict_of = |p: &Path| -> Verdict {
             let i: usize = p.to_string_lossy()[1..].parse().unwrap();
@@ -90,14 +90,16 @@ proptest! {
         use saved::{decode, tests::scan, Saved};
         let kind = GroupKind::ALL[other];
         // Only a setup file can be safe (rule 76).
+        let ext = if kind == GroupKind::OldInstallers { "/setup.msi" } else { "" };
         let found = items.iter().map(|(name, l, _, size)| {
             let l = if kind != GroupKind::OldInstallers && *l == Level::SafeToRemove { Level::CheckFirst } else { *l };
-            (l, "why".to_string(), Candidate { path: PathBuf::from(name), size: *size, is_dir: false, level: l, reason: String::new(), files: 1, newest: None, node: None, file: None })
+            (l, "why".to_string(), Candidate { path: PathBuf::from(format!("{name}{ext}")), size: *size, is_dir: kind == GroupKind::Leftovers, level: l, reason: String::new(), files: 1, newest: None, node: None, file: None, warned: false, kept: (kind == GroupKind::Duplicates).then(|| "kept\u{0}".into()) })
         });
         let g = Group::new(kind, GroupState::Ready);
-        let mut g = Group { items: found.zip(&items).filter_map(|((l, why, c), (_, _, v, _))| capped(l, v).map(|l| Candidate { level: l, reason: with_warnings(&why, v), ..c })).collect(), ..g };
+        let mut g = Group { items: found.zip(&items).filter_map(|((l, why, c), (_, _, v, _))| capped(l, v).map(|l| Candidate { level: l, reason: with_warnings(&why, v), warned: matches!(v, Verdict::Warn(_)), ..c })).collect(), ..g };
         g.items.sort_by_key(|c| std::cmp::Reverse(c.size));
-        let s = Saved::new(&scan(1), std::slice::from_ref(&g), None);
+        let done = saved::Compared::Done(g.clone());
+        let s = Saved::new(&scan(1), std::slice::from_ref(&g), (kind == GroupKind::Duplicates).then_some(&done));
         let back = decode(&serde_json::to_vec(&s).unwrap());
         prop_assert_eq!(back.as_ref(), Ok(&s));
         for t in s.categories.iter().flat_map(|c| &c.totals) {

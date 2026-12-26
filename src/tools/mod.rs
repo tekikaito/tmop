@@ -311,7 +311,7 @@ pub fn infos() -> Vec<ToolInfo> {
             NAMES[4],
             "Clean-up candidates of the last scan",
             "Lists what TMOP suggested in its Disk Space page (Candidates) for the last scan it worked them out for: possible leftovers of removed apps, old installers and archives, large files not changed for a year and duplicates, with totals per category and safety level. \
-             It does not scan a disk and does not look at the files again: the result says when the scan finished, or that there is none. These are candidates, not files to delete. Only the person can delete them, in TMOP itself; no tool can. \
+             It does not scan a disk and does not look at the files again: the result says when the scan finished, or that there is none, or that the person has not switched on that TMOP keeps such a list. These are candidates, not files to delete. Only the person can delete them, in TMOP itself; no tool can. \
              Never call an item safer than its safety says, and say how old the scan is."
                 .into(),
             json!({

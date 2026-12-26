@@ -65,7 +65,7 @@ fn warnings_are_added_to_the_reason() {
 /// The group builder applies rule 74 to every item and keeps a plain reason on each.
 #[test]
 fn groups_take_the_classifier_into_account() {
-    let c = |p: &str, size: u64| Candidate { path: PathBuf::from(p), size, is_dir: false, level: Level::CheckFirst, reason: String::new(), files: 1, newest: None, node: None, file: None };
+    let c = |p: &str, size: u64| Candidate { path: PathBuf::from(p), size, is_dir: false, level: Level::CheckFirst, reason: String::new(), files: 1, newest: None, node: None, file: None, warned: false, kept: None };
     let found = vec![
         (Level::SafeToRemove, "Installer".to_string(), c("a", 10)),
         (Level::SafeToRemove, "Installer".to_string(), c("warned", 30)),

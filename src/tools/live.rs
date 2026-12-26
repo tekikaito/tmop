@@ -7,13 +7,14 @@
 use super::hardware;
 use super::history::{recording, Read};
 use super::Data;
-use crate::findings::{self, cpulimit, devices, drives, SourceReport, SourceState};
+use crate::findings::devices::Raw;
+use crate::findings::drives::RawDrive;
+use crate::findings::{self, cpulimit, devices, drives, Asked, SourceReport, SourceState};
 use crate::history::{store, Config};
 use crate::mcp::Cancel;
 use crate::metrics::{Collector, Snapshot};
 use crate::pro::candidates::saved::{self, LastScan};
 use crate::process::ProcessRow;
-use crate::settings::LoadOutcome;
 use std::time::{Duration, Instant};
 
 /// The time between the two samples of a snapshot, as `--dump` has it.
@@ -64,12 +65,7 @@ impl Data for Live {
     fn history(&self, from: i64, to: i64, cancel: &Cancel) -> Option<Read> {
         let dir = crate::history::default_dir();
         // Read as it is: never migrated, imported or written.
-        let settings = std::fs::read_to_string(crate::settings::default_path()).map_err(|e| e.kind());
-        let settings = settings.map(|t| {
-            let load = crate::settings::Settings::from_json(&t).ok()?;
-            // Anything else stands for the defaults, not for what the file says.
-            matches!(load.outcome, LoadOutcome::Loaded | LoadOutcome::Upgraded(_) | LoadOutcome::MigratedV12).then(|| Config::from_settings(&load.settings.history))
-        });
+        let settings = crate::settings::peek(&crate::settings::default_path()).map(|s| s.map(|s| Config::from_settings(&s.history)));
         let (recording, keep_days) = recording(store::off_marked(&dir), settings);
         let rows = store::read_report_with(&dir, from, to, crate::history::MAX_TOTAL, &|| cancel.is_cancelled());
         let rows = rows.map_err(|e| e.kind()).transpose()?;
@@ -77,13 +73,22 @@ impl Data for Live {
     }
 
     fn last_scan(&self) -> LastScan {
-        saved::read(&saved::default_path())
+        saved::last_scan(&saved::default_path(), &crate::settings::default_path())
     }
 
     fn hardware(&self, cancel: &Cancel) -> Option<hardware::Read> {
-        let drives = drives::ask();
-        (!cancel.is_cancelled()).then(|| hardware::Read { drives, devices: devices::ask() })
+        both(cancel, drives::ask, devices::ask)
     }
+}
+
+/// Asks for the drives and then the devices, `cancel` before each and at the end.
+fn both(cancel: &Cancel, drives: impl FnOnce() -> Asked<Vec<RawDrive>>, devices: impl FnOnce() -> Asked<Raw>) -> Option<hardware::Read> {
+    let going = || (!cancel.is_cancelled()).then_some(());
+    going()?;
+    let drives = drives();
+    going()?;
+    let devices = devices();
+    going().map(|()| hardware::Read { drives, devices })
 }
 
 #[cfg(test)]
@@ -96,5 +101,24 @@ mod tests {
         assert!(wait(Duration::from_millis(1), &c));
         c.cancel();
         assert!(!wait(Duration::from_secs(3600), &c));
+    }
+
+    #[test]
+    fn a_cancelled_read_of_the_hardware_asks_no_further() {
+        for cancel_at in 0..4 {
+            let c = Cancel::new();
+            let asked = std::cell::RefCell::new(Vec::new());
+            if cancel_at == 0 {
+                c.cancel();
+            }
+            let ask = |n: usize| {
+                asked.borrow_mut().push(n);
+                if cancel_at == n {
+                    c.cancel();
+                }
+            };
+            let read = both(&c, || { ask(1); Asked::NotAvailable }, || { ask(2); Asked::NotAvailable });
+            assert_eq!((read.is_some(), asked.borrow().len()), (cancel_at == 3, cancel_at.min(2)), "cancelled at {cancel_at}");
+        }
     }
 }

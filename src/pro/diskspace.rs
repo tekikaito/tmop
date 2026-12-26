@@ -589,6 +589,8 @@ pub struct ScanProgress {
     pub finished: bool,
     /// When it finished; `None` while it runs and when it was stopped.
     pub finished_at: Option<std::time::SystemTime>,
+    /// When it was started.
+    pub started: Option<Instant>,
     pub method: ScanMethod,
     /// Why the MFT reader was tried and not used.
     pub fell_back: Option<String>,
@@ -615,7 +617,7 @@ impl Scanner {
         self.cancel = Arc::new(AtomicBool::new(false));
         let shared = self.shared.clone();
         if let Ok(mut g) = shared.lock() {
-            g.progress = ScanProgress { running: true, current: root.display().to_string(), ..Default::default() };
+            g.progress = ScanProgress { running: true, current: root.display().to_string(), started: Some(Instant::now()), ..Default::default() };
             g.tree = None;
             g.generation += 1;
         }
@@ -833,6 +835,22 @@ pub fn squarify(sizes: &[f64], x: f32, y: f32, w: f32, h: f32) -> Vec<(f32, f32,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A real scan has what the list of candidates needs of it (rule 115).
+    #[test]
+    fn a_scan_notes_when_it_was_started() {
+        let dir = crate::testenv::TempDir::new("scan-times");
+        let before = Instant::now();
+        let mut s = Scanner::default();
+        s.start(dir.to_path_buf());
+        while s.progress().running {
+            assert!(before.elapsed() < Duration::from_secs(60), "the scan never finished");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let p = s.progress();
+        assert!(p.started.is_some_and(|t| t >= before) && p.finished_at.is_some(), "{p:?}");
+        assert!(crate::pro::candidates::saved::Scan::of(&p, 1, dir.path()).is_some());
+    }
 
     /// A finished scan has the time it finished (rule 115 writes it down); a stopped one has none.
     #[test]

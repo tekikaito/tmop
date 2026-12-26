@@ -560,6 +560,8 @@ pub struct App {
     pub software_gl: bool,
     pub settings: Settings,
     pub settings_dirty: bool,
+    /// The person flipped `candidates.keepList` here and that is not saved yet.
+    pub keep_list_switched: bool,
     /// What of the window's maximized state is remembered, see [`MaximizedMemory`].
     maximized_memory: MaximizedMemory,
     /// Where the first window (the main window, or the popout of `--popout`) is (#203).
@@ -791,6 +793,7 @@ impl App {
             perf: performance::PerfState::default(),
             settings,
             settings_dirty: false,
+            keep_list_switched: false,
             maximized_memory: MaximizedMemory::new(settings_maximized),
             placement: placement::Placement::new(launch.restore),
             popout_placement: placement::Placement::default(),
@@ -837,7 +840,7 @@ impl App {
             recorder: Recorder::default(),
             bench: Bench::default(),
             bench_ui: bench_page::BenchUi { table: table::TableState::sorted_by(0, true), ..Default::default() },
-            pro: pro_pages::ProState { cand: disk_candidates::CandidatesUi { recorder: crate::pro::candidates::saved::Recorder::new(crate::pro::candidates::saved::default_path()), ..Default::default() }, ..Default::default() },
+            pro: pro_pages::ProState::default(),
             icons: icons::IconCache::new(&cc.egui_ctx),
             proc: processes::ProcState::default(),
             replace,
@@ -866,6 +869,8 @@ impl App {
             app.updates.check_on_start(&app.settings.general);
         }
         app.pro.del.delete_safe = caps.delete_safe;
+        // Switched off meanwhile, the list of candidates goes.
+        app.pro.cand.recorder.later();
         if !app.settings.general.recording_folder.is_empty() {
             app.recorder.dir = std::path::PathBuf::from(&app.settings.general.recording_folder);
         }
@@ -1035,7 +1040,12 @@ impl App {
         if let Some(p) = &mut self.profile {
             p.saves += 1;
         }
-        match self.settings.save(&settings::default_path()) {
+        let path = settings::default_path();
+        if !self.keep_list_switched {
+            self.settings.candidates.take_switch(crate::pro::candidates::saved::is_on(&path));
+        }
+        match self.settings.save(&path) {
+            Ok(()) if std::mem::take(&mut self.keep_list_switched) => self.pro.cand.recorder.later(),
             Ok(()) => {}
             Err(e) => self.status = format!("Could not save settings: {e}"),
         }
@@ -1375,6 +1385,7 @@ impl eframe::App for App {
         if self.settings_dirty {
             self.save_settings();
         }
+        self.pro.cand.recorder.finish(Duration::from_secs(2));
     }
 }
 
