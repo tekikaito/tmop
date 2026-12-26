@@ -781,7 +781,9 @@ yet" off Windows, the age of an old read), when a read starts, and the local tim
 the link get what they show only from functions that poll the loader.
 
 ```sh
-cargo test --locked --lib -- findings   # rules 57-59 and the Findings page
+cargo test --locked --lib -- findings   # rules 57-59 and 91-97 and the Findings page
+```
+
 ## History over days (#338)
 
 TMOP writes one row per minute to day files under its data folder (`src/history/`; the line
@@ -819,7 +821,6 @@ The tests added for the review findings of #346 were each checked to fail with t
 
 ```sh
 cargo test --locked --lib -- history:: settings:: ui::settings_page
-cargo test --locked --lib -- findings   # rules 57-59 and 91-97 and the Findings page
 ```
 
 ## Measuring coverage
