@@ -2,8 +2,8 @@
 //!
 //! [`serve`] reads JSON-RPC 2.0 messages, one per line, from a reader and writes the replies, one
 //! per line, to a writer; the tools come from a [`ToolRegistry`]. Nothing here knows what the tools
-//! do: the registry with TMOP's tools comes later (`src/tools/`), and the start option that hands
-//! stdin and stdout to [`serve`] after that.
+//! do: TMOP's own are in [`crate::tools`], and the start option `--mcp` that hands stdin and stdout
+//! to [`serve`] is in [`start`].
 //!
 //! The rules (continuing the numbered list in TESTING.md):
 //!
@@ -44,6 +44,7 @@
 
 pub mod pctext;
 pub mod schema;
+pub mod start;
 
 mod envelope;
 mod framing;

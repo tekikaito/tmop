@@ -103,8 +103,9 @@
 //!     new section is a new optional field of [`Document`] (`Option`, skipped when `None`), added
 //!     without a new version; a reader ignores keys it does not know. The field names are pinned
 //!     by a golden test. Every string of the document is a [`Text`], which only the privacy gate
-//!     (redacted) or a fixed `&'static str` makes: a `String` field in an output type does not
-//!     compile ([`Safe`]).
+//!     (redacted) or a fixed `&'static str` makes (with numbers and times filled in): a `String`
+//!     field in an output type does not compile ([`Safe`]). The tools of the MCP server
+//!     ([`crate::tools`]) build their results from the same types and the same gate.
 
 use crate::metrics::reading::{Reading, Value};
 use crate::metrics::{GpuRead, Snapshot};
@@ -693,52 +694,166 @@ pub fn redact(text: &str, id: &Identity) -> String {
 
 /// A type the document may hold. A `String` or `&str` is not one, so text gets into a snapshot only
 /// as a [`Text`]; the `output!` macro checks every field of every output type.
-pub trait Safe: Serialize {}
+pub trait Safe: Serialize {
+    /// The value for a model to read (the tools of [`crate::tools`]): the JSON it serializes to,
+    /// except that text of the PC is a `pc_text` object ([`crate::mcp::pctext`], rule 85), so it
+    /// cannot pass for TMOP's own words.
+    fn marked(&self) -> serde_json::Value;
+}
 
 macro_rules! safe {
-    ($($t:ty),*) => {$( impl Safe for $t {} )*};
+    ($($t:ty),*) => {$( impl Safe for $t {
+        fn marked(&self) -> serde_json::Value {
+            serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+        }
+    } )*};
 }
-safe!(bool, u32, u64, f32, f64, Privacy, Status, Text);
-impl<T: Safe> Safe for Option<T> {}
-impl<T: Safe> Safe for Vec<T> {}
-impl<T: Safe> Safe for Figure<T> {}
+safe!(bool, u32, u64, f64, Privacy, Status);
+impl Safe for f32 {
+    /// The shortest number that reads back as this one: 12.3, as the printed document has it, and
+    /// not the nearest `f64`, 12.300000190734863.
+    fn marked(&self) -> serde_json::Value {
+        self.to_string().parse::<f64>().map_or(serde_json::Value::Null, serde_json::Value::from)
+    }
+}
+impl Safe for Text {
+    fn marked(&self) -> serde_json::Value {
+        match self.pc_limit() {
+            Some(limit) => crate::mcp::pctext::pc_text(self.as_str(), limit),
+            None => self.as_str().into(),
+        }
+    }
+}
+impl<T: Safe> Safe for Option<T> {
+    fn marked(&self) -> serde_json::Value {
+        self.as_ref().map_or(serde_json::Value::Null, Safe::marked)
+    }
+}
+impl<T: Safe> Safe for Vec<T> {
+    fn marked(&self) -> serde_json::Value {
+        self.iter().map(Safe::marked).collect()
+    }
+}
+impl<T: Safe> Safe for Figure<T> {
+    fn marked(&self) -> serde_json::Value {
+        serde_json::json!({"reading": self.reading.marked(), "value": self.value.marked()})
+    }
+}
 
 /// Declares the output types: each is [`Safe`], and compiles only when every field is.
 macro_rules! output {
     ($($(#[$meta:meta])* pub struct $name:ident { $($(#[$fmeta:meta])* pub $field:ident: $t:ty,)* })*) => {$(
         $(#[$meta])*
-        #[derive(Clone, Debug, PartialEq, Serialize)]
+        #[derive(Clone, Debug, PartialEq, serde::Serialize)]
         pub struct $name { $($(#[$fmeta])* pub $field: $t,)* }
-        impl Safe for $name {}
+        impl $crate::snapshot::Safe for $name {
+            fn marked(&self) -> serde_json::Value {
+                let mut out = serde_json::Map::new();
+                $( out.insert(stringify!($field).to_string(), $crate::snapshot::Safe::marked(&self.$field)); )*
+                serde_json::Value::Object(out)
+            }
+        }
         const _: fn() = || {
-            fn safe<T: Safe>() {}
+            fn safe<T: $crate::snapshot::Safe>() {}
             $( safe::<$t>(); )*
         };
     )*};
 }
+pub(crate) use output;
 
 /// The only makers of text: a submodule, so nothing outside it can put a `String` into a [`Text`].
 mod gate {
-    use super::{redact, Figure, Identity, Privacy};
-    use serde::Serialize;
+    use super::{is_path, redact, without_paths, Figure, Identity, Privacy};
+    use crate::mcp::pctext::{NAME_LIMIT, TEXT_LIMIT};
+    use serde::{Serialize, Serializer};
 
-    /// A string of the document: fixed text of TMOP, or text of the PC with its identity replaced.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-    pub struct Text(String);
+    /// A string of the document: fixed text of TMOP (with numbers and times in it), or text of the
+    /// PC with its identity replaced.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Text {
+        text: String,
+        /// For text of the PC, how many characters of it a model is shown; `None` for TMOP's own.
+        pc: Option<usize>,
+    }
+
+    /// As a plain string: the printed document does not tell the two apart.
+    impl Serialize for Text {
+        fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_str(&self.text)
+        }
+    }
 
     impl Text {
+        fn own(text: String) -> Text {
+            Text { text, pc: None }
+        }
+
         /// Text written in TMOP's source.
         pub fn fixed(s: &'static str) -> Text {
-            Text(s.to_string())
+            Text::own(s.to_string())
+        }
+
+        /// Text written in TMOP's source, each `{}` of it replaced by the next number.
+        pub fn filled(template: &'static str, numbers: &[u64]) -> Text {
+            Text::fill(template, numbers, |n| n.to_string())
+        }
+
+        /// [`Text::filled`] for counts: 1912 is written "1,912".
+        pub fn counts(template: &'static str, numbers: &[u64]) -> Text {
+            Text::fill(template, numbers, |n| {
+                let digits = n.to_string();
+                let mut out = String::new();
+                for (i, c) in digits.chars().enumerate() {
+                    if i > 0 && (digits.len() - i) % 3 == 0 {
+                        out.push(',');
+                    }
+                    out.push(c);
+                }
+                out
+            })
+        }
+
+        fn fill(template: &'static str, numbers: &[u64], write: impl Fn(u64) -> String) -> Text {
+            let mut out = String::new();
+            let mut numbers = numbers.iter();
+            for (i, part) in template.split("{}").enumerate() {
+                if i > 0 {
+                    out.push_str(&numbers.next().map_or("?".to_string(), |n| write(*n)));
+                }
+                out.push_str(part);
+            }
+            Text::own(out)
+        }
+
+        /// Texts of TMOP's own one after the other; text of the PC among them is left out.
+        pub fn joined(parts: &[Text], between: &'static str) -> Text {
+            Text::own(parts.iter().filter(|t| t.pc.is_none()).map(|t| t.text.as_str()).collect::<Vec<_>>().join(between))
+        }
+
+        /// A figure as text ("12.5"); `None` for one that is not finite.
+        pub fn number(n: f64) -> Option<Text> {
+            n.is_finite().then(|| Text::own(n.to_string()))
+        }
+
+        /// Seconds since 1970 as a time in UTC: "2025-12-25T18:00:00Z".
+        pub fn utc(secs: i64) -> Text {
+            let (y, m, d) = crate::history::civil(crate::history::day_of(secs));
+            let s = secs.rem_euclid(86_400);
+            Text::own(format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", s / 3600, s / 60 % 60, s % 60))
         }
 
         pub fn as_str(&self) -> &str {
-            &self.0
+            &self.text
+        }
+
+        /// How many characters a model is shown of a text of the PC; `None` for TMOP's own text.
+        pub fn pc_limit(&self) -> Option<usize> {
+            self.pc
         }
     }
 
     /// What a level lets through (rule 80). Every text it lets through is replaced by [`redact`].
-    pub(super) struct Gate<'a> {
+    pub struct Gate<'a> {
         pub privacy: Privacy,
         pub id: &'a Identity,
     }
@@ -749,7 +864,27 @@ mod gate {
             if self.privacy == Privacy::Numbers {
                 return Figure::withheld();
             }
-            self.redacted(s)
+            self.redacted(s, NAME_LIMIT)
+        }
+
+        /// A sentence that can hold names and paths (a finding's text): withheld at `numbers`,
+        /// with every path in it as `<path>` at `names`, whole at `paths`; always replaced.
+        pub fn sentence(&self, s: &str) -> Figure<Text> {
+            match self.privacy {
+                Privacy::Numbers => Figure::withheld(),
+                Privacy::Names => self.redacted(&without_paths(s), TEXT_LIMIT),
+                Privacy::Paths => self.redacted(s, TEXT_LIMIT),
+            }
+        }
+
+        /// A value whose kind is not known (a field of an event): withheld at `numbers`; one that
+        /// holds a path only at `paths`, any other like a name.
+        pub fn value(&self, s: &str) -> Figure<Text> {
+            if is_path(s) {
+                self.path(Some(s))
+            } else {
+                self.name(s)
+            }
         }
 
         /// A path: only at `paths`, replaced like a name.
@@ -757,20 +892,72 @@ mod gate {
             if self.privacy != Privacy::Paths {
                 return Figure::withheld();
             }
-            self.redacted(s.unwrap_or(""))
+            self.redacted(s.unwrap_or(""), NAME_LIMIT)
         }
 
-        fn redacted(&self, s: &str) -> Figure<Text> {
+        fn redacted(&self, s: &str, limit: usize) -> Figure<Text> {
             if s.trim().is_empty() {
                 Figure::not_readable()
             } else {
-                Figure::known(Text(redact(s, self.id)))
+                Figure::known(Text { text: redact(s, self.id), pc: Some(limit) })
             }
         }
     }
 }
-use gate::Gate;
-pub use gate::Text;
+pub use gate::{Gate, Text};
+
+/// What stands for a path in a sentence at `names`.
+pub const PATH: &str = "<path>";
+
+/// Whether `s` holds a file or folder path: a backslash (also URL-encoded), or a slash at the start
+/// of a word with a name after it. The device names of whole disks and volumes
+/// (`\Device\HarddiskVolume3`, `\Device\Harddisk1\DR1`) name a drive, not a file.
+fn is_path(s: &str) -> bool {
+    let lower = s.trim().to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix(r"\device\harddisk") {
+        let rest = rest.strip_prefix("volume").unwrap_or(rest);
+        let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        if rest.is_empty() || rest.strip_prefix(r"\dr").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())) {
+            return false;
+        }
+    }
+    let b = lower.as_bytes();
+    let slash = |i: usize| b[i] == b'/' && b.get(i + 1).is_some_and(|c| !c.is_ascii_whitespace()) && (i == 0 || !b[i - 1].is_ascii_alphanumeric());
+    lower.contains('\\') || lower.contains("%5c") || lower.contains("%2f") || (0..b.len()).any(slash)
+}
+
+/// `s` with every path in it as [`PATH`]. In TMOP's sentences a name of the PC stands in curly
+/// quotes, so a quoted part with a path is replaced as a whole; outside quotes, from the word the
+/// path starts in to the end of that part, as a path can hold spaces: more is replaced, never less.
+fn without_paths(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while !rest.is_empty() {
+        let quoted = rest.starts_with('\u{201c}');
+        let end = if quoted { rest.find('\u{201d}').map(|i| i + '\u{201d}'.len_utf8()) } else { rest.find('\u{201c}') }.unwrap_or(rest.len());
+        let (part, after) = rest.split_at(end);
+        rest = after;
+        let inner = part.trim_matches(['\u{201c}', '\u{201d}']);
+        if !is_path(inner) {
+            out.push_str(part);
+        } else if quoted {
+            out.push_str(&format!("\u{201c}{PATH}\u{201d}"));
+        } else {
+            // The words before the first one with a slash or an encoded one.
+            for word in part.split_inclusive(' ') {
+                if word.contains(['\\', '/', '%']) {
+                    break;
+                }
+                out.push_str(word);
+            }
+            out.push_str(PATH);
+            if !rest.is_empty() {
+                out.push(' ');
+            }
+        }
+    }
+    out
+}
 
 // ---------------------------------------------------------------------------------------------
 // The document.
@@ -1445,6 +1632,77 @@ mod tests {
 
     fn not_readable() -> Json {
         json!({"reading": "not readable", "value": null})
+    }
+
+    /// `{"pc_text": ...}` objects as the text they stand for (made-up text without a hidden character).
+    fn unmarked(v: Json) -> Json {
+        match v {
+            Json::Object(m) if m.len() == 1 && m.contains_key("pc_text") => Json::String(m["pc_text"].as_str().unwrap().replace(r"\\", r"\")),
+            Json::Object(m) => Json::Object(m.into_iter().map(|(k, v)| (k, unmarked(v))).collect()),
+            Json::Array(a) => a.into_iter().map(unmarked).collect(),
+            v => v,
+        }
+    }
+
+    /// What a tool returns is the printed document, with the text of the PC marked as such.
+    #[test]
+    fn the_marked_document_is_the_printed_one() {
+        let (s, rows) = sample();
+        for level in Privacy::ALL {
+            let d = build(&s, &rows, Os::Windows, level, &id()).unwrap();
+            let mut printed = Vec::new();
+            write_json(&mut printed, &d).unwrap();
+            let marked = d.marked();
+            assert_eq!(unmarked(marked.clone()), serde_json::from_slice::<Json>(&printed).unwrap());
+            assert_eq!(marked["system"]["os"], "Windows", "TMOP's own word is a plain string");
+            assert_eq!(marked["cpu"]["name"]["value"].get("pc_text").is_some(), level != Privacy::Numbers);
+        }
+        assert_eq!(12.3f32.marked().to_string(), "12.3");
+    }
+
+    #[test]
+    fn a_sentence_shows_paths_only_at_paths() {
+        let id = id();
+        let at = |privacy, s: &str| Gate { privacy, id: &id }.sentence(s).value.map(|t| t.as_str().to_string());
+        let s = "Crash of \u{201c}C:\\Users\\ann\\My Tools\\x.exe\u{201d} on \u{201c}ANN-PC\u{201d} twice";
+        assert_eq!(at(Privacy::Numbers, s), None);
+        assert_eq!(at(Privacy::Names, s).unwrap(), "Crash of \u{201c}<path>\u{201d} on \u{201c}<computer>\u{201d} twice");
+        assert_eq!(at(Privacy::Paths, s).unwrap(), "Crash of \u{201c}<profile>\\My Tools\\x.exe\u{201d} on \u{201c}<computer>\u{201d} twice");
+        for (s, want) in [
+            ("no file D:\\a b\\c d.txt there", "no file <path>"),
+            ("see /opt/x y \u{201c}tool\u{201d} ran", "see <path> \u{201c}tool\u{201d} ran"),
+            ("file:%5CUsers%5Cbob", "<path>"),
+            ("\u{201c}\\Device\\HarddiskVolume3\u{201d} is full, 5 of 10 TCP/IP", "\u{201c}\\Device\\HarddiskVolume3\u{201d} is full, 5 of 10 TCP/IP"),
+            ("an open \u{201c}quote D:\\x", "an open \u{201c}<path>\u{201d}"),
+        ] {
+            assert_eq!(at(Privacy::Names, s).unwrap(), want);
+        }
+    }
+
+    #[test]
+    fn a_value_with_a_path_is_shown_only_at_paths() {
+        let id = id();
+        let at = |privacy, s: &str| Gate { privacy, id: &id }.value(s);
+        for path in [r"C:\x\y.exe", r"\\server\share", "/opt/x", "arg=/opt/x", "a%2Fb", r"\Device\HarddiskVolume3\secret.txt"] {
+            assert_eq!(at(Privacy::Names, path), Figure::withheld(), "{path}");
+            assert!(at(Privacy::Paths, path).value.is_some(), "{path}");
+        }
+        for name in ["tool.exe", "kworker/0:1", "TCP/IP", "C:", r"\Device\HarddiskVolume3", r"\Device\Harddisk1\DR1"] {
+            assert!(at(Privacy::Names, name).value.is_some(), "{name}");
+        }
+        assert_eq!(at(Privacy::Numbers, "tool.exe"), Figure::withheld());
+    }
+
+    #[test]
+    fn text_with_numbers_is_tmops_own() {
+        assert_eq!(Text::counts("showing {} of {} rows", &[200, 1_912]).as_str(), "showing 200 of 1,912 rows");
+        assert_eq!(Text::counts("{}", &[1_234_567]).as_str(), "1,234,567");
+        assert_eq!(Text::counts("{}", &[100]).as_str(), "100");
+        assert_eq!(Text::filled("error {}, {}", &[15007]).as_str(), "error 15007, ?");
+        assert_eq!(Text::number(f64::NAN), None);
+        let id = id();
+        let pc = Gate { privacy: Privacy::Names, id: &id }.name("tool.exe").value.unwrap();
+        assert_eq!(Text::joined(&[Text::fixed("a"), pc, Text::fixed("b")], "; ").as_str(), "a; b", "text of the PC does not become TMOP's own");
     }
 
     /// The golden test of the shape: a change of a field name, a removed or added field changes
