@@ -76,6 +76,7 @@ jobs:
         id: test
         continue-on-error: true
         env:
+          TMOP_DOCKER_TESTS: ${{ runner.os == 'Linux' && '1' || '' }}
           TMOP_TEST_REQUIRE_DOCKER: ${{ runner.os == 'Linux' && '1' || '' }}
           TMOP_TEST_REQUIRE_X11: ${{ runner.os == 'Linux' && steps.xvfb.outcome == 'success' && '1' || '' }}
           TMOP_TEST_REPORT: ${{ runner.temp }}/test-report.txt
