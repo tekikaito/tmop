@@ -779,13 +779,20 @@ mod tests {
             })
             .collect();
         let rules = Rules::default();
-        let Verdict::Warn(why) = diskdelete::classify_resolved(&files[1].path, ItemMeta { is_dir: false, size: 9000 }, &rules) else { panic!("a virtual disk is a warning") };
+        let verdict = diskdelete::classify_resolved(&files[1].path, ItemMeta { is_dir: false, size: 9000 }, &rules);
+        assert_ne!(verdict, Verdict::Allowed, "a virtual disk is at least a warning");
         let left = Skips { cloud: 2, small: 5, ..Default::default() };
         let out = dup_outcome(vec![files], left, &rules, &AtomicBool::new(false), &mut |_| {});
         let DupOutcome::Done { sets, group } = out else { panic!("{out:?}") };
-        assert_eq!((sets.len(), group.items.len()), (1, 1));
-        assert!(group.items[0].reason.contains(&why[0]), "{}", group.items[0].reason);
-        assert_eq!(group.note, "Not compared: cloud or offline files (2), files under 1 MB");
+        assert!(group.note.starts_with("Not compared: cloud or offline files (2)") && group.note.ends_with("files under 1 MB"), "{}", group.note);
+        match verdict {
+            Verdict::Warn(why) => {
+                assert_eq!((sets.len(), group.items.len()), (1, 1));
+                assert!(group.items[0].reason.contains(&why[0]), "{}", group.items[0].reason);
+            }
+            // macOS keeps its temporary files in a system folder.
+            _ => assert!(group.items.is_empty(), "{group:?}"),
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 }

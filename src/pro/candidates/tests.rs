@@ -789,7 +789,8 @@ fn uninstall_entries_leave_traces() {
     assert_eq!(trace_paths(&e2), vec![(r"D:\Apps\Tool".to_string(), true)]);
     let (apps, used) = entries_to_refs(&[e, e2], &SystemPaths::default());
     assert_eq!((apps.len(), apps[0].name.as_str(), apps[0].arch), (1, "Tool_is1", Some(names::Arch::X86)), "the key stands in for a missing name, a GUID does not");
-    assert_eq!(used.len(), 2);
+    // Off Windows `D:\Apps\Tool` is one component, which is too broad for an app's folder.
+    assert_eq!(used.len(), if cfg!(windows) { 2 } else { 1 });
     // The nameless entry's uninstaller keeps its folder off the list (paths normalised by hand:
     // this runs on every OS).
     let used = [UsedPath { path: used[0].path.to_lowercase().replace('/', "\\"), ..used[0].clone() }];

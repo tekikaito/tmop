@@ -121,11 +121,11 @@ struct CheckJob {
 }
 
 impl CheckJob {
-    /// Classifies the targets, then (a Recycle) skips what has no bin, and for the Candidates view
+    /// Classifies the targets (`assess`: [`diskdelete::assess`]), then (a Recycle) skips what has no bin, and for the Candidates view
     /// (`strict`) also what its bin would not keep next to what is in it. Nothing is ever deleted
     /// permanently instead.
-    fn run(self, rules: &Rules, bin: &mut BinCheck<'_>, room: &dyn Fn(&Path) -> trash::Room) -> AssessOut {
-        let mut items = diskdelete::assess(self.targets, rules);
+    fn run(self, assess: &dyn Fn(Vec<Target>) -> Vec<Assessed>, bin: &mut BinCheck<'_>, room: &dyn Fn(&Path) -> trash::Room) -> AssessOut {
+        let mut items = assess(self.targets);
         let (mut stay, mut bin_capped) = if self.mode == Mode::Recycle { diskdelete::block_untrashable_with(&mut items, bin) } else { (0, true) };
         if self.strict {
             stay += diskdelete::block_over_limit(&mut items, room);
@@ -550,7 +550,7 @@ impl App {
                     let job = p.check_job();
                     d.assess.start(move || {
                         let mut vols = trash::Volumes::default();
-                        Ok(job.run(&rules, &mut |p| vols.check(p), &trash::room))
+                        Ok(job.run(&|t| diskdelete::assess(t, &rules), &mut |p| vols.check(p), &trash::room))
                     });
                 }
             }
@@ -817,12 +817,13 @@ mod tests {
         assert!(p.recycle_only && p.mode == Mode::Recycle);
         assert_eq!(p.look.checks.len(), 1, "what must still hold comes along");
         // The dialog's check asks what the bin still takes; the normal delete does not.
+        let allowed = |t: Vec<Target>| t.into_iter().map(|target| Assessed { target, verdict: Verdict::Allowed }).collect::<Vec<_>>();
         let full = |_: &Path| trash::Room::Unknown("not known".into());
-        let out = p.check_job().run(&Rules::default(), &mut |_| (None, false), &full);
+        let out = p.check_job().run(&allowed, &mut |_| (None, false), &full);
         assert!(matches!(&out.items[0].verdict, Verdict::Blocked(_)) && !out.has_bin);
         d.pending = None;
         d.request(vec![t.clone()], Mode::Recycle, 0, &[]);
-        let out = d.pending.as_ref().unwrap().check_job().run(&Rules::default(), &mut |_| (None, false), &full);
+        let out = d.pending.as_ref().unwrap().check_job().run(&allowed, &mut |_| (None, false), &full);
         assert!(!out.bin_capped && out.has_bin, "it warns instead");
         d.pending = None;
         d.request(vec![t.clone()], Mode::Permanent, 0, &[]);
