@@ -21,6 +21,8 @@ const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
 
 /// Width of the section list, and the sections it lists (in page order).
 const NAV_W: f32 = 180.0;
+/// While the background is see-through (#365), how far the list's ground reaches beside and above it.
+const NAV_PAD: f32 = 6.0;
 const SECTIONS: [&str; 11] = ["Appearance", "Graphs", "General", "Alerts", "Window management", "Other options", TRAY, TASK_MANAGER, HISTORY, "Skins and files", "About"];
 /// The history on disk (#338).
 const HISTORY: &str = "History";
@@ -1045,6 +1047,12 @@ impl App {
             ui.data_mut(|d| d.remove_temp::<usize>(nav_id.with("picked")));
         }
         ui.data_mut(|d| d.remove_temp::<usize>(nav_id.with("target")));
+        // While see-through, one ground for the whole list, as high as the cards beside it (#365).
+        // Without it each name would get its own, as wide as its text (`ground::plates`).
+        if let Some(ground) = pal.ground(self.background_opacity()) {
+            let surface = Rect::from_min_max(nav.min - vec2(NAV_PAD, NAV_PAD), pos2(nav.right() + NAV_PAD, nav.bottom()));
+            ui.painter().rect_filled(surface, 8.0, ground);
+        }
         for (i, name) in shown_sections(&caps).into_iter().enumerate() {
             let r = Rect::from_min_size(nav.min + vec2(0.0, i as f32 * 36.0), vec2(NAV_W, 34.0));
             let resp = ui.interact(r, nav_id.with(i), Sense::click());
