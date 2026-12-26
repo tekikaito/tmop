@@ -142,7 +142,9 @@ Options:
                            biggest processes to stdout and exit (no window)
   --screenshot=<file.png>  render the window's own frame to a PNG and exit; with
                            --theme=dark|light, --settings-section=<name>, --wait=<s>,
-                           --frames=<n> --every=<ms> and --shot-home=<dir>
+                           --frames=<n> --every=<ms> and --shot-home=<dir>; without
+                           --shot-home= each run uses a folder of its own and removes it
+                           at the end
   --record[=<folder>]      start the flight recorder at launch; the CSV goes to <folder>,
                            else to the recording folder of Settings
   --record-seconds=<s>     with --record: stop after <s> seconds (default: record until

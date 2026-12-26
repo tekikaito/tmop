@@ -365,7 +365,8 @@ the PC.
 - `tmop --opaque` switches the see-through background off: on Windows in a running TMOP,
   otherwise in a new, opaque window (see [See-through background](#see-through-background)).
 - `tmop --page=<id>`, `--record[=<folder>]`, `--record-seconds=<s>`, `--bench=<ids>`,
-  `--screenshot=<file.png>` and the other options are in `tmop --help`.
+  `--screenshot=<file.png>` and the other options are in `tmop --help`. A screenshot run without
+  `--shot-home=` uses a folder of its own for settings and data and removes it at the end.
 - Environment variables:
   - `TMOP_TITLEBAR` is `tmop` or `native`. On Linux under Wayland it decides who draws the
     title bar: TMOP or the window manager. Without it, TMOP chooses by what the compositor offers.

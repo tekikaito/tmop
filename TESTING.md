@@ -52,7 +52,8 @@
   open (`.github/workflows/ci.yml`). Both also check that a background pixel of the frame is fully
   opaque. Three more runs cover the background opacity (see
   [Background opacity](#background-opacity-291)). They are not cargo tests and are not part of the
-  coverage figures.
+  coverage figures. They pass `--shot-home=`; without it each run uses a folder of its own and
+  removes it at the end.
 - `install.sh` end to end: `packaging/linux/test-install.sh`, run from CI.
 
 ## Running them
