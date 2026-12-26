@@ -12,6 +12,7 @@ use super::{App, FrameData};
 use crate::platform::trash_word;
 use crate::pro::candidates::dupes::{self, DupFile, DupSet, Progress, Skips};
 use crate::pro::candidates::live::{checks_for, LastLook};
+use crate::pro::candidates::saved::{Recorder, Scan};
 use crate::pro::candidates::{self, gone_covers, is_ticked, Candidate, Group, GroupKind, GroupState, Inputs, Level};
 use crate::pro::diskdelete::{self, ItemMeta, Report, Rules, Target, Verdict};
 use crate::pro::diskspace::{ScanProgress, Tree};
@@ -111,8 +112,9 @@ impl DupRun {
         }
     }
 
-    /// Starts comparing the files of `tree` (scan generation `gen`) unless a run is going.
-    pub fn start(&mut self, tree: Arc<Tree>, rules: Arc<Rules>, gen: u64) {
+    /// Starts comparing the files of `tree` (scan generation `gen`) unless a run is going; the
+    /// result goes to `recorder` too.
+    pub fn start(&mut self, tree: Arc<Tree>, rules: Arc<Rules>, gen: u64, recorder: Recorder) {
         if self.running() {
             return;
         }
@@ -133,9 +135,13 @@ impl DupRun {
                     }
                 })
             }));
+            let outcome = run.unwrap_or_else(|_| DupOutcome::Failed("the duplicate search stopped unexpectedly".into()));
+            if let DupOutcome::Done { group, .. } = &outcome {
+                recorder.dupes(gen, group);
+            }
             if let Ok(mut g) = shared.lock() {
                 g.running = false;
-                g.outcome = Some(run.unwrap_or_else(|_| DupOutcome::Failed("the duplicate search stopped unexpectedly".into())));
+                g.outcome = Some(outcome);
             }
         });
         if let Err(e) = spawned {
@@ -178,15 +184,38 @@ pub struct CandidatesUi {
     /// The user's own ticks and unticks by path; an item without one is as [`is_ticked`] says.
     pub choices: HashMap<PathBuf, bool>,
     pub expanded: HashSet<GroupKind>,
+    /// Writes what was worked out for `TMOP --mcp` (rule 115).
+    pub recorder: Recorder,
 }
 
 impl CandidatesUi {
+    /// Works the groups out on a worker, for the file of [`Recorder`] too when `scan` is known.
+    fn work_out(&mut self, epoch: u64, scan: Option<Scan>, build: impl FnOnce() -> Vec<Group> + Send + 'static) {
+        self.groups_for = Some(epoch);
+        let recorder = self.recorder.clone();
+        self.groups.start(move || {
+            let groups = build();
+            if let Some(scan) = scan {
+                recorder.groups(scan, &groups);
+            }
+            Ok((epoch, groups))
+        });
+    }
+
     /// After a delete job: forget what it removed from the duplicates and the ticks; the
     /// scan-based groups are worked out again for the new scan version.
     pub fn after_delete(&mut self, rep: &Report) {
         let gone: HashSet<&Path> = rep.deleted.iter().map(|t| t.path.as_path()).collect();
         self.dupes.forget(&gone);
         self.choices.retain(|p, _| !gone_covers(&gone, p));
+        if !gone.is_empty() {
+            let left = match self.dupes.view() {
+                DupView::Done(g) => Some(g),
+                _ => None,
+            };
+            let (recorder, gone) = (self.recorder.clone(), gone.into_iter().map(Path::to_path_buf).collect::<Vec<_>>());
+            let _ = std::thread::Builder::new().name("tmop-candidates-file".into()).spawn(move || recorder.forget(&gone.iter().map(PathBuf::as_path).collect(), left));
+        }
     }
 }
 
@@ -380,11 +409,9 @@ impl App {
                 c.groups_for = None;
             }
             if let (true, Some(t), Some(rules)) = (need && !c.groups.is_loading(), tree, self.pro.del.rules.ok().cloned()) {
-                c.groups_for = Some(epoch);
                 let t = t.clone();
-                c.groups.start(move || {
-                    Ok((epoch, candidates::build_groups(&t, &rules, candidates::read_installed(), candidates::read_access_clock(), cfg!(windows), SystemTime::now())))
-                });
+                let scan = progress.finished_at.zip(gen).map(|(finished, gen)| Scan { gen, finished, root: t.root.clone(), folders_not_read: progress.denied });
+                c.work_out(epoch, scan, move || candidates::build_groups(&t, &rules, candidates::read_installed(), candidates::read_access_clock(), cfg!(windows), SystemTime::now()));
             }
             if c.groups.is_loading() || c.dupes.running() || self.pro.del.rules.is_loading() {
                 ui.ctx().request_repaint_after(Duration::from_millis(150));
@@ -567,7 +594,7 @@ impl App {
             if c.dupes.running() {
                 c.dupes.cancel();
             } else if let (Some(t), Some(rules), Some(g)) = (tree, self.pro.del.rules.ok().cloned(), gen) {
-                c.dupes.start(t.clone(), rules, g);
+                c.dupes.start(t.clone(), rules, g, c.recorder.clone());
             }
         }
         if want_move {
@@ -737,7 +764,7 @@ mod tests {
     fn duplicate_run_finishes_and_resets() {
         let mut run = DupRun::default();
         assert_eq!(run.view(), DupView::NotStarted);
-        run.start(Arc::new(Tree::default()), Arc::new(Rules::default()), 1);
+        run.start(Arc::new(Tree::default()), Arc::new(Rules::default()), 1, Recorder::default());
         let t0 = std::time::Instant::now();
         while run.running() {
             assert!(t0.elapsed() < Duration::from_secs(30), "the run never finished");
@@ -747,6 +774,29 @@ mod tests {
         assert_eq!(run.gen, Some(1));
         run.reset();
         assert_eq!((run.view(), run.gen), (DupView::NotStarted, None));
+    }
+
+    /// The view's three writers of the file for `TMOP --mcp`: the groups, the duplicates, a removal.
+    #[test]
+    fn what_the_view_works_out_goes_to_the_file() {
+        use crate::pro::candidates::saved::{read, LastScan, Saved, State};
+        let dir = crate::testenv::TempDir::new("candfile");
+        let path = dir.join("f");
+        let mut ui = CandidatesUi { recorder: Recorder::new(path.clone()), ..Default::default() };
+        let until = |what: &str, ok: &dyn Fn(&Saved) -> bool| {
+            let t0 = std::time::Instant::now();
+            while !matches!(read(&path), LastScan::Scan(s) if ok(&s)) {
+                assert!(t0.elapsed() < Duration::from_secs(30), "{what} did not reach the file");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let scan = Scan { gen: 1, finished: SystemTime::UNIX_EPOCH, root: "x".into(), folders_not_read: 0 };
+        ui.work_out(1, Some(scan), || vec![group(GroupKind::LargeUntouched, vec![cand("a", 1, Level::CheckFirst), cand("b", 2, Level::CheckFirst)])]);
+        until("the groups", &|s| s.rows.len() == 2 && s.categories[3].state == State::NotCompared);
+        ui.dupes.start(Arc::new(Tree::default()), Arc::new(Rules::default()), 1, ui.recorder.clone());
+        until("the duplicates", &|s| s.rows.len() == 2 && s.categories[3].state == State::WorkedOut);
+        ui.after_delete(&Report { deleted: vec![Target { path: "a".into(), size: 1, is_dir: false, node: None, file: None }], ..Default::default() });
+        until("the removal", &|s| s.rows.len() == 1 && s.rows[0].path == "b");
     }
 
     /// What the view hands to the delete dialog: a check for every target and the guards of the

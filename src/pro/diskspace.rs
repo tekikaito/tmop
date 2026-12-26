@@ -587,6 +587,8 @@ pub struct ScanProgress {
     pub elapsed: Duration,
     pub cancelled: bool,
     pub finished: bool,
+    /// When it finished; `None` while it runs and when it was stopped.
+    pub finished_at: Option<std::time::SystemTime>,
     pub method: ScanMethod,
     /// Why the MFT reader was tried and not used.
     pub fell_back: Option<String>,
@@ -700,6 +702,7 @@ impl<'a> Publisher<'a> {
             p.running = false;
             p.cancelled = cancelled;
             p.finished = !cancelled;
+            p.finished_at = (!cancelled).then(std::time::SystemTime::now);
             p.method = method;
             p.current = root;
         });
@@ -830,6 +833,17 @@ pub fn squarify(sizes: &[f64], x: f32, y: f32, w: f32, h: f32) -> Vec<(f32, f32,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A finished scan has the time it finished (rule 115 writes it down); a stopped one has none.
+    #[test]
+    fn only_a_finished_scan_has_a_finish_time() {
+        for cancelled in [false, true] {
+            let shared = Mutex::new(ScanShared::default());
+            Publisher::new(&shared, Path::new("x")).finish(None, cancelled, ScanMethod::default());
+            let p = shared.into_inner().unwrap().progress;
+            assert_eq!((p.finished, p.finished_at.is_some()), (!cancelled, !cancelled));
+        }
+    }
 
     #[test]
     fn treemap_covers_area() {

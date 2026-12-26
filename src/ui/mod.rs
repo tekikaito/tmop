@@ -837,7 +837,7 @@ impl App {
             recorder: Recorder::default(),
             bench: Bench::default(),
             bench_ui: bench_page::BenchUi { table: table::TableState::sorted_by(0, true), ..Default::default() },
-            pro: pro_pages::ProState::default(),
+            pro: pro_pages::ProState { cand: disk_candidates::CandidatesUi { recorder: crate::pro::candidates::saved::Recorder::new(crate::pro::candidates::saved::default_path()), ..Default::default() }, ..Default::default() },
             icons: icons::IconCache::new(&cc.egui_ctx),
             proc: processes::ProcState::default(),
             replace,

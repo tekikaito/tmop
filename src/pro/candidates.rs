@@ -64,12 +64,13 @@ pub mod dupes;
 pub mod keep;
 pub mod live;
 pub mod names;
+pub mod saved;
 
 use super::diskdelete::{norm_path, ItemMeta, Rules, SystemPaths, Target, Verdict};
 use super::diskspace::{ext_of, Tree, F_REPARSE, NO_PARENT};
 use area::{broad_folder, Picker};
 use keep::{document_like, keep_worthy_dir, keep_worthy_file, wireguard_parts, KEEP_DOCS};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -91,7 +92,7 @@ pub const LARGE_LIMIT: usize = 500;
 // ---------------------------------------------------------------- levels (rules 73, 74)
 
 /// How sure TMOP is about removing a candidate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
     /// TMOP knows what it is and that nothing needs it.
@@ -103,6 +104,18 @@ pub enum Level {
 }
 
 impl Level {
+    /// In the order of the variants.
+    pub const ALL: [Level; 3] = [Level::SafeToRemove, Level::CheckFirst, Level::YourDecision];
+
+    /// Its name for a tool, as it is written in JSON.
+    pub fn id(self) -> &'static str {
+        match self {
+            Level::SafeToRemove => "safe_to_remove",
+            Level::CheckFirst => "check_first",
+            Level::YourDecision => "your_decision",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Level::SafeToRemove => "Safe to remove",
@@ -147,17 +160,20 @@ pub fn capped(proposed: Level, verdict: &Verdict) -> Option<Level> {
     }
 }
 
+/// What stands between a reason and the classifier's warnings.
+const WARNS: &str = ". The delete check warns: ";
+
 /// The rule's reason with the classifier's warnings added ("...; the delete check warns: ...").
 pub fn with_warnings(reason: &str, verdict: &Verdict) -> String {
     match verdict {
-        Verdict::Warn(w) if !w.is_empty() => format!("{reason}. The delete check warns: {}", w.join("; ")),
+        Verdict::Warn(w) if !w.is_empty() => format!("{reason}{WARNS}{}", w.join("; ")),
         _ => reason.to_string(),
     }
 }
 
 // ---------------------------------------------------------------- groups
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GroupKind {
     Leftovers,
@@ -168,6 +184,16 @@ pub enum GroupKind {
 
 impl GroupKind {
     pub const ALL: [GroupKind; 4] = [GroupKind::Leftovers, GroupKind::OldInstallers, GroupKind::LargeUntouched, GroupKind::Duplicates];
+
+    /// Its name for a tool, as it is written in JSON.
+    pub fn id(self) -> &'static str {
+        match self {
+            GroupKind::Leftovers => "leftovers",
+            GroupKind::OldInstallers => "old_installers",
+            GroupKind::LargeUntouched => "large_untouched",
+            GroupKind::Duplicates => "duplicates",
+        }
+    }
 
     pub fn title(self) -> &'static str {
         match self {
@@ -209,6 +235,11 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    /// The delete classifier warned about it ([`with_warnings`]).
+    pub fn warned(&self) -> bool {
+        self.reason.contains(WARNS)
+    }
+
     pub fn target(&self) -> Target {
         Target { path: self.path.clone(), size: self.size, is_dir: self.is_dir, node: self.node, file: self.file }
     }
