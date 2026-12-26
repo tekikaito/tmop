@@ -255,8 +255,10 @@ jobs:
       # The full suite, including the docker_* integration tests against the runner's engine.
       # The TMOP_TEST_REQUIRE_* variables turn a missing precondition into a failure instead of a
       # skip (src/testenv.rs); TMOP_TEST_REPORT collects what ran for the summary at the end.
+      # TMOP_DOCKER_TESTS=1 switches the docker_* tests on; without it they skip (#349).
       - name: Test
         env:
+          TMOP_DOCKER_TESTS: '1'
           TMOP_TEST_REQUIRE_DOCKER: '1'
           TMOP_TEST_REQUIRE_X11: '1'
           TMOP_TEST_REQUIRE_SHM: '1'
