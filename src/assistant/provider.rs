@@ -260,6 +260,10 @@ pub enum NetError {
     TooLarge,
     /// The connection ended before the response did.
     Interrupted,
+    /// What came back is not HTTP.
+    NotHttp,
+    /// On Linux and macOS the program `curl` does the request, and it is missing or too old.
+    NoCurl,
 }
 
 impl fmt::Display for NetError {
@@ -270,6 +274,8 @@ impl fmt::Display for NetError {
             NetError::TimedOut => "The model did not answer in time",
             NetError::TooLarge => TOO_LARGE,
             NetError::Interrupted => "The connection ended before the answer was complete",
+            NetError::NotHttp => "What is at the model's address does not answer in HTTP",
+            NetError::NoCurl => "TMOP needs the program curl (7.63 or newer) to ask a model, and could not use it",
         })
     }
 }

@@ -51,6 +51,11 @@ pub const RESTART_MANAGER: Group = Group { name: "restart-manager", require: "TM
 /// A user name and a computer name that can be read (`tests/mcp.rs`).
 pub const IDENTITY: Group = Group { name: "identity", require: "TMOP_TEST_REQUIRE_IDENTITY" };
 
+/// The program `curl`, which sends the assistant's requests on Linux and macOS (`src/assistant/net/`).
+pub const CURL: Group = Group { name: "curl", require: "TMOP_TEST_REQUIRE_CURL" };
+/// `::1` can be listened on.
+pub const IPV6: Group = Group { name: "ipv6", require: "TMOP_TEST_REQUIRE_IPV6" };
+
 /// The name of the running test: libtest names each test's thread after it.
 fn test_name() -> String {
     std::thread::current().name().unwrap_or("?").to_string()

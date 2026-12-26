@@ -39,6 +39,8 @@
   | launchd | `TMOP_TEST_REQUIRE_LAUNCHD` | macOS |
   | windows-service | `TMOP_TEST_REQUIRE_WINDOWS_SERVICE` | Windows x86_64 |
   | restart-manager | `TMOP_TEST_REQUIRE_RESTART_MANAGER` | Windows x86_64 |
+  | curl (the program, for `src/assistant/net/`; Linux and macOS) | `TMOP_TEST_REQUIRE_CURL` | Linux x86_64 (Test), Linux aarch64, macOS |
+  | ipv6 (`::1` can be listened on) | `TMOP_TEST_REQUIRE_IPV6` | nowhere; a skip shows in the log |
   | identity (a readable user and computer name) | `TMOP_TEST_REQUIRE_IDENTITY` | nowhere; a skip shows in the log |
 
   The Docker suites skip on Windows and macOS: the Windows runner's engine runs Windows
@@ -1070,9 +1072,9 @@ cargo test --locked --test mcp
 
 ## Assistant (#342)
 
-`src/assistant/` is the pure part of an assistant inside TMOP: the request to a model, the reading of its
-response and the check of its answer. Nothing in the window or on the command line reaches it yet, and nothing
-in it can send: the network is the trait `Transport`, which only the tests implement. `ScriptedTransport` in
+`src/assistant/` is the base of an assistant inside TMOP: the request to a model, the reading of its
+response, the check of its answer and, in `src/assistant/net/`, the network. Nothing in the window or on the
+command line reaches it yet. The network is behind the trait `Transport`. For the pure part `ScriptedTransport` in
 `src/assistant/tests.rs` gives queued responses and records every request, so no test uses the network. The
 rules are written out at the top of `src/assistant/mod.rs`.
 
@@ -1120,6 +1122,37 @@ The properties in `src/assistant/props.rs` check rules 120 to 131 with generated
 ```sh
 cargo test --locked --lib -- assistant::
 ```
+
+### The network (`src/assistant/net/`)
+
+Windows uses WinHTTP, Linux and macOS the program `curl`. Each test starts its own server on `127.0.0.1`
+(one on `::1`) with a port the system chooses and an answer written by hand; no test sends anything elsewhere.
+The same tests run on every system against that system's code. What decides them is an event at the
+server or the kind of error, not a measured time.
+
+- **Rule 140, a request goes out as it is.** Method, address, headers and body arrive unchanged (all byte
+  values, up to 256 KB and once 1.2 MB). Only `Host`, `Content-Length` and WinHTTP's `Connection` are added: no
+  `User-Agent` or `Accept`, since the preview does not show them.
+- **Rule 141, one request, one server.** No redirect is followed (301, 302, 303, 307, 308: a second server is not
+  even connected to), no demand for a sign-in answered, no cookie kept.
+- **Rule 142, a request to this PC uses no proxy.** `127.0.0.0/8`, `::1` and `localhost`. On Windows a test
+  checks the choice of WinHTTP's access type only, as it cannot change the proxy settings; on Linux and
+  macOS a test gives curl a proxy of its own.
+- **Rule 143, the key is only in the request.** Not in an error, and not on a command line or in an
+  environment: on Linux a test reads `/proc` while curl runs and the server holds back its answer. On macOS this
+  rests on the fixed command line `curl -q -K -`.
+- **Rule 144, a cancel ends a request at any point:** before the start, while waiting, in the middle of an
+  answer, and while bytes come without a pause. The server sees the connection close.
+- **Rule 145, the total time always holds**, also with a byte every 20 ms. The limit for the connection ends a
+  TLS greeting nobody answers, and does not end a slow answer.
+- **Rule 146, at most 2 MB:** exactly the limit is an answer, one byte more and an endless body are the error.
+- **Rule 147, a whole answer or a fixed error.** Any status with its body is an answer. A connection that closes
+  before the announced length or the last chunk is an error, never a shorter body.
+- **Rule 148, what cannot be written as it is goes nowhere:** line breaks, a name or `#` in the address, `..` in
+  its path, `127.1` and other disguises of this PC. The server sees no byte.
+- **Rule 149, curl is under control.** The config file is read back by the rules of curl's own parser. No
+  `.curlrc` counts. A curl that is missing or older than 7.63 is an error of its own (tested with scripts in
+  its place), and one that is ended early is killed with all it started, and reaped.
 
 ## Measuring coverage
 

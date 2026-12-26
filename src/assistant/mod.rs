@@ -1,8 +1,8 @@
-//! The assistant inside TMOP (#342), first part: pure code only. It builds the request to a model
-//! the person chose, reads the answer, and checks the answer before anything of it may be shown.
+//! The assistant inside TMOP (#342). It builds the request to a model the person chose, reads the
+//! answer, and checks the answer before anything of it may be shown. All of that is pure code; the
+//! network is behind the trait [`provider::Transport`], and [`net`] is the only thing that sends.
 //!
-//! Nothing here is reachable from the window or the command line yet, and nothing here can send: the
-//! network is behind the trait [`provider::Transport`], which only the tests implement.
+//! Nothing here is reachable from the window or the command line yet, and nothing calls [`net`].
 //!
 //! - [`provider`]: the shapes every provider shares, the key ([`provider::Secret`]) and the traits.
 //! - [`openai`]: the first adapter, the chat interface that OpenAI, Ollama, LM Studio and
@@ -10,6 +10,7 @@
 //! - [`request`]: the request for one of the two tasks, from the results of [`crate::tools`].
 //! - [`answer`]: what of an answer may be shown.
 //! - [`amount`]: whether a text holds a number with a unit.
+//! - [`net`]: the network, through WinHTTP or the program `curl`.
 //!
 //! The rules (continuing the numbered list in TESTING.md):
 //!
@@ -53,10 +54,29 @@
 //!   taken out, lengths and counts are bounded. An answer that is not the JSON asked for is "no
 //!   checkable answer", and nothing of it is kept.
 //!
+//! The network:
+//!
+//! - **Rule 140, a request goes out as it is.** Method, address, headers and body arrive unchanged, and
+//!   nothing is added but `Host`, `Content-Length` and WinHTTP's `Connection`.
+//! - **Rule 141, one request, one server.** No redirect is followed, no sign-in answered, no cookie kept.
+//! - **Rule 142, a request to this PC uses no proxy** and starts no search for one.
+//! - **Rule 143, the key is only in the request.** It is in no error, command line, environment or file.
+//! - **Rule 144, a cancel ends a request at any point**, and closes the connection.
+//! - **Rule 145, the total time always holds**, also when bytes keep coming. Until the connection stands
+//!   there is a limit of its own ([`net::CONNECT_TIMEOUT`]).
+//! - **Rule 146, no more than [`provider::MAX_RESPONSE_BYTES`] is kept**; a longer answer is an error.
+//! - **Rule 147, a whole answer or a fixed error.** Any status is an answer. One that ends too early is
+//!   none, and a part of a body is never returned.
+//! - **Rule 148, what cannot be written as it is goes nowhere:** a line break in a header, a name in the
+//!   address, an address of this PC in a disguise (`127.1`).
+//! - **Rule 149, curl is under control.** Its command line is fixed, no `.curlrc` is read, a curl that is
+//!   missing or too old is an error of its own, and it is killed and reaped when its request ends early.
+//!
 //! The tool loop is not here yet. [`provider::Message`] and [`provider::ToolSpec`] have what it needs.
 
 pub mod amount;
 pub mod answer;
+pub mod net;
 pub mod openai;
 pub mod provider;
 pub mod request;
