@@ -21,7 +21,9 @@ const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
 
 /// Width of the section list, and the sections it lists (in page order).
 const NAV_W: f32 = 180.0;
-const SECTIONS: [&str; 10] = ["Appearance", "Graphs", "General", "Alerts", "Window management", "Other options", TRAY, TASK_MANAGER, "Skins and files", "About"];
+const SECTIONS: [&str; 11] = ["Appearance", "Graphs", "General", "Alerts", "Window management", "Other options", TRAY, TASK_MANAGER, HISTORY, "Skins and files", "About"];
+/// The history on disk (#338).
+const HISTORY: &str = "History";
 /// The sections only Windows has (see [`shown_sections`]).
 const TRAY: &str = "Notification area";
 const TASK_MANAGER: &str = "Task Manager";
@@ -601,6 +603,104 @@ fn alerts_rows(ui: &mut egui::Ui, pal: &Palette, a: &mut settings::Alerts, therm
     changed
 }
 
+/// The choices of `history.keepDays`.
+const HISTORY_DAYS: [u32; 6] = [1, 3, 7, 14, 30, 90];
+
+/// What the History card asks the App to do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HistoryActions {
+    /// A setting changed (save the settings).
+    changed: bool,
+    /// The switch was flipped by the user: on (`Some(true)`) or off.
+    switched: Option<bool>,
+    /// Delete history was confirmed.
+    delete: bool,
+}
+
+/// The History card (#338): the switch, the days to keep, what it takes on disk and where, and
+/// "Delete history" with a confirm step.
+fn history_rows(ui: &mut egui::Ui, pal: &Palette, h: &mut settings::History, status: &crate::history::Status) -> HistoryActions {
+    let mut out = HistoryActions::default();
+    let hint = "One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. Nothing is sent. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.";
+    if toggle_row_hint(ui, pal, &mut h.enabled, "Keep a history of readings", hint) {
+        out.changed = true;
+        out.switched = Some(h.enabled);
+    }
+    row(ui, pal, "Days to keep", |ui| {
+        // The days in use, which a file edited by hand can differ from.
+        let kept = crate::history::Config::from_settings(h).keep_days;
+        egui::ComboBox::from_id_salt("history-days").width(200.0).selected_text(theme::button_text(days_label(kept))).show_ui(ui, |ui| {
+            for d in HISTORY_DAYS {
+                if ui.selectable_label(kept == d, theme::button_text(days_label(d))).clicked() && h.keep_days != d {
+                    h.keep_days = d;
+                    out.changed = true;
+                }
+            }
+        });
+    });
+    let confirm_id = egui::Id::unique("history-delete-confirm");
+    let confirming = ui.data_mut(|d| d.get_temp::<bool>(confirm_id)).unwrap_or(false);
+    row(ui, pal, &history_line(status), |ui| {
+        if !confirming && Button::new("Delete history").size(ButtonSize::Medium).show(ui, pal).clicked() {
+            ui.data_mut(|d| d.insert_temp(confirm_id, true));
+        }
+    });
+    if confirming {
+        let mut answer = None;
+        row(ui, pal, "Delete the whole history?", |ui| {
+            if small_button(ui, pal, "Cancel").clicked() {
+                answer = Some(false);
+            }
+            if Button::danger("Delete").size(ButtonSize::Small).show(ui, pal).clicked() {
+                answer = Some(true);
+            }
+        });
+        if let Some(yes) = answer {
+            ui.data_mut(|d| d.insert_temp(confirm_id, false));
+            out.delete = yes;
+        }
+    }
+    ui.add_space(6.0);
+    note(ui, pal, &format!("History folder: {}", status.dir.display()));
+    ui.add_space(8.0);
+    out
+}
+
+/// The History card on `history`: draws it and does what was clicked. Returns whether a setting
+/// changed.
+fn history_card(ui: &mut egui::Ui, pal: &Palette, h: &mut settings::History, history: &crate::history::Handle) -> bool {
+    let a = history_rows(ui, pal, h, &history.status());
+    if let Some(on) = a.switched {
+        history.user_switched(on);
+    }
+    if a.delete {
+        history.delete();
+    }
+    a.changed
+}
+
+/// "1 day", "14 days".
+fn days_label(d: u32) -> String {
+    widgets::counted(u64::from(d), "day", "days")
+}
+
+/// The line beside "Delete history": the size on disk, who writes, and what went wrong.
+fn history_line(status: &crate::history::Status) -> String {
+    use crate::history::store::Writing;
+    let size = crate::process::format_bytes(status.bytes as f64);
+    let line = match &status.writing {
+        Writing::Starting | Writing::Writing if status.size_limited => format!("On disk: {size} \u{b7} the size limit, not the days, decides what is kept"),
+        Writing::Starting | Writing::Writing => format!("On disk: {size}"),
+        Writing::Off => format!("On disk: {size} \u{b7} off, no new lines"),
+        Writing::OtherTmop => format!("On disk: {size} \u{b7} another TMOP writes it"),
+        Writing::Failed(e) => format!("On disk: {size} \u{b7} not written: {e}"),
+    };
+    match &status.problem {
+        Some(p) => format!("{line} \u{b7} {p}"),
+        None => line,
+    }
+}
+
 /// A row with an on/off switch at the right.
 pub(super) fn toggle_row(ui: &mut egui::Ui, pal: &Palette, on: &mut bool, label: &str) -> bool {
     toggle_row_hint(ui, pal, on, label, "")
@@ -887,7 +987,8 @@ impl App {
                         if caps.taskmgr_replace {
                             section(ui, &pal, &mut sections, TASK_MANAGER, |ui| self.replace_section(ui, &pal));
                         }
-                        section(ui, &pal, &mut sections, SECTIONS[8], |ui| {
+                        section(ui, &pal, &mut sections, HISTORY, |ui| changed |= history_card(ui, &pal, &mut self.settings.history, &self.history));
+                        section(ui, &pal, &mut sections, SECTIONS[9], |ui| {
                             ui.add_space(2.0);
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
@@ -1097,6 +1198,139 @@ fn title_case(s: &str) -> String {
 mod tests {
     use super::*;
 
+    /// The line beside "Delete history" (#338): the size on disk always, and why nothing is
+    /// written where nothing is.
+    #[test]
+    fn the_history_line_says_size_and_writer() {
+        use crate::history::store::Writing;
+        let st = |writing| crate::history::Status { writing, bytes: 1536, dir: PathBuf::new(), rows_written: 0, rows_dropped: 0, problem: None, size_limited: false };
+        let size = crate::process::format_bytes(1536.0);
+        assert_eq!(history_line(&st(Writing::Writing)), format!("On disk: {size}"));
+        assert_eq!(history_line(&st(Writing::Starting)), format!("On disk: {size}"));
+        assert!(history_line(&st(Writing::Off)).ends_with("off, no new lines"));
+        let limited = crate::history::Status { size_limited: true, ..st(Writing::Writing) };
+        assert!(history_line(&limited).ends_with("the size limit, not the days, decides what is kept"));
+        assert!(history_line(&st(Writing::OtherTmop)).ends_with("another TMOP writes it"));
+        assert!(history_line(&st(Writing::Failed("disk full".into()))).ends_with("not written: disk full"));
+        let unsaved = crate::history::Status { problem: Some("switching off could not be saved".into()), ..st(Writing::Off) };
+        assert!(history_line(&unsaved).ends_with("off, no new lines \u{b7} switching off could not be saved"));
+        assert_eq!(days_label(1), "1 day");
+        assert_eq!(days_label(14), "14 days");
+    }
+
+    /// A click on the History card's switch reaches the history itself (#338): off leaves the
+    /// marker file, on removes it. The card shows the days in use, not a stored value out of range.
+    #[test]
+    fn the_history_switch_reaches_the_history() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("tmop-history-card-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let history = crate::history::Handle::start_in(dir.clone(), crate::history::Config::default(), Duration::from_millis(20));
+        let ctx = egui::Context::default();
+        theme::DARK.apply(&ctx);
+        theme::install_fonts(&ctx, None);
+        let frame = |h: &mut settings::History, events: Vec<egui::Event>| {
+            let mut changed = false;
+            let mut out = ctx.run_ui(egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0))), ..Default::default() }, |root| {
+                egui::CentralPanel::default().show(root, |ui| changed = history_card(ui, &theme::DARK, h, &history));
+            });
+            out.textures_delta.clear();
+            let mut found = Vec::new();
+            out.shapes.iter().for_each(|c| texts(&c.shape, &mut found));
+            (changed, found)
+        };
+        for (stored, shown) in [(365, "90 days"), (0, "1 day"), (14, "14 days")] {
+            let (changed, found) = frame(&mut settings::History { enabled: true, keep_days: stored }, Vec::new());
+            assert!(!changed && found.iter().any(|(t, _)| t == shown), "{stored}: {found:?}");
+        }
+        let mut h = settings::History::default();
+        let (_, found) = frame(&mut h, Vec::new());
+        let label = found.iter().find(|(t, _)| t == "Keep a history of readings").expect("the switch's row").1;
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        for on in [false, true] {
+            // The switch is at the right end of the row, somewhere below the label's top.
+            for dy in (0..80).step_by(8) {
+                let pos = pos2(875.0, label.y + dy as f32);
+                frame(&mut h, vec![egui::Event::PointerMoved(pos)]);
+                frame(&mut h, vec![press(pos, true)]);
+                if frame(&mut h, vec![press(pos, false)]).0 {
+                    break;
+                }
+            }
+            assert_eq!(h.enabled, on, "the switch was clicked");
+            let until = Instant::now() + Duration::from_secs(60);
+            while crate::history::store::off_marked(&dir) == on {
+                assert!(Instant::now() < until, "the marker does not follow the switch (on: {on})");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(history.off_marked(), !on);
+        }
+        history.stop_and_wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Delete history needs a second click (#338): a click on "Delete history" only asks, the
+    /// answer "Delete" deletes, "Cancel" does not.
+    #[test]
+    fn delete_history_asks_first() {
+        use crate::history::store::Writing;
+        fn find(shape: &egui::Shape, text: &str, out: &mut Option<egui::Pos2>) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().eq_ignore_ascii_case(text) => *out = Some(t.pos + t.galley.rect.center().to_vec2()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| find(s, text, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        theme::DARK.apply(&ctx);
+        theme::install_fonts(&ctx, None);
+        let status = crate::history::Status { writing: Writing::Writing, bytes: 0, dir: PathBuf::new(), rows_written: 0, rows_dropped: 0, problem: None, size_limited: false };
+        let mut h = settings::History::default();
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut got = HistoryActions::default();
+            let mut out = ctx.run_ui(egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0))), ..Default::default() }, |root| {
+                egui::CentralPanel::default().show(root, |ui| got = history_rows(ui, &theme::DARK, &mut h, &status));
+            });
+            out.textures_delta.clear();
+            (got, out.shapes)
+        };
+        let at = |shapes: &[egui::epaint::ClippedShape], text: &str| {
+            let mut p = None;
+            shapes.iter().for_each(|c| find(&c.shape, text, &mut p));
+            p
+        };
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        macro_rules! click {
+            ($pos:expr) => {{
+                let pos: egui::Pos2 = $pos;
+                frame(vec![egui::Event::PointerMoved(pos)]);
+                frame(vec![press(pos, true)]);
+                frame(vec![press(pos, false)]).0
+            }};
+        }
+        let (_, shapes) = frame(Vec::new());
+        let button = at(&shapes, "Delete history").expect("the button is drawn");
+        assert_eq!(at(&shapes, "Delete the whole history?"), None);
+        assert!(!click!(button).delete, "the first click only asks");
+        let (got, shapes) = frame(Vec::new());
+        assert!(!got.delete);
+        assert!(at(&shapes, "Delete the whole history?").is_some(), "the question is shown");
+        let cancel = at(&shapes, "Cancel").expect("Cancel");
+        assert!(!click!(cancel).delete, "Cancel deletes nothing");
+        let (_, shapes) = frame(Vec::new());
+        assert_eq!(at(&shapes, "Delete the whole history?"), None, "the question is gone");
+        click!(at(&shapes, "Delete history").unwrap());
+        let (_, shapes) = frame(Vec::new());
+        let yes = at(&shapes, "Delete").expect("the Delete answer");
+        assert!(click!(yes).delete, "the answer deletes");
+    }
+
     /// The notification area and Task Manager sections are Windows-only; the others stay in
     /// page order.
     #[test]
@@ -1206,7 +1440,8 @@ mod tests {
         let w = Caps::WINDOWS;
         assert_eq!(section_index("graphs", &w), Some(1));
         assert_eq!(section_index("alerts", &w), Some(3));
-        assert_eq!(section_index(" About ", &w), Some(9));
+        assert_eq!(section_index(" About ", &w), Some(10));
+        assert_eq!(section_index("history", &w), Some(8));
         assert_eq!(section_index("nope", &w), None);
         // The Windows-only sections take a spelling without spaces for --settings-section=.
         assert_eq!(section_index("notification-area", &w), Some(6));
@@ -1215,8 +1450,9 @@ mod tests {
         // The index counts the cards this OS shows, so a later section is found where it is drawn.
         let linux = Caps::LINUX;
         assert_eq!(section_index("notification-area", &linux), None);
-        assert_eq!(section_index("skins-and-files", &linux), Some(6));
-        assert_eq!(section_index("about", &linux), Some(7));
+        assert_eq!(section_index("history", &linux), Some(6));
+        assert_eq!(section_index("skins-and-files", &linux), Some(7));
+        assert_eq!(section_index("about", &linux), Some(8));
     }
 
     /// The accent swatches lay out and change nothing until clicked; the active entry follows the

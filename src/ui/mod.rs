@@ -573,6 +573,8 @@ pub struct App {
     pub sampler: Sampler,
     /// What the alerts on the sampler thread read; kept current from the settings every frame.
     alert_cfg: std::sync::Arc<std::sync::Mutex<crate::alerts::Config>>,
+    /// The history on disk (#338): fed on the sampler thread, written on its own thread.
+    pub history: crate::history::Handle,
     pub page: Page,
     pub device: Device,
     pub popout_open: bool,
@@ -715,11 +717,15 @@ impl App {
         csv::set_owner(&ctx, main_hwnd(cc));
         let alert_cfg = std::sync::Arc::new(std::sync::Mutex::new(crate::alerts::Config::from_settings(&settings.alerts, settings.fahrenheit())));
         let alerts_hook = crate::alerts::hook(alert_cfg.clone());
+        let mut settings = settings;
+        let history = crate::history::Handle::start(&mut settings.history);
+        let history_hook = history.hook();
         let start_interval = crate::lowpower::interval(settings.update_speed().interval(), settings.general.low_power, false);
         let battery_ctx = cc.egui_ctx.clone();
         let battery = crate::lowpower::BatteryWatch::start(crate::pro::power::source, move || battery_ctx.request_repaint());
         let sampler = Sampler::start(start_interval, history_capacity(settings.graphs.history_multiplier), move |snap, rows| {
             alerts_hook(snap, rows);
+            history_hook(snap, rows);
             ctx.request_repaint();
         });
         let catalog = skin::scan(&skin::default_skin_dirs());
@@ -780,6 +786,7 @@ impl App {
             palette_ui: settings_page::PaletteUi::new(main_hwnd(cc)),
             sampler,
             alert_cfg,
+            history,
             page,
             device,
             popout_open: popout_only || settings_popout_on,
@@ -1737,6 +1744,8 @@ impl App {
                 *shared = cfg;
             }
         }
+        // Another TMOP may have switched the history off: the switch here follows.
+        self.settings_dirty |= self.history.sync(&mut self.settings.history);
         // Sampled at once, so that switching off closes the device even while updates are paused.
         if crate::metrics::pawnio::set_enabled(self.caps.pawnio && self.settings.general.pawnio_cpu_temperature) {
             self.sampler.refresh();

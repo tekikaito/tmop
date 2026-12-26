@@ -7,6 +7,7 @@ pub mod dump;
 pub mod engine;
 pub mod findings;
 pub mod fonts;
+pub mod history;
 pub mod icon;
 pub mod launch;
 pub mod lowpower;
