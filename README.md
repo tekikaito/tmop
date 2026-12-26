@@ -413,7 +413,7 @@ servers:
   `--privacy=paths`
 
 Many assistants keep that list in a JSON file with entries like the one below. The name of the file
-and of its fields differ, so look in your assistant's own help. The first four tools below were tried
+and of its fields differ, so look in your assistant's own help. The tools below were tried
 with Claude Code on Windows; no other assistant has been tried yet.
 
 ```json
