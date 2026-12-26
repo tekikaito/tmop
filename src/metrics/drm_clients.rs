@@ -410,8 +410,7 @@ drm-engine-video-enhance:   0 ns
     /// client, another user's process and kernel threads.
     #[test]
     fn reads_a_fake_proc_and_sys_tree() {
-        let root = std::env::temp_dir().join(format!("tmop-drm-clients-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = crate::testenv::TempDir::new("drm-clients");
         let drm = root.join("sys/class/drm");
         card(&root, "0000:00:02.0", "i915", &[("vendor", "0x8086\n"), ("device", "0x46a6\n"), ("boot_vga", "1\n"), ("power/runtime_status", "active\n"), ("power/control", "auto\n")], &["card0", "renderD128"]);
         write(&drm.join("card0/gt_act_freq_mhz"), "1300\n");
@@ -435,7 +434,7 @@ drm-engine-video-enhance:   0 ns
         let root_user = crate::platform::is_elevated();
 
         let t0 = Instant::now();
-        let mut g = DrmClients::new(&root);
+        let mut g = DrmClients::new(root.path());
         let r = g.read(t0);
         assert_eq!(g.devices.iter().map(|d| (d.id.as_str(), d.driver.as_str())).collect::<Vec<_>>(), [("card0", "i915"), ("card1", "amdgpu")], "radeon prints no fdinfo");
         assert_eq!(r.devs.len(), 1, "only the Intel card has its figures from here: {:?}", r.devs);
@@ -509,21 +508,19 @@ drm-engine-video-enhance:   0 ns
         for pid in [200, 2, 300] {
             let _ = fs::set_permissions(root.join(format!("proc/{pid}/fd")), fs::Permissions::from_mode(0o755));
         }
-        let _ = fs::remove_dir_all(&root);
     }
 
     /// A machine with only an AMD GPU: its clients count for the Processes column, the device
     /// figures stay sysfs's, and an unreadable process brings no note.
     #[test]
     fn an_amd_only_machine_fills_the_column_without_a_note() {
-        let root = std::env::temp_dir().join(format!("tmop-drm-amd-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = crate::testenv::TempDir::new("drm-amd");
         card(&root, "0000:03:00.0", "amdgpu", &[("vendor", "0x1002\n"), ("boot_vga", "1\n")], &["card0", "renderD128"]);
         process(&root, 10, 1, &[("3", "/dev/dri/renderD128", Some(&amdgpu(1, 0, 0)))]);
         process(&root, 20, 1, &[]);
         deny(&root, 20);
         let t0 = Instant::now();
-        let mut g = DrmClients::new(&root);
+        let mut g = DrmClients::new(root.path());
         g.read(t0);
         write(&root.join("proc/10/fdinfo/3"), &amdgpu(1, 250_000_000, 0));
         let r = g.read(t0 + Duration::from_millis(500));
@@ -531,7 +528,6 @@ drm-engine-video-enhance:   0 ns
         assert_eq!(r.by_pid.get(&10).map(|v| v.round()), Some(50.0));
         assert_eq!(note(&r.devs), None);
         let _ = fs::set_permissions(root.join("proc/20/fd"), fs::Permissions::from_mode(0o755));
-        let _ = fs::remove_dir_all(&root);
     }
 
     /// An Intel GPU that may power down (#243, rule 44), as amdgpu and NVIDIA ones: read seldom
@@ -539,13 +535,12 @@ drm-engine-video-enhance:   0 ns
     /// is asleep, with its name and no figure, never an idle 0 %.
     #[test]
     fn an_intel_gpu_held_or_asleep_is_marked() {
-        let root = std::env::temp_dir().join(format!("tmop-drm-sleep-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = crate::testenv::TempDir::new("drm-sleep");
         card(&root, "0000:00:02.0", "i915", &[("vendor", "0x8086\n"), ("device", "0x46a6\n"), ("boot_vga", "0\n"), ("power/runtime_status", "active\n"), ("power/control", "auto\n")], &["card0", "renderD128"]);
         write(&root.join("usr/share/hwdata/pci.ids"), "8086  Intel Corporation\n\t46a6  Alder Lake-P GT2 [Iris Xe Graphics]\n");
         process(&root, 10, 1, &[("3", "/dev/dri/renderD128", Some(I915))]);
         let t0 = Instant::now();
-        let mut g = DrmClients::new(&root);
+        let mut g = DrmClients::new(root.path());
         let r = g.read(t0);
         assert_eq!(r.devs[0].read, super::super::GpuRead::Now);
         assert!(!r.devs[0].engines.is_empty());
@@ -559,19 +554,16 @@ drm-engine-video-enhance:   0 ns
         assert_eq!((d.id.as_str(), d.name.as_str(), d.read), ("card0", "Intel Alder Lake-P GT2 [Iris Xe Graphics]", super::super::GpuRead::Asleep));
         assert!(d.engines.is_empty() && d.clock_mhz.is_none() && d.shared_used.is_none(), "{d:?}");
         assert_eq!(procfs::fold_gpus(&r.devs).adapters[0].utilization_pct, None, "no reading, not 0 %");
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn no_supported_device_reads_nothing_in_proc() {
-        let root = std::env::temp_dir().join(format!("tmop-drm-none-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = crate::testenv::TempDir::new("drm-none");
         card(&root, "0000:04:00.0", "radeon", &[("vendor", "0x1002\n")], &["card0"]);
         process(&root, 10, 1, &[("3", "/dev/dri/renderD128", Some(I915))]);
-        let mut g = DrmClients::new(&root);
+        let mut g = DrmClients::new(root.path());
         assert_eq!(g.read(Instant::now()), Reading::default());
         assert!(g.pids.is_empty());
-        let _ = fs::remove_dir_all(&root);
     }
 
     /// The cost of the `/proc` walk on this machine's real `/proc`, as if it had a GPU at

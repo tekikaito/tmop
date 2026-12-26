@@ -1042,29 +1042,26 @@ mod tests {
         let uid = unsafe { libc::getuid() };
         let label = format!("com.tekikaito.tmop.ci-test-{}", std::process::id());
         let target = format!("gui/{uid}/{label}");
-        let dir = std::env::temp_dir().join(format!("tmop-ci-launchd-{}", std::process::id()));
+        let dir = crate::testenv::TempDir::new("ci-launchd");
         let plist = dir.join(format!("{label}.plist"));
         let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array><string>/bin/sleep</string><string>600</string></array></dict></plist>\n");
-        std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&plist, xml).unwrap();
-        /// Unloads the job and removes its file however the test ends.
-        struct Cleanup(String, std::path::PathBuf);
+        /// Unloads the job however the test ends (`dir` removes its file afterwards).
+        struct Cleanup(String);
         impl Drop for Cleanup {
             fn drop(&mut self) {
                 let r = crate::platform::run_capture_any("launchctl", &["bootout", &self.0], Duration::from_secs(20));
                 report(&format!("ci_only_launchctl_kickstart_and_kill: cleanup bootout {} -> {r:?}", self.0));
-                let _ = std::fs::remove_dir_all(&self.1);
             }
         }
         let boot = run_capture_any("launchctl", &["bootstrap", &format!("gui/{uid}"), &plist.to_string_lossy()], t);
         report(&format!("{TEST}: bootstrap gui/{uid} {} -> {boot:?}", plist.display()));
         if !matches!(boot, Ok((Some(0), _, _))) {
-            let _ = std::fs::remove_dir_all(&dir);
             crate::testenv::skipped(crate::testenv::LAUNCHD, &format!("the runner refused to load a test agent into gui/{uid}"));
             return;
         }
         crate::testenv::ran(crate::testenv::LAUNCHD);
-        let _cleanup = Cleanup(target.clone(), dir.clone());
+        let _cleanup = Cleanup(target.clone());
         let pid = || -> Option<u32> {
             let (_, out, _) = run_capture_any("launchctl", &["print", &target], t).ok()?;
             out.lines().find_map(|l| l.trim().strip_prefix("pid = ")).and_then(|p| p.trim().parse().ok())

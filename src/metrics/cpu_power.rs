@@ -323,8 +323,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn powercap_zones_from_a_sysfs_tree() {
-        let root = std::env::temp_dir().join(format!("tmop-powercap-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::testenv::TempDir::new("powercap");
         let zone = |dir: &str, files: &[(&str, &str)]| {
             let d = root.join(dir);
             std::fs::create_dir_all(&d).unwrap();
@@ -345,6 +344,5 @@ mod tests {
         let got = powercap_readings(&zones, 4.0);
         assert_eq!(got, [EnergyReading { package: 0, joules: 1.0, secs: 4.0, range: Some(262_143.328_85) }]);
         assert!(powercap_zones(&root.join("missing")).is_empty());
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

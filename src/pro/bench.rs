@@ -739,6 +739,7 @@ fn save_results(path: &Path, results: &[BenchResult]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testenv::TempDir;
 
     #[test]
     fn cycle_visits_every_slot() {
@@ -763,7 +764,8 @@ mod tests {
 
     #[test]
     fn disk_tests_are_bounded_and_clean_up() {
-        let dir = std::env::temp_dir().join(format!("tmop-bench-test-{}", std::process::id()));
+        let tmp = TempDir::new("bench-test");
+        let dir = tmp.join("bench");
         let cancel = AtomicBool::new(false);
         let path;
         {
@@ -790,7 +792,6 @@ mod tests {
             assert!(iops > 0.0 && detail.ends_with(BUFFERED_NOTE), "{detail}");
         }
         assert!(!path.exists(), "temp file must be deleted");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -810,7 +811,8 @@ mod tests {
 
     #[test]
     fn results_roundtrip() {
-        let p = std::env::temp_dir().join(format!("tmop-bench-results-{}.json", std::process::id()));
+        let tmp = TempDir::new("bench-results");
+        let p = tmp.join("results.json");
         let r = vec![
             BenchResult { test: Test::DiskRead, value: 123.5, when: "2026-01-01 00:00:00".into(), detail: "x".into(), buffered: false },
             BenchResult { test: Test::DiskWrite, value: 99.0, when: "2026-01-01 00:00:01".into(), detail: "y".into(), buffered: true },
@@ -819,6 +821,5 @@ mod tests {
         assert_eq!(load_results(&p), r);
         let text = std::fs::read_to_string(&p).unwrap();
         assert_eq!(text.matches("buffered").count(), 1, "only set flags are written: {text}");
-        let _ = std::fs::remove_file(&p);
     }
 }

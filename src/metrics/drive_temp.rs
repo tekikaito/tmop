@@ -666,8 +666,7 @@ mod tests {
     /// `hwmon` class folder, and a disk without a chip.
     #[test]
     fn hwmon_of_a_sata_disk() {
-        let root = std::env::temp_dir().join(format!("tmop-drivetemp-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::testenv::TempDir::new("drivetemp");
         let write = |p: &std::path::Path, files: &[(&str, &str)]| {
             std::fs::create_dir_all(p).unwrap();
             for (f, v) in files {
@@ -679,7 +678,7 @@ mod tests {
         write(&sda.join("device/hwmon/hwmon4"), &[("name", "drivetemp\n"), ("temp1_input", "33000\n"), ("temp1_max", "60000\n"), ("temp1_crit", "70000\n"), ("temp1_lowest", "20000\n")]);
         write(&root.join("sys/block/sdb/device/hwmon/hwmon5"), &[("name", "acpitz\n"), ("temp1_input", "40000\n")]);
         write(&root.join("sys/block/sdb/queue"), &[("rotational", "0\n")]);
-        let mut r = hwmon::SysfsReader::new(&root);
+        let mut r = hwmon::SysfsReader::new(root.path());
         assert_eq!(r.spins("sda"), Some(true));
         assert_eq!(r.spins("sdb"), Some(false));
         assert_eq!(r.spins("sdc"), None);
@@ -687,7 +686,6 @@ mod tests {
         // Another chip under the disk is not the drive's.
         assert_eq!(r.read("sdb"), None);
         assert_eq!(r.read("missing"), None);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// NVMe as the kernel lays it out: the disk's device is its controller (or, with native
@@ -697,8 +695,7 @@ mod tests {
     #[test]
     fn hwmon_of_nvme_disks() {
         use std::os::unix::fs::symlink;
-        let root = std::env::temp_dir().join(format!("tmop-nvmetemp-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::testenv::TempDir::new("nvmetemp");
         let write = |p: &std::path::Path, files: &[(&str, &str)]| {
             std::fs::create_dir_all(p).unwrap();
             for (f, v) in files {
@@ -726,7 +723,7 @@ mod tests {
             write(&b.join("queue"), &[("rotational", "0\n")]);
             symlink(dev, b.join("device")).unwrap();
         }
-        let mut r = hwmon::SysfsReader::new(&root);
+        let mut r = hwmon::SysfsReader::new(root.path());
         let c0 = DriveTemp { c: 41.85, sensors: vec![52.85], warning_c: Some(84.85), critical_c: Some(87.85), source: "hwmon nvme" };
         assert_eq!(r.read("nvme0n1"), Some(c0.clone()));
         // Two namespaces of one controller share its temperature.
@@ -734,6 +731,5 @@ mod tests {
         // 65535 K is "no threshold".
         assert_eq!(r.read("nvme1n1"), Some(DriveTemp { c: 38.0, sensors: vec![], warning_c: None, critical_c: None, source: "hwmon nvme" }));
         assert_eq!(r.read("nvme2n1").map(|t| t.c), Some(50.0));
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -1203,8 +1203,8 @@ mod tests {
 
     #[test]
     fn save_and_load_file() {
-        let dir = std::env::temp_dir().join(format!("tmop-settings-{}", std::process::id()));
-        let path = dir.join("settings.json");
+        let tmp = crate::testenv::TempDir::new("settings");
+        let path = tmp.join("config").join("settings.json");
         let mut s = Settings::default();
         s.general.update_speed = "high".into();
         s.window.process_table_hidden_columns = vec!["handles".into()];
@@ -1217,14 +1217,12 @@ mod tests {
         assert!(matches!(load.outcome, LoadOutcome::Corrupt(_)));
         assert_eq!(load.settings, Settings::default());
         assert!(!path.exists(), "corrupt file should have been set aside");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn v12_file_migrates_once_and_keeps_a_backup() {
-        let dir = std::env::temp_dir().join(format!("tmop-settings-v12-{}", std::process::id()));
+        let dir = crate::testenv::TempDir::new("settings-v12");
         let path = dir.join("settings.json");
-        std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, SAMPLE).unwrap();
         let first = Settings::load(&path);
         assert!(matches!(first.outcome, LoadOutcome::MigratedV12));
@@ -1239,14 +1237,12 @@ mod tests {
         assert!(matches!(Settings::load(&path).outcome, LoadOutcome::MigratedV12));
         assert_eq!(std::fs::read_to_string(dir.join("settings.v12.bak")).unwrap(), SAMPLE);
         assert_eq!(std::fs::read_to_string(dir.join("settings.v12.1.bak")).unwrap(), later);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn migration_without_a_backup_is_read_only() {
-        let dir = std::env::temp_dir().join(format!("tmop-settings-nobak-{}", std::process::id()));
+        let dir = crate::testenv::TempDir::new("settings-nobak");
         let path = dir.join("settings.json");
-        std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, SAMPLE).unwrap();
         for n in 0..BACKUP_SLOTS {
             let ext = if n == 0 { "v12.bak".to_string() } else { format!("v12.{n}.bak") };
@@ -1258,15 +1254,13 @@ mod tests {
         assert_eq!(load.settings.popout.skin, "com.tmog.console", "migrated values are still used");
         assert!(load.settings.save(&path).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), SAMPLE, "an original without a backup must not be touched");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn newer_version_is_read_only_and_never_overwritten() {
-        let dir = std::env::temp_dir().join(format!("tmop-settings-newer-{}", std::process::id()));
+        let dir = crate::testenv::TempDir::new("settings-newer");
         let path = dir.join("settings.json");
         let newer = r#"{"version":99,"appearance":{"theme":"dark"},"futureSection":{}}"#;
-        std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, newer).unwrap();
         let load = Settings::load(&path);
         assert!(matches!(load.outcome, LoadOutcome::Newer(99)));
@@ -1276,7 +1270,6 @@ mod tests {
         s.window.always_on_top = true;
         assert!(s.save(&path).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), newer, "a newer file must not be touched");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

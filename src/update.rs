@@ -614,9 +614,7 @@ mod tests {
 
     #[test]
     fn swap_keeps_the_old_exe_aside() {
-        let dir = std::env::temp_dir().join(format!("tmop-update-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testenv::TempDir::new("update-test");
         let exe = dir.join("TMOP.exe");
         std::fs::write(&exe, b"old").unwrap();
         std::fs::write(old_path(&exe), b"older").unwrap();
@@ -629,7 +627,6 @@ mod tests {
         // A missing download leaves the exe as it was.
         assert!(swap_in(&exe, &new).is_err());
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Asks GitHub for the newest release and installs its exe over a stand-in file.
@@ -640,9 +637,7 @@ mod tests {
     fn live_check_and_install() {
         let release = parse_release(&http_get(&latest_api(RELEASE_REPO)).unwrap(), RELEASE_REPO).unwrap();
         assert!(!is_newer(current_version(), &release.version), "this build is not newer than the latest release");
-        let dir = std::env::temp_dir().join(format!("tmop-update-live-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testenv::TempDir::new("update-live");
         let exe = dir.join("TMOP.exe");
         std::fs::write(&exe, b"stand-in").unwrap();
         let mut last = (0, 0);
@@ -650,6 +645,5 @@ mod tests {
         assert!(last.0 > 1_000_000 && last.0 == last.1, "progress reached the full size: {last:?}");
         assert_eq!(std::fs::read(old_path(&exe)).unwrap(), b"stand-in");
         assert!(std::fs::metadata(&exe).unwrap().len() == last.0 && !new_path(&exe).exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

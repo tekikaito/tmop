@@ -276,29 +276,12 @@ pub fn default_contexts() -> Vec<Context> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testenv::TempDir;
 
-    /// A fresh directory under the system temp folder, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(tag: &str) -> Self {
-            let p = std::env::temp_dir().join(format!("tmop-docker-ctx-{}-{tag}", std::process::id()));
-            let _ = fs::remove_dir_all(&p);
-            fs::create_dir_all(&p).unwrap();
-            TempDir(p)
-        }
-
-        fn write(&self, rel: &str, text: &str) {
-            let path = self.0.join(rel);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    fn write(dir: &TempDir, rel: &str, text: &str) {
+        let path = dir.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     }
 
     #[test]
@@ -328,38 +311,38 @@ mod tests {
 
     #[test]
     fn current_context_from_config_and_env() {
-        let dir = TempDir::new("current");
-        assert_eq!(current_context_with(&dir.0, None), "default", "no config.json");
-        dir.write("config.json", r#"{"auths":{},"currentContext":"work","extra":1}"#);
-        assert_eq!(current_context_with(&dir.0, None), "work");
-        assert_eq!(current_context_with(&dir.0, Some("env-ctx")), "env-ctx", "env wins");
-        assert_eq!(current_context_with(&dir.0, Some("  ")), "work", "blank env is ignored");
-        dir.write("config.json", "not json");
-        assert_eq!(current_context_with(&dir.0, None), "default", "bad config.json falls back");
+        let dir = TempDir::new("docker-ctx-current");
+        assert_eq!(current_context_with(&dir, None), "default", "no config.json");
+        write(&dir, "config.json", r#"{"auths":{},"currentContext":"work","extra":1}"#);
+        assert_eq!(current_context_with(&dir, None), "work");
+        assert_eq!(current_context_with(&dir, Some("env-ctx")), "env-ctx", "env wins");
+        assert_eq!(current_context_with(&dir, Some("  ")), "work", "blank env is ignored");
+        write(&dir, "config.json", "not json");
+        assert_eq!(current_context_with(&dir, None), "default", "bad config.json falls back");
     }
 
     #[test]
     fn lists_contexts_with_default_first_and_skips_bad_entries() {
-        let dir = TempDir::new("list");
-        dir.write("config.json", r#"{"currentContext":"work"}"#);
-        dir.write(
+        let dir = TempDir::new("docker-ctx-list");
+        write(&dir, "config.json", r#"{"currentContext":"work"}"#);
+        write(&dir, 
             "contexts/meta/aaa/meta.json",
             r#"{"Name":"work","Metadata":{"Description":"office"},"Endpoints":{"docker":{"Host":"tcp://10.0.0.5:2375","SkipTLSVerify":false}},"Extra":true}"#,
         );
-        dir.write(
+        write(&dir, 
             "contexts/meta/bbb/meta.json",
             r#"{"Name":"zeta","Endpoints":{"docker":{"Host":"ssh://me@box"}}}"#,
         );
-        dir.write("contexts/meta/ccc/meta.json", "{ broken");
-        dir.write("contexts/meta/ddd/meta.json", r#"{"Name":"nohost","Endpoints":{}}"#);
-        dir.write(
+        write(&dir, "contexts/meta/ccc/meta.json", "{ broken");
+        write(&dir, "contexts/meta/ddd/meta.json", r#"{"Name":"nohost","Endpoints":{}}"#);
+        write(&dir, 
             "contexts/meta/eee/meta.json",
             r#"{"Name":"secure","Endpoints":{"docker":{"Host":"tcp://h:2376","SkipTLSVerify":true}}}"#,
         );
-        dir.write("contexts/tls/eee/docker/cert.pem", "c");
-        dir.write("contexts/tls/eee/docker/key.pem", "k");
+        write(&dir, "contexts/tls/eee/docker/cert.pem", "c");
+        write(&dir, "contexts/tls/eee/docker/key.pem", "k");
 
-        let list = list_contexts_with(&dir.0, Some("tcp://localhost:2375"), None);
+        let list = list_contexts_with(&dir, Some("tcp://localhost:2375"), None);
         let names: Vec<&str> = list.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["default", "secure", "work", "zeta"]);
         assert_eq!(list.iter().filter(|c| c.current).count(), 1);
