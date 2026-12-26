@@ -10,45 +10,63 @@
 //!     *Your decision*. Personal files (documents, pictures, videos, music, recordings, or anything
 //!     in those user folders, the Desktop included) are *Your decision* in every group, through one
 //!     function ([`judged`]). Nothing is ticked for the user ([`is_ticked`]). Candidates come only
-//!     from a complete scan: a stopped or partial one gives none.
+//!     from a finished scan: a stopped or partial one gives none. Folders the scan could not read
+//!     are counted in the rows; a few records an administrator (MFT) scan could not decode are not
+//!     (the scan's own note has them). Each row says what was left out ([`area::Skips`]).
 //! 74. A candidate is never safer than the delete classifier allows ([`capped`]): a Blocked item
 //!     is never a candidate, a Warn item is at most *Check first*, with the classifier's reasons
-//!     added to its own. The classifier sees whether the item is a link or junction.
+//!     added to its own. Links and junctions are never offered: they have no creation time here
+//!     ([`item_facts`]). Right before an item goes it is measured again ([`live::check`]): another
+//!     kind, size, time or file count than in the scan and it stays. All of a removal must fit into
+//!     the Recycle Bin next to what is in it already ([`super::trash::Budget`]).
 //! 75. Possible leftovers of removed apps ([`leftover_call`]): a folder directly in ProgramData or
 //!     the current user's Roaming, Local or LocalLow folder (never Program Files or
 //!     Local\Programs) that no uninstall entry (hidden system components and entries without a
-//!     name included: install folder, uninstaller and icon), service, startup entry or running
-//!     program points into or out of, whose name matches no app or publisher
+//!     name included: install folder, uninstaller and icon), service, driver, startup entry or
+//!     running program points into or out of, whose name matches no app, publisher or startup entry
 //!     ([`names::folder_app`]), that is no well-known shared, licence, key, mail, browser, game or
-//!     tool folder ([`shared_name`]), that holds nothing keep-worthy ([`keep_worthy_dir`],
-//!     [`keep_worthy_file`]), that was fully read, that was created and last changed more than
-//!     [`LEFTOVER_IDLE_DAYS`] ago. Always *Check first*. Windows only.
+//!     tool folder ([`shared_name`]), that holds nothing keep-worthy by name ([`keep`]), that was
+//!     fully read, that was created and last changed more than [`LEFTOVER_IDLE_DAYS`] ago. An
+//!     install folder that is a drive, a profile or another broad folder counts for nothing
+//!     ([`area::broad_folder`]). Always *Check first*; the reason says what was checked and what
+//!     was not. No leftovers at all when the services, drivers or startup entries could not be
+//!     read. Windows only.
 //! 76. Old installers and archives ([`installer_call`]) in Downloads and on the Desktop: setup
-//!     files, archives and disk images not changed for [`INSTALLER_OLD_DAYS`] are *Check first*. An
-//!     installer is *Safe to remove* after [`INSTALLER_MATCHED_DAYS`] only when its product name
-//!     equals exactly one installed app's ([`names::match_installer`]), an architecture in
-//!     the file name is the app's, both versions read with the same major version and the installed one is the same or
-//!     newer. An `.exe` is a setup file only by a setup-like name or such a match. AppImages are
+//!     files, archives and disk images neither changed nor created within [`INSTALLER_OLD_DAYS`]
+//!     are *Check first*. *Safe to remove* after [`INSTALLER_MATCHED_DAYS`] only when all of this
+//!     holds: a setup-like name ("setup" or "installer" as a word, or a Windows package); the rest
+//!     of the name, without architecture and version, equals exactly one installed app's
+//!     ([`names::match_installer`]); an architecture in the file name is the app's; major and minor
+//!     version are equal and the file's version is not newer than the registry's nor than one in the
+//!     app's name ([`names::pair`]); the app's folder or uninstaller exists on disk. The publisher
+//!     is not compared (that needs the file's signature), and the reason says so. AppImages are
 //!     programs, not setup files.
 //! 77. Large files not touched for a long time ([`untouched_call`]): at least [`LARGE_MIN`] bytes,
-//!     in the user area ([`in_user_area`]: not program, app data, installed app, dot, tool or game
-//!     library folders), not changed for [`LARGE_IDLE_DAYS`], and not opened within that time
-//!     where the system recorded an access. A missing or possibly stale last-access day never
+//!     in the user area ([`area::Area`]), no program file and in no program folder
+//!     ([`area::program_folders`]), not changed for [`LARGE_IDLE_DAYS`], and not opened within that
+//!     time where the system recorded an access. A missing or possibly stale last-access day never
 //!     means "never used"; it only keeps the wording careful. The scan record stays 32 bytes.
-//! 78. Duplicates ([`dupes`]): only when the user starts it; same size first, then the content is
-//!     compared on this PC (a std hash in chunks, then byte by byte), never stored, logged or sent.
-//!     Unreadable files, cloud placeholders and offline files (never opened, so nothing is
-//!     downloaded), files with extra data streams or a resource fork, other hard links to the same
-//!     file, files that changed and Blocked files are skipped and counted by reason. One copy of
-//!     each set always stays ([`dupes::keeper`], [`dupes::protect_kept`]), also when a folder
-//!     holding it is selected; right before deleting, the kept copy must still exist and both
-//!     files must be unchanged ([`dupes::check_guard`]).
+//! 78. Duplicates ([`dupes`]): only when the user starts it. Compare reads the contents of files of
+//!     the same size on this PC (a std hash in chunks, then byte by byte) and stores, logs and
+//!     sends nothing. Never read: keys, wallets, password databases and mail stores (by name),
+//!     cloud placeholders and offline files (nothing is downloaded), programs. Also left out, and
+//!     counted by reason: unreadable files, files with extra data streams or a resource fork, other
+//!     hard links to the same file, files that changed and Blocked files. Equal files that take
+//!     different space on disk (sparse or compressed, off Windows) are not found. One copy of each
+//!     set always stays ([`dupes::keeper`], [`dupes::protect_kept`]), also when a folder holding it
+//!     is selected; right before deleting, the kept copy must still exist and both files must be
+//!     unchanged ([`dupes::check_guard`]).
 
+pub mod area;
 pub mod dupes;
+pub mod keep;
+pub mod live;
 pub mod names;
 
 use super::diskdelete::{norm_path, ItemMeta, Rules, SystemPaths, Target, Verdict};
-use super::diskspace::{ext_of, Tree, F_HIDDEN, F_REPARSE, NO_PARENT};
+use super::diskspace::{ext_of, Tree, F_REPARSE, NO_PARENT};
+use area::{broad_folder, Picker};
+use keep::{document_like, keep_worthy_dir, keep_worthy_file, wireguard_parts, KEEP_DOCS};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -175,9 +193,12 @@ pub struct Candidate {
     pub is_dir: bool,
     pub level: Level,
     pub reason: String,
-    /// A link, junction or other reparse point (the classifier is told).
+    /// Files at or below it in the scan (1 for a file), and the newest change: what
+    /// [`live::check`] compares right before it goes.
     #[serde(skip)]
-    pub reparse: bool,
+    pub files: u64,
+    #[serde(skip)]
+    pub newest: Option<SystemTime>,
     /// Scan tree node (folders) or index into `Tree::files` (files) of the tree it was found in.
     #[serde(skip)]
     pub node: Option<u32>,
@@ -213,11 +234,13 @@ pub struct Group {
     pub bytes: u64,
     /// Items the rule found that the delete classifier blocks (not listed).
     pub blocked: usize,
+    /// What was not looked at, for the row ("Not compared: cloud files (12)"); empty: nothing.
+    pub note: String,
 }
 
 impl Group {
     pub fn new(kind: GroupKind, state: GroupState) -> Group {
-        Group { kind, state, items: Vec::new(), bytes: 0, blocked: 0 }
+        Group { kind, state, items: Vec::new(), bytes: 0, blocked: 0, note: String::new() }
     }
 
     /// A ready group of what `found` (rule level, reason, item) leaves after the personal rule
@@ -226,7 +249,7 @@ impl Group {
         let mut g = Group::new(kind, GroupState::Ready);
         for (proposed, reason, mut c) in found {
             let proposed = judged(proposed, &c.path, sys);
-            let v = classify(&c.path, ItemMeta { is_dir: c.is_dir, size: c.size, is_reparse: c.reparse });
+            let v = classify(&c.path, ItemMeta { is_dir: c.is_dir, size: c.size });
             match capped(proposed, &v) {
                 Some(level) => {
                     c.level = level;
@@ -263,6 +286,16 @@ pub struct AppRef {
     pub version: String,
     /// The architecture its name or registry view names, if any.
     pub arch: Option<names::Arch>,
+    /// Its install folder and uninstaller file: one must exist for the app to be there.
+    #[serde(skip)]
+    pub home: Vec<PathBuf>,
+}
+
+impl AppRef {
+    /// The app is really on this PC, not only in a stale uninstall entry.
+    pub fn present(&self, exists: &dyn Fn(&Path) -> bool) -> bool {
+        self.home.iter().any(|p| exists(p))
+    }
 }
 
 /// A path something on the PC uses: an app's install folder (`dir`), an uninstaller or icon, a
@@ -361,18 +394,29 @@ pub fn entry_label(e: &UninstallEntry) -> String {
 }
 
 /// The apps (every entry with a name or a readable key) and the paths they point to.
-pub fn entries_to_refs(entries: &[UninstallEntry]) -> (Vec<AppRef>, Vec<UsedPath>) {
+/// An install folder that is too broad for one app ([`broad_folder`]) counts for nothing.
+pub fn entries_to_refs(entries: &[UninstallEntry], sys: &SystemPaths) -> (Vec<AppRef>, Vec<UsedPath>) {
     let mut apps = Vec::new();
     let mut used = Vec::new();
     for e in entries {
         let label = entry_label(e);
+        let what = format!("uninstall entry {}", if label.is_empty() { e.key.as_str() } else { label.as_str() });
+        let mut home = Vec::new();
+        let uninstaller = command_file(&super::expand_env(&e.uninstall));
+        for (p, dir) in trace_paths(e) {
+            let path = super::diskdelete::norm_path_long(Path::new(&p));
+            if dir && broad_folder(&path, sys, SEP) {
+                continue;
+            }
+            // A shared system program (msiexec, rundll32) does not prove the app is there.
+            if (dir || uninstaller.as_deref() == Some(p.as_str())) && !inside(&path, &sys.system_root, SEP) {
+                home.push(PathBuf::from(&p));
+            }
+            used.push(UsedPath { path, what: what.clone(), dir });
+        }
         if !label.is_empty() {
             let arch = names::arch_in(&label).or_else(|| (e.scope == "Machine (32-bit)").then_some(names::Arch::X86));
-            apps.push(AppRef { name: label.clone(), publisher: e.publisher.trim().to_string(), version: e.version.trim().to_string(), arch });
-        }
-        let what = format!("uninstall entry {}", if label.is_empty() { e.key.as_str() } else { label.as_str() });
-        for (p, dir) in trace_paths(e) {
-            used.push(UsedPath { path: super::diskdelete::norm_path_long(Path::new(&p)), what: what.clone(), dir });
+            apps.push(AppRef { name: label, publisher: e.publisher.trim().to_string(), version: e.version.trim().to_string(), arch, home });
         }
     }
     (apps, used)
@@ -412,23 +456,31 @@ pub struct Inputs {
     /// The Windows inventory (services, startup entries, app data folders) the leftovers need.
     pub windows: bool,
     pub now: SystemTime,
-    /// When a folder was created (`None`: not known). The real one asks the file system.
-    pub created: fn(&Path) -> Option<SystemTime>,
+    /// Names of startup entries: a Startup folder shortcut says no more than its name.
+    pub hints: Vec<AppRef>,
+    /// Lists that could not be read ("services"). Never taken as empty.
+    pub unread: Vec<String>,
+    /// [`item_facts`]; tests put made-up facts in its place.
+    pub facts: fn(&Path) -> Option<Option<SystemTime>>,
+    /// A path exists.
+    pub exists: fn(&Path) -> bool,
 }
 
-/// When the folder `p` was created, from the file system; `None` for anything but a real folder
-/// (a link or junction is not followed).
-pub fn folder_created(p: &Path) -> Option<SystemTime> {
+/// A real file or folder at `p` and when it was created (`Some(None)`: not known). `None` for
+/// nothing there, a link, a junction or another reparse point: those are never offered.
+pub fn item_facts(p: &Path) -> Option<Option<SystemTime>> {
     let md = std::fs::symlink_metadata(p).ok()?;
+    // Links and junctions fail the last line already; this is for every other reparse point.
     #[cfg(windows)]
     if std::os::windows::fs::MetadataExt::file_attributes(&md) & 0x400 != 0 {
         return None;
     }
-    if md.is_dir() {
-        md.created().ok()
-    } else {
-        None
-    }
+    (md.is_dir() || md.is_file()).then(|| md.created().ok())
+}
+
+/// Something is at `p`.
+pub fn path_exists(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok()
 }
 
 impl Inputs {
@@ -436,17 +488,43 @@ impl Inputs {
     pub fn new(rules: &Rules, entries: Result<Vec<UninstallEntry>, String>, access: AccessClock, windows: bool, now: SystemTime) -> Inputs {
         let inv = &rules.inv;
         let mut used = Vec::new();
-        used.extend(inv.app_dirs.iter().map(|(p, n)| UsedPath { path: p.clone(), what: format!("installed app {n}"), dir: true }));
+        used.extend(inv.app_dirs.iter().filter(|(p, _)| !broad_folder(p, &rules.sys, SEP)).map(|(p, n)| UsedPath { path: p.clone(), what: format!("installed app {n}"), dir: true }));
         used.extend(inv.service_images.iter().map(|(p, n)| UsedPath { path: p.clone(), what: format!("service or driver {n}"), dir: false }));
         used.extend(inv.startup_targets.iter().map(|(p, n)| UsedPath { path: p.clone(), what: format!("startup entry {n}"), dir: false }));
         used.extend(inv.process_exes.iter().map(|(p, _, n)| UsedPath { path: p.clone(), what: format!("running program {n}"), dir: false }));
         let apps = entries.map(|e| {
-            let (apps, traces) = entries_to_refs(&e);
+            let (apps, traces) = entries_to_refs(&e, &rules.sys);
             used.extend(traces);
             apps
         });
-        Inputs { sys: rules.sys.clone(), apps, used, access, windows, now, created: folder_created }
+        Inputs { sys: rules.sys.clone(), apps, used, access, windows, now, hints: inv.startup_targets.iter().map(|(_, n)| AppRef { name: n.clone(), ..Default::default() }).chain(inv.startup_names.iter().map(|n| AppRef { name: n.clone(), ..Default::default() })).collect(), unread: inv.unread.clone(), facts: item_facts, exists: path_exists }
     }
+
+    /// The names a leftover must not match, or why there can be no leftovers now: a list that
+    /// could not be read is never taken as empty.
+    pub fn leftover_apps(&self) -> Result<Vec<AppRef>, String> {
+        let apps = self.apps.as_ref().map_err(|e| format!("The installed apps could not be read: {e}"))?;
+        if !self.unread.is_empty() {
+            return Err(format!("Could not read: {}. Without it TMOP can't tell what is left over", self.unread.join(", ")));
+        }
+        Ok(apps.iter().chain(&self.hints).cloned().collect())
+    }
+}
+
+/// Reads a string value of one registry key by its name.
+pub type ValueOf = Box<dyn Fn(&str) -> Option<String>>;
+
+/// The entries under one `Uninstall` key: every sub-key, also one marked `SystemComponent`, one
+/// without a display name and one that could not be opened (its name still counts).
+pub fn entries_from(scope: &str, subkeys: Vec<String>, open: &dyn Fn(&str) -> Option<ValueOf>) -> Vec<UninstallEntry> {
+    subkeys
+        .into_iter()
+        .map(|sub| {
+            let k = open(&sub);
+            let s = |n: &str| k.as_ref().and_then(|k| k(n)).unwrap_or_default();
+            UninstallEntry { name: s("DisplayName"), publisher: s("Publisher"), version: s("DisplayVersion"), scope: scope.into(), location: s("InstallLocation"), uninstall: s("UninstallString"), icon: s("DisplayIcon"), key: sub }
+        })
+        .collect()
 }
 
 /// The installed software, every entry. Worker thread.
@@ -462,11 +540,7 @@ pub fn read_installed() -> Result<Vec<UninstallEntry>, String> {
         for (root, view, scope) in sources {
             let Some(base) = Key::open(root, PATH, view) else { continue };
             opened = true;
-            for sub in base.subkeys() {
-                let Some(k) = base.subkey(&sub) else { continue };
-                let s = |n: &str| k.string(n).unwrap_or_default();
-                out.push(UninstallEntry { name: s("DisplayName"), publisher: s("Publisher"), version: s("DisplayVersion"), scope: scope.into(), location: s("InstallLocation"), uninstall: s("UninstallString"), icon: s("DisplayIcon"), key: sub });
-            }
+            out.extend(entries_from(scope, base.subkeys(), &|sub| base.subkey(sub).map(|k| Box::new(move |n: &str| k.string(n)) as ValueOf)));
         }
         if opened {
             Ok(out)
@@ -543,46 +617,6 @@ pub fn is_personal(name: &str, norm: &str, sys: &SystemPaths, sep: char) -> bool
     PERSONAL_EXT.contains(&ext_of(name).as_str()) || sys.known.iter().any(|(k, label)| PERSONAL_FOLDERS.contains(label) && inside(norm, k, sep)) || sys.onedrive.iter().any(|o| inside(norm, o, sep))
 }
 
-/// Folder names (any level, compared lower-case) of tools, SDKs, package stores and game
-/// libraries: what is in them is managed by a program, not the user's own files (rule 77).
-const TOOL_DIRS: &[&str] = &[
-    "steamapps", "steamlibrary", "steam", "epic games", "gog games", "gog galaxy", "origin games", "ea games", "ea app", "ubisoft game launcher", "ubisoft", "battle.net", "riot games",
-    "rockstar games", "xboxgames", "windowsapps", "modifiablewindowsapps", "my games", "saved games", "node_modules", "site-packages", "__pycache__", "anaconda", "anaconda3", "miniconda",
-    "miniconda3", "conda", "envs", "pkgs", "android", "sdk", "sdks", "android sdk", "jetbrains", "unity", "unity hub", "unreal projects", "epic", "program files", "program files (x86)",
-    "programdata", "appdata", "$recycle.bin", "system volume information", "recovery", "msocache", "docker", "wsl", "ollama", "virtualbox vms", "vmware", "hyper-v", "vcpkg", "flutter", "go",
-    "scoop", "chocolatey", "nuget", "gradle", "maven", "cargo", "rustup", "playwright", "ms-playwright", "huggingface", "lm studio", "models", "onedrivetemp",
-];
-
-/// Where the user's own files live (rules 77, 78). Not: the Windows folder, Program Files,
-/// ProgramData, an AppData folder, a `$` folder at a drive's top, `Windows.old`, an installed
-/// app's folder (`used` entries that are folders), a dot folder (on every system), a tool, SDK,
-/// package or game library folder ([`TOOL_DIRS`]); off Windows also not `Library` or a system
-/// tree (`/usr`, `/etc`, `/var`, `/opt`...). `norm` is normalised with separator `sep`;
-/// `windows` picks the rule set.
-pub fn in_user_area(norm: &str, sys: &SystemPaths, used: &[UsedPath], sep: char, windows: bool) -> bool {
-    let comps: Vec<&str> = norm.split(sep).filter(|c| !c.is_empty()).collect();
-    if used.iter().any(|u| u.dir && inside(norm, &u.path, sep)) {
-        return false;
-    }
-    let skip = if windows { 1 } else { 0 }; // the drive
-    if comps.iter().skip(skip).any(|c| c.starts_with('.') || TOOL_DIRS.contains(&c.to_lowercase().as_str())) {
-        return false;
-    }
-    if windows {
-        let sys_dirs = std::iter::once(&sys.system_root).chain(sys.program_files.iter()).chain(std::iter::once(&sys.program_data)).chain(sys.appdata.iter());
-        if sys_dirs.into_iter().any(|d| inside(norm, d, sep)) {
-            return false;
-        }
-        let top = comps.get(1).copied().unwrap_or("");
-        return !(top.starts_with('$') || top == "windows.old");
-    }
-    const SYSTEM: &[&str] = &["usr", "etc", "var", "opt", "bin", "sbin", "lib", "lib32", "lib64", "libx32", "boot", "snap", "proc", "sys", "dev", "srv", "system", "library", "applications", "private", "cores", "nix"];
-    if comps.first().is_some_and(|c| SYSTEM.contains(&c.to_lowercase().as_str())) {
-        return false;
-    }
-    !comps.iter().any(|c| c.eq_ignore_ascii_case("library"))
-}
-
 // ---------------------------------------------------------------- leftovers (rule 75)
 
 /// Folder names that are never leftovers, compared lower-case, whole name: shared by many apps,
@@ -629,35 +663,6 @@ pub fn shared_name(name: &str) -> bool {
     SHARED.contains(&n.as_str()) || ["microsoft", "windows", "regid.", ".", "{", "$"].iter().any(|p| n.starts_with(p))
 }
 
-/// Sub-folder names (lower-case, whole name) that mark data someone may still need: profiles
-/// (browsers, mail), keys, wallets, licences, mail stores, saved games.
-const KEEP_DIRS: &[&str] = &[
-    "profiles", "profile", ".ssh", "ssh", ".gnupg", "gnupg", "wallets", "wallet", "keystore", "keystores", "keys", "keyring", "keyrings", "vault", "vaults", "saves", "save", "savegames",
-    "savedgames", "saved games", "my games", "mail", "imapmail", "local folders", "licenses", "license", "licence", "licences", "flexnet", "sentinel", "hasp", "codemeter", "certificates",
-    "certs", "chaindata", "chainstate", "backup", "backups", "projects", "documents",
-];
-
-/// File extensions that mark keep-worthy data: key and certificate files, password databases,
-/// wallets, mail stores, saved games, licences, office documents.
-const KEEP_EXT: &[&str] = &[
-    "kdbx", "kdb", "keyx", "pem", "key", "ppk", "pfx", "p12", "jks", "keystore", "gpg", "pgp", "asc", "kbx", "pst", "ost", "mbox", "msf", "eml", "sav", "save", "lic", "license", "licence",
-    "wallet", "1pux", "opvault", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp",
-];
-
-/// Whole file names (lower-case) that mark keep-worthy data.
-const KEEP_FILES: &[&str] = &["wallet.dat", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "known_hosts", "authorized_keys", "key3.db", "key4.db", "logins.json", "cert9.db", "login data", "license.dat"];
-
-/// A folder name that marks data someone may still need ([`KEEP_DIRS`]).
-pub fn keep_worthy_dir(name: &str) -> bool {
-    KEEP_DIRS.contains(&name.trim().to_lowercase().as_str())
-}
-
-/// A file name that marks data someone may still need ([`KEEP_EXT`], [`KEEP_FILES`]).
-pub fn keep_worthy_file(name: &str) -> bool {
-    let n = name.trim().to_lowercase();
-    KEEP_FILES.contains(&n.as_str()) || KEEP_EXT.contains(&ext_of(&n).as_str())
-}
-
 /// The base folders whose direct sub-folders may be leftovers (normalised, this OS's form):
 /// ProgramData and the current user's Local, Roaming and LocalLow. Never Program Files or
 /// Local\Programs: what is there is a program, and its uninstaller may be all that is left of
@@ -690,7 +695,7 @@ pub struct FolderFacts<'a> {
     pub created: Option<SystemTime>,
     /// Some folder at or below it could not be read.
     pub unreadable: bool,
-    /// Something at or below it looks keep-worthy ([`keep_worthy_dir`], [`keep_worthy_file`]).
+    /// Something at or below it looks keep-worthy by name ([`keep`]).
     pub keep: bool,
 }
 
@@ -729,31 +734,72 @@ pub fn leftover_call(f: &FolderFacts, bases: &[String], apps: &[AppRef], used: &
     if f.size < LEFTOVER_MIN {
         return Err("too small to list".into());
     }
-    Ok(format!("No installed app points here. It may still hold an app's data (saves, mail, keys). Nothing in it changed for {}", age_text(idle)))
+    Ok(format!(
+        "TMOP found no installed app, service, startup entry or running program for this folder. It does not check scheduled tasks, Store apps or other users' apps. The folder may still hold an app's data (saves, mail, keys). Nothing in it changed for {}",
+        age_text(idle)
+    ))
 }
 
-/// Per node: the newest file time (FILETIME ticks) at or below it, whether a folder at or below
-/// it could not be read, and whether something keep-worthy is at or below it.
-fn rollups(t: &Tree) -> (Vec<u64>, Vec<bool>, Vec<bool>) {
-    let mut newest = vec![0u64; t.nodes.len()];
+/// What [`rollups`] adds up per node, at or below it.
+struct Rollups {
+    /// Newest file time (FILETIME ticks).
+    newest: Vec<u64>,
+    /// A folder could not be read.
+    denied: Vec<bool>,
+    /// Something keep-worthy by name, or more than [`KEEP_DOCS`] personal files.
+    keep: Vec<bool>,
+}
+
+fn rollups(t: &Tree) -> Rollups {
+    let n = t.nodes.len();
+    let mut newest = vec![0u64; n];
     let mut denied: Vec<bool> = t.nodes.iter().map(|n| n.denied).collect();
-    let mut keep: Vec<bool> = t.nodes.iter().map(|n| keep_worthy_dir(&n.name)).collect();
+    let mut keep: Vec<bool> = t.nodes.iter().enumerate().map(|(i, n)| i > 0 && keep_worthy_dir(&n.name)).collect();
+    let mut docs = vec![0u32; n];
+    let mut wg = vec![(false, false); n];
     for f in &t.files {
         let d = f.dir as usize;
-        if d < t.nodes.len() {
+        if d < n {
+            let name = t.file_name(f);
             newest[d] = newest[d].max(f.mtime);
-            keep[d] |= keep_worthy_file(t.file_name(f));
+            keep[d] |= keep_worthy_file(name);
+            docs[d] += u32::from(document_like(name));
+            let (conf, w) = wireguard_parts(name);
+            wg[d] = (wg[d].0 || conf, wg[d].1 || w);
         }
     }
-    for i in (1..t.nodes.len()).rev() {
+    for i in (0..n).rev() {
+        keep[i] |= docs[i] > KEEP_DOCS || wg[i] == (true, true);
         let p = t.nodes[i].parent;
-        if p != NO_PARENT && (p as usize) < t.nodes.len() {
+        if i > 0 && p != NO_PARENT && (p as usize) < n {
             newest[p as usize] = newest[p as usize].max(newest[i]);
             denied[p as usize] |= denied[i];
             keep[p as usize] |= keep[i];
+            docs[p as usize] += docs[i];
         }
     }
-    (newest, denied, keep)
+    Rollups { newest, denied, keep }
+}
+
+/// Folders at or below `roots` that the scan could not read.
+fn denied_under(t: &Tree, roots: &[u32]) -> usize {
+    let mut below = vec![false; t.nodes.len()];
+    let mut n = 0;
+    for i in 0..t.nodes.len() {
+        let x = &t.nodes[i];
+        below[i] = roots.contains(&(i as u32)) || (x.parent != NO_PARENT && (x.parent as usize) < i && below[x.parent as usize]);
+        n += usize::from(below[i] && x.denied && !x.removed);
+    }
+    n
+}
+
+/// "3 folders could not be read"; empty for none.
+fn unread_note(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => "1 folder could not be read".into(),
+        n => format!("{n} folders could not be read"),
+    }
 }
 
 fn leftovers(t: &Tree, inp: &Inputs, classify: &dyn Fn(&Path, ItemMeta) -> Verdict) -> Group {
@@ -761,16 +807,17 @@ fn leftovers(t: &Tree, inp: &Inputs, classify: &dyn Fn(&Path, ItemMeta) -> Verdi
     if !inp.windows {
         return Group::new(kind, GroupState::NotAvailable(NOT_AVAILABLE.into()));
     }
-    let apps = match &inp.apps {
+    let apps = match inp.leftover_apps() {
         Ok(a) => a,
-        Err(e) => return Group::new(kind, GroupState::NotRead(format!("The installed apps could not be read: {e}"))),
+        Err(e) => return Group::new(kind, GroupState::NotRead(e)),
     };
     let bases = leftover_bases(&inp.sys, SEP);
     let in_scan: Vec<u32> = bases.iter().filter_map(|b| t.find_node(Path::new(b))).collect();
     if in_scan.is_empty() {
         return Group::new(kind, GroupState::NotRead("The app data folders are not inside the scanned folder".into()));
     }
-    let (newest, denied, keep) = rollups(t);
+    let up = rollups(t);
+    let note = unread_note(denied_under(t, &in_scan));
     let mut found = Vec::new();
     for b in in_scan {
         for &k in &t.nodes[b as usize].children {
@@ -780,19 +827,19 @@ fn leftovers(t: &Tree, inp: &Inputs, classify: &dyn Fn(&Path, ItemMeta) -> Verdi
             }
             let path = t.path_of(k);
             let norm = norm_path(&path);
-            let mut facts = FolderFacts { name: &n.name, norm: &norm, size: n.size, newest: super::diskspace::filetime_to_system(newest[k as usize]), created: None, unreadable: denied[k as usize], keep: keep[k as usize] };
+            let mut facts = FolderFacts { name: &n.name, norm: &norm, size: n.size, newest: super::diskspace::filetime_to_system(up.newest[k as usize]), created: None, unreadable: up.denied[k as usize], keep: up.keep[k as usize] };
             // The creation time costs one look at the disk: only for folders that pass the rest.
             let far = SystemTime::UNIX_EPOCH;
-            if leftover_call(&FolderFacts { created: Some(far), ..facts.clone() }, &bases, apps, &inp.used, SEP, inp.now).is_err() {
+            if leftover_call(&FolderFacts { created: Some(far), ..facts.clone() }, &bases, &apps, &inp.used, SEP, inp.now).is_err() {
                 continue;
             }
-            facts.created = (inp.created)(&path);
-            if let Ok(reason) = leftover_call(&facts, &bases, apps, &inp.used, SEP, inp.now) {
-                found.push((Level::CheckFirst, reason, Candidate { path, size: n.size, is_dir: true, level: Level::CheckFirst, reason: String::new(), reparse: false, node: Some(k), file: None }));
+            facts.created = (inp.facts)(&path).flatten();
+            if let Ok(reason) = leftover_call(&facts, &bases, &apps, &inp.used, SEP, inp.now) {
+                found.push((Level::CheckFirst, reason, Candidate { path, size: n.size, is_dir: true, level: Level::CheckFirst, reason: String::new(), files: n.files, newest: facts.newest, node: Some(k), file: None }));
             }
         }
     }
-    Group::ready(kind, found, &inp.sys, classify)
+    Group { note, ..Group::ready(kind, found, &inp.sys, classify) }
 }
 
 // ---------------------------------------------------------------- old installers (rule 76)
@@ -808,7 +855,7 @@ pub enum FileKind {
 /// Installers: `.msi`, `.msix`, `.msixbundle`, `.appx`, `.appxbundle`, `.dmg`, `.pkg`, `.deb`,
 /// `.rpm`, and `.exe` named like a setup ("setup", "install"). Not an AppImage: that is the
 /// program itself. Archives: `.zip`, `.7z`, `.rar`, `.tar` and compressed tars. Disk images:
-/// `.iso`. An `.exe` that matches an installed app is a setup file as well ([`installer_call`]).
+/// `.iso`. "uninstall" is no "install".
 pub fn file_kind(name: &str) -> Option<FileKind> {
     let low = name.to_lowercase();
     let ext = ext_of(&low);
@@ -816,6 +863,7 @@ pub fn file_kind(name: &str) -> Option<FileKind> {
         "msi" | "msix" | "msixbundle" | "appx" | "appxbundle" | "dmg" | "pkg" | "deb" | "rpm" => Some(FileKind::Installer),
         "exe" => {
             let stem = low.rsplit_once('.').map(|(s, _)| s).unwrap_or(&low);
+            let stem = stem.replace("uninstall", "");
             (stem.contains("setup") || stem.contains("install")).then_some(FileKind::Installer)
         }
         "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "tbz2" | "xz" | "txz" | "zst" => Some(FileKind::Archive),
@@ -824,27 +872,25 @@ pub fn file_kind(name: &str) -> Option<FileKind> {
     }
 }
 
-/// Rule 76 for one file in Downloads or on the Desktop: `(level, reason)` or `None`. `apps` is
-/// `None` where the installed apps are not known (then only the age counts). The personal rule
-/// is applied afterwards ([`judged`]).
-pub fn installer_call(name: &str, modified: Option<SystemTime>, now: SystemTime, apps: Option<&[AppRef]>) -> Option<(Level, String)> {
+/// Rule 76 for one file in Downloads or on the Desktop: `(level, reason)` or `None`. `since` is
+/// the later of its creation and modification time. `apps` is `None` where the installed apps are
+/// not known (then only the age counts). The personal rule is applied afterwards ([`judged`]).
+pub fn installer_call(name: &str, since: Option<SystemTime>, now: SystemTime, apps: Option<&[AppRef]>, exists: &dyn Fn(&Path) -> bool) -> Option<(Level, String)> {
+    use names::{InstallerMatch, Pair};
+    let kind = file_kind(name)?;
     let matched = match apps {
-        Some(a) => names::match_installer(name, a),
-        None => names::InstallerMatch::None,
+        Some(a) if kind == FileKind::Installer => names::match_installer(name, a),
+        _ => InstallerMatch::None,
     };
-    let kind = match file_kind(name) {
-        Some(k) => k,
-        // An .exe of no setup-like name is a setup file only when it names an installed app.
-        None if ext_of(&name.to_lowercase()) == "exe" && matches!(matched, names::InstallerMatch::One { .. }) => FileKind::Installer,
-        None => return None,
+    let age = days_since(since, now)?;
+    let pair = match &matched {
+        InstallerMatch::One(app) => Some((app, names::pair(name, app))),
+        _ => None,
     };
-    let matched = if kind == FileKind::Installer { matched } else { names::InstallerMatch::None };
-    let age = days_since(modified, now)?;
-    if let names::InstallerMatch::One { app, installer: Some(iv), installed: Some(av), arch_conflict: false } = &matched {
-        let newer_or_same = names::cmp_version(av, iv) != std::cmp::Ordering::Less;
-        if names::same_scheme(iv, av) && newer_or_same && age >= INSTALLER_MATCHED_DAYS {
-            let which = if names::cmp_version(av, iv) == std::cmp::Ordering::Equal { "The same version is installed already".to_string() } else { format!("Version {} is installed already", names::version_text(av)) };
-            return Some((Level::SafeToRemove, format!("Setup file for {app}, version {}. {which}", names::version_text(iv))));
+    if let Some((app, Pair::Covered { file, installed })) = &pair {
+        if age >= INSTALLER_MATCHED_DAYS && app.present(exists) {
+            let which = if names::cmp_version(file, installed) == std::cmp::Ordering::Equal { "The same version is installed already".to_string() } else { format!("Version {} is installed already", names::version_text(installed)) };
+            return Some((Level::SafeToRemove, format!("Setup file for {}, version {}. {which} (compared by name and version, not by publisher)", app.name, names::version_text(file))));
         }
     }
     if age < INSTALLER_OLD_DAYS {
@@ -855,15 +901,16 @@ pub fn installer_call(name: &str, modified: Option<SystemTime>, now: SystemTime,
         FileKind::Archive => format!("Archive not changed for {}; check that you have what you need from it", age_text(age)),
         FileKind::DiskImage => format!("Disk image not changed for {}", age_text(age)),
     };
-    let note = match matched {
-        names::InstallerMatch::One { app, arch_conflict: true, .. } => format!(". {app} is installed, but not known to be for the same processor type"),
-        names::InstallerMatch::One { app, installer: Some(iv), installed: Some(av), .. } if !names::same_scheme(&iv, &av) => {
-            format!(". It is version {}, the installed {app} is version {}: TMOP can't tell whether this setup is still needed", names::version_text(&iv), names::version_text(&av))
-        }
-        names::InstallerMatch::One { app, installer: Some(iv), installed: Some(av), .. } => format!(". It is version {}, newer than the installed {app} (version {})", names::version_text(&iv), names::version_text(&av)),
-        names::InstallerMatch::One { app, .. } => format!(". {app} is installed, but TMOP can't tell whether this is the same version"),
-        names::InstallerMatch::Several => ". Several installed apps have similar names".into(),
-        names::InstallerMatch::None => String::new(),
+    let note = match (&matched, pair) {
+        (InstallerMatch::Several, _) => ". Several installed apps have this name".into(),
+        (_, None) => String::new(),
+        (_, Some((app, p))) => match p {
+            Pair::Covered { .. } => format!(". {} is listed as installed, but its files were not found: this may be the only copy", app.name),
+            Pair::Newer { file, installed } => format!(". It is version {}, newer than the installed {} (version {})", names::version_text(&file), app.name, names::version_text(&installed)),
+            Pair::OtherLine { file, installed } => format!(". It is version {}, the installed {} is version {}: TMOP can't tell whether this setup is still needed", names::version_text(&file), app.name, names::version_text(&installed)),
+            Pair::OtherArch => format!(". {} is installed, but not known to be for the same processor type", app.name),
+            Pair::Unclear => format!(". {} is installed, but TMOP can't tell whether this is the same version", app.name),
+        },
     };
     Some((Level::CheckFirst, base + &note))
 }
@@ -875,6 +922,7 @@ fn old_installers(t: &Tree, inp: &Inputs, classify: &dyn Fn(&Path, ItemMeta) -> 
         return Group::new(kind, GroupState::NotRead("Downloads and the Desktop are not inside the scanned folder".into()));
     }
     let apps = if inp.windows { inp.apps.as_ref().ok().map(|a| a.as_slice()) } else { None };
+    let note = unread_note(denied_under(t, &places));
     let mut found = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for p in places {
@@ -883,12 +931,22 @@ fn old_installers(t: &Tree, inp: &Inputs, classify: &dyn Fn(&Path, ItemMeta) -> 
             if f.flags & F_REPARSE != 0 || !seen.insert(i) {
                 continue;
             }
-            if let Some((level, reason)) = installer_call(t.file_name(f), f.modified(), inp.now, apps) {
-                found.push((level, reason, Candidate { path: t.file_path(f), size: f.size, is_dir: false, level, reason: String::new(), reparse: f.flags & F_REPARSE != 0, node: None, file: Some(i) }));
+            // The creation time costs one look at the disk: only for files that pass without it.
+            // A copy keeps its old modification time, so both count.
+            if installer_call(t.file_name(f), f.modified(), inp.now, apps, &inp.exists).is_none() {
+                continue;
+            }
+            let path = t.file_path(f);
+            let Some(created) = (inp.facts)(&path) else { continue };
+            if let Some((level, reason)) = installer_call(t.file_name(f), f.modified().max(created), inp.now, apps, &inp.exists) {
+                if level == Level::SafeToRemove && created.is_none() {
+                    continue; // not known since when it is here
+                }
+                found.push((level, reason, Candidate { path, size: f.size, is_dir: false, level, reason: String::new(), files: 1, newest: f.modified(), node: None, file: Some(i) }));
             }
         }
     }
-    Group::ready(kind, found, &inp.sys, classify)
+    Group { note, ..Group::ready(kind, found, &inp.sys, classify) }
 }
 
 // ---------------------------------------------------------------- large untouched (rule 77)
@@ -917,23 +975,32 @@ pub fn untouched_call(size: u64, modified: Option<SystemTime>, accessed: Option<
 }
 
 fn large_untouched(t: &Tree, inp: &Inputs, classify: &dyn Fn(&Path, ItemMeta) -> Verdict) -> Group {
-    let mut picked: Vec<usize> = (0..t.files.len()).filter(|&i| t.files[i].size >= LARGE_MIN && t.files[i].flags & (F_REPARSE | F_HIDDEN) == 0).collect();
-    picked.sort_by(|a, b| t.files[*b].size.cmp(&t.files[*a].size));
+    let mut large: Vec<usize> = (0..t.files.len()).filter(|&i| t.files[i].size >= LARGE_MIN).collect();
+    large.sort_by(|a, b| t.files[*b].size.cmp(&t.files[*a].size));
+    let mut pick = Picker::new(t, &inp.sys, &inp.used, inp.windows);
     let mut found = Vec::new();
-    for i in picked {
-        if found.len() >= LARGE_LIMIT {
-            break;
-        }
+    let mut full = false;
+    for i in large {
         let f = &t.files[i];
-        let path = t.file_path(f);
-        if !in_user_area(&norm_path(&path), &inp.sys, &inp.used, SEP, inp.windows) {
+        if !pick.takes(f, false) {
             continue;
         }
         if let Some((level, reason)) = untouched_call(f.size, f.modified(), f.accessed(), inp.access, inp.now) {
-            found.push((level, reason, Candidate { path, size: f.size, is_dir: false, level, reason: String::new(), reparse: f.flags & F_REPARSE != 0, node: None, file: Some(i) }));
+            if found.len() >= LARGE_LIMIT {
+                full = true;
+                break;
+            }
+            found.push((level, reason, Candidate { path: t.file_path(f), size: f.size, is_dir: false, level, reason: String::new(), files: 1, newest: f.modified(), node: None, file: Some(i) }));
         }
     }
-    Group::ready(GroupKind::LargeUntouched, found, &inp.sys, classify)
+    let mut note = pick.out.text();
+    if !note.is_empty() {
+        note = format!("Not looked at: {note}");
+    }
+    if full {
+        note = format!("Only the biggest {LARGE_LIMIT} are listed{}{note}", if note.is_empty() { "" } else { ". " });
+    }
+    Group { note, ..Group::ready(GroupKind::LargeUntouched, found, &inp.sys, classify) }
 }
 
 // ---------------------------------------------------------------- all groups

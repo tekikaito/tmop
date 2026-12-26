@@ -21,7 +21,7 @@ proptest! {
         let found: Vec<(Level, String, Candidate)> = items
             .iter()
             .enumerate()
-            .map(|(i, (l, _, size))| (*l, "why".to_string(), Candidate { path: PathBuf::from(format!("f{i}")), size: *size, is_dir: false, level: *l, reason: String::new(), reparse: false, node: None, file: None }))
+            .map(|(i, (l, _, size))| (*l, "why".to_string(), Candidate { path: PathBuf::from(format!("f{i}")), size: *size, is_dir: false, level: *l, reason: String::new(), files: 1, newest: None, node: None, file: None }))
             .collect();
         let verdict_of = |p: &Path| -> Verdict {
             let i: usize = p.to_string_lossy()[1..].parse().unwrap();
@@ -70,13 +70,15 @@ proptest! {
     #[test]
     fn names_never_panic(s in ".{0,40}", v in ".{0,20}") {
         let _ = names::version_in(&s);
-        let apps = [AppRef { name: s.clone(), publisher: v.clone(), version: v.clone(), arch: names::arch_in(&s) }];
+        let apps = [AppRef { name: s.clone(), publisher: v.clone(), version: v.clone(), arch: names::arch_in(&s), home: vec!["home".into()] }];
         let _ = names::match_installer(&s, &apps);
         let _ = names::folder_app(&s, &apps);
-        let _ = installer_call(&s, Some(SystemTime::UNIX_EPOCH), SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 31), Some(&apps));
+        let _ = installer_call(&s, Some(SystemTime::UNIX_EPOCH), SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 31), Some(&apps), &|_| true);
         let _ = shared_name(&s);
-        let _ = in_user_area(&s, &SystemPaths::default(), &[], '\\', true);
-        let _ = in_user_area(&s, &SystemPaths::default(), &[], '/', false);
+        let _ = area::Area::new(&SystemPaths::default(), &[], '\\', true).holds(&s);
+        let _ = area::broad_folder(&s, &SystemPaths::default(), '\\');
+        let _ = area::Area::new(&SystemPaths::default(), &[], '/', false).holds(&s);
+        let _ = area::broad_folder(&s, &SystemPaths::default(), '/');
         let _ = trace_paths(&UninstallEntry { location: s.clone(), uninstall: s.clone(), icon: format!("{v}{s}"), ..Default::default() });
         let _ = (keep_worthy_dir(&s), keep_worthy_file(&s), names::product_words(&s));
     }

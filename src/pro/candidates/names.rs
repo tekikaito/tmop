@@ -85,12 +85,9 @@ pub fn version_text(v: &[u64]) -> String {
     v.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(".")
 }
 
-/// Words of a setup file's name that are packaging: dropped from both names before an installer is
-/// compared with an app. Few on purpose, any other word must be equal.
-const PACKAGING: &[&str] = &[
-    "setup", "install", "installer", "installation", "x64", "x86", "x32", "amd64", "arm64", "aarch64", "i386", "i686", "win", "win32", "win64", "windows", "64bit", "32bit", "bit", "msi", "exe",
-    "en", "us", "offline", "online", "full", "release", "stable", "version",
-];
+/// Words that name a processor architecture: dropped from both names before they are compared
+/// ([`arch_in`] compares them). Nothing else is, except one "setup" or "installer" of the file.
+const ARCH_WORDS: &[&str] = &["x64", "x86", "amd64", "arm64", "aarch64", "i386", "i686", "win64", "64bit", "32bit"];
 
 /// Words that never identify a product on their own: an installer named only by them ("driver",
 /// "update") says nothing about which app it is for.
@@ -118,12 +115,12 @@ fn without_versions(s: &str) -> String {
     out
 }
 
-/// The words that name a product, for the exact match: everything but dotted versions, the
-/// architecture and [`PACKAGING`]. A lone number stays ("Tool 10" is not "Tool 11"), `+` and `#`
+/// The words that name a product, for the exact match: everything but dotted versions and the
+/// architecture. A lone number stays ("Tool 10" is not "Tool 11"), `+` and `#`
 /// count as words ("Pad++" is not "Pad").
 pub fn product_words(s: &str) -> Vec<String> {
     let low = s.to_lowercase().replace("x86_64", " x64 ").replace("x86-64", " x64 ").replace("64-bit", " x64 ").replace("32-bit", " x86 ").replace('+', " plus ").replace('#', " sharp ");
-    words(&without_versions(&low)).into_iter().filter(|w| !PACKAGING.contains(&w.as_str())).collect()
+    words(&without_versions(&low)).into_iter().filter(|w| !ARCH_WORDS.contains(&w.as_str())).collect()
 }
 
 /// A processor architecture named in a file or app name.
@@ -166,43 +163,102 @@ pub fn arch_in(s: &str) -> Option<Arch> {
     }
 }
 
+/// Words that mark a file name as a setup file. One of them is dropped from it.
+const MARKERS: &[&str] = &["setup", "installer"];
+
 /// What an installer file name says about the installed apps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallerMatch {
-    /// Its name matches no installed app.
+    /// Its name matches no installed app, or it is not named like a setup file.
     None,
     /// It matches more than one installed app: TMOP cannot tell which.
     Several,
-    /// It matches exactly one: the app's name, the installer's and the app's version where known,
-    /// and whether the installer names an architecture that is not known to be the app's.
-    One { app: String, installer: Option<Vec<u64>>, installed: Option<Vec<u64>>, arch_conflict: bool },
+    One(AppRef),
 }
 
 /// The installed app an installer file `name` (with extension) is for.
 ///
-/// Rule: the installer's [`product_words`] *equal* the app's, and at least four letters of them
-/// are in words that are not [`GENERIC`]. A part of the name is no match ("Example-Studio-2.0.exe"
-/// is not "Example Studio Pro"). Exactly one app must match.
+/// Rule: the file is named like a setup file (one of [`MARKERS`] as a word, or a Windows package:
+/// `.msi`, `.msix`, `.appx`), and its [`product_words`] without that one marker *equal* the app's,
+/// at least four letters of them in words that are not [`GENERIC`]. Any other word more or less is
+/// no match: "quillby-full-setup" is not "Quillby". Exactly one app must match, and no other app
+/// may be named like the file with its marker ("Quillby Installer").
 pub fn match_installer(name: &str, apps: &[AppRef]) -> InstallerMatch {
-    let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
-    let want = product_words(stem);
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let full = product_words(stem);
+    let mut want = full.clone();
+    let marker = want.iter().rposition(|w| MARKERS.contains(&w.as_str()));
+    if let Some(i) = marker {
+        want.remove(i);
+    } else if !matches!(ext.to_lowercase().as_str(), "msi" | "msix" | "msixbundle" | "appx" | "appxbundle") {
+        return InstallerMatch::None;
+    }
     if want.iter().filter(|w| !GENERIC.contains(&w.as_str()) && !numeric(w)).map(|w| w.chars().count()).sum::<usize>() < 4 {
         return InstallerMatch::None;
     }
     let mut hits = apps.iter().filter(|a| product_words(&a.name) == want);
     let Some(first) = hits.next() else { return InstallerMatch::None };
     // One app listed twice the same way is still one app; another version or architecture is not.
-    if hits.any(|a| !a.name.eq_ignore_ascii_case(&first.name) || a.version != first.version || a.arch != first.arch) {
+    let other = hits.any(|a| !a.name.eq_ignore_ascii_case(&first.name) || a.version != first.version || a.arch != first.arch);
+    if other || (marker.is_some() && apps.iter().any(|a| product_words(&a.name) == full)) {
         return InstallerMatch::Several;
     }
-    let arch_conflict = arch_in(stem).is_some_and(|a| first.arch != Some(a));
-    InstallerMatch::One { app: first.name.clone(), installer: version_in(stem), installed: version_in(&first.version), arch_conflict }
+    InstallerMatch::One(first.clone())
 }
 
-/// Both versions read in the same scheme: the same major version (a 3.2 installer is not
-/// compared with an installed 2024.1, nor 2.7 with 3.12).
-pub fn same_scheme(a: &[u64], b: &[u64]) -> bool {
-    a.len() >= 2 && b.len() >= 2 && a[0] == b[0]
+/// How the version of a setup file stands to the installed app's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pair {
+    /// Same major and minor version, and the file is not newer than anything the app says.
+    Covered { file: Vec<u64>, installed: Vec<u64> },
+    /// Same major and minor version, but the file is newer.
+    Newer { file: Vec<u64>, installed: Vec<u64> },
+    /// Another major or minor version: 3.11 and 3.12 can be installed side by side.
+    OtherLine { file: Vec<u64>, installed: Vec<u64> },
+    /// The file names an architecture that is not known to be the app's.
+    OtherArch,
+    /// A version is missing, there are several, or the app's own two versions disagree.
+    Unclear,
+}
+
+/// The versions in `s`, one per run of letters, digits and dots.
+fn versions_in(s: &str) -> Vec<Vec<u64>> {
+    s.split(|c: char| !(c.is_alphanumeric() || c == '.')).filter_map(version_in).collect()
+}
+
+/// Compares setup file `name` with `app`: with the registry's version and, when the app's name
+/// states one ("Python 3.12.0 (64-bit)", registry 3.12.150.0), with that one as well.
+pub fn pair(name: &str, app: &AppRef) -> Pair {
+    let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
+    if arch_in(stem).is_some_and(|a| app.arch != Some(a)) {
+        return Pair::OtherArch;
+    }
+    let (files, shown) = (versions_in(stem), versions_in(&app.name));
+    let ([file], Some(reg)) = (files.as_slice(), version_in(&app.version)) else { return Pair::Unclear };
+    let shown = match shown.as_slice() {
+        [] => None,
+        [v] => Some(v.clone()),
+        _ => return Pair::Unclear,
+    };
+    let line = |v: &[u64]| [v[0], v[1]];
+    if shown.as_deref().is_some_and(|s| line(s) != line(&reg)) {
+        return Pair::Unclear;
+    }
+    let installed = shown.clone().unwrap_or_else(|| reg.clone());
+    let file = file.clone();
+    if line(&file) != line(&reg) {
+        return Pair::OtherLine { file, installed };
+    }
+    if cmp_version(&file, &reg) == Ordering::Greater || cmp_version(&file, &installed) == Ordering::Greater {
+        return Pair::Newer { file, installed };
+    }
+    // Without a version in the app's name: a registry version of another length may count its
+    // third part differently (2.0.51234.0 for 2.0.3), so the shared parts must be equal.
+    let k = file.len().min(reg.len());
+    if shown.is_none() && file.len() != reg.len() && file[..k] != reg[..k] {
+        return Pair::Unclear;
+    }
+    Pair::Covered { file, installed }
 }
 
 /// The installed app whose name or publisher folder `folder` may be, if any.
@@ -247,63 +303,89 @@ mod tests {
     use super::*;
 
     fn app(name: &str, publisher: &str, version: &str) -> AppRef {
-        AppRef { name: name.into(), publisher: publisher.into(), version: version.into(), arch: arch_in(name) }
+        AppRef { name: name.into(), publisher: publisher.into(), version: version.into(), arch: arch_in(name), home: vec![] }
     }
 
-    fn one(a: &str, i: Option<Vec<u64>>, v: Option<Vec<u64>>) -> InstallerMatch {
-        InstallerMatch::One { app: a.into(), installer: i, installed: v, arch_conflict: false }
+    /// The name of the one app that matches.
+    fn one(file: &str, apps: &[AppRef]) -> Option<String> {
+        match match_installer(file, apps) {
+            InstallerMatch::One(a) => Some(a.name),
+            _ => None,
+        }
     }
 
     #[test]
     fn installer_names_against_a_made_up_inventory() {
-        let apps = [app("Mozilla Firefox (x64 en-US)", "Mozilla", "121.0.1"), app("Example Photo Studio", "Example Labs GmbH", "")];
-        assert_eq!(match_installer("Firefox Setup 120.0.exe", &apps), InstallerMatch::None, "not the whole name");
-        assert_eq!(match_installer("Mozilla Firefox Setup 120.0.exe", &apps), one("Mozilla Firefox (x64 en-US)", Some(vec![120, 0]), Some(vec![121, 0, 1])));
-        assert_eq!(match_installer("example-photo-studio-setup.exe", &apps), one("Example Photo Studio", None, None), "same words; no version on either side");
+        let apps = [app("Example Browser (x64 en-US)", "Example", "121.0.1"), app("Example Photo Studio", "Example Labs GmbH", "")];
+        assert_eq!(match_installer("Browser Setup 120.0.exe", &apps), InstallerMatch::None, "not the whole name");
+        assert_eq!(match_installer("Example Browser Setup 120.0.exe", &apps), InstallerMatch::None, "the language is part of the name");
+        assert_eq!(one("example-photo-studio-setup.exe", &apps).as_deref(), Some("Example Photo Studio"));
+        assert_eq!(one("Example Photo Studio Installer (x64).exe", &apps).as_deref(), Some("Example Photo Studio"));
         assert_eq!(match_installer("photo-studio-setup.exe", &apps), InstallerMatch::None, "a part of the name is no match");
-        assert_eq!(match_installer("studio-photo-example.exe", &apps), InstallerMatch::None, "the words must be in the app's order");
-        assert_eq!(match_installer("setup.exe", &apps), InstallerMatch::None, "nothing but noise");
+        assert_eq!(match_installer("studio-photo-example-setup.exe", &apps), InstallerMatch::None, "the words must be in the app's order");
+        assert_eq!(match_installer("setup.exe", &apps), InstallerMatch::None, "nothing but the marker");
         assert_eq!(match_installer("abc-1.0.msi", &[app("Abc", "", "1.0")]), InstallerMatch::None, "fewer than four letters never match");
         assert_eq!(match_installer("unrelated-tool-2.0.msi", &apps), InstallerMatch::None);
         let twins = [app("Example Studio", "", "1.0"), app("Example-Studio", "", "2.0")];
-        assert_eq!(match_installer("Example Studio 1.0.exe", &twins), InstallerMatch::Several, "two different apps match: no guess");
+        assert_eq!(match_installer("Example Studio Setup 1.0.exe", &twins), InstallerMatch::Several, "two different apps match: no guess");
         let doubled = [app("Example Studio", "", "1.0"), app("Example Studio", "", "1.0")];
-        assert!(matches!(match_installer("example-studio-1.0.exe", &doubled), InstallerMatch::One { .. }), "one app listed twice is one app");
+        assert!(matches!(match_installer("example-studio-1.0.msi", &doubled), InstallerMatch::One(_)), "one app listed twice is one app");
         assert_eq!(match_installer("", &apps), InstallerMatch::None);
         assert_eq!(match_installer("no-extension", &[]), InstallerMatch::None);
     }
 
-    /// The review's examples (#339): none of these is the installed app's own installer.
+    /// Any word more than the app's name and one marker is another product or edition.
     #[test]
-    fn near_misses_are_no_match_or_no_safe_pair() {
-        let pro = [app("Example Studio Pro", "Example", "3.0")];
-        assert_eq!(match_installer("Example-Studio-2.0.exe", &pro), InstallerMatch::None, "a word subsequence is no match");
-        let drv = [app("Example Audio Driver", "Example", "5.1")];
-        assert_eq!(match_installer("driver-1.2.exe", &drv), InstallerMatch::None, "a generic word never counts");
-        let py = [app("Python 3.12.0 (64-bit)", "Python Software Foundation", "3.12.150.0")];
-        let InstallerMatch::One { installer: Some(iv), installed: Some(av), .. } = match_installer("python-2.7.18.amd64.msi", &py) else { panic!("same product") };
-        assert!(!same_scheme(&iv, &av), "2.7 and 3.12 are different major versions");
-        let x64 = [app("Example Tool (x64)", "", "2.0")];
-        assert!(matches!(match_installer("example-tool-2.0-x86.exe", &x64), InstallerMatch::One { arch_conflict: true, .. }), "an x86 installer for an x64 app");
-        assert!(matches!(match_installer("example-tool-2.0-x86.exe", &[app("Example Tool", "", "2.0")]), InstallerMatch::One { arch_conflict: true, .. }), "the app's architecture is not known");
-        assert!(matches!(match_installer("example-tool-2.0-x64.exe", &x64), InstallerMatch::One { arch_conflict: false, .. }));
-        assert!(!same_scheme(&[3, 2], &[2024, 1]), "3.2 is not compared with 2024.1");
-        assert!(same_scheme(&[3, 2], &[3, 12, 1]) && !same_scheme(&[3], &[3, 1]));
+    fn only_a_marker_and_the_architecture_are_dropped() {
+        let q = [app("Quillby 2.1", "Quill Example", "2.1")];
+        assert!(one("quillby-setup-2.0.exe", &q).is_some() && one("quillby-2.0-x64.msi", &q).is_some());
+        for f in [
+            "quillby-full-setup-2.0.exe", "quillby-online-setup-2.0.exe", "quillby-offline-setup-2.0.exe", "quillby-stable-setup-2.0.exe", "quillby-release-setup-2.0.exe", "quillby-pro-setup-2.0.exe",
+            "quillby-setup-installer-2.0.exe", "quillby-update-setup-2.0.exe", "quillby-1.0-rc1-setup.exe", "quillby-uninstall-setup-2.0.exe",
+        ] {
+            assert_eq!(match_installer(f, &q), InstallerMatch::None, "{f}");
+        }
+        // No marker and no Windows package: a program, not a setup file.
+        for f in ["quillby-2.0.exe", "quillby-viewer-2.0.exe", "quillby-install-2.0.exe"] {
+            assert_eq!(match_installer(f, &q), InstallerMatch::None, "{f}");
+        }
+        // Another app is named like the file with its marker.
+        let both = [app("Quillby", "", "2.1"), app("Quillby Installer", "", "2.1")];
+        assert_eq!(match_installer("quillby-installer-2.0.exe", &both), InstallerMatch::Several);
+        assert_eq!(match_installer("quillby-setup-2.0.exe", &[app("Quillby Installer", "", "2.1")]), InstallerMatch::None);
+        assert_eq!(product_words("Example.Studio.2.1.3.x86_64-setup"), ["example", "studio", "setup"]);
+        let none = |file: &str, name: &str| assert_eq!(match_installer(file, &[app(name, "Example", "9.0")]), InstallerMatch::None, "{file} / {name}");
+        none("example-client-setup-2.0.exe", "Example Manager");
+        none("example-10-setup-2.0.exe", "Example 11");
+        none("example-setup-1.0.exe", "Example++");
+        none("example-studio-setup-2.0.exe", "Example Studio Pro");
+        none("driver-setup-1.2.exe", "Example Audio Driver");
     }
 
-    /// Only packaging words are dropped: another generic word, a lone number or a sign is a
-    /// different product.
+    /// The version rule: same major and minor, not newer than the registry's nor the name's.
     #[test]
-    fn other_products_of_a_family_do_not_match() {
-        let none = |file: &str, name: &str| assert_eq!(match_installer(file, &[app(name, "Example", "9.0")]), InstallerMatch::None, "{file} / {name}");
-        none("example-client-2.0.exe", "Example Manager");
-        none("example-update-2.0.exe", "Example");
-        none("example-10-2.0.exe", "Example 11");
-        none("example-1.0.exe", "Example++");
-        none("example-1.0-rc1.exe", "Example");
-        assert_eq!(product_words("Example.Studio.2.1.3.x86_64-setup"), ["example", "studio"]);
-        let two = [app("Example Tool", "", "1.0"), app("Example Tool", "", "3.0")];
-        assert_eq!(match_installer("example-tool-1.0.exe", &two), InstallerMatch::Several, "two versions side by side: no guess");
+    fn versions_of_a_setup_and_the_installed_app() {
+        let py = app("Python 3.12.0 (64-bit)", "", "3.12.150.0");
+        let covered = |f: &str, a: &AppRef| matches!(pair(f, a), Pair::Covered { .. });
+        assert!(covered("python-3.12.0-amd64.exe", &py));
+        assert!(matches!(pair("python-3.12.7-amd64.exe", &py), Pair::Newer { .. }), "newer than the name says, whatever the registry counts");
+        assert!(matches!(pair("python-3.11.9-amd64.exe", &py), Pair::OtherLine { .. }), "3.11 lives beside 3.12");
+        assert!(matches!(pair("python-2.7.18.amd64.msi", &py), Pair::OtherLine { .. }));
+        assert_eq!(pair("python-3.12.0.exe", &app("Python 3.12.0", "", "3.13.0")), Pair::Unclear, "the app's own versions disagree");
+        assert!(matches!(pair("tool-3.12.5.msi", &app("Tool 3.12.9", "", "3.12.1")), Pair::Newer { .. }), "newer than the registry's");
+        let t = app("Quillby", "", "2.1.4");
+        assert!(covered("quillby-setup-2.1.4.exe", &t) && covered("quillby-setup-2.1.3.exe", &t));
+        assert!(matches!(pair("quillby-setup-2.0.exe", &t), Pair::OtherLine { .. }), "another minor version");
+        assert!(matches!(pair("quillby-setup-2.1.5.exe", &t), Pair::Newer { .. }));
+        assert_eq!(pair("quillby-setup-2.0.3.exe", &app("Quillby", "", "2.0.51234.0")), Pair::Unclear, "third parts that count differently");
+        assert_eq!(pair("quillby-setup.exe", &t), Pair::Unclear, "no version in the file name");
+        assert_eq!(pair("quillby-2.1.1-setup-2.1.4.exe", &t), Pair::Unclear, "two versions in the file name");
+        assert_eq!(pair("quillby-setup-2.1.4.exe", &app("Quillby", "", "")), Pair::Unclear);
+        // The architecture must be known to be the app's.
+        let x64 = app("Example Tool (x64)", "", "2.0");
+        assert_eq!(pair("example-tool-setup-2.0-x86.exe", &x64), Pair::OtherArch);
+        assert_eq!(pair("example-tool-setup-2.0-x86.exe", &app("Example Tool", "", "2.0")), Pair::OtherArch);
+        assert!(covered("example-tool-setup-2.0-x64.exe", &x64));
     }
 
     #[test]

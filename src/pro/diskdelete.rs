@@ -258,9 +258,22 @@ pub struct Inventory {
     pub startup_targets: Vec<(String, String)>,
     /// (normalised exe path, pid, process name)
     pub process_exes: Vec<(String, u32, String)>,
+    /// Names of startup entries whose program is not known: shortcuts in a Startup folder, and
+    /// commands without a full path.
+    pub startup_names: Vec<String>,
+    /// The lists that could not be read, by name: an empty list above then means nothing.
+    pub unread: Vec<String>,
 }
 
 impl Inventory {
+    /// The list, or an empty one with its name noted in [`Inventory::unread`].
+    fn take<T>(&mut self, what: &str, list: Result<Vec<T>, String>) -> Vec<T> {
+        list.unwrap_or_else(|e| {
+            self.unread.push(format!("{what} ({e})"));
+            Vec::new()
+        })
+    }
+
     /// Runs the readers; slow, call from a worker thread. `procs` are (pid, name, exe path) rows.
     pub fn build(procs: Vec<(u32, String, Option<String>)>) -> Inventory {
         let mut inv = Inventory::default();
@@ -272,8 +285,8 @@ impl Inventory {
                 }
             }
         }
-        let mut svcs = super::drivers::read(super::drivers::Kind::Drivers).unwrap_or_default();
-        svcs.extend(super::inventory::services().unwrap_or_default());
+        let mut svcs = inv.take("drivers", super::drivers::read(super::drivers::Kind::Drivers));
+        svcs.extend(inv.take("services", super::inventory::services()));
         for s in svcs {
             if !s.path.is_empty() {
                 let p = super::drivers::normalize_image_path(&s.path);
@@ -282,8 +295,14 @@ impl Inventory {
                 }
             }
         }
-        for s in super::inventory::startup_apps().unwrap_or_default() {
+        if let Err(e) = super::inventory::startup_readable() {
+            inv.unread.push(format!("startup entries ({e})"));
+        }
+        for s in inv.take("startup entries", super::inventory::startup_apps()) {
             let p = super::inventory::command_path(&s.command);
+            if !Path::new(&p).is_absolute() || p.to_lowercase().ends_with(".lnk") {
+                inv.startup_names.push(s.name.clone());
+            }
             if Path::new(&p).is_absolute() {
                 inv.startup_targets.push((norm_path_long(Path::new(&p)), s.name));
             }
@@ -321,7 +340,6 @@ pub enum Verdict {
 pub struct ItemMeta {
     pub is_dir: bool,
     pub size: u64,
-    pub is_reparse: bool,
 }
 
 const WU_REASON: &str = "Windows Update download cache; Windows re-downloads what it needs";
@@ -422,6 +440,12 @@ pub fn strip_verbatim(p: PathBuf) -> PathBuf {
     } else {
         p
     }
+}
+
+/// `d` is too broad to be one app's install folder: a drive root, Program Files itself,
+/// ProgramData, the Users folder.
+pub fn skip_broad(d: &str, sys: &SystemPaths) -> bool {
+    is_drive_root(d) || d.is_empty() || sys.program_files.iter().any(|p| p == d) || d == sys.program_data || d == sys.users_root
 }
 
 fn classify_norm(n: &str, meta: ItemMeta, rules: &Rules) -> Verdict {
@@ -531,9 +555,8 @@ fn classify_norm(n: &str, meta: ItemMeta, rules: &Rules) -> Verdict {
 
     // --- warn: inventory
     let inv = &rules.inv;
-    let skip_broad = |d: &str| is_drive_root(d) || d.is_empty() || sys.program_files.iter().any(|p| p == d) || d == sys.program_data || d == sys.users_root;
     for (d, app) in &inv.app_dirs {
-        if skip_broad(d) {
+        if skip_broad(d, sys) {
             continue;
         }
         if under(n, d) {
@@ -668,7 +691,7 @@ pub fn assess(targets: Vec<Target>, rules: &Rules) -> Vec<Assessed> {
     let mut out: Vec<Assessed> = targets
         .into_iter()
         .map(|t| {
-            let verdict = classify_resolved(&t.path, ItemMeta { is_dir: t.is_dir, size: t.size, is_reparse: false }, rules);
+            let verdict = classify_resolved(&t.path, ItemMeta { is_dir: t.is_dir, size: t.size }, rules);
             Assessed { target: t, verdict }
         })
         .collect();
@@ -750,11 +773,12 @@ pub fn default_log() -> PathBuf {
 /// is classified once more right before it is deleted and Blocked ones are skipped. Where
 /// [`Caps::delete_safe`](crate::platform::Caps) is off nothing is touched and every target is skipped.
 pub fn run(targets: Vec<Target>, mode: Mode, rules: Option<&Rules>) -> Report {
-    run_checked(targets, mode, rules, &|_| None)
+    run_checked(targets, mode, rules, &|_| None, false)
 }
 
 /// [`run`] with one more question right before each item: `skip` gives the reason to leave it.
-pub fn run_checked(targets: Vec<Target>, mode: Mode, rules: Option<&Rules>, skip: &dyn Fn(&Target) -> Option<String>) -> Report {
+/// `bin_only` (the Candidates view): no reason, in the report or the log, advises a permanent delete.
+pub fn run_checked(targets: Vec<Target>, mode: Mode, rules: Option<&Rules>, skip: &dyn Fn(&Target) -> Option<String>, bin_only: bool) -> Report {
     if !crate::platform::Caps::get().delete_safe {
         return refuse_all(targets, mode);
     }
@@ -768,7 +792,12 @@ pub fn run_checked(targets: Vec<Target>, mode: Mode, rules: Option<&Rules>, skip
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let rules = Some(&fresh);
-    run_with_log(targets, mode, Some(&default_log()), rules, skip)
+    run_with_log(targets, mode, Some(&default_log()), rules, skip, bin_only)
+}
+
+/// A skip reason without the advice to delete permanently (the Candidates view never does).
+pub fn bin_only_reason(why: &str) -> String {
+    why.replace("; use permanent delete", "")
 }
 
 /// Every target skipped, nothing deleted or logged: deleting is not offered on this OS yet.
@@ -787,7 +816,7 @@ pub(crate) fn refuse_reason(path: &Path) -> Option<&'static str> {
     }
 }
 
-fn run_with_log(targets: Vec<Target>, mode: Mode, log: Option<&Path>, rules: Option<&Rules>, skip: &dyn Fn(&Target) -> Option<String>) -> Report {
+fn run_with_log(targets: Vec<Target>, mode: Mode, log: Option<&Path>, rules: Option<&Rules>, skip: &dyn Fn(&Target) -> Option<String>, bin_only: bool) -> Report {
     let mut rep = Report { mode, ..Default::default() };
     let mut log_file = log.and_then(|p| {
         if let Some(d) = p.parent() {
@@ -801,7 +830,8 @@ fn run_with_log(targets: Vec<Target>, mode: Mode, log: Option<&Path>, rules: Opt
         let result = match refuse_reason(&t.path).map(str::to_string).or_else(|| skip(&t)) {
             Some(why) => Err(why),
             None => act(&t, mode, rules, trasher.as_ref()),
-        };
+        }
+        .map_err(|e| if bin_only { bin_only_reason(&e) } else { e });
         if let Some(f) = log_file.as_mut() {
             use std::io::Write;
             let _ = writeln!(f, "{}", log_line(&stamp, mode, t.size, &result, &t.path));
@@ -821,8 +851,16 @@ fn run_with_log(targets: Vec<Target>, mode: Mode, log: Option<&Path>, rules: Opt
 /// delete: what cannot go to the bin stays.
 #[cfg(not(unix))]
 fn act(t: &Target, mode: Mode, rules: Option<&Rules>, trasher: Option<&super::trash::Trasher>) -> Result<(), String> {
+    #[cfg(windows)]
+    if let Ok(md) = std::fs::symlink_metadata(verbatim(&t.path)) {
+        // A link to a folder is a folder here, as in the scan.
+        let is_dir = std::os::windows::fs::MetadataExt::file_attributes(&md) & 0x10 != 0;
+        if is_dir != t.is_dir {
+            return Err(format!("it is now a {} (changed since the scan); scan again", if is_dir { "folder" } else { "file" }));
+        }
+    }
     if let Some(r) = rules {
-        if let Verdict::Blocked(why) = classify_resolved(&t.path, ItemMeta { is_dir: t.is_dir, size: t.size, is_reparse: false }, r) {
+        if let Verdict::Blocked(why) = classify_resolved(&t.path, ItemMeta { is_dir: t.is_dir, size: t.size }, r) {
             return Err(format!("blocked ({why})"));
         }
     }
@@ -845,7 +883,7 @@ fn act(t: &Target, mode: Mode, rules: Option<&Rules>, trasher: Option<&super::tr
         return Err(format!("it is now a {} (changed since the scan); scan again", if is_dir { "folder" } else { "file or link" }));
     }
     if let Some(r) = rules {
-        let meta = ItemMeta { is_dir, size: t.size, is_reparse: false };
+        let meta = ItemMeta { is_dir, size: t.size };
         let real = a.path();
         for p in std::iter::once(t.path.as_path()).chain((real != t.path).then_some(real.as_path())) {
             if let Verdict::Blocked(why) = classify_resolved(p, meta, r) {
@@ -947,22 +985,15 @@ pub use super::trash::has_recycle_bin;
 /// the reason: they are left where they are, never deleted permanently instead. Returns how
 /// many it blocked and whether every bin involved keeps everything ([`super::trash::limit_known`]).
 pub fn block_untrashable(items: &mut [Assessed], vols: &mut super::trash::Volumes) -> (usize, bool) {
-    block_untrashable_with(items, &mut |p| vols.check(p), false)
-}
-
-/// Why an item is left alone when its drive's bin has no size limit on record and nothing may be
-/// deleted for good (the Candidates view).
-pub fn limit_unknown_reason() -> String {
-    format!("the size limit of this drive's {} is not known, so it could be deleted for good instead", crate::platform::trash_word())
+    block_untrashable_with(items, &mut |p| vols.check(p))
 }
 
 /// [`block_untrashable`] with the question put to `check` (reason the path has no bin, the bin
-/// keeps everything). `strict`: an item whose bin may not keep it is blocked as well.
-pub fn block_untrashable_with(items: &mut [Assessed], check: &mut dyn FnMut(&Path) -> (Option<String>, bool), strict: bool) -> (usize, bool) {
+/// keeps everything).
+pub fn block_untrashable_with(items: &mut [Assessed], check: &mut dyn FnMut(&Path) -> (Option<String>, bool)) -> (usize, bool) {
     let (mut blocked, mut capped) = (0, true);
     for a in items.iter_mut().filter(|a| !matches!(a.verdict, Verdict::Blocked(_))) {
         let (why, keeps) = check(&a.target.path);
-        let why = why.or_else(|| (strict && !keeps).then(limit_unknown_reason));
         match why {
             Some(why) => {
                 a.verdict = Verdict::Blocked(format!("can't go to the {}: {why}", crate::platform::trash_word()));
@@ -972,6 +1003,21 @@ pub fn block_untrashable_with(items: &mut [Assessed], check: &mut dyn FnMut(&Pat
         }
     }
     (blocked, capped)
+}
+
+/// Blocks the items that would not fit into their drive's bin next to what is in it and the items
+/// before them, or whose bin cannot tell ([`super::trash::Budget`]; the Candidates view). Returns
+/// how many.
+pub fn block_over_limit(items: &mut [Assessed], room: &dyn Fn(&Path) -> super::trash::Room) -> usize {
+    let mut budget = super::trash::Budget::default();
+    let mut n = 0;
+    for a in items.iter_mut().filter(|a| !matches!(a.verdict, Verdict::Blocked(_))) {
+        if let Err(why) = budget.take(&room(&a.target.path), a.target.size) {
+            a.verdict = Verdict::Blocked(why);
+            n += 1;
+        }
+    }
+    n
 }
 
 // ---------------------------------------------------------------- elevation

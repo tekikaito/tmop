@@ -238,6 +238,57 @@ pub fn limit_known(path: &Path) -> bool {
     }
 }
 
+/// What the bin of an item's drive still takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Room {
+    /// No size limit (the Linux and macOS Trash).
+    Unlimited,
+    Limited { drive: String, limit: u64, used: u64 },
+    /// Why it is not known.
+    Unknown(String),
+}
+
+/// The [`Room`] for `path`, read now.
+pub fn room(path: &Path) -> Room {
+    #[cfg(windows)]
+    {
+        windows_room(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Room::Unlimited
+    }
+}
+
+/// Adds up what one removal puts into each drive's bin. Windows deletes for good what goes over
+/// the limit (the item itself, or older items in the bin), without saying so.
+#[derive(Debug, Default)]
+pub struct Budget {
+    /// Per drive: what the bin held at the first item, and what was taken since.
+    drives: std::collections::HashMap<String, (u64, u64)>,
+}
+
+impl Budget {
+    /// Takes `size` bytes of `room`, or says why the item stays. The bin's contents are the larger
+    /// of what it reports now and what it held at first plus what this removal took.
+    pub fn take(&mut self, room: &Room, size: u64) -> Result<(), String> {
+        match room {
+            Room::Unlimited => Ok(()),
+            Room::Unknown(why) => Err(format!("{why}, so it could be deleted for good; nothing was removed")),
+            Room::Limited { drive, limit, used } => {
+                let e = self.drives.entry(drive.clone()).or_insert((*used, 0));
+                let now = (*used).max(e.0.saturating_add(e.1));
+                if now.saturating_add(size) >= *limit {
+                    return Err(format!("would not fit into the {}; nothing was removed", trash_word()));
+                }
+                e.1 = e.1.saturating_add(size);
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Bytes and items in the bin (Windows: every drive; Linux: the home Trash). `None` when it
 /// cannot be read.
 pub fn size() -> Option<(u64, u64)> {
@@ -474,6 +525,33 @@ pub fn has_recycle_bin(path: &Path) -> bool {
 #[cfg(windows)]
 fn recycle_limit_known(path: &Path) -> bool {
     bin_limits(path).is_some_and(|l| l.max_bytes.is_some())
+}
+
+#[cfg(windows)]
+fn windows_room(path: &Path) -> Room {
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetVolumePathNameW;
+    use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
+    let limits = match bin_limits(path) {
+        Some(l) if !l.nuke => l,
+        Some(_) => return Room::Unknown("the Recycle Bin is turned off for this drive".into()),
+        None => return Room::Unknown("this drive's Recycle Bin settings could not be read".into()),
+    };
+    let Some(limit) = limits.max_bytes else { return Room::Unknown("the size limit of this drive's Recycle Bin is not known".into()) };
+    let drive: String = super::diskdelete::norm_path(path).chars().take(2).collect();
+    let root = super::winutil::wide(&format!("{drive}\\"));
+    let mut mount = vec![0u16; 1024];
+    // SAFETY: NUL-terminated path, output buffer sized as passed.
+    let on = unsafe { GetVolumePathNameW(PCWSTR(super::winutil::wide(&path.to_string_lossy()).as_ptr()), &mut mount) }.map(|_| super::winutil::from_wide(&mount).to_lowercase());
+    if on.ok() != Some(format!("{drive}\\")) {
+        return Room::Unknown("it is on a volume without a drive letter of its own, whose Recycle Bin limit is not known".into());
+    }
+    let mut info = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+    // SAFETY: NUL-terminated root; the info struct has cbSize set. Only reads.
+    match unsafe { SHQueryRecycleBinW(PCWSTR(root.as_ptr()), &mut info) } {
+        Ok(()) => Room::Limited { drive, limit, used: info.i64Size.max(0) as u64 },
+        Err(_) => Room::Unknown("the contents of this drive's Recycle Bin could not be read".into()),
+    }
 }
 
 #[cfg(windows)]

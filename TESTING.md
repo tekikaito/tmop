@@ -406,34 +406,53 @@ finder on files in a temporary folder only.
   first* or *Your decision*. Personal files (by extension, or in a personal user folder, the Desktop
   included) are *Your decision* in every group, through one function (`judged`). Nothing is ticked
   for the user: the view asks `is_ticked` only. Candidates need a complete scan (`scan_gate`): a
-  running, stopped or partial one gives none, and the view says so.
+  running, stopped or partial one gives none, and the view says so. "Nothing found" is said only when
+  everything was looked at: each row names what was left out (`area::Skips`, `Group::note`), the
+  folders that could not be read, and that the large-file list stops at 500. A few records an
+  administrator (MFT) scan cannot decode are not counted in the rows, only in the scan's own note.
 - Rule 74: a candidate is never safer than the delete classifier allows (`capped`): Blocked is no
   candidate, Warn is *Check first* with the classifier's reasons added. Tested over every level and
   verdict, with generated groups in `pro::candidates::props`, and through the function the view runs
   (`build_groups`). Removing uses the manual delete's dialog, check and worker, Recycle Bin / Trash
-  only: no permanent delete is offered (`offers_permanent`), an item whose bin may not keep it is
-  blocked (`block_untrashable_with`, strict), and no skip reason advises a permanent delete.
+  only: no text of the dialog, in any state, speaks of a permanent delete (`confirm_text`), and no
+  skip reason or log line advises one. A link or junction is never offered (`item_facts`). Right
+  before each item goes, `live::Keeper` measures it again (a folder is walked) and compares kind,
+  size, newest time and file count with the scan; a leftover passes rule 75 again on an inventory
+  read then, a *Safe to remove* setup file rule 76. Running programs are those of the moment the
+  dialog opened. `trash::Budget` keeps the whole removal under the bin's limit next to what is in
+  the bin; an unknown limit or content blocks. The tests use temporary folders and made-up bins,
+  never the real one.
 - Rule 75: possible leftovers (`leftover_call`): a folder directly in ProgramData or the user's
   Roaming, Local or LocalLow (never Program Files or Local\Programs) that no uninstall entry
-  (hidden and nameless ones included, with uninstaller and icon paths), service, startup entry or
-  running program points to, whose name matches no app or publisher (`names::folder_app`, generous
+  (hidden and nameless ones included, with uninstaller and icon paths), service, driver, startup
+  entry or running program points to, whose name matches no app, publisher or startup entry (`names::folder_app`, generous
   on purpose), no shared, licence, key, mail, browser, game or tool folder (`shared_name`), without
-  keep-worthy contents (`keep_worthy_dir`, `keep_worthy_file`), fully read, created and last changed
-  more than 180 days ago. Always *Check first*; Windows only, elsewhere "Not available on this
+  keep-worthy contents (`keep`: saves, licences, databases, mail, keys, backups, environments, or more
+  than five personal files, by names from the scan only), fully read, created and last changed
+  more than 180 days ago. An install folder that is a drive, a profile or another broad folder counts
+  for nothing (`area::broad_folder`). When services, drivers or startup entries cannot be read there
+  are no leftovers, and the row says why. Always *Check first*; Windows only, elsewhere "Not available on this
   system yet".
-- Rule 76: old installers and archives in Downloads and on the Desktop (`installer_call`): older
-  than 90 days *Check first*. *Safe to remove* after 7 days only when the product name equals
-  exactly one installed app's (`names::match_installer`), an architecture in the file name is the
-  app's, and both versions have the same major version with the installed one the same or newer. An
-  `.exe` counts only with a setup-like name or such a name match.
-- Rule 77: large files (256 MB+) in the user area (`in_user_area`: no program, app data, installed
-  app, dot, tool or game library folder) not changed for a year (`untouched_call`); a last access
-  within the year keeps a file off, a missing or possibly stale one is never "never used". The scan
-  record keeps its size (32 bytes; the last-access day uses what was padding) and the scan its speed
-  (`scan_bench`, run by hand).
+- Rule 76: old installers and archives in Downloads and on the Desktop (`installer_call`): neither
+  created nor changed for 90 days *Check first*. *Safe to remove* after 7 days only when all holds: a
+  setup-like name ("setup" or "installer" as a word, or a Windows package), the rest of the name equal
+  to exactly one installed app's without architecture and version (`names::match_installer`), a named
+  architecture the app's, major and minor version equal and the file's version not newer than the
+  registry's nor the app name's (`names::pair`), and the app's folder or uninstaller on disk. The
+  publisher is not compared; the reason says so. An `.exe` without a setup-like name is not listed.
+- Rule 77: large files (256 MB+) in the user area (`area::Area`: not the folder of anything the
+  inventory uses, no app data, dot, tool or game library folder; short tool names like `go` or
+  `models` count only at the top of a drive or profile), no program file and in no program folder
+  (`area::program_folders`: an executable, library or environment marker in it or above), not
+  changed for a year (`untouched_call`); a last access within the year keeps a file off, a missing
+  or possibly stale one is never "never used". The scan record keeps its size (32 bytes; the
+  last-access day uses what was padding) and the scan its speed (`scan_bench`, run by hand).
 - Rule 78: duplicates (`dupes`) only when the user starts them, with progress and cancel: same size,
   then a std hash of the head and of the whole file, then byte by byte (tested with a hash that
-  always collides); content is never kept. Cloud placeholders and offline files are never opened
+  always collides). Contents are read on this PC only; nothing is stored, logged or sent. Keys,
+  wallets, password databases and mail stores are never read (`keep::sensitive_file`), programs are
+  left out. Equal files that take different space on disk (sparse or compressed, off Windows) are not
+  found. Cloud placeholders and offline files are never opened
   (tested on a made-up disk that notes every open). Files that are unreadable, changed, blocked, a
   further hard link or carry other data streams are skipped and counted by reason. One copy always
   stays (`dupes::keeper`, `dupes::protect_kept`, folder targets included; a generated test checks

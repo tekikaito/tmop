@@ -10,7 +10,8 @@ use super::theme;
 use super::widgets::{self, Button, ButtonSize, Icon};
 use super::{App, FrameData};
 use crate::platform::trash_word;
-use crate::pro::candidates::dupes::{self, DupSet, Progress, Skips};
+use crate::pro::candidates::dupes::{self, DupFile, DupSet, Progress, Skips};
+use crate::pro::candidates::live::{checks_for, LastLook};
 use crate::pro::candidates::{self, gone_covers, is_ticked, Candidate, Group, GroupKind, GroupState, Inputs, Level};
 use crate::pro::diskdelete::{self, ItemMeta, Report, Rules, Target, Verdict};
 use crate::pro::diskspace::{ScanProgress, Tree};
@@ -34,7 +35,7 @@ const MAX_ROWS: usize = 8;
 #[derive(Clone, Debug)]
 pub enum DupOutcome {
     /// The sets and their candidate group (classifier applied).
-    Done { sets: Vec<DupSet>, group: Group, skips: Skips },
+    Done { sets: Vec<DupSet>, group: Group },
     Cancelled,
     Failed(String),
 }
@@ -55,6 +56,25 @@ pub struct DupRun {
     pub gen: Option<u64>,
 }
 
+/// Compares the files of `groups` and builds the candidate group with the delete classifier's
+/// verdicts; `left_out` and what the comparison had to skip make its note.
+fn dup_outcome(groups: Vec<Vec<DupFile>>, left_out: Skips, rules: &Rules, cancel: &AtomicBool, report: &mut dyn FnMut(&Progress)) -> DupOutcome {
+    let allowed = |p: &Path, size: u64| !matches!(diskdelete::classify(p, ItemMeta { is_dir: false, size }, rules), Verdict::Blocked(_));
+    let mut skips = Skips::default();
+    let sets = dupes::find(groups, &rules.sys, &allowed, cancel, &mut |p| {
+        skips = p.skips;
+        report(p);
+    });
+    let Some(sets) = sets else { return DupOutcome::Cancelled };
+    skips.add(&left_out);
+    let mut group = dupes::group(&sets, &rules.sys, &|p, m| diskdelete::classify_resolved(p, m, rules));
+    let text = skips.text();
+    if !text.is_empty() {
+        group.note = format!("Not compared: {text}");
+    }
+    DupOutcome::Done { sets, group }
+}
+
 /// What the duplicates row shows.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DupView {
@@ -62,7 +82,7 @@ pub enum DupView {
     Running(Progress),
     Cancelled,
     Failed(String),
-    Done(Group, Skips),
+    Done(Group),
 }
 
 impl DupRun {
@@ -75,7 +95,7 @@ impl DupRun {
             None => DupView::NotStarted,
             Some(DupOutcome::Cancelled) => DupView::Cancelled,
             Some(DupOutcome::Failed(e)) => DupView::Failed(e.clone()),
-            Some(DupOutcome::Done { group, skips, .. }) => DupView::Done(group.clone(), *skips),
+            Some(DupOutcome::Done { group, .. }) => DupView::Done(group.clone()),
         }
     }
 
@@ -106,22 +126,12 @@ impl DupRun {
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 // Every path an installed app uses, as for the other groups.
                 let inp = Inputs::new(&rules, candidates::read_installed(), candidates::AccessClock::Unknown, cfg!(windows), SystemTime::now());
-                let groups = dupes::same_size(&tree, &rules.sys, &inp.used, cfg!(windows));
-                let blocked = |p: &Path, size: u64| matches!(diskdelete::classify(p, ItemMeta { is_dir: false, size, is_reparse: false }, &rules), Verdict::Blocked(_));
-                let mut skips = Skips::default();
-                let mut report = |p: &Progress| {
-                    skips = p.skips;
+                let (groups, left_out) = dupes::same_size(&tree, &rules.sys, &inp.used, cfg!(windows));
+                dup_outcome(groups, left_out, &rules, &cancel, &mut |p| {
                     if let Ok(mut g) = shared.lock() {
                         g.progress = p.clone();
                     }
-                };
-                match dupes::find(groups, &rules.sys, &|p, s| !blocked(p, s), &cancel, &mut report) {
-                    Some(sets) => {
-                        let group = dupes::group(&sets, &rules.sys, &|p, m| diskdelete::classify_resolved(p, m, &rules));
-                        DupOutcome::Done { sets, group, skips }
-                    }
-                    None => DupOutcome::Cancelled,
-                }
+                })
             }));
             if let Ok(mut g) = shared.lock() {
                 g.running = false;
@@ -250,14 +260,19 @@ pub fn items_text(n: usize) -> String {
 }
 
 /// The right block of a group row: (top line, line below). A group that could not be worked out
-/// says why, never "nothing found"; an empty ready group says "Nothing found", or that what was
-/// found is protected.
+/// says why. "Nothing found" only when everything was looked at: otherwise what was left out, or
+/// that what was found is protected.
 pub fn group_lines(g: &Group) -> (String, String) {
+    let with_note = |s: String| if g.note.is_empty() { s } else { format!("{s} \u{2022} {}", g.note) };
     match &g.state {
         GroupState::NotAvailable(why) | GroupState::NotRead(why) => (why.clone(), String::new()),
-        GroupState::Ready if g.items.is_empty() && g.blocked > 0 => ("Nothing to offer".into(), format!("{} found, but protected", items_text(g.blocked))),
-        GroupState::Ready if g.items.is_empty() => ("Nothing found".into(), String::new()),
-        GroupState::Ready => (format_bytes(g.bytes as f64), format!("{} \u{2022} {}", items_text(g.items.len()), levels_text(&g.items))),
+        GroupState::Ready if g.items.is_empty() && g.blocked > 0 => ("Nothing to offer".into(), with_note(format!("{} found, but protected", items_text(g.blocked)))),
+        GroupState::Ready if g.items.is_empty() && g.note.is_empty() => ("Nothing found".into(), String::new()),
+        GroupState::Ready if g.items.is_empty() => match g.kind {
+            GroupKind::Leftovers | GroupKind::OldInstallers => (g.note.clone(), String::new()),
+            GroupKind::LargeUntouched | GroupKind::Duplicates => ("None in what was looked at".into(), g.note.clone()),
+        },
+        GroupState::Ready => (format_bytes(g.bytes as f64), with_note(format!("{} \u{2022} {}", items_text(g.items.len()), levels_text(&g.items)))),
     }
 }
 
@@ -275,13 +290,8 @@ pub fn dup_lines(v: &DupView, have_tree: bool) -> (String, String, Option<&'stat
         DupView::Running(p) => ("Comparing\u{2026}".into(), progress_text(p), Some("Cancel")),
         DupView::Cancelled => ("Cancelled".into(), "Nothing was kept from the partial run".into(), Some("Compare")),
         DupView::Failed(e) => (e.clone(), String::new(), Some("Compare")),
-        DupView::Done(g, skips) => {
+        DupView::Done(g) => {
             let (a, b) = group_lines(g);
-            let (a, b) = match (skips.total(), g.items.is_empty()) {
-                (0, _) => (a, b),
-                (_, true) => ("No duplicates in what was compared".into(), skips.text()),
-                (_, false) => (a, format!("{b} \u{2022} {}", skips.text())),
-            };
             (a, b, Some("Compare again"))
         }
     }
@@ -319,19 +329,27 @@ pub fn selected_targets(groups: &[&Group], choices: &HashMap<PathBuf, bool>, set
     (out, kept)
 }
 
+/// The whole request for "Move selected": the targets, what must still hold for each right before
+/// it goes ([`LastLook`]), and how many items the kept copies took out.
+pub fn move_request(groups: &[&Group], choices: &HashMap<PathBuf, bool>, sets: &[DupSet]) -> (Vec<Target>, LastLook, usize) {
+    let (targets, kept) = selected_targets(groups, choices, sets);
+    let look = LastLook { checks: targets.iter().flat_map(|t| groups.iter().flat_map(|g| checks_for(g, &t.path))).collect(), guards: dupes::guards_for(&targets, sets) };
+    (targets, look, kept)
+}
+
 /// Ticks no longer listed in any group are dropped (the item went, or a new scan).
 pub fn prune_choices(choices: &mut HashMap<PathBuf, bool>, groups: &[&Group]) {
     let listed: HashSet<&Path> = groups.iter().flat_map(|g| g.items.iter()).map(|c| c.path.as_path()).collect();
     choices.retain(|p, _| listed.contains(p.as_path()));
 }
 
-/// The footer text: what is ticked, or that nothing is.
-pub fn footer_text(n: usize, bytes: u64) -> String {
-    if n == 0 {
-        "Nothing is ticked for you. Tick what you want to remove".into()
-    } else {
-        format!("{} selected \u{2022} {}", items_text(n), format_bytes(bytes as f64))
+/// The footer text: what is ticked, or that nothing is; and what a kept copy took out (`kept`).
+pub fn footer_text(n: usize, bytes: u64, kept: usize) -> String {
+    let mut s = if n == 0 && kept == 0 { "Nothing is ticked for you. Tick what you want to remove".to_string() } else { format!("{} selected \u{2022} {}", items_text(n), format_bytes(bytes as f64)) };
+    if kept > 0 {
+        s = format!("{s} \u{2022} {} left out: the kept copy of a duplicate is in {}", items_text(kept), if kept == 1 { "it" } else { "them" });
     }
+    s
 }
 
 // ---------------------------------------------------------------- page
@@ -389,7 +407,7 @@ impl App {
         let scan_groups: Vec<&Group> = c.groups.ok().filter(|(e, _)| *e == epoch).map(|(_, v)| v.iter().collect()).unwrap_or_default();
         let dup_view = c.dupes.view();
         let dup_group = match &dup_view {
-            DupView::Done(g, _) => Some(g.clone()),
+            DupView::Done(g) => Some(g.clone()),
             _ => None,
         };
         let mut shown: Vec<&Group> = scan_groups.clone();
@@ -397,7 +415,7 @@ impl App {
             shown.push(g);
         }
         let sets = c.dupes.sets();
-        let (targets, _) = selected_targets(&shown, &c.choices, &sets);
+        let (targets, look, kept) = move_request(&shown, &c.choices, &sets);
         let sel_bytes: u64 = targets.iter().map(|t| t.size).sum();
         let found: u64 = shown.iter().map(|g| g.bytes).sum();
         let found_n: usize = shown.iter().map(|g| g.items.len()).sum();
@@ -478,8 +496,8 @@ impl App {
                     if !sub.is_empty() {
                         widgets::text_fit(p, pos2(text_right, r.top() + 38.0), Align2::RIGHT_CENTER, &sub, theme::ui(12.0), pal.text_dim, w);
                     }
-                    if kind == GroupKind::Duplicates && !sub.is_empty() {
-                        resp.on_hover_text(sub.as_str()); // the skip reasons may not fit
+                    if !sub.is_empty() || g.is_some_and(|g| g.items.is_empty()) {
+                        resp.on_hover_text(if sub.is_empty() { top.as_str() } else { sub.as_str() }); // what was left out may not fit
                     }
                     if can_expand {
                         let open = c.expanded.contains(&kind);
@@ -520,7 +538,7 @@ impl App {
 
         // Footer: what is ticked and the one action, to the Recycle Bin / Trash only.
         p.hline(foot.x_range(), foot.top(), Stroke::new(1.0_f32, pal.row_rule()));
-        let foot_text = if delete_safe { footer_text(targets.len(), sel_bytes) } else { super::disk_delete::delete_off_reason() };
+        let foot_text = if delete_safe { footer_text(targets.len(), sel_bytes, kept) } else { super::disk_delete::delete_off_reason() };
         widgets::text_fit(&p, pos2(foot.left(), foot.center().y + 2.0), Align2::LEFT_CENTER, &foot_text, theme::ui(12.0), pal.text_faint, (foot.width() - 280.0).max(40.0));
         let can_go = delete_safe && !targets.is_empty() && self.pro.del.pending.is_none() && self.pro.clean.pending.is_none() && !self.pro.del.job.is_loading() && !c.dupes.running();
         let mut want_move = false;
@@ -553,8 +571,7 @@ impl App {
             }
         }
         if want_move {
-            let guards = dupes::guards_for(&targets, &sets);
-            self.pro.del.request_recycle_only(targets, guards, epoch, fd.rows);
+            self.pro.del.request_recycle_only(targets, look, epoch, fd.rows);
             self.pro.del.ensure_rules(fd.rows);
         }
         want_scan
@@ -564,14 +581,13 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pro::candidates::dupes::DupFile;
-
+    
     fn cand(p: &str, size: u64, level: Level) -> Candidate {
-        Candidate { path: PathBuf::from(p), size, is_dir: false, level, reason: "why".into(), reparse: false, node: None, file: None }
+        Candidate { path: PathBuf::from(p), size, is_dir: false, level, reason: "why".into(), files: 1, newest: None, node: None, file: None }
     }
 
     fn group(kind: GroupKind, items: Vec<Candidate>) -> Group {
-        Group { kind, state: GroupState::Ready, bytes: items.iter().map(|c| c.size).sum(), items, blocked: 0 }
+        Group { kind, state: GroupState::Ready, bytes: items.iter().map(|c| c.size).sum(), items, blocked: 0, note: String::new() }
     }
 
     fn set(paths: &[&str], keep: usize) -> DupSet {
@@ -603,15 +619,16 @@ mod tests {
         assert!(progress_text(&p).starts_with("Comparing 1 of 2 files") && progress_text(&p).ends_with("1 set so far"));
         assert_eq!(dup_lines(&DupView::Cancelled, true).2, Some("Compare"));
         assert_eq!(dup_lines(&DupView::Failed("x".into()), true).0, "x");
-        let (top, _, b) = dup_lines(&DupView::Done(group(GroupKind::Duplicates, vec![]), Skips::default()), true);
+        let (top, _, b) = dup_lines(&DupView::Done(group(GroupKind::Duplicates, vec![])), true);
         assert_eq!((top.as_str(), b), ("Nothing found", Some("Compare again")));
-        // Something was skipped: never "nothing found", and the reasons with their counts.
-        let skips = Skips { unreadable: 1, cloud: 3, ..Default::default() };
-        let (top, sub, _) = dup_lines(&DupView::Done(group(GroupKind::Duplicates, vec![]), skips), true);
-        assert!(!top.contains("Nothing found"), "{top}");
-        assert_eq!(sub, "4 not compared: 3 cloud or offline, 1 could not be read");
-        let (_, sub, _) = dup_lines(&DupView::Done(group(GroupKind::Duplicates, vec![cand("a", 1, Level::CheckFirst)]), skips), true);
-        assert!(sub.starts_with("1 item") && sub.ends_with("1 could not be read"), "{sub}");
+        // Something was left out: never "nothing found", and the reasons with their counts.
+        let noted = |items| Group { note: "Not compared: cloud or offline files (3), files under 1 MB".into(), ..group(GroupKind::Duplicates, items) };
+        let (top, sub, _) = dup_lines(&DupView::Done(noted(vec![])), true);
+        assert_eq!((top.as_str(), sub.as_str()), ("None in what was looked at", "Not compared: cloud or offline files (3), files under 1 MB"));
+        let (_, sub, _) = dup_lines(&DupView::Done(noted(vec![cand("a", 1, Level::CheckFirst)])), true);
+        assert!(sub.starts_with("1 item") && sub.ends_with("files under 1 MB"), "{sub}");
+        let left = Group { note: "3 folders could not be read".into(), ..group(GroupKind::Leftovers, vec![]) };
+        assert_eq!(group_lines(&left).0, "3 folders could not be read");
         // Found but protected is not "nothing found" either.
         let g = Group { blocked: 2, ..group(GroupKind::LargeUntouched, vec![]) };
         assert_eq!(group_lines(&g).1, "2 items found, but protected");
@@ -708,9 +725,11 @@ mod tests {
 
     #[test]
     fn footer_words() {
-        assert!(footer_text(0, 0).starts_with("Nothing is ticked"));
-        assert!(footer_text(2, 2048).starts_with("2 items selected"));
-        assert!(footer_text(1, 1).starts_with("1 item selected"));
+        assert!(footer_text(0, 0, 0).starts_with("Nothing is ticked"));
+        assert!(footer_text(2, 2048, 0).starts_with("2 items selected"));
+        assert!(footer_text(1, 1, 0).starts_with("1 item selected"));
+        assert!(footer_text(1, 1, 2).ends_with("2 items left out: the kept copy of a duplicate is in them"));
+        assert!(!footer_text(0, 0, 1).contains("Nothing is ticked"), "something is ticked, the kept copy took it out");
     }
 
     /// The duplicate worker: started on an empty tree, finishes, resets.
@@ -724,9 +743,49 @@ mod tests {
             assert!(t0.elapsed() < Duration::from_secs(30), "the run never finished");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(matches!(run.view(), DupView::Done(ref g, _) if g.items.is_empty()), "{:?}", run.view());
+        assert!(matches!(run.view(), DupView::Done(ref g) if g.items.is_empty()), "{:?}", run.view());
         assert_eq!(run.gen, Some(1));
         run.reset();
         assert_eq!((run.view(), run.gen), (DupView::NotStarted, None));
+    }
+
+    /// What the view hands to the delete dialog: a check for every target and the guards of the
+    /// duplicates among them.
+    #[test]
+    fn the_request_carries_checks_and_guards() {
+        let large = group(GroupKind::LargeUntouched, vec![cand("x", 7, Level::CheckFirst), cand("k", 5, Level::CheckFirst)]);
+        let dup = group(GroupKind::Duplicates, vec![cand("c", 5, Level::CheckFirst)]);
+        let sets = [set(&["k", "c"], 0)];
+        let ticks: HashMap<PathBuf, bool> = ["k", "c", "x"].into_iter().map(|p| (PathBuf::from(p), true)).collect();
+        let (t, look, kept) = move_request(&[&large, &dup], &ticks, &sets);
+        assert_eq!((t.len(), kept), (2, 1));
+        assert!(t.iter().all(|t| look.checks.iter().any(|c| c.path == t.path && c.size == t.size)), "{look:?}");
+        assert_eq!(look.guards.iter().map(|g| (g.item.path.to_str().unwrap(), g.kept.path.to_str().unwrap())).collect::<Vec<_>>(), vec![("c", "k")]);
+    }
+
+    /// The duplicate worker asks the delete classifier about every copy and says what it left out
+    /// (temporary files).
+    #[test]
+    fn duplicates_go_through_the_classifier() {
+        let d = std::env::temp_dir().join(format!("tmop-dupview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let files: Vec<DupFile> = ["one.vmdk", "two-longer.vmdk"]
+            .iter()
+            .map(|n| {
+                std::fs::write(d.join(n), vec![3u8; 9000]).unwrap();
+                let md = std::fs::metadata(d.join(n)).unwrap();
+                DupFile { path: d.join(n), size: crate::pro::diskspace::allocated(&md), len: 0, modified: None, web_mark: false }
+            })
+            .collect();
+        let rules = Rules::default();
+        let Verdict::Warn(why) = diskdelete::classify_resolved(&files[1].path, ItemMeta { is_dir: false, size: 9000 }, &rules) else { panic!("a virtual disk is a warning") };
+        let left = Skips { cloud: 2, small: 5, ..Default::default() };
+        let out = dup_outcome(vec![files], left, &rules, &AtomicBool::new(false), &mut |_| {});
+        let DupOutcome::Done { sets, group } = out else { panic!("{out:?}") };
+        assert_eq!((sets.len(), group.items.len()), (1, 1));
+        assert!(group.items[0].reason.contains(&why[0]), "{}", group.items[0].reason);
+        assert_eq!(group.note, "Not compared: cloud or offline files (2), files under 1 MB");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

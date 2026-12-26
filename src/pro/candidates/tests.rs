@@ -1,6 +1,7 @@
 //! Tests of the clean-up candidate rules (TESTING.md rules 73-78). Every inventory, path and
 //! name here is made up.
 
+use super::area::*;
 use super::*;
 use crate::pro::diskdelete::norm_path;
 use crate::pro::diskspace::{system_to_filetime, FileRec, Names, Node, ScanMethod};
@@ -18,7 +19,7 @@ fn ago(days: u64) -> SystemTime {
 }
 
 fn app(name: &str, publisher: &str, version: &str) -> AppRef {
-    AppRef { name: name.into(), publisher: publisher.into(), version: version.into(), arch: names::arch_in(name) }
+    AppRef { name: name.into(), publisher: publisher.into(), version: version.into(), arch: names::arch_in(name), home: vec!["home".into()] }
 }
 
 const ALL_LEVELS: [Level; 3] = [Level::SafeToRemove, Level::CheckFirst, Level::YourDecision];
@@ -64,7 +65,7 @@ fn warnings_are_added_to_the_reason() {
 /// The group builder applies rule 74 to every item and keeps a plain reason on each.
 #[test]
 fn groups_take_the_classifier_into_account() {
-    let c = |p: &str, size: u64| Candidate { path: PathBuf::from(p), size, is_dir: false, level: Level::CheckFirst, reason: String::new(), reparse: false, node: None, file: None };
+    let c = |p: &str, size: u64| Candidate { path: PathBuf::from(p), size, is_dir: false, level: Level::CheckFirst, reason: String::new(), files: 1, newest: None, node: None, file: None };
     let found = vec![
         (Level::SafeToRemove, "Installer".to_string(), c("a", 10)),
         (Level::SafeToRemove, "Installer".to_string(), c("warned", 30)),
@@ -109,19 +110,20 @@ fn user_area_leaves_out_program_and_system_folders() {
         appdata: vec![r"c:\users\me\appdata".into()],
         ..Default::default()
     };
-    let w = |n: &str| in_user_area(n, &sys, &[], '\\', true);
+    let w = |n: &str| Area::new(&sys, &[], '\\', true).holds(n);
     assert!(w(r"c:\users\me\videos\a.mkv") && w(r"d:\backup\a.iso"));
     for n in [r"c:\windows\x.dll", r"c:\program files\app\a.pak", r"c:\programdata\x\a.bin", r"c:\users\me\appdata\local\x.bin", r"c:\$windows.~bt\x", r"c:\windows.old\x"] {
         assert!(!w(n), "{n}");
     }
-    let u = |n: &str| in_user_area(n, &SystemPaths::default(), &[], '/', false);
+    let u = |n: &str| Area::new(&SystemPaths::default(), &[], '/', false).holds(n);
     assert!(u("/home/me/Videos/a.mkv") && u("/media/disk/a.iso") && u("/tmp/x"));
     for n in ["/usr/lib/x", "/var/lib/x", "/opt/app/x", "/home/me/.cache/x", "/home/me/.local/share/x", "/Users/me/Library/x", "/System/x"] {
         assert!(!u(n), "{n}");
     }
     // Installed apps' folders anywhere, dot folders on Windows too, tool and game libraries.
     let used = [UsedPath { path: r"d:\apps\editor".into(), what: "installed app Editor".into(), dir: true }];
-    assert!(!in_user_area(r"d:\apps\editor\big.pak", &sys, &used, '\\', true) && in_user_area(r"d:\apps\editorial\big.iso", &sys, &used, '\\', true));
+    let a = Area::new(&sys, &used, '\\', true);
+    assert!(!a.holds(r"d:\apps\editor\big.img") && a.holds(r"d:\apps\editorial\big.iso"));
     for n in [r"c:\users\me\.toolcache\blob", r"d:\steamlibrary\steamapps\common\g\a.pak", r"e:\epic games\g\a.pak", r"d:\src\web\node_modules\x\a.node", r"c:\users\me\miniconda3\pkgs\a.tar"] {
         assert!(!w(n), "{n}");
     }
@@ -185,7 +187,8 @@ fn leftovers_against_made_up_inventories() {
     let big = 50 << 20;
     // A leftover: nothing points there, no app name, old, big enough.
     let ok = call("Gone Tool", roaming, Some(400), big, false).expect("a leftover");
-    assert!(ok == "No installed app points here. It may still hold an app's data (saves, mail, keys). Nothing in it changed for 13 months", "{ok}");
+    assert!(ok.starts_with("TMOP found no installed app, service, startup entry or running program for this folder. It does not check scheduled tasks, Store apps or other users' apps."), "{ok}");
+    assert!(ok.ends_with("Nothing in it changed for 13 months"), "{ok}");
     assert_eq!(GroupKind::Leftovers.title(), "Possible leftovers");
     assert!(call("Gone Tool", pf, Some(LEFTOVER_IDLE_DAYS), big, false).is_ok(), "exactly the threshold");
     // Each reason that keeps a folder off the list.
@@ -246,24 +249,40 @@ fn file_kinds() {
     assert_eq!(file_kind(""), None);
 }
 
+/// "uninstall" is no "install".
+#[test]
+fn an_uninstaller_is_no_setup_file() {
+    assert_eq!(file_kind("Uninstall.exe"), None);
+    assert_eq!(file_kind("tool-uninstaller.exe"), None);
+    assert_eq!(file_kind("tool-install.exe"), Some(FileKind::Installer));
+}
+
 #[test]
 fn installers_against_a_made_up_inventory() {
-    let apps = vec![app("Example Photo Studio", "Example Labs", "3.2.0"), app("Zeta Player", "Zeta Media", "1.0")];
+    let apps = vec![app("Example Photo Studio", "Example Labs", "3.2.4"), app("Zeta Player", "Zeta Media", "1.0")];
     let a = Some(apps.as_slice());
-    let call = |name: &str, days: u64| installer_call(name, Some(ago(days)), now(), a);
-    // Same or newer version installed: safe after a week.
-    let (l, r) = call("Example-Photo-Studio-Setup-3.2.0.exe", 8).unwrap();
+    let there = |_: &Path| true;
+    let call = |name: &str, days: u64| installer_call(name, Some(ago(days)), now(), a, &there);
+    // The same version, or an older one of the same line, is installed: safe after a week.
+    let (l, r) = call("Example-Photo-Studio-Setup-3.2.4.exe", INSTALLER_MATCHED_DAYS).unwrap();
     assert_eq!(l, Level::SafeToRemove);
-    assert!(r == "Setup file for Example Photo Studio, version 3.2.0. The same version is installed already", "{r}");
-    let (l, r) = call("example photo studio 3.1.msi", 30).unwrap();
-    assert!(l == Level::SafeToRemove && r.contains("Version 3.2.0 is installed already"), "{r}");
-    assert_eq!(call("Example-Photo-Studio-Setup-3.2.0.exe", INSTALLER_MATCHED_DAYS - 1), None, "too fresh");
-    // A newer installer than what is installed: only old ones, and never safe.
-    assert_eq!(call("example-photo-studio-3.9.exe", 30), None);
-    let (l, r) = call("example-photo-studio-3.9.exe", 100).unwrap();
-    assert!(l == Level::CheckFirst && r.contains("version 3.9, newer than the installed"), "{r}");
-    let (l, r) = call("example-photo-studio-2.9.exe", 100).unwrap();
-    assert!(l == Level::CheckFirst && r.contains("can't tell whether this setup is still needed"), "another major version: {r}");
+    assert_eq!(r, "Setup file for Example Photo Studio, version 3.2.4. The same version is installed already (compared by name and version, not by publisher)");
+    let (l, r) = call("example photo studio 3.2.1.msi", 30).unwrap();
+    assert!(l == Level::SafeToRemove && r.contains("Version 3.2.4 is installed already"), "{r}");
+    assert_eq!(call("Example-Photo-Studio-Setup-3.2.4.exe", INSTALLER_MATCHED_DAYS - 1), None, "too fresh");
+    // A stale uninstall entry: neither its folder nor its uninstaller is on disk.
+    let gone = installer_call("Example-Photo-Studio-Setup-3.2.4.exe", Some(ago(400)), now(), a, &|_| false).unwrap();
+    assert!(gone.0 == Level::CheckFirst && gone.1.contains("files were not found"), "{gone:?}");
+    let homeless = [AppRef { home: vec![], ..apps[0].clone() }];
+    assert_eq!(installer_call("Example-Photo-Studio-Setup-3.2.4.exe", Some(ago(400)), now(), Some(&homeless), &there).unwrap().0, Level::CheckFirst, "no place on record");
+    // A newer installer or another line: only old ones, and never safe.
+    assert_eq!(call("example-photo-studio-3.2.9.msi", 30), None);
+    let (l, r) = call("example-photo-studio-3.2.9.msi", 100).unwrap();
+    assert!(l == Level::CheckFirst && r.contains("version 3.2.9, newer than the installed"), "{r}");
+    for f in ["example-photo-studio-3.1.msi", "example-photo-studio-2.2.msi"] {
+        let (l, r) = call(f, 100).unwrap();
+        assert!(l == Level::CheckFirst && r.contains("can't tell whether this setup is still needed"), "{f}: {r}");
+    }
     // Matched app, no version in the file name: old ones only, Check first.
     let (l, r) = call("zeta-player-setup.exe", 100).unwrap();
     assert!(l == Level::CheckFirst && r.contains("can't tell"), "{r}");
@@ -277,8 +296,8 @@ fn installers_against_a_made_up_inventory() {
     assert!(call("os.iso", 365).unwrap().1.starts_with("Disk image"));
     // Not an installer, no date, no app list.
     assert_eq!(call("notes.txt", 999), None);
-    assert_eq!(installer_call("old.msi", None, now(), a), None, "an unknown date is never old");
-    let (l, _) = installer_call("Example-Photo-Studio-Setup-3.2.0.exe", Some(ago(100)), now(), None).unwrap();
+    assert_eq!(installer_call("old.msi", None, now(), a, &there), None, "an unknown date is never old");
+    let (l, _) = installer_call("Example-Photo-Studio-Setup-3.2.4.exe", Some(ago(100)), now(), None, &there).unwrap();
     assert_eq!(l, Level::CheckFirst, "without the apps list nothing is safe");
 }
 
@@ -365,7 +384,7 @@ fn groups_from_a_made_up_tree() {
         known: vec![(at(&["Users", "me", "Downloads"]), "Downloads"), (at(&["Users", "me", "Videos"]), "Videos"), (at(&["Users", "me", "Desktop"]), "Desktop")],
         ..Default::default()
     };
-    let inp = Inputs { sys, apps: Ok(vec![app("Example Studio", "Example", "2.1")]), used: vec![], access: AccessClock::Kept, windows: true, now: now(), created: |_| Some(ago(900)) };
+    let inp = Inputs { sys, apps: Ok(vec![app("Example Studio", "Example", "2.0")]), used: vec![], access: AccessClock::Kept, windows: true, now: now(), hints: vec![], unread: vec![], facts: |_| Some(Some(ago(900))), exists: |_| true };
     let blocked = at(&["ProgramData", "Blocked Vendor"]);
     let classify = |p: &Path, _: ItemMeta| if norm_path(p) == blocked { Verdict::Blocked("protected".into()) } else { Verdict::Allowed };
     let groups = from_tree(&t, &inp, &classify);
@@ -375,8 +394,27 @@ fn groups_from_a_made_up_tree() {
     let left = g(GroupKind::Leftovers);
     assert_eq!(left.state, GroupState::Ready);
     assert_eq!(names(left), vec!["Gone Tool"], "Example Studio matches an installed app; Program Files is left alone; a folder holding mail profiles is kept");
-    let young = Inputs { created: |_| Some(ago(5)), ..inp.clone() };
+    let young = Inputs { facts: |_| Some(Some(ago(5))), ..inp.clone() };
     assert!(from_tree(&t, &young, &classify)[0].items.is_empty(), "folders made last week, whatever their files say");
+    assert!(from_tree(&t, &young, &classify)[1].items.is_empty(), "files copied here last week keep their old modification time");
+    let links = Inputs { facts: |_| None, ..inp.clone() };
+    assert!(from_tree(&t, &links, &classify)[..2].iter().all(|g| g.items.is_empty()), "links and junctions are never offered");
+    let undated = Inputs { facts: |_| Some(None), ..inp.clone() };
+    assert!(from_tree(&t, &undated, &classify)[..2].iter().all(|g| g.items.iter().all(|c| c.level != Level::SafeToRemove && !c.is_dir)), "an unknown creation time is never safe");
+    // A stale uninstall entry makes nothing safe.
+    let stale = Inputs { exists: |_| false, ..inp.clone() };
+    assert!(from_tree(&t, &stale, &classify)[1].items.iter().all(|c| c.level != Level::SafeToRemove));
+    // A startup shortcut of that name; services that could not be read.
+    let hinted = Inputs { hints: vec![AppRef { name: "Gone Tool".into(), ..Default::default() }], ..inp.clone() };
+    assert!(from_tree(&t, &hinted, &classify)[0].items.is_empty(), "a startup shortcut's name counts as an app's");
+    let unread = Inputs { unread: vec!["services (access denied)".into()], ..inp.clone() };
+    assert!(matches!(&from_tree(&t, &unread, &classify)[0].state, GroupState::NotRead(w) if w.contains("services (access denied)")), "an unread list is never an empty one");
+    // One file name at any depth keeps the folder (the content test sees the scan's names), and an
+    // unreadable folder is said instead of "nothing found".
+    let mut saves = tree(&[dirs.as_slice(), &[("deep", 2)]].concat(), &[files.as_slice(), &[(15, "slot1.dat", 1, 900, None)]].concat());
+    assert!(from_tree(&saves, &inp, &classify)[0].items.is_empty());
+    saves.nodes[15].denied = true;
+    assert_eq!(from_tree(&saves, &inp, &classify)[0].note, "1 folder could not be read");
     assert_eq!(left.blocked, 1, "a blocked folder is never listed");
     assert!(left.items.iter().all(|c| c.level == Level::CheckFirst && c.is_dir && c.node.is_some()));
     let inst = g(GroupKind::OldInstallers);
@@ -406,13 +444,18 @@ fn groups_from_a_made_up_tree() {
 #[test]
 fn inputs_from_the_delete_rules() {
     let mut rules = Rules::default();
-    rules.inv.app_dirs.push(("a".into(), "App".into()));
+    let dir = norm_path(&root().join("app"));
+    rules.inv.app_dirs.push((dir, "App".into()));
+    rules.inv.app_dirs.push((norm_path(Path::new(if cfg!(windows) { r"X:\" } else { "/" })), "Careless".into()));
+    rules.inv.startup_names.push("Tray Shortcut".into());
+    rules.inv.unread.push("drivers".into());
     rules.inv.service_images.push(("s".into(), "Svc".into()));
     rules.inv.startup_targets.push(("t".into(), "Run".into()));
     rules.inv.process_exes.push(("p".into(), 7, "p.exe".into()));
     let inp = Inputs::new(&rules, Ok(vec![UninstallEntry { key: "{0-1}".into(), icon: if cfg!(windows) { r"C:\x\a.ico".into() } else { "/x/a.ico".into() }, ..Default::default() }]), AccessClock::Unknown, false, now());
     let got: Vec<(&str, bool)> = inp.used.iter().map(|u| (u.what.as_str(), u.dir)).collect();
-    assert_eq!(got, vec![("installed app App", true), ("service or driver Svc", false), ("startup entry Run", false), ("running program p.exe", false), ("uninstall entry {0-1}", false)], "an entry without a name still protects its paths");
+    assert_eq!(got, vec![("installed app App", true), ("service or driver Svc", false), ("startup entry Run", false), ("running program p.exe", false), ("uninstall entry {0-1}", false)], "an entry without a name still protects its paths; a drive is no app's folder");
+    assert_eq!((inp.hints.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), inp.unread.clone()), (vec!["Run", "Tray Shortcut"], vec!["drivers".to_string()]));
 }
 
 // ---------------------------------------------------------------- rule 78: duplicates
@@ -483,13 +526,27 @@ mod dupes_tests {
     fn same_size_groups_from_a_tree() {
         let mb = 1u64 << 20;
         let dirs = [("scan", NO_PARENT), ("a", 0)];
-        let files = [(0, "x.bin", 2 * mb, 1, None), (1, "y.bin", 2 * mb, 1, None), (1, "z.bin", 3 * mb, 1, None), (1, "tiny1", 10, 1, None), (0, "tiny2", 10, 1, None)];
+        let files = [(0, "x.img", 2 * mb, 1, None), (1, "y.img", 2 * mb, 1, None), (1, "z.img", 3 * mb, 1, None), (1, "tiny1", 10, 1, None), (0, "tiny2", 10, 1, None)];
         let mut t = tree(&dirs, &files);
-        let g = same_size(&t, &SystemPaths::default(), &[], cfg!(windows));
+        let same = |t: &Tree| same_size(t, &SystemPaths::default(), &[], cfg!(windows));
+        let (g, out) = same(&t);
+        assert_eq!(out, Skips { small: 2, ..Default::default() });
         assert_eq!(g.len(), 1, "only sizes with two files of at least 1 MiB");
         assert_eq!(g[0].len(), 2);
         t.files[0].flags = crate::pro::diskspace::F_REPARSE;
-        assert!(same_size(&t, &SystemPaths::default(), &[], cfg!(windows)).is_empty(), "a cloud placeholder is never compared");
+        let (g, out) = same(&t);
+        assert!(g.is_empty() && out.cloud == 1, "a cloud placeholder is never compared, and is counted");
+        t.files[0].flags = crate::pro::diskspace::F_HIDDEN;
+        assert_eq!(same(&t).1.hidden, 1);
+        // Programs, keys, wallets and mail are left out by name; so are the files of a key folder.
+        let dirs = [("scan", NO_PARENT), ("a", 0), (".x", 0), ("Keys", 0)];
+        let files = [(1, "a.dll2", 2 * mb, 1, None), (1, "b.exe", 2 * mb, 1, None), (1, "wallet-old.zip", 2 * mb, 1, None), (1, "me.kdbx", 2 * mb, 1, None), (1, "box.pst", 2 * mb, 1, None), (3, "x.zip", 2 * mb, 1, None)];
+        let (g, out) = same(&tree(&dirs, &files));
+        assert!(g.is_empty(), "{g:?}");
+        assert_eq!(out, Skips { program: 5, sensitive: 1, ..Default::default() }, "b.exe makes its folder a program folder");
+        let (g, out) = same(&tree(&dirs, &[&files[..1], &files[2..]].concat()));
+        assert!(g.is_empty(), "{g:?}");
+        assert_eq!(out, Skips { sensitive: 4, ..Default::default() });
     }
 
     fn scratch(tag: &str) -> PathBuf {
@@ -603,7 +660,7 @@ mod dupes_tests {
     fn sizes_in_blocks_do_not_hide_duplicates() {
         let d = FakeDisk { files: vec![("a", b"same", false, Some(Extra::None)), ("b", b"same", false, Some(Extra::None)), ("c", b"longer", false, Some(Extra::None))], ..Default::default() };
         let (sets, skips) = run_fake(&d, false);
-        assert_eq!((sets.len(), paths(&sets[0]), skips.total()), (1, vec!["a".to_string(), "b".into()], 0));
+        assert_eq!((sets.len(), paths(&sets[0]), skips), (1, vec!["a".to_string(), "b".into()], Skips::default()));
     }
 
     /// Two different files whose hashes collide are told apart by the byte comparison.
@@ -690,23 +747,31 @@ mod dupes_tests {
 /// that reads as a sentence.
 #[test]
 fn unsure_installers_are_never_safe() {
-    let py = app("Python 3.12.0 (64-bit)", "", "3.12.150.0");
+    let py = || app("Python 3.12.0 (64-bit)", "", "3.12.150.0");
+    let quill = || app("Quillby 2.1", "", "2.1");
     let cases = [
         ("Example-Studio-Setup-2.0.exe", app("Example Studio Pro", "", "3.0")),
-        ("python-2.7.18.amd64.msi", py),
+        ("python-2.7.18.amd64.msi", py()),
+        ("python-3.12.7-amd64-setup.exe", py()),
+        ("python-3.11.9-setup.exe", py()),
         ("driver-setup-1.2.exe", app("Example Audio Driver", "", "5.0")),
         ("example-viewer-setup-2.0-x86.exe", app("Example Viewer (x64)", "", "2.0")),
         ("example-viewer-setup-3.2.exe", app("Example Viewer", "", "2024.1")),
+        ("quillby-full-setup-2.1.exe", quill()),
+        ("quillby-online-setup-2.1.exe", quill()),
+        ("quillby-setup-2.0.exe", quill()),
+        ("quillby-setup-2.1.exe", app("Quillby Installer", "", "2.1")),
     ];
     for (file, a) in cases {
-        let (l, r) = installer_call(file, Some(ago(400)), now(), Some(&[a])).unwrap();
+        let (l, r) = installer_call(file, Some(ago(400)), now(), Some(&[a]), &|_| true).unwrap();
         assert_eq!(l, Level::CheckFirst, "{file}: {r}");
         assert!(!r.contains("(64-bit) 2.7.18"), "{r}");
     }
-    let report = installer_call("Quarterly Report 2023.10.exe", Some(ago(400)), now(), Some(&[app("Example Viewer", "", "1.0")]));
-    assert_eq!(report, None, "no setup-like name, no app of that name");
-    let (l, _) = installer_call("example-viewer-1.0.exe", Some(ago(400)), now(), Some(&[app("Example Viewer", "", "1.0")])).unwrap();
-    assert_eq!(l, Level::SafeToRemove, "the exact name of an installed app");
+    // Not named like a setup file: never listed, whatever is installed.
+    for file in ["Quarterly Report 2023.10.exe", "quillby-viewer-2.1.exe", "quillby-2.1.exe", "python-3.12.7-amd64.exe", "quillby-full-2.1.exe"] {
+        assert_eq!(installer_call(file, Some(ago(400)), now(), Some(&[quill(), py()]), &|_| true), None, "{file}");
+    }
+    assert_eq!(installer_call("quillby-setup-2.1.exe", Some(ago(400)), now(), Some(&[quill()]), &|_| true).unwrap().0, Level::SafeToRemove, "everything holds");
 }
 
 /// Every trace of an entry counts: hidden components, entries without a name, uninstallers and
@@ -722,7 +787,7 @@ fn uninstall_entries_leave_traces() {
     assert_eq!(trace_paths(&e), vec![(r"C:\ProgramData\Quiet One\un.dll,Remove".to_string(), false)]);
     let e2 = UninstallEntry { location: r#""D:\Apps\Tool\""#.into(), key: "Tool_is1".into(), scope: "Machine (32-bit)".into(), ..Default::default() };
     assert_eq!(trace_paths(&e2), vec![(r"D:\Apps\Tool".to_string(), true)]);
-    let (apps, used) = entries_to_refs(&[e, e2]);
+    let (apps, used) = entries_to_refs(&[e, e2], &SystemPaths::default());
     assert_eq!((apps.len(), apps[0].name.as_str(), apps[0].arch), (1, "Tool_is1", Some(names::Arch::X86)), "the key stands in for a missing name, a GUID does not");
     assert_eq!(used.len(), 2);
     // The nameless entry's uninstaller keeps its folder off the list (paths normalised by hand:
@@ -744,13 +809,29 @@ fn keep_worthy_contents() {
     assert!(!keep_worthy_dir("bin") && !keep_worthy_file("app.dll") && !keep_worthy_file(""));
 }
 
-/// The classifier hears that an item is a link or junction.
+/// A link, a junction or nothing at all gives no facts, so it is never offered (temporary folder).
 #[test]
-fn a_link_reaches_the_classifier_as_one() {
-    let c = Candidate { path: "link".into(), size: 1, is_dir: true, level: Level::CheckFirst, reason: String::new(), reparse: true, node: None, file: None };
-    let classify = |_: &Path, m: ItemMeta| if m.is_reparse { Verdict::Blocked("a link".into()) } else { Verdict::Allowed };
-    let g = Group::ready(GroupKind::Leftovers, vec![(Level::CheckFirst, "x".into(), c)], &SystemPaths::default(), &classify);
-    assert_eq!((g.items.len(), g.blocked), (0, 1));
+fn links_give_no_facts() {
+    let d = scratch("links");
+    let real = d.join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(d.join("f"), b"x").unwrap();
+    assert!(item_facts(&real).is_some() && item_facts(&d.join("f")).is_some() && item_facts(&d.join("none")).is_none());
+    #[cfg(windows)]
+    let made = crate::pro::winutil::make_junction(&d.join("link"), &real);
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&real, d.join("link")).is_ok();
+    assert!(made, "the test needs its link");
+    assert_eq!(item_facts(&d.join("link")), None);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A folder of this test's own.
+fn scratch(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("tmop-cand-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
 }
 
 /// Deleting a folder drops the candidates in it; the duplicates' text names shared blocks.
@@ -761,16 +842,323 @@ fn a_deleted_folder_drops_what_was_in_it() {
     assert!(GroupKind::Duplicates.detail().contains("share blocks"));
 }
 
-/// The function the view runs puts the real delete classifier on every group: a file that a
-/// running program uses is never listed without the classifier having its say.
+/// The function the view runs puts the real delete classifier on every group.
 #[test]
 fn the_view_asks_the_delete_classifier() {
-    let t = tree(&[("scan", NO_PARENT), ("data", 0)], &[(1, "vm.img", LARGE_MIN, 900, None), (1, "free.img", LARGE_MIN + 1, 900, None)]);
-    let mut rules = Rules::default();
-    let used = norm_path(&root().join("data").join("vm.img"));
-    rules.inv.process_exes.push((used, 7, "vm".into()));
-    let groups = build_groups(&t, &rules, Ok(vec![]), AccessClock::Kept, true, now());
+    let t = tree(&[("scan", NO_PARENT), ("data", 0)], &[(1, "vm.vmdk", LARGE_MIN, 900, None), (1, "free.img", LARGE_MIN + 1, 900, None)]);
+    let groups = build_groups(&t, &Rules::default(), Ok(vec![]), AccessClock::Kept, true, now());
     let g = &groups[2];
-    assert!(g.items.iter().all(|c| c.path.file_name().unwrap() != "vm.img" || c.reason.contains("The delete check warns")), "{g:?}");
+    assert_eq!(g.items.len() + g.blocked, 2, "{g:?}");
+    assert!(g.items.iter().filter(|c| c.path.file_name().unwrap() == "vm.vmdk").all(|c| c.reason.contains("The delete check warns")), "{g:?}");
     assert!(g.blocked > 0 || g.items.iter().any(|c| c.reason.contains("The delete check warns")), "{g:?}");
+}
+
+// ---------------------------------------------------------------- second review of #350
+
+/// The folder of anything the inventory uses is a program's, unless it is too broad for one app.
+#[test]
+fn the_folder_of_everything_in_use_is_protected() {
+    let sys = SystemPaths { system_root: r"c:\windows".into(), users_root: r"c:\users".into(), profiles: vec![r"c:\users\me".into()], known: vec![(r"c:\users\me\downloads".into(), "Downloads")], ..Default::default() };
+    let used = |path: &str, dir: bool| UsedPath { path: path.into(), what: "x".into(), dir };
+    let u = [
+        used(r"d:\stuff\editor\unins000.exe", false),
+        used(r"d:\svc\agent.exe", false),
+        // Careless or shared places: they protect no more than the file itself.
+        used(r"c:\", true),
+        used(r"c:\users\me", true),
+        used(r"c:\users\me\downloads\portable.exe", false),
+        used(r"d:\lone.exe", false),
+    ];
+    let a = Area::new(&sys, &u, '\\', true);
+    for n in [r"d:\stuff\editor\data.img", r"d:\stuff\editor\sub\x.img", r"d:\svc\x.img", r"c:\users\me\downloads\portable.exe", r"d:\lone.exe"] {
+        assert!(!a.holds(n), "{n}");
+    }
+    for n in [r"d:\stuff\film.mkv", r"c:\users\me\videos\film.mkv", r"c:\users\me\downloads\film.mkv", r"d:\film.mkv"] {
+        assert!(a.holds(n), "{n}");
+    }
+}
+
+#[test]
+fn broad_folders_are_never_one_apps() {
+    let sys = SystemPaths {
+        system_root: r"c:\windows".into(),
+        users_root: r"c:\users".into(),
+        program_files: vec![r"c:\program files".into()],
+        program_data: r"c:\programdata".into(),
+        profiles: vec![r"c:\users\me".into()],
+        appdata: vec![r"c:\users\me\appdata".into()],
+        local_appdata: r"c:\users\me\appdata\local".into(),
+        known: vec![(r"c:\users\me\documents".into(), "Documents")],
+        ..Default::default()
+    };
+    for d in ["", "c:", r"c:\", r"d:\", r"c:\windows", r"c:\users", r"c:\users\me", r"c:\program files", r"c:\program files\", r"c:\programdata", r"c:\users\me\documents", r"c:\users\me\appdata\roaming", r"c:\users\me\appdata\local\programs"] {
+        assert!(broad_folder(d, &sys, '\\'), "{d}");
+    }
+    for d in [r"c:\program files\tool", r"d:\tool", r"c:\users\me\appdata\local\programs\tool", r"c:\users\me\documents\tool"] {
+        assert!(!broad_folder(d, &sys, '\\'), "{d}");
+    }
+    let unix = SystemPaths { unix: crate::pro::diskdelete::unix::UnixPaths { homes: vec!["/home/me".into()], ..Default::default() }, ..Default::default() };
+    assert!(["/", "/home", "/home/me", "/opt", "/usr/bin"].iter().all(|d| broad_folder(d, &unix, '/')) && !broad_folder("/opt/tool", &unix, '/'));
+}
+
+/// One uninstall entry with a drive or the profile as install folder empties no list.
+#[test]
+fn a_careless_uninstall_entry_empties_nothing() {
+    let drive = if cfg!(windows) { r"X:\" } else { "/" };
+    let e = |loc: &str| UninstallEntry { key: "k".into(), name: "Careless".into(), location: loc.into(), ..Default::default() };
+    let sys = SystemPaths { profiles: vec![norm_path(&root().join("me"))], ..Default::default() };
+    let own = root().join("tool").display().to_string();
+    let (apps, used) = entries_to_refs(&[e(drive), e(&root().join("me").display().to_string()), e(&own)], &sys);
+    assert_eq!(used.iter().map(|u| u.path.clone()).collect::<Vec<_>>(), vec![norm_path(Path::new(&own))]);
+    assert_eq!(apps.iter().map(|a| a.home.len()).collect::<Vec<_>>(), vec![0, 0, 1], "and proves no app");
+    let t = tree(&[("scan", NO_PARENT), ("data", 0)], &[(1, "a.img", LARGE_MIN, 900, None)]);
+    let groups = build_groups(&t, &Rules::default(), Ok(vec![e(drive)]), AccessClock::Kept, true, now());
+    assert_eq!(groups[2].items.len() + groups[2].blocked, 1);
+}
+
+/// Tool names count at the top of a drive or the profile; a user's own folder of that name in
+/// Documents or on the Desktop is theirs.
+#[test]
+fn tool_names_only_at_the_top() {
+    let sys = SystemPaths { profiles: vec![r"c:\users\me".into()], ..Default::default() };
+    let w = |n: &str| Area::new(&sys, &[], '\\', true).holds(n);
+    for n in [r"c:\users\me\go\pkg\a.zip", r"d:\games\g\a.dat", r"c:\tools\x\a.dat", r"d:\models\a.gguf", r"d:\src\venv\a.dat"] {
+        assert!(!w(n), "{n}");
+    }
+    for n in [r"c:\users\me\documents\models\a.stl", r"c:\users\me\pictures\android\a.png", r"c:\users\me\desktop\go\a.zip", r"d:\work\cargo\a.xls"] {
+        assert!(w(n), "{n}");
+    }
+    let unix = SystemPaths { unix: crate::pro::diskdelete::unix::UnixPaths { homes: vec!["/home/me".into()], ..Default::default() }, ..Default::default() };
+    let u = |n: &str| Area::new(&unix, &[], '/', false).holds(n);
+    assert!(!u("/home/me/go/a.zip") && u("/home/me/Documents/go/a.zip"));
+}
+
+/// Program files, and everything at or below a folder with a program in it, are left out; a
+/// program lying in Downloads or a setup file does not make a program folder.
+#[test]
+fn program_files_and_folders_are_left_out() {
+    for n in ["a.EXE", "b.dll", "c.sys", "d.ocx", "e.drv", "libx.so", "libx.so.6", "g.dylib", "h.node", "i.pak", "j.bin"] {
+        assert!(program_file(n), "{n}");
+    }
+    assert!(!program_file("film.mkv") && !program_file("backup.img") && !program_file("some.song.mp3"));
+    // 1 Downloads, 2 Game, 3 Game\data, 4 Setups, 5 build, 6 plain
+    let dirs = [("scan", NO_PARENT), ("Downloads", 0), ("Game", 0), ("data", 2), ("Setups", 0), ("build", 0), ("plain", 0)];
+    let big = LARGE_MIN;
+    let files = [
+        (1, "portable.exe", 1, 900, None), (1, "d.img", big, 900, None),
+        (2, "game.exe", 1, 900, None), (3, "level.img", big, 900, None),
+        (4, "tool-setup.exe", 1, 900, None), (4, "s.img", big, 900, None),
+        (5, "CACHEDIR.TAG", 1, 900, None), (5, "b.img", big, 900, None),
+        (6, "p.img", big, 900, None), (6, "engine.dll2", 1, 900, None), (6, "big.pak", big, 900, None),
+    ];
+    let t = tree(&dirs, &files);
+    let sys = SystemPaths { known: vec![(norm_path(&root().join("Downloads")), "Downloads")], ..Default::default() };
+    assert_eq!(program_folders(&t, &sys), vec![false, false, true, true, false, true, false]);
+    let g = build_groups(&t, &Rules { sys, ..Default::default() }, Ok(vec![]), AccessClock::Kept, true, now()).remove(2);
+    let mut got: Vec<_> = g.items.iter().map(|c| c.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    got.sort();
+    assert_eq!(got, vec!["d.img", "p.img", "s.img"]);
+    assert_eq!(g.note, "Not looked at: programs and files in program folders (3)");
+}
+
+#[test]
+fn the_large_list_says_when_it_stops() {
+    let names: Vec<String> = (0..LARGE_LIMIT + 1).map(|i| format!("{i}.img")).collect();
+    let files: Vec<_> = names.iter().map(|n| (1u32, n.as_str(), LARGE_MIN, 900u64, None)).collect();
+    let dirs = [("scan", NO_PARENT), ("data", 0)];
+    let large = |files: &[(u32, &str, u64, u64, Option<u64>)]| build_groups(&tree(&dirs, files), &Rules::default(), Ok(vec![]), AccessClock::Kept, true, now()).remove(2);
+    assert_eq!(large(&files).note, format!("Only the biggest {LARGE_LIMIT} are listed"));
+    assert_eq!(large(&files[1..]).note, "", "exactly the limit: nothing is missing");
+}
+
+/// Every format the review names keeps a folder off the leftovers, by name alone.
+#[test]
+fn contents_that_keep_a_folder() {
+    for d in ["SaveData", "Saved", "saves", "SaveGames", "env", "venv", ".env", "Licences", "Vault", "Backups"] {
+        assert!(keep_worthy_dir(d), "{d}");
+    }
+    for f in [
+        "a.sav", "slot3.dat", "product.lic", "lic_2.dat", "MyLicense.txt", "licence", "activation.dat", "a.sqlite", "a.sqlite3", "a.db", "a.mdb", "a.accdb", "a.dbx", "a.pst", "a.ost", "a.mbox", "wallet.json", "keystore.json", "seed.txt",
+        "vault.dat", "a.psafe3", "a.kdbx", "a.ovpn", "a.bak", "a.tib", "a.vhd", "a.vhdx", ".env",
+    ] {
+        assert!(keep_worthy_file(f), "{f}");
+    }
+    for f in ["client.dll", "public.css", "slot.dll", "app.log", "conf.ini"] {
+        assert!(!keep_worthy_file(f), "{f}");
+    }
+    let keep = |files: &[&str]| {
+        let files: Vec<_> = files.iter().map(|n| (2u32, *n, 1u64, 900u64, None)).collect();
+        rollups(&tree(&[("scan", NO_PARENT), ("tool", 0), ("deep", 1)], &files)).keep[1]
+    };
+    assert!(keep(&["a.dll", "slot1.dat"]) && !keep(&["a.dll"]), "file names below the folder count");
+    assert!(keep(&["wg0.key2", "tunnel.conf"]) && keep(&["wg0.conf"]) && !keep(&["tunnel.conf"]), "WireGuard");
+    let docs = ["1.jpg", "2.cr2", "3.pdf", "4.mp4", "5.txt", "6.csv"];
+    assert!(keep(&docs) && !keep(&docs[..KEEP_DOCS as usize]), "a small count is the app's own");
+}
+
+/// The registry reader keeps hidden components, nameless entries and entries it cannot open.
+#[test]
+fn the_registry_reader_keeps_every_entry() {
+    let open = |sub: &str| -> Option<ValueOf> {
+        let v: &'static [(&str, &str)] = match sub {
+            "Hidden" => &[("SystemComponent", "1"), ("DisplayName", "Quiet One"), ("InstallLocation", r"C:\Quiet"), ("Publisher", "Q"), ("DisplayVersion", "1.2")],
+            "{0-1}" => &[("UninstallString", r"C:\Nameless\un.exe"), ("DisplayIcon", r"C:\Nameless\a.ico")],
+            _ => return None,
+        };
+        Some(Box::new(move |n: &str| v.iter().find(|(k, _)| *k == n).map(|(_, x)| x.to_string())))
+    };
+    let e = entries_from("Machine", vec!["Hidden".into(), "{0-1}".into(), "Locked App".into()], &open);
+    assert_eq!(e.iter().map(entry_label).collect::<Vec<_>>(), vec!["Quiet One", "", "Locked App"]);
+    assert_eq!((e[0].location.as_str(), e[0].publisher.as_str(), e[0].version.as_str(), e[0].scope.as_str()), (r"C:\Quiet", "Q", "1.2", "Machine"));
+    assert_eq!((e[1].uninstall.as_str(), e[1].icon.as_str()), (r"C:\Nameless\un.exe", r"C:\Nameless\a.ico"));
+}
+
+// ---------------------------------------------------------------- the last look (rule 74)
+
+mod live_tests {
+    use super::super::dupes::DupGuard;
+    use super::super::live::*;
+    use super::*;
+    use crate::pro::trash::Room;
+    use std::fs::{create_dir, remove_dir_all, write, File};
+
+    fn inputs(base: &Path) -> Inputs {
+        Inputs {
+            sys: SystemPaths { program_data: norm_path(base), ..Default::default() },
+            apps: Ok(vec![]),
+            used: vec![],
+            access: AccessClock::Unknown,
+            windows: true,
+            now: now(),
+            hints: vec![],
+            unread: vec![],
+            facts: item_facts,
+            exists: |_| true,
+        }
+    }
+
+    fn aged(p: &Path, bytes: usize) {
+        write(p, vec![1u8; bytes]).unwrap();
+        age(p, 900);
+    }
+
+    fn age(p: &Path, days: u64) {
+        File::options().write(true).open(p).unwrap().set_modified(ago(days)).unwrap();
+    }
+
+    /// The check of `p` as a scan of its folder has it.
+    fn seen(p: &Path, kind: GroupKind, level: Level) -> ItemCheck {
+        let t = crate::pro::walker::scan_blocking(p.parent().unwrap());
+        let name = p.file_name().unwrap().to_string_lossy();
+        if let Some(i) = (1..t.nodes.len()).find(|&i| t.nodes[i].parent == 0 && t.nodes[i].name == name) {
+            let newest = crate::pro::diskspace::filetime_to_system(rollups(&t).newest[i]);
+            return ItemCheck { path: p.into(), is_dir: true, size: t.nodes[i].size, files: t.nodes[i].files, newest, kind, level };
+        }
+        let f = t.files.iter().find(|f| f.dir == 0 && t.file_name(f) == name).unwrap();
+        ItemCheck { path: p.into(), is_dir: false, size: f.size, files: 1, newest: f.modified(), kind, level }
+    }
+
+    /// A file of any group goes only as the scan saw it.
+    #[test]
+    fn a_changed_file_stays() {
+        let d = scratch("live-file");
+        let inp = inputs(&d);
+        let p = d.join("a.img");
+        aged(&p, 9000);
+        let c = seen(&p, GroupKind::LargeUntouched, Level::CheckFirst);
+        assert_eq!(check(&c, &inp), Ok(()));
+        age(&p, 899);
+        assert_eq!(check(&c, &inp), Err(CHANGED.into()), "same size, new time");
+        aged(&p, 90_000);
+        assert_eq!(check(&c, &inp), Err(CHANGED.into()), "same time, new size");
+        std::fs::remove_file(&p).unwrap();
+        assert!(check(&c, &inp).is_err(), "gone");
+        create_dir(&p).unwrap();
+        assert_eq!(check(&c, &inp), Err(CHANGED.into()), "a folder of that name");
+        let _ = remove_dir_all(&d);
+    }
+
+    /// A folder is walked again: a new, changed or removed file at any depth keeps it. A leftover
+    /// also passes its whole rule again on the inventory of now.
+    #[test]
+    fn a_changed_folder_stays() {
+        let d = scratch("live-dir");
+        let old = |_: &Path| Some(Some(ago(900)));
+        let inp = Inputs { facts: old, ..inputs(&d) };
+        let p = d.join("Gone Tool");
+        std::fs::create_dir_all(p.join("deep")).unwrap();
+        aged(&p.join("a.dat"), LEFTOVER_MIN as usize + 4096);
+        aged(&p.join("deep").join("b.dat"), 5000);
+        let c = seen(&p, GroupKind::Leftovers, Level::CheckFirst);
+        assert_eq!((check(&c, &inp), c.files), (Ok(()), 2));
+        // The inventory of now: an app came, a service points there, a list is unreadable, or the
+        // folder is new.
+        let app_came = Inputs { apps: Ok(vec![app("Gone Tool", "", "1")]), ..inp.clone() };
+        let service = Inputs { used: vec![UsedPath { path: norm_path(&p.join("a.dat")), what: "service or driver S".into(), dir: false }], ..inp.clone() };
+        let unread = Inputs { unread: vec!["services".into()], ..inp.clone() };
+        let fresh = Inputs { facts: |_| Some(Some(ago(1))), ..inp.clone() };
+        for i in [app_came, service, unread, fresh] {
+            assert!(check(&c, &i).is_err());
+        }
+        // A new empty file, a file touched again, a file gone.
+        aged(&p.join("deep").join("c.dat"), 0);
+        assert_eq!(check(&c, &inp), Err(CHANGED.into()), "file count");
+        std::fs::remove_file(p.join("deep").join("c.dat")).unwrap();
+        assert_eq!(check(&c, &inp), Ok(()));
+        age(&p.join("deep").join("b.dat"), 100);
+        assert_eq!(check(&c, &inp), Err(CHANGED.into()), "newest time");
+        aged(&p.join("deep").join("b.dat"), 50_000);
+        assert_eq!(check(&c, &inp), Err(CHANGED.into()), "total size");
+        remove_dir_all(&p).unwrap();
+        aged(&p, 5000);
+        assert_eq!(check(&c, &inp), Err(CHANGED.into()), "a file of that name");
+        let _ = remove_dir_all(&d);
+    }
+
+    /// A Safe setup file is only safe while its app is there.
+    #[test]
+    fn a_safe_installer_needs_its_app_still() {
+        let d = scratch("live-setup");
+        let p = d.join("quillby-setup-2.1.exe");
+        aged(&p, 5000);
+        let c = seen(&p, GroupKind::OldInstallers, Level::SafeToRemove);
+        let inp = Inputs { apps: Ok(vec![app("Quillby", "", "2.1")]), facts: |_| Some(Some(ago(900))), ..inputs(&d) };
+        assert_eq!(check(&c, &inp), Ok(()));
+        assert!(check(&c, &Inputs { exists: |_| false, ..inp.clone() }).is_err(), "uninstalled since the scan");
+        assert!(check(&c, &Inputs { apps: Ok(vec![]), ..inp }).is_err());
+        let _ = remove_dir_all(&d);
+    }
+
+    /// The whole last look: unknown items stay, a duplicate needs its kept copy, and everything
+    /// together must fit into the bin (made-up bins; nothing is moved).
+    #[test]
+    fn the_keeper_asks_everything() {
+        let d = scratch("keeper");
+        let files: Vec<PathBuf> = ["a.img", "b.img", "c.img", "kept.img"].iter().map(|n| d.join(n)).collect();
+        files.iter().for_each(|p| aged(p, 8192));
+        let checks: Vec<ItemCheck> = files[..3].iter().map(|p| seen(p, GroupKind::Duplicates, Level::CheckFirst)).collect();
+        let size = checks[0].size;
+        let dup = |p: &Path| {
+            let (len, modified) = super::super::dupes::stat_now(p).unwrap();
+            super::super::dupes::DupFile { path: p.into(), size: len, len, modified, web_mark: false }
+        };
+        let look = LastLook { checks, guards: vec![DupGuard { item: dup(&files[0]), kept: dup(&files[3]) }] };
+        let inp = || inputs(Path::new("x"));
+        let endless = |_: &Path| Room::Unlimited;
+        let k = Keeper::new(&look, Asks { inputs: &inp, room: &endless });
+        assert!(files[..3].iter().all(|p| k.skip(p).is_none()));
+        assert!(k.skip(&files[3]).unwrap().contains("scan again"), "an item without a check stays");
+        // Two fit, the third does not; the bin reports the old contents all the time.
+        let room = |_: &Path| Room::Limited { drive: "x:".into(), limit: 10 + 2 * size + 1, used: 10 };
+        let k = Keeper::new(&look, Asks { inputs: &inp, room: &room });
+        assert_eq!([0, 1].map(|i| k.skip(&files[i])), [None, None]);
+        assert!(k.skip(&files[2]).unwrap().contains("would not fit into the"));
+        let k = Keeper::new(&look, Asks { inputs: &inp, room: &|_| Room::Unknown("not readable".into()) });
+        assert!(k.skip(&files[0]).unwrap().contains("not readable"));
+        // The kept copy went.
+        std::fs::remove_file(&files[3]).unwrap();
+        let k = Keeper::new(&look, Asks { inputs: &inp, room: &endless });
+        assert!(k.skip(&files[0]).unwrap().contains("gone") && k.skip(&files[1]).is_none());
+        let _ = remove_dir_all(&d);
+    }
 }

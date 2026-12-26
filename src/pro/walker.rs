@@ -451,8 +451,8 @@ fn long_form(p: &Path) -> String {
     }
 }
 
-/// Runs the walker to completion on this thread (tests: deterministic method, no MFT).
-#[cfg(test)]
+/// Runs the walker to completion on this thread (no MFT): the last look at a folder before it is
+/// moved to the bin, and tests.
 pub(crate) fn scan_blocking(root: &Path) -> std::sync::Arc<super::diskspace::Tree> {
     let shared = Mutex::new(super::diskspace::ScanShared::default());
     let publish = Publisher::new(&shared, root);

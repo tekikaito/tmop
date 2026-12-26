@@ -399,6 +399,34 @@ pub fn services() -> Result<Vec<Service>, String> {
     super::drivers::read(super::drivers::Kind::Services)
 }
 
+/// Whether the places [`startup_apps`] reads can be read: a Startup folder that exists but cannot be
+/// listed, or a machine without its always-present Run key, is an unread list and not an empty one.
+#[cfg(windows)]
+pub fn startup_readable() -> Result<(), String> {
+    use super::winutil::{Key, View};
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+    Key::open(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", View::Wow64_64).ok_or("the Run key could not be opened")?;
+    for (var, sub) in [("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Startup"), ("ProgramData", r"Microsoft\Windows\Start Menu\Programs\StartUp")] {
+        let Some(dir) = std::env::var_os(var) else { return Err("a Startup folder is not known".into()) };
+        folder_readable(&std::path::Path::new(&dir).join(sub))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn startup_readable() -> Result<(), String> {
+    Ok(())
+}
+
+/// `Err` for a folder that is there but cannot be listed.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn folder_readable(dir: &std::path::Path) -> Result<(), String> {
+    match std::fs::read_dir(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err("a Startup folder could not be read".into()),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(windows)]
 pub fn startup_apps() -> Result<Vec<StartupApp>, String> {
     use super::winutil::{Key, Value, View};
@@ -472,6 +500,16 @@ pub fn startup_apps() -> Result<Vec<StartupApp>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Startup folder that cannot be listed is an error, a missing one is just empty.
+    #[test]
+    fn an_unreadable_startup_folder_is_no_empty_one() {
+        let f = std::env::temp_dir().join(format!("tmop-startup-{}", std::process::id()));
+        std::fs::write(&f, b"x").unwrap();
+        assert!(folder_readable(&f).is_err(), "not a folder that can be listed");
+        std::fs::remove_file(&f).unwrap();
+        assert!(folder_readable(&f).is_ok());
+    }
 
     #[test]
     fn command_paths() {

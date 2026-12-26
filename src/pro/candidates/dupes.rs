@@ -10,9 +10,10 @@
 //! resource fork), that the delete classifier blocks, and further hard links to a file already
 //! seen (one file, not a duplicate).
 
+pub use super::area::Skips;
 use super::{inside, Candidate, Group, GroupKind, Level, UsedPath, SEP};
 use crate::pro::diskdelete::{norm_path, ItemMeta, SystemPaths, Target, Verdict};
-use crate::pro::diskspace::{allocated, Tree, F_HIDDEN, F_REPARSE};
+use crate::pro::diskspace::{allocated, Tree};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::hash::Hasher;
@@ -40,45 +41,6 @@ pub struct DupFile {
     pub web_mark: bool,
 }
 
-/// Files left out of the comparison, by reason.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct Skips {
-    pub unreadable: u64,
-    pub cloud: u64,
-    pub extra_data: u64,
-    pub hard_link: u64,
-    pub blocked: u64,
-    pub changed: u64,
-}
-
-impl Skips {
-    pub fn total(&self) -> u64 {
-        self.unreadable + self.cloud + self.extra_data + self.hard_link + self.blocked + self.changed
-    }
-
-    /// "4 not compared: 1 could not be read, 3 cloud or offline"; empty when nothing was skipped.
-    pub fn text(&self) -> String {
-        let parts: Vec<String> = [
-            (self.cloud, "cloud or offline"),
-            (self.unreadable, "could not be read"),
-            (self.changed, "changed or gone since the scan"),
-            (self.blocked, "protected"),
-            (self.extra_data, "with extra data streams"),
-            (self.hard_link, "other names of the same file"),
-        ]
-        .into_iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, w)| format!("{n} {w}"))
-        .collect();
-        if parts.is_empty() {
-            String::new()
-        } else {
-            format!("{} not compared: {}", self.total(), parts.join(", "))
-        }
-    }
-}
-
-/// Files with the same content. `files[keep]` stays.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct DupSet {
     pub size: u64,
@@ -97,35 +59,26 @@ pub struct Progress {
     pub skips: Skips,
 }
 
-/// The scanned files that may have a duplicate: at least [`DUP_MIN`], in the user area
-/// ([`super::in_user_area`]), neither hidden nor a reparse point (cloud placeholders are), grouped
-/// by size, only sizes with two or more files, biggest size first.
-pub fn same_size(t: &Tree, sys: &SystemPaths, used: &[UsedPath], windows: bool) -> Vec<Vec<DupFile>> {
-    let mut by: HashMap<u64, Vec<usize>> = HashMap::new();
-    for (i, f) in t.files.iter().enumerate() {
-        if f.size >= DUP_MIN && f.flags & (F_HIDDEN | F_REPARSE) == 0 {
-            by.entry(f.size).or_default().push(i);
+/// The scanned files that may have a duplicate, grouped by size, only sizes with two or more
+/// files, biggest size first; and what was left out before that, by reason: files under
+/// [`DUP_MIN`], cloud and hidden files, programs, and the kinds Compare never reads
+/// ([`super::area::Picker`]).
+pub fn same_size(t: &Tree, sys: &SystemPaths, used: &[UsedPath], windows: bool) -> (Vec<Vec<DupFile>>, Skips) {
+    let mut pick = super::area::Picker::new(t, sys, used, windows);
+    let mut by: HashMap<u64, Vec<DupFile>> = HashMap::new();
+    for f in &t.files {
+        if f.size < DUP_MIN {
+            pick.out.small += 1;
+        } else if pick.takes(f, true) {
+            by.entry(f.size).or_default().push(DupFile { path: t.file_path(f), size: f.size, len: 0, modified: f.modified(), web_mark: false });
         }
     }
-    let mut out: Vec<Vec<DupFile>> = by
-        .into_values()
-        .filter(|v| v.len() >= 2)
-        .map(|v| {
-            v.into_iter()
-                .map(|i| {
-                    let f = &t.files[i];
-                    DupFile { path: t.file_path(f), size: f.size, len: 0, modified: f.modified(), web_mark: false }
-                })
-                .filter(|d| super::in_user_area(&norm_path(&d.path), sys, used, SEP, windows))
-                .collect::<Vec<_>>()
-        })
-        .filter(|v| v.len() >= 2)
-        .collect();
+    let mut out: Vec<Vec<DupFile>> = by.into_values().filter(|v| v.len() >= 2).collect();
     for g in &mut out {
         g.sort_by(|a, b| a.path.cmp(&b.path));
     }
     out.sort_by(|a, b| b[0].size.cmp(&a[0].size).then_with(|| a[0].path.cmp(&b[0].path)));
-    out
+    (out, pick.out)
 }
 
 // ---------------------------------------------------------------- which copy stays (pure)
@@ -240,7 +193,7 @@ pub fn group(sets: &[DupSet], sys: &SystemPaths, classify: &dyn Fn(&Path, ItemMe
             let level = Level::CheckFirst;
             let mark = if f.web_mark == k.web_mark { "" } else { ". Only one of the two carries the mark Windows puts on downloads" };
             let reason = format!("Same content as {} (kept: {}){mark}", k.path.display(), s.keep_why);
-            found.push((level, reason, Candidate { path: f.path.clone(), size: f.size, is_dir: false, level, reason: String::new(), reparse: false, node: None, file: None }));
+            found.push((level, reason, Candidate { path: f.path.clone(), size: f.size, is_dir: false, level, reason: String::new(), files: 1, newest: f.modified, node: None, file: None }));
         }
     }
     Group::ready(GroupKind::Duplicates, found, sys, classify)
@@ -500,8 +453,8 @@ fn split<K: Eq + std::hash::Hash + Clone>(files: Vec<DupFile>, mut key: impl FnM
 }
 
 /// Finds the duplicate sets among `groups` (from [`same_size`]). `allowed(path, size)` is false
-/// for a file the delete classifier blocks. `progress` is called after each file and each size
-/// group. `None` when cancelled (nothing partial is kept).
+/// for a file the delete classifier blocks. `progress` is called after each size group
+/// (one group can be many files). `None` when cancelled (nothing partial is kept).
 pub fn find(groups: Vec<Vec<DupFile>>, sys: &SystemPaths, allowed: &dyn Fn(&Path, u64) -> bool, cancel: &AtomicBool, progress: &mut dyn FnMut(&Progress)) -> Option<Vec<DupSet>> {
     find_with(groups, sys, allowed, cancel, progress, &RealDisk, &|| Box::new(std::hash::DefaultHasher::new()))
 }
