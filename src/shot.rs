@@ -1,11 +1,13 @@
 //! `--screenshot=<file.png>`: the window renders its own frames to PNG files (maintainers use it for
 //! the README images). Nothing is captured from the desktop, the window may sit behind others.
 //!
-//! The run uses a private settings folder ([`private_home`]) and neutral host and user names in the
+//! The run uses a private settings folder ([`private_home`]; without `--shot-home=` each run uses a
+//! folder of its own and removes it at the end) and neutral host and user names in the
 //! header, waits `--wait=<seconds>` (default 25) so the graphs have history, then writes
 //! `--frames=<n>` PNGs `--every=<ms>` apart and exits. One frame goes to the file as given; several
 //! to `name-0001.png`, `name-0002.png`, ...
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -21,7 +23,7 @@ pub struct Plan {
     pub wait: Duration,
     /// `dark` or `light`.
     pub theme: String,
-    /// Folder for settings, `--shot-home=` or a temporary one.
+    /// `--shot-home=`, the caller's folder for settings; `None` for one of the run's own.
     pub home: Option<PathBuf>,
 }
 
@@ -62,21 +64,96 @@ impl Plan {
     }
 }
 
+/// The folder a screenshot run keeps its settings and data in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Home {
+    pub dir: PathBuf,
+    /// TMOP made it for this run and removes it at the end. Never true for `--shot-home=`.
+    pub owned: bool,
+}
+
+/// Which folder a run uses: `--shot-home=` as given, else `tmop-screenshot-<pid>-<n>` in `temp`.
+pub fn choose_home(plan: &Plan, temp: &Path, pid: u32, n: u32) -> Home {
+    match &plan.home {
+        Some(dir) => Home { dir: dir.clone(), owned: false },
+        None => Home { dir: temp.join(format!("tmop-screenshot-{pid}-{n}")), owned: true },
+    }
+}
+
+/// Holds the run's [`Home`] until the run ends: dropping it removes an owned folder with all it
+/// holds, and leaves any other alone.
+#[derive(Debug)]
+#[must_use = "dropping it removes the folder"]
+pub struct HomeGuard(Home);
+
+impl HomeGuard {
+    /// Creates the folder. An owned one is always new: a name already taken (left by an earlier
+    /// process with the same id) is passed over, never reused. A folder that cannot be created is
+    /// not owned, so nothing is removed later.
+    pub fn create(plan: &Plan, temp: &Path, pid: u32) -> Self {
+        let mut n = 0;
+        loop {
+            let mut home = choose_home(plan, temp, pid, n);
+            if !home.owned {
+                let _ = std::fs::create_dir_all(&home.dir);
+                return Self(home);
+            }
+            let _ = std::fs::create_dir_all(temp);
+            match std::fs::create_dir(&home.dir) {
+                Ok(()) => return Self(home),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < u32::MAX => n += 1,
+                Err(e) => {
+                    eprintln!("TMOP: cannot create {}: {e}", home.dir.display());
+                    home.owned = false;
+                    return Self(home);
+                }
+            }
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.0.dir
+    }
+}
+
+impl Drop for HomeGuard {
+    fn drop(&mut self) {
+        if !self.0.owned {
+            return;
+        }
+        // A few tries: on Windows a scanner or an ending thread can hold a file for a moment.
+        for attempt in 1.. {
+            match std::fs::remove_dir_all(&self.0.dir) {
+                Ok(()) => return,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(e) if attempt == 5 => {
+                    // Not eprintln!: it panics when stderr is gone.
+                    let _ = writeln!(std::io::stderr(), "TMOP: cannot remove {}: {e}", self.0.dir.display());
+                    return;
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    }
+}
+
 /// Points settings, data and cache at a folder of their own so the run neither reads nor changes the
-/// user's settings, and the Settings page shows no profile path. Call before anything reads them.
-pub fn private_home(plan: &Plan) -> PathBuf {
-    let dir = plan.home.clone().unwrap_or_else(|| std::env::temp_dir().join("tmop-screenshot"));
-    let _ = std::fs::create_dir_all(&dir);
+/// user's settings, and the Settings page shows no profile path. Call before anything reads them,
+/// and keep the returned guard until the run has ended. `std::process::exit` skips destructors:
+/// drop the guard before it.
+pub fn private_home(plan: &Plan) -> HomeGuard {
+    let home = HomeGuard::create(plan, &std::env::temp_dir(), std::process::id());
+    let dir = home.dir();
     #[cfg(windows)]
-    std::env::set_var("LOCALAPPDATA", &dir);
+    std::env::set_var("LOCALAPPDATA", dir);
     #[cfg(target_os = "linux")]
     {
         std::env::set_var("XDG_CONFIG_HOME", dir.join("config"));
         std::env::set_var("XDG_DATA_HOME", dir.join("data"));
     }
     #[cfg(target_os = "macos")]
-    std::env::set_var("HOME", &dir);
-    dir
+    std::env::set_var("HOME", dir);
+    home
 }
 
 /// Names shown in the header in place of the machine's own.
@@ -265,6 +342,69 @@ mod tests {
         let p = Plan::parse(&args(&["--screenshot=out/perf.png", "--frames=3", "--every=500", "--theme=light"])).unwrap().unwrap();
         assert_eq!((p.every, p.theme.as_str()), (Duration::from_millis(500), "light"));
         assert_eq!(p.frame_path(1), PathBuf::from("out/perf-0002.png"));
+    }
+
+    fn plan(extra: &[&str]) -> Plan {
+        let mut list = vec!["--screenshot=a.png"];
+        list.extend_from_slice(extra);
+        Plan::parse(&args(&list)).unwrap().unwrap()
+    }
+
+    #[test]
+    fn without_shot_home_each_run_owns_its_own_folder() {
+        let temp = Path::new("tmp");
+        let a = choose_home(&plan(&[]), temp, 42, 0);
+        assert_eq!(a, Home { dir: temp.join("tmop-screenshot-42-0"), owned: true });
+        assert_ne!(a.dir, choose_home(&plan(&[]), temp, 43, 0).dir, "another process");
+        assert_ne!(a.dir, choose_home(&plan(&[]), temp, 42, 1).dir, "the same process id again");
+    }
+
+    #[test]
+    fn shot_home_is_the_callers() {
+        let home = choose_home(&plan(&["--shot-home=mine"]), Path::new("tmp"), 42, 0);
+        assert_eq!(home, Home { dir: PathBuf::from("mine"), owned: false });
+    }
+
+    #[test]
+    fn an_owned_folder_is_new_and_goes_with_its_content() {
+        let tmp = crate::testenv::TempDir::new("shot-owned");
+        // Left by an earlier process with the same id.
+        let old = tmp.join("tmop-screenshot-7-0");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("settings.json"), b"old").unwrap();
+        let (a, b) = (HomeGuard::create(&plan(&[]), &tmp, 7), HomeGuard::create(&plan(&[]), &tmp, 7));
+        assert!(a.dir() != old && b.dir() != old && a.dir() != b.dir());
+        std::fs::create_dir_all(a.dir().join("TMOP")).unwrap();
+        std::fs::write(a.dir().join("TMOP").join("settings.json"), b"{}").unwrap();
+        let (a_dir, b_dir) = (a.dir().to_path_buf(), b.dir().to_path_buf());
+        drop(a);
+        assert!(!a_dir.exists() && b_dir.is_dir());
+        drop(b);
+        assert!(!b_dir.exists());
+        assert_eq!(std::fs::read(old.join("settings.json")).unwrap(), b"old");
+        assert!(tmp.is_dir(), "the parent stays");
+    }
+
+    #[test]
+    fn a_shot_home_is_never_removed() {
+        let tmp = crate::testenv::TempDir::new("shot-given");
+        let mine = tmp.join("mine");
+        let flag = format!("--shot-home={}", mine.display());
+        let home = HomeGuard::create(&plan(&[&flag]), &tmp.join("temp"), 7);
+        assert_eq!(home.dir(), mine);
+        std::fs::write(mine.join("f"), b"x").unwrap();
+        drop(home);
+        assert!(mine.join("f").is_file());
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_created_is_not_removed() {
+        let tmp = crate::testenv::TempDir::new("shot-nocreate");
+        // A file where the temp folder should be.
+        let temp = tmp.join("file");
+        std::fs::write(&temp, b"x").unwrap();
+        drop(HomeGuard::create(&plan(&[]), &temp, 7));
+        assert_eq!(std::fs::read(&temp).unwrap(), b"x");
     }
 
     #[test]

@@ -8,9 +8,10 @@
 //! block. The writer thread checks its lock, appends one line of about 200 bytes a minute, lists
 //! the folder (at most a few hundred files) and deletes what rule 89 says.
 
-use super::format::{decode_file, encode, HEADER, MAX_LINE};
+use super::format::{decode_counted, decode_file, encode, HEADER, MAX_LINE};
 use super::{day_of, effective_enabled, may_append, parse_file_name, plan_prune, select, Aggregator, ClockGuard, Config, Day, DayFile, Row, Why, MAX_FILE, MAX_TOTAL};
 use crate::metrics::Snapshot;
+use crate::platform::open_regular;
 use crate::process::ProcessRow;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -138,7 +139,7 @@ pub fn set_off_marker(dir: &Path, off: bool) -> std::io::Result<()> {
 /// The newest start of a row in `path`; `None` without a file or a row that reads.
 fn last_start(path: &Path) -> Option<i64> {
     let mut bytes = Vec::new();
-    File::open(path).and_then(|f| f.take(MAX_FILE + MAX_LINE as u64).read_to_end(&mut bytes)).ok()?;
+    open_regular(path).and_then(|f| f.take(MAX_FILE + MAX_LINE as u64).read_to_end(&mut bytes)).ok()?;
     decode_file(&bytes).iter().map(|r| r.start).max()
 }
 
@@ -317,18 +318,81 @@ impl Store {
 /// is left out (rule 88), and so is a file that does not read. Runs on the caller's thread: call
 /// it off the UI thread for a long range (about 300 kB a day).
 pub fn read_range_in(dir: &Path, from: i64, to: i64) -> Vec<Row> {
+    read_report_in(dir, from, to).map(|r| r.rows).unwrap_or_default()
+}
+
+/// What [`read_report_in`] read, and what it could not.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RangeReport {
+    /// The history folder is there.
+    pub folder: bool,
+    /// As [`read_range_in`] gives them.
+    pub rows: Vec<Row>,
+    /// Day files of the range that could not be read, or only in part.
+    pub files_not_read: u32,
+    /// Those of them left out because the newer files reached the total ([`MAX_TOTAL`]).
+    pub files_over_total: u32,
+    /// Damaged lines in the day files of the range (rule 88); their time is not known.
+    pub damaged_lines: u32,
+}
+
+/// [`read_range_in`] with what could not be read, so that "no rows" is not mistaken for "not read".
+/// The error is that of listing the folder; a folder that is not there is no error.
+/// Together the files are read up to [`MAX_TOTAL`], the most TMOP keeps (64 MB; 91 usual days take
+/// about 27 MB): the newest first, the rest counted.
+pub fn read_report_in(dir: &Path, from: i64, to: i64) -> std::io::Result<RangeReport> {
+    read_report_with(dir, from, to, MAX_TOTAL, &|| false).map(Option::unwrap_or_default)
+}
+
+/// [`read_report_in`] with another total; `stop` is asked before each file, and once it says yes the
+/// answer is `None`.
+pub fn read_report_with(dir: &Path, from: i64, to: i64, total: u64, stop: &dyn Fn() -> bool) -> std::io::Result<Option<RangeReport>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Some(RangeReport::default())),
+        Err(e) => return Err(e),
+    };
     let days = super::days_for_range(from, to);
-    let mut rows = Vec::new();
-    let mut files: Vec<(DayFile, PathBuf)> = list(dir).into_iter().filter(|(f, _)| days.contains(&f.day)).collect();
-    files.sort_by_key(|(f, _)| f.day);
-    for (_, path) in files {
-        let mut bytes = Vec::new();
-        // A file larger than any TMOP writes is read only as far as that.
-        if File::open(&path).and_then(|f| f.take(MAX_FILE + MAX_LINE as u64).read_to_end(&mut bytes)).is_ok() {
-            rows.extend(decode_file(&bytes));
+    let mut out = RangeReport { folder: true, ..Default::default() };
+    let mut files: Vec<(Day, PathBuf)> = Vec::new();
+    for e in entries {
+        let e = e?;
+        let name = e.file_name();
+        if let Some(day) = name.to_str().and_then(parse_file_name).filter(|d| days.contains(d)) {
+            files.push((day, e.path()));
         }
     }
-    select(rows, from, to)
+    files.sort_by_key(|(d, _)| std::cmp::Reverse(*d));
+    // A file larger than any TMOP writes is read only as far as that.
+    let most = MAX_FILE + MAX_LINE as u64;
+    let mut left = total;
+    let mut by_file: Vec<Vec<Row>> = Vec::new();
+    for (_, path) in files {
+        if stop() {
+            return Ok(None);
+        }
+        if out.files_over_total > 0 {
+            out.files_over_total += 1;
+            continue;
+        }
+        let mut bytes = Vec::new();
+        match open_regular(&path).and_then(|f| f.take(most.min(left.saturating_add(1))).read_to_end(&mut bytes)) {
+            Ok(n) if n as u64 > left => out.files_over_total += 1,
+            Ok(n) => {
+                left -= n as u64;
+                let (mut r, damaged) = decode_counted(&bytes);
+                r.retain(|r| r.start >= from && r.start < to);
+                by_file.push(r);
+                out.damaged_lines = out.damaged_lines.saturating_add(damaged);
+                out.files_not_read += u32::from(n as u64 >= most);
+            }
+            Err(_) => out.files_not_read += 1,
+        }
+    }
+    out.files_not_read += out.files_over_total;
+    // In file order, oldest first, as `select` wants them.
+    out.rows = select(by_file.into_iter().rev().flatten().collect(), from, to);
+    Ok(Some(out))
 }
 
 /// [`read_range_in`] for TMOP's own history folder ([`super::default_dir`]).
@@ -659,6 +723,69 @@ mod tests {
         let d = std::env::temp_dir().join(format!("tmop-history-{}-{tag}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn the_files_together_are_read_up_to_a_total_the_newest_first() {
+        let dir = crate::testenv::TempDir::new("history-total");
+        let text = |t: i64| format!("{HEADER}\n{}", encode(&row(t, 1.0)));
+        for d in 0..4 {
+            std::fs::write(dir.join(super::super::file_name(TODAY - d)), text(T0 - d * 86_400)).unwrap();
+        }
+        let one = text(T0).len() as u64;
+        let read = |total| read_report_with(&dir, T0 - 10 * 86_400, T0 + 60, total, &|| false).unwrap().unwrap();
+        let all = read(MAX_TOTAL);
+        assert_eq!((all.rows.len(), all.files_not_read, all.files_over_total), (4, 0, 0));
+        assert_eq!(all.rows[0].start, T0 - 3 * 86_400, "oldest first");
+        assert_eq!(read(4 * one).rows.len(), 4, "up to the total");
+        let some = read(3 * one - 1);
+        assert_eq!((some.rows.iter().map(|r| r.start).collect::<Vec<_>>(), some.files_not_read, some.files_over_total), (vec![T0 - 86_400, T0], 2, 2));
+        // Stopped between two files.
+        let asked = std::cell::Cell::new(0);
+        let stop = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 2
+        };
+        assert_eq!(read_report_with(&dir, T0 - 10 * 86_400, T0 + 60, MAX_TOTAL, &stop).unwrap(), None);
+        assert_eq!(asked.get(), 3);
+        // The longest range of usual days stays far below.
+        const { assert!(91 * 300_000 * 2 < MAX_TOTAL) };
+    }
+
+    /// Of a day file larger than TMOP writes only the first part is read, and that is said.
+    #[test]
+    fn a_day_file_cut_at_its_limit_is_not_read_in_full() {
+        let dir = crate::testenv::TempDir::new("history-cut");
+        let path = dir.join(super::super::file_name(TODAY));
+        let most = MAX_FILE + MAX_LINE as u64;
+        for (len, not_read) in [(most - 1, 0), (most, 1), (most + 5000, 1)] {
+            std::fs::write(&path, format!("{HEADER}\n{}", encode(&row(T0, 1.0)))).unwrap();
+            std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(len).unwrap();
+            let r = read_report_in(&dir, T0, T0 + 60).unwrap();
+            assert_eq!((r.rows.len(), r.files_not_read), (1, not_read), "{len} bytes");
+        }
+    }
+
+    #[test]
+    fn a_range_report_says_what_was_not_read() {
+        let dir = crate::testenv::TempDir::new("history-report");
+        let read = |d: &Path| read_report_in(d, T0, T0 + 86_400).unwrap();
+        assert_eq!(read(&dir.join("none")), RangeReport::default(), "no folder is no error");
+        assert_eq!(read(&dir), RangeReport { folder: true, ..Default::default() });
+        // A good line, a damaged one, a comment and one still being written.
+        let good = encode(&row(T0, 1.0));
+        std::fs::write(dir.join(super::super::file_name(TODAY)), format!("{HEADER}\n{good}{}\n\n{}", good.trim_end().replace("60", "61"), &good[..20])).unwrap();
+        // The day before is not of the range.
+        std::fs::write(dir.join(super::super::file_name(TODAY - 1)), "junk\n").unwrap();
+        let r = read(&dir);
+        assert_eq!((r.rows.len(), r.damaged_lines, r.files_not_read), (1, 1, 0));
+        // A day file that cannot be read as a file.
+        std::fs::remove_file(dir.join(super::super::file_name(TODAY))).unwrap();
+        std::fs::create_dir(dir.join(super::super::file_name(TODAY))).unwrap();
+        assert_eq!((read(&dir).rows.len(), read(&dir).files_not_read), (0, 1));
+        // The folder itself.
+        std::fs::write(dir.join("file"), "x").unwrap();
+        assert!(read_report_in(&dir.join("file"), T0, T0 + 60).is_err());
     }
 
     fn row(start: i64, cpu: f32) -> Row {

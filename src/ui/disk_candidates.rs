@@ -12,6 +12,7 @@ use super::{App, FrameData};
 use crate::platform::trash_word;
 use crate::pro::candidates::dupes::{self, DupFile, DupSet, Progress, Skips};
 use crate::pro::candidates::live::{checks_for, LastLook};
+use crate::pro::candidates::saved::{Compared, Recorder, Scan};
 use crate::pro::candidates::{self, gone_covers, is_ticked, Candidate, Group, GroupKind, GroupState, Inputs, Level};
 use crate::pro::diskdelete::{self, ItemMeta, Report, Rules, Target, Verdict};
 use crate::pro::diskspace::{ScanProgress, Tree};
@@ -38,6 +39,16 @@ pub enum DupOutcome {
     Done { sets: Vec<DupSet>, group: Group },
     Cancelled,
     Failed(String),
+}
+
+impl DupOutcome {
+    fn for_the_file(&self) -> Compared {
+        match self {
+            DupOutcome::Done { group, .. } => Compared::Done(group.clone()),
+            DupOutcome::Cancelled => Compared::Cancelled,
+            DupOutcome::Failed(why) => Compared::Failed(why.clone()),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -111,8 +122,9 @@ impl DupRun {
         }
     }
 
-    /// Starts comparing the files of `tree` (scan generation `gen`) unless a run is going.
-    pub fn start(&mut self, tree: Arc<Tree>, rules: Arc<Rules>, gen: u64) {
+    /// Starts comparing the files of `tree` (scan generation `gen`) unless a run is going; the
+    /// result goes to `recorder` too.
+    pub fn start(&mut self, tree: Arc<Tree>, rules: Arc<Rules>, gen: u64, recorder: Recorder) {
         if self.running() {
             return;
         }
@@ -121,7 +133,7 @@ impl DupRun {
         if let Ok(mut g) = self.shared.lock() {
             *g = DupShared { running: true, ..Default::default() };
         }
-        let (shared, cancel) = (self.shared.clone(), self.cancel.clone());
+        let (shared, cancel, failed) = (self.shared.clone(), self.cancel.clone(), recorder.clone());
         let spawned = std::thread::Builder::new().name("tmop-duplicates".into()).spawn(move || {
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 // Every path an installed app uses, as for the other groups.
@@ -133,14 +145,19 @@ impl DupRun {
                     }
                 })
             }));
+            let outcome = run.unwrap_or_else(|_| DupOutcome::Failed("the duplicate search stopped unexpectedly".into()));
+            let compared = outcome.for_the_file();
             if let Ok(mut g) = shared.lock() {
                 g.running = false;
-                g.outcome = Some(run.unwrap_or_else(|_| DupOutcome::Failed("the duplicate search stopped unexpectedly".into())));
+                g.outcome = Some(outcome);
             }
+            recorder.compared(gen, compared);
         });
         if let Err(e) = spawned {
+            let why = format!("could not start: {e}");
+            failed.compared(gen, Compared::Failed(why.clone()));
             if let Ok(mut g) = self.shared.lock() {
-                *g = DupShared { outcome: Some(DupOutcome::Failed(format!("could not start: {e}"))), ..Default::default() };
+                *g = DupShared { outcome: Some(DupOutcome::Failed(why)), ..Default::default() };
             }
         }
     }
@@ -178,9 +195,25 @@ pub struct CandidatesUi {
     /// The user's own ticks and unticks by path; an item without one is as [`is_ticked`] says.
     pub choices: HashMap<PathBuf, bool>,
     pub expanded: HashSet<GroupKind>,
+    /// Writes what was worked out for `TMOP --mcp` (rule 115).
+    pub recorder: Recorder,
 }
 
 impl CandidatesUi {
+    /// Works the groups out on a worker, for the file of [`Recorder`] too when `scan` is known; the
+    /// recorder writes on a thread of its own, so the view does not wait for it.
+    fn work_out(&mut self, epoch: u64, scan: Option<Scan>, build: impl FnOnce() -> Vec<Group> + Send + 'static) {
+        self.groups_for = Some(epoch);
+        let recorder = self.recorder.clone();
+        self.groups.start(move || {
+            let groups = build();
+            if let Some(scan) = scan {
+                recorder.groups(scan, &groups);
+            }
+            Ok((epoch, groups))
+        });
+    }
+
     /// After a delete job: forget what it removed from the duplicates and the ticks; the
     /// scan-based groups are worked out again for the new scan version.
     pub fn after_delete(&mut self, rep: &Report) {
@@ -286,7 +319,7 @@ pub fn progress_text(p: &Progress) -> String {
 pub fn dup_lines(v: &DupView, have_tree: bool) -> (String, String, Option<&'static str>) {
     match v {
         _ if !have_tree => ("Run a scan first".into(), String::new(), None),
-        DupView::NotStarted => ("Not compared yet".into(), "Reads the files on this PC; nothing is stored or sent".into(), Some("Compare")),
+        DupView::NotStarted => ("Not compared yet".into(), "Reads the files on this PC; nothing of their contents is stored or sent".into(), Some("Compare")),
         DupView::Running(p) => ("Comparing\u{2026}".into(), progress_text(p), Some("Cancel")),
         DupView::Cancelled => ("Cancelled".into(), "Nothing was kept from the partial run".into(), Some("Compare")),
         DupView::Failed(e) => (e.clone(), String::new(), Some("Compare")),
@@ -380,11 +413,9 @@ impl App {
                 c.groups_for = None;
             }
             if let (true, Some(t), Some(rules)) = (need && !c.groups.is_loading(), tree, self.pro.del.rules.ok().cloned()) {
-                c.groups_for = Some(epoch);
                 let t = t.clone();
-                c.groups.start(move || {
-                    Ok((epoch, candidates::build_groups(&t, &rules, candidates::read_installed(), candidates::read_access_clock(), cfg!(windows), SystemTime::now())))
-                });
+                let scan = gen.and_then(|gen| Scan::of(progress, gen, &t.root));
+                c.work_out(epoch, scan, move || candidates::build_groups(&t, &rules, candidates::read_installed(), candidates::read_access_clock(), cfg!(windows), SystemTime::now()));
             }
             if c.groups.is_loading() || c.dupes.running() || self.pro.del.rules.is_loading() {
                 ui.ctx().request_repaint_after(Duration::from_millis(150));
@@ -567,7 +598,7 @@ impl App {
             if c.dupes.running() {
                 c.dupes.cancel();
             } else if let (Some(t), Some(rules), Some(g)) = (tree, self.pro.del.rules.ok().cloned(), gen) {
-                c.dupes.start(t.clone(), rules, g);
+                c.dupes.start(t.clone(), rules, g, c.recorder.clone());
             }
         }
         if want_move {
@@ -583,7 +614,7 @@ mod tests {
     use super::*;
     
     fn cand(p: &str, size: u64, level: Level) -> Candidate {
-        Candidate { path: PathBuf::from(p), size, is_dir: false, level, reason: "why".into(), files: 1, newest: None, node: None, file: None }
+        Candidate { path: PathBuf::from(p), size, is_dir: false, level, reason: "why".into(), files: 1, newest: None, node: None, file: None, warned: false, kept: None }
     }
 
     fn group(kind: GroupKind, items: Vec<Candidate>) -> Group {
@@ -612,7 +643,7 @@ mod tests {
     fn duplicates_row_per_state() {
         assert_eq!(dup_lines(&DupView::NotStarted, false), ("Run a scan first".into(), String::new(), None));
         let (top, sub, b) = dup_lines(&DupView::NotStarted, true);
-        assert!(top == "Not compared yet" && sub.contains("nothing is stored or sent") && b == Some("Compare"));
+        assert!(top == "Not compared yet" && sub.contains("nothing of their contents is stored or sent") && b == Some("Compare"));
         let p = Progress { files_done: 1, files_total: 2, bytes_read: 0, sets: 1, skips: Skips::default() };
         let (_, sub, b) = dup_lines(&DupView::Running(p.clone()), true);
         assert_eq!((sub.as_str(), b), (progress_text(&p).as_str(), Some("Cancel")));
@@ -737,7 +768,7 @@ mod tests {
     fn duplicate_run_finishes_and_resets() {
         let mut run = DupRun::default();
         assert_eq!(run.view(), DupView::NotStarted);
-        run.start(Arc::new(Tree::default()), Arc::new(Rules::default()), 1);
+        run.start(Arc::new(Tree::default()), Arc::new(Rules::default()), 1, Recorder::default());
         let t0 = std::time::Instant::now();
         while run.running() {
             assert!(t0.elapsed() < Duration::from_secs(30), "the run never finished");
@@ -747,6 +778,47 @@ mod tests {
         assert_eq!(run.gen, Some(1));
         run.reset();
         assert_eq!((run.view(), run.gen), (DupView::NotStarted, None));
+    }
+
+    #[test]
+    fn how_a_comparison_ended_is_told_as_it_was() {
+        assert_eq!(DupOutcome::Cancelled.for_the_file(), Compared::Cancelled);
+        assert_eq!(DupOutcome::Failed("why".into()).for_the_file(), Compared::Failed("why".into()));
+        let group = group(GroupKind::Duplicates, vec![cand("a", 1, Level::CheckFirst)]);
+        assert_eq!(DupOutcome::Done { sets: vec![], group: group.clone() }.for_the_file(), Compared::Done(group));
+    }
+
+    /// What the view writes for `TMOP --mcp`: the groups and the duplicates. A removal itself writes
+    /// nothing (the page works the groups out again after one, see `tests/keep_list_frame.rs`).
+    #[test]
+    fn what_the_view_works_out_goes_to_the_file() {
+        use crate::pro::candidates::saved::{read, LastScan, State};
+        let dir = crate::testenv::TempDir::new("candfile");
+        let (path, settings) = (dir.join("f"), dir.join("s"));
+        std::fs::write(&settings, r#"{"version":1,"candidates":{"keepList":true}}"#).unwrap();
+        let mut ui = CandidatesUi { recorder: Recorder::new(path.clone(), settings), ..Default::default() };
+        let now = |ui: &CandidatesUi| {
+            ui.recorder.settle();
+            let LastScan::Scan(s) = read(&path) else { panic!("{:?}", read(&path)) };
+            (s.rows.len(), s.categories[3].state)
+        };
+        let scan = Scan { gen: 1, finished: SystemTime::UNIX_EPOCH, root: "x".into(), folders_not_read: 0 };
+        ui.work_out(1, Some(scan), || vec![group(GroupKind::LargeUntouched, vec![cand("a", 1, Level::CheckFirst), cand("b", 2, Level::CheckFirst)])]);
+        while ui.groups.is_loading() {
+            ui.groups.poll();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(now(&ui), (2, State::NotCompared));
+        ui.dupes.start(Arc::new(Tree::default()), Arc::new(Rules::default()), 1, ui.recorder.clone());
+        let began = std::time::Instant::now();
+        while now(&ui).1 != State::WorkedOut {
+            assert!(began.elapsed() < Duration::from_secs(30), "the duplicates did not reach the file");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::fs::write(&path, "x").unwrap();
+        ui.after_delete(&Report { deleted: vec![Target { path: "a".into(), size: 1, is_dir: false, node: None, file: None }], ..Default::default() });
+        ui.recorder.settle();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x", "the removal itself writes nothing");
     }
 
     /// What the view hands to the delete dialog: a check for every target and the guards of the

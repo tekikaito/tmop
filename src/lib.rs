@@ -11,6 +11,7 @@ pub mod history;
 pub mod icon;
 pub mod launch;
 pub mod lowpower;
+pub mod mcp;
 pub mod metrics;
 pub mod palette;
 pub mod platform;
@@ -26,6 +27,7 @@ pub mod taskmgr;
 pub mod terminal;
 #[doc(hidden)]
 pub mod testenv;
+pub mod tools;
 pub mod tray;
 pub mod ui;
 pub mod update;

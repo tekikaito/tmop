@@ -17,7 +17,7 @@
   engine. The Docker suites are in `tests/docker_*.rs` (shared helpers in `tests/common/`); they
   connect the way TMOP does, run only with `TMOP_DOCKER_TESTS=1` (see
   [Docker tests](#docker-tests)) and skip when no engine with Linux containers answers.
-  `tests/cli.rs` and `tests/dump_pipe.rs` run the built program. Some live tests are OS-specific
+  `tests/cli.rs`, `tests/dump_pipe.rs` and `tests/mcp.rs` run the built program. Some live tests are OS-specific
   (`tests/startup_toggle_linux.rs`, `src/tray/win.rs`).
 - **Tests with a precondition.** Some tests need something a laptop may not have: a Docker
   engine, an X server (`TMOP_TEST_X11_DISPLAY`), root, bind mounts, systemd, `/dev/shm` as a
@@ -39,6 +39,7 @@
   | launchd | `TMOP_TEST_REQUIRE_LAUNCHD` | macOS |
   | windows-service | `TMOP_TEST_REQUIRE_WINDOWS_SERVICE` | Windows x86_64 |
   | restart-manager | `TMOP_TEST_REQUIRE_RESTART_MANAGER` | Windows x86_64 |
+  | identity (a readable user and computer name) | `TMOP_TEST_REQUIRE_IDENTITY` | nowhere; a skip shows in the log |
 
   The Docker suites skip on Windows and macOS: the Windows runner's engine runs Windows
   containers and the macOS runner has none.
@@ -52,7 +53,8 @@
   open (`.github/workflows/ci.yml`). Both also check that a background pixel of the frame is fully
   opaque. Three more runs cover the background opacity (see
   [Background opacity](#background-opacity-291)). They are not cargo tests and are not part of the
-  coverage figures.
+  coverage figures. They pass `--shot-home=`; without it each run uses a folder of its own and
+  removes it at the end.
 - `install.sh` end to end: `packaging/linux/test-install.sh`, run from CI.
 
 ## Running them
@@ -422,6 +424,13 @@ never 0 (rule 46); one without starts a line only above 0) and the Summary timel
 (`event_line`: the text and colour role of a start, an exit and a note, `event_clock`: the time
 under it). An empty or white-space process name in the table reads "Process N" like an unknown PID (#328; the Connections page's process column the same with "PID N"). The same on Linux and macOS at the source (#330): the pure `process::name_or_pid` (empty, white space or only NULs; a name with text is not trimmed) behind `procfs::row_name` and `darwin::row_name`; Windows keeps its own rule in `windecode`.
 
+What a click does to the app's state is tested the same way (#301): the change is a function of the
+fields it may touch, with each target or menu entry listed in its doc comment, and the tests
+compare the whole state afterwards, so a change to any other field fails too. That is `click`
+(every place a click on the Summary page leads, `src/ui/summary.rs`), and `apply_menu` in
+`src/ui/gpu_activity.rs` and `src/ui/disk_drives.rs` (the entries of the GPU and disk context
+menus).
+
 A doc comment that says "Recorded fault" describes behaviour that looks wrong against the rules
 and is kept as it is until its own issue. The tests either leave such a case out or, where an
 assertion covers it, say in its message that it is the recorded fault, so a fix changes that test
@@ -569,7 +578,9 @@ take the settings path, and their tests use a folder of their own under the temp
   - `tests/see_through_frame.rs` runs the real `App::ui` without a window, with private folders,
     at 30 %, 100 % and 30 % again: the ground is the first shape of the frame with the header,
     rail and status bar in it, at 100 % the frame starts with what follows it otherwise, and an
-    open dialog is opaque only below 100 %.
+    open dialog is opaque only below 100 %. Below 100 % the section list of Settings stands on one
+    rectangle over its whole width and height, the same with a row hovered; at 100 % on none
+    (#365).
 - `shot::check_background`: the alpha of the background pixel the smoke runs check, within 2.
 
 The CI smoke runs then start the program: with defaults (background pixel alpha 255), with
@@ -863,6 +874,223 @@ The tests added for the review findings of #346 were each checked to fail with t
 
 ```sh
 cargo test --locked --lib -- history:: settings:: ui::settings_page
+```
+
+## MCP server (#341)
+
+`src/mcp/` is the protocol layer of a stdio MCP server: `serve(reader, writer, registry, options)`
+with hand-written JSON-RPC 2.0 on `serde_json`. Its tests drive `serve` with a fake client over
+in-memory pipes and a fake tool registry (`src/mcp/tests.rs`), so no process or real tool is
+needed; every run of `serve` in a test has a time limit, so a regression fails instead of hanging.
+Where a test must know that the reader has read a line, it sends a line the reader answers itself
+(a parse error) and waits for that reply, instead of waiting for a while. Each protocol rule in
+the code names the page of the specification it comes from.
+
+Rule 83, written out at the top of `src/mcp/mod.rs`: one JSON message per line, at most 4 MiB a
+line, nothing but protocol messages on the output; every line gets exactly one valid JSON-RPC reply
+when it is a request or cannot be read, and none when it is a notification or a response; an
+error about a line that cannot be read names its id when a top-level string or integer `id` can be
+found (`recover_id`, one bounded pass); no input makes the server panic; at most 256 requests and
+16 MiB of their lines wait to run (kept as raw lines, parsed when they run), and a request past
+either limit is answered at once with `-32603` instead of stopping the reader, so a cancel is
+always read; `serve` returns when the input ends. The hostile inputs are tested one by one
+(invalid JSON and UTF-8, a lone surrogate, a line over the limit, a lone CR, a BOM, ids that are
+null, objects or floats, duplicate ids, a batch, deep nesting, huge numbers, the end of input
+inside a line, a closed output, a flood of requests) and with generated lines in
+`src/mcp/props.rs`.
+
+Rule 84, in `src/mcp/protocol.rs`: the protocol era is chosen per request: a request with
+`io.modelcontextprotocol/protocolVersion` in `_meta` is served statelessly by revision 2026-07-28
+(`-32022` listing only 2026-07-28 for another version, `-32602` without the client capabilities,
+`resultType` on every result), `initialize` starts the older lifecycle (2025-11-25, 2025-06-18),
+and a request with neither gets `-32602`. Client input quoted in an error is cut to 64 characters.
+The arguments of a tool are checked against its input schema before it runs
+(`src/mcp/schema.rs`, a small subset of JSON Schema; a schema with another keyword is refused).
+
+Rule 85, in `src/mcp/pctext.rs`: text read from the PC is `{"pc_text": …}`, with every hidden
+character (General_Category Cc, Cf, Zl, Zp, Co, Cn and the default-ignorable code points, from a
+table generated from the Unicode data files by `scripts/gen-hidden-chars.py`) written as
+`\u{XXXX}`, a backslash as `\\`, and `"truncated": true` past the limit; a tool error keeps its
+own message apart from the PC text it is about; and the server makes every hidden character in a
+tool result visible, so none reaches the client. A generated test checks that any such string
+comes out as one line that parses back.
+
+Rule 86, in `src/mcp/mod.rs`: requests run one at a time, a `notifications/cancelled` raises the
+request's flag as soon as it is read and the cancelled request gets no reply, a panic in a tool
+becomes a `-32603` reply, and at the end of input the requests already read get a grace time
+before they are cancelled. A tool that checks its flag then ends and `serve` returns; one that
+ignores it keeps `serve` waiting, so `--mcp` ends the process after the grace time (rule 114).
+
+### The tools and `--mcp`
+
+`src/tools/` has TMOP's tools as a registry for `serve`; `src/mcp/start.rs` is the start option.
+The tools take their data through the small trait `Data`. The tests implement it with made-up data
+(a user, a computer, programs and folders that do not exist); `live.rs` implements it for the PC with
+calls and no decision. Rules 109-113 are written out at the top of `src/tools/mod.rs`, rule 114 at
+the top of `src/mcp/start.rs`, rule 115 at the top of `src/pro/candidates/saved.rs`, rules 116 and 117
+at the top of `src/tools/cleanup.rs` and rule 118 at the top of `src/tools/hardware.rs`.
+
+- **Rule 109, one privacy level**, fixed when the process starts. No tool has an argument for it; one
+  passed all the same is refused by the schema, and changes nothing even past the schema. Every
+  result and the server's instructions name the level.
+- **Rule 110, everything goes through the snapshot's gate.** The result types are made with the
+  snapshot's `output!`, so a `String` field does not compile. A `Text` knows whether it is TMOP's own
+  or the PC's, and the PC's becomes a `pc_text` object. A test walks every string of every result
+  of every tool at every level and looks for the seeded names. What each level shows:
+
+  | Field | `numbers` | `names` | `paths` |
+  |---|---|---|---|
+  | Measurements, times, counts, TMOP's rule ids, severities, source names | yes | yes | yes |
+  | Snapshot: CPU and graphics names, drive models and firmware | withheld | replaced | replaced |
+  | Snapshot: program names, drive titles | withheld | replaced; withheld when it is a path | replaced |
+  | Snapshot: program paths | withheld | withheld | replaced |
+  | History: program names (busiest by CPU, by memory) | withheld | replaced; withheld when it is a path | replaced |
+  | History: drive titles | withheld | replaced; withheld when it is a path | replaced |
+  | Finding: its sentence and what it is about | withheld | replaced, a path in it is `<path>` | replaced |
+  | Finding: data that is a number by definition (event id, stop code, percentages) | yes | yes | yes |
+  | Finding: any other data, name and value | left out and counted | replaced; a value with a path is withheld, a name with a path is left out with its value and counted | replaced |
+  | Source: the reason it was not read, in words from TMOP's own list | yes | yes | yes |
+  | Source: any other reason | withheld | replaced, a path in it is `<path>` | replaced |
+  | Candidates: totals per category and safety level, time and age of the scan, folders not read | yes | yes | yes |
+  | Candidates: why a category was not worked out, what was left out | TMOP's own words, else withheld | replaced, a path in it is `<path>` | replaced |
+  | Candidates: the list (category, safety level, TMOP's fixed reason, size, age) | withheld | yes | yes |
+  | Candidates: the name of a leftover folder or a setup file that is not *Your decision* | withheld | replaced, the last part of the path only; withheld when it still is a path | replaced |
+  | Candidates: the name of anything else (large files, duplicates, archives, disk images, personal files) | withheld | withheld; only an extension of a fixed list | replaced |
+  | Candidates: the path, the scanned folder, the reason in full | withheld | withheld | replaced |
+  | Drives and devices: disk number, kind, health, problem codes and their meaning | yes | yes | yes |
+  | Drives and devices: model, device name, class | withheld | replaced; a device name or class that is a path is withheld | replaced |
+  | Drives: serial number, firmware; devices: instance id | never read | never read | never read |
+
+  "Replaced" is rule 81 (user name, profile folder, computer name, serials), for findings after
+  rule 59 (also other people's profile folders). Their limits hold here too. `\Device\HarddiskVolume3`
+  names a drive and is not a path. A path is anything with a backslash, with a drive letter and a name
+  after it (`D:secret.txt`) or with a slash and a name after it, also inside a word
+  (`myfolder/secret plan.txt`). Not a path are the known other forms, listed in a test: names of
+  Linux kernel threads (`kworker/0:1`), numbers (dates, fractions, `10/100/1000M`), single letters
+  (`802.11a/b/g`), abbreviations of at most 5 capitals (`TCP/IP`), units (`MB/s`) and a few words
+  (`and/or`). Known limit: a folder and a file whose names both look like such a form (`WORK/PLAN`)
+  are taken for one and shown at `names`. At `names` the paths go before rule 59 replaces the
+  folders, so a path under a user folder is one `<path>` too.
+- **Rule 111, time ranges.** A time needs its zone. Not a time, reversed or empty, more than a minute in
+  the future, before 1970, or longer than 91 days is a tool error with a fixed message that quotes nothing. Times
+  in results are UTC (`..._utc`, with a `Z`).
+- **Rule 112, limits.** Findings: 50 by default, at most 200, with at most 24 data values each. History
+  rows: 200, at most 500, the newest kept. Processes: 10 per list, at most 20. A list takes at most
+  200,000 bytes of JSON. `total`, `shown`, `cut` and a `note` ("showing the newest 200 of 1,912
+  rows; ...") say what is missing. Candidates: 50 by default, at most 200, the largest first. Drives: at
+  most 100, devices: at most 200 lines, with 100,000 bytes for each of the two lists; when not even the first item fits, the note says that. Of the
+  history at most 64 MB of day files are read (the most TMOP keeps; 91 usual days take about 27 MB), the
+  newest first, and the files left out are counted as not read; the read stops between two files when
+  the call is cancelled. A combined row shows at most 32 disks and counts the rest. A whole result over 400,000 bytes is a tool error. Tested with
+  the longest names of the characters that take the most room.
+- **Rule 113, not read is not empty.** A source of findings says "read", "read in part", "not readable" or
+  "not available on this system", with the reason, and whether it covers the range. Without any
+  source read the list is "not readable". `conclusion` never says "no problems", and when
+  every problem found is below `min_severity` it begins with that and how many there are.
+  - How something is now (devices, drive health) is never filtered by the time range: it is the list
+    `as_it_is_now` with the time of the read, which comes before the other list so it is not overlooked. "Nothing was found" is said only when both lists are empty.
+  - Recorded events dated after the end of the range are counted (`after_range`) and the conclusion says
+    so. A range without an end, or with one at most 5 minutes before the PC's clock, is meant to reach up
+    to now: events dated after the clock (it was wrong and set back) are kept there and marked
+    `dated_after_this_pcs_clock`.
+  - The log is read newest first. A source that stopped early covers a range only when its last
+    record is not newer than the start, and `covers` says how far back it came.
+  - The history says that a minute without a row was not recorded or was deleted since, and with the
+    numbers when the range begins before the days it is set to keep.
+  - The history's states are
+  "rows", "rows, read in part", "no rows", "switched off, no rows", "no history yet" or "not readable".
+  In history rows `null` is "no reading"; the result says so.
+- **Rule 114, the start option.** Only the protocol goes to standard output. Unfitting arguments end with
+  code 2, an unreadable user or computer name at `names` and `paths` with code 1. The process ends
+  at most 12 seconds after the input ended, or after an answer could not be written because the client
+  closed the output (10 to finish, 2 more for a tool that ignores its cancellation). A client that
+  closes only the output and asks nothing more is not noticed: the server waits for the end of the
+  input. It writes no file and starts no program, with two exceptions: on macOS at `names` and `paths`
+  it runs `scutil --get ComputerName` once, and on Linux without a usable home folder looking up TMOP's
+  folder creates an empty one in the temp folder.
+- **Rule 115, the file of the last scan.** `cleanup-candidates.json` in TMOP's data folder is kept only
+  while the setting `candidates.keepList` is on (*Settings → History*, off by default, never switched on
+  by an import).
+  - The settings file on disk decides, before each write and for the tool. Off: nothing is written, and
+    the list and its temporary files are deleted when the switch is flipped, when a TMOP starts and when
+    it has a result. A delete that fails is not tried again before that; the tool says "switched off"
+    also while the file is there. A TMOP in which the switch was not flipped keeps the file's value
+    when it saves its settings. When the settings cannot be saved, the switch shows what is stored, or,
+    when that cannot be read, what it showed before the click.
+  - The file is a plain snapshot: what the Candidates view last worked out for a scan. The app writes it
+    when the view has worked out the candidates of a finished scan, which it does again for the same scan
+    when it is shown after TMOP deleted something, and when the comparison for duplicates ended, was
+    stopped or failed (in whatever order these come). It writes at no other time: not for the removal
+    itself, and not when the switch goes on. The last result wins, in one TMOP never one of an earlier
+    scan, by the number of the scan and not by the clock. Between two TMOPs the last write wins; the file
+    says which scan it is of.
+  - One thread writes, and nothing waits for it. While it writes at most one result waits, and a
+    newer one takes its place. TMOP does not wait for it when it ends. When no thread can be started, what
+    waits is done with the next thing; a write that failed is not tried again.
+  - The file has a format version of its own (1), the time the scan finished, the scanned folder and how
+    many folders were not read. It is written beside its place and renamed. A file of a newer version is
+    left alone while the switch is on. Temporary files a TMOP left when it ended are deleted by exactly
+    their name. Of each category and safety level it keeps the 200 largest items (at most 2,400 rows) and
+    at most 4 MiB, with fewer rows when long names need more, and says how many of them it has.
+  - The decoder is pure: too large, damaged, cut short, a newer version, totals that do not fit the rows,
+    or something the rules cannot give make the whole file "not readable". That is *Safe to remove* for
+    anything but a setup file, a warned item that is not *Check first*, or an item of the wrong kind
+    for its category. TMOP does not write what it would refuse. Only a missing file is "no scan". Names
+    are split as the system does it: a `\` is part of a name on Linux and macOS.
+  - Tested with every shorter length of a file, with single changes, with a writer that hangs, with two
+    recorders on one folder and with generated bytes in `pro::candidates::props`.
+    `tests/keep_list_frame.rs` runs the real app without a window, with private folders: the check at
+    the start, a click on the switch, a switch another TMOP flipped, settings that cannot be saved, and
+    the Candidates page after a scan and after a delete job (whose result is made up).
+    Known limits: the few records an administrator scan cannot decode are not in the file either
+    (rule 73); a duplicate whose name differs from that of its kept copy only in bytes that are no
+    Unicode is not in the file and not in its totals; a list of a newer version that is larger than 4 MiB
+    is not known as one and is written over; and a file changed by hand into another valid one is believed.
+- **Rule 116, candidates are from the past and no permission.** The result has the time of the scan in
+  UTC and its age, says that files can have changed, and repeats that only the person can delete, in
+  TMOP itself. Each item keeps its level; one the delete check warns about says so, and one it blocks is
+  only counted. "Switched off", "no scan" and "not readable" have `null` for the list and the totals,
+  never 0. The sizes are those of the scan, the reasons and totals (`total_worked_out`,
+  `totals_worked_out`) those of when the view last worked them out, and are said to be. The note of a cut
+  list only advises what helps.
+  - Before a row is listed there is a look whether it is still there (`src/tools/presence.rs`): one
+    question for its metadata, a link not followed, no file opened to read it, no folder listed. Only
+    paths of the file inside the scanned folder and that folder itself are asked for, and none at
+    `numbers`. `presence::check` is pure and gets the answers and the time: the rows go largest first
+    until the limit is filled; one that is gone is left out and counted (`left_out_gone`), and so is a
+    duplicate whose kept copy is gone.
+  - "Cannot tell" is not "gone". Gone is only what the system says is not found (on Windows errors 2 and
+    3, not a network path or drive that is not found). When the system answers anything else, or when 3
+    seconds are over, the row stays with `still_there_checked` false. When the scanned folder is not known
+    to be there before the looks, or after them when something looked gone, that holds for all rows.
+    `not_checked` counts them and the explanation says why. A cancel ends the call.
+  - The looks run on a thread of their own, so one that hangs does not hold the call. At most 8 such
+    threads can be left; with more than that nothing is checked, and the result says that it could not
+    be checked now.
+  - Known limits: a drive that is mounted on a folder which stays there without it (common on Linux)
+    looks like one whose files are gone, and a file replaced by another of the same name is there. The
+    scanned folder comes from the file, and a link inside it can lead a look to another place (a path
+    with `..` is refused). To use that, someone needs write access to TMOP's data folder, and learns only
+    whether something is there.
+- **Rule 117, whose name it is.** The rows of the table above for candidates. What is not clearly a
+  program's counts as a person's own file. A personal setup file that the delete check warns about is
+  *Check first* (rule 74), so it shows its name at `names`. What follows the last dot of a name can be
+  part of what a person wrote, so only the endings of a fixed list are shown (`cleanup::EXTENSIONS`).
+- **Rule 118, drives and devices.** Every drive is listed, also a healthy one and one whose health was
+  not read, with its own reason; a list Windows did not give or ended early says so. The read has the
+  time limit of the Findings page and shares its guard, so a drive that hangs is not asked twice.
+
+`tests/mcp.rs` starts the built program with folders of its own, calls every tool, checks that every
+line on standard output is JSON-RPC, that each level is the one in force, that the off marker and a
+damaged settings file are said, and that no file in the data folder was added, removed or
+written. One of its two seeded candidates is not on the disk and has to be missing from the list.
+Where the user name or the computer name cannot be read, the tests that need names skip with a
+`skipped` line in the log (group `identity`). The first four tools were tried once with a real client
+(Claude Code on Windows); the two of rules 115 to 118 have not been.
+
+```sh
+cargo test --locked --lib -- mcp:: tools::
+cargo test --locked --test mcp
 ```
 
 ## Measuring coverage

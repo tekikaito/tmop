@@ -4,7 +4,7 @@
 //! One test in a file of its own: it points this process at a scratch folder, a Docker host
 //! nobody listens on and a pipe name of its own, before the app reads any of them.
 
-use eframe::egui::{self, epaint::ClippedShape, pos2, Color32, Rect, Shape};
+use eframe::egui::{self, epaint::ClippedShape, pos2, Color32, Pos2, Rect, Shape};
 use tmop::settings::Settings;
 use tmop::ui::{kit, theme::NORD, App, Launch, Page};
 
@@ -59,6 +59,71 @@ fn frame(ctx: &egui::Context, app: &mut App, opacity: u32) -> (Vec<ClippedShape>
     (shapes, ctx.global_style().visuals.window_fill)
 }
 
+/// The shapes of the second of two frames with the pointer at `pointer` and no dialog.
+fn page_frame(ctx: &egui::Context, app: &mut App, opacity: u32, pointer: Pos2) -> Vec<ClippedShape> {
+    app.settings.appearance.background_opacity = opacity;
+    let mut shapes = Vec::new();
+    for _ in 0..2 {
+        let time = Some(ctx.input(|i| i.time) + 1.0);
+        let events = vec![egui::Event::PointerMoved(pointer)];
+        let input = egui::RawInput { screen_rect: Some(WINDOW), time, events, max_texture_side: Some(4096), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest()));
+        out.textures_delta.clear();
+        shapes = out.shapes;
+    }
+    shapes
+}
+
+/// Where `label` is written.
+fn label_rect(shapes: &[ClippedShape], label: &str) -> Rect {
+    let found = shapes.iter().find_map(|s| match &s.shape {
+        Shape::Text(t) if t.galley.text() == label => Some(s.shape.visual_bounding_rect()),
+        _ => None,
+    });
+    found.unwrap_or_else(|| panic!("{label} is not written"))
+}
+
+/// All rectangles in `shape`.
+fn rects(shape: &Shape, out: &mut Vec<(Rect, Color32)>) {
+    match shape {
+        Shape::Vec(list) => list.iter().for_each(|s| rects(s, out)),
+        Shape::Rect(r) => out.push((r.rect, r.fill)),
+        _ => {}
+    }
+}
+
+/// The rectangles of the ground's colour behind any of the section `names`.
+fn grounds_behind(shapes: &[ClippedShape], names: &[Rect]) -> Vec<Rect> {
+    let mut all = Vec::new();
+    shapes.iter().for_each(|s| rects(&s.shape, &mut all));
+    all.into_iter().filter(|(r, c)| *c == NORD.body && names.iter().any(|n| r.intersects(*n))).map(|(r, _)| r).collect()
+}
+
+/// #365: the section list of Settings stands on one rectangle over its whole width and height,
+/// with a row hovered or not; at 100 % on none.
+fn the_section_list_has_one_ground(ctx: &egui::Context, app: &mut App) {
+    let away = WINDOW.center();
+    let still = page_frame(ctx, app, 30, away);
+    let names: Vec<Rect> = ["Appearance", "Graphs", "General", "About"].iter().map(|n| label_rect(&still, n)).collect();
+    let ground = grounds_behind(&still, &names);
+    assert_eq!(ground.len(), 1, "{ground:?}");
+    // A row is 180 wide and starts 12 left of its name.
+    let list = ground[0];
+    for n in &names {
+        let row = Rect::from_min_size(pos2(n.left() - 12.0, n.center().y - 17.0), egui::vec2(180.0, 34.0));
+        assert!(list.expand(1.0).contains_rect(row), "{row:?} on {list:?}");
+    }
+
+    let hovered = page_frame(ctx, app, 30, names[2].center());
+    let mut all = Vec::new();
+    hovered.iter().for_each(|s| rects(&s.shape, &mut all));
+    assert!(all.iter().any(|(r, c)| *c == NORD.hover && r.contains(names[2].center())), "the row is hovered");
+    assert_eq!(grounds_behind(&hovered, &names), ground);
+
+    let opaque = page_frame(ctx, app, 100, away);
+    assert_eq!(grounds_behind(&opaque, &names), []);
+}
+
 /// Fills of the rectangles in `shape`.
 fn fills(shape: &Shape, out: &mut Vec<Color32>) {
     match shape {
@@ -109,6 +174,8 @@ fn the_window_draws_its_ground_only_while_see_through() {
     assert!(glass.a() == 255 && opaque_glass.a() < 255);
     assert!(has_fill(&through, glass) && has_fill(&again, glass) && has_fill(&opaque, opaque_glass));
     assert!(!has_fill(&opaque, glass));
+
+    the_section_list_has_one_ground(&ctx, &mut app);
 
     drop(app);
     let _ = std::fs::remove_dir_all(home);

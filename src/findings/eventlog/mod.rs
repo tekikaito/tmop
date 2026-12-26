@@ -936,8 +936,13 @@ pub fn report(channel: Channel, raw: Result<Raw, ReadError>, now: i64, days: u32
     let mut events = Vec::new();
     let mut skipped = raw.unrendered;
     let mut unjudged: u32 = 0;
+    let mut back_to = None;
     for x in &raw.events {
-        match decode(x) {
+        let event = decode(x);
+        if let Ok(e) = &event {
+            back_to = Some(e.time);
+        }
+        match event {
             Ok(e) if !e.channel.eq_ignore_ascii_case(channel.path()) => skipped = skipped.saturating_add(1),
             // The query filtered by time already; an event older than the range is left out here too.
             Ok(e) if e.time < oldest => {}
@@ -953,7 +958,7 @@ pub fn report(channel: Channel, raw: Result<Raw, ReadError>, now: i64, days: u32
     let mut observations: Vec<Observation> = events.iter().filter_map(observe).collect();
     observations.extend(restart_incidents(&events.iter().collect::<Vec<_>>()));
     let examined = u32::try_from(raw.events.len()).unwrap_or(u32::MAX).saturating_add(raw.unrendered);
-    SourceReport { source, state: SourceState::Readable, observations, examined, skipped, capped: raw.capped, unjudged, stopped: raw.stopped.map(stop_reason), by_design: false, scope: None, days }
+    SourceReport { source, state: SourceState::Readable, observations, examined, skipped, capped: raw.capped, unjudged, stopped: raw.stopped.map(stop_reason), by_design: false, scope: None, days, back_to: back_to.filter(|_| raw.capped || raw.stopped.is_some()) }
 }
 
 /// One channel of the Event Log as a [`Source`].

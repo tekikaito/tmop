@@ -560,6 +560,8 @@ pub struct App {
     pub software_gl: bool,
     pub settings: Settings,
     pub settings_dirty: bool,
+    /// The person flipped `candidates.keepList` here and that is not saved yet.
+    pub keep_list_switched: bool,
     /// What of the window's maximized state is remembered, see [`MaximizedMemory`].
     maximized_memory: MaximizedMemory,
     /// Where the first window (the main window, or the popout of `--popout`) is (#203).
@@ -700,6 +702,14 @@ pub fn summary_backdrop(pal: &Palette, opacity: u32, pressure: bool) -> Option<[
     pal.background(opacity, background_pressure(Page::Summary, pressure)).pressure_backdrop
 }
 
+/// Opens Processes with the process `key` (PID and start time) selected. The search in the
+/// header is emptied, as it could hide the selected row (#368).
+fn show_process(key: (u32, i64), selected: &mut Option<(u32, i64)>, page: &mut Page, filter: &mut String) {
+    *selected = Some(key);
+    *page = Page::Processes;
+    filter.clear();
+}
+
 /// The main window's HWND (0 if unknown): the owner of the palette file dialogs, so they open
 /// above it even when it is always on top.
 fn main_hwnd(cc: &eframe::CreationContext<'_>) -> isize {
@@ -791,6 +801,7 @@ impl App {
             perf: performance::PerfState::default(),
             settings,
             settings_dirty: false,
+            keep_list_switched: false,
             maximized_memory: MaximizedMemory::new(settings_maximized),
             placement: placement::Placement::new(launch.restore),
             popout_placement: placement::Placement::default(),
@@ -866,6 +877,8 @@ impl App {
             app.updates.check_on_start(&app.settings.general);
         }
         app.pro.del.delete_safe = caps.delete_safe;
+        // Switched off meanwhile, the list of candidates goes.
+        app.pro.cand.recorder.tidy();
         if !app.settings.general.recording_folder.is_empty() {
             app.recorder.dir = std::path::PathBuf::from(&app.settings.general.recording_folder);
         }
@@ -1035,9 +1048,22 @@ impl App {
         if let Some(p) = &mut self.profile {
             p.saves += 1;
         }
-        match self.settings.save(&settings::default_path()) {
+        let path = settings::default_path();
+        let stored = || crate::pro::candidates::saved::is_on(&path);
+        let switched = std::mem::take(&mut self.keep_list_switched);
+        if !switched {
+            self.settings.candidates.take_switch(stored());
+        }
+        match self.settings.save(&path) {
+            Ok(()) if switched => self.pro.cand.recorder.tidy(),
             Ok(()) => {}
-            Err(e) => self.status = format!("Could not save settings: {e}"),
+            Err(e) => {
+                self.status = format!("Could not save settings: {e}");
+                // The list is kept as the file says, so the switch must not show anything else; when the
+                // file does not say, what it showed before the click.
+                let before = self.settings.candidates.keep_list != switched;
+                self.settings.candidates.take_switch(stored().or(Some(before)));
+            }
         }
         self.settings_dirty = false;
     }

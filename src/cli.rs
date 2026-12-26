@@ -38,6 +38,7 @@ const VALUE_OPTIONS: &[&str] = &[
     "--record-seconds=",
     "--bench=",
     "--json-level=",
+    "--privacy=",
     // Aliases and test hooks.
     "--start-page=",
     "--start-device=",
@@ -55,6 +56,8 @@ const FLAG_OPTIONS: &[&str] = &[
     "--dump",
     "--json",
     "--json-level",
+    "--mcp",
+    "--privacy",
     "--popout",
     "--maximized",
     "--opaque",
@@ -149,9 +152,15 @@ Options:
                            and computer name are replaced in names and paths, and must
                            be readable, else use numbers. --json and --json-level also
                            work without --dump
+  --mcp                    run an MCP server with read-only tools over standard input and
+                           output, for an assistant you use, until the input ends (no
+                           window, no network); --privacy=numbers|names|paths chooses
+                           what the tools show (default names), as --json-level does
   --screenshot=<file.png>  render the window's own frame to a PNG and exit; with
                            --theme=dark|light, --settings-section=<name>, --wait=<s>,
-                           --frames=<n> --every=<ms> and --shot-home=<dir>
+                           --frames=<n> --every=<ms> and --shot-home=<dir>; without
+                           --shot-home= each run uses a folder of its own and removes it
+                           at the end
   --record[=<folder>]      start the flight recorder at launch; the CSV goes to <folder>,
                            else to the recording folder of Settings
   --record-seconds=<s>     with --record: stop after <s> seconds (default: record until
@@ -185,6 +194,19 @@ pub fn display_missing(has: impl Fn(&str) -> bool) -> bool {
 
 /// The one line printed for [`display_missing`].
 pub const NO_DISPLAY_TEXT: &str = "tmop: no display found (neither DISPLAY nor WAYLAND_DISPLAY is set). Start TMOP in a desktop session, or use --dump for a text report.\n";
+
+/// Whether this process was started without a standard input or output (a GUI-subsystem program
+/// started from a console or by a double click on Windows). Elsewhere there always are both.
+pub fn no_stdio() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+        // SAFETY: reads the process's standard handles.
+        [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE].into_iter().any(|h| unsafe { GetStdHandle(h) }.map(|h| h.is_invalid()).unwrap_or(true))
+    }
+    #[cfg(not(windows))]
+    false
+}
 
 /// A GUI-subsystem TMOP on Windows has no console of its own. When it was started from one
 /// without redirected output, attaches to the parent's console and points stdout and stderr
@@ -249,6 +271,7 @@ mod tests {
             &["--screenshot=a.png", "--frames=3", "--every=500", "--wait=2", "--shot-home=x", "--settings-section=graphs"],
             &["--popout", "--popout-skin=x", "--maximized"],
             &["--opaque"],
+            &["--mcp", "--privacy=names", "--privacy", "names"],
             &["--disk-root=C:\\", "--disk-scan=/", "--start-page=summary", "--start-device=cpu"],
             &["--record", "--record=x.csv", "--record-seconds=5", "--bench=all"],
             &["--docker-terminal=web;sh", "--docker-tab=images", "--engine-test=setup"],
@@ -322,7 +345,7 @@ mod tests {
     fn texts() {
         assert_eq!(version_text(), format!("tmop {}\n", env!("CARGO_PKG_VERSION")));
         let help = help_text();
-        for o in ["--dump", "--screenshot=<file.png>", "--version", "--help", "--page=<id>", "--tray", "--hidden", "--exit", "--opaque"] {
+        for o in ["--dump", "--mcp", "--privacy=", "--screenshot=<file.png>", "--version", "--help", "--page=<id>", "--tray", "--hidden", "--exit", "--opaque"] {
             assert!(help.contains(o), "{o}");
         }
         for o in ["--record[=<folder>]", "--record-seconds=<s>", "--bench=<ids>"] {

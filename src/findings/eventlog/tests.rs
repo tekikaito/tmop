@@ -617,6 +617,18 @@ fn a_capped_read_is_read_in_part() {
     assert!(!r.summary().starts_with("None of"));
 }
 
+/// A read that ended early says how far back it came: the last record, newest first.
+#[test]
+fn a_read_that_ended_early_says_how_far_back_it_came() {
+    let events = vec![disk7("2026-12-24T18:00:00Z", "x"), disk7("2026-12-24T12:00:00Z", "x"), "broken".to_string()];
+    let back = |capped, stopped| report(Channel::System, Ok(Raw { events: events.clone(), unrendered: 0, capped, stopped }), NOW, DAYS).back_to;
+    let noon = parse_time("2026-12-24T12:00:00Z");
+    assert_eq!(back(true, None), noon);
+    assert_eq!(back(false, Some(Stop::TimeLimit { after: 3 })), noon);
+    assert_eq!(back(false, None), None);
+    assert_eq!(report(Channel::System, Ok(Raw { events: vec![], unrendered: 3, capped: true, stopped: None }), NOW, DAYS).back_to, None);
+}
+
 #[test]
 fn an_unreadable_channel_is_not_readable_with_the_reason_never_empty() {
     let cases = [

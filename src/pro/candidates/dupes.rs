@@ -193,7 +193,7 @@ pub fn group(sets: &[DupSet], sys: &SystemPaths, classify: &dyn Fn(&Path, ItemMe
             let level = Level::CheckFirst;
             let mark = if f.web_mark == k.web_mark { "" } else { ". Only one of the two carries the mark Windows puts on downloads" };
             let reason = format!("Same content as {} (kept: {}){mark}", k.path.display(), s.keep_why);
-            found.push((level, reason, Candidate { path: f.path.clone(), size: f.size, is_dir: false, level, reason: String::new(), files: 1, newest: f.modified, node: None, file: None }));
+            found.push((level, reason, Candidate { path: f.path.clone(), size: f.size, is_dir: false, level, reason: String::new(), files: 1, newest: f.modified, node: None, file: None, warned: false, kept: Some(k.path.clone()) }));
         }
     }
     Group::ready(GroupKind::Duplicates, found, sys, classify)
