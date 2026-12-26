@@ -581,7 +581,7 @@ mod tests {
 
     #[test]
     fn firmware_revision_from_sysfs_files() {
-        let root = std::env::temp_dir().join(format!("tmop-fw-{}", std::process::id()));
+        let root = crate::testenv::TempDir::new("fw");
         let dev = |name: &str, files: &[(&str, &str)]| {
             let dir = root.join(name);
             fs::create_dir_all(&dir).unwrap();
@@ -595,7 +595,6 @@ mod tests {
         assert_eq!(firmware_rev(&dev("blank", &[("rev", " \n")])), "");
         assert_eq!(firmware_rev(&dev("none", &[])), "");
         assert_eq!(firmware_rev(&root.join("missing")), "");
-        let _ = fs::remove_dir_all(&root);
     }
 
     /// A sysfs tree like the kernel's: two amdgpu cards and an NVMe drive, each with its hwmon
@@ -603,8 +602,7 @@ mod tests {
     #[test]
     fn gpu_hwmon_readings_go_to_their_card() {
         use super::super::{GpuAdapter, GpuTempKind};
-        let root = std::env::temp_dir().join(format!("tmop-gpu-hwmon-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = crate::testenv::TempDir::new("gpu-hwmon");
         let pci = |slot: &str| root.join("devices/pci0000:00").join(slot);
         let hwmon = |dev: &Path, n: u32, name: &str, files: &[(&str, &str)]| {
             let h = dev.join(format!("hwmon/hwmon{n}"));
@@ -635,15 +633,13 @@ mod tests {
         assert_eq!(temps(&adapters[0]), [(GpuTempKind::Gpu, 39.0, "hwmon amdgpu")]);
         assert_eq!(temps(&adapters[1]), [(GpuTempKind::Gpu, 48.0, "hwmon amdgpu"), (GpuTempKind::HotSpot, 61.0, "hwmon amdgpu"), (GpuTempKind::Memory, 70.0, "hwmon amdgpu")]);
         assert_eq!(adapters[1].temperature_c, Some(48.0));
-        let _ = fs::remove_dir_all(&root);
     }
 
     /// An NVMe drive's chip is no board sensor (#225), unless there is no other reading at all:
     /// then it is the Thermals headline and the alert's source, as before.
     #[test]
     fn nvme_stands_in_only_without_another_reading() {
-        let root = std::env::temp_dir().join(format!("tmop-nvme-stand-in-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = crate::testenv::TempDir::new("nvme-stand-in");
         let h = root.join("hwmon3");
         fs::create_dir_all(&h).unwrap();
         fs::write(h.join("name"), "nvme\n").unwrap();
@@ -661,7 +657,6 @@ mod tests {
         assert!(nvme_stand_in(&zone, std::slice::from_ref(&h)).is_empty());
         let gpu = super::super::ThermalSample { gpu: vec![super::super::GpuThermal { label: "GPU".into(), kind: super::super::GpuTempKind::Gpu, c: 40.0, source: "x", held: false }], ..Default::default() };
         assert!(nvme_stand_in(&gpu, std::slice::from_ref(&h)).is_empty());
-        let _ = fs::remove_dir_all(&root);
     }
 
     /// Runs on the Linux CI runners: the file system at `/` is traced to whole disks of

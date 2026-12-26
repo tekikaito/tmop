@@ -490,19 +490,17 @@ mod tests {
     /// duplicate path, and reads each font file once.
     #[test]
     fn scans_a_folder_tree() {
-        let root = std::env::temp_dir().join(format!("tmop-fontscan-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::testenv::TempDir::new("fontscan");
         std::fs::create_dir_all(root.join("sub/deeper")).unwrap();
         let name = |n: &str| name_table(&[(3, 1, 0x0409, 1, n)]);
         std::fs::write(root.join("A.ttf"), font(0x0001_0000, &[(b"OS/2", os2(400, 0x40)), (b"name", name("Alpha"))])).unwrap();
         std::fs::write(root.join("sub/deeper/B.OTF"), font(u32::from_be_bytes(*b"OTTO"), &[(b"name", name("Beta"))])).unwrap();
         std::fs::write(root.join("sub/junk.ttf"), b"not a font").unwrap();
         std::fs::write(root.join("sub/readme.txt"), font(0x0001_0000, &[(b"name", name("Text"))])).unwrap();
-        let got = scan(&[root.clone(), root.join("sub"), root.join("missing")]);
+        let got = scan(&[root.to_path_buf(), root.join("sub"), root.join("missing")]);
         let fams: Vec<&str> = got.iter().map(|f| f.face.family.as_str()).collect();
         assert_eq!(fams, ["Alpha", "Beta"]);
         assert!(got[1].path.ends_with("B.OTF"));
         assert_eq!(families(&got), ["Alpha", "Beta"]);
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -517,12 +517,10 @@ mod tests {
         // What the app works out from the settings while the mode is on.
         assert_eq!(interval(s.update_speed().interval(), on, false), Some(MIN_INTERVAL));
         assert!(!glide(s.appearance.high_frequency_visuals, on) && bloom(0.7, on) == 0.0);
-        let dir = std::env::temp_dir().join(format!("tmop-lowpower-save-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::testenv::TempDir::new("lowpower-save");
         let path = dir.join("settings.json");
         s.save(&path).expect("save");
         let text = std::fs::read_to_string(&path).expect("read back");
-        let _ = std::fs::remove_dir_all(&dir);
         let back = crate::settings::Settings::from_json(&text).expect("parse").settings;
         assert_eq!(back, s, "the file holds exactly the configured settings");
         assert_eq!(back.update_speed(), crate::settings::UpdateSpeed::Fast);

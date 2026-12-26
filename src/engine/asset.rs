@@ -182,16 +182,14 @@ pub fn installed_matches(installed: &str, current: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testenv::TempDir;
     use flate2::write::GzEncoder;
     use flate2::Compression;
 
     const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tmop-asset-{}-{tag}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(tag: &str) -> TempDir {
+        TempDir::new(&format!("asset-{tag}"))
     }
 
     #[test]
@@ -246,7 +244,6 @@ mod tests {
         assert!(err.contains("abc.bin"), "{err}");
         assert!(err.contains(ABC_SHA256), "{err}");
         assert!(err.contains(&"0".repeat(64)), "{err}");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -264,7 +261,6 @@ mod tests {
         assert_eq!(fs::read(&dst).unwrap(), payload);
         assert!(read > 0);
         assert!(!dir.join("engine.tar.part").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -281,7 +277,6 @@ mod tests {
         let dst = dir.join("multi.tar");
         gunzip_to(&src, &dst, |_| {}).unwrap();
         assert_eq!(fs::read(&dst).unwrap(), b"first second");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -300,7 +295,6 @@ mod tests {
         let dst = dir.join("out.tar");
         gunzip_to(&src, &dst, |_| {}).unwrap();
         assert_eq!(fs::read(&dst).unwrap(), b"plain");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -312,7 +306,6 @@ mod tests {
         assert!(gunzip_to(&src, &dst, |_| {}).is_err());
         assert!(!dst.exists());
         assert!(!dir.join("bad.tar.part").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

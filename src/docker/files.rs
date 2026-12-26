@@ -1073,8 +1073,7 @@ lrwxrwxrwx 1 root root    7 2026-10-15 10:00 link -> hello.txt
 
     #[test]
     fn extraction_rejects_parent_entries() {
-        let dir = std::env::temp_dir().join(format!("tmop-files-test-{}", unique_token()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testenv::TempDir::new("files-test");
         let tar_path = dir.join("evil.tar");
         let mut raw = Vec::new();
         {
@@ -1094,6 +1093,5 @@ lrwxrwxrwx 1 root root    7 2026-10-15 10:00 link -> hello.txt
         let result = extract_archive(&tar_path, &out);
         assert!(result.is_err());
         assert!(!dir.join("evil").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 }

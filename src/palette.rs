@@ -283,12 +283,14 @@ pub fn scan(dir: &Path) -> PaletteCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testenv::TempDir;
     use eframe::egui::Color32;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tmop-palettes-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    /// A folder that does not exist yet, inside one that is removed when the guard drops.
+    fn temp_dir(tag: &str) -> (TempDir, PathBuf) {
+        let guard = TempDir::new(&format!("palettes-{tag}"));
+        let dir = guard.join("palettes");
+        (guard, dir)
     }
 
     #[test]
@@ -374,7 +376,7 @@ mod tests {
 
     #[test]
     fn scan_duplicate_rename_delete() {
-        let dir = temp_dir("scan");
+        let (_tmp, dir) = temp_dir("scan");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Broken.tmoptheme"), "{").unwrap();
         let clash = PaletteFile { id: "nord".into(), name: "Not Nord".into(), palette: theme::DARK, source: PaletteSource::BuiltIn };
@@ -405,13 +407,12 @@ mod tests {
         cat.delete(&id).unwrap();
         assert!(cat.get(&id).is_none() && !dir.join("nord-copy.tmoptheme").exists());
         assert!(cat.delete("dark").is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn import_never_overwrites() {
-        let dir = temp_dir("import");
-        let src = temp_dir("import-src");
+        let (_tmp, dir) = temp_dir("import");
+        let (_tmp_src, src) = temp_dir("import-src");
         std::fs::create_dir_all(&src).unwrap();
         let mut cat = scan(&dir);
         let file = src.join("nord.tmoptheme");
@@ -429,7 +430,5 @@ mod tests {
         std::fs::write(src.join("bad.tmoptheme"), "{\"format\":1}").unwrap();
         assert!(matches!(cat.import(&src.join("bad.tmoptheme")), Err(PaletteError::Parse(_))));
         assert_eq!(scan(&dir).palettes.len(), 10);
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(&src);
     }
 }
