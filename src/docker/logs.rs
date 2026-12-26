@@ -537,10 +537,10 @@ mod tests {
         buf.push(line(Stream::Stdout, "alpha one", Some("web")));
         buf.push(line(Stream::Stderr, "alpha two", Some("db")));
         buf.push(line(Stream::Stdout, "beta", Some("web")));
-        let path = std::env::temp_dir().join(format!("tmop-logs-test-{}.txt", std::process::id()));
+        let dir = crate::testenv::TempDir::new("logs-test");
+        let path = dir.join("log.txt");
         let count = save(&buf, &path, "alpha", Some(Stream::Stdout), true, false).expect("save");
         let text = std::fs::read_to_string(&path).expect("read back");
-        let _ = std::fs::remove_file(&path);
         assert_eq!(count, 1);
         assert_eq!(text, "12:00:00.123 alpha one\n");
     }

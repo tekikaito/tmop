@@ -10,7 +10,7 @@ use bollard::exec::{CreateExecOptions, StartExecResults};
 use bollard::models::ContainerCreateBody;
 use bollard::query_parameters::{CreateContainerOptionsBuilder, StopContainerOptionsBuilder};
 use bollard::Docker;
-use common::{ensure_image, engine, remove_container, suffix, TEST_IMAGE};
+use common::{assert_removed, ensure_image, engine, remove_container, suffix, TEST_IMAGE};
 use futures_util::StreamExt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -32,9 +32,11 @@ struct Cleanup<'a> {
 
 impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
+        let mut removed = true;
         for name in &self.names {
-            self.rt.block_on(remove_container(&self.docker, name));
+            removed &= self.rt.block_on(remove_container(&self.docker, name));
         }
+        assert_removed(removed);
     }
 }
 

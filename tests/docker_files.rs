@@ -7,14 +7,14 @@ use bollard::query_parameters::{
     CreateContainerOptionsBuilder, ListContainersOptionsBuilder, RemoveVolumeOptionsBuilder,
 };
 use bollard::Docker;
-use common::{engine, ensure_image, remove_container, suffix, TEST_IMAGE};
+use common::{assert_removed, engine, ensure_image, remove_container, suffix, TEST_IMAGE};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
 use tmop::docker::files::{self, Entry, Target};
+use tmop::testenv::TempDir;
 
-/// Removes test containers, the helper containers of the test's volumes, the volumes and
-/// local temporary paths, even when an assertion fails.
+/// Removes test containers, the helper containers of the test's volumes and the volumes, even
+/// when an assertion fails (local files are in a [`TempDir`]).
 ///
 /// The tests of this file run in parallel on one engine, so a test touches only the helpers
 /// that mount its own volumes. Removing "every helper that appeared since the test began"
@@ -24,25 +24,24 @@ struct Cleanup {
     docker: Docker,
     containers: Vec<String>,
     volumes: Vec<String>,
-    paths: Vec<PathBuf>,
 }
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
         let docker = self.docker.clone();
+        let mut removed = true;
         for name in &self.containers {
-            self.handle.block_on(remove_container(&docker, name));
+            removed &= self.handle.block_on(remove_container(&docker, name));
         }
         for id in self.handle.block_on(helpers_of(&docker, &self.volumes)) {
-            self.handle.block_on(remove_container(&docker, &id));
+            removed &= self.handle.block_on(remove_container(&docker, &id));
         }
         for name in &self.volumes {
             let opts = RemoveVolumeOptionsBuilder::default().force(true).build();
             let _ = self.handle.block_on(docker.remove_volume(name, Some(opts)));
         }
-        for path in &self.paths {
-            let _ = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
-        }
+        // Last, so the volumes are cleaned up first.
+        assert_removed(removed);
     }
 }
 
@@ -72,7 +71,7 @@ fn find<'a>(entries: &'a [Entry], name: &str) -> &'a Entry {
 #[test]
 fn container_upload_list_download() {
     let Some((rt, docker)) = engine() else { return };
-    let base = std::env::temp_dir().join(format!("tmop-test-files-{}", suffix()));
+    let base = TempDir::new("test-files");
     let src = base.join("src");
     let dl = base.join("dl");
     fs::create_dir_all(src.join("sub")).unwrap();
@@ -87,7 +86,6 @@ fn container_upload_list_download() {
         docker: docker.clone(),
         containers: vec![name.clone()],
         volumes: Vec::new(),
-        paths: vec![base.clone()],
     };
     let _ = &mut cleanup;
 
@@ -135,7 +133,7 @@ fn container_upload_list_download() {
 #[test]
 fn volume_export_import() {
     let Some((rt, docker)) = engine() else { return };
-    let base = std::env::temp_dir().join(format!("tmop-test-files-vol-{}", suffix()));
+    let base = TempDir::new("test-files-vol");
     let src = base.join("src");
     fs::create_dir_all(&src).unwrap();
     let content = b"volume payload";
@@ -150,7 +148,6 @@ fn volume_export_import() {
         docker: docker.clone(),
         containers: Vec::new(),
         volumes: vec![vol.clone(), vol2.clone()],
-        paths: vec![base.clone()],
     };
 
     rt.block_on(async {
@@ -201,7 +198,6 @@ fn volume_removal_is_not_blocked_by_a_helper() {
         docker: docker.clone(),
         containers: Vec::new(),
         volumes: vec![vol.clone()],
-        paths: Vec::new(),
     };
 
     rt.block_on(async {

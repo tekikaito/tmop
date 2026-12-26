@@ -644,8 +644,7 @@ pub(super) mod tests {
     fn a_stale_identity_is_refused_by_every_action() {
         let (mut c, start) = child();
         let (pid, stale) = (c.id(), start + 1);
-        let dir = std::env::temp_dir().join(format!("tmop-stale-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testenv::TempDir::new("stale-test");
         let refused = |r: Result<(), String>| assert_eq!(r.unwrap_err(), ENDED);
         refused(sys::suspend(pid, stale));
         refused(sys::resume(pid, stale));
@@ -704,8 +703,7 @@ pub(super) mod tests {
     #[test]
     fn a_dump_with_the_right_identity_works() {
         let (mut c, start) = started_child();
-        let dir = std::env::temp_dir().join(format!("tmop-stale-dump-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testenv::TempDir::new("stale-dump");
         let r = sys::create_dump(c.id(), start, "ping.exe", &dir);
         let _ = c.kill();
         let _ = c.wait();
@@ -722,8 +720,7 @@ pub(super) mod tests {
         const CREATE_SUSPENDED: u32 = 0x4;
         let mut c = Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).creation_flags(CREATE_SUSPENDED).spawn().unwrap();
         let start = creation_time(&open(c.id(), PROCESS_QUERY_LIMITED_INFORMATION).unwrap()).unwrap().unwrap();
-        let dir = std::env::temp_dir().join(format!("tmop-starting-dump-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testenv::TempDir::new("starting-dump");
         let t = Instant::now();
         let r = sys::create_dump(c.id(), start, "ping.exe", &dir);
         let took = t.elapsed();
