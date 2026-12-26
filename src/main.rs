@@ -295,17 +295,8 @@ fn main() -> eframe::Result<()> {
         Ok(Some(level)) => {
             tmop::cli::attach_console();
             // What must be replaced has to be known first: else no snapshot with names (rule 80).
-            let id = match level {
-                tmop::snapshot::Privacy::Numbers => Ok(tmop::snapshot::Identity::default()),
-                _ => tmop::snapshot::Identity::current(),
-            };
-            match id {
-                Ok(id) => std::process::exit(run_output(|out| json_dump(out, level, &id))),
-                Err(e) => {
-                    let _ = io::stderr().write_all(e.to_string().as_bytes());
-                    std::process::exit(1);
-                }
-            }
+            let print = |id: &tmop::snapshot::Identity| run_output(|out| json_dump(out, level, id));
+            std::process::exit(tmop::snapshot::run(level, tmop::snapshot::Identity::current, print, &mut io::stderr()));
         }
         Ok(None) => {}
         Err(e) => {

@@ -38,6 +38,7 @@
 //! ```text
 //! { "reading": "measured",     "value": 12.5 }
 //! { "reading": "estimated",    "value": 20.0 }      a model's figure (the CPU package power)
+//! { "reading": "at least",     "value": 12.0 }      a lower bound: parts could not be read
 //! { "reading": "not readable", "value": null }      no source, no second sample, no rights
 //! { "reading": "withheld",     "value": null }      left out by the privacy level
 //! ```
@@ -53,45 +54,57 @@
 //!
 //! The health `level` is a figure too: not readable when none of memory, CPU and disk could be
 //! read (nothing could be read, or the first readings are not taken yet). `based_on` names the
-//! resources that had a reading; the verdict says nothing of the others.
+//! resources that had a reading; the verdict says nothing of the others. `bottleneck` is `null`
+//! both when no resource is under pressure and when nothing was read: check `level` first.
+//! `busiest_app_cpu_pct` is `at least` when a process of that app could not be read (rule 47).
 //!
 //! # Rules
 //!
 //! 79. Every value that may be missing is a [`Figure`], in a list item as at the top; "not
 //!     readable" is `null` with `"reading": "not readable"`, never 0, never an empty string, never
-//!     an empty list and never left out. A value that is not finite is not readable. The health
-//!     level is not readable when nothing was read: "good" is said only of what was read.
-//!     Checked below.
+//!     an empty list and never left out. A value that is not finite is not readable. `drives`,
+//!     `adapters`, `per_core_pct` and `top_by_memory` are judged by their own list: empty is not
+//!     readable. A lower bound is `at least`, never `measured`. The health level is not readable
+//!     when nothing was read: "good" is said only of what was read. Checked below.
 //! 80. Three privacy levels. `numbers`: measurements, sizes and counts only; no process, app,
 //!     device or drive name, no path. `names` (the default of `--dump --json`): adds process and
-//!     app names, the CPU and GPU model, drive titles, models and firmware, with the user name,
-//!     the computer name and serial numbers replaced by fixed placeholders. `paths`: `names` plus
-//!     the full paths of the processes, which are the only text left as it is (their user name
-//!     and computer name are not replaced; names are replaced as at `names`). A command line, a
-//!     window title and the account a process runs as are in no level. The shape is the same at
-//!     every level. The levels fail closed: at `names` and `paths` a snapshot is made only when the
-//!     user name and the computer name were read from the system ([`Identity::from_raw`] takes the
-//!     system's answer, the environment only adds candidates); else [`build`] returns
-//!     [`Unreadable`] and the start option prints a message and exits with 1, and never prints a
-//!     snapshot with nothing replaced.
+//!     app names, the CPU and GPU model, drive titles, models and firmware. `paths`: `names` plus
+//!     the program paths of the processes. At `names` and `paths` every name and path has the
+//!     user name, the profile folder, the computer name and serial numbers replaced by fixed
+//!     placeholders (rule 81, with its limits). A command line, a window title and the account a
+//!     process runs as are in no level. The shape is the same at every level. The levels fail
+//!     closed: at `names` and `paths` a snapshot is made only when the user name and the computer
+//!     name were read from the system (the environment only adds candidates, never an answer the
+//!     system did not give); else [`build`] returns [`Unreadable`] and the start option prints a
+//!     message and exits with 1 ([`run`]), and never prints a snapshot with nothing replaced.
 //! 81. The replacement ([`redact`], pure; inputs: the text and an [`Identity`]) is one left-to-right
 //!     pass, the longest match first, so a placeholder is never replaced again. The profile folder
 //!     is replaced as a whole (`<profile>`), case-insensitively on Windows and macOS and with `/`
-//!     for `\`. The user name (`<user>`) is replaced where it stands alone: a whole word
-//!     (neighbours are no letter, digit, `_` or `-`; a dot inside the name `ann.exe` counts as part
-//!     of it, a dot that ends a sentence does not). The computer name (`<computer>`) is replaced
-//!     as the whole host name and as its first label, case-insensitively, and a `.domain` part
-//!     after it belongs to the match (`ANN-PC.corp.example`, `Ann.local`); on macOS the plain
-//!     computer name of System Settings is replaced as well. A name that is a common word
-//!     (`admin`, `user`, `test`, ...) or shorter than 3 characters is replaced only where it is a
-//!     whole path component, so `Administrator: Command Prompt` and `Alpha` stay as they are. A
-//!     serial number of at least 4 characters is replaced wherever it occurs (`<serial>`),
-//!     case-insensitively. Known limit: a profile folder written as an 8.3 short name
-//!     (`C:\Users\ADMINI~1`) is not matched.
+//!     for `\`; on Windows its 8.3 short form too (`C:\Users\ANNSMI~1`), when the system gives
+//!     one, and that folder name as a user name. The user name (`<user>`) is replaced where it
+//!     stands alone: a whole word (neighbours are no letter, digit, `_` or `-`; a dot inside the
+//!     name `ann.exe` counts as part of it, a dot that ends a sentence does not). The computer
+//!     name (`<computer>`) is replaced as the whole host name and as its first label,
+//!     case-insensitively, and a `.domain` part after it belongs to the match
+//!     (`ANN-PC.corp.example`, `Ann.local`); followed by a file or unit ending (`nas.exe`,
+//!     `nas.service`) it is a file, not the computer, and stays. On macOS the plain computer name
+//!     of System Settings is replaced as well. A name that is a common word (`admin`, `user`,
+//!     `test`, ...) or shorter than 3 characters, and a computer name that is often part of a
+//!     product name (`studio`, `nas`, `server`, ...) and has no domain after it, is replaced only
+//!     where it is a whole path component, so `Administrator: Command Prompt`, `Alpha` and
+//!     `Visual Studio Code` stay as they are. A serial number of at least 4 characters is replaced
+//!     wherever it occurs (`<serial>`), case-insensitively. Known limits: a name joined to other
+//!     text (`ann-tool.exe`, `AnnBackup.exe`) is not replaced; a computer name that is not in the
+//!     lists above is replaced inside a longer product name that has it as a word of its own; an
+//!     8.3 short name other than the profile folder's is not matched; with `doas`, `pkexec` or
+//!     Windows' "run as another account" TMOP knows the account it runs as, not the name of the
+//!     person, which is then not replaced.
 //! 82. `version` is 1 and changes only when a field is renamed, removed or changes its meaning. A
 //!     new section is a new optional field of [`Document`] (`Option`, skipped when `None`), added
 //!     without a new version; a reader ignores keys it does not know. The field names are pinned
-//!     by a golden test.
+//!     by a golden test. Every string of the document is a [`Text`], which only the privacy gate
+//!     (redacted) or a fixed `&'static str` makes: a `String` field in an output type does not
+//!     compile ([`Safe`]).
 
 use crate::metrics::reading::{Reading, Value};
 use crate::metrics::{GpuRead, Snapshot};
@@ -150,6 +163,9 @@ pub enum Status {
     Measured,
     #[serde(rename = "estimated")]
     Estimated,
+    /// A lower bound: parts of what is added up could not be read.
+    #[serde(rename = "at least")]
+    AtLeast,
     #[serde(rename = "not readable")]
     NotReadable,
     #[serde(rename = "withheld")]
@@ -167,6 +183,14 @@ impl<T> Figure<T> {
     /// A value that is there (a word, a text, a list that was read), measured.
     pub fn known(value: T) -> Self {
         Figure { reading: Status::Measured, value: Some(value) }
+    }
+
+    /// The same figure as a lower bound; one without a value stays as it is.
+    pub fn at_least(mut self) -> Self {
+        if self.value.is_some() {
+            self.reading = Status::AtLeast;
+        }
+        self
     }
 
     /// No value for this figure at this level.
@@ -345,8 +369,52 @@ fn env_text(n: &str) -> Option<String> {
     std::env::var(n).ok().filter(|v| !v.trim().is_empty())
 }
 
-#[cfg(windows)]
+/// What the system calls answered, apart from the environment ([`raw_from`] joins them).
+#[derive(Clone, Debug, Default)]
+struct SystemAnswers {
+    user: Option<String>,
+    profile: Option<String>,
+    computer: Option<String>,
+    more_users: Vec<String>,
+    more_profiles: Vec<String>,
+    more_computers: Vec<String>,
+    ignore_case: bool,
+}
+
+/// The system's answers stay the identity; the environment's only add candidates, so an answer the
+/// system did not give stays unknown. Pure.
+fn raw_from(system: SystemAnswers, env: impl Fn(&str) -> Option<String>) -> RawIdentity {
+    let from = |names: &[&str]| names.iter().filter_map(|n| env(n)).collect::<Vec<_>>();
+    let mut raw = RawIdentity {
+        user: system.user,
+        profile: system.profile,
+        computer: system.computer,
+        extra_users: system.more_users,
+        extra_profiles: system.more_profiles,
+        extra_computers: system.more_computers,
+        ignore_case: system.ignore_case,
+    };
+    raw.extra_users.extend(from(&["USERNAME", "USER", "LOGNAME"]));
+    raw.extra_profiles.extend(from(&["USERPROFILE", "HOME"]));
+    raw.extra_computers.extend(from(&["COMPUTERNAME", "HOSTNAME"]));
+    raw
+}
+
 fn raw_current() -> RawIdentity {
+    raw_from(system_answers(), env_text)
+}
+
+/// The short (8.3) form of the profile folder as further profile folder, and its last part
+/// (`ANNSMI~1`) as further user name, where the system gives one that differs.
+#[cfg(any(windows, test))]
+fn short_forms(profile: &str, short: Option<String>) -> (Vec<String>, Vec<String>) {
+    let Some(short) = short.filter(|s| !s.eq_ignore_ascii_case(profile)) else { return Default::default() };
+    let folder = short.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().filter(|f| f.contains('~')).map(str::to_string);
+    (vec![short], folder.into_iter().collect())
+}
+
+#[cfg(windows)]
+fn system_answers() -> SystemAnswers {
     use windows::core::PWSTR;
     use windows::Win32::System::SystemInformation::{ComputerNameDnsHostname, ComputerNameNetBIOS, GetComputerNameExW};
     use windows::Win32::System::WindowsProgramming::GetUserNameW;
@@ -362,61 +430,93 @@ fn raw_current() -> RawIdentity {
         // SAFETY: as above; `n` counts the terminating NUL.
         unsafe { GetUserNameW(Some(PWSTR(buf.as_mut_ptr())), &mut n) }.ok().map(|()| String::from_utf16_lossy(&buf[..(n as usize).saturating_sub(1).min(buf.len())]))
     };
-    let profile = crate::pro::winutil::known_folder(&windows::Win32::UI::Shell::FOLDERID_Profile).map(|p| p.to_string_lossy().into_owned());
-    RawIdentity {
+    let folder = crate::pro::winutil::known_folder(&windows::Win32::UI::Shell::FOLDERID_Profile);
+    let short = folder.as_deref().and_then(crate::pro::winutil::short_path).map(|p| p.to_string_lossy().into_owned());
+    let profile = folder.map(|p| p.to_string_lossy().into_owned());
+    let (more_profiles, more_users) = short_forms(profile.as_deref().unwrap_or(""), short);
+    SystemAnswers {
         user,
         profile,
         computer: computer(ComputerNameDnsHostname),
-        extra_users: ["USERNAME"].iter().filter_map(|n| env_text(n)).collect(),
-        extra_profiles: ["USERPROFILE"].iter().filter_map(|n| env_text(n)).collect(),
-        extra_computers: ["COMPUTERNAME", "HOSTNAME"].iter().filter_map(|n| env_text(n)).chain(computer(ComputerNameNetBIOS)).collect(),
+        more_users,
+        more_profiles,
+        more_computers: computer(ComputerNameNetBIOS).into_iter().collect(),
         ignore_case: true,
     }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn raw_current() -> RawIdentity {
+fn system_answers() -> SystemAnswers {
     let account = crate::platform::account();
-    let mut extra_users: Vec<String> = ["USER", "LOGNAME"].iter().filter_map(|n| env_text(n)).collect();
-    let mut extra_profiles: Vec<String> = env_text("HOME").into_iter().collect();
+    let (mut more_users, mut more_profiles) = (Vec::new(), Vec::new());
     // `sudo` runs as root; the person is the account it was started from.
     if let Some(sudo) = env_text("SUDO_USER") {
         if let Some((_, Some(home))) = crate::platform::account_named(&sudo) {
-            extra_profiles.push(home);
+            more_profiles.push(home);
         }
-        extra_users.push(sudo);
+        more_users.push(sudo);
     }
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-    let mut extra_computers: Vec<String> = ["HOSTNAME"].iter().filter_map(|n| env_text(n)).collect();
     #[cfg(target_os = "macos")]
-    {
-        // The name in System Settings ("Ann's MacBook"); `gethostname` gives "Ann-s-MacBook.local".
-        let out = std::process::Command::new("scutil").args(["--get", "ComputerName"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
-        if let Some(name) = out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|n| !n.is_empty()) {
-            extra_computers.push(name);
-        }
-    }
-    RawIdentity {
+    // The name in System Settings ("Ann's MacBook"); `gethostname` gives "Ann-s-MacBook.local".
+    let more_computers: Vec<String> = output_within(std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"]), std::time::Duration::from_secs(3)).into_iter().collect();
+    #[cfg(not(target_os = "macos"))]
+    let more_computers = Vec::new();
+    SystemAnswers {
         user: account.as_ref().map(|(n, _)| n.clone()),
         profile: account.and_then(|(_, h)| h),
-        computer: crate::platform::hostname(),
-        extra_users,
-        extra_profiles,
-        extra_computers,
+        computer: crate::platform::system_hostname(),
+        more_users,
+        more_profiles,
+        more_computers,
         ignore_case: cfg!(target_os = "macos"),
     }
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn raw_current() -> RawIdentity {
+fn system_answers() -> SystemAnswers {
     // Nothing is asked of the system here: no answer, so no snapshot with names.
-    RawIdentity::default()
+    SystemAnswers::default()
+}
+
+/// What `cmd` prints, trimmed, when it ends well within `limit`; `None` for a program that is
+/// missing, fails, prints nothing or takes longer (it is ended then).
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn output_within(cmd: &mut std::process::Command, limit: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < limit => std::thread::sleep(std::time::Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let mut out = Vec::new();
+    child.stdout.take()?.read_to_end(&mut out).ok()?;
+    let text = String::from_utf8_lossy(&out).trim().to_string();
+    (status.success() && !text.is_empty()).then_some(text)
 }
 
 /// Names that stand for a role, not a person: as a user or computer name they are replaced only as
 /// a whole path component (rule 81).
 const COMMON_WORDS: &[&str] = &[
     "admin", "administrator", "administrators", "user", "users", "test", "guest", "default", "public", "system", "root", "owner", "home", "pc", "computer", "desktop", "laptop", "windows", "temp", "tmp", "data", "work", "main", "me", "none", "unknown",
+];
+
+/// Words that are computer names as often as parts of a product name ("Visual Studio Code"):
+/// replaced like [`COMMON_WORDS`], unless a domain part follows.
+const COMMON_HOSTS: &[&str] = &["studio", "nas", "server", "office", "media", "code", "backup", "router", "station", "workstation", "mac", "book", "linux", "ubuntu", "dev", "lab", "game", "gaming"];
+
+/// Endings that make `name.ending` a file or unit, not a computer name with a domain.
+const FILE_ENDINGS: &[&str] = &[
+    "exe", "dll", "sys", "bat", "cmd", "msi", "scr", "lnk", "ps1", "sh", "py", "js", "jar", "so", "dylib", "app", "desktop", "plist", "service", "socket", "timer", "target", "mount", "scope", "slice", "json", "xml", "ini", "cfg", "conf", "txt", "log", "md", "dat", "db", "tmp", "zip",
+    "gz", "pdf", "png", "jpg",
 ];
 
 /// The shortest serial number that is replaced.
@@ -505,8 +605,9 @@ fn rules(id: &Identity) -> Vec<Rule> {
         let name = name.trim();
         // The whole host name and its first label: `ANN-PC.corp.example` and `ANN-PC`.
         let label = name.split('.').next().unwrap_or(name);
-        push(name, true, COMPUTER, edge_of(name), true);
-        push(label, true, COMPUTER, edge_of(label), true);
+        let host_edge = |n: &str| if COMMON_HOSTS.iter().any(|w| w.eq_ignore_ascii_case(n)) { Edge::Component } else { edge_of(n) };
+        push(name, true, COMPUTER, host_edge(name), true);
+        push(label, true, COMPUTER, host_edge(label), true);
     }
     for s in &id.serials {
         if s.trim().chars().count() >= MIN_SERIAL {
@@ -516,6 +617,12 @@ fn rules(id: &Identity) -> Vec<Rule> {
     // The longest first, so the profile folder wins over the user name inside it.
     out.sort_by_key(|r| std::cmp::Reverse(r.needle.len()));
     out
+}
+
+/// Whether the last `.label` of `tail` is a file ending.
+fn is_file_ending(tail: &[char]) -> bool {
+    let last: String = tail.rsplit(|c| *c == '.').next().unwrap_or_default().iter().collect();
+    FILE_ENDINGS.iter().any(|e| e.eq_ignore_ascii_case(&last))
 }
 
 /// The end of a host name at `end`: any `.label` parts after it (`.local`, `.corp.example`) belong
@@ -550,8 +657,21 @@ pub fn redact(text: &str, id: &Identity) -> String {
             if end > chars.len() || (if r.ignore_case { &ci } else { &exact })[i..end] != r.needle[..] {
                 continue;
             }
-            let end = if r.host { host_end(&chars, end) } else { end };
-            let ok = match r.edge {
+            let mut edge = r.edge;
+            let mut end = end;
+            if r.host {
+                let after = host_end(&chars, end);
+                if after > end {
+                    // `nas.exe` and `nas.service` are not the computer `nas`.
+                    if is_file_ending(&chars[end..after]) {
+                        continue;
+                    }
+                    // With its domain a common word is clearly a computer.
+                    edge = Edge::Word;
+                    end = after;
+                }
+            }
+            let ok = match edge {
                 Edge::Any => true,
                 Edge::Word => word_edges(&chars, i, end),
                 Edge::Component => component_edges(&chars, i, end),
@@ -569,191 +689,257 @@ pub fn redact(text: &str, id: &Identity) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------
+// What may be in the document (rule 82).
+
+/// A type the document may hold. A `String` or `&str` is not one, so text gets into a snapshot only
+/// as a [`Text`]; the `output!` macro checks every field of every output type.
+pub trait Safe: Serialize {}
+
+macro_rules! safe {
+    ($($t:ty),*) => {$( impl Safe for $t {} )*};
+}
+safe!(bool, u32, u64, f32, f64, Privacy, Status, Text);
+impl<T: Safe> Safe for Option<T> {}
+impl<T: Safe> Safe for Vec<T> {}
+impl<T: Safe> Safe for Figure<T> {}
+
+/// Declares the output types: each is [`Safe`], and compiles only when every field is.
+macro_rules! output {
+    ($($(#[$meta:meta])* pub struct $name:ident { $($(#[$fmeta:meta])* pub $field:ident: $t:ty,)* })*) => {$(
+        $(#[$meta])*
+        #[derive(Clone, Debug, PartialEq, Serialize)]
+        pub struct $name { $($(#[$fmeta])* pub $field: $t,)* }
+        impl Safe for $name {}
+        const _: fn() = || {
+            fn safe<T: Safe>() {}
+            $( safe::<$t>(); )*
+        };
+    )*};
+}
+
+/// The only makers of text: a submodule, so nothing outside it can put a `String` into a [`Text`].
+mod gate {
+    use super::{redact, Figure, Identity, Privacy};
+    use serde::Serialize;
+
+    /// A string of the document: fixed text of TMOP, or text of the PC with its identity replaced.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    pub struct Text(String);
+
+    impl Text {
+        /// Text written in TMOP's source.
+        pub fn fixed(s: &'static str) -> Text {
+            Text(s.to_string())
+        }
+
+        pub fn as_str(&self) -> &str {
+            &self.0
+        }
+    }
+
+    /// What a level lets through (rule 80). Every text it lets through is replaced by [`redact`].
+    pub(super) struct Gate<'a> {
+        pub privacy: Privacy,
+        pub id: &'a Identity,
+    }
+
+    impl Gate<'_> {
+        /// A name: withheld at `numbers`, else replaced; empty text is no reading.
+        pub fn name(&self, s: &str) -> Figure<Text> {
+            if self.privacy == Privacy::Numbers {
+                return Figure::withheld();
+            }
+            self.redacted(s)
+        }
+
+        /// A path: only at `paths`, replaced like a name.
+        pub fn path(&self, s: Option<&str>) -> Figure<Text> {
+            if self.privacy != Privacy::Paths {
+                return Figure::withheld();
+            }
+            self.redacted(s.unwrap_or(""))
+        }
+
+        fn redacted(&self, s: &str) -> Figure<Text> {
+            if s.trim().is_empty() {
+                Figure::not_readable()
+            } else {
+                Figure::known(Text(redact(s, self.id)))
+            }
+        }
+    }
+}
+use gate::Gate;
+pub use gate::Text;
+
+// ---------------------------------------------------------------------------------------------
 // The document.
 
-/// The document `--dump --json` prints. New sections are added as `Option` fields that are
-/// skipped when `None` (rule 82).
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Document {
-    pub version: u32,
-    pub privacy: Privacy,
-    pub system: System,
-    pub cpu: Cpu,
-    pub memory: Memory,
-    pub disks: Disks,
-    pub gpu: Gpu,
-    pub network: Network,
-    pub health: Health,
-    pub processes: Processes,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct System {
-    /// "Windows", "Linux", "macOS".
-    pub os: &'static str,
-    /// The CPU architecture TMOP was built for ("x86_64", "aarch64").
-    pub arch: &'static str,
-    pub tmop_version: &'static str,
-    pub uptime_seconds: Figure<u64>,
-    pub process_count: Figure<u64>,
-    pub thread_count: Figure<u64>,
-    /// Open handles (Windows) or open files; not readable where the OS has no system-wide count.
-    pub handle_count: Figure<u64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Cpu {
-    /// The model name.
-    pub name: Figure<String>,
-    pub logical_processors: Figure<u64>,
-    pub usage_pct: Figure<f32>,
-    pub kernel_pct: Figure<f32>,
-    /// Not readable when no per-core share could be read.
-    pub per_core_pct: Figure<Vec<Figure<f32>>>,
-    /// The current clock; never the base clock.
-    pub clock_mhz: Figure<u32>,
-    pub base_mhz: Figure<u32>,
-    pub max_mhz: Figure<u32>,
-    /// The processor's own model: an estimate.
-    pub package_power_w: Figure<f32>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Memory {
-    pub total_bytes: Figure<u64>,
-    pub used_bytes: Figure<u64>,
-    pub available_bytes: Figure<u64>,
-    pub used_pct: Figure<f32>,
-    pub swap_total_bytes: Figure<u64>,
-    pub swap_used_bytes: Figure<u64>,
-    pub commit_used_bytes: Figure<u64>,
-    pub commit_limit_bytes: Figure<u64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Disks {
-    pub active_pct: Figure<f32>,
-    pub read_bytes_per_s: Figure<f64>,
-    pub write_bytes_per_s: Figure<f64>,
-    /// Not readable when no disk was read; an empty list that was read means no drive.
-    pub drives: Figure<Vec<Drive>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Drive {
-    /// "Disk 0 (C:)": the name with its drive letters.
-    pub title: Figure<String>,
-    pub model: Figure<String>,
-    pub firmware: Figure<String>,
-    /// Of the volumes that lie wholly on this drive.
-    pub used_bytes: Figure<u64>,
-    pub total_bytes: Figure<u64>,
-    pub active_pct: Figure<f32>,
-    pub read_bytes_per_s: Figure<f64>,
-    pub write_bytes_per_s: Figure<f64>,
-    pub temperature_c: Figure<f32>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Gpu {
-    pub utilization_pct: Figure<f32>,
-    /// Not readable when no GPU is listed and none was read (a PC without a GPU gives the same).
-    pub adapters: Figure<Vec<Adapter>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Adapter {
-    pub name: Figure<String>,
-    /// "live", "held_temperatures" (its temperatures are the last reading), "held" (every figure is)
-    /// or "asleep" (no figures).
-    pub state: &'static str,
-    pub utilization_pct: Figure<f32>,
-    pub dedicated_used_bytes: Figure<u64>,
-    pub dedicated_total_bytes: Figure<u64>,
-    pub shared_used_bytes: Figure<u64>,
-    pub shared_total_bytes: Figure<u64>,
-    /// Its memory is the system's (Apple Silicon): `shared_used_bytes` is what it uses of it.
-    pub unified_memory: bool,
-    pub temperature_c: Figure<f32>,
-    pub power_w: Figure<f32>,
-    pub clock_mhz: Figure<u32>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Network {
-    pub rx_bytes_per_s: Figure<f64>,
-    pub tx_bytes_per_s: Figure<f64>,
-    pub link_bits_per_s: Figure<f64>,
-    pub utilization_pct: Figure<f32>,
-}
-
-/// The verdict of the Summary page (`ui::health`), from this one sample: it has no history, so a
-/// CPU or disk load is at most "elevated".
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Health {
-    /// "good", "elevated" or "critical"; not readable when no resource of `based_on` could be read
-    /// (nothing could be read, or the first readings are not taken yet): never "good" for that.
-    pub level: Figure<&'static str>,
-    /// The resources the verdict is about: those with a reading, of "memory", "cpu" and "disk". The
-    /// verdict says nothing of the others.
-    pub based_on: Vec<&'static str>,
-    /// "Everything looks good.", "Memory is getting full." Names no app.
-    pub headline: String,
-    /// "memory", "cpu", "disk", or `null` when no resource is under pressure.
-    pub bottleneck: Option<&'static str>,
-    /// The app using the most CPU; not readable when none used any or none could be read.
-    pub busiest_app: Figure<String>,
-    pub busiest_app_cpu_pct: Figure<f32>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Processes {
-    /// The largest by memory (private working set) first; a process whose memory could not be read
-    /// after every one that could, and the pid as the tie-break. At most [`TOP_PROCESSES`].
-    pub top_by_memory: Figure<Vec<Process>>,
-}
-
-/// A process: never its command line, window titles or the account it runs as.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Process {
-    pub pid: u32,
-    pub name: Figure<String>,
-    /// The program's file, at `paths` only.
-    pub path: Figure<String>,
-    pub cpu_pct: Figure<f32>,
-    pub memory_bytes: Figure<u64>,
-}
-
-/// What a level lets through (rule 80).
-struct Gate<'a> {
-    privacy: Privacy,
-    id: &'a Identity,
-}
-
-impl Gate<'_> {
-    /// A name: withheld at `numbers`, else replaced; empty text is no reading.
-    fn name(&self, s: &str) -> Figure<String> {
-        if self.privacy == Privacy::Numbers {
-            return Figure::withheld();
-        }
-        text(s, |s| redact(s, self.id))
+output! {
+    /// The document `--dump --json` prints. New sections are added as `Option` fields that are
+    /// skipped when `None` (rule 82).
+    pub struct Document {
+        pub version: u32,
+        pub privacy: Privacy,
+        pub system: System,
+        pub cpu: Cpu,
+        pub memory: Memory,
+        pub disks: Disks,
+        pub gpu: Gpu,
+        pub network: Network,
+        pub health: Health,
+        pub processes: Processes,
     }
 
-    /// A path: only at `paths`, as it is.
-    fn path(&self, s: Option<&str>) -> Figure<String> {
-        if self.privacy != Privacy::Paths {
-            return Figure::withheld();
-        }
-        text(s.unwrap_or(""), str::to_string)
+    pub struct System {
+        /// "Windows", "Linux", "macOS".
+        pub os: Text,
+        /// The CPU architecture TMOP was built for ("x86_64", "aarch64").
+        pub arch: Text,
+        pub tmop_version: Text,
+        pub uptime_seconds: Figure<u64>,
+        pub process_count: Figure<u64>,
+        pub thread_count: Figure<u64>,
+        /// Open handles (Windows) or open files; not readable where the OS has no system-wide count.
+        pub handle_count: Figure<u64>,
+    }
+
+    pub struct Cpu {
+        /// The model name.
+        pub name: Figure<Text>,
+        pub logical_processors: Figure<u64>,
+        pub usage_pct: Figure<f32>,
+        pub kernel_pct: Figure<f32>,
+        /// Not readable when no per-core share could be read.
+        pub per_core_pct: Figure<Vec<Figure<f32>>>,
+        /// The current clock; never the base clock.
+        pub clock_mhz: Figure<u32>,
+        pub base_mhz: Figure<u32>,
+        pub max_mhz: Figure<u32>,
+        /// The processor's own model: an estimate.
+        pub package_power_w: Figure<f32>,
+    }
+
+    pub struct Memory {
+        pub total_bytes: Figure<u64>,
+        pub used_bytes: Figure<u64>,
+        pub available_bytes: Figure<u64>,
+        pub used_pct: Figure<f32>,
+        pub swap_total_bytes: Figure<u64>,
+        pub swap_used_bytes: Figure<u64>,
+        pub commit_used_bytes: Figure<u64>,
+        pub commit_limit_bytes: Figure<u64>,
+    }
+
+    pub struct Disks {
+        pub active_pct: Figure<f32>,
+        pub read_bytes_per_s: Figure<f64>,
+        pub write_bytes_per_s: Figure<f64>,
+        /// Not readable when no disk was read; an empty list that was read means no drive.
+        pub drives: Figure<Vec<Drive>>,
+    }
+
+    pub struct Drive {
+        /// "Disk 0 (C:)": the name with its drive letters.
+        pub title: Figure<Text>,
+        pub model: Figure<Text>,
+        pub firmware: Figure<Text>,
+        /// Of the volumes that lie wholly on this drive.
+        pub used_bytes: Figure<u64>,
+        pub total_bytes: Figure<u64>,
+        pub active_pct: Figure<f32>,
+        pub read_bytes_per_s: Figure<f64>,
+        pub write_bytes_per_s: Figure<f64>,
+        pub temperature_c: Figure<f32>,
+    }
+
+    pub struct Gpu {
+        pub utilization_pct: Figure<f32>,
+        /// Not readable when no GPU is listed and none was read (a PC without a GPU gives the same).
+        pub adapters: Figure<Vec<Adapter>>,
+    }
+
+    pub struct Adapter {
+        pub name: Figure<Text>,
+        /// "live", "held_temperatures" (its temperatures are the last reading), "held" (every figure is)
+        /// or "asleep" (no figures).
+        pub state: Text,
+        pub utilization_pct: Figure<f32>,
+        pub dedicated_used_bytes: Figure<u64>,
+        pub dedicated_total_bytes: Figure<u64>,
+        pub shared_used_bytes: Figure<u64>,
+        pub shared_total_bytes: Figure<u64>,
+        /// Its memory is the system's (Apple Silicon): `shared_used_bytes` is what it uses of it.
+        pub unified_memory: bool,
+        pub temperature_c: Figure<f32>,
+        pub power_w: Figure<f32>,
+        pub clock_mhz: Figure<u32>,
+    }
+
+    pub struct Network {
+        pub rx_bytes_per_s: Figure<f64>,
+        pub tx_bytes_per_s: Figure<f64>,
+        pub link_bits_per_s: Figure<f64>,
+        pub utilization_pct: Figure<f32>,
+    }
+
+    /// The verdict of the Summary page (`ui::health`), from this one sample: it has no history, so a
+    /// CPU or disk load is at most "elevated".
+    pub struct Health {
+        /// "good", "elevated" or "critical"; not readable when no resource of `based_on` could be read
+        /// (nothing could be read, or the first readings are not taken yet): never "good" for that.
+        pub level: Figure<Text>,
+        /// The resources the verdict is about: those with a reading, of "memory", "cpu" and "disk". The
+        /// verdict says nothing of the others.
+        pub based_on: Vec<Text>,
+        /// "Everything looks good.", "Memory is getting full." Names no app.
+        pub headline: Text,
+        /// "memory", "cpu", "disk", or `null` when no resource is under pressure.
+        pub bottleneck: Option<Text>,
+        /// The app using the most CPU; not readable when none used any or none could be read.
+        pub busiest_app: Figure<Text>,
+        pub busiest_app_cpu_pct: Figure<f32>,
+    }
+
+    pub struct Processes {
+        /// The largest by memory (private working set) first; a process whose memory could not be read
+        /// after every one that could, and the pid as the tie-break. At most [`TOP_PROCESSES`].
+        pub top_by_memory: Figure<Vec<Process>>,
+    }
+
+    /// A process: never its command line, window titles or the account it runs as.
+    pub struct Process {
+        pub pid: u32,
+        pub name: Figure<Text>,
+        /// The program's file, at `paths` only.
+        pub path: Figure<Text>,
+        pub cpu_pct: Figure<f32>,
+        pub memory_bytes: Figure<u64>,
     }
 }
 
-fn text(s: &str, f: impl FnOnce(&str) -> String) -> Figure<String> {
-    if s.trim().is_empty() {
-        Figure::not_readable()
-    } else {
-        Figure { reading: Status::Measured, value: Some(f(s)) }
-    }
+/// Every headline `ui::health` can give. The snapshot prints the one of this list that equals the
+/// verdict's, so the text is fixed text of TMOP and can name nothing of the PC.
+const HEADLINES: &[&str] = &[
+    "Everything looks good.",
+    "Memory looks good.",
+    "CPU looks good.",
+    "disk looks good.",
+    "Memory and CPU look good.",
+    "Memory and disk look good.",
+    "CPU and disk look good.",
+    "Taking the first readings.",
+    "Nothing could be read.",
+    "Memory is getting full.",
+    "Memory is almost full.",
+    "CPU is busy.",
+    "CPU is under heavy load.",
+    "Disk is busy.",
+    "Disk is saturated.",
+];
+
+fn headline_text(headline: &str) -> Text {
+    Text::fixed(HEADLINES.iter().copied().find(|h| *h == headline).unwrap_or("See the Summary page of TMOP."))
 }
 
 fn level_word(l: Level) -> &'static str {
@@ -796,9 +982,9 @@ pub fn build(s: &Snapshot, procs: &[ProcessRow], os: Os, privacy: Privacy, id: &
         Os::Other => std::env::consts::OS,
     };
     let system = System {
-        os: os_name,
-        arch: std::env::consts::ARCH,
-        tmop_version: env!("CARGO_PKG_VERSION"),
+        os: Text::fixed(os_name),
+        arch: Text::fixed(std::env::consts::ARCH),
+        tmop_version: Text::fixed(env!("CARGO_PKG_VERSION")),
         uptime_seconds: measured(s.uptime.map(|d| d.as_secs())),
         process_count: count(s.process_count),
         thread_count: count(s.thread_count),
@@ -830,7 +1016,7 @@ pub fn build(s: &Snapshot, procs: &[ProcessRow], os: Os, privacy: Privacy, id: &
         active_pct: measured(s.disk.active().value()),
         read_bytes_per_s: measured(s.disk.read().value()),
         write_bytes_per_s: measured(s.disk.write().value()),
-        drives: list(s.disk.known() || !s.disk.drives.is_empty(), s
+        drives: list(!s.disk.drives.is_empty(), s
             .disk
             .drives
             .iter()
@@ -849,13 +1035,13 @@ pub fn build(s: &Snapshot, procs: &[ProcessRow], os: Os, privacy: Privacy, id: &
     };
     let gpu = Gpu {
         utilization_pct: measured(s.gpu.utilization().value()),
-        adapters: list(s.gpu.present(), s
+        adapters: list(!s.gpu.adapters.is_empty(), s
             .gpu
             .adapters
             .iter()
             .map(|a| Adapter {
                 name: g.name(&a.name),
-                state: read_word(a.read),
+                state: Text::fixed(read_word(a.read)),
                 utilization_pct: measured(a.utilization().value()),
                 dedicated_used_bytes: measured(a.dedicated_used),
                 dedicated_total_bytes: measured(a.dedicated_total),
@@ -874,14 +1060,21 @@ pub fn build(s: &Snapshot, procs: &[ProcessRow], os: Os, privacy: Privacy, id: &
         link_bits_per_s: measured(s.network.link().value()),
         utilization_pct: measured(s.network.utilization_pct),
     };
-    let verdict = health::health(s, procs, Lasting::default());
-    let based_on: Vec<&'static str> = [("memory", s.memory.used().value().is_some()), ("cpu", s.cpu.total().value().is_some()), ("disk", s.disk.active().value().is_some())].into_iter().filter(|(_, read)| *read).map(|(n, _)| n).collect();
+    let busiest = health::busiest_app(procs);
+    // Some process of the busiest app could not be read: its figure is "at least" (rule 47).
+    let partial = busiest.as_ref().is_some_and(|(_, cpu)| cpu.partial());
+    let verdict = health::health_with(s, busiest, Lasting::default());
+    let based_on: Vec<Text> = [("memory", s.memory.used().value().is_some()), ("cpu", s.cpu.total().value().is_some()), ("disk", s.disk.active().value().is_some())].into_iter().filter(|(_, read)| *read).map(|(n, _)| Text::fixed(n)).collect();
     let health = Health {
-        level: if based_on.is_empty() { Figure::not_readable() } else { Figure::known(level_word(verdict.level)) },
+        level: if based_on.is_empty() { Figure::not_readable() } else { Figure::known(Text::fixed(level_word(verdict.level))) },
         based_on,
-        headline: verdict.headline,
-        bottleneck: verdict.bottleneck.map(bottleneck_word),
-        busiest_app_cpu_pct: if verdict.busiest.is_some() { measured(Some(verdict.busiest_cpu)) } else { Figure::not_readable() },
+        headline: headline_text(&verdict.headline),
+        bottleneck: verdict.bottleneck.map(|b| Text::fixed(bottleneck_word(b))),
+        busiest_app_cpu_pct: match (&verdict.busiest, partial) {
+            (Some(_), true) => measured(Some(verdict.busiest_cpu)).at_least(),
+            (Some(_), false) => measured(Some(verdict.busiest_cpu)),
+            (None, _) => Figure::not_readable(),
+        },
         busiest_app: match &verdict.busiest {
             Some(n) => g.name(n),
             None => Figure::not_readable(),
@@ -907,6 +1100,26 @@ pub fn write_json(out: &mut dyn std::io::Write, doc: &Document) -> std::io::Resu
 
 // ---------------------------------------------------------------------------------------------
 // The command line.
+
+/// The exit code of a refused snapshot.
+pub const REFUSED: i32 = 1;
+
+/// Runs the start option at `level` and gives the exit code: `numbers` needs no identity; else the
+/// identity comes from `current`, and without it `print` is not called, the reason goes to `err`
+/// and the code is [`REFUSED`].
+pub fn run(level: Privacy, current: impl FnOnce() -> Result<Identity, Unreadable>, print: impl FnOnce(&Identity) -> i32, err: &mut dyn std::io::Write) -> i32 {
+    let id = match level {
+        Privacy::Numbers => Ok(Identity::default()),
+        _ => current(),
+    };
+    match id {
+        Ok(id) => print(&id),
+        Err(e) => {
+            let _ = err.write_all(e.to_string().as_bytes());
+            REFUSED
+        }
+    }
+}
 
 /// Reads `--json` and `--json-level` (as `--json-level=names` or `--json-level names`) from the
 /// arguments after the program name: `Ok(None)` when no snapshot is asked for, the level
@@ -1090,6 +1303,23 @@ mod tests {
         // A generic first label stays a whole component, with or without its domain.
         let pc = Identity { computer: "desktop.corp.example".into(), ..Default::default() };
         assert_eq!(redact(r"\\DESKTOP.corp.example\c$ Desktop Manager", &pc), r"\\<computer>\c$ Desktop Manager");
+    }
+
+    #[test]
+    fn a_file_or_a_product_name_is_not_the_computer() {
+        let nas = Identity { computer: "nas".into(), ..Default::default() };
+        for same in ["nas.exe", "nas.service", "NAS.EXE", "nas.tar.gz", r"C:\tools\nas.exe"] {
+            assert_eq!(redact(same, &nas), same);
+        }
+        assert_eq!(redact(r"\\nas\share and nas.corp.example", &nas), r"\\<computer>\share and <computer>");
+        let studio = Identity { computer: "Studio".into(), ignore_case: true, ..Default::default() };
+        assert_eq!(redact("Visual Studio Code", &studio), "Visual Studio Code");
+        assert_eq!(redact(r"\\STUDIO\share", &studio), r"\\<computer>\share");
+        assert_eq!(redact("studio.local", &studio), "<computer>");
+        // A name that is no common word is still replaced in ordinary text, but not as a file.
+        let pc = Identity { computer: "ann-pc".into(), ..Default::default() };
+        assert_eq!(redact("Remote on ANN-PC", &pc), "Remote on <computer>");
+        assert_eq!(redact("ann-pc.exe ann-pc.local", &pc), "ann-pc.exe <computer>");
     }
 
     proptest::proptest! {
@@ -1287,20 +1517,20 @@ mod tests {
         assert_eq!(d["health"]["busiest_app"]["reading"], "not readable");
     }
 
-    /// A list that was read and is empty means none exist; it is not "not readable".
+    /// A list is judged by its own source: a busy disk with no drive listed, or a GPU load with no
+    /// GPU listed, is not readable, never `[]`.
     #[test]
-    fn an_empty_list_that_was_read_is_empty_not_unreadable() {
+    fn an_empty_list_is_not_readable_whatever_the_total_says() {
         let (mut s, _) = sample();
         s.cpu.per_core_pct = vec![];
         s.disk.drives = vec![];
         s.gpu.adapters = vec![];
         s.gpu.utilization_pct = Some(1.0);
+        assert!(s.disk.active_pct.is_some());
         let d = serde_json::to_value(build(&s, &[], Os::Linux, Privacy::Names, &id()).unwrap()).unwrap();
-        assert_eq!(d["disks"]["drives"], json!({"reading": "measured", "value": []}));
-        assert_eq!(d["gpu"]["adapters"], json!({"reading": "measured", "value": []}));
-        // Rule 79: a list without per-core shares and a process list without processes cannot be read.
-        assert_eq!(d["cpu"]["per_core_pct"], not_readable());
-        assert_eq!(d["processes"]["top_by_memory"], not_readable());
+        for list in [&d["disks"]["drives"], &d["gpu"]["adapters"], &d["cpu"]["per_core_pct"], &d["processes"]["top_by_memory"]] {
+            assert_eq!(list, &not_readable());
+        }
     }
 
     /// Rule 79 inside list items: a drive and an adapter without a temperature, power, clock or a
@@ -1340,16 +1570,16 @@ mod tests {
         s.memory.used_pct = Some(10.0);
         s.memory.total = 1 << 30;
         let d = build(&s, &[], Os::Linux, Privacy::Names, &id()).unwrap();
-        assert_eq!(d.health.based_on, ["memory"]);
-        assert_eq!(d.health.level.value, Some("good"));
-        assert_eq!(d.health.headline, "Taking the first readings.");
+        assert_eq!(d.health.based_on, [Text::fixed("memory")]);
+        assert_eq!(d.health.level.value, Some(Text::fixed("good")));
+        assert_eq!(d.health.headline.as_str(), "Taking the first readings.");
         // Nothing read.
         let d = build(&Snapshot { seq: 1, ..Default::default() }, &[], Os::Linux, Privacy::Names, &id()).unwrap();
         assert_eq!((d.health.level.reading, d.health.level.value), (Status::NotReadable, None));
-        assert_eq!(d.health.headline, "Taking the first readings.");
+        assert_eq!(d.health.headline.as_str(), "Taking the first readings.");
         let d = build(&Snapshot { seq: 5, ..Default::default() }, &[], Os::Linux, Privacy::Names, &id()).unwrap();
         assert_eq!((d.health.level.reading, d.health.level.value), (Status::NotReadable, None));
-        assert_eq!(d.health.headline, "Nothing could be read.");
+        assert_eq!(d.health.headline.as_str(), "Nothing could be read.");
         assert!(d.health.based_on.is_empty());
     }
 
@@ -1360,7 +1590,7 @@ mod tests {
             figures(&doc(p), "", &mut all);
             for (path, f) in all {
                 let has = !f["value"].is_null();
-                assert_eq!(has, matches!(f["reading"].as_str(), Some("measured" | "estimated")), "{path}: {f}");
+                assert_eq!(has, matches!(f["reading"].as_str(), Some("measured" | "estimated" | "at least")), "{path}: {f}");
             }
         }
     }
@@ -1406,14 +1636,33 @@ mod tests {
     }
 
     #[test]
-    fn paths_adds_the_path_as_it_is() {
+    fn paths_adds_the_path_with_the_identity_replaced() {
         let d = doc(Privacy::Paths);
         let top = &d["processes"]["top_by_memory"];
-        assert_eq!(item(top, 0)["path"], json!({"reading": "measured", "value": r"C:\Users\ann\busy.exe"}));
+        assert_eq!(item(top, 0)["path"], json!({"reading": "measured", "value": r"<profile>\busy.exe"}));
         // A process without a path is not readable at this level.
         assert_eq!(item(top, 1)["path"], not_readable());
-        // The names are still replaced.
         assert_eq!(item(top, 0)["name"]["value"], "busy (<user>).exe");
+        let (s, mut rows) = sample();
+        rows[1].path = Some(r"\\ANN-PC\share\ann\x.exe".into());
+        let d = serde_json::to_value(build(&s, &rows, Os::Windows, Privacy::Paths, &id()).unwrap()).unwrap();
+        assert_eq!(item(&d["processes"]["top_by_memory"], 0)["path"]["value"], r"\\<computer>\share\<user>\x.exe");
+        let text = serde_json::to_string(&d).unwrap();
+        assert!(!text.to_lowercase().contains("ann"), "{text}");
+    }
+
+    #[test]
+    fn the_short_form_of_the_profile_folder_is_replaced() {
+        let (profiles, users) = short_forms(r"C:\Users\annsmith", Some(r"C:\Users\ANNSMI~1".into()));
+        assert_eq!((profiles.as_slice(), users.as_slice()), (&[r"C:\Users\ANNSMI~1".to_string()][..], &["ANNSMI~1".to_string()][..]));
+        let id = Identity { user: "annsmith".into(), profile: r"C:\Users\annsmith".into(), computer: "ANN-PC".into(), extra_profiles: profiles, extra_users: users, ignore_case: true, ..Default::default() };
+        assert_eq!(redact(r"C:\Users\ANNSMI~1\tool.exe", &id), r"<profile>\tool.exe");
+        assert_eq!(redact(r"D:\Old\annsmi~1\tool.exe", &id), r"D:\Old\<user>\tool.exe");
+        // No short form, or the same folder: nothing to add.
+        assert_eq!(short_forms(r"C:\Users\ann", None), Default::default());
+        assert_eq!(short_forms(r"C:\Users\ann", Some(r"C:\USERS\ANN".into())), Default::default());
+        // A short form of a folder above the profile adds no user name.
+        assert!(short_forms(r"C:\Long Folder\ann", Some(r"C:\LONGFO~1\ann".into())).1.is_empty());
     }
 
     /// A sentinel in every input that must never reach the output (the command line, the account of
@@ -1455,13 +1704,13 @@ mod tests {
         let (mut s, rows) = sample();
         s.memory.used_pct = Some(95.0);
         let d = build(&s, &rows, Os::Linux, Privacy::Names, &id()).unwrap();
-        assert_eq!((d.health.level.value, d.health.bottleneck), (Some("critical"), Some("memory")));
-        assert_eq!(d.health.headline, "Memory is almost full.");
+        assert_eq!((d.health.level.value, d.health.bottleneck), (Some(Text::fixed("critical")), Some(Text::fixed("memory"))));
+        assert_eq!(d.health.headline.as_str(), "Memory is almost full.");
         // One sample is no history: a CPU at 99 % has not lasted long enough for "critical".
         s.memory.used_pct = Some(10.0);
         s.cpu.total_pct = Some(99.0);
         let d = build(&s, &rows, Os::Linux, Privacy::Names, &id()).unwrap();
-        assert_eq!((d.health.level.value, d.health.bottleneck), (Some("elevated"), Some("cpu")));
+        assert_eq!((d.health.level.value, d.health.bottleneck), (Some(Text::fixed("elevated")), Some(Text::fixed("cpu"))));
     }
 
     #[test]
@@ -1519,6 +1768,151 @@ mod tests {
         let m = Unreadable { user: true, computer: false }.to_string();
         assert!(m.starts_with("tmop: ") && m.contains("the user name of this PC") && m.contains("--json-level numbers") && m.ends_with('\n'), "{m}");
         assert!(Unreadable { user: true, computer: true }.to_string().contains("the user name and the computer name"));
+    }
+
+    /// The environment only adds candidates: what the system did not answer stays unknown.
+    #[test]
+    fn the_environment_never_replaces_the_systems_answer() {
+        let env = |n: &str| Some(format!("env-{n}"));
+        let raw = raw_from(SystemAnswers { user: Some("ann".into()), profile: Some("/home/ann".into()), computer: Some("annbox".into()), ..Default::default() }, env);
+        assert_eq!((raw.user.as_deref(), raw.profile.as_deref(), raw.computer.as_deref()), (Some("ann"), Some("/home/ann"), Some("annbox")));
+        assert!(raw.extra_users.contains(&"env-USERNAME".to_string()) && raw.extra_computers.contains(&"env-HOSTNAME".to_string()) && raw.extra_profiles.contains(&"env-HOME".to_string()));
+        let raw = raw_from(SystemAnswers::default(), env);
+        assert_eq!((raw.user.clone(), raw.profile.clone(), raw.computer.clone()), (None, None, None));
+        assert_eq!(Identity::from_raw(&raw), Err(Unreadable { user: true, computer: true }));
+    }
+
+    const CHILD: &str = "TMOP_TEST_IDENTITY_CHILD";
+    const FAKE: &str = "zz-not-from-the-system";
+
+    /// Runs in the child process of the test below, with every identity variable set to `FAKE`.
+    /// Asserts without printing a value: the real ones name this PC.
+    #[test]
+    fn child_identity() {
+        if std::env::var_os(CHILD).is_none() {
+            return;
+        }
+        let raw = raw_current();
+        for (what, value) in [("user", &raw.user), ("profile", &raw.profile), ("computer", &raw.computer)] {
+            assert!(value.as_deref().is_some_and(|v| !v.contains(FAKE)), "{what} is not the system's answer");
+        }
+        for (what, extra) in [("users", &raw.extra_users), ("profiles", &raw.extra_profiles), ("computers", &raw.extra_computers)] {
+            assert!(extra.iter().any(|v| v.contains(FAKE)), "the environment's {what} are candidates");
+        }
+    }
+
+    /// The system calls themselves, with the environment saying something else. A child process has
+    /// that environment: this process's is shared by all tests.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_identity_is_asked_of_the_system_not_the_environment() {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["snapshot::tests::child_identity", "--exact", "--test-threads=1"]).env(CHILD, "1").env_remove("SUDO_USER");
+        for n in ["USERNAME", "USER", "LOGNAME", "COMPUTERNAME", "HOSTNAME"] {
+            cmd.env(n, FAKE);
+        }
+        for n in ["USERPROFILE", "HOME"] {
+            cmd.env(n, format!("/{FAKE}"));
+        }
+        let out = cmd.output().expect("run the test binary");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}");
+    }
+
+    /// A program that is missing, fails or takes too long gives no answer.
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_program_is_waited_for_only_so_long() {
+        use std::time::Duration;
+        let sh = |script: &str| {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.args(["-c", script]);
+            c
+        };
+        let long = Duration::from_secs(60);
+        assert_eq!(output_within(&mut sh("echo Name"), long).as_deref(), Some("Name"));
+        assert_eq!(output_within(&mut sh("echo Name; exit 1"), long), None);
+        assert_eq!(output_within(&mut std::process::Command::new("/nonexistent/scutil"), long), None);
+        // It has printed, but does not end: ended and not believed.
+        assert_eq!(output_within(&mut sh("echo Name; exec sleep 30"), Duration::from_millis(200)), None);
+    }
+
+    /// The refusal ends the start option with a non-zero code and prints no snapshot.
+    #[test]
+    fn a_refused_snapshot_prints_nothing_and_exits_non_zero() {
+        for level in [Privacy::Names, Privacy::Paths] {
+            let mut err = Vec::new();
+            let code = run(level, || Err(Unreadable { user: true, computer: false }), |_| panic!("printed a snapshot"), &mut err);
+            assert_eq!(code, REFUSED);
+            assert_ne!(code, 0);
+            assert!(String::from_utf8(err).unwrap().contains("--json-level numbers"));
+        }
+        // `numbers` does not even ask.
+        let mut err = Vec::new();
+        assert_eq!(run(Privacy::Numbers, || panic!("asked"), |_| 0, &mut err), 0);
+        assert!(err.is_empty());
+    }
+
+    /// Rule 82: a `String` is no [`Safe`] type, so a field of one in an output type does not
+    /// compile (the `output!` macro checks each field). The inherent method wins when the bound
+    /// holds.
+    #[test]
+    fn a_raw_string_cannot_be_a_field_of_the_document() {
+        struct Probe<T>(std::marker::PhantomData<T>);
+        trait Unsafe {
+            fn is_safe(&self) -> bool {
+                false
+            }
+        }
+        impl<T> Unsafe for Probe<T> {}
+        impl<T: Safe> Probe<T> {
+            #[allow(dead_code)]
+            fn is_safe(&self) -> bool {
+                true
+            }
+        }
+        macro_rules! is_safe {
+            ($t:ty) => {
+                Probe::<$t>(std::marker::PhantomData).is_safe()
+            };
+        }
+        assert!(!is_safe!(String));
+        assert!(!is_safe!(&'static str));
+        assert!(!is_safe!(Option<String>));
+        assert!(!is_safe!(Figure<String>));
+        assert!(!is_safe!(Vec<String>));
+        assert!(is_safe!(Text));
+        assert!(is_safe!(Figure<Vec<Process>>));
+    }
+
+    /// Each headline the Summary page's verdict can give is printed as it is, from the fixed list.
+    #[test]
+    fn every_headline_of_the_verdict_is_fixed_text() {
+        let levels = [None, Some(10.0), Some(82.0), Some(99.0)];
+        let held = health::Lasting { cpu: health::CRITICAL_AFTER, disk: health::CRITICAL_AFTER, ..Default::default() };
+        for i in 0..64 {
+            let (mem, cpu, disk) = (levels[i % 4], levels[i / 4 % 4], levels[i / 16]);
+            for seq in [1, 5] {
+                for lasting in [Lasting::default(), held] {
+                    let mut s = Snapshot { seq, ..Default::default() };
+                    (s.memory.used_pct, s.cpu.total_pct, s.disk.active_pct) = (mem, cpu, disk);
+                    let h = health::health(&s, &[], lasting).headline;
+                    assert_eq!(headline_text(&h).as_str(), h);
+                }
+            }
+        }
+        assert_eq!(headline_text("ann's PC looks good.").as_str(), "See the Summary page of TMOP.");
+    }
+
+    /// Rule 47: the busiest app's figure is a lower bound when one of its processes is unread.
+    #[test]
+    fn a_lower_bound_is_not_called_measured() {
+        let (s, mut rows) = sample();
+        let whole = doc(Privacy::Names);
+        assert_eq!(whole["health"]["busiest_app_cpu_pct"]["reading"], "measured");
+        rows.push(ProcessRow { pid: 1201, name: "busy (ann).exe".into(), ..Default::default() });
+        let d = serde_json::to_value(build(&s, &rows, Os::Windows, Privacy::Names, &id()).unwrap()).unwrap();
+        assert_eq!(d["health"]["busiest_app_cpu_pct"], json!({"reading": "at least", "value": 12.0}));
     }
 
     // --- the command line ---------------------------------------------------------------------

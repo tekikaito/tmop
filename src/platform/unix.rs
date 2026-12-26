@@ -16,8 +16,8 @@ pub fn local_time() -> (u16, u16, u16, u16, u16, u16) {
     ((tm.tm_year + 1900) as u16, (tm.tm_mon + 1) as u16, tm.tm_mday as u16, tm.tm_hour as u16, tm.tm_min as u16, tm.tm_sec.min(59) as u16)
 }
 
-/// The host name from `gethostname`, else `$HOSTNAME`.
-pub fn hostname() -> Option<String> {
+/// The host name from `gethostname` alone, never from the environment.
+pub fn system_hostname() -> Option<String> {
     let mut buf = [0u8; 256];
     // SAFETY: the buffer is valid for its length; the name is NUL-terminated when it fits.
     let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
@@ -25,7 +25,12 @@ pub fn hostname() -> Option<String> {
         let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
         String::from_utf8_lossy(&buf[..end]).trim().to_string()
     });
-    name.filter(|n| !n.is_empty()).or_else(|| std::env::var("HOSTNAME").ok().filter(|v| !v.trim().is_empty()))
+    name.filter(|n| !n.is_empty())
+}
+
+/// The host name from `gethostname`, else `$HOSTNAME`.
+pub fn hostname() -> Option<String> {
+    system_hostname().or_else(|| std::env::var("HOSTNAME").ok().filter(|v| !v.trim().is_empty()))
 }
 
 /// True when running as root (effective uid 0).

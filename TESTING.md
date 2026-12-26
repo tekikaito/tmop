@@ -336,10 +336,16 @@ is `{"reading": "not readable", "value": null}`, never 0 (79); three levels, `nu
 and `paths`, none with a command line, a window title or a process's account (80); `redact`
 replaces the profile folder, the user and computer names and serials by fixed placeholders, whole
 words only, and a common-word or short name only as a whole path component (81); `version` is 1
-and a new section is an optional field (82). The tests build the document from made-up input:
+and a new section is an optional field, and every string is a `Text` that a raw `String` cannot
+stand in for (82). Without the user or computer name from the system there is no snapshot at
+`names` or `paths`: the start option says so and exits with 1 (80). The tests build the document from made-up input:
 a golden list of every field path, the same shape at every level, a sample without readings
 where every figure is "not readable", the leaks of each level, and `redact` on user names in
-paths, letter case, common words, UNC paths and serials. `tests/dump_json.rs` runs the built
+paths, letter case, common words, UNC paths, short names, file names and serials. One test runs
+the test binary again as a child process with the identity variables set to other values, to check
+that the system calls, not the environment, name the user and the PC; the refusal's exit code is
+tested on the function `main` calls (`snapshot::run`), as the built program cannot be made to
+lose its identity. `tests/dump_json.rs` runs the built
 program with `--dump --json` and parses its output, on every CI system.
 
 ```sh
