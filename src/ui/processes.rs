@@ -2075,6 +2075,11 @@ struct CellCtx<'a> {
     exited: bool,
 }
 
+/// Heat below this paints no wash.
+const HEAT_SHOWN: f32 = 0.03;
+/// The wash of a nested row of an app group.
+const NESTED_WASH: f32 = 0.025;
+
 /// Draws one cell. Returns true when the tree chevron was clicked. `first` / `filler` tell the
 /// selection frame which edges to close.
 #[allow(clippy::too_many_arguments)]
@@ -2114,12 +2119,12 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, cx: CellC
             }
         } else {
             if cx.depth > 0 && !cx.tree {
-                p.rect_filled(rect, 0.0, with_alpha(pal.text, 0.025));
+                p.rect_filled(rect, 0.0, with_alpha(pal.text, NESTED_WASH));
             } else {
                 p.line_segment([pos2(rect.left(), rect.top() + 0.5), pos2(rect.right(), rect.top() + 0.5)], Stroke::new(1.0_f32, pal.row_rule()));
             }
-            if heat > 0.03 {
-                p.rect_filled(rect, 0.0, with_alpha(pal.accent, heat * 0.18));
+            if heat > HEAT_SHOWN {
+                p.rect_filled(rect, 0.0, pal.heat_wash(heat));
             }
         }
         if let Some(m) = cx.mark {
@@ -2267,6 +2272,14 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, cx: CellC
             let text = cell_text(r, c, &cx);
             // A dash is quieter than a figure: the table reads no noisier for it.
             let color = if text == NONE_TEXT && !cx.selected { pal.text_faint } else { color };
+            // On a heat-map cell the text is picked from the cell's colour (#354).
+            let color = if !cx.selected && heat > HEAT_SHOWN {
+                let nested = if cx.depth > 0 && !cx.tree { with_alpha(pal.text, NESTED_WASH) } else { Color32::TRANSPARENT };
+                let mark = cx.mark.map_or(Color32::TRANSPARENT, |m| mark_tint(m, &cx.st));
+                pal.heat_text(color, &[nested, pal.heat_wash(heat), mark])
+            } else {
+                color
+            };
             let p = ui.painter();
             if pc.right() {
                 p.with_clip_rect(rect).text(pos2(rect.right() - 10.0, cy), Align2::RIGHT_CENTER, &text, font, color);

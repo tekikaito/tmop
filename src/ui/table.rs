@@ -716,12 +716,15 @@ pub fn show_with_menu(
                                     }
                                 } else {
                                     if content.heat > 0.01 {
-                                        p.rect_filled(r, 0.0, with_alpha(pal.accent, content.heat * 0.18));
+                                        p.rect_filled(r, 0.0, pal.heat_wash(content.heat));
                                     }
                                     p.line_segment([pos2(r.left(), r.bottom() - 0.5), pos2(r.right(), r.bottom() - 0.5)], Stroke::new(1.0_f32, pal.row_rule()));
                                 }
                                 let mono = content.mono || c.numeric;
-                                let color = content.color.unwrap_or(if mono { pal.text_table() } else { pal.text });
+                                // On a heat-map cell the text is picked from the cell's colour (#354).
+                                let heated = (!is_sel && content.heat > 0.01).then(|| [pal.heat_wash(content.heat)]);
+                                let ink = |c: Color32| heated.as_ref().map_or(c, |w| pal.heat_text(c, w));
+                                let color = ink(content.color.unwrap_or(if mono { pal.text_table() } else { pal.text }));
                                 let font = if mono { theme::mono(12.0) } else { theme::ui(13.0) };
                                 let mid = r.center().y;
                                 // Second line: the text moves up.
@@ -773,7 +776,7 @@ pub fn show_with_menu(
                                     }
                                 }
                                 if let Some(sub) = &content.sub {
-                                    widgets::text_fit(&clip, pos2(x, mid + 9.0), Align2::LEFT_CENTER, sub, theme::mono(11.0), pal.text_faint, r.right() - x - 8.0);
+                                    widgets::text_fit(&clip, pos2(x, mid + 9.0), Align2::LEFT_CENTER, sub, theme::mono(11.0), ink(pal.text_faint), r.right() - x - 8.0);
                                 }
                             });
                         }

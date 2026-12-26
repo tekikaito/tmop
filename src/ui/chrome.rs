@@ -44,7 +44,7 @@ fn icon_button(ui: &mut egui::Ui, rect: Rect, id: &str, icon: Icon, pal: &Palett
     } else if resp.hovered() {
         p.rect_filled(rect, 6.0, pal.raise(0.06));
     }
-    let color = if on { pal.accent } else if resp.hovered() { pal.text } else { pal.text_faint };
+    let color = if on { pal.text_on_selection(pal.accent) } else if resp.hovered() { pal.text } else { pal.text_faint };
     draw_icon(p, Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), icon, color);
     resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -247,7 +247,7 @@ impl App {
             p.rect_filled(rect, 8.0, pal.hover);
         }
         let color = if active {
-            pal.accent
+            pal.text_on_selection(pal.accent)
         } else if resp.hovered() {
             pal.text_dim
         } else {

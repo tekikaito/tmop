@@ -1054,7 +1054,7 @@ impl App {
             } else if resp.hovered() {
                 ui.painter().rect_filled(r, 6.0, pal.hover);
             }
-            let (font, color) = if on { (theme::semibold(13.0), pal.accent) } else { (theme::ui(13.0), if resp.hovered() { pal.text } else { pal.text_dim }) };
+            let (font, color) = if on { (theme::semibold(13.0), pal.text_on_selection(pal.accent)) } else { (theme::ui(13.0), if resp.hovered() { pal.text } else { pal.text_dim }) };
             ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, name, font, color);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 ui.data_mut(|d| {
