@@ -443,6 +443,16 @@ code to raise the coverage figure are not wanted.
 cargo test --locked --lib -- ui::summary ui::gpu_activity ui::performance ui::power_page pro::inventory
 ```
 
+## Table rows that carry a label (#373)
+
+- 135. The group row of the Processes table ("APPS · 142") is washed with the text colour at 2 % as
+  egui premultiplies it (`group_wash`): it differs from an ordinary row by 6 levels of 255 at most.
+  `with_alpha` keeps egui 0.29's premultiplication, which on a dark palette gives many times that.
+- 136. The label of a group row and of a "more processes" row is faint text where that has 3:1 on
+  the row, otherwise dim text or text (`row_label_color`); every built-in palette reaches 3:1.
+
+Pure tests in `ui::processes::row_band_tests`; the painted frame is not tested.
+
 ## Clean-up candidates (#339)
 
 Disk Space's Candidates view lists what TMOP works out from the scan and from what it knows about
