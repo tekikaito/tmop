@@ -4,7 +4,7 @@
 use crate::mcp::Cancel;
 use crate::pro::candidates::saved::Row;
 use std::io::{self, ErrorKind};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -33,8 +33,10 @@ pub trait Disk {
 /// Why rows were not checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unchecked {
-    /// The scanned folder cannot be reached, so nothing about what is in it is known.
+    /// The scanned folder is not there, so nothing about what is in it is known.
     Root,
+    /// There was no answer about the scanned folder, or no look could be made.
+    NoAnswer,
     /// [`LIMIT`] was over.
     Time,
     /// The system gave no clear answer for some.
@@ -70,13 +72,21 @@ fn look_at(r: &Row, disk: &mut dyn Disk) -> Look {
 pub fn check<'a>(rows: &[&'a Row], limit: usize, root: &Path, disk: &mut dyn Disk, cancel: &Cancel) -> Option<Checked<'a>> {
     let going = || (!cancel.is_cancelled()).then_some(());
     let as_saved = |why| Checked { rows: rows.iter().take(limit).map(|r| (*r, false)).collect(), gone: None, unchecked: Some(why), rest: rows.len().saturating_sub(limit) };
+    // Of a folder that is not known to be there nothing is known.
+    let lost = |root, disk: &dyn Disk| {
+        as_saved(match root {
+            _ if disk.elapsed() >= LIMIT => Unchecked::Time,
+            Look::Gone => Unchecked::Root,
+            _ => Unchecked::NoAnswer,
+        })
+    };
     going()?;
     if rows.is_empty() {
         return Some(Checked { rows: Vec::new(), gone: None, unchecked: None, rest: 0 });
     }
-    if disk.look(root) != Look::There {
-        going()?;
-        return Some(as_saved(if disk.elapsed() >= LIMIT { Unchecked::Time } else { Unchecked::Root }));
+    let first = disk.look(root);
+    if first != Look::There {
+        return going().map(|()| lost(first, disk));
     }
     let (mut kept, mut gone, mut looked) = (Vec::new(), 0, 0);
     for r in rows {
@@ -91,20 +101,23 @@ pub fn check<'a>(rows: &[&'a Row], limit: usize, root: &Path, disk: &mut dyn Dis
             Look::Gone => gone += 1,
         }
     }
-    // Unplugged meanwhile, everything in it looks gone.
-    if gone > 0 && disk.look(root) == Look::Gone {
-        return going().map(|()| as_saved(Unchecked::Root));
+    // Unplugged meanwhile, everything in it looks gone: that counts only while the folder is there.
+    let last = if gone > 0 { disk.look(root) } else { Look::There };
+    if last != Look::There {
+        return going().map(|()| lost(last, disk));
     }
     going()?;
     let unchecked = kept.iter().any(|(_, there)| !there).then(|| if disk.elapsed() >= LIMIT { Unchecked::Time } else { Unchecked::Unclear });
     Some(Checked { rows: kept, gone: Some(gone), unchecked, rest: rows.len() - looked })
 }
 
-/// What the system's answer means: only "not found" is gone.
+/// What the system's answer means: only "not found" is gone. On Windows that is `ERROR_FILE_NOT_FOUND` and
+/// `ERROR_PATH_NOT_FOUND`: for Rust a network path or drive that is not there is "not found" too.
 fn meaning(answer: io::Result<()>) -> Look {
+    let gone = |e: &io::Error| if cfg!(windows) { matches!(e.raw_os_error(), Some(2 | 3)) } else { e.kind() == ErrorKind::NotFound };
     match answer {
         Ok(()) => Look::There,
-        Err(e) if e.kind() == ErrorKind::NotFound => Look::Gone,
+        Err(e) if gone(&e) => Look::Gone,
         Err(_) => Look::CannotTell,
     }
 }
@@ -172,7 +185,7 @@ impl Disk for Looks {
     fn look(&mut self, path: &Path) -> Look {
         // Nothing outside the scanned folder is looked at, and a name that is no Unicode is not in the
         // file as it is on the disk.
-        if !path.starts_with(&self.root) || path.to_string_lossy().contains('\u{FFFD}') {
+        if !path.starts_with(&self.root) || path.components().any(|c| c == Component::ParentDir) || path.to_string_lossy().contains('\u{FFFD}') {
             return Look::CannotTell;
         }
         self.ask(path).unwrap_or_else(|| {
@@ -286,27 +299,41 @@ mod tests {
 
     #[test]
     fn a_root_that_is_not_there_says_nothing_about_the_rows() {
-        for root in [Look::Gone, Look::CannotTell] {
+        for (root, why) in [(Look::Gone, Unchecked::Root), (Look::CannotTell, Unchecked::NoAnswer)] {
             let answer = |p: &str| if p == "root" { root } else { Look::Gone };
             let mut disk = fake(&answer);
-            assert_eq!(run(4, &mut disk), Some((all(&["a", "b", "c", "d"], false), None, Some(Unchecked::Root), 2)));
+            assert_eq!(run(4, &mut disk), Some((all(&["a", "b", "c", "d"], false), None, Some(why), 2)));
             assert_eq!(disk.asked, ["root"]);
+            // Lost after the first look at it.
+            let looks = std::cell::Cell::new(0);
+            let answer = |p: &str| {
+                looks.set(looks.get() + usize::from(p == "root"));
+                match p {
+                    "root" if looks.get() == 1 => Look::There,
+                    "root" => root,
+                    "a" => Look::There,
+                    _ => Look::Gone,
+                }
+            };
+            assert_eq!(run(4, &mut fake(&answer)), Some((all(&["a", "b", "c", "d"], false), None, Some(why), 2)));
+            assert_eq!(looks.get(), 2);
         }
-        // Unplugged after the first look.
-        let looks = std::cell::Cell::new(0);
-        let answer = |_: &str| {
-            looks.set(looks.get() + 1);
-            if looks.get() <= 2 { Look::There } else { Look::Gone }
-        };
-        assert_eq!(run(4, &mut fake(&answer)), Some((all(&["a", "b", "c", "d"], false), None, Some(Unchecked::Root), 2)));
     }
 
     #[test]
     fn when_the_time_is_over_the_rest_is_shown_unchecked() {
-        let answer = unless(&["a"]);
-        let mut disk = Fake { each: LIMIT / 3, ..fake(&answer) };
         // The root, a and b take all of it.
-        assert_eq!(run(4, &mut disk), Some((vec![("b".into(), true), ("c".into(), false), ("d".into(), false), ("e".into(), false)], Some(1), Some(Unchecked::Time), 1)));
+        let mut disk = Fake { each: LIMIT / 3, ..fake(&|_| Look::There) };
+        assert_eq!(run(4, &mut disk), Some((vec![("a".into(), true), ("b".into(), true), ("c".into(), false), ("d".into(), false)], Some(0), Some(Unchecked::Time), 2)));
+        assert_eq!(disk.asked, ["root", "a", "b"]);
+        // Then the last look at the root has no answer either, so what looked gone is not known to be.
+        let looks = std::cell::Cell::new(0);
+        let answer = |p: &str| {
+            looks.set(looks.get() + 1);
+            if looks.get() > 3 { Look::CannotTell } else if p == "root" { Look::There } else { Look::Gone }
+        };
+        let mut disk = Fake { each: LIMIT / 3, ..fake(&answer) };
+        assert_eq!(run(4, &mut disk), Some((all(&["a", "b", "c", "d"], false), None, Some(Unchecked::Time), 2)));
         assert_eq!(disk.asked, ["root", "a", "b", "root"]);
         let mut disk = Fake { each: LIMIT, ..fake(&|_| Look::CannotTell) };
         assert_eq!(run(1, &mut disk).unwrap().2, Some(Unchecked::Time), "the root did not answer in time");
@@ -325,9 +352,16 @@ mod tests {
     #[test]
     fn only_not_found_is_gone() {
         assert_eq!(meaning(Ok(())), Look::There);
-        assert_eq!(meaning(Err(ErrorKind::NotFound.into())), Look::Gone);
+        let missing = std::fs::symlink_metadata(TempDir::new("meaning").join("x")).map(|_| ());
+        assert_eq!(meaning(missing), Look::Gone);
         for kind in [ErrorKind::PermissionDenied, ErrorKind::TimedOut, ErrorKind::InvalidInput, ErrorKind::NotADirectory, ErrorKind::Other] {
             assert_eq!(meaning(Err(kind.into())), Look::CannotTell, "{kind:?}");
+        }
+        if cfg!(windows) {
+            // Not found, path not found; then no such drive, network path or share, and a drive not ready.
+            for (code, want) in [(2, Look::Gone), (3, Look::Gone), (15, Look::CannotTell), (53, Look::CannotTell), (67, Look::CannotTell), (21, Look::CannotTell)] {
+                assert_eq!(meaning(Err(io::Error::from_raw_os_error(code))), want, "{code}");
+            }
         }
     }
 
@@ -338,7 +372,7 @@ mod tests {
         std::fs::write(dir.join("file"), "x").unwrap();
         std::fs::create_dir(dir.join("folder")).unwrap();
         let mut disk = Looks::new(dir.path(), &Cancel::new());
-        for (path, want) in [(dir.to_path_buf(), Look::There), (dir.join("file"), Look::There), (dir.join("folder"), Look::There), (dir.join("none"), Look::Gone), (dir.join("none").join("x"), Look::Gone), (dir.join("a\u{FFFD}"), Look::CannotTell), (dir.path().parent().unwrap().to_path_buf(), Look::CannotTell), ("file".into(), Look::CannotTell)] {
+        for (path, want) in [(dir.to_path_buf(), Look::There), (dir.join("file"), Look::There), (dir.join("folder"), Look::There), (dir.join("none"), Look::Gone), (dir.join("none").join("x"), Look::Gone), (dir.join("a\u{FFFD}"), Look::CannotTell), (dir.join("folder").join("..").join("file"), Look::CannotTell), (dir.join("..").join("x"), Look::CannotTell), (dir.path().parent().unwrap().to_path_buf(), Look::CannotTell), ("file".into(), Look::CannotTell)] {
             assert_eq!(disk.look(&path), want, "{path:?}");
         }
         if cfg!(windows) {

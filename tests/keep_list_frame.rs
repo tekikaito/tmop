@@ -1,15 +1,20 @@
-//! The switch for the list of clean-up candidates in the real app (rule 115), without a window: the
+//! The list of clean-up candidates in the real app (rule 115), without a window. The switch: the
 //! check at the start, the click in Settings, and what a save does with a switch another TMOP
-//! flipped.
+//! flipped. The page: a scan and a finished delete, up to the file.
 //!
 //! One test in a file of its own: it points this process at a scratch folder, a Docker host
 //! nobody listens on and a pipe name of its own, before the app reads any of them.
 
 use eframe::egui::{self, pos2, Event, Pos2, Rect, Shape};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tmop::pro::candidates::saved;
+use tmop::pro::candidates::saved::{self, LastScan};
+use tmop::pro::diskdelete::{Mode, Report, Target};
+use tmop::pro::diskspace::Tree;
 use tmop::settings::{self, Settings};
+use tmop::ui::disk_cleanup::DiskMode;
+use tmop::ui::disk_delete::{apply_report, JobOut};
 use tmop::ui::{App, Launch, Page};
 
 /// High enough for the whole Settings page, so nothing has to be scrolled.
@@ -143,6 +148,74 @@ fn the_app_follows_the_switch_for_the_list_of_candidates() {
     assert_eq!(on_disk(), Some(false));
     wait_until_gone(&list, "switched off");
 
+    // Settings of a newer TMOP: what is stored is not known, so the click changes nothing.
+    std::fs::write(&file, r#"{"version":99}"#).unwrap();
+    app.settings.read_only = true;
+    app.status.clear();
+    assert!(click(&ctx, &mut app, &|a| !a.status.is_empty()), "the switch was not clicked");
+    assert_eq!((on_disk(), app.settings.candidates.keep_list), (None, false));
+    app.settings.read_only = false;
+
+    stored(true);
+    the_page_writes_what_it_worked_out(&ctx, &mut app, &home.join("films"));
+
     drop(app);
     let _ = std::fs::remove_dir_all(home);
+}
+
+/// The names in the list, and how many items its totals count.
+fn listed() -> (Vec<String>, u64) {
+    match saved::read(&saved::default_path()) {
+        LastScan::Scan(s) => (s.rows.iter().map(|r| saved::name_of(&r.path).to_string()).collect(), s.categories.iter().flat_map(|c| &c.totals).map(|t| t.count).sum()),
+        _ => (Vec::new(), 0),
+    }
+}
+
+/// Draws the page until the list has `names`.
+fn frames_until(ctx: &egui::Context, app: &mut App, names: &[&str]) {
+    let began = Instant::now();
+    while listed().0 != names {
+        assert!(began.elapsed() < Duration::from_secs(60), "not {names:?} but {:?}; {:?}", listed(), app.pro.cand.groups.ok());
+        frame(ctx, app, vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A scan, the Candidates view, and a delete job that ended (nothing is really deleted by TMOP here).
+fn the_page_writes_what_it_worked_out(ctx: &egui::Context, app: &mut App, films: &Path) {
+    std::fs::create_dir_all(films).unwrap();
+    for name in ["a.mkv", "b.mkv"] {
+        std::fs::write(films.join(name), "x").unwrap();
+    }
+    app.page = Page::DiskSpace;
+    app.pro.scanner.start(films.to_path_buf());
+    let began = Instant::now();
+    while app.pro.scanner.progress().running || app.pro.disk_tree.is_none() {
+        assert!(began.elapsed() < Duration::from_secs(60), "the scan did not finish");
+        frame(ctx, app, vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    frame(ctx, app, vec![]);
+    // The two files as large ones that nobody changed for years, in a made-up folder: where the tests run
+    // is often one the rules leave out.
+    let root = PathBuf::from(if cfg!(windows) { r"Q:\films" } else { "/films" });
+    let (tree, gen) = app.pro.disk_tree.take().unwrap();
+    let mut big = Tree { root: root.clone(), ..Tree::clone(&tree) };
+    for f in &mut big.files {
+        (f.size, f.atime) = ((1 << 30) + u64::from(tree.file_name(f) == "a.mkv"), 0);
+        f.mtime = 130_000_000_000_000_000; // in 2012
+    }
+    app.pro.disk_tree = Some((Arc::new(big), gen));
+    app.pro.disk_mode = DiskMode::Candidates;
+    frames_until(ctx, app, &["a.mkv", "b.mkv"]);
+    assert_eq!(listed().1, 2);
+
+    // A delete job ends: the page works the groups out again, and the list follows.
+    let tree = app.pro.disk_tree.as_ref().unwrap().0.clone();
+    let gone = Target { path: root.join("a.mkv"), size: (1 << 30) + 1, is_dir: false, node: None, file: None };
+    let report = Report { deleted: vec![gone], skipped: vec![], freed: 0, mode: Mode::Recycle };
+    let out = JobOut { tree: Some(Arc::new(apply_report(&tree, &report))), report, epoch: app.pro.disk_epoch(), clean: None };
+    app.pro.del.job.start(move || Ok(out));
+    frames_until(ctx, app, &["b.mkv"]);
+    assert_eq!(listed().1, 1, "the totals are those of now");
 }

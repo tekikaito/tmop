@@ -199,7 +199,7 @@ fn a_client_calls_every_tool_of_the_built_program() {
     assert_eq!(sources[3]["state"], "not readable");
     assert!(sources[3]["reason"]["value"].as_str().unwrap().starts_with("only an open TMOP window watches the CPU's clock"));
     let c = s.call(7, "get_cleanup_candidates", json!({}))["structuredContent"].clone();
-    assert_eq!((&c["state"], &c["scan"]["finished_utc"], &c["total_at_scan"]["value"]), (&json!("a scan"), &json!("2025-12-25T10:00:00Z"), &json!(2)));
+    assert_eq!((&c["state"], &c["scan"]["finished_utc"], &c["total_worked_out"]["value"]), (&json!("a scan"), &json!("2025-12-25T10:00:00Z"), &json!(2)));
     assert_eq!((&c["shown"], &c["left_out_gone"]["value"], &c["not_checked"]), (&json!(1), &json!(1), &json!(0)), "one of them is not there");
     let film = &c["candidates"]["value"][0];
     assert_eq!((&film["size_bytes"], &film["still_there_checked"]), (&json!(5000), &json!(true)));

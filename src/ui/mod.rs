@@ -1051,8 +1051,10 @@ impl App {
             Ok(()) => {}
             Err(e) => {
                 self.status = format!("Could not save settings: {e}");
-                // The list is kept as the file says, so the switch must not show anything else.
-                self.settings.candidates.take_switch(stored());
+                // The list is kept as the file says, so the switch must not show anything else; when the
+                // file does not say, what it showed before the click.
+                let before = self.settings.candidates.keep_list != switched;
+                self.settings.candidates.take_switch(stored().or(Some(before)));
             }
         }
         self.settings_dirty = false;

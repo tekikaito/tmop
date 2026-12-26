@@ -101,6 +101,7 @@ fn both(cancel: &Cancel, drives: impl FnOnce() -> Asked<Vec<RawDrive>>, devices:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::presence::Look;
 
     #[test]
     fn a_wait_ends_when_cancelled() {
@@ -108,6 +109,17 @@ mod tests {
         assert!(wait(Duration::from_millis(1), &c));
         c.cancel();
         assert!(!wait(Duration::from_secs(3600), &c));
+    }
+
+    /// The look at the disk is told of the cancel: it does not go on.
+    #[test]
+    fn a_cancel_reaches_the_looks() {
+        let dir = crate::testenv::TempDir::new("live");
+        let cancel = Cancel::new();
+        let mut disk = Live.disk(dir.path(), &cancel);
+        assert_eq!(disk.look(dir.path()), Look::There);
+        cancel.cancel();
+        assert_eq!(disk.look(dir.path()), Look::CannotTell);
     }
 
     #[test]

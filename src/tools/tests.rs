@@ -791,7 +791,7 @@ fn a_scan_says_when_it_was_and_who_can_delete() {
         assert_eq!((&v["state"], &v["read_at_utc"]), (&json!("a scan"), &json!("2025-12-25T12:00:00Z")));
         assert_eq!((&v["scan"]["finished_utc"], &v["scan"]["age_minutes"]["value"], &v["scan"]["folders_not_read"]), (&json!("2025-12-25T00:00:00Z"), &json!(720), &json!(3)));
         let e = v["explanation"].as_str().unwrap();
-        assert!(e.contains("finished at 2025-12-25T00:00:00Z 12 hours ago.") && e.contains("files can have changed since. The totals are those at the time of the scan: they count all items, also ones that are gone since"), "{e}");
+        assert!(e.contains("finished at 2025-12-25T00:00:00Z 12 hours ago.") && e.contains("sizes are those of that scan. The reasons and totals are those of when TMOP last worked the candidates out for it"), "{e}");
         assert!(v["rule"].as_str().unwrap().contains("Only the person at the computer can delete them, in TMOP itself"));
         assert_eq!(v["scan"]["covers"], "one folder and what is in it");
         assert_eq!(v["scan"]["folder"]["reading"], if level == Privacy::Paths { "measured" } else { "withheld" });
@@ -811,10 +811,10 @@ fn a_scan_says_when_it_was_and_who_can_delete() {
 fn numbers_gives_totals_and_no_rows() {
     let v = cleanup(seeded_scan(), Privacy::Numbers, json!({}));
     assert_eq!(v["candidates"], json!({"reading": "withheld", "value": null}));
-    assert_eq!((&v["total_at_scan"]["value"], &v["shown"], &v["cut"], &v["note"]), (&json!(8), &json!(0), &json!(true), &json!("the privacy level leaves the list out: the totals are in categories")));
+    assert_eq!((&v["total_worked_out"]["value"], &v["shown"], &v["cut"], &v["note"]), (&json!(8), &json!(0), &json!(true), &json!("the privacy level leaves the list out: the totals are in categories")));
     let c = v["categories"]["value"].as_array().unwrap();
     assert_eq!(c.iter().map(|c| c["category"].as_str().unwrap()).collect::<Vec<_>>(), ["leftovers", "old_installers", "large_untouched", "duplicates"]);
-    assert_eq!(c[1]["totals_at_scan"]["value"], json!([{"safety": "safe_to_remove", "count": 1, "bytes": 30}, {"safety": "check_first", "count": 1, "bytes": 20}, {"safety": "your_decision", "count": 1, "bytes": 10}]));
+    assert_eq!(c[1]["totals_worked_out"]["value"], json!([{"safety": "safe_to_remove", "count": 1, "bytes": 30}, {"safety": "check_first", "count": 1, "bytes": 20}, {"safety": "your_decision", "count": 1, "bytes": 10}]));
     assert_eq!((&c[0]["left_out"]["value"], &c[0]["protected"]["value"]), (&json!("2 folders could not be read"), &json!(1)));
     assert_eq!(c[2]["left_out"]["reading"], "withheld", "words that are not TMOP's own");
 }
@@ -919,7 +919,7 @@ fn a_level_is_passed_on_as_it_is() {
     let g = Group { blocked: 4, ..group(GroupKind::LargeUntouched, vec![]) };
     let v = cleanup(scan_of(&[g], None), Privacy::Paths, json!({}));
     let large = &v["categories"]["value"][2];
-    assert_eq!((&large["protected"]["value"], &v["total_at_scan"]["value"], &v["candidates"]["value"]), (&json!(4), &json!(0), &json!([])));
+    assert_eq!((&large["protected"]["value"], &v["total_worked_out"]["value"], &v["candidates"]["value"]), (&json!(4), &json!(0), &json!([])));
 }
 
 #[test]
@@ -931,7 +931,7 @@ fn no_scan_and_not_readable_are_no_empty_list() {
         for level in Privacy::ALL {
             let v = cleanup(last.clone(), level, json!({}));
             assert_eq!(v["state"], state);
-            for f in ["candidates", "categories", "total_at_scan"] {
+            for f in ["candidates", "categories", "total_worked_out"] {
                 assert_eq!(v[f], nothing, "{f} of {last:?}");
             }
             assert_eq!(v["scan"], Value::Null);
@@ -958,7 +958,7 @@ fn a_category_not_worked_out_says_why() {
     ] {
         for level in Privacy::ALL {
             let c = line(not(why), level, 0);
-            assert_eq!((&c["state"], &c["totals_at_scan"]["value"], &c["protected"]["value"]), (&json!("not readable"), &Value::Null, &Value::Null));
+            assert_eq!((&c["state"], &c["totals_worked_out"]["value"], &c["protected"]["value"]), (&json!("not readable"), &Value::Null, &Value::Null));
             assert!(!c["reason"]["value"].is_null(), "{why}");
         }
         assert_eq!(line(not(why), Privacy::Numbers, 0)["reason"]["value"], numbers);
@@ -967,11 +967,11 @@ fn a_category_not_worked_out_says_why() {
     let c = line(na, Privacy::Numbers, 0);
     assert_eq!((&c["state"], &c["reason"]["value"]), (&json!("not available on this system"), &json!("Not available on this system yet")));
     let dupes = line(not("x"), Privacy::Numbers, 3);
-    assert_eq!((&dupes["state"], &dupes["totals_at_scan"]["value"]), (&json!("not compared"), &Value::Null));
+    assert_eq!((&dupes["state"], &dupes["totals_worked_out"]["value"]), (&json!("not compared"), &Value::Null));
     assert!(!dupes["reason"]["value"].as_str().unwrap().contains("person has not"), "TMOP only knows that no comparison ended");
     let dupes = |how: Compared, level| cleanup(scan_of(&[], Some(&how)), level, json!({}))["categories"]["value"][3].clone();
     let stopped = dupes(Compared::Cancelled, Privacy::Numbers);
-    assert_eq!((&stopped["state"], &stopped["totals_at_scan"]["value"]), (&json!("comparison stopped"), &Value::Null));
+    assert_eq!((&stopped["state"], &stopped["totals_worked_out"]["value"]), (&json!("comparison stopped"), &Value::Null));
     assert!(stopped["reason"]["value"].as_str().unwrap().contains("stopped before it finished"));
     let failed = |why: &str, level| dupes(Compared::Failed(why.into()), level);
     assert_eq!((&failed("quux", Privacy::Numbers)["state"], &failed("quux", Privacy::Numbers)["reason"]["reading"]), (&json!("comparison failed"), &json!("withheld")));
@@ -994,16 +994,16 @@ fn the_notes_of_the_groups_are_shown_at_numbers() {
 #[test]
 fn the_safety_and_the_limit_choose_the_rows_and_a_cut_is_said() {
     let v = cleanup(seeded_scan(), Privacy::Names, json!({"safety": ["your_decision", "safe_to_remove"]}));
-    assert_eq!((&v["safety_asked"], &v["total_at_scan"]["value"], &v["cut"], &v["note"]), (&json!(["safe_to_remove", "your_decision"]), &json!(4), &json!(false), &Value::Null));
-    assert_eq!(v["categories"]["value"][0]["totals_at_scan"]["value"][1]["count"], 2, "the totals are of all");
+    assert_eq!((&v["safety_asked"], &v["total_worked_out"]["value"], &v["cut"], &v["note"]), (&json!(["safe_to_remove", "your_decision"]), &json!(4), &json!(false), &Value::Null));
+    assert_eq!(v["categories"]["value"][0]["totals_worked_out"]["value"][1]["count"], 2, "the totals are of all");
     let items = |level: Level| (0..300u64).map(move |n| cand(&format!("{level:?}{n}"), n * 2 + level as u64 % 2, level));
     let many = || scan_of(&[group(GroupKind::LargeUntouched, items(Level::CheckFirst).chain(items(Level::YourDecision)).collect())], None);
     let v = cleanup(many(), Privacy::Names, json!({}));
-    assert_eq!((&v["shown"], &v["total_at_scan"]["value"], &v["cut"]), (&json!(50), &json!(600), &json!(true)));
+    assert_eq!((&v["shown"], &v["total_worked_out"]["value"], &v["cut"]), (&json!(50), &json!(600), &json!(true)));
     assert_eq!(v["note"], "showing the largest 50 of 600 entries; ask for fewer safety levels or a larger limit (at most 200)");
     let v = cleanup(many(), Privacy::Names, json!({"limit": 200, "safety": ["check_first"]}));
     let sizes: Vec<u64> = v["candidates"]["value"].as_array().unwrap().iter().map(|r| r["size_bytes"].as_u64().unwrap()).collect();
-    assert_eq!((&v["shown"], &v["total_at_scan"]["value"]), (&json!(200), &json!(300)));
+    assert_eq!((&v["shown"], &v["total_worked_out"]["value"]), (&json!(200), &json!(300)));
     assert!(sizes.iter().copied().eq((100..300).rev().map(|n| n * 2 + 1)), "the largest, none left out between");
     assert_eq!(v["note"], "showing the largest 200 of 300 entries; the file TMOP keeps has no more of them");
     let v = cleanup(many(), Privacy::Names, json!({"limit": 200}));
@@ -1028,9 +1028,11 @@ fn the_safety_and_the_limit_choose_the_rows_and_a_cut_is_said() {
     assert_eq!((&v["shown"], v["note"].as_str().unwrap().starts_with("none of the 600 entries is shown; the file")), (&json!(0), true));
     // Long names: the result is full before its limit, and a larger one would not help.
     let long = "\u{E0041}".repeat(400);
-    let v = cleanup(scan_of(&[group(GroupKind::LargeUntouched, (0..150).map(|n| cand(&format!("{long}{n}"), n, Level::CheckFirst)).collect())], None), Privacy::Paths, json!({"limit": 100}));
+    let last_scan = scan_of(&[group(GroupKind::LargeUntouched, (0..150).map(|n| cand(&format!("{long}{n}"), n, Level::CheckFirst)).collect())], None);
+    let v = call_at(Fake { last_scan, look: |_| Look::CannotTell, ..Fake::seeded() }, Privacy::Paths, "get_cleanup_candidates", json!({"limit": 100})).unwrap();
     let shown = v["shown"].as_u64().unwrap();
     assert!(shown > 0 && shown < 100, "{shown}");
+    assert_eq!(v["not_checked"], shown, "only of those that are shown");
     assert_eq!(v["note"], format!("showing the largest {shown} of 150 entries; the result has no room for more, so ask for fewer safety levels"));
     for bad in [json!({"safety": []}), json!({"safety": ["safe"]}), json!({"safety": "check_first"}), json!({"limit": 201}), json!({"limit": 0})] {
         assert!(call_at(Fake::seeded(), Privacy::Names, "get_cleanup_candidates", bad.clone()).is_err(), "{bad}");
@@ -1052,14 +1054,14 @@ fn what_is_gone_is_left_out_and_said() {
     let two_gone: fn(&Path) -> Look = |p| if is(p, 10) || is(p, 8) { Look::Gone } else { Look::There };
     let v = ask(many(10), two_gone, Privacy::Names, 3);
     assert_eq!(sizes(&v), [(9, true), (7, true), (6, true)]);
-    assert_eq!((&v["total_at_scan"]["value"], &v["shown"], &v["left_out_gone"]["value"], &v["not_checked"], &v["cut"]), (&json!(10), &json!(3), &json!(2), &json!(0), &json!(true)));
+    assert_eq!((&v["total_worked_out"]["value"], &v["shown"], &v["left_out_gone"]["value"], &v["not_checked"], &v["cut"]), (&json!(10), &json!(3), &json!(2), &json!(0), &json!(true)));
     assert_eq!(v["note"], "showing the largest 3 of 8 entries; ask for fewer safety levels or a larger limit (at most 200)");
     let said = |v: &Value| v["explanation"].as_str().unwrap().to_string();
-    assert!(said(&v).contains("scanned nothing and opened no file") && said(&v).contains("2 entries are gone and left out") && said(&v).contains("at the time of the scan"), "{}", said(&v));
+    assert!(said(&v).contains("scanned nothing and opened no file") && said(&v).contains("2 entries are gone and left out") && said(&v).contains("also ones that are gone since"), "{}", said(&v));
     // All that is there is shown: nothing is cut.
     let v = ask(many(10), two_gone, Privacy::Names, 8);
     assert_eq!((v["candidates"]["value"].as_array().unwrap().len(), &v["cut"], &v["note"]), (8, &json!(false), &Value::Null));
-    assert_eq!(v["categories"]["value"][2]["totals_at_scan"]["value"][1]["count"], 10, "the totals stay those of the scan");
+    assert_eq!(v["categories"]["value"][2]["totals_worked_out"]["value"][1]["count"], 10, "the totals still count them");
     assert!(said(&ask(many(10), |p| if is(p, 4) { Look::Gone } else { Look::There }, Privacy::Names, 50)).contains("1 entry is gone and left out"));
     assert!(!said(&ask(many(10), |_| Look::There, Privacy::Names, 50)).contains("left out"));
 
@@ -1068,6 +1070,8 @@ fn what_is_gone_is_left_out_and_said() {
     assert_eq!(sizes(&v), [(10, false), (9, false), (8, false), (7, false)]);
     assert_eq!((&v["left_out_gone"], &v["not_checked"]), (&json!({"reading": "not readable", "value": null}), &json!(4)));
     assert!(said(&v).contains("The scanned folder cannot be reached now"));
+    let v = ask(many(3), |_| Look::CannotTell, Privacy::Names, 4);
+    assert!(said(&v).contains("could not be checked now") && !said(&v).contains("cannot be reached") && v["not_checked"] == 3, "{}", said(&v));
     // One look without an answer.
     let v = ask(many(3), |p| if is(p, 2) { Look::CannotTell } else { Look::There }, Privacy::Names, 50);
     assert_eq!((sizes(&v), &v["left_out_gone"]["value"], &v["not_checked"]), (vec![(3, true), (2, false), (1, true)], &json!(0), &json!(1)));
@@ -1076,7 +1080,7 @@ fn what_is_gone_is_left_out_and_said() {
     for (last, level) in [(many(3), Privacy::Numbers), (many(0), Privacy::Paths)] {
         let v = ask(last, |_| panic!("looked"), level, 50);
         assert!(said(&v).contains("did not look at the disk"));
-        assert_eq!((&v["not_checked"], &v["left_out_gone"]["value"]), (&json!(0), &Value::Null));
+        assert_eq!((&v["not_checked"], &v["left_out_gone"]["reading"]), (&json!(0), &json!(if level == Privacy::Numbers { "withheld" } else { "not readable" })));
     }
 }
 

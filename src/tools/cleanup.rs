@@ -3,8 +3,8 @@
 //! gave ([`super::presence`]) are passed in.
 //!
 //! - **Rule 116, a list from the past, and never a permission.** The result has the time the scan
-//!   finished, in UTC, with its age. The reasons and the totals are those of that time, and are said
-//!   to be. It repeats that these are candidates and that only the person can delete them, in TMOP
+//!   finished, in UTC, with its age. The sizes are those of that scan, the reasons and totals those of when
+//!   TMOP last worked the candidates out for it, and are said to be. It repeats that these are candidates and that only the person can delete them, in TMOP
 //!   itself. Each item keeps the level TMOP gave it; one the delete check warns about says so.
 //!   "Switched off", "no scan" and "not readable" (with the reason) are told apart, and none is an
 //!   empty list. Before an item is listed there is a look whether it is still there: no scan, no file
@@ -72,8 +72,8 @@ output! {
         pub categories: Figure<Vec<CategoryLine>>,
         /// The safety levels the list is about.
         pub safety_asked: Vec<Text>,
-        /// How many entries of the asked levels the scan gave, and how many are in the list.
-        pub total_at_scan: Figure<u64>,
+        /// How many entries of the asked levels TMOP worked out, and how many are in the list.
+        pub total_worked_out: Figure<u64>,
         pub shown: u64,
         /// Entries left out because a look found them gone; "not readable" when nothing was looked at.
         pub left_out_gone: Figure<u64>,
@@ -108,7 +108,7 @@ output! {
         pub left_out: Option<Figure<Text>>,
         /// Items the delete check protects: they are no candidates and not in the totals.
         pub protected: Figure<u64>,
-        pub totals_at_scan: Figure<Vec<TotalLine>>,
+        pub totals_worked_out: Figure<Vec<TotalLine>>,
     }
 
     pub struct TotalLine {
@@ -145,10 +145,11 @@ output! {
 
 pub const RULE: &str = "These are candidates, not files to delete: TMOP only suggests them. Only the person at the computer can delete them, in TMOP itself (Disk Space, Candidates), where TMOP checks each one again first. No tool of this server can delete anything. safe_to_remove: TMOP knows what it is and that nothing needs it. check_first: probably not needed, but the person has to look first. your_decision: a personal file, which TMOP does not judge.";
 pub const NO_SCAN: &str = "There is no list of clean-up candidates in TMOP's data folder yet, so nothing is known about what could be cleaned up. TMOP writes it when the person makes a scan (Disk Space, Scan) and then opens Candidates. This server never scans a disk.";
-const SINCE: &str = "The sizes and reasons are those of that time, and files can have changed since. The totals are those at the time of the scan: they count all items, also ones that are gone since; an item can be in more than one category, so do not add them up.";
+const SINCE: &str = "The sizes are those of that scan. The reasons and totals are those of when TMOP last worked the candidates out for it: when the person first looked at them, and again when the person looked after deleting something in TMOP. Files can have changed since. The totals count all items of that time, also ones that are gone since; an item can be in more than one category, so do not add them up.";
 const LOOKED: &str = "This server scanned nothing and opened no file: it only looked whether the entries of the list are still there.";
 const NOT_LOOKED: &str = "This server did not look at the disk.";
 const NO_ROOT: &str = "The scanned folder cannot be reached now, so it is not known whether the entries are still there.";
+const NO_ANSWER: &str = "It could not be checked now whether the entries are still there.";
 const NO_TIME: &str = "Looking whether the entries are still there took too long, so it is not known of those with still_there_checked false.";
 const UNCLEAR: &str = "The system did not say of every entry whether it is still there: it is not known of those with still_there_checked false.";
 const AFTER_CLOCK: &str = "It is dated after this PC's clock, so the clock was changed and the age of the scan is not known.";
@@ -247,7 +248,7 @@ fn category(c: &Category, g: &Gate) -> CategoryLine {
         },
         left_out: (!c.note.trim().is_empty()).then(|| words(&c.note, g)),
         protected: if worked_out { Figure::known(c.protected) } else { Figure::not_readable() },
-        totals_at_scan: if worked_out { Figure::known(totals) } else { Figure::not_readable() },
+        totals_worked_out: if worked_out { Figure::known(totals) } else { Figure::not_readable() },
     }
 }
 
@@ -382,6 +383,7 @@ fn of_scan(s: &Saved, ask: &Ask, now: i64, g: &Gate, disk: impl FnOnce(&Path) ->
     explanation.extend(looked.unchecked.map(|why| {
         Text::fixed(match why {
             Unchecked::Root => NO_ROOT,
+            Unchecked::NoAnswer => NO_ANSWER,
             Unchecked::Time => NO_TIME,
             Unchecked::Unclear => UNCLEAR,
         })
@@ -405,7 +407,7 @@ fn of_scan(s: &Saved, ask: &Ask, now: i64, g: &Gate, disk: impl FnOnce(&Path) ->
         }),
         categories: Figure::known(s.categories.iter().map(|c| category(c, g)).collect()),
         safety_asked: ask.levels.iter().map(|l| Text::fixed(l.id())).collect(),
-        total_at_scan: Figure::known(total),
+        total_worked_out: Figure::known(total),
         shown,
         left_out_gone: if numbers { Figure::withheld() } else { Figure::measured(looked.gone) },
         not_checked: count(lines.iter().filter(|l| !l.still_there_checked).count()),
@@ -433,7 +435,7 @@ pub fn build(last: &LastScan, ask: &Ask, now: i64, g: &Gate, disk: impl FnOnce(&
         scan: None,
         categories: Figure::not_readable(),
         safety_asked: ask.levels.iter().map(|l| Text::fixed(l.id())).collect(),
-        total_at_scan: Figure::not_readable(),
+        total_worked_out: Figure::not_readable(),
         shown: 0,
         left_out_gone: Figure::not_readable(),
         not_checked: 0,

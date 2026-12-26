@@ -6,13 +6,13 @@
 //! - It is kept only while the person has switched it on ([`SWITCH`], off by default). What the
 //!   settings file says counts, so also for a TMOP that was open before. Off: nothing is written, and
 //!   a list that is there is deleted with its temporary files.
-//! - It is a plain snapshot: what the Candidates view worked out for one scan. The app writes it when
-//!   the candidates of a finished scan are worked out and again when a comparison of that scan ended,
-//!   and at no other time ([`Recorder`]). What is deleted later stays in it; the reader looks
-//!   whether each item is still there (rule 116). The last finished result wins: in one TMOP never one of an earlier
-//!   scan, between two TMOPs the last write. It is one JSON document with a format name, a format
-//!   [`VERSION`] of its own, the time the scan finished, what the scan covered and how many folders
-//!   it could not read. A file of a newer version is left alone.
+//! - It is a plain snapshot: what the Candidates view last worked out for one scan. The app writes it when
+//!   the view has worked out the candidates of a finished scan, which it does again for the same scan
+//!   after TMOP deleted something, and when a comparison of that scan ended; at no other time
+//!   ([`Recorder`]). The reader looks whether each item is still there (rule 116). The last finished
+//!   result wins: in one TMOP never one of an earlier scan, between two TMOPs the last write. It is one
+//!   JSON document with a format name, a format [`VERSION`] of its own, the time the scan finished, what
+//!   the scan covered and how many folders it could not read. A file of a newer version is left alone.
 //! - It is written beside its place and then renamed ([`write`]), so a reader finds the old file
 //!   or the new one, never half of one.
 //! - It is bounded: of each category and level at most the [`ROWS_PER_LEVEL`] largest items, so at
@@ -248,6 +248,9 @@ impl Saved {
                     reason: c.reason.clone(),
                     kept: c.kept.as_ref().map(|k| k.to_string_lossy().into_owned()),
                 })
+                // Two names that differ only in what is no Unicode are the same text here, and a reader
+                // could not tell them apart: such an item is not in the file.
+                .filter(|r| r.kept.as_ref() != Some(&r.path))
                 .collect();
             let total = |level: Level| {
                 let of = rows.iter().filter(|r| r.level == level);
@@ -481,6 +484,13 @@ struct Memory {
 
 type Act = Arc<dyn Fn(Job) + Send + Sync>;
 
+/// Runs a writer on a thread of its own; whether it could be started.
+type Start = fn(Box<dyn FnOnce() + Send>) -> bool;
+
+fn on_a_thread(writer: Box<dyn FnOnce() + Send>) -> bool {
+    std::thread::Builder::new().name("tmop-candidates-file".into()).spawn(writer).is_ok()
+}
+
 /// Writes what the Candidates view worked out. Its methods only note the result and leave the rest to
 /// one writer thread, which holds no lock while it works: a slow data folder holds nothing up, and a
 /// newer result takes the place of one that waits.
@@ -488,6 +498,7 @@ type Act = Arc<dyn Fn(Job) + Send + Sync>;
 pub struct Recorder {
     /// Does a job; `None`: nothing is written.
     act: Option<Act>,
+    start: Start,
     memory: Arc<Mutex<Memory>>,
 }
 
@@ -499,7 +510,7 @@ fn places(test: bool) -> Option<(PathBuf, PathBuf)> {
 impl Default for Recorder {
     /// The one of the app; in tests of the library one that writes nothing.
     fn default() -> Recorder {
-        places(cfg!(test)).map_or(Recorder { act: None, memory: Arc::default() }, |(list, settings)| Recorder::new(list, settings))
+        places(cfg!(test)).map_or(Recorder { act: None, start: on_a_thread, memory: Arc::default() }, |(list, settings)| Recorder::new(list, settings))
     }
 }
 
@@ -514,14 +525,14 @@ impl Recorder {
     }
 
     fn with(act: impl Fn(Job) + Send + Sync + 'static) -> Recorder {
-        Recorder { act: Some(Arc::new(act)), memory: Arc::default() }
+        Recorder { act: Some(Arc::new(act)), start: on_a_thread, memory: Arc::default() }
     }
 
     /// The groups of a finished scan, unless those of a later one are known. Worked out again for the
     /// same scan, its comparison stays.
     pub fn groups(&self, scan: Scan, groups: &[Group]) {
         let new: Groups = Arc::new((scan, groups.to_vec()));
-        // Dropped after the lock: it can be large.
+        // What goes, the old or a refused new one, is dropped after the lock: it can be large.
         let mut old = None;
         self.note(|m| {
             let gen = new.0.gen;
@@ -529,7 +540,7 @@ impl Recorder {
                 return None;
             }
             old = m.last.replace(new.clone());
-            Some(Job::Write(new, m.compared.as_ref().filter(|(g, _)| *g == gen).map(|(_, c)| c.clone())))
+            Some(Job::Write(new.clone(), m.compared.as_ref().filter(|(g, _)| *g == gen).map(|(_, c)| c.clone())))
         });
     }
 
@@ -542,7 +553,7 @@ impl Recorder {
                 return None;
             }
             old = m.compared.replace((gen, how.clone()));
-            m.last.as_ref().filter(|l| l.0.gen == gen).map(|l| Job::Write(l.clone(), Some(how)))
+            m.last.as_ref().filter(|l| l.0.gen == gen).map(|l| Job::Write(l.clone(), Some(how.clone())))
         });
     }
 
@@ -552,21 +563,19 @@ impl Recorder {
         self.note(|m| m.waiting.is_none().then_some(Job::Tidy));
     }
 
-    /// Notes something, and hands the writer the job that comes of it.
+    /// Notes something, and starts a writer when a job waits and there is none.
     fn note(&self, what: impl FnOnce(&mut Memory) -> Option<Job>) {
         let Some(act) = self.act.clone() else { return };
         let mut m = locked(&self.memory);
-        let Some(job) = what(&mut m) else { return };
-        let replaced = m.waiting.replace(job);
-        let start = !std::mem::replace(&mut m.writing, true);
+        let replaced = what(&mut m).and_then(|job| m.waiting.replace(job));
+        let start = m.waiting.is_some() && !m.writing;
+        m.writing |= start;
         drop(m);
         drop(replaced);
-        if start {
-            let memory = self.memory.clone();
-            if std::thread::Builder::new().name("tmop-candidates-file".into()).spawn(move || work(&memory, &act)).is_err() {
-                // What waits is done with the next one.
-                locked(&self.memory).writing = false;
-            }
+        let memory = self.memory.clone();
+        if start && !(self.start)(Box::new(move || work(&memory, &act))) {
+            // What waits is done when the next thing is noted.
+            locked(&self.memory).writing = false;
         }
     }
 
@@ -618,7 +627,9 @@ pub(crate) mod tests {
     pub(crate) fn group(kind: GroupKind, mut items: Vec<Candidate>) -> Group {
         for c in &mut items {
             c.is_dir = kind == GroupKind::Leftovers;
-            c.kept = (kind == GroupKind::Duplicates).then(|| Path::new("kept").join(&c.path));
+            // Joining a whole path gives that path again.
+            let other = if c.path.has_root() { c.path.with_extension("kept") } else { Path::new("kept").join(&c.path) };
+            c.kept = (kind == GroupKind::Duplicates).then_some(other);
         }
         Group { bytes: items.iter().map(|c| c.size).sum(), items, ..Group::new(kind, GroupState::Ready) }
     }
@@ -785,6 +796,21 @@ pub(crate) mod tests {
         let mut s = saved();
         s.categories[2].totals[0] = Total { level: safe, count: 1, bytes: 5, rows: 0 };
         assert!(!s.holds());
+        // Rows that are not the largest first; the totals still fit.
+        let mut s = saved();
+        s.rows.reverse();
+        assert!(saved().holds() && !s.holds());
+        // One row more of a level than TMOP lists.
+        let mut s = Saved::new(&scan(1), &[group(LargeUntouched, (0..201).map(|n| cand(&format!("d/{n}"), 5, check)).collect())], None);
+        assert!(s.holds());
+        s.rows.push(Row { path: "d/more".into(), ..s.rows[0].clone() });
+        s.categories[2].totals[1].rows = 201;
+        assert!(!s.holds());
+        // A duplicate that is its own kept copy.
+        let mut s = Saved::new(&scan(1), &[], Some(&dup(&["d/x"])));
+        assert!(s.holds());
+        s.rows[0].kept = Some("d/x".into());
+        assert!(!s.holds());
     }
 
     #[test]
@@ -869,7 +895,7 @@ pub(crate) mod tests {
         assert_eq!(p.now().scan_finished, T0 - 60);
         assert!(p.others().is_empty(), "nothing else is left in the folder: {:?}", p.others());
         // Without a place nothing is written.
-        let off = Recorder { act: None, memory: Arc::default() };
+        let off = Recorder { act: None, start: on_a_thread, memory: Arc::default() };
         off.groups(scan(1), &some_groups());
         off.settle();
     }
@@ -1017,6 +1043,56 @@ pub(crate) mod tests {
         odd.tidy();
         odd.settle();
         assert_eq!(done.try_iter().collect::<Vec<_>>(), ["1 false", "tidy"]);
+    }
+
+    /// No thread could be started: what waits is done with the next thing, and off still deletes.
+    #[test]
+    fn a_writer_that_did_not_start_is_started_later() {
+        let p = Place::new();
+        let mut rec = p.tmop();
+        rec.start = |_| false;
+        std::fs::write(&p.list, "x").unwrap();
+        rec.groups(scan(1), &some_groups());
+        rec.settle();
+        assert_eq!(std::fs::read_to_string(&p.list).unwrap(), "x");
+        p.switch(false);
+        rec.start = on_a_thread;
+        rec.tidy();
+        rec.settle();
+        assert!(!p.list.exists());
+    }
+
+    /// Two names that differ only in what is no Unicode: the rest of the comparison is written.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn names_that_become_the_same_text_do_not_stop_the_rest() {
+        #[cfg(windows)]
+        let odd = |n: u8| -> PathBuf { PathBuf::from(<std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0xD800 + u16::from(n)])) };
+        #[cfg(unix)]
+        let odd = |n: u8| -> PathBuf { PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(vec![0xF0 + n])) };
+        let p = Place::new();
+        let rec = p.tmop();
+        rec.groups(scan(1), &[]);
+        let mut g = group(GroupKind::Duplicates, vec![cand("x", 5, Level::CheckFirst), cand("y", 4, Level::CheckFirst)]);
+        (g.items[1].path, g.items[1].kept) = (odd(1), Some(odd(2)));
+        rec.compared(1, Compared::Done(g));
+        rec.settle();
+        assert_eq!((p.paths(), p.now().categories[3].totals[1].count), (vec!["x".to_string()], 1));
+    }
+
+    /// A temporary file that is there and cannot be removed is not written into.
+    #[cfg(windows)]
+    #[test]
+    fn a_temporary_file_of_someone_else_is_left_as_it_is() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new("saved");
+        let tmp = temp_of(&dir.join("f"), std::process::id());
+        std::fs::write(&tmp, "x").unwrap();
+        // Others may read and write it, not delete it.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(3).open(&tmp).unwrap();
+        assert!(write(&dir.join("f"), saved()).is_err());
+        assert_eq!(std::fs::read_to_string(&tmp).unwrap(), "x");
+        drop(held);
     }
 
     /// The file name as this system splits the path (a `\` is part of a name on Linux and macOS).

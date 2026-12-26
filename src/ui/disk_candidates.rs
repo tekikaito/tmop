@@ -41,6 +41,16 @@ pub enum DupOutcome {
     Failed(String),
 }
 
+impl DupOutcome {
+    fn for_the_file(&self) -> Compared {
+        match self {
+            DupOutcome::Done { group, .. } => Compared::Done(group.clone()),
+            DupOutcome::Cancelled => Compared::Cancelled,
+            DupOutcome::Failed(why) => Compared::Failed(why.clone()),
+        }
+    }
+}
+
 #[derive(Default)]
 struct DupShared {
     running: bool,
@@ -136,11 +146,7 @@ impl DupRun {
                 })
             }));
             let outcome = run.unwrap_or_else(|_| DupOutcome::Failed("the duplicate search stopped unexpectedly".into()));
-            let compared = match &outcome {
-                DupOutcome::Done { group, .. } => Compared::Done(group.clone()),
-                DupOutcome::Cancelled => Compared::Cancelled,
-                DupOutcome::Failed(why) => Compared::Failed(why.clone()),
-            };
+            let compared = outcome.for_the_file();
             if let Ok(mut g) = shared.lock() {
                 g.running = false;
                 g.outcome = Some(outcome);
@@ -774,7 +780,16 @@ mod tests {
         assert_eq!((run.view(), run.gen), (DupView::NotStarted, None));
     }
 
-    /// What the view writes for `TMOP --mcp`: the groups and the duplicates, and nothing after a removal.
+    #[test]
+    fn how_a_comparison_ended_is_told_as_it_was() {
+        assert_eq!(DupOutcome::Cancelled.for_the_file(), Compared::Cancelled);
+        assert_eq!(DupOutcome::Failed("why".into()).for_the_file(), Compared::Failed("why".into()));
+        let group = group(GroupKind::Duplicates, vec![cand("a", 1, Level::CheckFirst)]);
+        assert_eq!(DupOutcome::Done { sets: vec![], group: group.clone() }.for_the_file(), Compared::Done(group));
+    }
+
+    /// What the view writes for `TMOP --mcp`: the groups and the duplicates. A removal itself writes
+    /// nothing (the page works the groups out again after one, see `tests/keep_list_frame.rs`).
     #[test]
     fn what_the_view_works_out_goes_to_the_file() {
         use crate::pro::candidates::saved::{read, LastScan, State};
@@ -803,7 +818,7 @@ mod tests {
         std::fs::write(&path, "x").unwrap();
         ui.after_delete(&Report { deleted: vec![Target { path: "a".into(), size: 1, is_dir: false, node: None, file: None }], ..Default::default() });
         ui.recorder.settle();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x", "a removal writes nothing");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x", "the removal itself writes nothing");
     }
 
     /// What the view hands to the delete dialog: a check for every target and the guards of the
