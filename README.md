@@ -113,6 +113,12 @@ recorded are left out (up to N days of lines after N days back); a file dated in
 until that date has passed; and with the date wrongly far ahead for more than ten minutes, the
 older files are deleted.
 
+When the *Candidates* view of *Disk Space* has worked out what could be cleaned up, TMOP keeps that
+list in the file `cleanup-candidates.json` in its data folder: the paths, sizes and reasons of the
+largest candidates (at most 2,400, and at most 4 MiB), the totals, and when the scan finished. The
+next scan you look at there replaces it. It is there for `TMOP --mcp` (see
+[Let your own assistant read TMOP](#let-your-own-assistant-read-tmop)) and is never sent anywhere by
+TMOP. You can delete it at any time.
 
 ## Get TMOP
 
@@ -322,7 +328,7 @@ table shows what differs. Where a system can't provide something, TMOP hides it,
 | | Windows | Linux | macOS |
 |---|---|---|---|
 | Settings and palettes | `%LOCALAPPDATA%\TMOP` | `~/.config/tmop` (`$XDG_CONFIG_HOME`) | `~/Library/Application Support/TMOP` |
-| Recordings, benchmarks, logs | `%LOCALAPPDATA%\TMOP` | `~/.local/share/tmop` (`$XDG_DATA_HOME`) | `~/Library/Application Support/TMOP` |
+| Recordings, benchmarks, logs, the candidates of the last scan | `%LOCALAPPDATA%\TMOP` | `~/.local/share/tmop` (`$XDG_DATA_HOME`) | `~/Library/Application Support/TMOP` |
 | Your skins | `%LOCALAPPDATA%\TMOP\Skins` | `~/.local/share/tmop/skins` | `~/Library/Application Support/TMOP/Skins` |
 | Installed by the install command | `%LOCALAPPDATA%\Programs\TMOP` | `~/.local/bin/tmop`, `~/.local/share/applications/tmop.desktop`, icons in `~/.local/share/icons/hicolor` | `~/Applications/TMOP.app` |
 
@@ -402,14 +408,14 @@ servers:
   `--privacy=paths`
 
 Many assistants keep that list in a JSON file with entries like the one below. The name of the file
-and of its fields differ, so look in your assistant's own help. This has not been tried with a
-particular assistant yet.
+and of its fields differ, so look in your assistant's own help. The first four tools below were tried
+with Claude Code on Windows; no other assistant has been tried yet.
 
 ```json
 { "tmop": { "command": "C:\\Path\\To\\TMOP.exe", "args": ["--mcp", "--privacy=names"] } }
 ```
 
-The assistant gets four tools. Each only reads:
+The assistant gets six tools. Each only reads:
 
 | Tool | What it gives |
 |---|---|
@@ -417,6 +423,8 @@ The assistant gets four tools. Each only reads:
 | `list_findings` | the recorded problems of the [*Findings*](#findings-problems-your-pc-recorded) page for a time range, how devices and drives are now, and for each source whether it could be read (Windows only for now) |
 | `get_history` | TMOP's [history](#privacy) for a time range, one row per minute or several minutes combined |
 | `get_busiest_processes` | the busiest programs around a point in time, from the history |
+| `get_cleanup_candidates` | what *Disk Space → Candidates* suggested for the last scan you looked at there, with the time of that scan and the totals per category and safety level |
+| `get_drives_and_devices` | every drive with what it reports about its health, and the devices with a problem code, as they are now (Windows only for now) |
 
 You choose what the tools show when you start the server. The assistant cannot change it:
 
@@ -425,6 +433,20 @@ You choose what the tools show when you start the server. The assistant cannot c
 | `numbers` | measurements, times and counts; no name of any kind |
 | `names` (default) | adds the names of programs, services, devices and drives; paths are left out |
 | `paths` | adds paths. The profile folders of other people on this computer are replaced only in findings: elsewhere, such as in the path of a program they run, their names can show |
+
+For the two newest tools that means:
+
+| `--privacy=` | `get_cleanup_candidates` | `get_drives_and_devices` |
+|---|---|---|
+| `numbers` | totals, the time of the scan and what was not read; no list | health and problem codes, no model or device name |
+| `names` | adds the list: category, safety level, reason, size and age. A leftover folder of a program and a setup file show their own name, never the folder they are in. Of your own files (large files, duplicates, archives, disk images, anything marked *Your decision*) only the file extension shows | adds models, device names and classes |
+| `paths` | adds full paths and the full reasons | the same as *names* |
+
+Serial numbers are not given by these two at any level.
+
+The candidates come from the last scan made in TMOP's window: open *Disk Space*, scan, and look at
+*Candidates*. The server never scans a disk, so files can have changed since; the answer says how old
+the scan is. They are suggestions, and only you can delete them, in TMOP itself.
 
 At *names* and *paths* your user name, profile folder and computer name are replaced, with the same
 limits as in the JSON document (see [Command line](#command-line)): a name joined to other text

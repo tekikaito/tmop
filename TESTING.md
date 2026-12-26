@@ -39,6 +39,7 @@
   | launchd | `TMOP_TEST_REQUIRE_LAUNCHD` | macOS |
   | windows-service | `TMOP_TEST_REQUIRE_WINDOWS_SERVICE` | Windows x86_64 |
   | restart-manager | `TMOP_TEST_REQUIRE_RESTART_MANAGER` | Windows x86_64 |
+  | identity (a readable user and computer name) | `TMOP_TEST_REQUIRE_IDENTITY` | nowhere; a skip shows in the log |
 
   The Docker suites skip on Windows and macOS: the Windows runner's engine runs Windows
   containers and the macOS runner has none.
@@ -891,7 +892,8 @@ ignores it keeps `serve` waiting, so `--mcp` ends the process after the grace ti
 The tools take their data through the small trait `Data`. The tests implement it with made-up data
 (a user, a computer, programs and folders that do not exist); `live.rs` implements it for the PC with
 calls and no decision. Rules 109-113 are written out at the top of `src/tools/mod.rs`, rule 114 at
-the top of `src/mcp/start.rs`.
+the top of `src/mcp/start.rs`, rule 115 at the top of `src/pro/candidates/saved.rs`, rules 116 and 117
+at the top of `src/tools/cleanup.rs` and rule 118 at the top of `src/tools/hardware.rs`.
 
 - **Rule 109, one privacy level**, fixed when the process starts. No tool has an argument for it; one
   passed all the same is refused by the schema, and changes nothing even past the schema. Every
@@ -914,6 +916,15 @@ the top of `src/mcp/start.rs`.
   | Finding: any other data, name and value | left out and counted | replaced; a value with a path is withheld, a name with a path is left out with its value and counted | replaced |
   | Source: the reason it was not read, in words from TMOP's own list | yes | yes | yes |
   | Source: any other reason | withheld | replaced, a path in it is `<path>` | replaced |
+  | Candidates: totals per category and safety level, time and age of the scan, folders not read | yes | yes | yes |
+  | Candidates: why a category was not worked out, what was left out | TMOP's own words, else withheld | replaced, a path in it is `<path>` | replaced |
+  | Candidates: the list (category, safety level, TMOP's fixed reason, size, age) | withheld | yes | yes |
+  | Candidates: the name of a leftover folder or a setup file that is not *Your decision* | withheld | replaced, the last part of the path only; withheld when it still is a path | replaced |
+  | Candidates: the name of anything else (large files, duplicates, archives, disk images, personal files) | withheld | withheld; only the extension, 1 to 8 letters and digits | replaced |
+  | Candidates: the path, the scanned folder, the reason in full | withheld | withheld | replaced |
+  | Drives and devices: disk number, kind, health, problem codes and their meaning | yes | yes | yes |
+  | Drives and devices: model, device name, class | withheld | replaced; a device name or class that is a path is withheld | replaced |
+  | Drives: serial number, firmware; devices: instance id | never read | never read | never read |
 
   "Replaced" is rule 81 (user name, profile folder, computer name, serials), for findings after
   rule 59 (also other people's profile folders). Their limits hold here too. `\Device\HarddiskVolume3`
@@ -931,16 +942,18 @@ the top of `src/mcp/start.rs`.
 - **Rule 112, limits.** Findings: 50 by default, at most 200, with at most 24 data values each. History
   rows: 200, at most 500, the newest kept. Processes: 10 per list, at most 20. A list takes at most
   200,000 bytes of JSON. `total`, `shown`, `cut` and a `note` ("showing the newest 200 of 1,912
-  rows; ...") say what is missing; when not even the first item fits, the note says that. Of the
+  rows; ...") say what is missing. Candidates: 50 by default, at most 200, the largest first. Drives: at
+  most 100, devices: at most 200 lines, with 100,000 bytes for each of the two lists; when not even the first item fits, the note says that. Of the
   history at most 64 MB of day files are read (the most TMOP keeps; 91 usual days take about 27 MB), the
   newest first, and the files left out are counted as not read; the read stops between two files when
   the call is cancelled. A combined row shows at most 32 disks and counts the rest. A whole result over 400,000 bytes is a tool error. Tested with
   the longest names of the characters that take the most room.
 - **Rule 113, not read is not empty.** A source of findings says "read", "read in part", "not readable" or
   "not available on this system", with the reason, and whether it covers the range. Without any
-  source read the list is "not readable". `conclusion` never says "no problems".
+  source read the list is "not readable". `conclusion` never says "no problems", and when
+  every problem found is below `min_severity` it begins with that and how many there are.
   - How something is now (devices, drive health) is never filtered by the time range: it is the list
-    `as_it_is_now` with the time of the read. "Nothing was found" is said only when both lists are empty.
+    `as_it_is_now` with the time of the read, which comes before the other list so it is not overlooked. "Nothing was found" is said only when both lists are empty.
   - Recorded events dated after the end of the range are counted (`after_range`) and the conclusion says
     so. A range without an end, or with one at most 5 minutes before the PC's clock, is meant to reach up
     to now: events dated after the clock (it was wrong and set back) are kept there and marked
@@ -960,12 +973,34 @@ the top of `src/mcp/start.rs`.
   input. It writes no file and starts no program, with two exceptions: on macOS at `names` and `paths`
   it runs `scutil --get ComputerName` once, and on Linux without a usable home folder looking up TMOP's
   folder creates an empty one in the temp folder.
+- **Rule 115, the file of the last scan.** The app writes `cleanup-candidates.json` into its data folder
+  when the Candidates view has worked out a finished scan, when the duplicates were compared, and
+  when it removed something. The file has a format version of its own (1), the time the scan finished, the
+  scanned folder and how many folders were not read. It is written beside its place and renamed. Of
+  each category and safety level it keeps the 200 largest items (at most 2,400 rows) and at most
+  4 MiB, with fewer rows of each when long names need more; the totals are always those of all items.
+  The decoder is pure: too large, damaged, cut short, a newer version, totals that do not fit the rows,
+  or a safety level the rules cannot give (*Safe to remove* for anything but a setup file, or with a
+  warning of the delete check) make the whole file "not readable". Only a missing file is "no scan".
+  Tested with every shorter length of a file, with single changes, and with generated bytes in
+  `pro::candidates::props`. Known limits: the few records an administrator scan cannot decode are not
+  in the file either (rule 73), and a file changed by hand into another valid one is believed.
+- **Rule 116, candidates are from the past and no permission.** The result has the time of the scan in
+  UTC and its age, says that files can have changed, and repeats that only the person can delete, in
+  TMOP itself. Each item keeps its level; one the delete check warns about says so, and one it blocks is
+  only counted. "No scan" and "not readable" have `null` for the list and the totals, never 0.
+- **Rule 117, whose name it is.** The rows of the table above for candidates. What is not clearly a
+  program's counts as a person's own file.
+- **Rule 118, drives and devices.** Every drive is listed, also a healthy one and one whose health was
+  not read, with its own reason; a list Windows did not give or ended early says so. The read has the
+  time limit of the Findings page and shares its guard, so a drive that hangs is not asked twice.
 
 `tests/mcp.rs` starts the built program with folders of its own, calls every tool, checks that every
 line on standard output is JSON-RPC, that each level is the one in force, that the off marker and a
 damaged settings file are said, and that no file in the data folder was added, removed or
-written. Where the user name or the computer name cannot be read, the tests that need names say
-"SKIPPED" and pass. No real MCP client has been tried yet.
+written. Where the user name or the computer name cannot be read, the tests that need names skip with a
+`skipped` line in the log (group `identity`). The first four tools were tried once with a real client
+(Claude Code on Windows); the two of rules 115 to 118 have not been.
 
 ```sh
 cargo test --locked --lib -- mcp:: tools::
