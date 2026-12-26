@@ -158,12 +158,81 @@ pub fn describe(setting: &str, v: u32) -> String {
     }
 }
 
+/// The CPU limits the active power plan sets for the power source in use (#337). `None` in a field:
+/// the plan sets no such limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanCaps {
+    /// The maximum processor state, when below 100 %.
+    pub max_state_pct: Option<u32>,
+    /// The maximum processor frequency, MHz.
+    pub max_mhz: Option<u32>,
+    pub on_battery: bool,
+}
+
+/// The limits from the plan's values: the maximum state and the maximum frequency, each for the two
+/// kinds of cores Windows knows (the second is there on a CPU with two kinds). The lower of the two
+/// counts; a state of 100 % or more and a frequency of 0 are no limit.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn caps_of(states: [Option<u32>; 2], freqs: [Option<u32>; 2], on_battery: bool) -> PlanCaps {
+    let least = |v: [Option<u32>; 2], is_limit: fn(u32) -> bool| v.into_iter().flatten().filter(|x| is_limit(*x)).min();
+    PlanCaps { max_state_pct: least(states, |p| p < 100), max_mhz: least(freqs, |f| f > 0), on_battery }
+}
+
+/// The active plan's CPU limits; `None` when the plan, its maximum state or the power source in use
+/// cannot be read. Reading only.
+#[cfg(windows)]
+pub fn plan_caps() -> Option<PlanCaps> {
+    use windows::core::GUID;
+    use windows::Win32::System::Power::{PowerReadACValueIndex, PowerReadDCValueIndex};
+    const SUB_PROCESSOR: GUID = GUID::from_u128(0x54533251_82be_4824_96c1_47b60b740d00);
+    // PROCTHROTTLEMAX and PROCTHROTTLEMAX1, PROCFREQMAX and PROCFREQMAX1.
+    const STATES: [GUID; 2] = [GUID::from_u128(0xbc5038f7_23e0_4960_96da_33abaf5935ec), GUID::from_u128(0xbc5038f7_23e0_4960_96da_33abaf5935ed)];
+    const FREQS: [GUID; 2] = [GUID::from_u128(0x75b0ae3f_bce0_45a7_8c89_c9611c25e100), GUID::from_u128(0x75b0ae3f_bce0_45a7_8c89_c9611c25e101)];
+    let mains = windecode::decode_power_status(&power_status_bytes()?)?.0?;
+    let plan = active_scheme()?;
+    let value = |setting: &GUID| {
+        let mut v = 0u32;
+        // SAFETY: plain reads into a u32 output.
+        let ok = unsafe {
+            if mains {
+                PowerReadACValueIndex(None, Some(&plan), Some(&SUB_PROCESSOR), Some(setting), &mut v).0 == 0
+            } else {
+                PowerReadDCValueIndex(None, Some(&plan), Some(&SUB_PROCESSOR), Some(setting), &mut v) == 0
+            }
+        };
+        ok.then_some(v)
+    };
+    let states = STATES.each_ref().map(value);
+    states[0]?;
+    Some(caps_of(states, FREQS.each_ref().map(value), !mains))
+}
+
+#[cfg(not(windows))]
+pub fn plan_caps() -> Option<PlanCaps> {
+    None
+}
+
+/// The active power scheme's id.
+#[cfg(windows)]
+fn active_scheme() -> Option<windows::core::GUID> {
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    let mut p: *mut windows::core::GUID = std::ptr::null_mut();
+    // SAFETY: PowerGetActiveScheme allocates a GUID that we free with LocalFree.
+    unsafe {
+        if windows::Win32::System::Power::PowerGetActiveScheme(None, &mut p).0 != 0 || p.is_null() {
+            return None;
+        }
+        let g = *p;
+        let _ = LocalFree(Some(HLOCAL(p as *mut _)));
+        Some(g)
+    }
+}
+
 #[cfg(windows)]
 pub fn read() -> Result<PowerInfo, String> {
     use windows::core::GUID;
-    use windows::Win32::Foundation::{LocalFree, HLOCAL};
     use windows::Win32::System::Power::{
-        PowerEnumerate, PowerGetActiveScheme, PowerReadACValueIndex, PowerReadDCValueIndex, PowerReadFriendlyName, ACCESS_SCHEME,
+        PowerEnumerate, PowerReadACValueIndex, PowerReadDCValueIndex, PowerReadFriendlyName, ACCESS_SCHEME,
     };
 
     const SUB_PROCESSOR: GUID = GUID::from_u128(0x54533251_82be_4824_96c1_47b60b740d00);
@@ -199,17 +268,7 @@ pub fn read() -> Result<PowerInfo, String> {
     }
 
     let mut info = PowerInfo { note: DEFAULT_NOTE.into(), ..Default::default() };
-    // SAFETY: PowerGetActiveScheme allocates a GUID that we free with LocalFree.
-    let active: Option<GUID> = unsafe {
-        let mut p: *mut GUID = std::ptr::null_mut();
-        if PowerGetActiveScheme(None, &mut p).0 == 0 && !p.is_null() {
-            let g = *p;
-            let _ = LocalFree(Some(HLOCAL(p as *mut _)));
-            Some(g)
-        } else {
-            None
-        }
-    };
+    let active = active_scheme();
     if let Some(g) = active {
         info.scheme_guid = guid_text(&g);
         info.scheme_name = friendly(&g);
@@ -351,6 +410,25 @@ pub fn source() -> Source {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_limits_are_the_lower_of_the_two_and_only_real_ones() {
+        assert_eq!(caps_of([Some(100), Some(100)], [Some(0), Some(0)], false), PlanCaps::default());
+        assert_eq!(caps_of([Some(99), None], [Some(0), None], true), PlanCaps { max_state_pct: Some(99), max_mhz: None, on_battery: true });
+        assert_eq!(caps_of([Some(100), Some(60)], [Some(2400), Some(1800)], false), PlanCaps { max_state_pct: Some(60), max_mhz: Some(1800), on_battery: false });
+        assert_eq!(caps_of([None, None], [None, None], false), PlanCaps::default());
+    }
+
+    /// The real plan answers; only its limits are looked at, nothing is changed.
+    #[cfg(windows)]
+    #[test]
+    fn the_live_plan_gives_only_real_limits() {
+        // None where Windows does not say what powers the machine (some virtual machines).
+        println!("plan read: {}", plan_caps().is_some());
+        if let Some(c) = plan_caps() {
+            assert!(c.max_state_pct.is_none_or(|p| p < 100) && c.max_mhz.is_none_or(|f| f > 0));
+        }
+    }
 
     #[test]
     fn descriptions() {

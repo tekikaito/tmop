@@ -104,14 +104,24 @@ pub fn subtitle(v: View<'_>, offset: i64) -> String {
     }
 }
 
+/// What a source looks at, in its line: devices, samples, drives, else records.
+fn noun(s: &SourceStatus) -> (&'static str, &'static str) {
+    match s.source {
+        crate::findings::devices::SOURCE => ("device", "devices"),
+        crate::findings::cpulimit::SOURCE => ("sample", "samples"),
+        crate::findings::drives::SOURCE => ("drive", "drives"),
+        _ => ("record", "records"),
+    }
+}
+
 /// One line per source: its name and state, how many records it looked at, how many it could not
 /// decode and whether it stopped at its limit; and the tone of that line.
 pub fn source_line(s: &SourceStatus) -> (String, Tone) {
     match &s.state {
         SourceState::Readable => {
-            let mut t = format!("{}: read {}", s.source.name, counted(u64::from(s.examined), "record", "records"));
+            let mut t = format!("{}: read {}", s.source.name, counted(u64::from(s.examined), noun(s).0, noun(s).1));
             if s.skipped > 0 {
-                t.push_str(&format!(", {} could not be decoded", s.skipped));
+                t.push_str(&format!(", {} could not be {}", s.skipped, if noun(s).1 == "records" { "decoded" } else { "read" }));
             }
             if s.capped {
                 t.push_str(" (stopped at the limit, older records were not read)");
@@ -214,7 +224,7 @@ pub fn summary_link(v: View<'_>) -> String {
 
 /// The tooltip of the Summary link: what the findings are, and when they were read.
 pub fn link_tooltip(v: View<'_>, offset: i64) -> String {
-    let what = if v.available { "Problems Windows recorded: disk and file system errors, crashes, unexpected shutdowns" } else { "Problems the system recorded: not available on this system yet" };
+    let what = if v.available { "Problems Windows recorded (disk and file system errors, crashes, unexpected shutdowns), devices with a problem, a CPU held below its limit and drive health" } else { "Problems the system recorded: not available on this system yet" };
     match v.report {
         Some(r) if v.available && !v.loading => format!("{what}\nRead at {}", clock(r.read_at, offset)),
         _ => what.into(),
@@ -385,7 +395,7 @@ mod tests {
                 let src = if i == 0 { SRC } else { SRC2 };
                 let mut r = SourceReport::without(src, s.clone(), 7);
                 if i == 0 {
-                    r.observations = (0..n).map(|k| Observation { rule: &RULE, subject: format!("d{k}"), time: T, data: vec![], severity: None, forgeable: false }).collect();
+                    r.observations = (0..n).map(|k| Observation { rule: &RULE, subject: format!("d{k}"), time: T, data: vec![], detail: None, severity: None, forgeable: false }).collect();
                 }
                 r
             })
@@ -439,6 +449,15 @@ mod tests {
         assert_eq!(source_line(&status(SourceState::Readable, 5000, 0, true)), ("Test log: read 5000 records (stopped at the limit, older records were not read) \u{b7} read in part".into(), Tone::Warn));
         assert_eq!(source_line(&status(SourceState::NotReadable("access denied".into()), 0, 0, false)), ("Test log: not readable: access denied".into(), Tone::Warn));
         assert_eq!(source_line(&status(SourceState::NotAvailable, 0, 0, false)), ("Test log: not available on this system yet".into(), Tone::Muted));
+    }
+
+    #[test]
+    fn each_source_counts_what_it_looks_at() {
+        use crate::findings::{cpulimit, devices, drives};
+        let line = |source, stopped: Option<&str>, skipped| source_line(&SourceStatus { source, stopped: stopped.map(str::to_string), ..status(SourceState::Readable, 2, skipped, false) }).0;
+        assert_eq!(line(devices::SOURCE, None, 1), "Devices (Device Manager): read 2 devices, 1 could not be read \u{b7} read in part");
+        assert_eq!(line(cpulimit::SOURCE, None, 0), "CPU clock under load (while TMOP runs): read 2 samples");
+        assert_eq!(line(drives::SOURCE, Some("Disk 1: needs administrator rights"), 0), "Drive health: read 2 drives \u{b7} read in part: Disk 1: needs administrator rights");
     }
 
     #[test]
@@ -541,7 +560,7 @@ mod tests {
     #[test]
     fn the_link_tooltip_says_when_it_was_read() {
         let ok = report(&[SourceState::Readable], 0);
-        assert_eq!(link_tooltip(v(Some(&ok)), 0), "Problems Windows recorded: disk and file system errors, crashes, unexpected shutdowns\nRead at 24 Dec 18:02");
+        assert_eq!(link_tooltip(v(Some(&ok)), 0), "Problems Windows recorded (disk and file system errors, crashes, unexpected shutdowns), devices with a problem, a CPU held below its limit and drive health\nRead at 24 Dec 18:02");
         assert!(!link_tooltip(v(None), 0).contains("Read at"));
     }
 

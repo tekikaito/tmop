@@ -15,7 +15,7 @@
 //! - What no pattern can find (a profile moved to `D:\Profiles\name`, the name outside a path) the
 //!   caller passes in from the system ([`Known`]): the profile folder is replaced wherever it
 //!   occurs; the user name and the profile folder's own name (they can differ) wherever they stand
-//!   as a whole word (not inside a longer word).
+//!   as a whole word (not inside a longer word). The computer's name is replaced the same way.
 //! - Spellings compare equal ([`units`]) whatever their case (Unicode case folding), slash or
 //!   number of slashes, when a letter with an accent is written as one character or as letter and
 //!   accent, when URL-encoded once ("%5CUsers%5Cname"), and with invisible characters in between.
@@ -37,6 +37,9 @@ pub const PLACEHOLDER: &str = "<user folder>";
 /// What the user name is replaced with.
 pub const USER_PLACEHOLDER: &str = "<user>";
 
+/// What the computer's name is replaced with.
+pub const COMPUTER_PLACEHOLDER: &str = "<computer>";
+
 /// Folder names under `Users` that belong to no one user.
 const SHARED: [&str; 5] = ["public", "default", "default user", "all users", "shared"];
 
@@ -50,16 +53,20 @@ pub struct Known {
     pub user_name: Option<String>,
     /// The profile folder ("C:\Users\alex", "D:\Profiles\alex", "/home/alex").
     pub profile: Option<String>,
+    /// The computer's name, which a device or a share can carry ("Printer on DESK-1").
+    pub computer: Option<String>,
 }
 
 impl Known {
-    /// From the environment: `USERNAME` and `USERPROFILE` on Windows, `USER` and `HOME` elsewhere.
+    /// From the environment: `USERNAME` and `USERPROFILE` on Windows, `USER` and `HOME` elsewhere;
+    /// the computer's name from the system.
     pub fn from_system() -> Self {
         let var = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let computer = crate::platform::hostname().map(|v| v.trim().to_string());
         if cfg!(windows) {
-            Known { user_name: var("USERNAME"), profile: var("USERPROFILE") }
+            Known { user_name: var("USERNAME"), profile: var("USERPROFILE"), computer }
         } else {
-            Known { user_name: var("USER"), profile: var("HOME") }
+            Known { user_name: var("USER"), profile: var("HOME"), computer }
         }
     }
 }
@@ -80,7 +87,7 @@ pub fn user_folders<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<String>
 
 /// `text` with every occurrence of each of `folders` replaced by [`PLACEHOLDER`].
 pub fn redact(text: &str, folders: &[String]) -> String {
-    replace_all(text, folders.iter().map(String::as_str).collect(), Vec::new())
+    replace_all(text, folders.iter().map(String::as_str).collect(), Vec::new(), Vec::new())
 }
 
 /// `text` with the folders, the known profile and the known names replaced (rule 59).
@@ -90,7 +97,8 @@ pub fn redact_with(text: &str, folders: &[String], known: &Known) -> String {
     let all = folders.iter().chain(&found).map(String::as_str).chain(profile).collect();
     let profile_name = profile.and_then(|p| p.rsplit_once(['\\', '/'])).map(|(_, n)| n);
     let names = [known.user_name.as_deref(), profile_name].into_iter().flatten().map(str::trim).collect();
-    replace_all(text, all, names)
+    let computer = known.computer.as_deref().map(str::trim).into_iter().collect();
+    replace_all(text, all, names, computer)
 }
 
 /// A finding's text with its user folders replaced.
@@ -333,12 +341,12 @@ fn folded(s: &str) -> Vec<char> {
 }
 
 /// `text` with the folders replaced by [`PLACEHOLDER`], then the names (as whole words) by
-/// [`USER_PLACEHOLDER`], the longest first. What one replacement took, no other touches, nor a
+/// [`USER_PLACEHOLDER`] and the computer's name by [`COMPUTER_PLACEHOLDER`], the longest first. What one replacement took, no other touches, nor a
 /// placeholder that is already there, so none is ever put inside another.
-fn replace_all(text: &str, folders: Vec<&str>, names: Vec<&str>) -> String {
+fn replace_all(text: &str, folders: Vec<&str>, names: Vec<&str>, computer: Vec<&str>) -> String {
     let t = units(text);
     let mut taken: Vec<(usize, usize, &str)> = Vec::new();
-    for p in [PLACEHOLDER, USER_PLACEHOLDER] {
+    for p in [PLACEHOLDER, USER_PLACEHOLDER, COMPUTER_PLACEHOLDER] {
         taken.extend(text.match_indices(p).map(|(i, _)| (i, i + p.len(), p)));
     }
     // Which bytes are taken, so the check costs the length of a match and not all matches so far.
@@ -346,7 +354,7 @@ fn replace_all(text: &str, folders: Vec<&str>, names: Vec<&str>) -> String {
     for (from, to, _) in &taken {
         used[*from..*to].fill(true);
     }
-    for (pats, with, whole) in [(folders, PLACEHOLDER, false), (names, USER_PLACEHOLDER, true)] {
+    for (pats, with, whole) in [(folders, PLACEHOLDER, false), (names, USER_PLACEHOLDER, true), (computer, COMPUTER_PLACEHOLDER, true)] {
         let mut pats: Vec<Vec<char>> = pats.iter().map(|p| folded(p)).filter(|p| !p.is_empty()).collect();
         pats.sort_by_key(|p| std::cmp::Reverse(p.len()));
         pats.dedup();
@@ -449,7 +457,7 @@ mod tests {
 
     #[test]
     fn a_known_profile_and_name_are_replaced_where_no_pattern_finds_them() {
-        let known = Known { user_name: Some("alex".into()), profile: Some("D:\\Profiles\\alex".into()) };
+        let known = Known { user_name: Some("alex".into()), profile: Some("D:\\Profiles\\alex".into()), computer: None };
         assert_eq!(redact_with("at D:\\Profiles\\alex\\x.exe", &[], &known), "at <user folder>\\x.exe", "a redirected profile");
         assert_eq!(redact_with("at D:\\\\Profiles\\\\alex\\\\x.exe", &[], &known), "at <user folder>\\\\x.exe", "escaped");
         assert_eq!(redact_with("at d:/profiles/ALEX/x.exe", &[], &known), "at <user folder>/x.exe");
@@ -457,7 +465,16 @@ mod tests {
         assert_eq!(redact_with("Service Alex_1a2b", &[], &known), "Service <user>_1a2b");
         assert_eq!(redact_with("alexander and malex stay", &[], &known), "alexander and malex stay", "only as a whole word");
         assert_eq!(redact_with("C:\\Users\\bo\\x", &[], &Known::default()), "<user folder>\\x", "patterns work without anything known");
-        assert_eq!(redact_with("x", &[], &Known { user_name: Some("  ".into()), profile: Some(String::new()) }), "x");
+        assert_eq!(redact_with("x", &[], &Known { user_name: Some("  ".into()), profile: Some(String::new()), computer: None }), "x");
+    }
+
+    #[test]
+    fn the_computer_name_is_replaced_as_a_whole_word() {
+        let known = Known { user_name: Some("alex".into()), profile: None, computer: Some("DESK-1".into()) };
+        assert_eq!(redact_with("Printer on desk-1 (alex)", &[], &known), "Printer on <computer> (<user>)");
+        assert_eq!(redact_with("DESK-12 stays", &[], &known), "DESK-12 stays");
+        let same = Known { user_name: Some("alex".into()), profile: None, computer: Some("alex".into()) };
+        assert_eq!(redact_with("alex", &[], &same), "<user>");
     }
 
     #[test]
@@ -466,19 +483,19 @@ mod tests {
         assert_eq!(f, vec!["C:\\Users\\Jürgen Öz"]);
         assert_eq!(redact("at C:\\Users\\Jürgen Öz\\AppData", &f), "at <user folder>\\AppData");
         assert_eq!(redact("ééé", &["é".to_string()]), "<user folder><user folder><user folder>");
-        let known = Known { user_name: Some("Jürgen".into()), profile: None };
+        let known = Known { user_name: Some("Jürgen".into()), profile: None, computer: None };
         assert_eq!(redact_with("Jürgen-tool.exe; xJürgen", &[], &known), "<user>-tool.exe; xJürgen");
     }
 
     /// Names compare without case in every alphabet, and with accents written either way.
     #[test]
     fn names_are_found_in_any_case_and_accent_spelling() {
-        let k = |n: &str| Known { user_name: Some(n.into()), profile: None };
+        let k = |n: &str| Known { user_name: Some(n.into()), profile: None, computer: None };
         for (name, text) in [("Özlem", "özlem-tool.exe"), ("özlem", "ÖZLEM-tool.exe"), ("JÜRGEN", "Jürgen-tool.exe"), ("Jürgen", "ju\u{308}rgen-tool.exe"), ("Ju\u{308}rgen", "JÜRGEN-tool.exe"), ("Groß", "GROSS-tool.exe"), ("Νίκος", "ΝΊΚΟΣ-tool.exe"), ("Łukasz", "łukasz-tool.exe"), ("alex", "al\u{200b}ex-tool.exe")] {
             assert_eq!(redact_with(text, &[], &k(name)).to_lowercase(), "<user>-tool.exe", "{name} in {text}");
         }
         assert_eq!(redact_with("jose\u{301}", &[], &k("jose")), "jose\u{301}", "another name is not a whole word");
-        let f = Known { user_name: None, profile: Some("D:\\Profile\\Özlem".into()) };
+        let f = Known { user_name: None, profile: Some("D:\\Profile\\Özlem".into()), computer: None };
         assert_eq!(redact_with("d:/PROFILE/ÖZLEM/x", &[], &f), "<user folder>/x");
         assert_eq!(ACCENTED.chars().count() % 3, 0);
         for t in ACCENTED.chars().collect::<Vec<_>>().chunks(3) {
@@ -489,14 +506,14 @@ mod tests {
     /// The profile folder's name can differ from the account's; both are names.
     #[test]
     fn the_profile_folders_own_name_is_replaced_too() {
-        let known = Known { user_name: Some("Zed Phyr".into()), profile: Some("C:\\Users\\zephyr1".into()) };
+        let known = Known { user_name: Some("Zed Phyr".into()), profile: Some("C:\\Users\\zephyr1".into()), computer: None };
         assert_eq!(redact_with("zephyr1-tool.exe of Zed Phyr in C:\\Users\\zephyr1\\x", &[], &known), "<user>-tool.exe of <user> in <user folder>\\x");
         assert_eq!(redact_with("zephyr12", &[], &known), "zephyr12");
     }
 
     #[test]
     fn placeholders_are_never_nested() {
-        let known = Known { user_name: Some("User".into()), profile: Some("C:\\Users\\folder".into()) };
+        let known = Known { user_name: Some("User".into()), profile: Some("C:\\Users\\folder".into()), computer: None };
         let once = redact_with("the user at C:\\Users\\folder\\x in a folder", &[], &known);
         assert_eq!(once, "the <user> at <user folder>\\x in a <user>");
         assert_eq!(redact_with(&once, &[], &known), once, "redacting twice changes nothing");
@@ -507,7 +524,7 @@ mod tests {
         assert_eq!(user_folders(["C:%5CUsers%5Calex%5Cx"]), vec!["C:\\Users\\alex"]);
         assert_eq!(redact_with("at C:%5CUsers%5Calex%5Cx", &[], &Known::default()), "at <user folder>%5Cx");
         assert_eq!(redact_with("file:///C%3A/Users/alex%20b/x", &[], &Known::default()), "<user folder>/x");
-        let known = Known { user_name: Some("Özlem K".into()), profile: Some("D:\\P\\ok1".into()) };
+        let known = Known { user_name: Some("Özlem K".into()), profile: Some("D:\\P\\ok1".into()), computer: None };
         assert_eq!(redact_with("q=%C3%96zlem%20K&p=d%3a%5cp%5cok1%5cx&n=%5Cok1", &[], &known), "q=<user>&p=<user folder>%5cx&n=%5C<user>");
         assert_eq!(redact_with("100% %zz %C3 %", &[], &known), "100% %zz %C3 %");
     }
@@ -524,7 +541,7 @@ mod tests {
         let _ = user_folders([big.as_str()]);
         let _ = user_folders(["\\users\\\u{0}\\", "/home/\u{0}", "\\Users\\é", "\\Users\\Public\\", "\\Users\\Public\\..", "\\Users\\.\\.\\."]);
         let _ = redact(&big, &["C:\\Users\\".into()]);
-        let _ = redact_with(&big, &[], &Known { user_name: Some("U".into()), profile: Some("C:\\".into()) });
+        let _ = redact_with(&big, &[], &Known { user_name: Some("U".into()), profile: Some("C:\\".into()), computer: None });
     }
 
     static RULE: Rule = Rule { id: "F-test", testing_rule: 59, severity: Severity::Warning, at_next_start: false, describe: |s, _| format!("{s} crashed") };
@@ -532,7 +549,7 @@ mod tests {
 
     #[test]
     fn a_finding_is_redacted_in_text_subject_and_data() {
-        let o = Observation { rule: &RULE, subject: "C:\\Users\\alex\\tool.exe".into(), time: 10, data: vec![("AppPath".into(), "C:\\Users\\alex\\tool.exe".into())], severity: None, forgeable: false };
+        let o = Observation { rule: &RULE, subject: "C:\\Users\\alex\\tool.exe".into(), time: 10, data: vec![("AppPath".into(), "C:\\Users\\alex\\tool.exe".into())], detail: None, severity: None, forgeable: false };
         let f = crate::findings::group(SRC, vec![o]).remove(0);
         assert_eq!(f.user_folders, vec!["C:\\Users\\alex"]);
         assert_eq!(f.text, "C:\\Users\\alex\\tool.exe crashed", "shown on this PC as it is");
@@ -547,7 +564,7 @@ mod tests {
     /// A path that appears only in the data, not in the text or the subject, is found and replaced.
     #[test]
     fn a_path_only_in_the_data_is_redacted() {
-        let o = Observation { rule: &RULE, subject: "tool.exe".into(), time: 10, data: vec![("AppPath".into(), "C:\\Users\\alex\\tool.exe".into()), ("Module".into(), "C:\\\\Users\\\\alex\\\\m.dll".into())], severity: None, forgeable: false };
+        let o = Observation { rule: &RULE, subject: "tool.exe".into(), time: 10, data: vec![("AppPath".into(), "C:\\Users\\alex\\tool.exe".into()), ("Module".into(), "C:\\\\Users\\\\alex\\\\m.dll".into())], detail: None, severity: None, forgeable: false };
         let report = Report::build(vec![SourceReport { source: SRC, state: SourceState::Readable, observations: vec![o], examined: 1, skipped: 0, capped: false, unjudged: 0, stopped: None, days: 7 }], 20);
         assert!(!report.findings[0].text.contains("alex"));
         assert_eq!(report.findings[0].user_folders, vec!["C:\\Users\\alex"], "the escaped spelling is the same folder");
@@ -561,8 +578,8 @@ mod tests {
     /// would keep the name and fail here.
     #[test]
     fn the_redacted_report_holds_the_name_in_no_field() {
-        let known = Known { user_name: Some("alex".into()), profile: Some("D:\\Profiles\\alex".into()) };
-        let o = Observation { rule: &RULE, subject: "alex-tool.exe".into(), time: 10, data: vec![("alex".into(), "D:\\Profiles\\alex\\x".into())], severity: None, forgeable: false };
+        let known = Known { user_name: Some("alex".into()), profile: Some("D:\\Profiles\\alex".into()), computer: None };
+        let o = Observation { rule: &RULE, subject: "alex-tool.exe".into(), time: 10, data: vec![("alex".into(), "D:\\Profiles\\alex\\x".into())], detail: None, severity: None, forgeable: false };
         let report = Report::build(vec![SourceReport { source: SRC, state: SourceState::Readable, observations: vec![o], examined: 1, skipped: 0, capped: false, unjudged: 0, stopped: None, days: 7 }], 20);
         let all = serde_json::to_string(&report.redacted(&known)).unwrap().to_lowercase();
         assert!(!all.contains("alex"), "{all}");

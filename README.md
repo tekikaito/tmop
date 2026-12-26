@@ -331,6 +331,24 @@ TMOP says so in a few fixed ways instead of showing 0:
 
 `TMOP --dump` and exports write `n/a` or an empty cell where the app shows **—**.
 
+## Findings: problems your PC recorded
+
+*Windows only for now; Linux and macOS say "not available on this system yet".* The *Recorded
+problems* link at the top of the *Summary* page opens the *Findings* page. It lists problems from the
+last 7 days in the Windows Event Log, such as disk errors, crashes and unexpected restarts, and what
+three more sources say now. Nothing is sent anywhere, and TMOP needs no administrator rights for it.
+A source that could not be read says so, with the reason.
+
+- **Devices with a problem:** the devices that Device Manager marks, each with its problem code and
+  what the code means. A device you disabled yourself is shown as information.
+- **CPU held below its limit:** TMOP tells you when the CPU was busy (80 % load or more) but ran at
+  less than 80 % of its base clock for a minute or longer. It names the power plan or a frequency
+  limit as the cause only when Windows reports one that fits. Otherwise it says that the cause is not
+  known. TMOP sees only the time while it runs, and a load on only a few cores is not judged.
+- **Drive health:** for NVMe drives, how much of the rated life is used, whether the spare is running
+  out, how often data could not be recovered, and the drive's own warnings. The health of SATA drives
+  needs administrator rights, so TMOP says that it is not readable.
+
 ## Open TMOP instead of Windows Task Manager
 
 *Windows only.* In *Settings*, under *Task Manager*, turn on **Open TMOP instead of Windows Task

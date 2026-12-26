@@ -381,7 +381,7 @@ fn an_app_name_cannot_pass_for_a_system_fault() {
 fn a_lowercased_app_name_is_redacted() {
     let r = Report::build(vec![report(Channel::Application, raw(vec![app_event("Application Error", 1000, "<EventData><Data Name='AppName'>Özlem-Tool.exe</Data></EventData>")]), NOW, DAYS)], NOW);
     assert!(r.findings[0].text.contains("özlem-tool.exe"));
-    let known = crate::findings::privacy::Known { user_name: Some("Özlem".into()), profile: None };
+    let known = crate::findings::privacy::Known { user_name: Some("Özlem".into()), profile: None, computer: None };
     let all = serde_json::to_string(&r.redacted(&known)).unwrap().to_lowercase();
     assert!(!all.contains("özlem") && all.contains("<user>-tool.exe"), "{all}");
 }

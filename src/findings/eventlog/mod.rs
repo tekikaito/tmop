@@ -594,7 +594,7 @@ pub fn observe(e: &Event) -> Option<Observation> {
         // A critical event of a rule that is less than critical is raised to it.
         (e.level == Some(1) && rule.severity < Severity::Critical).then_some(Severity::Critical)
     };
-    Some(Observation { rule, subject, time: e.time, data: event_data(e, ""), severity, forgeable: row.forgeable() })
+    Some(Observation { rule, subject, time: e.time, data: event_data(e, ""), detail: None, severity, forgeable: row.forgeable() })
 }
 
 /// The subject of an event for a row's [`Subject`], on one line and without invisible characters.
@@ -792,7 +792,7 @@ fn incident(inc: &Incident) -> Observation {
     };
     let data = inc.parts.iter().flat_map(|(e, _)| event_data(e, &format!("{}.", e.id))).collect();
     let forgeable = inc.parts.iter().any(|(e, _)| row_for(e).is_some_and(Row::forgeable));
-    Observation { rule: &UNEXPECTED_RESTART, subject, time: inc.start(), data, severity: Some(severity), forgeable }
+    Observation { rule: &UNEXPECTED_RESTART, subject, time: inc.start(), data, detail: None, severity: Some(severity), forgeable }
 }
 
 // ---------------------------------------------------------------------------------------------

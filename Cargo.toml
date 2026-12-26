@@ -90,6 +90,8 @@ features = [
     "Win32_System_Diagnostics_Etw",
     # EvtQuery, EvtNext, EvtRender: the Event Log source of the findings (#336).
     "Win32_System_EventLog",
+    # NVME_HEALTH_INFO_LOG, whose layout a test compares with the drive health decoder (#337).
+    "Win32_Storage_Nvme",
     "Win32_Networking_WinHttp",
     "Win32_Security_Authorization",
     "Win32_System_Environment",

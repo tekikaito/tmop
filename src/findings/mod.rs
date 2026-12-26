@@ -2,7 +2,8 @@
 //! source and a severity ("Disk 0 reported a bad block 14 times").
 //!
 //! The core here knows nothing about where a finding comes from. A source (the Windows Event Log
-//! in [`eventlog`]; later device problems, CPU limits, drive health, history) implements
+//! in [`eventlog`], devices with a problem in [`devices`], the CPU held below its limit in
+//! [`cpulimit`], drive health in [`drives`]; later history) implements
 //! [`Source`]: it reads what it can and hands back a [`SourceReport`], its state and the
 //! [`Observation`]s it made. [`collect`] runs the sources, and [`Report::build`] turns their
 //! observations into findings: one per rule and subject, with a count and the first and last
@@ -29,13 +30,17 @@
 //! - A finding's text is built by TMOP from the data ([`Rule::text`]), never copied from the
 //!   source's own message. A name that comes from a record stands in quotes, without control,
 //!   direction or invisible characters and quotes of its own, and is cut to [`MAX_NAME`]
-//!   characters ([`quoted`]), so a name cannot pass for a sentence of TMOP.
+//!   characters ([`quoted`]), so a name cannot pass for a sentence of TMOP. What the latest
+//!   observation measured ([`Observation::detail`], also built by TMOP) follows after a colon.
 //! - A finding says when an ordinary desktop program could have written the record it rests on
 //!   ([`Finding::forgeable`]), and when its time is the next start of the computer and not the
 //!   moment of the problem ([`Finding::at_next_start`]).
 //!
 //! Times are seconds since 1970-01-01 UTC. Nothing here reads a clock: the caller passes the time.
 
+pub mod cpulimit;
+pub mod devices;
+pub mod drives;
 pub mod eventlog;
 pub mod privacy;
 
@@ -136,6 +141,9 @@ pub struct Observation {
     pub time: i64,
     /// The raw data behind it, as (name, value) pairs: provider, event id, record id, fields.
     pub data: Vec<(String, String)>,
+    /// What was measured, in TMOP's words ("92 % used"): the finding's text ends with that of the
+    /// latest observation. Not part of what makes two observations one finding.
+    pub detail: Option<String>,
     /// A severity that overrides the rule's, for rules whose events carry their own level.
     pub severity: Option<Severity>,
     /// An ordinary desktop program could have written the record ([`Finding::forgeable`]).
@@ -363,7 +371,11 @@ pub fn collect(sources: &[Box<dyn Source>], now: i64) -> Report {
 
 /// The sources TMOP reads on this system.
 pub fn default_sources() -> Vec<Box<dyn Source>> {
-    eventlog::sources()
+    let mut all = eventlog::sources();
+    all.push(Box::new(devices::Devices));
+    all.push(Box::new(cpulimit::CpuLimit));
+    all.push(Box::new(drives::DriveHealth));
+    all
 }
 
 /// Reads every source now (the clock is read here, the one place it is).
@@ -379,22 +391,25 @@ pub fn now_secs() -> i64 {
 /// Groups the observations of one source into findings (rule 57).
 pub fn group(source: SourceId, observations: Vec<Observation>) -> Vec<Finding> {
     // Keyed by rule id and subject; a BTreeMap so the result does not depend on hashing.
-    let mut groups: BTreeMap<(&'static str, String), (&'static Rule, Finding)> = BTreeMap::new();
+    let mut groups: BTreeMap<(&'static str, String), (&'static Rule, Option<String>, Finding)> = BTreeMap::new();
     for o in observations {
         let severity = o.severity.unwrap_or(o.rule.severity);
         let key = (o.rule.id, o.subject.clone());
         match groups.get_mut(&key) {
-            Some((_, f)) => add_to(f, o, severity),
+            Some((_, detail, f)) => add_to(f, detail, o, severity),
             None => {
                 let f = Finding { rule: o.rule.id, testing_rule: o.rule.testing_rule, severity, source, subject: o.subject, first: o.time, last: o.time, count: 1, text: String::new(), data: o.data, user_folders: Vec::new(), forgeable: o.forgeable, at_next_start: o.rule.at_next_start };
-                groups.insert(key, (o.rule, f));
+                groups.insert(key, (o.rule, o.detail, f));
             }
         }
     }
     groups
         .into_values()
-        .map(|(rule, mut f)| {
+        .map(|(rule, detail, mut f)| {
             f.text = rule.text(&f.subject, f.count);
+            if let Some(d) = detail {
+                f.text = format!("{}: {d}", f.text);
+            }
             f.user_folders = privacy::user_folders([f.text.as_str(), f.subject.as_str()].into_iter().chain(f.data.iter().flat_map(|(k, v)| [k.as_str(), v.as_str()])));
             f
         })
@@ -402,16 +417,17 @@ pub fn group(source: SourceId, observations: Vec<Observation>) -> Vec<Finding> {
 }
 
 /// Adds one more observation to a finding of its rule and subject (rule 57).
-fn add_to(f: &mut Finding, o: Observation, severity: Severity) {
+fn add_to(f: &mut Finding, detail: &mut Option<String>, o: Observation, severity: Severity) {
     f.count = f.count.saturating_add(1);
     f.first = f.first.min(o.time);
     f.severity = f.severity.max(severity);
     f.forgeable |= o.forgeable;
     // The latest observation's data; of two at the same time the one whose data sorts last, so
     // the result does not depend on the order they came in.
-    if o.time > f.last || (o.time == f.last && o.data > f.data) {
+    if o.time > f.last || (o.time == f.last && (&o.data, &o.detail) > (&f.data, &*detail)) {
         f.last = o.time;
         f.data = o.data;
+        *detail = o.detail;
     }
 }
 
@@ -445,7 +461,7 @@ mod tests {
     const SRC2: SourceId = SourceId { id: "test/two", name: "Test two" };
 
     fn obs(rule: &'static Rule, subject: &str, time: i64) -> Observation {
-        Observation { rule, subject: subject.into(), time, data: vec![("t".into(), time.to_string())], severity: None, forgeable: false }
+        Observation { rule, subject: subject.into(), time, data: vec![("t".into(), time.to_string())], detail: None, severity: None, forgeable: false }
     }
 
     fn readable(source: SourceId, observations: Vec<Observation>) -> SourceReport {
@@ -476,8 +492,8 @@ mod tests {
         // u32::MAX observations are too many to make; the step that adds one is the same.
         let mut f = group(SRC, vec![obs(&DISK, "d", 1)]).remove(0);
         f.count = u32::MAX - 1;
-        add_to(&mut f, obs(&DISK, "d", 2), Severity::Error);
-        add_to(&mut f, obs(&DISK, "d", 3), Severity::Error);
+        add_to(&mut f, &mut None, obs(&DISK, "d", 2), Severity::Error);
+        add_to(&mut f, &mut None, obs(&DISK, "d", 3), Severity::Error);
         assert_eq!(f.count, u32::MAX);
         assert_eq!(f.last, 3);
     }
@@ -525,6 +541,23 @@ mod tests {
         assert_eq!(ab, group(SRC, vec![b, a]));
         assert_eq!(ab[0].data, vec![("k".to_string(), "b".to_string())]);
         assert_eq!(ab[0].severity, Severity::Error);
+    }
+
+    #[test]
+    fn the_text_ends_with_the_latest_detail_in_any_order() {
+        let mut a = obs(&DISK, "d", 5);
+        a.detail = Some("80 % used".into());
+        let mut b = obs(&DISK, "d", 9);
+        b.detail = Some("92 % used".into());
+        for v in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
+            let f = group(SRC, v);
+            assert_eq!(f.len(), 1, "the detail does not split a finding");
+            assert_eq!(f[0].text, "d failed twice: 92 % used");
+        }
+        // At equal times and data the detail decides, not the order.
+        b.time = 5;
+        b.data = a.data.clone();
+        assert_eq!(group(SRC, vec![a.clone(), b.clone()]), group(SRC, vec![b, a]));
     }
 
     #[test]

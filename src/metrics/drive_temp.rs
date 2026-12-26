@@ -370,20 +370,30 @@ pub mod hwmon {
 #[cfg(windows)]
 pub mod win {
     use super::{decode_descriptor, DriveTemp};
-    use windows::Win32::System::Ioctl::{PropertyStandardQuery, StorageDeviceSeekPenaltyProperty, StorageDeviceTemperatureProperty, DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_PROPERTY_ID, STORAGE_PROPERTY_QUERY};
+    use windows::Win32::Foundation::WIN32_ERROR;
+    use windows::Win32::System::Ioctl::{StorageDeviceSeekPenaltyProperty, StorageDeviceTemperatureProperty, DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_PROPERTY_ID, STORAGE_PROPERTY_QUERY};
     use windows::Win32::System::IO::DeviceIoControl;
 
-    /// Asks property `id` of disk `disk` into `buf`; the bytes returned. The device is opened
-    /// without read or write access, which a standard user may do and these queries need.
+    /// Asks property `id` of disk `disk` into `buf`; the bytes returned.
     fn query(disk: &str, id: STORAGE_PROPERTY_ID, buf: &mut [u64]) -> Option<usize> {
-        let n: u32 = disk.parse().ok()?;
-        let h = super::super::imp::open_device(&format!(r"\\.\PhysicalDrive{n}"))?;
-        let q = STORAGE_PROPERTY_QUERY { PropertyId: id, QueryType: PropertyStandardQuery, ..Default::default() };
+        // A STORAGE_PROPERTY_QUERY: the property, PropertyStandardQuery (0), no parameters.
+        let mut q = [0u8; std::mem::size_of::<STORAGE_PROPERTY_QUERY>()];
+        q[..4].copy_from_slice(&id.0.to_le_bytes());
+        ask(disk.parse().ok()?, &q, buf).ok()
+    }
+
+    /// Sends the `STORAGE_PROPERTY_QUERY` in `input` to disk number `disk` and returns how many
+    /// bytes of `buf` the answer took, or the Windows error code. The device is opened without read
+    /// or write access, which a standard user may do and these queries need.
+    pub(crate) fn ask(disk: u32, input: &[u8], buf: &mut [u64]) -> Result<usize, u32> {
+        let code = |e: windows::core::Error| WIN32_ERROR::from_error(&e).map_or(e.code().0 as u32, |w| w.0);
+        let h = super::super::imp::try_open_device(&format!(r"\\.\PhysicalDrive{disk}")).map_err(code)?;
         let mut ret = 0u32;
-        // SAFETY: the input is the query struct, the output buffer is writable for the size given.
-        let ok = unsafe { DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, Some(&q as *const _ as *const std::ffi::c_void), std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32, Some(buf.as_mut_ptr().cast()), std::mem::size_of_val(buf) as u32, Some(&mut ret), None) }.is_ok();
+        // SAFETY: the input is readable and the output buffer writable for the sizes given.
+        let r = unsafe { DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, Some(input.as_ptr().cast()), input.len() as u32, Some(buf.as_mut_ptr().cast()), std::mem::size_of_val(buf) as u32, Some(&mut ret), None) };
         super::super::imp::close_device(h);
-        ok.then_some((ret as usize).min(std::mem::size_of_val(buf)))
+        r.map_err(code)?;
+        Ok((ret as usize).min(std::mem::size_of_val(buf)))
     }
 
     /// `IncursSeekPenalty` of a `DEVICE_SEEK_PENALTY_DESCRIPTOR` as returned (`None` when it is

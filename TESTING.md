@@ -512,8 +512,8 @@ cargo test --locked --lib -- windecode   # the decoders, their fixtures and rule
 ## Findings (#336)
 
 Findings are short facts about real problems the PC recorded, each with a severity, a source, a
-first and last time and a count (`src/findings/`). Three rules, each written out at the top of its
-file:
+first and last time and a count (`src/findings/`). Rules 57-59 and 91-97, each written out at the top
+of its file:
 
 - Rule 57, the core (`src/findings/mod.rs`):
   - A source that was not read is "not readable" with the reason, or "not available on this system
@@ -527,7 +527,8 @@ file:
     that sorts last, so the input order does not matter). Findings are ordered by severity, then the
     newest, then rule id and subject, the same for any input order.
   - The text is built by TMOP from the data. A name from a record stands in quotes, without control,
-    direction or invisible characters and quotes of its own, cut to 100 characters. A finding says
+    direction or invisible characters and quotes of its own, cut to 100 characters. What the latest
+    observation measured follows after a colon (`Observation::detail`). A finding says
     when any program could have written its record (`Finding::forgeable`), and when its time is that
     of the next start of the computer (`Finding::at_next_start`).
 - Rule 58, the Windows Event Log (`src/findings/eventlog/mod.rs`):
@@ -569,7 +570,8 @@ file:
     passed over, plus `/home/<name>` and `/Users/<name>`; not Public or Default.
   - `Report::redacted` and `Finding::redacted` replace them in every text field, and what the caller
     knows from the system (`privacy::Known`): the profile folder (also one moved elsewhere), and as
-    whole words the user name and the profile folder's own name, which can differ.
+    whole words the user name, the profile folder's own name (they can differ) and the computer's
+    name.
   - Spellings compare equal in any case (Unicode case folding), with either slash and any number of
     them, with an accent written as part of the letter or apart, URL-encoded once, and with
     invisible characters in between. Where a name cannot be told from what follows, more is
@@ -577,8 +579,51 @@ file:
   - Limits: letters with two accents or outside the listed Latin ones are not matched across the two
     accent spellings; text encoded otherwise (base64, encoded twice) and nicknames are not found; a
     name that is a common word is replaced wherever that word stands.
+- Rule 91, devices with a problem (`src/findings/devices/mod.rs`):
+  - A present device is a finding when Windows flags a problem and its code is not 0. The code's name,
+    meaning and severity stand in one table, written from Microsoft's list of Device Manager errors.
+    A code that is not in it says "problem code N" and nothing more, as a warning.
+  - Error: Windows could not start the device or stopped it. Warning: a driver, resources or a setting
+    is missing, or something shut it down. Information: the user's own choice, or a state that passes.
+    A disabled device (code 22) is the user's own choice, so it is information.
+  - The device's name and class are cleaned and quoted. Its instance id, which can hold a serial
+    number, is never read.
+- Rule 92, devices that were not read: a device that is not there is left out (not listed, gone
+  meanwhile, or code 45). One whose state could not be read is counted, and the source is read in part.
+  A list that fails or is empty is not readable, never "nothing found".
+- Rule 93, the CPU held below its limit (`src/findings/cpulimit.rs`): the load of all processors is at
+  least 80 % and the clock below 80 % of the base clock, in every sample for at least 60 seconds. With
+  that load at most a fifth of the time is idle, so idle clocks never make a finding; the price is
+  that a load on a few cores is not judged. The base clock and not the boost clock is the measure,
+  because a CPU does not promise to boost. Time comes only from the samples.
+- Rule 94, the cause:
+  - The power plan, when it has a limit in every sample and the average clock is within 10 points of
+    it: information, because it is a setting.
+  - A frequency limit set by Windows or the firmware, when the system reports one in every sample and
+    the clock is as near to it: a warning. The text says that this does not tell heat from other
+    reasons.
+  - Otherwise the cause is not known: a warning. Heat is never named, since no source TMOP reads
+    proves it. On battery the finding is information, and the text says so.
+- Rule 95, what was not watched: TMOP knows only its own samples since it was started. Watched for less
+  than 60 seconds, or without a reading of load and clock, the source is not readable. A sample
+  without a reading, or more than 10 seconds after the one before, ends a run and is never counted as
+  time under load. The last 100 runs of the last 7 days are kept.
+- Rule 96, drive health (`src/findings/drives/mod.rs`), from an NVMe drive's 512-byte health log:
+  - Error: spare below the drive's own threshold, any critical warning bit, 100 % or more of the rated
+    life used. Warning: more than 0 media errors, 90 % or more used.
+  - A log that is shorter, or all 0 or all 0xFF, is no reading. A spare above 100 is not read, and the
+    source is read in part.
+- Rule 97, drives that were not read: SATA drives need administrator rights and other kinds (USB, SD,
+  storage pools) cannot be read; each is named by its number with the reason, and the others are
+  read all the same. No drive read is not readable. Serial number and firmware version are not
+  decoded.
 
-The decoder and the rules are tested with made-up XML in the shape `EvtRender` writes
+Rules 91-97 are tested with made-up device lists, samples and health logs, each threshold on both
+sides, plus property tests for any bytes and samples. On Windows live tests list the real devices, ask
+the real drives (printing only counts) and compare the layouts with the Windows headers. No live test
+can show a device with a problem, a throttled CPU or a worn drive.
+
+The Event Log decoder and its rules are tested with made-up XML in the shape `EvtRender` writes
 (`src/findings/eventlog/tests.rs`); no event of a real PC is in the repository. On Windows two
 tests call the real API. One reads the last day of both channels and requires every event to decode
 and to name its channel, printing nothing it read. The other requires a channel that does not exist
@@ -589,7 +634,7 @@ yet" off Windows, the age of an old read), when a read starts, and the local tim
 the link get what they show only from functions that poll the loader.
 
 ```sh
-cargo test --locked --lib -- findings   # rules 57-59 and the Findings page
+cargo test --locked --lib -- findings   # rules 57-59 and 91-97 and the Findings page
 ```
 
 ## Measuring coverage

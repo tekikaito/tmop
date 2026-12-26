@@ -720,6 +720,7 @@ impl App {
         let battery = crate::lowpower::BatteryWatch::start(crate::pro::power::source, move || battery_ctx.request_repaint());
         let sampler = Sampler::start(start_interval, history_capacity(settings.graphs.history_multiplier), move |snap, rows| {
             alerts_hook(snap, rows);
+            crate::findings::cpulimit::feed(snap, crate::findings::now_secs());
             ctx.request_repaint();
         });
         let catalog = skin::scan(&skin::default_skin_dirs());
