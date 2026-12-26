@@ -823,6 +823,56 @@ The tests added for the review findings of #346 were each checked to fail with t
 cargo test --locked --lib -- history:: settings:: ui::settings_page
 ```
 
+## MCP server (#341)
+
+`src/mcp/` is the protocol layer of a stdio MCP server: `serve(reader, writer, registry, options)`
+with hand-written JSON-RPC 2.0 on `serde_json`. Its tests drive `serve` with a fake client over
+in-memory pipes and a fake tool registry (`src/mcp/tests.rs`), so no process or real tool is
+needed; every run of `serve` in a test has a time limit, so a regression fails instead of hanging.
+Where a test must know that the reader has read a line, it sends a line the reader answers itself
+(a parse error) and waits for that reply, instead of waiting for a while. Each protocol rule in
+the code names the page of the specification it comes from.
+
+Rule 83, written out at the top of `src/mcp/mod.rs`: one JSON message per line, at most 4 MiB a
+line, nothing but protocol messages on the output; every line gets exactly one valid JSON-RPC reply
+when it is a request or cannot be read, and none when it is a notification or a response; an
+error about a line that cannot be read names its id when a top-level string or integer `id` can be
+found (`recover_id`, one bounded pass); no input makes the server panic; at most 256 requests and
+16 MiB of their lines wait to run (kept as raw lines, parsed when they run), and a request past
+either limit is answered at once with `-32603` instead of stopping the reader, so a cancel is
+always read; `serve` returns when the input ends. The hostile inputs are tested one by one
+(invalid JSON and UTF-8, a lone surrogate, a line over the limit, a lone CR, a BOM, ids that are
+null, objects or floats, duplicate ids, a batch, deep nesting, huge numbers, the end of input
+inside a line, a closed output, a flood of requests) and with generated lines in
+`src/mcp/props.rs`.
+
+Rule 84, in `src/mcp/protocol.rs`: the protocol era is chosen per request: a request with
+`io.modelcontextprotocol/protocolVersion` in `_meta` is served statelessly by revision 2026-07-28
+(`-32022` listing only 2026-07-28 for another version, `-32602` without the client capabilities,
+`resultType` on every result), `initialize` starts the older lifecycle (2025-11-25, 2025-06-18),
+and a request with neither gets `-32602`. Client input quoted in an error is cut to 64 characters.
+The arguments of a tool are checked against its input schema before it runs
+(`src/mcp/schema.rs`, a small subset of JSON Schema; a schema with another keyword is refused).
+
+Rule 85, in `src/mcp/pctext.rs`: text read from the PC is `{"pc_text": …}`, with every hidden
+character (General_Category Cc, Cf, Zl, Zp, Co, Cn and the default-ignorable code points, from a
+table generated from the Unicode data files by `scripts/gen-hidden-chars.py`) written as
+`\u{XXXX}`, a backslash as `\\`, and `"truncated": true` past the limit; a tool error keeps its
+own message apart from the PC text it is about; and the server makes every hidden character in a
+tool result visible, so none reaches the client. A generated test checks that any such string
+comes out as one line that parses back.
+
+Rule 86, in `src/mcp/mod.rs`: requests run one at a time, a `notifications/cancelled` raises the
+request's flag as soon as it is read and the cancelled request gets no reply, a panic in a tool
+becomes a `-32603` reply, and at the end of input the requests already read get a grace time
+before they are cancelled. A tool that checks its flag then ends and `serve` returns; one that
+ignores it keeps `serve` waiting, so the start option that runs `serve` must end the process
+after the grace time.
+
+```sh
+cargo test --locked --lib -- mcp::
+```
+
 ## Measuring coverage
 
 CI measures it (`.github/workflows/coverage.yml`): the same tests as `cargo test --locked`, on
