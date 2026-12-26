@@ -2,10 +2,10 @@
 //! Pure: what the sources gave is passed in.
 
 use super::time::{range, Range};
-use super::{count, fit, limit, ToolError, LIST_BYTES};
+use super::{count, cut_note, fit, limit, ToolError, LIST_BYTES};
 use crate::findings::privacy::Known;
-use crate::findings::{Finding, Report, Severity, SourceReport, SourceState, SourceStatus};
-use crate::snapshot::{output, Figure, Gate, Identity, Privacy, Text};
+use crate::findings::{Finding, Observation, Report, Severity, SourceReport, SourceState, SourceStatus};
+use crate::snapshot::{name_without_paths, output, without_paths, Figure, Gate, Identity, Privacy, Text};
 use serde_json::{Map, Value};
 
 /// The range without arguments: what the Event Log source reads.
@@ -14,6 +14,9 @@ pub const DEFAULT_LIMIT: usize = 50;
 pub const MAX_LIMIT: usize = 200;
 /// The most data values of one finding.
 pub const MAX_DATA: usize = 24;
+/// A range that ends less than this before the clock, in seconds, is meant to reach up to now: the
+/// client took "now" from a clock of its own.
+pub const UP_TO_NOW: i64 = 300;
 
 /// The arguments of `list_findings`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +34,13 @@ impl Ask {
             None => Severity::Info,
             Some(v) => SEVERITIES.iter().find(|(w, _)| v.as_str() == Some(w)).map(|(_, s)| *s).ok_or_else(|| ToolError::new("min_severity must be info, warning, error or critical"))?,
         };
-        Ok(Ask { range: range(args, now, DEFAULT_MINUTES)?, min_severity, limit: limit(args, DEFAULT_LIMIT, MAX_LIMIT) })
+        let mut range = range(args, now, DEFAULT_MINUTES)?;
+        // Without a start it is where the log source begins, not a little before it.
+        let begin = now - DEFAULT_MINUTES * 60;
+        if !args.contains_key("from") && !args.contains_key("last_minutes") && range.to > begin {
+            range.from = range.from.max(begin);
+        }
+        Ok(Ask { range, min_severity, limit: limit(args, DEFAULT_LIMIT, MAX_LIMIT) })
     }
 }
 
@@ -44,18 +53,36 @@ output! {
         pub to_utc: Text,
         /// What can be said from what was read, in words; never "no problems".
         pub conclusion: Text,
-        /// Every source was read completely, for the whole range.
+        /// Every source was read completely, for the whole range. It does not speak of what is dated
+        /// after the end of the range ([`Findings::after_range`]).
         pub complete: bool,
         /// What was read, read in part or not, and why.
         pub sources: Vec<SourceLine>,
-        /// How many findings the filters left, and how many of them are here.
+        /// What was recorded in the range: how many findings the filters left, and how many of them
+        /// are here.
         pub total: u64,
         pub shown: u64,
         pub cut: bool,
         pub note: Option<Text>,
         /// Findings of the range below min_severity, left out.
         pub below_min_severity: u64,
-        /// The worst first; not readable when no source was read.
+        /// Recorded problems dated after the end of the range, left out.
+        pub after_range: u64,
+        /// The worst first; not readable when no source that records was read.
+        pub findings: Figure<Vec<Line>>,
+        /// How things are, whatever the range.
+        pub as_it_is_now: AsItIsNow,
+    }
+
+    /// Findings about how something is at the time of the read. The range does not apply to them.
+    pub struct AsItIsNow {
+        pub explanation: Text,
+        pub read_at_utc: Text,
+        pub total: u64,
+        pub shown: u64,
+        pub cut: bool,
+        pub note: Option<Text>,
+        pub below_min_severity: u64,
         pub findings: Figure<Vec<Line>>,
     }
 
@@ -69,7 +96,8 @@ output! {
         pub reason: Option<Figure<Text>>,
         /// Nothing went wrong: what is missing is only what TMOP does not read, or not here.
         pub by_design: bool,
-        /// "the last 7 days", or "as it is now" for a source without a past; `null` when not read.
+        /// "the last 7 days"; how far back it came when it stopped early; "as it is now" for a source
+        /// without a past; `null` when not read.
         pub covers: Option<Text>,
         /// It covers the whole range asked for.
         pub covers_range: bool,
@@ -90,13 +118,16 @@ output! {
         pub source: Text,
         /// The finding in one sentence, built by TMOP; it can hold names of the PC.
         pub text: Figure<Text>,
-        /// What it is about.
-        pub about: Figure<Text>,
+        /// What it is about; `null` when the rule is about nothing in particular.
+        pub about: Option<Figure<Text>>,
         pub count: u32,
         pub first_utc: Text,
         pub last_utc: Text,
         /// What the times are.
         pub times_are: Text,
+        /// The last time is after the clock of this PC: the clock was changed, so the times are not
+        /// to be relied on.
+        pub dated_after_this_pcs_clock: bool,
         /// Any program could have written the record: a claim of the log, not a fact.
         pub any_program_could_have_written_it: bool,
         /// The data of the latest record.
@@ -135,12 +166,10 @@ const REASONS: &[&str] = &[
     "access denied (this account may not read this log)",
     "access denied",
     "no answer from the Event Log service",
-    "no answer from the Event Log service, after {} records had been read",
     "this log does not exist on this PC",
     "Windows did not accept the query",
     "Windows error {}",
-    "Windows error {}, after {} records had been read",
-    "stopped after {} seconds, when {} records had been read",
+    "stopped after {} seconds",
     "Windows did not answer in {} s",
     "Windows still has not answered an earlier read, so nothing was asked again",
     "one drive did not answer in {} s, and the others were not read because of it",
@@ -163,30 +192,56 @@ const REASONS: &[&str] = &[
     super::live::NOT_WATCHED,
 ];
 
-/// A reason of [`REASONS`], also several with a `·` between them and with the drives they are
-/// about in front ("Disks 0, 2: "), written again from TMOP's own words; `None` for any other.
+/// What the Event Log source adds to a reason: how far it had come.
+const PROGRESS: &[&str] = &[", after {} records had been read", ", after {} record had been read", ", when {} records had been read", ", when {} record had been read"];
+
+/// `s` with each number in it as `{}`, and the numbers.
+fn shape(s: &str) -> Option<(String, Vec<u64>)> {
+    let (mut shape, mut numbers, mut run) = (String::new(), Vec::new(), String::new());
+    for c in s.chars().chain(['\0']) {
+        if c.is_ascii_digit() {
+            run.push(c);
+            continue;
+        }
+        if !run.is_empty() {
+            numbers.push(run.parse::<u64>().ok()?);
+            shape.push_str("{}");
+            run.clear();
+        }
+        if c != '\0' {
+            shape.push(c);
+        }
+    }
+    Some((shape, numbers))
+}
+
+/// The drives a reason is about ("Disk 3: ", "Disks 0, 2: ") and what follows them.
+fn drives(part: &str) -> Option<(Vec<Text>, &str)> {
+    let (list, why) = part.split_once(": ")?;
+    let (word, list) = match list.strip_prefix("Disks ") {
+        Some(l) => ("Disks ", l),
+        None => ("Disk ", list.strip_prefix("Disk ")?),
+    };
+    let numbers: Option<Vec<Text>> = list.split(", ").map(|n| n.parse::<u64>().ok().filter(|_| n.bytes().all(|b| b.is_ascii_digit())).map(|n| Text::filled("{}", &[n]))).collect();
+    Some((vec![Text::fixed(word), Text::joined(&numbers?, ", "), Text::fixed(": ")], why))
+}
+
+/// A reason of [`REASONS`], also several with a `·` between them, with the drives they are about in
+/// front and [`PROGRESS`] behind, written again from TMOP's own words; `None` for any other.
 fn own_reason(reason: &str) -> Option<Text> {
     let mut parts = Vec::new();
     for part in reason.split(" \u{b7} ") {
-        let bare = part.strip_prefix("Disk").and_then(|p| p.split_once(": ")).filter(|(n, _)| n.chars().all(|c| c.is_ascii_digit() || matches!(c, 's' | ',' | ' ')));
-        let part = bare.map_or(part, |(_, why)| why);
-        let (mut shape, mut numbers, mut run) = (String::new(), Vec::new(), String::new());
-        for c in part.chars().chain(['\0']) {
-            if c.is_ascii_digit() {
-                run.push(c);
-                continue;
-            }
-            if !run.is_empty() {
-                numbers.push(run.parse::<u64>().ok()?);
-                shape.push_str("{}");
-                run.clear();
-            }
-            if c != '\0' {
-                shape.push(c);
-            }
-        }
-        let template = REASONS.iter().find(|r| **r == shape)?;
-        parts.push(Text::filled(template, &numbers));
+        let (mut words, why) = drives(part).unwrap_or((Vec::new(), part));
+        let (shape, numbers) = shape(why)?;
+        let known = |s: &str| REASONS.iter().find(|r| **r == s).copied();
+        let (template, progress) = match known(&shape) {
+            Some(t) => (t, None),
+            None => PROGRESS.iter().find_map(|p| Some((known(shape.strip_suffix(p)?)?, Some(*p))))?,
+        };
+        let (own, rest) = numbers.split_at(template.matches("{}").count().min(numbers.len()));
+        words.push(Text::filled(template, own));
+        words.extend(progress.map(|p| Text::filled(p, rest)));
+        parts.push(Text::joined(&words, ""));
     }
     Some(Text::joined(&parts, " \u{b7} "))
 }
@@ -217,16 +272,34 @@ fn is_now_only(s: &SourceStatus) -> bool {
     [devices::SOURCE, drives::SOURCE].contains(&s.source)
 }
 
-/// The days back a log source reads. A source that did not answer gives none of its own.
-fn days(s: &SourceStatus) -> i64 {
-    i64::from(s.days.max(crate::findings::eventlog::DAYS))
+/// Whether the range is meant to reach up to now ([`UP_TO_NOW`]).
+fn reaches_now(r: &Range, now: i64) -> bool {
+    r.to >= now - UP_TO_NOW
 }
 
+/// The read ended before the source's own limit in days: what is older was not looked at.
+fn ended_early(s: &SourceStatus) -> bool {
+    s.capped || s.stopped.is_some()
+}
+
+/// Whether the source, when it was read, looked at the whole range. The log is read newest first, so
+/// one that ended early covers it only when its last record is not newer than the start.
 fn covers_range(s: &SourceStatus, r: &Range, now: i64) -> bool {
     if is_now_only(s) {
-        r.to >= now
+        reaches_now(r, now)
     } else {
-        r.from >= now - days(s) * 86_400
+        r.from >= now - i64::from(s.days) * 86_400 && (!ended_early(s) || s.back_to.is_some_and(|t| t <= r.from))
+    }
+}
+
+/// What the source looked at.
+fn covers(s: &SourceStatus) -> Text {
+    let days = [u64::from(s.days)];
+    match s.back_to {
+        _ if is_now_only(s) => Text::fixed("as it is now"),
+        _ if !ended_early(s) => Text::filled("the last {} days", &days),
+        Some(t) => Text::joined(&[Text::fixed("only back to"), Text::utc(t), Text::filled("(of the last {} days)", &days)], " "),
+        None => Text::filled("an unknown part of the last {} days", &days),
     }
 }
 
@@ -264,7 +337,7 @@ fn source_line(s: &SourceStatus, r: &Range, now: i64, g: &Gate) -> SourceLine {
         state: Text::fixed(state),
         reason: why,
         by_design: s.by_design || s.state == SourceState::NotAvailable,
-        covers: read.then(|| if is_now_only(s) { Text::fixed("as it is now") } else { Text::filled("the last {} days", &[days(s) as u64]) }),
+        covers: read.then(|| covers(s)),
         covers_range: covers_range && read,
         records_examined: figure(s.examined),
         records_not_decoded: figure(s.skipped),
@@ -306,7 +379,15 @@ fn datum(name: &str, value: &str, g: &Gate) -> Option<Datum> {
     Some(Datum { name, value })
 }
 
-fn line(f: &Finding, known: &Known, g: &Gate) -> Line {
+fn line(f: &Finding, known: &Known, now: i64, g: &Gate) -> Line {
+    // The paths go first: with a folder in them replaced already, their start would not be found.
+    let bare;
+    let f = if g.privacy == Privacy::Names {
+        bare = Finding { text: without_paths(&f.text), subject: name_without_paths(&f.subject), ..f.clone() };
+        &bare
+    } else {
+        f
+    };
     let f = f.redacted(known);
     let evidence: Vec<Datum> = f.data.iter().filter_map(|(name, value)| datum(name, value, g)).take(MAX_DATA).collect();
     Line {
@@ -314,7 +395,7 @@ fn line(f: &Finding, known: &Known, g: &Gate) -> Line {
         severity: Text::fixed(severity_word(f.severity)),
         source: Text::fixed(f.source.id),
         text: g.sentence(&f.text),
-        about: g.sentence(&f.subject),
+        about: (!f.subject.trim().is_empty()).then(|| g.sentence(&f.subject)),
         count: f.count,
         first_utc: Text::utc(f.first),
         last_utc: Text::utc(f.last),
@@ -323,63 +404,145 @@ fn line(f: &Finding, known: &Known, g: &Gate) -> Line {
             (_, true) => "the next start of the computer, not the moment of the problem",
             _ => "when it was recorded",
         }),
+        dated_after_this_pcs_clock: f.last > now,
         any_program_could_have_written_it: f.forgeable,
         evidence_left_out: count(f.data.len() - evidence.len()),
         evidence,
     }
 }
 
-/// What the read allows to say (rule 113).
-fn conclusion(report: &Report, complete: bool, total: u64, below: u64) -> Text {
-    let read = report.sources.iter().filter(|s| s.state == SourceState::Readable).count();
-    let sources = [count(read), count(report.sources.len())];
-    if read == 0 {
+/// What was found, for the sentence about it. The numbers include what is below min_severity.
+struct Found {
+    recorded: u64,
+    now: u64,
+    below: u64,
+    after_range: u64,
+    after_clock: u64,
+}
+
+/// "1 problem ..." or "N problems ...".
+fn counted(n: u64, one: &'static str, many: &'static str) -> Text {
+    Text::counts(if n == 1 { one } else { many }, &[n])
+}
+
+/// What the read allows to say (rule 113). It says that nothing was found only when both lists are
+/// empty.
+fn conclusion(report: &Report, r: &Range, now: i64, complete: bool, f: &Found) -> Text {
+    let all = count(report.sources.len());
+    let read: Vec<&SourceStatus> = report.sources.iter().filter(|s| s.state == SourceState::Readable).collect();
+    if read.is_empty() {
         return Text::fixed("No source could be read, so nothing is known about problems of this computer.");
     }
-    let mut parts = vec![match (total + below, complete) {
-        (0, true) => Text::fixed("None of the problems TMOP looks for was found in this time range; it does not look for every problem."),
-        (0, false) => Text::fixed("Nothing was found in what was read, which does not mean that there are no problems."),
-        _ => Text::counts("{} found in this time range.", &[total + below]),
-    }];
-    if !complete {
-        parts.push(Text::filled("Only {} of {} sources were read, or some not completely or not for the whole range: see sources.", &sources));
+    let mut parts = Vec::new();
+    match (f.recorded, f.now, complete) {
+        (0, 0, true) => parts.push(Text::fixed("None of the problems TMOP looks for was found in this time range; it does not look for every problem.")),
+        (0, 0, false) => parts.push(Text::fixed("Nothing was found in what was read, which does not mean that there are no problems.")),
+        _ => {
+            parts.push(counted(f.recorded, "{} problem recorded in this time range.", "{} problems recorded in this time range."));
+            parts.push(counted(f.now, "{} problem as the computer is now, whatever the range (see as_it_is_now).", "{} problems as the computer is now, whatever the range (see as_it_is_now)."));
+        }
     }
-    if below > 0 {
-        parts.push(Text::counts("{} below min_severity left out.", &[below]));
+    if f.after_clock > 0 {
+        parts.push(counted(f.after_clock, "{} of them is dated after this PC's clock.", "{} of them are dated after this PC's clock."));
+    }
+    if f.after_range > 0 {
+        parts.push(counted(f.after_range, "{} problem is dated after the end of this range and left out.", "{} problems are dated after the end of this range and left out."));
+    }
+    let not_read = all - count(read.len());
+    if not_read > 0 {
+        parts.push(Text::counts(if not_read == 1 { "{} of {} sources was not read." } else { "{} of {} sources were not read." }, &[not_read, all]));
+    }
+    let in_part = count(read.iter().filter(|s| !s.complete()).count());
+    if in_part > 0 {
+        parts.push(Text::counts(if in_part == 1 { "{} of {} sources was read only in part." } else { "{} of {} sources were read only in part." }, &[in_part, all]));
+    }
+    let short = count(read.iter().filter(|s| !covers_range(s, r, now)).count());
+    if short > 0 {
+        parts.push(Text::counts(if short == 1 { "{} of {} sources does not cover the whole range." } else { "{} of {} sources do not cover the whole range." }, &[short, all]));
+    }
+    if f.below > 0 {
+        parts.push(Text::counts(if f.below == 1 { "{} of the problems is below min_severity and left out." } else { "{} of the problems are below min_severity and left out." }, &[f.below]));
     }
     Text::joined(&parts, " ")
 }
 
-/// The result: `reports` at `now`, only what was seen in the range (so a count and the first and
-/// last time are of the range too), filtered and bounded.
+const NOW_EXPLAINED: &str = "How devices and drives are at the time of this read. The time range of the question does not apply: this does not say how they were in that range.";
+const CUT: &str = "showing {} of {} findings, the worst first; narrow the time range or raise min_severity";
+const NOW_CUT: &str = "showing {} of {} findings, the worst first; raise min_severity or limit";
+const FIRST_TOO_LARGE: &str = "the first of {} findings alone is larger than this server sends in one list, so none is shown";
+
+/// The observations of `reports` that `keep` says yes to, taken out of them.
+fn take(reports: &mut [SourceReport], keep: impl Fn(&Observation) -> bool) -> Vec<SourceReport> {
+    let mut out = Vec::new();
+    for r in reports {
+        let (taken, left) = std::mem::take(&mut r.observations).into_iter().partition(&keep);
+        r.observations = left;
+        out.push(SourceReport { observations: taken, ..r.clone() });
+    }
+    out
+}
+
+/// The result: `reports` at `now`, filtered and bounded. What describes a state is a list of its own
+/// and never filtered by the range; of the recorded events only those in the range count (so a count
+/// and the first and last time are of the range too). Events dated after the clock belong to a range
+/// that reaches up to now; events after the end of any other range are counted.
 pub fn build(mut reports: Vec<SourceReport>, ask: &Ask, now: i64, g: &Gate) -> Findings {
     let r = &ask.range;
-    // A range up to now has what is so now, which the sources note with the time of the read.
+    let to_now = reaches_now(r, now);
+    // A range up to now includes the second that is running.
     let last = if r.to >= now { r.to.max(now) } else { r.to - 1 };
+    let states = Report::build(take(&mut reports, |o| o.rule.is_state), now);
+    let after = Report::build(take(&mut reports, |o| o.time > last && !(to_now && o.time > now)), now);
     for s in &mut reports {
-        s.observations.retain(|o| (r.from..=last).contains(&o.time));
+        s.observations.retain(|o| o.time >= r.from);
     }
     let report = Report::build(reports, now);
     let complete = report.complete() && report.sources.iter().all(|s| covers_range(s, r, now));
     let known = known(g.id);
-    let picked: Vec<&Finding> = report.findings.iter().filter(|f| f.severity >= ask.min_severity).collect();
-    let (total, below) = (count(picked.len()), count(report.findings.len() - picked.len()));
-    let list = fit(picked.iter().take(ask.limit).map(|f| line(f, &known, g)).collect(), ask.limit, LIST_BYTES);
-    let shown = count(list.len());
-    let any_read = report.sources.iter().any(|s| s.state == SourceState::Readable);
+    let list = |all: &[Finding], bytes: usize| {
+        let picked: Vec<&Finding> = all.iter().filter(|f| f.severity >= ask.min_severity).collect();
+        let lines = fit(picked.iter().take(ask.limit).map(|f| line(f, &known, now, g)).collect(), ask.limit, bytes);
+        (count(picked.len()), count(all.len() - picked.len()), lines)
+    };
+    let read = |now_only: bool| report.sources.iter().any(|s| s.state == SourceState::Readable && is_now_only(s) == now_only);
+    let figure = |lines: Vec<Line>, read: bool| if read || !lines.is_empty() { Figure::known(lines) } else { Figure::not_readable() };
+
+    let (now_total, now_below, lines) = list(&states.findings, LIST_BYTES / 2);
+    let shown = count(lines.len());
+    let as_it_is_now = AsItIsNow {
+        explanation: Text::fixed(NOW_EXPLAINED),
+        read_at_utc: Text::utc(now),
+        total: now_total,
+        shown,
+        cut: shown < now_total,
+        note: cut_note(shown, now_total, NOW_CUT, FIRST_TOO_LARGE),
+        below_min_severity: now_below,
+        findings: figure(lines, read(true)),
+    };
+    let (total, below, lines) = list(&report.findings, LIST_BYTES);
+    let shown = count(lines.len());
+    let found = Found {
+        recorded: total + below,
+        now: now_total + now_below,
+        below: below + now_below,
+        after_range: count(after.findings.len()),
+        after_clock: count(report.findings.iter().filter(|f| f.last > now).count()),
+    };
     Findings {
         privacy: g.privacy,
         read_at_utc: Text::utc(now),
         from_utc: Text::utc(r.from),
         to_utc: Text::utc(r.to),
-        conclusion: conclusion(&report, complete, total, below),
+        conclusion: conclusion(&report, r, now, complete, &found),
         complete,
         sources: report.sources.iter().map(|s| source_line(s, r, now, g)).collect(),
         total,
         shown,
         cut: shown < total,
-        note: (shown < total).then(|| Text::counts("showing {} of {} findings, the worst first; narrow the time range or raise min_severity", &[shown, total])),
+        note: cut_note(shown, total, CUT, FIRST_TOO_LARGE),
         below_min_severity: below,
-        findings: if any_read { Figure::known(list) } else { Figure::not_readable() },
+        after_range: found.after_range,
+        findings: figure(lines, read(false)),
+        as_it_is_now,
     }
 }

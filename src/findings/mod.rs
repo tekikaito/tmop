@@ -186,12 +186,15 @@ pub struct SourceReport {
     pub scope: Option<String>,
     /// The time range the source covered, in days back from the read.
     pub days: u32,
+    /// For a read that stopped early (newest first): the time of the last record read. It says nothing
+    /// about what is older. `None` for a read to its end, or without a time that could be read.
+    pub back_to: Option<i64>,
 }
 
 impl SourceReport {
     /// A report for a source that could not be read or is not there.
     pub fn without(source: SourceId, state: SourceState, days: u32) -> Self {
-        Self { source, state, observations: Vec::new(), examined: 0, skipped: 0, capped: false, unjudged: 0, stopped: None, by_design: false, scope: None, days }
+        Self { source, state, observations: Vec::new(), examined: 0, skipped: 0, capped: false, unjudged: 0, stopped: None, by_design: false, scope: None, days, back_to: None }
     }
 }
 
@@ -248,6 +251,8 @@ pub struct SourceStatus {
     /// What the source looked at, in its own words.
     pub scope: Option<String>,
     pub days: u32,
+    /// The time of the last record read ([`SourceReport::back_to`]).
+    pub back_to: Option<i64>,
 }
 
 impl SourceStatus {
@@ -289,7 +294,7 @@ impl Report {
             if r.state == SourceState::Readable {
                 findings.extend(group(r.source, r.observations));
             }
-            sources.push(SourceStatus { source: r.source, state: r.state, examined: r.examined, skipped: r.skipped, capped: r.capped, unjudged: r.unjudged, stopped: r.stopped, by_design: r.by_design, scope: r.scope, days: r.days });
+            sources.push(SourceStatus { source: r.source, state: r.state, examined: r.examined, skipped: r.skipped, capped: r.capped, unjudged: r.unjudged, stopped: r.stopped, by_design: r.by_design, scope: r.scope, days: r.days, back_to: r.back_to });
         }
         order(&mut findings);
         Self { findings, sources, read_at }
@@ -495,7 +500,7 @@ pub fn group(source: SourceId, observations: Vec<Observation>) -> Vec<Finding> {
             if let Some(d) = detail {
                 f.text = format!("{}{d}", f.text);
             }
-            f.user_folders = privacy::user_folders([f.text.as_str(), f.subject.as_str()].into_iter().chain(f.data.iter().flat_map(|(k, v)| [k.as_str(), v.as_str()])));
+            f.user_folders = privacy::user_folders(privacy::pieces(&f.text).chain([f.subject.as_str()]).chain(f.data.iter().flat_map(|(k, v)| [k.as_str(), v.as_str()])));
             f
         })
         .collect()
@@ -550,7 +555,7 @@ mod tests {
     }
 
     fn readable(source: SourceId, observations: Vec<Observation>) -> SourceReport {
-        SourceReport { source, state: SourceState::Readable, observations, examined: 0, skipped: 0, capped: false, unjudged: 0, stopped: None, by_design: false, scope: None, days: 7 }
+        SourceReport { source, state: SourceState::Readable, observations, examined: 0, skipped: 0, capped: false, unjudged: 0, stopped: None, by_design: false, scope: None, days: 7, back_to: None }
     }
 
     #[test]

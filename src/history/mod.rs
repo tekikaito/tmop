@@ -54,7 +54,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-pub use store::{read_range, read_range_in, read_report_in, Handle, RangeReport, Status};
+pub use store::{read_range, read_range_in, read_report_in, read_report_with, Handle, RangeReport, Status};
 
 /// The length of one row's interval.
 pub const ROW_SECS: i64 = 60;

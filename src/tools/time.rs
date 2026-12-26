@@ -18,6 +18,7 @@ pub const AHEAD: i64 = 60;
 pub const NOT_A_TIME: &str = "A time must be a date and time with its zone, such as 2026-01-31T18:00:00Z or 2026-01-31T20:00:00+02:00";
 pub const REVERSED: &str = "The time range is empty or reversed: from must be earlier than to";
 pub const IN_FUTURE: &str = "The time is in the future: nothing is recorded there yet";
+pub const TOO_OLD: &str = "The time range is before 1970: nothing is recorded there";
 pub const TOO_LONG: &str = "The time range is too long: at most 91 days";
 pub const TWO_WAYS: &str = "Give the time range either as last_minutes or as from and to, not both";
 pub const TWO_POINTS: &str = "Give the time either as time or as minutes_ago, not both";
@@ -85,6 +86,9 @@ fn time(args: &Map<String, Value>, name: &str, now: i64) -> Result<Option<i64>, 
     if t > now.saturating_add(AHEAD) {
         return Err(ToolError::new(IN_FUTURE));
     }
+    if t < 0 {
+        return Err(ToolError::new(TOO_OLD));
+    }
     Ok(Some(t))
 }
 
@@ -108,6 +112,9 @@ pub fn range(args: &Map<String, Value>, now: i64, default_minutes: i64) -> Resul
     };
     if range.from >= range.to {
         return Err(ToolError::new(REVERSED));
+    }
+    if range.from < 0 {
+        return Err(ToolError::new(TOO_OLD));
     }
     if range.to - range.from > MAX_RANGE_DAYS * 86_400 {
         return Err(ToolError::new(TOO_LONG));
@@ -161,7 +168,7 @@ mod tests {
     #[test]
     fn anything_else_is_not_a_time() {
         for s in [
-            "", "now", "yesterday", "2025-12-25", "2025-12-25T12:00:00", "2025-12-25 12:00:00Z", "2025-02-29T00:00:00Z", "2025-13-01T00:00:00Z", "2025-12-25T24:00:00Z", "2025-12-25T12:60:00Z",
+            "", "now", "yesterday", "2025-12-25", "2025-12-25T12:00:00", "2025-12-25T12:00:00.5", "2025-12-25T12:00:00.123456789", "2025-12-25 12:00:00Z", "2025-02-29T00:00:00Z", "2025-13-01T00:00:00Z", "2025-12-25T24:00:00Z", "2025-12-25T12:60:00Z",
             "2025-12-25T12:00:00.Z", "2025-12-25T12:00:00+2:00", "2025-12-25T12:00:00+02:00x", "2025-12-25T12:00:00+24:00", "+025-12-25T12:00:00Z", "2025-12-25T12:00:00Zjunk", "2025-12-25T12:00:0\u{e9}Z", "1766620800",
         ] {
             assert_eq!(parse_rfc3339(s), None, "{s}");
@@ -188,7 +195,10 @@ mod tests {
             (json!({"from": "2025-12-26T00:00:00Z"}), IN_FUTURE),
             (json!({"from": "2025-12-25T11:00:00Z", "to": "2030-01-01T00:00:00Z"}), IN_FUTURE),
             (json!({"from": "2025-01-01T00:00:00Z"}), TOO_LONG),
-            (json!({"from": "0000-01-01T00:00:00Z"}), TOO_LONG),
+            (json!({"from": "0000-01-01T00:00:00Z"}), TOO_OLD),
+            (json!({"from": "1969-12-31T23:59:59Z"}), TOO_OLD),
+            (json!({"to": "0000-01-01T00:00:00Z"}), TOO_OLD),
+            (json!({"to": "1970-01-01T00:10:00Z"}), TOO_OLD),
             (json!({"last_minutes": MAX_RANGE_MINUTES + 1}), TOO_LONG),
             (json!({"last_minutes": i64::MAX}), TOO_LONG),
             (json!({"last_minutes": 0}), REVERSED),
@@ -210,6 +220,7 @@ mod tests {
         assert_eq!(p(json!({"minutes_ago": 10})), Ok(NOW - 600));
         assert_eq!(p(json!({"time": "2025-12-25T11:00:00Z"})), Ok(NOW - 3600));
         assert_eq!(p(json!({"time": "2025-12-25T12:01:01Z"})), Err(ToolError::new(IN_FUTURE)));
+        assert_eq!(p(json!({"time": "0000-01-01T00:00:00Z"})), Err(ToolError::new(TOO_OLD)));
         assert_eq!(p(json!({"minutes_ago": -1})), Err(ToolError::new(IN_FUTURE)));
         assert_eq!(p(json!({"minutes_ago": i64::MAX})), Err(ToolError::new(TOO_LONG)));
         assert_eq!(p(json!({"time": "x"})), Err(ToolError::new(NOT_A_TIME)));

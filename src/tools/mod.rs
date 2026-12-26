@@ -15,17 +15,21 @@
 //!   reaches the client as a `pc_text` object. A finding goes through rule 59
 //!   ([`crate::findings::privacy`]) first. At `numbers` there is no name of any kind; at `names`
 //!   paths are left out as well.
-//! - **Rule 111, a time range is checked** ([`time`]): not a time, reversed, in the future or longer
-//!   than 91 days is a tool error with a fixed message. Times in a result are UTC and say so in
+//! - **Rule 111, a time range is checked** ([`time`]): not a time, reversed, in the future, before 1970
+//!   or longer than 91 days is a tool error with a fixed message. Times in a result are UTC and say so in
 //!   their name and with a `Z`.
 //! - **Rule 112, bounded, and never cut silently.** A list has a row limit (the tool's own, which an
 //!   argument can change up to a fixed most) and takes at most [`LIST_BYTES`]; `total`, `shown`,
 //!   `cut` and, when it was cut, a `note` say so. A whole result over [`MAX_RESULT_BYTES`] is a tool
-//!   error, never a shortened document.
+//!   error, never a shortened document. Of the history at most 64 MB of files are read, the newest,
+//!   and a combined row has at most [`history::STEP_DISKS`] disks; what is left out is counted.
 //! - **Rule 113, not read is not empty.** A finding source that was not read says so with the reason
 //!   and the list of findings is "not readable" when no source was read; rows that could not be read
 //!   are "not readable" with the reason; a history that is switched off, not there yet or without
-//!   rows for the range says which.
+//!   rows for the range says which. A finding about how something is now is never filtered by the
+//!   range: it is in a list of its own, and the conclusion counts it. What is dated after the end of
+//!   the range, or after this PC's clock, is said. A source that ended early covers a range only as
+//!   far back as its last record.
 
 pub mod findings;
 pub mod history;
@@ -66,7 +70,8 @@ pub trait Data: Send + Sync {
     /// What every source of findings gives at `now`; `None` when `cancel` was raised.
     fn findings(&self, now: i64, cancel: &Cancel) -> Option<Vec<SourceReport>>;
     /// The history's rows starting in `from..to`, and what is known about the history.
-    fn history(&self, from: i64, to: i64) -> history::Read;
+    /// `None` when `cancel` was raised.
+    fn history(&self, from: i64, to: i64, cancel: &Cancel) -> Option<history::Read>;
 }
 
 /// The registry: the data, and the privacy level with what it replaces, both fixed (rule 109).
@@ -113,18 +118,20 @@ impl<D: Data> Tools<D> {
         finish(&findings::build(reports, &ask, now, &gate))
     }
 
-    fn history(&self, args: &Map<String, Value>) -> Result<Map<String, Value>, ToolError> {
+    fn history(&self, args: &Map<String, Value>, cancel: &Cancel) -> Result<Map<String, Value>, ToolError> {
         let gate = self.gate()?;
         let now = self.data.now();
         let ask = history::Ask::from_args(args, now)?;
-        finish(&history::build(self.data.history(ask.range.from, ask.range.to), &ask, now, &gate))
+        let read = self.data.history(ask.range.from, ask.range.to, cancel).ok_or_else(|| ToolError::new(CANCELLED))?;
+        finish(&history::build(read, &ask, now, &gate))
     }
 
-    fn busiest(&self, args: &Map<String, Value>) -> Result<Map<String, Value>, ToolError> {
+    fn busiest(&self, args: &Map<String, Value>, cancel: &Cancel) -> Result<Map<String, Value>, ToolError> {
         let gate = self.gate()?;
         let now = self.data.now();
         let ask = history::Around::from_args(args, now)?;
-        finish(&history::busiest(self.data.history(ask.range.from, ask.range.to), &ask, now, &gate))
+        let read = self.data.history(ask.range.from, ask.range.to, cancel).ok_or_else(|| ToolError::new(CANCELLED))?;
+        finish(&history::busiest(read, &ask, now, &gate))
     }
 }
 
@@ -137,8 +144,8 @@ impl<D: Data> ToolRegistry for Tools<D> {
         match name {
             "get_snapshot" => self.snapshot(cancel),
             "list_findings" => self.findings(arguments, cancel),
-            "get_history" => self.history(arguments),
-            "get_busiest_processes" => self.busiest(arguments),
+            "get_history" => self.history(arguments, cancel),
+            "get_busiest_processes" => self.busiest(arguments, cancel),
             _ => Err(ToolError::new("There is no such tool")),
         }
     }
@@ -186,6 +193,16 @@ fn fit<T: Safe>(mut items: Vec<T>, rows: usize, bytes: usize) -> Vec<T> {
     items
 }
 
+/// What a cut list says (rule 112): `cut` with what is shown and the total, or `none` with the total
+/// when not even the first item fits; `None` when nothing is missing.
+fn cut_note(shown: u64, total: u64, cut: &'static str, none: &'static str) -> Option<Text> {
+    match shown {
+        _ if shown >= total => None,
+        0 => Some(Text::counts(none, &[total])),
+        _ => Some(Text::counts(cut, &[shown, total])),
+    }
+}
+
 fn count(n: usize) -> u64 {
     n as u64
 }
@@ -223,7 +240,7 @@ pub fn infos() -> Vec<ToolInfo> {
             NAMES[1],
             "Recorded problems",
             "Lists problems this computer recorded, each with its evidence, a count and its first and last time: on Windows disk errors, crashes, unexpected restarts and failed services from the Event Log of the last 7 days, \
-             and as they are now devices with a problem and NVMe drive health. Not read: the CPU's clock over time (only an open TMOP window watches it), SATA drive health, and on Linux and macOS any source yet. \
+             and devices with a problem and NVMe drive health. These last two are in as_it_is_now: how they are at the time of the read, not in the time range asked for, which applies only to what was recorded. Not read: the CPU's clock over time (only an open TMOP window watches it), SATA drive health, and on Linux and macOS any source yet. \
              Always look at sources and conclusion: a source that was not read, or only in part, says so with the reason, and an empty list is never proof that there are no problems. It can take a minute or more."
                 .into(),
             json!({
@@ -240,7 +257,7 @@ pub fn infos() -> Vec<ToolInfo> {
             format!(
                 "Reads the history TMOP keeps on this computer, one row per minute while TMOP ran: CPU load, memory, temperatures, each disk, and the busiest process by CPU and by memory (names only, never command lines). \
                  Without a time range: the last {} minutes. For a longer range use step_minutes to combine minutes into one row. \
-                 It does not measure anything now. A minute without a row was not recorded, and null in a row means that there was no reading, not 0.",
+                 It does not measure anything now. A minute without a row was not recorded or was deleted since, and null in a row means that there was no reading, not 0.",
                 history::DEFAULT_MINUTES
             ),
             json!({

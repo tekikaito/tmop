@@ -28,9 +28,9 @@ impl Data for Any {
         r.stopped = self.0.first().cloned();
         Some(vec![r])
     }
-    fn history(&self, _: i64, _: i64) -> Read {
+    fn history(&self, _: i64, _: i64, _: &Cancel) -> Option<Read> {
         let rows = self.0.iter().zip(0..).map(|(n, m)| Row { top_cpu: Some(TopCpu { name: n.clone(), avg_pct: 1.0 }), ..row(m, "") }).collect();
-        Read { recording: Recording::On, keep_days: None, rows: Ok(RangeReport { folder: true, rows, ..Default::default() }) }
+        Some(Read { recording: Recording::On, keep_days: None, rows: Ok(RangeReport { folder: true, rows, ..Default::default() }) })
     }
 }
 

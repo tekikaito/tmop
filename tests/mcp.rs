@@ -6,8 +6,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
-use tmop::history::{day_of, file_name, format, Row, TopCpu};
+use std::time::{Duration, Instant, SystemTime};
+use tmop::history::{day_of, file_name, format, store, Row, TopCpu};
 use tmop::testenv::TempDir;
 
 /// Limit on waiting for an answer: the Event Log read alone may take two minutes.
@@ -38,14 +38,45 @@ fn history_dir(home: &Path) -> PathBuf {
     data.join("history")
 }
 
-fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+/// Every file below `dir` with its size and the time it was written.
+fn files(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
+    let mut out = Vec::new();
     for e in std::fs::read_dir(dir).unwrap().map(Result::unwrap) {
-        if e.path().is_dir() {
-            files(&e.path(), out);
+        let m = e.metadata().unwrap();
+        if m.is_dir() {
+            out.extend(files(&e.path()));
         } else {
-            out.push(e.path());
+            out.push((e.path(), m.len(), m.modified().unwrap()));
         }
     }
+    out.sort();
+    out
+}
+
+/// Whether the program can say who this PC is; without that it refuses to show names (rule 114), and
+/// a test that needs them has nothing to look at.
+fn shows_names() -> bool {
+    let home = TempDir::new("mcp-home");
+    let out = command(&home, &["--mcp"]).stdin(Stdio::null()).output().unwrap();
+    if out.status.code() == Some(1) && String::from_utf8_lossy(&out.stderr).contains("could not be read") {
+        eprintln!("SKIPPED: the user name or the computer name of this machine cannot be read, so TMOP --mcp shows no names here");
+        return false;
+    }
+    assert_eq!(out.status.code(), Some(0));
+    true
+}
+
+/// Writes one made-up row into the history below `home`.
+fn seed(home: &Path) {
+    let dir = history_dir(home);
+    std::fs::create_dir_all(&dir).unwrap();
+    let row = Row { start: T0, span_secs: 60, samples: 60, cpu_avg_pct: Some(12.3), top_cpu: Some(TopCpu { name: "in\u{202E}voice.exe".into(), avg_pct: 9.5 }), ..Default::default() };
+    std::fs::write(dir.join(file_name(day_of(T0))), format!("{}\n{}", format::HEADER, format::encode(&row))).unwrap();
+}
+
+/// The range of [`seed`].
+fn seeded_range() -> Value {
+    json!({"from": "2025-12-25T09:00:00Z", "to": "2025-12-25T11:00:00Z"})
 }
 
 /// The running program; ended when a test fails.
@@ -108,13 +139,12 @@ impl Drop for Server {
 
 #[test]
 fn a_client_calls_every_tool_of_the_built_program() {
+    if !shows_names() {
+        return;
+    }
     let home = TempDir::new("mcp-home");
-    let dir = history_dir(&home);
-    std::fs::create_dir_all(&dir).unwrap();
-    let row = Row { start: T0, span_secs: 60, samples: 60, cpu_avg_pct: Some(12.3), top_cpu: Some(TopCpu { name: "in\u{202E}voice.exe".into(), avg_pct: 9.5 }), ..Default::default() };
-    std::fs::write(dir.join(file_name(day_of(T0))), format!("{}\n{}", format::HEADER, format::encode(&row))).unwrap();
-    let mut before = Vec::new();
-    files(&home, &mut before);
+    seed(&home);
+    let before = files(&home);
 
     let mut s = Server::start(&home, &["--mcp"]);
     let hello = s.hello();
@@ -123,8 +153,9 @@ fn a_client_calls_every_tool_of_the_built_program() {
     let tools: Vec<String> = s.reply()["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
     assert_eq!(tools, tmop::tools::NAMES);
 
-    let range = json!({"from": "2025-12-25T09:00:00Z", "to": "2025-12-25T11:00:00Z"});
-    let h = s.call(3, "get_history", range);
+    let h = s.call(3, "get_history", seeded_range());
+    assert_eq!(h["structuredContent"]["privacy"], "names", "the level without --privacy");
+    assert_eq!(h["structuredContent"]["source"]["recording"], "on");
     assert_eq!(h["structuredContent"]["source"]["state"], "rows");
     assert_eq!(h["structuredContent"]["rows"]["value"][0]["top_cpu"]["name"]["value"]["pc_text"], r"in\u{202E}voice.exe");
     let b = s.call(4, "get_busiest_processes", json!({"time": "2025-12-25T10:00:00Z"}));
@@ -133,14 +164,14 @@ fn a_client_calls_every_tool_of_the_built_program() {
     assert_eq!((&snapshot["isError"], &snapshot["structuredContent"]["snapshot"]["version"]), (&json!(false), &json!(1)));
     let findings = s.call(6, "list_findings", json!({}));
     assert_eq!(findings["isError"], false);
-    assert!(!findings["structuredContent"]["sources"].as_array().unwrap().is_empty());
+    let sources = findings["structuredContent"]["sources"].as_array().unwrap();
+    // Every source of the Findings page, in its order: one that has nothing to say here says so.
+    assert!(sources.iter().map(|s| s["id"].as_str().unwrap()).eq(["windows-event-log/system", "windows-event-log/application", "windows-devices", "cpu-limit", "drive-health"]));
+    assert_eq!(sources[3]["state"], "not readable");
+    assert!(sources[3]["reason"]["value"].as_str().unwrap().starts_with("only an open TMOP window watches the CPU's clock"));
     assert_eq!(s.end(), Some(0));
 
-    let mut after = Vec::new();
-    files(&home, &mut after);
-    before.sort();
-    after.sort();
-    assert!(before == after, "the program wrote or removed a file in its data folder");
+    assert!(before == files(&home), "the program wrote, changed or removed a file in its data folder");
 }
 
 #[test]
@@ -154,6 +185,76 @@ fn numbers_names_nothing_and_a_missing_history_says_so() {
     assert_eq!(h["structuredContent"]["privacy"], "numbers");
     assert_eq!(h["structuredContent"]["source"]["state"], "no history yet");
     assert_eq!(s.end(), Some(0));
+}
+
+/// The level of the command line is the one the instructions name and the tools answer at.
+#[test]
+fn each_level_is_the_one_in_force() {
+    if !shows_names() {
+        return;
+    }
+    let home = TempDir::new("mcp-home");
+    seed(&home);
+    for level in ["numbers", "names", "paths"] {
+        let mut s = Server::start(&home, &["--mcp", &format!("--privacy={level}")]);
+        assert!(s.hello()["result"]["instructions"].as_str().unwrap().contains(&format!("Privacy level in force: {level} (")));
+        let h = s.call(2, "get_history", seeded_range())["structuredContent"].clone();
+        assert_eq!(h["privacy"], level);
+        assert_eq!(h["rows"]["value"][0]["top_cpu"]["name"]["reading"], if level == "numbers" { "withheld" } else { "measured" });
+        let snapshot = s.call(3, "get_snapshot", json!({}))["structuredContent"].clone();
+        assert_eq!((&snapshot["privacy"], &snapshot["snapshot"]["privacy"]), (&json!(level), &json!(level)));
+        assert_eq!(s.end(), Some(0));
+    }
+}
+
+/// Whether the history is recorded is read from the off marker and the settings as TMOP reads them.
+#[test]
+fn the_off_marker_and_damaged_settings_are_said() {
+    let recording = |prepare: &dyn Fn(&Path)| {
+        let home = TempDir::new("mcp-home");
+        seed(&home);
+        prepare(&history_dir(&home));
+        let before = files(&home);
+        let mut s = Server::start(&home, &["--mcp", "--privacy=numbers"]);
+        s.hello();
+        let h = s.call(2, "get_history", seeded_range())["structuredContent"]["source"].clone();
+        assert_eq!(s.end(), Some(0));
+        assert!(before == files(&home), "a file was written, changed or removed");
+        assert_eq!(h["state"], "rows");
+        (h["recording"].as_str().unwrap().to_string(), h["keep_days"].clone())
+    };
+    let settings = |text: &'static str| move |history: &Path| std::fs::write(history.parent().unwrap().join("settings.json"), text).unwrap();
+    let days = |n: u32| json!({"reading": "measured", "value": n});
+    let unknown = json!({"reading": "not readable", "value": null});
+    assert_eq!(recording(&|_| ()), ("on".into(), days(14)));
+    assert_eq!(recording(&|d| std::fs::write(d.join(store::OFF_MARKER), "").unwrap()), ("off".into(), days(14)));
+    // A folder of that name is not the marker, for TMOP neither.
+    assert_eq!(recording(&|d| std::fs::create_dir(d.join(store::OFF_MARKER)).unwrap()), ("on".into(), days(14)));
+    assert_eq!(recording(&settings("{\"version\": 1, \"history\": {\"enabled\": false, \"keepDays\": 30}}")), ("off".into(), days(30)));
+    assert_eq!(recording(&settings("{\"version\": 1, \"history\": ")), ("not readable".into(), unknown.clone()));
+    assert_eq!(recording(&settings("{\"version\": 99}")), ("not readable".into(), unknown));
+}
+
+/// The client closed the output and keeps the input open: after an answer that cannot be written the
+/// program ends, 12 seconds later at most (and some for a busy machine).
+#[test]
+fn the_program_ends_after_an_answer_nobody_reads() {
+    let home = TempDir::new("mcp-home");
+    let mut child = command(&home, &["--mcp", "--privacy=numbers"]).stderr(Stdio::null()).spawn().unwrap();
+    drop(child.stdout.take());
+    let mut input = child.stdin.take().unwrap();
+    writeln!(input, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})).unwrap();
+    let began = Instant::now();
+    let mut server = Server { child, lines: mpsc::channel().1 };
+    let status = loop {
+        if let Some(status) = server.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "the program goes on with nobody to answer");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(0));
+    drop(input);
 }
 
 fn refused(args: &[&str]) -> Output {

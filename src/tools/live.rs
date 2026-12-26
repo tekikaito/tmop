@@ -59,9 +59,8 @@ impl Data for Live {
         Some(out)
     }
 
-    fn history(&self, from: i64, to: i64) -> Read {
+    fn history(&self, from: i64, to: i64, cancel: &Cancel) -> Option<Read> {
         let dir = crate::history::default_dir();
-        let marker = dir.join(store::OFF_MARKER).try_exists();
         // Read as it is: never migrated, imported or written.
         let settings = std::fs::read_to_string(crate::settings::default_path()).map_err(|e| e.kind());
         let settings = settings.map(|t| {
@@ -69,8 +68,10 @@ impl Data for Live {
             // Anything else stands for the defaults, not for what the file says.
             matches!(load.outcome, LoadOutcome::Loaded | LoadOutcome::Upgraded(_) | LoadOutcome::MigratedV12).then(|| Config::from_settings(&load.settings.history))
         });
-        let (recording, keep_days) = recording(marker.ok(), settings);
-        Read { recording, keep_days, rows: store::read_report_in(&dir, from, to).map_err(|e| e.kind()) }
+        let (recording, keep_days) = recording(store::off_marked(&dir), settings);
+        let rows = store::read_report_with(&dir, from, to, crate::history::MAX_TOTAL, &|| cancel.is_cancelled());
+        let rows = rows.map_err(|e| e.kind()).transpose()?;
+        Some(Read { recording, keep_days, rows })
     }
 }
 

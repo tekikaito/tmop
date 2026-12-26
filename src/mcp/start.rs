@@ -12,11 +12,16 @@
 //!   snapshot (rule 80): else it says so and ends with exit code 1 before it answers anything.
 //! - The process ends when the input ends. Requests already read get [`ServeOptions::eof_grace`];
 //!   then they are cancelled, and [`EXTRA`] later the process ends even if a tool ignores that
-//!   ([`run`]). The same holds when the output is closed while the input stays open.
+//!   ([`run`]). The same holds after an answer could not be written because the client closed the
+//!   output. A client that closes only the output and asks nothing more is not noticed: the server
+//!   then waits for the input to end.
+//! - It starts no program, except on macOS at `names` and `paths` once `scutil --get ComputerName`,
+//!   to know the computer's name it replaces. It writes no file. On Linux without a usable home folder
+//!   TMOP's folder is one in the temp folder, and looking it up creates it, empty.
 
 use super::{serve, ServeOptions, ToolRegistry, PC_TEXT_INSTRUCTIONS};
 use crate::snapshot::{Identity, Privacy, Unreadable, REFUSED};
-use crate::tools::{live::Live, Tools};
+use crate::tools::{live::Live, Data, Tools};
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
@@ -98,8 +103,7 @@ pub fn main(level: Privacy) -> i32 {
     if io::stdin().is_terminal() {
         eprintln!("tmop: waiting for an MCP client on standard input; press Ctrl+C to end");
     }
-    let options = ServeOptions { instructions: instructions(level), ..ServeOptions::new("tmop", env!("CARGO_PKG_VERSION")) };
-    let tools = Tools::new(Live, level, id);
+    let (tools, options) = server(Live, level, id);
     match run(BufReader::new(io::stdin()), io::stdout(), &tools, &options, EXTRA, || std::process::exit(0)) {
         Ok(()) => 0,
         // The client closed its end: a normal end.
@@ -109,6 +113,12 @@ pub fn main(level: Privacy) -> i32 {
             1
         }
     }
+}
+
+/// The tools and the server's options, both at `level`: what the instructions say is what the tools do
+/// (rule 109).
+fn server<D: Data>(data: D, level: Privacy, id: Identity) -> (Tools<D>, ServeOptions) {
+    (Tools::new(data, level, id), ServeOptions { instructions: instructions(level), ..ServeOptions::new("tmop", env!("CARGO_PKG_VERSION")) })
 }
 
 /// What to replace in names at `level`, or the message why there is no server (rule 80).
@@ -255,6 +265,25 @@ mod tests {
             let i = instructions(level);
             assert!(i.starts_with(PC_TEXT_INSTRUCTIONS) && i.contains("no tool argument or message can change it"));
             assert_eq!(i.contains("<user>"), level != Privacy::Numbers);
+        }
+        assert!(instructions(Privacy::Numbers).contains("numbers (measurements, times and counts only; every name and path is withheld)."));
+        assert!(instructions(Privacy::Names).contains("names (names of programs, services, devices and drives are shown, paths are withheld)."));
+        assert!(instructions(Privacy::Paths).contains("paths (names and paths are shown)."));
+    }
+
+    /// The level the instructions name is the one the tools answer at.
+    #[test]
+    fn the_tools_run_at_the_level_the_instructions_name() {
+        use crate::mcp::{Cancel, ToolRegistry};
+        for level in Privacy::ALL {
+            let (tools, options) = server(crate::tools::tests::seeded(), level, crate::tools::tests::id());
+            assert!(options.instructions.contains(&format!("Privacy level in force: {} (", level.word())));
+            let out = tools.call("get_history", &Default::default(), &Cancel::new()).unwrap();
+            assert_eq!(out["privacy"], level.word());
+            let text = serde_json::Value::Object(out).to_string();
+            assert_eq!(text.contains("pc_text"), level != Privacy::Numbers);
+            assert_eq!(text.contains(crate::tools::tests::FOLDER), level == Privacy::Paths);
+            assert_eq!(options.eof_grace + EXTRA, Duration::from_secs(12));
         }
     }
 }

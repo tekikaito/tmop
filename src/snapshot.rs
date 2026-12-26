@@ -68,8 +68,9 @@
 //!     when nothing was read: "good" is said only of what was read. Checked below.
 //! 80. Three privacy levels. `numbers`: measurements, sizes and counts only; no process, app,
 //!     device or drive name, no path. `names` (the default of `--dump --json`): adds process and
-//!     app names, the CPU and GPU model, drive titles, models and firmware. `paths`: `names` plus
-//!     the program paths of the processes. At `names` and `paths` every name and path has the
+//!     app names, the CPU and GPU model, drive titles, models and firmware; a process or app
+//!     name or a drive title that is itself a path is withheld. `paths`: `names` plus the program
+//!     paths of the processes, and those names. At `names` and `paths` every name and path has the
 //!     user name, the profile folder, the computer name and serial numbers replaced by fixed
 //!     placeholders (rule 81, with its limits). A command line, a window title and the account a
 //!     process runs as are in no level. The shape is the same at every level. The levels fail
@@ -909,27 +910,101 @@ pub use gate::{Gate, Text};
 /// What stands for a path in a sentence at `names`.
 pub const PATH: &str = "<path>";
 
-/// Whether `s` holds a file or folder path: a backslash (also URL-encoded), or a slash at the start
-/// of a word with a name after it. The device names of whole disks and volumes
+/// Whether `s` holds a file or folder path: a backslash (also URL-encoded), a drive letter with a
+/// name after it (`D:secret.txt`), or a slash with a name after it. When in doubt it is one: only
+/// the forms of [`no_path`] are known not to be. The device names of whole disks and volumes
 /// (`\Device\HarddiskVolume3`, `\Device\Harddisk1\DR1`) name a drive, not a file.
-fn is_path(s: &str) -> bool {
-    let lower = s.trim().to_ascii_lowercase();
-    if let Some(rest) = lower.strip_prefix(r"\device\harddisk") {
-        let rest = rest.strip_prefix("volume").unwrap_or(rest);
-        let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
-        if rest.is_empty() || rest.strip_prefix(r"\dr").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())) {
-            return false;
+pub(crate) fn is_path(s: &str) -> bool {
+    let rest = without_devices(s);
+    let lower = rest.to_ascii_lowercase();
+    if lower.contains('\\') || lower.contains("%5c") || lower.contains("%2f") {
+        return true;
+    }
+    let c: Vec<char> = rest.chars().collect();
+    let drive = |i: usize| {
+        c[i] == ':' && i > 0 && c[i - 1].is_ascii_alphabetic() && !(i > 1 && (is_name_char(c[i - 2]) || c[i - 2] == '/')) && c.get(i + 1).is_some_and(|n| is_name_char(*n) || matches!(n, '.' | '~' | '$'))
+    };
+    let slash = |i: usize| c[i] == '/' && c.get(i + 1).is_some_and(|n| !n.is_whitespace()) && (i == 0 || !c[i - 1].is_alphanumeric());
+    if (0..c.len()).any(|i| drive(i) || slash(i)) {
+        return true;
+    }
+    // A slash behind a letter or digit: a relative path, or one of the known other forms.
+    let joined = |w: &str| w.char_indices().any(|(i, x)| x == '/' && i > 0);
+    if !rest.split_whitespace().any(joined) {
+        return false;
+    }
+    let after = rest.rsplit('/').next().unwrap_or_default();
+    has_ending(after) || rest.split_whitespace().filter(|w| joined(w)).any(|w| !no_path(w))
+}
+
+/// `s` without the device names of whole disks and volumes.
+fn without_devices(s: &str) -> String {
+    const DEVICE: &str = r"\device\harddisk";
+    let lower = s.to_ascii_lowercase();
+    let digits = |t: &str| t.len() - t.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let (mut out, mut i) = (String::with_capacity(s.len()), 0);
+    while let Some(at) = lower[i..].find(DEVICE).map(|n| n + i) {
+        out.push_str(&s[i..at]);
+        let mut end = at + DEVICE.len();
+        if lower[end..].starts_with("volume") {
+            end += "volume".len();
+        }
+        end += digits(&lower[end..]);
+        if let Some(n) = lower[end..].strip_prefix(r"\dr").map(digits).filter(|n| *n > 0) {
+            end += r"\dr".len() + n;
+        }
+        // With more of a name behind it, it is the start of a path.
+        if lower[end..].starts_with(|c: char| c == '\\' || c == '/' || is_name_char(c)) {
+            out.push_str(&s[at..end]);
+        }
+        i = end;
+    }
+    out.push_str(&s[i..]);
+    out
+}
+
+/// Whether a word of `s` ends like a file name: a dot and up to 8 letters and digits, a letter among
+/// them.
+fn has_ending(s: &str) -> bool {
+    s.split_whitespace().any(|w| {
+        let w = w.trim_end_matches(|c: char| !c.is_alphanumeric());
+        w.rsplit_once('.').is_some_and(|(name, e)| !name.is_empty() && (1..=8).contains(&e.chars().count()) && e.chars().all(char::is_alphanumeric) && e.chars().any(char::is_alphabetic))
+    })
+}
+
+/// The kernel threads of Linux whose names have a slash ("kworker/0:1", "irq/9-acpi").
+const KERNEL_THREADS: &[&str] = &[
+    "kworker", "ksoftirqd", "migration", "cpuhp", "idle_inject", "irq", "irq_work", "ktimers", "rcuc", "rcuop", "rcuos", "rcuog", "rcuob", "watchdog", "napi", "backlog_napi", "jbd2", "xfsaild", "xfs-buf", "xfs-cil", "xfs-conv", "xfs-log", "xfs-sync", "kdmflush", "dmcrypt_write",
+    "posixcputmr",
+];
+
+/// Words with a slash that are not a path: a kernel thread's name; a unit ("MB/s"); a few fixed
+/// words; or parts that are all a number ("25/12/2025", "10/100/1000M"), one letter
+/// ("802.11a/b/g") or an abbreviation of at most 5 capitals and digits ("TCP/IP").
+fn no_path(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '/');
+    if ["and/or", "input/output", "client/server", "read/write"].contains(&word.to_ascii_lowercase().as_str()) {
+        return true;
+    }
+    if let Some((a, b)) = word.split_once('/').filter(|(_, b)| !b.contains('/')) {
+        if KERNEL_THREADS.contains(&a) && (b.starts_with("R-") || b.contains(|c: char| c.is_ascii_digit())) {
+            return true;
+        }
+        if a.len() <= 5 && ["s", "h", "min"].contains(&b) {
+            return true;
         }
     }
-    let b = lower.as_bytes();
-    let slash = |i: usize| b[i] == b'/' && b.get(i + 1).is_some_and(|c| !c.is_ascii_whitespace()) && (i == 0 || !b[i - 1].is_ascii_alphanumeric());
-    lower.contains('\\') || lower.contains("%5c") || lower.contains("%2f") || (0..b.len()).any(slash)
+    let part = |p: &str| {
+        let n = p.chars().count();
+        n == 1 || p.starts_with(|c: char| c.is_ascii_digit()) || ((2..=5).contains(&n) && p.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
+    };
+    word.split('/').all(part)
 }
 
 /// `s` with every path in it as [`PATH`]. In TMOP's sentences a name of the PC stands in curly
 /// quotes, so a quoted part with a path is replaced as a whole; outside quotes, from the word the
 /// path starts in to the end of that part, as a path can hold spaces: more is replaced, never less.
-fn without_paths(s: &str) -> String {
+pub(crate) fn without_paths(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while !rest.is_empty() {
@@ -943,13 +1018,10 @@ fn without_paths(s: &str) -> String {
         } else if quoted {
             out.push_str(&format!("\u{201c}{PATH}\u{201d}"));
         } else {
-            // The words before the first one with a slash or an encoded one.
-            for word in part.split_inclusive(' ') {
-                if word.contains(['\\', '/', '%']) {
-                    break;
-                }
-                out.push_str(word);
-            }
+            // The words before the first one that is a path by itself; without one, none.
+            let words: Vec<&str> = part.split_inclusive(' ').collect();
+            let before = words.iter().position(|w| is_path(w)).unwrap_or(0);
+            words[..before].iter().for_each(|w| out.push_str(w));
             out.push_str(PATH);
             if !rest.is_empty() {
                 out.push(' ');
@@ -957,6 +1029,16 @@ fn without_paths(s: &str) -> String {
         }
     }
     out
+}
+
+/// A name on its own (what a finding is about) without paths: one without quotes that holds a path
+/// is that path as a whole ("My Folder\tool.exe").
+pub(crate) fn name_without_paths(s: &str) -> String {
+    if !s.contains('\u{201c}') && is_path(s) {
+        PATH.to_string()
+    } else {
+        without_paths(s)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1208,7 +1290,7 @@ pub fn build(s: &Snapshot, procs: &[ProcessRow], os: Os, privacy: Privacy, id: &
             .drives
             .iter()
             .map(|d| Drive {
-                title: g.name(&d.title),
+                title: g.value(&d.title),
                 model: g.name(&d.model),
                 firmware: g.name(&d.firmware),
                 used_bytes: measured(d.space.map(|(used, _)| used)),
@@ -1263,7 +1345,7 @@ pub fn build(s: &Snapshot, procs: &[ProcessRow], os: Os, privacy: Privacy, id: &
             (None, _) => Figure::not_readable(),
         },
         busiest_app: match &verdict.busiest {
-            Some(n) => g.name(n),
+            Some(n) => g.value(n),
             None => Figure::not_readable(),
         },
     };
@@ -1273,7 +1355,7 @@ pub fn build(s: &Snapshot, procs: &[ProcessRow], os: Os, privacy: Privacy, id: &
         top_by_memory: list(!procs.is_empty(), top
             .into_iter()
             .take(TOP_PROCESSES)
-            .map(|p| Process { pid: p.pid, name: g.name(&p.name), path: g.path(p.path.as_deref()), cpu_pct: measured(p.cpu().value()), memory_bytes: measured(p.memory().value()) })
+            .map(|p| Process { pid: p.pid, name: g.value(&p.name), path: g.path(p.path.as_deref()), cpu_pct: measured(p.cpu().value()), memory_bytes: measured(p.memory().value()) })
             .collect()),
     };
     Ok(Document { version: VERSION, privacy, system, cpu, memory, disks, gpu, network, health, processes })
@@ -1674,6 +1756,9 @@ mod tests {
             ("file:%5CUsers%5Cbob", "<path>"),
             ("\u{201c}\\Device\\HarddiskVolume3\u{201d} is full, 5 of 10 TCP/IP", "\u{201c}\\Device\\HarddiskVolume3\u{201d} is full, 5 of 10 TCP/IP"),
             ("an open \u{201c}quote D:\\x", "an open \u{201c}<path>\u{201d}"),
+            ("saved D:secret.txt twice", "saved <path>"),
+            ("\\Device\\HarddiskVolume3 reported 5 errors", "\\Device\\HarddiskVolume3 reported 5 errors"),
+            ("on \\Device\\HarddiskVolume3 in D:\\x", "on \\Device\\HarddiskVolume3 in <path>"),
         ] {
             assert_eq!(at(Privacy::Names, s).unwrap(), want);
         }
@@ -1683,14 +1768,64 @@ mod tests {
     fn a_value_with_a_path_is_shown_only_at_paths() {
         let id = id();
         let at = |privacy, s: &str| Gate { privacy, id: &id }.value(s);
-        for path in [r"C:\x\y.exe", r"\\server\share", "/opt/x", "arg=/opt/x", "a%2Fb", r"\Device\HarddiskVolume3\secret.txt"] {
+        for path in [r"C:\x\y.exe", r"\\server\share", "/opt/x", "arg=/opt/x", "a%2Fb", r"\Device\HarddiskVolume3\secret.txt", r"\Device\HarddiskVolume3x\y", "myfolder/secret plan.txt", "myfolder/plan", "my/own/plan", "myfolder/", "D:secret.txt", "D:.secret", "x D:2024 plan", "SECRET/PLAN.TXT", "SECRET/PLAN", "migration/plan", "2025/plan", "\u{e9}t\u{e9}/plan", "~/plan", "./plan", "../plan"] {
             assert_eq!(at(Privacy::Names, path), Figure::withheld(), "{path}");
             assert!(at(Privacy::Paths, path).value.is_some(), "{path}");
         }
-        for name in ["tool.exe", "kworker/0:1", "TCP/IP", "C:", r"\Device\HarddiskVolume3", r"\Device\Harddisk1\DR1"] {
+        // The known forms with a slash or a colon that are not a path.
+        for name in [
+            "tool.exe",
+            "TCP/IP",
+            "TCP/IP NetBIOS Helper",
+            "I/O error",
+            "HDMI/DVI (2)",
+            "kworker/0:1",
+            "kworker/0:1H-kblockd",
+            "kworker/u16:3-events_unbound",
+            "kworker/u:1",
+            "kworker/R-rcu_gp",
+            "ksoftirqd/0",
+            "irq/126-nvidia",
+            "jbd2/sda1-8",
+            "25/12/2025",
+            "2025/12/25 10:30:00",
+            "3/4 done",
+            "10/100/1000M Ethernet",
+            "802.11a/b/g/n",
+            "120 MB/s",
+            "and/or",
+            "a / b",
+            "C:",
+            "Disk 0 (C: D:)",
+            "Disk 0 (C:, D:)",
+            r"\Device\HarddiskVolume3",
+            r"\Device\Harddisk1\DR1",
+        ] {
             assert!(at(Privacy::Names, name).value.is_some(), "{name}");
         }
         assert_eq!(at(Privacy::Numbers, "tool.exe"), Figure::withheld());
+    }
+
+    #[test]
+    fn a_name_without_quotes_that_holds_a_path_is_the_path() {
+        assert_eq!(name_without_paths(r"My Folder\tool.exe"), "<path>");
+        assert_eq!(name_without_paths("My Folder/tool.exe"), "<path>");
+        assert_eq!(name_without_paths("My Tool"), "My Tool");
+        assert_eq!(name_without_paths("the \u{201c}D:\\x\u{201d} service"), "the \u{201c}<path>\u{201d} service");
+    }
+
+    /// A process name or a drive title can be a path too.
+    #[test]
+    fn a_name_that_is_a_path_is_withheld_at_names() {
+        let (mut s, mut rows) = sample();
+        rows[1].name = "/home/zq/project/x".into();
+        s.disk.drives[0].title = "/mnt/zq".into();
+        let at = |level| serde_json::to_value(build(&s, &rows, Os::Linux, level, &id()).unwrap()).unwrap();
+        let names = at(Privacy::Names);
+        assert!(!names.to_string().contains("zq"), "{names}");
+        assert_eq!(names["disks"]["drives"]["value"][0]["title"]["reading"], "withheld");
+        let paths = at(Privacy::Paths).to_string();
+        assert!(paths.contains("/home/zq/project/x") && paths.contains("/mnt/zq"));
     }
 
     #[test]

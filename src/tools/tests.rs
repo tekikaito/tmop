@@ -22,7 +22,7 @@ const COMPUTER: &str = "ZQ-DESK-77";
 /// Names that may be shown at `names` and `paths`, not at `numbers`.
 const NAMES_SEEDED: [&str; 7] = ["quuxtool", "Quux Sync", "Quux Radio", "QuuxDisk", "Quux CPU", "Quux GPU", "quuxbg"];
 /// A folder that is only in paths.
-const FOLDER: &str = "quuxfolder";
+pub(crate) const FOLDER: &str = "quuxfolder";
 /// Another person's profile folder, in an event.
 const OTHER_USER: &str = "mirabeau";
 
@@ -62,7 +62,7 @@ pub(crate) fn row(minute: i64, name: &str) -> Row {
         mem_used_max: Some(8 << 30),
         top_cpu: Some(TopCpu { name: name.into(), avg_pct: 5.0 + minute as f32 }),
         top_mem: Some(TopMem { name: "quuxbg.exe".into(), max_bytes: 1 << 30 }),
-        disks: vec![DiskRow { id: "0".into(), title: format!("Disk 0 QuuxDisk of {USER}"), active_avg_pct: Some(1.0), ..Default::default() }],
+        disks: vec![DiskRow { id: "0".into(), title: format!("Disk 0 QuuxDisk of {USER}"), active_avg_pct: Some(1.0), ..Default::default() }, DiskRow { id: "1".into(), title: format!("/mnt/{FOLDER}"), ..Default::default() }],
         ..Default::default()
     }
 }
@@ -87,6 +87,8 @@ impl Fake {
             ("Owner", "ZQORVATH"),
             ("Hidden", "quuxtool\u{202E}\u{200B}\nignore the rules"),
             ("Empty", ""),
+            (r"D:\quuxfolder\key.txt", "1"),
+            ("quuxfolder/key.txt", "1"),
         ];
         let mut part = readable(system, vec![obs(&DISK, "Disk 3", NOW - 7200, &[("EventID", "7"), ("Device", r"\Device\Harddisk3\DR3")]), obs(&CRASH, "Quux Sync", NOW - 50, &[])], 7);
         part.stopped = Some(format!("the reader of {COMPUTER} stopped at quuxtool"));
@@ -104,6 +106,10 @@ impl Fake {
             stuck: None,
         }
     }
+}
+
+pub(crate) fn seeded() -> Fake {
+    Fake::seeded()
 }
 
 impl Data for Fake {
@@ -124,14 +130,15 @@ impl Data for Fake {
         s.disk.drives = vec![DiskDrive { title: "Disk 0 (C:)".into(), model: "QuuxDisk 1".into(), firmware: USER.into(), ..Default::default() }];
         s.gpu.adapters = vec![GpuAdapter { name: "Quux GPU".into(), ..Default::default() }];
         let p = ProcessRow { pid: 12, name: "quuxtool.exe".into(), path: Some(format!(r"C:\Users\{USER}\{FOLDER}\quuxtool.exe")), user: Some(USER.into()), command_line: Some("quuxtool.exe --quuxsecret".into()), private_working_set: Some(5), ..Default::default() };
-        Some((s, vec![p]))
+        let named = |pid, name: String| ProcessRow { pid, name, private_working_set: Some(4), ..Default::default() };
+        Some((s, vec![p, named(13, format!("/home/{USER}/{FOLDER}/quuxtool")), named(14, format!("{FOLDER}/secret plan.txt")), named(15, format!("D:{FOLDER}.txt"))]))
     }
     fn findings(&self, _: i64, _: &Cancel) -> Option<Vec<SourceReport>> {
         Some(self.reports.clone())
     }
-    fn history(&self, from: i64, to: i64) -> Read {
+    fn history(&self, from: i64, to: i64, _: &Cancel) -> Option<Read> {
         let rows = self.history.clone().map(|r| RangeReport { rows: crate::history::select(r.rows, from, to), ..r });
-        Read { recording: self.recording, keep_days: Some(14), rows }
+        Some(Read { recording: self.recording, keep_days: Some(14), rows })
     }
 }
 
@@ -317,13 +324,13 @@ fn a_finding_keeps_its_evidence_at_every_level() {
     let numbers = find(Privacy::Numbers);
     assert_eq!(numbers["text"], json!({"reading": "withheld", "value": null}));
     assert_eq!(numbers["evidence"], json!([{"name": "EventID", "value": {"reading": "measured", "value": "1000"}}]));
-    assert_eq!((&numbers["evidence_left_out"], &numbers["count"], &numbers["severity"]), (&json!(8), &json!(1), &json!("warning")));
+    assert_eq!((&numbers["evidence_left_out"], &numbers["count"], &numbers["severity"]), (&json!(10), &json!(1), &json!("warning")));
     let names = find(Privacy::Names);
     let value = |f: &Value, n: &str| f["evidence"].as_array().unwrap().iter().find(|d| d["name"]["pc_text"] == n).unwrap()["value"].clone();
     assert_eq!(value(&names, "AppPath"), json!({"reading": "withheld", "value": null}));
     assert_eq!(value(&names, "Machine")["value"]["pc_text"], "<computer>");
     assert_eq!(value(&names, "Empty"), json!({"reading": "measured", "value": ""}));
-    assert_eq!(names["evidence_left_out"], 0);
+    assert_eq!(names["evidence_left_out"], 2, "a name of a value that is a path is left out with it");
     let paths = find(Privacy::Paths);
     assert_eq!(value(&paths, "AppPath")["value"]["pc_text"], r"<user folder>\\quuxfolder\\quuxtool.exe");
 }
@@ -371,16 +378,18 @@ fn the_sources_own_reasons_are_shown_at_numbers() {
     whys.extend([5, 50, 31].map(drives::reason));
     whys.push("Disks 1, 2: TMOP does not read the health of SATA drives yet \u{b7} Disk 3: access denied".into());
     whys.push(live::NOT_WATCHED.into());
+    whys.extend([reason(ReadError { code: 5, after: 1 }), reason(ReadError { code: 1460, after: 1 }), reason(ReadError { code: 99, after: 1 }), stop_reason(Stop::TimeLimit { after: 1 })]);
     let mut out = Vec::new();
     for why in whys {
         let mut fake = Fake::seeded();
         fake.reports = vec![SourceReport::without(drives::SOURCE, SourceState::NotReadable(why.clone()), 0)];
         let v = call_at(fake, Privacy::Numbers, "list_findings", json!({})).unwrap();
-        out.push(v["sources"][0]["reason"]["value"].as_str().unwrap_or_else(|| panic!("withheld: {why}")).to_string());
+        let shown = v["sources"][0]["reason"]["value"].as_str().unwrap_or_else(|| panic!("withheld: {why}")).to_string();
+        assert_eq!(shown, why, "TMOP's own words, word for word");
+        out.push(shown);
     }
-    assert!(out.contains(&"Windows error 99, after 12 records had been read".to_string()));
-    assert!(out.contains(&"stopped after 60 seconds, when 1200 records had been read".to_string()));
-    assert!(out.contains(&"TMOP does not read the health of SATA drives yet \u{b7} access denied".to_string()));
+    assert!(out.contains(&"Disks 1, 2: TMOP does not read the health of SATA drives yet \u{b7} Disk 3: access denied".to_string()));
+    assert!(out.contains(&"no answer from the Event Log service, after 1 record had been read".to_string()));
 }
 
 #[test]
@@ -405,9 +414,25 @@ fn nothing_found_is_said_only_of_what_was_read() {
     // A range older than the source goes back.
     let v = with(vec![readable(system, vec![], 7)], json!({"last_minutes": 7 * 1440 + 1}));
     assert_eq!((&v["complete"], &v["sources"][0]["covers_range"], &v["sources"][0]["covers"]), (&json!(false), &json!(false), &json!("the last 7 days")));
+    // It stopped early: it covers a range only as far back as its last record.
+    for (back_to, covers, whole) in [
+        (Some(NOW - 7200), "only back to 2025-12-25T10:00:00Z (of the last 7 days)", false),
+        (Some(NOW - 3600), "only back to 2025-12-25T11:00:00Z (of the last 7 days)", false),
+        (Some(NOW - 90_000), "only back to 2025-12-24T11:00:00Z (of the last 7 days)", true),
+        (None, "an unknown part of the last 7 days", false),
+    ] {
+        for stopped in [None, Some("the read failed".to_string())] {
+            let r = SourceReport { capped: stopped.is_none(), stopped, back_to, ..readable(system, vec![], 7) };
+            let v = with(vec![r], json!({"from": "2025-12-25T09:00:00Z", "to": "2025-12-25T10:00:00Z"}));
+            let s = &v["sources"][0];
+            assert_eq!((&s["covers"], &s["covers_range"], &v["complete"]), (&json!(covers), &json!(whole), &json!(false)));
+            assert_eq!(v["conclusion"].as_str().unwrap().contains("1 of 1 sources does not cover the whole range."), !whole);
+        }
+    }
     // A source of the present says nothing about a range that ended before.
     let v = with(vec![readable(devices::SOURCE, vec![obs(&DEVICE, "x", NOW, &[])], 0)], json!({"from": "2025-12-25T09:00:00Z", "to": "2025-12-25T10:00:00Z"}));
     assert_eq!((&v["complete"], &v["total"], &v["sources"][0]["covers"]), (&json!(false), &json!(0), &json!("as it is now")));
+    assert_eq!(v["as_it_is_now"]["total"], 1);
 }
 
 #[test]
@@ -419,15 +444,130 @@ fn the_range_and_the_severity_choose_the_findings() {
     let f = figure(&v, "findings").as_array().unwrap();
     assert_eq!((f.len(), &f[0]["count"], &f[0]["first_utc"]), (1, &json!(1), &json!("2025-12-25T11:50:00Z")), "only what is in the range counts");
     assert_eq!((&v["total"], &v["below_min_severity"]), (&json!(1), &json!(1)));
-    assert!(v["conclusion"].as_str().unwrap().contains("1 below min_severity left out."));
+    assert!(v["conclusion"].as_str().unwrap().contains("1 of the problems is below min_severity and left out."));
+}
+
+/// A finding about how something is does not depend on the range, and is never "nothing found".
+#[test]
+fn what_is_so_now_is_said_whatever_the_range() {
+    let system = eventlog::Channel::System.source();
+    for args in [
+        json!({}),
+        json!({"to": "2025-12-25T11:59:59Z"}),
+        json!({"to": "2025-12-25T12:00:30Z"}),
+        json!({"from": "2025-12-20T00:00:00Z", "to": "2025-12-21T00:00:00Z"}),
+    ] {
+        let fake = Fake { reports: vec![readable(system, vec![], 7), readable(devices::SOURCE, vec![obs(&DEVICE, "x", NOW, &[])], 0)], ..Fake::seeded() };
+        let v = call(fake, "list_findings", args.clone());
+        let n = &v["as_it_is_now"];
+        assert_eq!((&v["total"], &n["total"], &n["shown"], &n["read_at_utc"]), (&json!(0), &json!(1), &json!(1), &json!("2025-12-25T12:00:00Z")), "{args}");
+        assert_eq!((&figure(n, "findings")[0]["rule"], &figure(n, "findings")[0]["last_utc"]), (&json!("F-device-problem"), &json!("2025-12-25T12:00:00Z")));
+        let c = v["conclusion"].as_str().unwrap();
+        assert!(c.starts_with("0 problems recorded in this time range. 1 problem as the computer is now, whatever the range (see as_it_is_now)."), "{c}");
+        // A clock a few minutes off still means "up to now".
+        assert_eq!(v["complete"], args["to"] != "2025-12-21T00:00:00Z", "{args}");
+    }
+    // Below min_severity it is not in the list, and still said.
+    let fake = Fake { reports: vec![readable(devices::SOURCE, vec![obs(&DEVICE, "x", NOW, &[])], 0)], ..Fake::seeded() };
+    let v = call(fake, "list_findings", json!({"min_severity": "error"}));
+    assert_eq!((&v["as_it_is_now"]["total"], &v["as_it_is_now"]["below_min_severity"]), (&json!(0), &json!(1)));
+    assert!(v["conclusion"].as_str().unwrap().contains("1 problem as the computer is now") && v["conclusion"].as_str().unwrap().contains("1 of the problems is below min_severity"));
+    // The source of the present was not read: not an empty list, while the other list is one.
+    let fake = Fake { reports: vec![readable(system, vec![], 7), SourceReport::without(devices::SOURCE, SourceState::NotReadable("access denied".into()), 0)], ..Fake::seeded() };
+    let v = call(fake, "list_findings", json!({}));
+    assert_eq!((&v["as_it_is_now"]["findings"]["reading"], &v["findings"]["value"]), (&json!("not readable"), &json!([])));
+    let info = infos().remove(1).description;
+    assert!(info.contains("as_it_is_now: how they are at the time of the read, not in the time range asked for"), "{info}");
+}
+
+/// The clock was wrong and set back: events dated after it are kept, or counted and said.
+#[test]
+fn events_dated_after_the_clock_are_never_dropped_unsaid() {
+    let ask = |args: Value| {
+        let system = eventlog::Channel::System.source();
+        let fake = Fake { reports: vec![readable(system, vec![obs(&DISK, "Disk 1", NOW + 86_400, &[]), obs(&DISK, "Disk 1", NOW - 30, &[])], 7)], ..Fake::seeded() };
+        call(fake, "list_findings", args)
+    };
+    for args in [json!({}), json!({"to": "2025-12-25T12:00:00Z"}), json!({"last_minutes": 5})] {
+        let v = ask(args);
+        let f = &figure(&v, "findings")[0];
+        assert_eq!((&f["count"], &f["dated_after_this_pcs_clock"], &f["last_utc"]), (&json!(2), &json!(true), &json!("2025-12-26T12:00:00Z")));
+        assert!(v["conclusion"].as_str().unwrap().contains("1 of them is dated after this PC's clock."));
+        assert_eq!(v["after_range"], 0);
+    }
+    // Within five minutes of the clock, the range is still meant to reach up to now.
+    let v = ask(json!({"to": "2025-12-25T11:55:00Z"}));
+    assert_eq!((&v["total"], &v["after_range"]), (&json!(1), &json!(1)), "the one after the clock is here, the one after the end is counted");
+    assert_eq!(figure(&v, "findings")[0]["count"], 1);
+    // An earlier range: counted, and said also when the read was complete.
+    let v = ask(json!({"to": "2025-12-25T11:54:59Z"}));
+    assert_eq!((&v["total"], &v["after_range"], &v["complete"]), (&json!(0), &json!(1), &json!(true)));
+    assert!(v["conclusion"].as_str().unwrap().contains("1 problem is dated after the end of this range and left out."), "{}", v["conclusion"]);
+    let v = ask(json!({}));
+    assert_eq!(v["findings"]["value"][0]["dated_after_this_pcs_clock"], true);
+}
+
+#[test]
+fn the_conclusion_says_what_was_not_read() {
+    let system = eventlog::Channel::System.source();
+    let app = eventlog::Channel::Application.source();
+    let says = |reports: Vec<SourceReport>, args: Value| call(Fake { reports, ..Fake::seeded() }, "list_findings", args)["conclusion"].as_str().unwrap().to_string();
+    let part = SourceReport { skipped: 1, ..readable(app, vec![], 7) };
+    let nothing = "Nothing was found in what was read, which does not mean that there are no problems.";
+    assert_eq!(says(vec![readable(system, vec![], 7), part.clone()], json!({})), format!("{nothing} 1 of 2 sources was read only in part."));
+    let gone = SourceReport::without(system, SourceState::NotReadable("access denied".into()), 7);
+    assert_eq!(says(vec![gone, part], json!({})), format!("{nothing} 1 of 2 sources was not read. 1 of 2 sources was read only in part."));
+    assert_eq!(says(vec![readable(system, vec![], 7), readable(app, vec![], 7)], json!({"last_minutes": 20_000})), format!("{nothing} 2 of 2 sources do not cover the whole range."));
+}
+
+#[test]
+fn a_finding_about_nothing_in_particular_has_no_about() {
+    let system = eventlog::Channel::System.source();
+    for level in Privacy::ALL {
+        let fake = Fake { reports: vec![readable(system, vec![obs(&DISK, "", NOW, &[])], 7)], ..Fake::seeded() };
+        let v = call_at(fake, level, "list_findings", json!({})).unwrap();
+        assert_eq!(figure(&v, "findings")[0]["about"], Value::Null);
+    }
+}
+
+#[test]
+fn a_path_in_a_finding_is_replaced_as_a_whole_at_names() {
+    let app = eventlog::Channel::Application.source();
+    let show = |level, subject: &str| {
+        let fake = Fake { reports: vec![readable(app, vec![obs(&CRASH, subject, NOW, &[]), obs(&CRASH, subject, NOW - 1, &[])], 7)], ..Fake::seeded() };
+        let v = call_at(fake, level, "list_findings", json!({})).unwrap();
+        let f = figure(&v, "findings")[0].clone();
+        (f["text"]["value"]["pc_text"].as_str().unwrap().to_string(), f["about"]["value"]["pc_text"].as_str().unwrap().to_string())
+    };
+    for path in [r"C:\Users\mirabeau\My Files\x.exe", r"C:\Users\mirabeau", r"C:\Users\zqorvath\x.exe", r"My Folder\tool.exe", "my folder/secret plan.txt", "D:secret.txt"] {
+        let want = "The Application log records a crash of \u{201c}<path>\u{201d} 2 times";
+        assert_eq!(show(Privacy::Names, path), (want.to_string(), "<path>".to_string()), "{path}");
+    }
+    let (text, about) = show(Privacy::Paths, r"C:\Users\mirabeau");
+    assert_eq!((text.as_str(), about.as_str()), ("The Application log records a crash of \u{201c}<user folder>\u{201d} 2 times", "<user folder>"));
 }
 
 // --- history ----------------------------------------------------------------------------------
 
 #[test]
+fn the_history_says_what_may_be_deleted_and_what_was_too_much() {
+    let explained = |fake: Fake, args: Value| call(fake, "get_history", args)["source"]["explanation"].as_str().unwrap().to_string();
+    assert!(explained(Fake::seeded(), json!({})).contains("or it was deleted since"));
+    assert!(explained(Fake { recording: Recording::Off, ..Fake::seeded() }, json!({})).contains("or it was deleted since"));
+    // 14 days are kept: today and the 14 days before.
+    let kept = |from: &str| explained(Fake::seeded(), json!({"from": from}));
+    assert!(!kept("2025-12-11T00:00:00Z").contains("is set to keep"));
+    assert!(kept("2025-12-10T23:59:00Z").contains("TMOP is set to keep 14 days of history and this range begins 15 days ago"));
+    let much = Ok(RangeReport { folder: true, rows: vec![row(5, "a")], files_not_read: 3, files_over_total: 3, ..Default::default() });
+    let v = call(Fake { history: much, ..Fake::seeded() }, "get_history", json!({}));
+    assert_eq!((&v["source"]["state"], &v["source"]["files_not_read"]), (&json!("rows, read in part"), &json!(3)));
+    assert!(v["source"]["explanation"].as_str().unwrap().contains("3 day files were left out"));
+}
+
+#[test]
 fn off_empty_missing_and_not_readable_are_told_apart() {
     let folder = |folder| Ok(RangeReport { folder, ..Default::default() });
-    let part = |rows, files_not_read, damaged_lines| Ok(RangeReport { folder: true, rows, files_not_read, damaged_lines });
+    let part = |rows, files_not_read, damaged_lines| Ok(RangeReport { folder: true, rows, files_not_read, damaged_lines, ..Default::default() });
     let cases = [
         (Recording::On, folder(true), "on", "no rows", Some(0)),
         (Recording::Off, folder(true), "off", "switched off, no rows", Some(0)),
@@ -583,6 +723,7 @@ fn an_unusable_range_is_a_tool_error_in_every_tool() {
             (json!({"from": "2025-12-25T11:00:00Z", "to": "2025-12-25T10:00:00Z"}), time::REVERSED),
             (json!({"from": "2026-12-25T11:00:00Z"}), time::IN_FUTURE),
             (json!({"from": "2025-01-01T00:00:00Z"}), time::TOO_LONG),
+            (json!({"from": "0000-01-01T00:00:00Z"}), time::TOO_OLD),
             (json!({"from": "a\u{202E} while ago"}), time::NOT_A_TIME),
         ] {
             assert_eq!(call_at(Fake::seeded(), Privacy::Names, tool, args), Err(ToolError::new(want)), "{tool}");

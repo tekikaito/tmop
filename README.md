@@ -414,7 +414,7 @@ The assistant gets four tools. Each only reads:
 | Tool | What it gives |
 |---|---|
 | `get_snapshot` | the computer now: CPU, memory, disks, graphics, network, the health verdict, the 10 largest programs |
-| `list_findings` | the recorded problems of the [*Findings*](#findings-problems-your-pc-recorded) page for a time range, and for each source whether it could be read (Windows only for now) |
+| `list_findings` | the recorded problems of the [*Findings*](#findings-problems-your-pc-recorded) page for a time range, how devices and drives are now, and for each source whether it could be read (Windows only for now) |
 | `get_history` | TMOP's [history](#privacy) for a time range, one row per minute or several minutes combined |
 | `get_busiest_processes` | the busiest programs around a point in time, from the history |
 
@@ -424,14 +424,16 @@ You choose what the tools show when you start the server. The assistant cannot c
 |---|---|
 | `numbers` | measurements, times and counts; no name of any kind |
 | `names` (default) | adds the names of programs, services, devices and drives; paths are left out |
-| `paths` | adds paths |
+| `paths` | adds paths. The profile folders of other people on this computer are replaced only in findings: elsewhere, such as in the path of a program they run, their names can show |
 
 At *names* and *paths* your user name, profile folder and computer name are replaced, with the same
 limits as in the JSON document (see [Command line](#command-line)): a name joined to other text
 (`ann-tool.exe`) is not replaced.
 
 **What TMOP does not do here:** it has no model and talks to none, it makes no network request, and
-no tool changes, deletes, stops or starts anything. It opens no window and writes no settings. Command
+no tool changes, deletes, stops or starts anything. It opens no window and writes no file (on Linux
+without a usable home folder it creates an empty folder in the temp folder). On macOS it runs the
+system's `scutil` once to read the computer's name, so that it can replace it. Command
 lines, window titles and file contents are never given. **What your assistant does with the answers is
 up to it:** if it uses a model on the internet, it sends what it read there. Choose the level with that
 in mind.

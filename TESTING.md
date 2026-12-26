@@ -887,40 +887,68 @@ the top of `src/mcp/start.rs`.
   | Field | `numbers` | `names` | `paths` |
   |---|---|---|---|
   | Measurements, times, counts, TMOP's rule ids, severities, source names | yes | yes | yes |
-  | Snapshot: CPU, graphics and drive names, program names | withheld | replaced | replaced |
+  | Snapshot: CPU and graphics names, drive models and firmware | withheld | replaced | replaced |
+  | Snapshot: program names, drive titles | withheld | replaced; withheld when it is a path | replaced |
   | Snapshot: program paths | withheld | withheld | replaced |
   | History: program names (busiest by CPU, by memory) | withheld | replaced; withheld when it is a path | replaced |
-  | History: drive titles | withheld | replaced | replaced |
+  | History: drive titles | withheld | replaced; withheld when it is a path | replaced |
   | Finding: its sentence and what it is about | withheld | replaced, a path in it is `<path>` | replaced |
   | Finding: data that is a number by definition (event id, stop code, percentages) | yes | yes | yes |
-  | Finding: any other data, name and value | left out and counted | replaced; a value with a path is withheld | replaced |
+  | Finding: any other data, name and value | left out and counted | replaced; a value with a path is withheld, a name with a path is left out with its value and counted | replaced |
   | Source: the reason it was not read, in words from TMOP's own list | yes | yes | yes |
   | Source: any other reason | withheld | replaced, a path in it is `<path>` | replaced |
 
   "Replaced" is rule 81 (user name, profile folder, computer name, serials), for findings after
   rule 59 (also other people's profile folders). Their limits hold here too. `\Device\HarddiskVolume3`
-  names a drive and is not a path.
+  names a drive and is not a path. A path is anything with a backslash, with a drive letter and a name
+  after it (`D:secret.txt`) or with a slash and a name after it, also inside a word
+  (`myfolder/secret plan.txt`). Not a path are the known other forms, listed in a test: names of
+  Linux kernel threads (`kworker/0:1`), numbers (dates, fractions, `10/100/1000M`), single letters
+  (`802.11a/b/g`), abbreviations of at most 5 capitals (`TCP/IP`), units (`MB/s`) and a few words
+  (`and/or`). Known limit: a folder and a file whose names both look like such a form (`WORK/PLAN`)
+  are taken for one and shown at `names`. At `names` the paths go before rule 59 replaces the
+  folders, so a path under a user folder is one `<path>` too.
 - **Rule 111, time ranges.** A time needs its zone. Not a time, reversed or empty, more than a minute in
-  the future, or longer than 91 days is a tool error with a fixed message that quotes nothing. Times
+  the future, before 1970, or longer than 91 days is a tool error with a fixed message that quotes nothing. Times
   in results are UTC (`..._utc`, with a `Z`).
 - **Rule 112, limits.** Findings: 50 by default, at most 200, with at most 24 data values each. History
   rows: 200, at most 500, the newest kept. Processes: 10 per list, at most 20. A list takes at most
   200,000 bytes of JSON. `total`, `shown`, `cut` and a `note` ("showing the newest 200 of 1,912
-  rows; ...") say what is missing. A whole result over 400,000 bytes is a tool error. Tested with
+  rows; ...") say what is missing; when not even the first item fits, the note says that. Of the
+  history at most 64 MB of day files are read (the most TMOP keeps; 91 usual days take about 27 MB), the
+  newest first, and the files left out are counted as not read; the read stops between two files when
+  the call is cancelled. A combined row shows at most 32 disks and counts the rest. A whole result over 400,000 bytes is a tool error. Tested with
   the longest names of the characters that take the most room.
 - **Rule 113, not read is not empty.** A source of findings says "read", "read in part", "not readable" or
   "not available on this system", with the reason, and whether it covers the range. Without any
-  source read the list is "not readable". `conclusion` never says "no problems". The history says
+  source read the list is "not readable". `conclusion` never says "no problems".
+  - How something is now (devices, drive health) is never filtered by the time range: it is the list
+    `as_it_is_now` with the time of the read. "Nothing was found" is said only when both lists are empty.
+  - Recorded events dated after the end of the range are counted (`after_range`) and the conclusion says
+    so. A range without an end, or with one at most 5 minutes before the PC's clock, is meant to reach up
+    to now: events dated after the clock (it was wrong and set back) are kept there and marked
+    `dated_after_this_pcs_clock`.
+  - The log is read newest first. A source that stopped early covers a range only when its last
+    record is not newer than the start, and `covers` says how far back it came.
+  - The history says that a minute without a row was not recorded or was deleted since, and with the
+    numbers when the range begins before the days it is set to keep.
+  - The history's states are
   "rows", "rows, read in part", "no rows", "switched off, no rows", "no history yet" or "not readable".
   In history rows `null` is "no reading"; the result says so.
 - **Rule 114, the start option.** Only the protocol goes to standard output. Unfitting arguments end with
   code 2, an unreadable user or computer name at `names` and `paths` with code 1. The process ends
-  at most 12 seconds after the input ended or the output was closed (10 to finish, 2 more for a tool
-  that ignores its cancellation); tested with short times and a tool that does ignore it.
+  at most 12 seconds after the input ended, or after an answer could not be written because the client
+  closed the output (10 to finish, 2 more for a tool that ignores its cancellation). A client that
+  closes only the output and asks nothing more is not noticed: the server waits for the end of the
+  input. It writes no file and starts no program, with two exceptions: on macOS at `names` and `paths`
+  it runs `scutil --get ComputerName` once, and on Linux without a usable home folder looking up TMOP's
+  folder creates an empty one in the temp folder.
 
 `tests/mcp.rs` starts the built program with folders of its own, calls every tool, checks that every
-line on standard output is JSON-RPC, and that no file in the data folder was added or
-removed. No real MCP client has been tried yet.
+line on standard output is JSON-RPC, that each level is the one in force, that the off marker and a
+damaged settings file are said, and that no file in the data folder was added, removed or
+written. Where the user name or the computer name cannot be read, the tests that need names say
+"SKIPPED" and pass. No real MCP client has been tried yet.
 
 ```sh
 cargo test --locked --lib -- mcp:: tools::

@@ -2,8 +2,8 @@
 //! Pure: the rows, and what is known about the history, are passed in ([`Read`]).
 
 use super::time::{point, range, Range};
-use super::{count, fit, limit, ToolError, LIST_BYTES};
-use crate::history::{Config, RangeReport, Row, TopCpu, TopMem};
+use super::{count, cut_note, fit, limit, ToolError, LIST_BYTES};
+use crate::history::{day_of, Config, DiskRow, RangeReport, Row, TopCpu, TopMem};
 use crate::snapshot::{output, Figure, Gate, Privacy, Text};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -18,6 +18,9 @@ pub const DEFAULT_WINDOW: i64 = 10;
 pub const MAX_WINDOW: i64 = 720;
 pub const DEFAULT_PROCESSES: usize = 10;
 pub const MAX_PROCESSES: usize = 20;
+
+/// The most disks of one row. A minute has at most 16; a combined row can meet more.
+pub const STEP_DISKS: usize = 32;
 
 /// Whether TMOP is set to write the history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,20 +41,20 @@ pub struct Read {
     pub rows: Result<RangeReport, ErrorKind>,
 }
 
-/// Whether the history is on, and the days it keeps: `marker` is whether the off marker is there
-/// (`None`: could not tell), `settings` the settings file's answer (`Ok(None)`: it does not parse).
+/// Whether the history is on, and the days it keeps: `marker` is whether the off marker is there,
+/// `settings` the settings file's answer (`Ok(None)`: it does not parse).
 /// A marker switches it off whatever the settings say (rule 89); without a settings file the
 /// defaults hold.
-pub fn recording(marker: Option<bool>, settings: Result<Option<Config>, ErrorKind>) -> (Recording, Option<u32>) {
+pub fn recording(marker: bool, settings: Result<Option<Config>, ErrorKind>) -> (Recording, Option<u32>) {
     let config = match settings {
         Ok(c) => c,
         Err(ErrorKind::NotFound) => Some(Config::default()),
         Err(_) => None,
     };
     let state = match (marker, config) {
-        (Some(true), _) => Recording::Off,
+        (true, _) => Recording::Off,
         (_, Some(c)) if !c.enabled => Recording::Off,
-        (Some(false), Some(_)) => Recording::On,
+        (false, Some(_)) => Recording::On,
         _ => Recording::Unknown,
     };
     (state, config.map(|c| c.keep_days))
@@ -86,7 +89,7 @@ impl Around {
         let window = args.get("window_minutes").and_then(Value::as_i64).unwrap_or(DEFAULT_WINDOW).clamp(1, MAX_WINDOW) * 60;
         // The minute the point lies in belongs to the window, and nothing after now does.
         let to = (at + window).min(now.max(at + 1));
-        Ok(Around { at, range: Range { from: at - window, to }, limit: limit(args, DEFAULT_PROCESSES, MAX_PROCESSES) })
+        Ok(Around { at, range: Range { from: (at - window).max(0), to }, limit: limit(args, DEFAULT_PROCESSES, MAX_PROCESSES) })
     }
 }
 
@@ -103,7 +106,7 @@ output! {
         /// The state in words, with what it does not mean.
         pub explanation: Text,
         pub minutes_in_range: u64,
-        /// The minutes that have a row; the others were not recorded.
+        /// The minutes that have a row; the others were not recorded, or were deleted since.
         pub minutes_with_rows: Figure<u64>,
         /// Day files that could not be read, or only in part.
         pub files_not_read: u32,
@@ -148,6 +151,8 @@ output! {
         pub top_cpu: Option<TopCpuLine>,
         pub top_memory: Option<TopMemoryLine>,
         pub disks: Option<Vec<Disk>>,
+        /// Disks past the most a row shows, left out.
+        pub disks_left_out: u64,
     }
 
     pub struct TopCpuLine {
@@ -221,8 +226,8 @@ output! {
 pub const SWITCHED_OFF: &str = "The history is switched off in TMOP's settings and there are no rows for this range: nothing is known about it, which does not mean that nothing happened.";
 pub const NO_ROWS: &str = "There are no rows for this range: TMOP was not running then, or its history was off or has been deleted since. Nothing is known about it, which does not mean that nothing happened.";
 pub const NO_FOLDER: &str = "There is no history on this computer yet: TMOP writes one row per minute while it runs.";
-pub const ROWS: &str = "A minute without a row was not recorded (TMOP was not running, or its history was off).";
-pub const ROWS_OFF: &str = "The history is switched off in TMOP's settings now, so newer minutes are missing. A minute without a row was not recorded.";
+pub const ROWS: &str = "A minute without a row was not recorded (TMOP was not running, or its history was off), or it was deleted since.";
+pub const ROWS_OFF: &str = "The history is switched off in TMOP's settings now, so newer minutes are missing. A minute without a row was not recorded, or it was deleted since.";
 pub const IN_PART: &str = "Part of the history could not be read (see files_not_read and damaged_lines), so rows can be missing here that were recorded.";
 pub const DENIED: &str = "The history could not be read: access denied.";
 pub const UNREAD: &str = "The history could not be read: the system reported an error.";
@@ -230,8 +235,12 @@ pub const FILES_UNREAD: &str = "Part of the history files of these days could no
 const NULL_MEANS: &str = "no reading in that time (not 0)";
 const LIMITS: &str = "Each minute of the history has only the one process with the highest CPU share and the one with the most memory; others that were busy too were not recorded.";
 
+const OLDER: &str = "TMOP is set to keep {} days of history and this range begins {} days ago: what is older than that is deleted.";
+const OVER_TOTAL: &str = "{} day files were left out, the oldest, because the history files of this range together are larger than this server reads (64 MB).";
+const ROW_TOO_LARGE: &str = "the newest of {} rows alone is larger than this server sends in one list, so none is shown";
+
 /// The state of the history for the range (rule 113), and whether its rows can be shown.
-fn source(read: &Read, range: &Range) -> (Source, bool) {
+fn source(read: &Read, range: &Range, now: i64) -> (Source, bool) {
     let empty = RangeReport::default();
     let report = read.rows.as_ref().unwrap_or(&empty);
     let in_part = report.files_not_read > 0 || report.damaged_lines > 0;
@@ -251,12 +260,20 @@ fn source(read: &Read, range: &Range) -> (Source, bool) {
         Recording::Off => "off",
         Recording::Unknown => "not readable",
     };
+    let mut explained = vec![Text::fixed(explanation)];
+    let begins = day_of(now) - day_of(range.from);
+    if let Some(keep) = read.keep_days.filter(|k| report.folder && begins > i64::from(*k)) {
+        explained.push(Text::filled(OLDER, &[u64::from(keep), u64::try_from(begins).unwrap_or(0)]));
+    }
+    if report.files_over_total > 0 {
+        explained.push(Text::filled(OVER_TOTAL, &[u64::from(report.files_over_total)]));
+    }
     let with_rows = count(report.rows.len());
     let source = Source {
         recording: Text::fixed(recording),
         keep_days: Figure::measured(read.keep_days),
         state: Text::fixed(state),
-        explanation: Text::fixed(explanation),
+        explanation: Text::joined(&explained, " "),
         minutes_in_range: range.minutes(),
         minutes_with_rows: match (readable, in_part) {
             (false, _) => Figure::not_readable(),
@@ -274,6 +291,7 @@ fn source(read: &Read, range: &Range) -> (Source, bool) {
 struct Step {
     row: Row,
     minutes: u32,
+    disks_left_out: usize,
 }
 
 /// The average of `values` weighted by the samples behind each; one without a reading does not count.
@@ -295,7 +313,7 @@ fn highest(values: impl Iterator<Item = Option<f32>>) -> Option<f32> {
 /// figure (the earliest of equals). A step without a row is not there.
 fn condense(rows: Vec<Row>, from: i64, step: i64) -> Vec<Step> {
     if step <= 1 {
-        return rows.into_iter().map(|row| Step { row, minutes: 1 }).collect();
+        return rows.into_iter().map(|row| Step { row, minutes: 1, disks_left_out: 0 }).collect();
     }
     let len = step * 60;
     let mut groups: Vec<(i64, Vec<Row>)> = Vec::new();
@@ -306,10 +324,17 @@ fn condense(rows: Vec<Row>, from: i64, step: i64) -> Vec<Step> {
             _ => groups.push((start, vec![r])),
         }
     }
-    groups.into_iter().map(|(start, g)| Step { minutes: u32::try_from(g.len()).unwrap_or(u32::MAX), row: combine(start, &g) }).collect()
+    groups
+        .into_iter()
+        .map(|(start, g)| {
+            let (row, disks_left_out) = combine(start, &g);
+            Step { minutes: u32::try_from(g.len()).unwrap_or(u32::MAX), row, disks_left_out }
+        })
+        .collect()
 }
 
-fn combine(start: i64, g: &[Row]) -> Row {
+/// The rows of one step as one, and how many of its disks are past [`STEP_DISKS`].
+fn combine(start: i64, g: &[Row]) -> (Row, usize) {
     let avg = |of: fn(&Row) -> Option<f32>| average(g.iter().map(|r| (of(r).map(f64::from), r.samples))).map(|v| v as f32);
     let max = |of: fn(&Row) -> Option<f32>| highest(g.iter().map(of));
     let mut top_cpu: Option<&TopCpu> = None;
@@ -326,26 +351,33 @@ fn combine(start: i64, g: &[Row]) -> Row {
             (None, best) => best,
         };
     }
-    // A disk is the same one while its id and title stay the same.
-    let mut names: Vec<(&str, &str)> = Vec::new();
-    for d in g.iter().flat_map(|r| &r.disks) {
-        if !names.contains(&(d.id.as_str(), d.title.as_str())) {
-            names.push((&d.id, &d.title));
+    // A disk is the same one while its id and title stay the same. In the order they are met.
+    let mut disks: Vec<Vec<(&DiskRow, u32)>> = Vec::new();
+    let mut index: HashMap<(&str, &str), usize> = HashMap::new();
+    for r in g {
+        for d in &r.disks {
+            let i = *index.entry((&d.id, &d.title)).or_insert_with(|| {
+                disks.push(Vec::new());
+                disks.len() - 1
+            });
+            disks[i].push((d, r.samples));
         }
     }
-    let disks = names.into_iter().map(|(id, title)| {
-        let of = || g.iter().flat_map(|r| r.disks.iter().filter(|d| d.id == id && d.title == title).map(|d| (d, r.samples)));
-        crate::history::DiskRow {
-            id: id.into(),
-            title: title.into(),
-            active_avg_pct: average(of().map(|(d, n)| (d.active_avg_pct.map(f64::from), n))).map(|v| v as f32),
-            active_max_pct: highest(of().map(|(d, _)| d.active_max_pct)),
-            read_avg_bps: average(of().map(|(d, n)| (d.read_avg_bps, n))),
-            write_avg_bps: average(of().map(|(d, n)| (d.write_avg_bps, n))),
-            temp_max_c: highest(of().map(|(d, _)| d.temp_max_c)),
+    let left_out = disks.len().saturating_sub(STEP_DISKS);
+    disks.truncate(STEP_DISKS);
+    let disk = |of: &Vec<(&DiskRow, u32)>| {
+        let avg = |v: fn(&DiskRow) -> Option<f64>| average(of.iter().map(|(d, n)| (v(d), *n)));
+        DiskRow {
+            id: of[0].0.id.clone(),
+            title: of[0].0.title.clone(),
+            active_avg_pct: avg(|d| d.active_avg_pct.map(f64::from)).map(|v| v as f32),
+            active_max_pct: highest(of.iter().map(|(d, _)| d.active_max_pct)),
+            read_avg_bps: avg(|d| d.read_avg_bps),
+            write_avg_bps: avg(|d| d.write_avg_bps),
+            temp_max_c: highest(of.iter().map(|(d, _)| d.temp_max_c)),
         }
-    });
-    Row {
+    };
+    let row = Row {
         start,
         span_secs: g.iter().fold(0, |n, r| n.saturating_add(r.span_secs)),
         samples: g.iter().fold(0, |n, r| n.saturating_add(r.samples)),
@@ -359,8 +391,9 @@ fn combine(start: i64, g: &[Row]) -> Row {
         gpu_temp_max_c: max(|r| r.gpu_temp_max_c),
         top_cpu: top_cpu.cloned(),
         top_mem: top_mem.cloned(),
-        disks: disks.collect(),
-    }
+        disks: disks.iter().map(disk).collect(),
+    };
+    (row, left_out)
 }
 
 fn line(s: &Step, g: &Gate) -> Line {
@@ -382,7 +415,7 @@ fn line(s: &Step, g: &Gate) -> Line {
             r.disks
                 .iter()
                 .map(|d| Disk {
-                    title: g.name(if d.title.trim().is_empty() { &d.id } else { &d.title }),
+                    title: g.value(if d.title.trim().is_empty() { &d.id } else { &d.title }),
                     active_avg_pct: d.active_avg_pct,
                     active_max_pct: d.active_max_pct,
                     read_avg_bytes_per_s: d.read_avg_bps,
@@ -391,12 +424,15 @@ fn line(s: &Step, g: &Gate) -> Line {
                 })
                 .collect()
         }),
+        disks_left_out: count(s.disks_left_out),
     }
 }
 
+const ROWS_CUT: &str = "showing the newest {} of {} rows; narrow the time range or use a larger step_minutes";
+
 /// The result of `get_history`: of too many rows the newest are kept (rule 112).
 pub fn build(read: Read, ask: &Ask, now: i64, g: &Gate) -> History {
-    let (source, readable) = source(&read, &ask.range);
+    let (source, readable) = source(&read, &ask.range, now);
     let mut steps = condense(read.rows.map(|r| r.rows).unwrap_or_default(), ask.range.from, ask.step_minutes);
     let total = count(steps.len());
     // Newest first for the cut, then back in order.
@@ -415,7 +451,7 @@ pub fn build(read: Read, ask: &Ask, now: i64, g: &Gate) -> History {
         total,
         shown,
         cut: shown < total,
-        note: (shown < total).then(|| Text::counts("showing the newest {} of {} rows; narrow the time range or use a larger step_minutes", &[shown, total])),
+        note: cut_note(shown, total, ROWS_CUT, ROW_TOO_LARGE),
         null_means: Text::fixed(NULL_MEANS),
         rows: if readable { Figure::known(rows) } else { Figure::not_readable() },
     }
@@ -455,11 +491,13 @@ fn busy<'a, T: PartialOrd + Copy>(tops: impl Iterator<Item = (&'a str, T, i64)>)
 
 const PROCESSES_CUT: &str = "showing {} of {} processes, the highest first; use a larger limit (at most 20) or a smaller window_minutes";
 
+const PROCESS_TOO_LARGE: &str = "the first of {} processes alone is larger than this server sends in one list, so none is shown";
+
 /// The result of `get_busiest_processes`.
 pub fn busiest(read: Read, ask: &Around, now: i64, g: &Gate) -> Busiest {
-    let (source, readable) = source(&read, &ask.range);
+    let (source, readable) = source(&read, &ask.range, now);
     let rows = read.rows.map(|r| r.rows).unwrap_or_default();
-    let note = |shown: u64, total: u64| (shown < total).then(|| Text::counts(PROCESSES_CUT, &[shown, total]));
+    let note = |shown: u64, total: u64| cut_note(shown, total, PROCESSES_CUT, PROCESS_TOO_LARGE);
 
     let cpu = busy(rows.iter().filter_map(|r| r.top_cpu.as_ref().map(|t| (t.name.as_str(), t.avg_pct, r.start))));
     let total = count(cpu.len());
@@ -499,17 +537,16 @@ mod tests {
     fn whether_the_history_is_recorded() {
         let on = Config { enabled: true, keep_days: 30 };
         let off = Config { enabled: false, keep_days: 7 };
-        assert_eq!(recording(Some(false), Ok(Some(on))), (Recording::On, Some(30)));
-        assert_eq!(recording(Some(false), Ok(Some(off))), (Recording::Off, Some(7)));
+        assert_eq!(recording(false, Ok(Some(on))), (Recording::On, Some(30)));
+        assert_eq!(recording(false, Ok(Some(off))), (Recording::Off, Some(7)));
         // The marker wins over the settings (rule 89).
-        assert_eq!(recording(Some(true), Ok(Some(on))), (Recording::Off, Some(30)));
-        assert_eq!(recording(Some(true), Err(ErrorKind::PermissionDenied)), (Recording::Off, None));
+        assert_eq!(recording(true, Ok(Some(on))), (Recording::Off, Some(30)));
+        assert_eq!(recording(true, Err(ErrorKind::PermissionDenied)), (Recording::Off, None));
         // No settings file: the defaults.
-        assert_eq!(recording(Some(false), Err(ErrorKind::NotFound)), (Recording::On, Some(14)));
+        assert_eq!(recording(false, Err(ErrorKind::NotFound)), (Recording::On, Some(14)));
         // What could not be read is not "on".
-        assert_eq!(recording(Some(false), Err(ErrorKind::PermissionDenied)), (Recording::Unknown, None));
-        assert_eq!(recording(Some(false), Ok(None)), (Recording::Unknown, None));
-        assert_eq!(recording(None, Ok(Some(on))), (Recording::Unknown, Some(30)));
+        assert_eq!(recording(false, Err(ErrorKind::PermissionDenied)), (Recording::Unknown, None));
+        assert_eq!(recording(false, Ok(None)), (Recording::Unknown, None));
     }
 
     fn row(minute: i64, samples: u32, cpu: Option<f32>, top: &str) -> Row {
@@ -543,6 +580,26 @@ mod tests {
         // One minute per row: as recorded.
         let one = condense(rows.clone(), T0, 1);
         assert_eq!(one.into_iter().map(|s| s.row).collect::<Vec<_>>(), rows);
+    }
+
+    #[test]
+    fn a_step_has_at_most_so_many_disks_and_counts_the_rest() {
+        let many = |m: i64| Row { disks: (0..16).map(|d| DiskRow { id: format!("{m}-{d}"), title: "x".into(), read_avg_bps: Some(1.0), ..Default::default() }).collect(), ..row(m, 60, None, "") };
+        let s = condense((0..1440).map(many).collect(), T0, 1440);
+        assert_eq!((s.len(), s[0].row.disks.len(), s[0].disks_left_out), (1, STEP_DISKS, 1440 * 16 - STEP_DISKS));
+        assert_eq!(s[0].row.disks[17].id, "1-1", "in the order they were met");
+        let two = condense((0..2).map(many).collect(), T0, 5);
+        assert_eq!((two[0].row.disks.len(), two[0].disks_left_out), (32, 0));
+        let id = Default::default();
+        assert_eq!(line(&s[0], &Gate { privacy: Privacy::Numbers, id: &id }).disks_left_out, 1440 * 16 - STEP_DISKS as u64);
+    }
+
+    #[test]
+    fn a_cut_list_says_when_not_even_one_item_fits() {
+        assert_eq!(cut_note(3, 3, ROWS_CUT, ROW_TOO_LARGE), None);
+        assert_eq!(cut_note(0, 0, ROWS_CUT, ROW_TOO_LARGE), None);
+        assert_eq!(cut_note(1, 2, ROWS_CUT, ROW_TOO_LARGE).unwrap().as_str(), "showing the newest 1 of 2 rows; narrow the time range or use a larger step_minutes");
+        assert_eq!(cut_note(0, 1, ROWS_CUT, ROW_TOO_LARGE).unwrap().as_str(), "the newest of 1 rows alone is larger than this server sends in one list, so none is shown");
     }
 
     #[test]

@@ -329,16 +329,26 @@ pub struct RangeReport {
     pub rows: Vec<Row>,
     /// Day files of the range that could not be read, or only in part.
     pub files_not_read: u32,
+    /// Those of them left out because the newer files reached the total ([`MAX_TOTAL`]).
+    pub files_over_total: u32,
     /// Damaged lines in the day files of the range (rule 88); their time is not known.
     pub damaged_lines: u32,
 }
 
 /// [`read_range_in`] with what could not be read, so that "no rows" is not mistaken for "not read".
 /// The error is that of listing the folder; a folder that is not there is no error.
+/// Together the files are read up to [`MAX_TOTAL`], the most TMOP keeps (64 MB; 91 usual days take
+/// about 27 MB): the newest first, the rest counted.
 pub fn read_report_in(dir: &Path, from: i64, to: i64) -> std::io::Result<RangeReport> {
+    read_report_with(dir, from, to, MAX_TOTAL, &|| false).map(Option::unwrap_or_default)
+}
+
+/// [`read_report_in`] with another total; `stop` is asked before each file, and once it says yes the
+/// answer is `None`.
+pub fn read_report_with(dir: &Path, from: i64, to: i64, total: u64, stop: &dyn Fn() -> bool) -> std::io::Result<Option<RangeReport>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(RangeReport::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Some(RangeReport::default())),
         Err(e) => return Err(e),
     };
     let days = super::days_for_range(from, to);
@@ -351,24 +361,37 @@ pub fn read_report_in(dir: &Path, from: i64, to: i64) -> std::io::Result<RangeRe
             files.push((day, e.path()));
         }
     }
-    files.sort_by_key(|(d, _)| *d);
+    files.sort_by_key(|(d, _)| std::cmp::Reverse(*d));
     // A file larger than any TMOP writes is read only as far as that.
     let most = MAX_FILE + MAX_LINE as u64;
-    let mut rows = Vec::new();
+    let mut left = total;
+    let mut by_file: Vec<Vec<Row>> = Vec::new();
     for (_, path) in files {
+        if stop() {
+            return Ok(None);
+        }
+        if out.files_over_total > 0 {
+            out.files_over_total += 1;
+            continue;
+        }
         let mut bytes = Vec::new();
-        match File::open(&path).and_then(|f| f.take(most).read_to_end(&mut bytes)) {
+        match File::open(&path).and_then(|f| f.take(most.min(left.saturating_add(1))).read_to_end(&mut bytes)) {
+            Ok(n) if n as u64 > left => out.files_over_total += 1,
             Ok(n) => {
-                let (r, damaged) = decode_counted(&bytes);
-                rows.extend(r);
+                left -= n as u64;
+                let (mut r, damaged) = decode_counted(&bytes);
+                r.retain(|r| r.start >= from && r.start < to);
+                by_file.push(r);
                 out.damaged_lines = out.damaged_lines.saturating_add(damaged);
                 out.files_not_read += u32::from(n as u64 >= most);
             }
             Err(_) => out.files_not_read += 1,
         }
     }
-    out.rows = select(rows, from, to);
-    Ok(out)
+    out.files_not_read += out.files_over_total;
+    // In file order, oldest first, as `select` wants them.
+    out.rows = select(by_file.into_iter().rev().flatten().collect(), from, to);
+    Ok(Some(out))
 }
 
 /// [`read_range_in`] for TMOP's own history folder ([`super::default_dir`]).
@@ -699,6 +722,33 @@ mod tests {
         let d = std::env::temp_dir().join(format!("tmop-history-{}-{tag}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn the_files_together_are_read_up_to_a_total_the_newest_first() {
+        let dir = crate::testenv::TempDir::new("history-total");
+        let text = |t: i64| format!("{HEADER}\n{}", encode(&row(t, 1.0)));
+        for d in 0..4 {
+            std::fs::write(dir.join(super::super::file_name(TODAY - d)), text(T0 - d * 86_400)).unwrap();
+        }
+        let one = text(T0).len() as u64;
+        let read = |total| read_report_with(&dir, T0 - 10 * 86_400, T0 + 60, total, &|| false).unwrap().unwrap();
+        let all = read(MAX_TOTAL);
+        assert_eq!((all.rows.len(), all.files_not_read, all.files_over_total), (4, 0, 0));
+        assert_eq!(all.rows[0].start, T0 - 3 * 86_400, "oldest first");
+        assert_eq!(read(4 * one).rows.len(), 4, "up to the total");
+        let some = read(3 * one - 1);
+        assert_eq!((some.rows.iter().map(|r| r.start).collect::<Vec<_>>(), some.files_not_read, some.files_over_total), (vec![T0 - 86_400, T0], 2, 2));
+        // Stopped between two files.
+        let asked = std::cell::Cell::new(0);
+        let stop = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 2
+        };
+        assert_eq!(read_report_with(&dir, T0 - 10 * 86_400, T0 + 60, MAX_TOTAL, &stop).unwrap(), None);
+        assert_eq!(asked.get(), 3);
+        // The longest range of usual days stays far below.
+        const { assert!(91 * 300_000 * 2 < MAX_TOTAL) };
     }
 
     #[test]
