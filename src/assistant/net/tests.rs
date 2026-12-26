@@ -32,8 +32,8 @@ impl Seen {
     }
 }
 
-/// Answers each connection with `answer`, after the whole request was read. Every byte that came is
-/// also kept, for a client that does not speak HTTP to it.
+/// Answers each connection with `answer`, after the whole request was read. `raw` has an empty entry for
+/// each connection and then every byte up to the end of the headers, also of what is not HTTP.
 struct Server {
     addr: SocketAddr,
     seen: Receiver<Seen>,
@@ -91,6 +91,7 @@ impl Drop for Server {
 }
 
 fn serve(mut stream: TcpStream, tell: &Sender<Seen>, tell_raw: &Sender<Vec<u8>>, answer: &dyn Fn(&mut TcpStream)) {
+    let _ = tell_raw.send(Vec::new());
     let _ = stream.set_read_timeout(Some(WAIT));
     let (mut all, mut part) = (Vec::new(), [0; 8192]);
     let head = loop {
@@ -262,7 +263,7 @@ fn loopback_is_what_is_written_as_loopback() {
     for other in ["128.0.0.1", "10.0.0.1:80", "0.0.0.0", "example.test", "localhost.example.test", "127.0.0.1.example.test", "xlocalhost", "[::2]:80", "[fe80::1]", "a1.b2"] {
         assert_eq!(is_loopback(other), Some(false), "{other}");
     }
-    for odd in ["", ":80", "127.1", "2130706433", "0x7f.1", "0x7f000001", "127.0.0.01", "127.0.0.1.", "1.2.3.256", "a@127.0.0.1", "localhost:80@example.test", "localhost:", "localhost:x", "localhost:99999", "[::1", "[::1]x", "[::1%1]", "::1"] {
+    for odd in ["", ":80", "127.1", "2130706433", "0x7f.1", "0x7f000001", "127.0.0.01", "127.0.0.1.", "1.2.3.256", "a@127.0.0.1", "a@example.test", "localhost@example.test", "localhost:80@example.test", "localhost:", "localhost:x", "localhost:99999", "[::1", "[::1]x", "[::1%1]", "::1"] {
         assert_eq!(is_loopback(odd), None, "{odd}");
     }
 }
@@ -394,8 +395,12 @@ fn a_cancel_before_the_start_sends_nothing() {
     let server = Server::saying(ok(b"{}"));
     let cancel = Cancel::new();
     cancel.cancel();
-    assert_eq!(NetTransport::new(WAIT).send(&get(server.url("/")), &cancel), Err(NetError::Cancelled));
-    assert!(server.raw.try_recv().is_err());
+    // More than once: a connection that is begun and dropped at once does not always reach the server.
+    for _ in 0..20 {
+        assert_eq!(NetTransport::new(WAIT).send(&get(server.url("/")), &cancel), Err(NetError::Cancelled));
+    }
+    // Gives a connection that should not be there time to show; a slow machine cannot make this fail.
+    assert_eq!(server.raw.recv_timeout(Duration::from_millis(300)).ok(), None, "there was a connection");
 }
 
 /// The server answers with `first` and then sends nothing more, while the client is cancelled.
@@ -436,7 +441,7 @@ fn a_cancel_ends_an_answer_in_the_middle() {
 #[test]
 fn a_cancel_ends_an_answer_that_never_pauses() {
     let Some(net) = net(LONG) else { return };
-    let net = NetTransport { max_bytes: usize::MAX, ..net };
+    let net = NetTransport { max_bytes: 256 << 20, ..net };
     let cancel = Cancel::new();
     let flag = cancel.clone();
     let server = Server::new(move |s| {
@@ -455,14 +460,17 @@ fn a_cancel_ends_an_answer_that_never_pauses() {
 #[test]
 fn the_total_time_holds_while_bytes_keep_coming() {
     let Some(net) = net(Duration::from_secs(1)) else { return };
-    // Never a pause that a limit per read would notice.
-    let server = Server::new(|s| {
-        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n");
-        while s.write_all(b"x").is_ok() {
-            thread::sleep(Duration::from_millis(20));
-        }
-    });
-    assert_eq!(net.send(&get(server.url("/")), &Cancel::new()), Err(NetError::TimedOut));
+    let net = NetTransport { max_bytes: 256 << 20, ..net };
+    // Never a pause that a limit for one read would notice: single bytes, and parts that each fill a read.
+    for size in [1, 100_000] {
+        let server = Server::new(move |s| {
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+            while s.write_all(&vec![b'x'; size]).is_ok() {
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        assert_eq!(net.send(&get(server.url("/")), &Cancel::new()), Err(NetError::TimedOut), "{size}");
+    }
 }
 
 #[test]

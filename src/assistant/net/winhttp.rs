@@ -222,3 +222,37 @@ fn header(request: *mut c_void, which: u32) -> Option<u64> {
     unsafe { WinHttpQueryHeaders(request, which, PCWSTR::null(), Some(text.as_mut_ptr().cast()), &mut bytes, std::ptr::null_mut()) }.ok()?;
     String::from_utf16_lossy(text.get(..bytes as usize / 2)?).trim().parse().ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp::Cancel;
+
+    /// The callback gives its reference back with the last call, so nothing (the body, for one) stays
+    /// in memory after a request, be it never sent or ended while it waits.
+    #[test]
+    fn nothing_is_kept_after_a_request() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let r = Outgoing { method: "POST", url: format!("http://{}/", listener.local_addr().unwrap()), headers: Vec::new(), body: vec![1; 1000] };
+        let net = NetTransport::new(Duration::from_secs(60));
+        for sent in [false, true] {
+            let (handles, shared, events) = open(&net, &r, true).unwrap();
+            if sent {
+                // SAFETY: as in `send`.
+                unsafe { WinHttpSendRequest(handles.request.0, None, Some(shared.body.as_ptr().cast()), 1000, 1000, Arc::as_ptr(&shared) as usize) }.unwrap();
+                let cancel = Cancel::new();
+                let watch = Watch { cancel: &cancel, end: Instant::now() + net.total };
+                while !matches!(watch.next(&events).unwrap().unwrap(), Event::Sending) {}
+            }
+            let left = Arc::downgrade(&shared);
+            drop(shared);
+            assert!(left.upgrade().is_some(), "WinHTTP can still use it");
+            drop(handles);
+            let end = Instant::now() + net.total;
+            while left.strong_count() > 0 {
+                assert!(Instant::now() < end, "still kept, sent: {sent}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
