@@ -17,7 +17,7 @@
   engine. The Docker suites are in `tests/docker_*.rs` (shared helpers in `tests/common/`); they
   connect the way TMOP does, run only with `TMOP_DOCKER_TESTS=1` (see
   [Docker tests](#docker-tests)) and skip when no engine with Linux containers answers.
-  `tests/cli.rs` and `tests/dump_pipe.rs` run the built program. Some live tests are OS-specific
+  `tests/cli.rs`, `tests/dump_pipe.rs` and `tests/mcp.rs` run the built program. Some live tests are OS-specific
   (`tests/startup_toggle_linux.rs`, `src/tray/win.rs`).
 - **Tests with a precondition.** Some tests need something a laptop may not have: a Docker
   engine, an X server (`TMOP_TEST_X11_DISPLAY`), root, bind mounts, systemd, `/dev/shm` as a
@@ -866,11 +866,65 @@ Rule 86, in `src/mcp/mod.rs`: requests run one at a time, a `notifications/cance
 request's flag as soon as it is read and the cancelled request gets no reply, a panic in a tool
 becomes a `-32603` reply, and at the end of input the requests already read get a grace time
 before they are cancelled. A tool that checks its flag then ends and `serve` returns; one that
-ignores it keeps `serve` waiting, so the start option that runs `serve` must end the process
-after the grace time.
+ignores it keeps `serve` waiting, so `--mcp` ends the process after the grace time (rule 114).
+
+### The tools and `--mcp`
+
+`src/tools/` has TMOP's tools as a registry for `serve`; `src/mcp/start.rs` is the start option.
+The tools take their data through the small trait `Data`. The tests implement it with made-up data
+(a user, a computer, programs and folders that do not exist); `live.rs` implements it for the PC with
+calls and no decision. Rules 109-113 are written out at the top of `src/tools/mod.rs`, rule 114 at
+the top of `src/mcp/start.rs`.
+
+- **Rule 109, one privacy level**, fixed when the process starts. No tool has an argument for it; one
+  passed all the same is refused by the schema, and changes nothing even past the schema. Every
+  result and the server's instructions name the level.
+- **Rule 110, everything goes through the snapshot's gate.** The result types are made with the
+  snapshot's `output!`, so a `String` field does not compile. A `Text` knows whether it is TMOP's own
+  or the PC's, and the PC's becomes a `pc_text` object. A test walks every string of every result
+  of every tool at every level and looks for the seeded names. What each level shows:
+
+  | Field | `numbers` | `names` | `paths` |
+  |---|---|---|---|
+  | Measurements, times, counts, TMOP's rule ids, severities, source names | yes | yes | yes |
+  | Snapshot: CPU, graphics and drive names, program names | withheld | replaced | replaced |
+  | Snapshot: program paths | withheld | withheld | replaced |
+  | History: program names (busiest by CPU, by memory) | withheld | replaced; withheld when it is a path | replaced |
+  | History: drive titles | withheld | replaced | replaced |
+  | Finding: its sentence and what it is about | withheld | replaced, a path in it is `<path>` | replaced |
+  | Finding: data that is a number by definition (event id, stop code, percentages) | yes | yes | yes |
+  | Finding: any other data, name and value | left out and counted | replaced; a value with a path is withheld | replaced |
+  | Source: the reason it was not read, in words from TMOP's own list | yes | yes | yes |
+  | Source: any other reason | withheld | replaced, a path in it is `<path>` | replaced |
+
+  "Replaced" is rule 81 (user name, profile folder, computer name, serials), for findings after
+  rule 59 (also other people's profile folders). Their limits hold here too. `\Device\HarddiskVolume3`
+  names a drive and is not a path.
+- **Rule 111, time ranges.** A time needs its zone. Not a time, reversed or empty, more than a minute in
+  the future, or longer than 91 days is a tool error with a fixed message that quotes nothing. Times
+  in results are UTC (`..._utc`, with a `Z`).
+- **Rule 112, limits.** Findings: 50 by default, at most 200, with at most 24 data values each. History
+  rows: 200, at most 500, the newest kept. Processes: 10 per list, at most 20. A list takes at most
+  200,000 bytes of JSON. `total`, `shown`, `cut` and a `note` ("showing the newest 200 of 1,912
+  rows; ...") say what is missing. A whole result over 400,000 bytes is a tool error. Tested with
+  the longest names of the characters that take the most room.
+- **Rule 113, not read is not empty.** A source of findings says "read", "read in part", "not readable" or
+  "not available on this system", with the reason, and whether it covers the range. Without any
+  source read the list is "not readable". `conclusion` never says "no problems". The history says
+  "rows", "rows, read in part", "no rows", "switched off, no rows", "no history yet" or "not readable".
+  In history rows `null` is "no reading"; the result says so.
+- **Rule 114, the start option.** Only the protocol goes to standard output. Unfitting arguments end with
+  code 2, an unreadable user or computer name at `names` and `paths` with code 1. The process ends
+  at most 12 seconds after the input ended or the output was closed (10 to finish, 2 more for a tool
+  that ignores its cancellation); tested with short times and a tool that does ignore it.
+
+`tests/mcp.rs` starts the built program with folders of its own, calls every tool, checks that every
+line on standard output is JSON-RPC, and that no file in the data folder was added or
+removed. No real MCP client has been tried yet.
 
 ```sh
-cargo test --locked --lib -- mcp::
+cargo test --locked --lib -- mcp:: tools::
+cargo test --locked --test mcp
 ```
 
 ## Measuring coverage

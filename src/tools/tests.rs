@@ -689,6 +689,20 @@ fn hostile_input_gets_an_error_and_the_server_goes_on() {
     assert_eq!(out.iter().filter(|r| r["error"].is_object()).count(), 5);
 }
 
+/// Gives its text; the input ends only when the receiver hears something or its sender is gone.
+struct Open(io::Cursor<Vec<u8>>, mpsc::Receiver<()>);
+impl io::Read for Open {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        match self.0.read(b)? {
+            0 => {
+                let _ = self.1.recv_timeout(LIMIT);
+                Ok(0)
+            }
+            n => Ok(n),
+        }
+    }
+}
+
 /// The input ends while a tool runs that ignores its cancellation: the process is ended.
 #[test]
 fn a_tool_that_ignores_cancel_does_not_keep_the_process() {
@@ -703,11 +717,11 @@ fn a_tool_that_ignores_cancel_does_not_keep_the_process() {
     let (o, r) = (out.clone(), release.clone());
     let server = std::thread::spawn(move || {
         let tools = Tools::new(fake, Privacy::Names, id());
-        start::run(io::Cursor::new(input), o, &tools, &options, Duration::from_millis(5), move || {
+        // Ends once the tool runs: a call cancelled before it started would never run at all.
+        start::run(io::BufReader::new(Open(io::Cursor::new(input), started)), o, &tools, &options, Duration::from_millis(5), move || {
             ended_tx.send(r.load(Ordering::SeqCst)).unwrap();
         })
     });
-    started.recv_timeout(LIMIT).unwrap();
     assert_eq!(ended.recv_timeout(LIMIT), Ok(false), "ended while the tool was still running");
     release.store(true, Ordering::SeqCst);
     server.join().unwrap().unwrap();
@@ -724,19 +738,6 @@ fn a_closed_output_ends_the_process_though_the_input_stays_open() {
         }
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
-        }
-    }
-    /// Gives its text, then waits until it is let go.
-    struct Open(io::Cursor<Vec<u8>>, mpsc::Receiver<()>);
-    impl io::Read for Open {
-        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-            match self.0.read(b)? {
-                0 => {
-                    let _ = self.1.recv_timeout(LIMIT);
-                    Ok(0)
-                }
-                n => Ok(n),
-            }
         }
     }
     let (let_go, wait) = mpsc::channel::<()>();

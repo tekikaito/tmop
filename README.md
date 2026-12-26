@@ -390,6 +390,56 @@ the PC.
   reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f
   ```
 
+## Let your own assistant read TMOP
+
+If you use an assistant that can start local tools over the open
+[Model Context Protocol](https://modelcontextprotocol.io) (MCP), it can read what TMOP knows about
+your computer. You start this yourself, by adding TMOP to that assistant's list of local ("stdio")
+servers:
+
+- **Command:** the full path of `TMOP.exe` (Windows) or `tmop` (Linux, macOS)
+- **Arguments:** `--mcp`, and if you want another level than *names*, `--privacy=numbers` or
+  `--privacy=paths`
+
+Many assistants keep that list in a JSON file with entries like the one below. The name of the file
+and of its fields differ, so look in your assistant's own help. This has not been tried with a
+particular assistant yet.
+
+```json
+{ "tmop": { "command": "C:\\Path\\To\\TMOP.exe", "args": ["--mcp", "--privacy=names"] } }
+```
+
+The assistant gets four tools. Each only reads:
+
+| Tool | What it gives |
+|---|---|
+| `get_snapshot` | the computer now: CPU, memory, disks, graphics, network, the health verdict, the 10 largest programs |
+| `list_findings` | the recorded problems of the [*Findings*](#findings-problems-your-pc-recorded) page for a time range, and for each source whether it could be read (Windows only for now) |
+| `get_history` | TMOP's [history](#privacy) for a time range, one row per minute or several minutes combined |
+| `get_busiest_processes` | the busiest programs around a point in time, from the history |
+
+You choose what the tools show when you start the server. The assistant cannot change it:
+
+| `--privacy=` | Shows |
+|---|---|
+| `numbers` | measurements, times and counts; no name of any kind |
+| `names` (default) | adds the names of programs, services, devices and drives; paths are left out |
+| `paths` | adds paths |
+
+At *names* and *paths* your user name, profile folder and computer name are replaced, with the same
+limits as in the JSON document (see [Command line](#command-line)): a name joined to other text
+(`ann-tool.exe`) is not replaced.
+
+**What TMOP does not do here:** it has no model and talks to none, it makes no network request, and
+no tool changes, deletes, stops or starts anything. It opens no window and writes no settings. Command
+lines, window titles and file contents are never given. **What your assistant does with the answers is
+up to it:** if it uses a model on the internet, it sends what it read there. Choose the level with that
+in mind.
+
+What could not be read is marked as not readable, with the reason: an empty list is not a promise
+that there are no problems. TMOP cannot see over this server how the CPU's clock behaved, because
+only an open TMOP window watches that.
+
 ## Command line
 
 - `tmop --version` (or `-V`) prints the version, `tmop --help` (or `-h`) lists the options. Both
@@ -414,6 +464,10 @@ the PC.
   the user name or the computer name of the PC, it prints no snapshot with names (it says so and
   exits with 1): use `numbers` then. Command lines and window titles are never included, and
   nothing is sent anywhere.
+- `tmop --mcp` runs an MCP server with read-only tools over standard input and output, until the
+  input ends; `--privacy=numbers|names|paths` chooses what the tools show (see
+  [Let your own assistant read TMOP](#let-your-own-assistant-read-tmop)). An unknown level, or
+  `--mcp` together with any other option, ends with exit code 2.
 - `tmop --opaque` switches the see-through background off: on Windows in a running TMOP,
   otherwise in a new, opaque window (see [See-through background](#see-through-background)).
 - `tmop --page=<id>`, `--record[=<folder>]`, `--record-seconds=<s>`, `--bench=<ids>`,
