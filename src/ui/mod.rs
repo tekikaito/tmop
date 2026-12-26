@@ -14,6 +14,7 @@ pub mod diskspace_page;
 pub mod docker;
 pub mod gpu_activity;
 pub mod graph_map;
+pub mod ground;
 pub mod drivers_page;
 pub mod elide;
 mod flat_icons;
@@ -1573,10 +1574,12 @@ impl App {
         widgets::set_spark_smooth(self.settings.graphs.smooth_curves);
         widgets::set_spark_neutral(!self.settings.graphs.color_keyed);
         // Any change of palette (another palette, or a role edited in the editor) restyles egui,
-        // and so does a style that no longer matches it (egui swaps styles with the OS theme).
+        // and so does a style that no longer matches it (egui swaps styles with the OS theme) or
+        // a background that becomes see-through or opaque (#352).
         let live = ctx.global_style();
-        if self.applied_pal != Some(pal) || live.visuals.panel_fill != pal.body || live.visuals.dark_mode != pal.dark {
-            pal.apply(ctx);
+        let opacity = self.background_opacity();
+        if self.applied_pal != Some(pal) || live.visuals.panel_fill != pal.body || live.visuals.dark_mode != pal.dark || live.visuals.window_fill != pal.window_fill(opacity) {
+            pal.apply_at(ctx, opacity);
             self.applied_pal = Some(pal);
         }
         if self.settings.appearance.display_font != self.display_font.0 {
@@ -1672,6 +1675,8 @@ impl App {
                 self.settings_dirty = true;
             }
             self.replace_poll(ctx);
+            // Keeps the lowest place of the frame for what goes under text (#352).
+            let ground = ground::Ground::begin(ctx, &pal, opacity);
             let background = self.background_now(&pal);
             if let Some([hi, mid, edge]) = background.backdrop {
                 widgets::fill_radial_backdrop(&ctx.layer_painter(egui::LayerId::background()), ctx.content_rect(), hi, mid, edge);
@@ -1683,6 +1688,7 @@ impl App {
             if self.own_title_bar {
                 titlebar::frame(ctx, &pal);
             }
+            let page_area = root.available_rect_before_wrap();
             let frame = egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 32, top: 12, bottom: 36 });
             egui::CentralPanel::default().frame(frame).show(root, |ui| match self.page {
                 Page::Summary => self.summary_page(ui, &fd),
@@ -1703,6 +1709,9 @@ impl App {
                 Page::DiskSpace => self.diskspace_page(ui, &fd),
                 Page::Docker => self.docker_page(ui, &fd),
             });
+            if let Some(ground) = ground {
+                ground.finish(ctx, page_area);
+            }
             self.confirm_dialog(ctx, &pal);
             self.dump_dialog(ctx, &pal);
             self.startup_error_dialog(ctx, &pal);

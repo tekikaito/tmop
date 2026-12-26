@@ -818,10 +818,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The relative luminance of WCAG 2.
+    #[test]
+    fn luminance_of_the_primaries() {
+        for (c, want) in [("#000000", 0.0), ("#FFFFFF", 1.0), ("#FF0000", 0.2126), ("#00FF00", 0.7152), ("#0000FF", 0.0722), ("#808080", 0.2159)] {
+            let l = luminance(Color::parse(c).unwrap());
+            assert!((l - want).abs() < 0.0005, "{c} is {l}, not {want}");
+        }
+    }
+
     #[test]
     fn contrast_ratio() {
         assert!((contrast(Color::rgb(0, 0, 0), Color::rgb(255, 255, 255)) - 21.0).abs() < 0.01);
         assert!((contrast(Color::rgb(9, 9, 9), Color::rgb(9, 9, 9)) - 1.0).abs() < 0.001);
+        // Known pairs: #767676 is the lightest grey with 4.5:1 on white, #777777 just misses.
+        for (fg, bg, want) in [("#767676", "#FFFFFF", 4.54), ("#777777", "#FFFFFF", 4.48), ("#959595", "#FFFFFF", 3.0), ("#FF0000", "#FFFFFF", 4.0), ("#0000FF", "#FFFFFF", 8.59), ("#FFFF00", "#000000", 19.56)] {
+            let c = contrast(Color::parse(fg).unwrap(), Color::parse(bg).unwrap());
+            assert!((c - want).abs() < 0.01, "{fg} on {bg} is {c}, not {want}");
+        }
         // Fully transparent ink disappears into the background.
         assert!((contrast(Color::rgba(255, 255, 255, 0), Color::rgb(0, 0, 0)) - 1.0).abs() < 0.001);
     }
