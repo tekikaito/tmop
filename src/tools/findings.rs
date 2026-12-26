@@ -56,6 +56,8 @@ output! {
         /// Every source was read completely, for the whole range. It does not speak of what is dated
         /// after the end of the range ([`Findings::after_range`]).
         pub complete: bool,
+        /// How things are, whatever the range: the first of the two lists, so it is not overlooked.
+        pub as_it_is_now: AsItIsNow,
         /// What was read, read in part or not, and why.
         pub sources: Vec<SourceLine>,
         /// What was recorded in the range: how many findings the filters left, and how many of them
@@ -70,8 +72,6 @@ output! {
         pub after_range: u64,
         /// The worst first; not readable when no source that records was read.
         pub findings: Figure<Vec<Line>>,
-        /// How things are, whatever the range.
-        pub as_it_is_now: AsItIsNow,
     }
 
     /// Findings about how something is at the time of the read. The range does not apply to them.
@@ -196,7 +196,7 @@ const REASONS: &[&str] = &[
 const PROGRESS: &[&str] = &[", after {} records had been read", ", after {} record had been read", ", when {} records had been read", ", when {} record had been read"];
 
 /// `s` with each number in it as `{}`, and the numbers.
-fn shape(s: &str) -> Option<(String, Vec<u64>)> {
+pub(super) fn shape(s: &str) -> Option<(String, Vec<u64>)> {
     let (mut shape, mut numbers, mut run) = (String::new(), Vec::new(), String::new());
     for c in s.chars().chain(['\0']) {
         if c.is_ascii_digit() {
@@ -248,7 +248,7 @@ fn own_reason(reason: &str) -> Option<Text> {
 
 /// A reason at the level in force: TMOP's own words at every level; one that is not known to be
 /// free of names is withheld at `numbers`.
-fn reason(why: &str, g: &Gate) -> Figure<Text> {
+pub(super) fn reason(why: &str, g: &Gate) -> Figure<Text> {
     match own_reason(why) {
         Some(t) => Figure::known(t),
         None if why.trim().is_empty() => Figure::not_readable(),
@@ -303,11 +303,9 @@ fn covers(s: &SourceStatus) -> Text {
     }
 }
 
-fn source_line(s: &SourceStatus, r: &Range, now: i64, g: &Gate) -> SourceLine {
-    let covers_range = covers_range(s, r, now);
-    let read = s.state == SourceState::Readable;
-    let figure = |n: u32| if read { Figure::known(n) } else { Figure::not_readable() };
-    let (state, why) = match &s.state {
+/// The state of a source in words, and why it was not read or only in part.
+pub(super) fn state_of(s: &SourceStatus, g: &Gate) -> (&'static str, Option<Figure<Text>>) {
+    match &s.state {
         SourceState::NotReadable(why) => ("not readable", Some(reason(why, g))),
         SourceState::NotAvailable => ("not available on this system", Some(Figure::known(Text::fixed("TMOP cannot read this source on this system yet")))),
         SourceState::Readable if s.complete() => ("read", None),
@@ -330,7 +328,14 @@ fn source_line(s: &SourceStatus, r: &Range, now: i64, g: &Gate) -> SourceLine {
                 None => ("read in part", Some(Figure::known(Text::joined(&parts, "; ")))),
             }
         }
-    };
+    }
+}
+
+fn source_line(s: &SourceStatus, r: &Range, now: i64, g: &Gate) -> SourceLine {
+    let covers_range = covers_range(s, r, now);
+    let read = s.state == SourceState::Readable;
+    let figure = |n: u32| if read { Figure::known(n) } else { Figure::not_readable() };
+    let (state, why) = state_of(s, g);
     SourceLine {
         id: Text::fixed(s.source.id),
         name: Text::fixed(s.source.name),
@@ -346,7 +351,7 @@ fn source_line(s: &SourceStatus, r: &Range, now: i64, g: &Gate) -> SourceLine {
     }
 }
 
-fn severity_word(s: Severity) -> &'static str {
+pub(super) fn severity_word(s: Severity) -> &'static str {
     SEVERITIES.iter().find(|(_, x)| *x == s).map_or("info", |(w, _)| w)
 }
 
@@ -434,6 +439,11 @@ fn conclusion(report: &Report, r: &Range, now: i64, complete: bool, f: &Found) -
         return Text::fixed("No source could be read, so nothing is known about problems of this computer.");
     }
     let mut parts = Vec::new();
+    // Both lists are empty then, so this comes first.
+    let all_below = f.below > 0 && f.below == f.recorded + f.now;
+    if all_below {
+        parts.push(counted(f.below, "{} problem was found, but it is below the severity asked for (min_severity), so it is not listed.", "{} problems were found, but all of them are below the severity asked for (min_severity), so none is listed."));
+    }
     match (f.recorded, f.now, complete) {
         (0, 0, true) => parts.push(Text::fixed("None of the problems TMOP looks for was found in this time range; it does not look for every problem.")),
         (0, 0, false) => parts.push(Text::fixed("Nothing was found in what was read, which does not mean that there are no problems.")),
@@ -460,7 +470,7 @@ fn conclusion(report: &Report, r: &Range, now: i64, complete: bool, f: &Found) -
     if short > 0 {
         parts.push(Text::counts(if short == 1 { "{} of {} sources does not cover the whole range." } else { "{} of {} sources do not cover the whole range." }, &[short, all]));
     }
-    if f.below > 0 {
+    if f.below > 0 && !all_below {
         parts.push(Text::counts(if f.below == 1 { "{} of the problems is below min_severity and left out." } else { "{} of the problems are below min_severity and left out." }, &[f.below]));
     }
     Text::joined(&parts, " ")
@@ -535,6 +545,7 @@ pub fn build(mut reports: Vec<SourceReport>, ask: &Ask, now: i64, g: &Gate) -> F
         to_utc: Text::utc(r.to),
         conclusion: conclusion(&report, r, now, complete, &found),
         complete,
+        as_it_is_now,
         sources: report.sources.iter().map(|s| source_line(s, r, now, g)).collect(),
         total,
         shown,
@@ -543,6 +554,5 @@ pub fn build(mut reports: Vec<SourceReport>, ask: &Ask, now: i64, g: &Gate) -> F
         below_min_severity: below,
         after_range: found.after_range,
         findings: figure(lines, read(false)),
-        as_it_is_now,
     }
 }

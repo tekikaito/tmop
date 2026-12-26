@@ -1,5 +1,5 @@
 //! The tools on made-up data, called directly and by a fake client over the protocol (rules 109 to
-//! 114). Every name below is made up.
+//! 118). Every name below is made up.
 
 use super::history::{Read, Recording};
 use super::*;
@@ -7,6 +7,12 @@ use crate::findings::{devices, drives, eventlog, Observation, Rule, Severity, So
 use crate::history::{DiskRow, RangeReport, Row, TopCpu, TopMem};
 use crate::mcp::{schema, start, ServeOptions};
 use crate::metrics::{DiskDrive, GpuAdapter};
+use crate::findings::devices::{DevStatus, Raw, RawDevice, DN_HAS_PROBLEM};
+use crate::findings::drives::RawDrive;
+use crate::findings::Asked;
+use crate::pro::candidates::saved::tests::{cand, group, scan, T0};
+use crate::pro::candidates::saved::{Saved, Scan, Why};
+use crate::pro::candidates::{Candidate, Group, GroupKind, GroupState};
 use std::io::{self, ErrorKind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -20,9 +26,13 @@ pub(crate) const NOW: i64 = 1_766_620_800 + 43_200; // 2025-12-25 12:00:00 UTC, 
 const USER: &str = "zqorvath";
 const COMPUTER: &str = "ZQ-DESK-77";
 /// Names that may be shown at `names` and `paths`, not at `numbers`.
-const NAMES_SEEDED: [&str; 7] = ["quuxtool", "Quux Sync", "Quux Radio", "QuuxDisk", "Quux CPU", "Quux GPU", "quuxbg"];
+const NAMES_SEEDED: [&str; 11] = ["quuxtool", "Quux Sync", "Quux Radio", "QuuxDisk", "Quux CPU", "Quux GPU", "quuxbg", "QuuxLeft", "QuuxSetup", "QuuxNVMe", "QuuxClass"];
 /// A folder that is only in paths.
 pub(crate) const FOLDER: &str = "quuxfolder";
+/// The name of a person's own files among the candidates: only in paths, too.
+const OWN_FILE: &str = "wexlerdiary";
+/// The serial number of the made-up drives: at no level.
+const SERIAL: &str = "SN-VEXQUO-1";
 /// Another person's profile folder, in an event.
 const OTHER_USER: &str = "mirabeau";
 
@@ -50,6 +60,8 @@ pub(crate) struct Fake {
     pub history: Result<RangeReport, ErrorKind>,
     /// `sample` tells when it started, then goes on until it was cancelled and this is raised too.
     pub stuck: Option<(Mutex<mpsc::Sender<()>>, Arc<AtomicBool>)>,
+    pub last_scan: LastScan,
+    pub hardware: hardware::Read,
 }
 
 pub(crate) fn row(minute: i64, name: &str) -> Row {
@@ -69,6 +81,64 @@ pub(crate) fn row(minute: i64, name: &str) -> Row {
 
 pub(crate) fn rows(rows: Vec<Row>) -> Result<RangeReport, ErrorKind> {
     Ok(RangeReport { folder: true, rows, ..Default::default() })
+}
+
+/// A made-up path below [`FOLDER`].
+fn below(name: &str) -> String {
+    format!(r"D:\{FOLDER}\{name}")
+}
+
+/// Candidates of every category, with names wherever text can be.
+fn seeded_groups() -> (Vec<Group>, Group) {
+    let own = |name: &str, size| Candidate { reason: format!("Same content as {} (kept: {OWN_FILE})", below(&format!("{OWN_FILE} 1.mkv"))), ..cand(&below(name), size, Level::YourDecision) };
+    let left = Candidate { is_dir: true, reason: "No app of QuuxSetup points to it. The delete check warns: quuxtool".into(), ..cand(&below("QuuxLeft"), 50, Level::CheckFirst) };
+    let groups = vec![
+        Group { note: "2 folders could not be read".into(), blocked: 1, ..group(GroupKind::Leftovers, vec![left, cand(&below(USER), 40, Level::CheckFirst)]) },
+        group(GroupKind::OldInstallers, vec![cand(&below("QuuxSetup-1.2.exe"), 30, Level::SafeToRemove), cand(&below(&format!("{OWN_FILE}.zip")), 20, Level::CheckFirst), cand(&below(&format!("{OWN_FILE} setup.exe")), 10, Level::YourDecision)]),
+        Group { note: format!("quuxtool looked at {}", below("x")), ..group(GroupKind::LargeUntouched, vec![own(&format!("{OWN_FILE}.MKV"), 900), cand(&below(OWN_FILE), 800, Level::CheckFirst)]) },
+    ];
+    (groups, group(GroupKind::Duplicates, vec![own(&format!("{OWN_FILE} 2.mkv"), 700)]))
+}
+
+fn seeded_scan() -> LastScan {
+    let (groups, dupes) = seeded_groups();
+    LastScan::Scan(Saved::new(&Scan { root: below("").into(), ..scan(1) }, &groups, Some(&dupes)))
+}
+
+fn descriptor(bus: u32, model: &str) -> Vec<u8> {
+    let mut b = vec![0u8; 40];
+    b[16..20].copy_from_slice(&40u32.to_le_bytes());
+    b[28..32].copy_from_slice(&bus.to_le_bytes());
+    b.extend(model.as_bytes());
+    b.push(0);
+    let serial = b.len() as u32;
+    b[24..28].copy_from_slice(&serial.to_le_bytes());
+    b.extend(SERIAL.as_bytes());
+    b.push(0);
+    b
+}
+
+/// An NVMe drive whose health log differs from a healthy one in `changes`.
+fn nvme(number: u32, changes: &[(usize, u8)]) -> RawDrive {
+    let mut reply: Vec<u8> = [48u32, 48, 3, 2, 2, 0, 40, 512, 0, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut log = [0u8; 512];
+    log[1..6].copy_from_slice(&[0x36, 1, 100, 10, 3]);
+    changes.iter().for_each(|(at, v)| log[*at] = *v);
+    reply.extend(log);
+    RawDrive { number, descriptor: Ok(descriptor(17, "QuuxNVMe 1000")), health: Some(Ok(reply)) }
+}
+
+fn sata(number: u32) -> RawDrive {
+    RawDrive { number, descriptor: Ok(descriptor(11, "QuuxDisk S")), health: None }
+}
+
+fn dev(name: &str, class: &str, problem: u32) -> RawDevice {
+    let wide = |s: &str| s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    RawDevice { status: DevStatus::Read { status: if problem == 0 { 2 } else { 2 | DN_HAS_PROBLEM }, problem }, friendly: vec![], description: wide(name), class: class.into() }
+}
+
+fn hardware_of(drives: Vec<RawDrive>, list: Vec<RawDevice>) -> hardware::Read {
+    hardware::Read { drives: Asked::Answered(Ok(drives)), devices: Asked::Answered(Ok(Raw { devices: list, ..Raw::default() })) }
 }
 
 impl Fake {
@@ -104,6 +174,8 @@ impl Fake {
             recording: Recording::On,
             history: rows((0..59).map(|m| row(m, if m % 2 == 0 { "quuxtool.exe" } else { "zqorvath (quuxtool)" })).chain([row(59, &profile)]).collect()),
             stuck: None,
+            last_scan: seeded_scan(),
+            hardware: hardware_of(vec![nvme(0, &[]), nvme(1, &[(3, 5), (0, 4)]), sata(2), RawDrive { number: 3, descriptor: Err(5), health: None }], vec![dev("Quux Radio", "QuuxClass", 43), dev(&format!("Phone of {USER}"), "QuuxClass", 22), dev(&profile, "", 10), dev("fine", "QuuxClass", 0)]),
         }
     }
 }
@@ -140,6 +212,12 @@ impl Data for Fake {
         let rows = self.history.clone().map(|r| RangeReport { rows: crate::history::select(r.rows, from, to), ..r });
         Some(Read { recording: self.recording, keep_days: Some(14), rows })
     }
+    fn last_scan(&self) -> LastScan {
+        self.last_scan.clone()
+    }
+    fn hardware(&self, _: &Cancel) -> Option<hardware::Read> {
+        Some(self.hardware.clone())
+    }
 }
 
 fn call_at(fake: Fake, level: Privacy, name: &str, args: Value) -> Result<Value, ToolError> {
@@ -163,6 +241,9 @@ fn all_calls() -> Vec<(&'static str, Value)> {
         ("get_history", json!({})),
         ("get_history", json!({"step_minutes": 7})),
         ("get_busiest_processes", json!({"window_minutes": 100})),
+        ("get_cleanup_candidates", json!({})),
+        ("get_cleanup_candidates", json!({"safety": ["check_first"], "limit": 3})),
+        ("get_drives_and_devices", json!({})),
     ]
 }
 
@@ -253,10 +334,11 @@ fn no_result_holds_a_name_its_level_leaves_out() {
             strings(&v, &mut all);
             for s in &all {
                 let lower = s.to_lowercase();
-                for never in [USER, COMPUTER, OTHER_USER, "quuxsecret"] {
+                for never in [USER, COMPUTER, OTHER_USER, "quuxsecret", SERIAL] {
                     assert!(!lower.contains(&never.to_lowercase()), "{name} at {}: {never} in {s:?}", level.word());
                 }
                 if level != Privacy::Paths {
+                    assert!(!lower.contains(OWN_FILE), "{name} at {}: a person's own file in {s:?}", level.word());
                     assert!(!lower.contains(FOLDER) && !s.contains(r":\"), "{name} at {}: a path in {s:?}", level.word());
                 }
                 if level == Privacy::Numbers {
@@ -278,6 +360,7 @@ fn no_result_holds_a_name_its_level_leaves_out() {
             assert!(everything.contains("<user>") && everything.contains("<computer>"));
         }
         assert_eq!(everything.contains(FOLDER), level == Privacy::Paths);
+        assert_eq!(everything.contains(OWN_FILE), level == Privacy::Paths);
     }
 }
 
@@ -447,6 +530,34 @@ fn the_range_and_the_severity_choose_the_findings() {
     assert!(v["conclusion"].as_str().unwrap().contains("1 of the problems is below min_severity and left out."));
 }
 
+/// Problems that exist are never "none was found" because the client asked for worse ones.
+#[test]
+fn problems_below_the_severity_asked_for_are_said_first() {
+    let system = eventlog::Channel::System.source();
+    let says = |events: i64, states: bool| {
+        let mut reports = vec![readable(system, (0..events).map(|n| obs(&CRASH, &format!("a{n}"), NOW - 60, &[])).collect(), 7)];
+        reports.push(readable(devices::SOURCE, if states { vec![obs(&DEVICE, "x", NOW, &[])] } else { vec![] }, 0));
+        let v = call(Fake { reports, ..Fake::seeded() }, "list_findings", json!({"min_severity": "critical"}));
+        assert_eq!((&v["findings"]["value"], &v["as_it_is_now"]["findings"]["value"]), (&json!([]), &json!([])));
+        v["conclusion"].as_str().unwrap().to_string()
+    };
+    assert_eq!(says(1, false), "1 problem was found, but it is below the severity asked for (min_severity), so it is not listed. 1 problem recorded in this time range. 0 problems as the computer is now, whatever the range (see as_it_is_now).");
+    assert!(says(0, true).starts_with("1 problem was found, but it is below the severity asked for"));
+    let both = says(2, true);
+    assert!(both.starts_with("3 problems were found, but all of them are below the severity asked for (min_severity), so none is listed. 2 problems recorded") && !both.contains("left out") && !both.contains("None of"), "{both}");
+    assert!(says(0, false).starts_with("None of the problems TMOP looks for was found"));
+}
+
+/// A client that reads only the start still meets how things are now.
+#[test]
+fn what_is_so_now_comes_before_the_other_lists() {
+    let v = call(Fake::seeded(), "list_findings", json!({}));
+    let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    let at = |k: &str| keys.iter().position(|x| *x == k).unwrap();
+    assert!(at("conclusion") < at("as_it_is_now") && at("as_it_is_now") < at("sources") && at("as_it_is_now") < at("findings"), "{keys:?}");
+    assert!(infos()[1].description.contains("two lists and both matter"));
+}
+
 /// A finding about how something is does not depend on the range, and is never "nothing found".
 #[test]
 fn what_is_so_now_is_said_whatever_the_range() {
@@ -471,13 +582,13 @@ fn what_is_so_now_is_said_whatever_the_range() {
     let fake = Fake { reports: vec![readable(devices::SOURCE, vec![obs(&DEVICE, "x", NOW, &[])], 0)], ..Fake::seeded() };
     let v = call(fake, "list_findings", json!({"min_severity": "error"}));
     assert_eq!((&v["as_it_is_now"]["total"], &v["as_it_is_now"]["below_min_severity"]), (&json!(0), &json!(1)));
-    assert!(v["conclusion"].as_str().unwrap().contains("1 problem as the computer is now") && v["conclusion"].as_str().unwrap().contains("1 of the problems is below min_severity"));
+    assert!(v["conclusion"].as_str().unwrap().contains("1 problem as the computer is now") && v["conclusion"].as_str().unwrap().starts_with("1 problem was found, but it is below"));
     // The source of the present was not read: not an empty list, while the other list is one.
     let fake = Fake { reports: vec![readable(system, vec![], 7), SourceReport::without(devices::SOURCE, SourceState::NotReadable("access denied".into()), 0)], ..Fake::seeded() };
     let v = call(fake, "list_findings", json!({}));
     assert_eq!((&v["as_it_is_now"]["findings"]["reading"], &v["findings"]["value"]), (&json!("not readable"), &json!([])));
     let info = infos().remove(1).description;
-    assert!(info.contains("as_it_is_now: how they are at the time of the read, not in the time range asked for"), "{info}");
+    assert!(info.contains("how they are at the time of the read, not in the time range asked for"), "{info}");
 }
 
 /// The clock was wrong and set back: events dated after it are kept, or counted and said.
@@ -591,6 +702,7 @@ fn off_empty_missing_and_not_readable_are_told_apart() {
             assert_eq!(s["minutes_with_rows"]["value"], json!(n), "{tool} {state}");
             let list = if tool == "get_history" { &v["rows"] } else { &v["by_cpu"]["processes"] };
             assert_eq!(list["value"].as_array().map(Vec::len), n, "{tool} {state}: not readable is no empty list");
+            assert!(state != "no history yet" || s["explanation"].as_str().unwrap().starts_with("There is no history in TMOP's data folder yet"));
             said.push((state, recording == Recording::Off, s["explanation"].as_str().unwrap().to_string()));
         }
     }
@@ -617,6 +729,305 @@ fn the_busiest_processes_around_a_time() {
     assert_eq!(p[0]["name"]["value"]["pc_text"], "<user> (quuxtool)");
     assert_eq!((&p[0]["minutes_on_top"], &p[0]["highest_avg_pct"], &p[0]["highest_at_utc"]), (&json!(2), &json!(16.0), &json!("2025-12-25T11:11:00Z")));
     assert!(v["limits"].as_str().unwrap().contains("only the one process"));
+}
+
+// --- clean-up candidates (rules 116, 117) -----------------------------------------------------
+
+fn scan_of(groups: &[Group], dupes: Option<&Group>) -> LastScan {
+    LastScan::Scan(Saved::new(&scan(1), groups, dupes))
+}
+
+fn cleanup(last_scan: LastScan, level: Privacy, args: Value) -> Value {
+    call_at(Fake { last_scan, ..Fake::seeded() }, level, "get_cleanup_candidates", args).unwrap()
+}
+
+/// The words of the tool are those of the file and of the app.
+#[test]
+fn the_ids_are_the_names_in_json() {
+    for l in Level::ALL {
+        assert_eq!(serde_json::to_value(l).unwrap(), l.id());
+    }
+    for k in GroupKind::ALL {
+        assert_eq!(serde_json::to_value(k).unwrap(), k.id());
+    }
+}
+
+#[test]
+fn a_scan_says_when_it_was_and_who_can_delete() {
+    for level in Privacy::ALL {
+        let v = cleanup(seeded_scan(), level, json!({}));
+        assert_eq!((&v["state"], &v["read_at_utc"]), (&json!("a scan"), &json!("2025-12-25T12:00:00Z")));
+        assert_eq!((&v["scan"]["finished_utc"], &v["scan"]["age_minutes"]["value"], &v["scan"]["folders_not_read"]), (&json!("2025-12-25T00:00:00Z"), &json!(720), &json!(3)));
+        let e = v["explanation"].as_str().unwrap();
+        assert!(e.contains("finished at 2025-12-25T00:00:00Z 12 hours ago.") && e.contains("files can have changed, come or gone since"), "{e}");
+        assert!(v["rule"].as_str().unwrap().contains("Only the person at the computer can delete them, in TMOP itself"));
+        assert_eq!(v["scan"]["covers"], "one folder and what is in it");
+        assert_eq!(v["scan"]["folder"]["reading"], if level == Privacy::Paths { "measured" } else { "withheld" });
+    }
+    let info = &infos()[4].description;
+    assert!(info.contains("Only the person can delete them, in TMOP itself") && info.contains("does not scan a disk"));
+    // Dated after the clock: no age, and said.
+    let v = call(Fake { now: T0 - 60, ..Fake::seeded() }, "get_cleanup_candidates", json!({}));
+    assert_eq!(v["scan"]["age_minutes"], json!({"reading": "not readable", "value": null}));
+    assert!(v["explanation"].as_str().unwrap().contains("dated after this PC's clock"));
+}
+
+#[test]
+fn numbers_gives_totals_and_no_rows() {
+    let v = cleanup(seeded_scan(), Privacy::Numbers, json!({}));
+    assert_eq!(v["candidates"], json!({"reading": "withheld", "value": null}));
+    assert_eq!((&v["total"]["value"], &v["shown"], &v["cut"], &v["note"]), (&json!(8), &json!(0), &json!(true), &json!("the privacy level leaves the list out: the totals are in categories")));
+    let c = v["categories"]["value"].as_array().unwrap();
+    assert_eq!(c.iter().map(|c| c["category"].as_str().unwrap()).collect::<Vec<_>>(), ["leftovers", "old_installers", "large_untouched", "duplicates"]);
+    assert_eq!(c[1]["totals"]["value"], json!([{"safety": "safe_to_remove", "count": 1, "bytes": 30}, {"safety": "check_first", "count": 1, "bytes": 20}, {"safety": "your_decision", "count": 1, "bytes": 10}]));
+    assert_eq!((&c[0]["left_out"]["value"], &c[0]["protected"]["value"]), (&json!("2 folders could not be read"), &json!(1)));
+    assert_eq!(c[2]["left_out"]["reading"], "withheld", "words that are not TMOP's own");
+}
+
+#[test]
+fn names_shows_the_name_of_a_programs_item_and_only_the_ending_of_a_persons_file() {
+    let v = cleanup(seeded_scan(), Privacy::Names, json!({}));
+    let withheld = json!({"reading": "withheld", "value": null});
+    let text = |f: &Value| f["value"]["pc_text"].as_str().map(str::to_string);
+    let rows: Vec<_> = v["candidates"]["value"].as_array().unwrap().iter().map(|r| {
+        assert_eq!((&r["path"], &r["reason_in_full"]), (&withheld, &withheld));
+        assert!(r["name"] == withheld || text(&r["name"]).is_some());
+        (r["size_bytes"].as_u64().unwrap(), text(&r["name"]), text(&r["extension"]))
+    }).collect();
+    let s = |s: &str| Some(s.to_string());
+    assert_eq!(rows, [
+        (900, None, s("MKV")),
+        (800, None, None),
+        (700, None, s("mkv")),
+        (50, s("QuuxLeft"), None),
+        (40, s("<user>"), None),
+        (30, s("QuuxSetup-1.2.exe"), s("exe")),
+        (20, None, s("zip")),
+        (10, None, s("exe")),
+    ]);
+    let first = &v["candidates"]["value"][0];
+    assert_eq!((&first["last_changed_utc"]["value"], &first["unchanged_days"]["value"], &first["category"], &first["safety"]), (&json!("2024-11-20T00:00:00Z"), &json!(400), &json!("large_untouched"), &json!("your_decision")));
+    assert_eq!(first["reason"], "a large file not changed for at least a year; it may still be in use");
+    // At paths everything is there.
+    let v = cleanup(seeded_scan(), Privacy::Paths, json!({}));
+    let r = &v["candidates"]["value"][2];
+    assert_eq!(text(&r["path"]), Some(format!(r"D:\\{FOLDER}\\{OWN_FILE} 2.mkv")));
+    assert!(text(&r["reason_in_full"]).unwrap().starts_with("Same content as D:") && text(&r["name"]).is_some());
+}
+
+/// A name that is a path, or an ending that is none, does not get through at `names`.
+#[test]
+fn odd_names_show_less_not_more() {
+    let left = |p: &str| cand(p, 1, Level::CheckFirst);
+    let shown = |kind, p: &str| {
+        let v = cleanup(scan_of(&[group(kind, vec![left(p)])], None), Privacy::Names, json!({}));
+        let r = v["candidates"]["value"][0].clone();
+        (r["name"]["value"]["pc_text"].as_str().map(str::to_string), r["extension"]["value"]["pc_text"].as_str().map(str::to_string))
+    };
+    let s = |s: &str| Some(s.to_string());
+    assert_eq!(shown(GroupKind::Leftovers, "/a/b/App/"), (s("App"), None));
+    assert_eq!(shown(GroupKind::Leftovers, r"C:\x/y\App 2"), (s("App 2"), None));
+    assert_eq!(shown(GroupKind::Leftovers, "D:App"), (None, None), "a drive-relative path");
+    for (p, ext) in [(r"d:\x\my.private notes", None), (r"d:\x.y\file", None), (r"d:\x\.hidden", None), (r"d:\x\a.", None), (r"d:\x\a.123456789", None), (r"d:\x\a.\u{e9}t", None), (r"d:\x\a.b.vmdk", s("vmdk"))] {
+        assert_eq!(shown(GroupKind::LargeUntouched, p), (None, ext), "{p}");
+    }
+}
+
+/// An item is never shown safer than TMOP judged it, and a warning is said.
+#[test]
+fn a_level_is_passed_on_as_it_is() {
+    for level in [Privacy::Names, Privacy::Paths] {
+        let v = cleanup(seeded_scan(), level, json!({}));
+        let got: Vec<_> = v["candidates"]["value"].as_array().unwrap().iter().map(|r| (r["size_bytes"].as_u64().unwrap(), r["safety"].as_str().unwrap().to_string(), r["delete_check_warns"] == true)).collect();
+        let (groups, dupes) = seeded_groups();
+        let mut want: Vec<_> = groups.iter().chain([&dupes]).flat_map(|g| &g.items).map(|c| (c.size, c.level.id().to_string(), c.size == 50)).collect();
+        want.sort_by_key(|w| std::cmp::Reverse(w.0));
+        assert_eq!(got, want);
+        let warned = &v["candidates"]["value"][3]["reason"];
+        assert!(warned.as_str().unwrap().contains("delete check warns about it"), "{warned}");
+    }
+    // What the delete check blocks is counted and never in a list or total.
+    let g = Group { blocked: 4, ..group(GroupKind::LargeUntouched, vec![]) };
+    let v = cleanup(scan_of(&[g], None), Privacy::Paths, json!({}));
+    let large = &v["categories"]["value"][2];
+    assert_eq!((&large["protected"]["value"], &v["total"]["value"], &v["candidates"]["value"]), (&json!(4), &json!(0), &json!([])));
+}
+
+#[test]
+fn no_scan_and_not_readable_are_no_empty_list() {
+    let nothing = json!({"reading": "not readable", "value": null});
+    let mut said = Vec::new();
+    let whys = [Why::Denied, Why::System, Why::NotAFile, Why::TooLarge, Why::Damaged, Why::Newer].map(|w| (LastScan::NotReadable(w), "not readable"));
+    for (last, state) in [(LastScan::None, "no scan")].into_iter().chain(whys) {
+        for level in Privacy::ALL {
+            let v = cleanup(last.clone(), level, json!({}));
+            assert_eq!(v["state"], state);
+            for f in ["candidates", "categories", "total"] {
+                assert_eq!(v[f], nothing, "{f} of {last:?}");
+            }
+            assert_eq!(v["scan"], Value::Null);
+            assert!(v["rule"].as_str().unwrap().contains("Only the person"));
+        }
+        said.push(cleanup(last, Privacy::Names, json!({}))["explanation"].as_str().unwrap().to_string());
+    }
+    assert!(said[0].contains("no scan in TMOP's data folder") && said[0].contains("never scans a disk"));
+    assert!(said[1..].iter().all(|s| s.contains("could not be read: ") && s.contains("It is not known whether there are any")));
+    said.dedup();
+    assert_eq!(said.len(), 7, "each reason is its own");
+}
+
+/// A category that was not worked out says why at every level, never 0.
+#[test]
+fn a_category_not_worked_out_says_why() {
+    let not = |why: &str| Group::new(GroupKind::Leftovers, GroupState::NotRead(why.into()));
+    let line = |g: Group, level, i: usize| cleanup(scan_of(&[g], None), level, json!({}))["categories"]["value"][i].clone();
+    for (why, numbers) in [
+        ("The app data folders are not inside the scanned folder", "The app data folders are not inside the scanned folder"),
+        ("The installed apps could not be read: quux", "The installed apps could not be read"),
+        ("Could not read: drivers (quux). Without it TMOP can't tell what is left over", "Services, drivers, startup entries or running programs could not be read, and without them TMOP cannot tell what is left over"),
+    ] {
+        for level in Privacy::ALL {
+            let c = line(not(why), level, 0);
+            assert_eq!((&c["state"], &c["totals"]["value"], &c["protected"]["value"]), (&json!("not readable"), &Value::Null, &Value::Null));
+            assert!(!c["reason"]["value"].is_null(), "{why}");
+        }
+        assert_eq!(line(not(why), Privacy::Numbers, 0)["reason"]["value"], numbers);
+    }
+    let na = Group::new(GroupKind::Leftovers, GroupState::NotAvailable(crate::pro::candidates::NOT_AVAILABLE.into()));
+    let c = line(na, Privacy::Numbers, 0);
+    assert_eq!((&c["state"], &c["reason"]["value"]), (&json!("not available on this system"), &json!("Not available on this system yet")));
+    let dupes = line(not("x"), Privacy::Numbers, 3);
+    assert_eq!((&dupes["state"], &dupes["totals"]["value"]), (&json!("not compared"), &Value::Null));
+}
+
+/// The notes the groups really make are among TMOP's own words, so `numbers` says what was not read.
+#[test]
+fn the_notes_of_the_groups_are_shown_at_numbers() {
+    use crate::pro::candidates::area::Skips;
+    let all = Skips { cloud: 1, hidden: 2, small: 3, program: 4, sensitive: 5, unreadable: 6, extra_data: 7, hard_link: 8, blocked: 9, changed: 10, folders: 11 }.text();
+    for note in [format!("Not compared: {all}"), format!("Only the biggest 500 are listed. Not looked at: {all}"), "Not looked at: files in program folders (12). 1 folder could not be read".into(), "3 folders could not be read".into(), "Only the biggest 500 are listed".into()] {
+        let g = Group { note: note.clone(), ..group(GroupKind::LargeUntouched, vec![]) };
+        assert_eq!(cleanup(scan_of(&[g], None), Privacy::Numbers, json!({}))["categories"]["value"][2]["left_out"]["value"], note);
+    }
+}
+
+#[test]
+fn the_safety_and_the_limit_choose_the_rows_and_a_cut_is_said() {
+    let v = cleanup(seeded_scan(), Privacy::Names, json!({"safety": ["your_decision", "safe_to_remove"]}));
+    assert_eq!((&v["safety_asked"], &v["total"]["value"], &v["cut"], &v["note"]), (&json!(["safe_to_remove", "your_decision"]), &json!(4), &json!(false), &Value::Null));
+    assert_eq!(v["categories"]["value"][0]["totals"]["value"][1]["count"], 2, "the totals are of all");
+    let items = |level: Level| (0..300u64).map(move |n| cand(&format!("{level:?}{n}"), n * 2 + level as u64 % 2, level));
+    let many = || scan_of(&[group(GroupKind::LargeUntouched, items(Level::CheckFirst).chain(items(Level::YourDecision)).collect())], None);
+    let v = cleanup(many(), Privacy::Names, json!({}));
+    assert_eq!((&v["shown"], &v["total"]["value"], &v["cut"]), (&json!(50), &json!(600), &json!(true)));
+    assert_eq!(v["note"], "showing the largest 50 of 600 entries; ask for fewer safety levels or a larger limit (at most 200)");
+    let v = cleanup(many(), Privacy::Names, json!({"limit": 200, "safety": ["check_first"]}));
+    let sizes: Vec<u64> = v["candidates"]["value"].as_array().unwrap().iter().map(|r| r["size_bytes"].as_u64().unwrap()).collect();
+    assert_eq!((&v["shown"], &v["total"]["value"]), (&json!(200), &json!(300)));
+    assert!(sizes.iter().copied().eq((100..300).rev().map(|n| n * 2 + 1)), "the largest, none left out between");
+    // A file with fewer rows of each: no more than it is sure to have the largest of.
+    let LastScan::Scan(mut s) = many() else { unreachable!() };
+    s.rows_per_level = 20;
+    let v = cleanup(LastScan::Scan(s), Privacy::Names, json!({"limit": 200}));
+    assert_eq!((&v["shown"], &v["cut"]), (&json!(20), &json!(true)));
+    for bad in [json!({"safety": []}), json!({"safety": ["safe"]}), json!({"safety": "check_first"}), json!({"limit": 201}), json!({"limit": 0})] {
+        assert!(call_at(Fake::seeded(), Privacy::Names, "get_cleanup_candidates", bad.clone()).is_err(), "{bad}");
+        if bad["safety"] != Value::Null {
+            assert!(cleanup::Ask::from_args(bad.as_object().unwrap()).is_err(), "also past the schema");
+        }
+    }
+}
+
+// --- drives and devices (rule 118) --------------------------------------------------------------
+
+fn drives_and_devices(hardware: hardware::Read, level: Privacy) -> Value {
+    call_at(Fake { hardware, ..Fake::seeded() }, level, "get_drives_and_devices", json!({})).unwrap()
+}
+
+#[test]
+fn every_drive_is_listed_with_its_health_or_why_not() {
+    for level in Privacy::ALL {
+        let v = drives_and_devices(Fake::seeded().hardware, level);
+        let d = v["drives"]["list"]["value"].as_array().unwrap();
+        let said: Vec<_> = d.iter().map(|d| (d["drive"].as_str().unwrap(), d["kind"]["value"].as_str(), d["health"].as_str().unwrap(), d["reason"]["value"].as_str())).collect();
+        assert_eq!(said, [
+            ("Disk 0", Some("NVMe"), "reports no problem", None),
+            ("Disk 1", Some("NVMe"), "reports a problem", None),
+            ("Disk 2", Some("SATA"), "not readable", Some("TMOP does not read the health of SATA drives yet")),
+            ("Disk 3", None, "not readable", Some("access denied")),
+        ]);
+        assert_eq!(d[2]["rated_life_used_pct"], json!({"reading": "not readable", "value": null}));
+        assert_eq!((&d[0]["rated_life_used_pct"]["value"], &d[0]["available_spare_pct"]["value"], &d[0]["media_errors"]["value"]), (&json!(3), &json!(100), &json!(0)));
+        assert_eq!(d[1]["problems"], json!([
+            {"rule": "F-drive-critical-warning", "severity": "error", "text": "it reports a critical warning; its reliability is degraded"},
+            {"rule": "F-drive-spare-low", "severity": "error", "text": "it has too little spare left (see available_spare_pct)"},
+        ]));
+        assert_eq!(d[0]["model"]["reading"], if level == Privacy::Numbers { "withheld" } else { "measured" });
+        assert_eq!((&v["drives"]["state"], &v["drives"]["total"]["value"]), (&json!("read in part"), &json!(4)));
+        assert!(v["drives"]["reason"]["value"].as_str().unwrap().contains("Disk 3: access denied"));
+        let c = v["conclusion"].as_str().unwrap();
+        assert!(c.starts_with("1 of 4 drives reports a problem. The health of 2 of 4 drives was not read, so nothing is known about it. 3 devices have a problem code."), "{c}");
+    }
+}
+
+/// Every rule a drive can meet has words of its own, and a figure that was not read is said.
+#[test]
+fn the_figures_and_rules_of_a_drive() {
+    let of = |changes: &[(usize, u8)]| drives_and_devices(hardware_of(vec![nvme(0, changes)], vec![]), Privacy::Numbers)["drives"]["list"]["value"][0].clone();
+    for (changes, rule) in [(&[(0, 4)][..], "F-drive-critical-warning"), (&[(3, 9)], "F-drive-spare-low"), (&[(160, 1)], "F-drive-media-errors"), (&[(5, 95)], "F-drive-worn"), (&[(5, 100)], "F-drive-worn-out")] {
+        let d = of(changes);
+        assert_eq!((d["problems"].as_array().unwrap().len(), &d["problems"][0]["rule"]), (1, &json!(rule)));
+        assert_ne!(d["problems"][0]["text"], "see the rule");
+    }
+    assert_eq!(of(&[(5, 255)])["rated_life_used_pct"], json!({"reading": "at least", "value": 255}));
+    assert_eq!(of(&[(175, 1)])["media_errors"], json!({"reading": "at least", "value": u64::MAX}));
+    let d = of(&[(3, 200)]);
+    assert_eq!((&d["health"], &d["reason"]["value"], &d["available_spare_pct"]["value"]), (&json!("reports no problem in what could be read"), &json!("its available spare could not be read"), &Value::Null));
+}
+
+#[test]
+fn devices_with_a_problem_code_are_listed_the_worst_first() {
+    let list = vec![dev("a", "c", 22), dev("b", "c", 43), dev("b", "c", 43), dev("z", "c", 999), dev("fine", "c", 0), RawDevice { status: DevStatus::Failed(3), ..RawDevice::default() }];
+    let v = drives_and_devices(hardware_of(vec![nvme(0, &[])], list), Privacy::Names);
+    let d = &v["devices"];
+    let rows: Vec<_> = d["with_a_problem"]["value"].as_array().unwrap().iter().map(|r| (r["name"]["value"]["pc_text"].as_str().unwrap(), r["problem_code"].as_u64().unwrap(), r["severity"].as_str().unwrap(), r["count"].as_u64().unwrap())).collect();
+    assert_eq!(rows, [("b", 43, "error", 2), ("z", 999, "warning", 1), ("a", 22, "info", 1)]);
+    assert_eq!((&d["with_a_problem"]["value"][0]["problem_name"], &d["with_a_problem"]["value"][1]["meaning"]), (&json!("CM_PROB_FAILED_POST_START"), &Value::Null));
+    assert_eq!((&d["looked_at"]["value"], &d["without_a_state"]["value"], &d["state"]), (&json!(6), &json!(1), &json!("read in part")));
+    assert!(v["conclusion"].as_str().unwrap().contains("4 devices have a problem code. The devices were read only in part"));
+    let v = drives_and_devices(Fake::seeded().hardware, Privacy::Numbers);
+    let r = &v["devices"]["with_a_problem"]["value"][0];
+    assert_eq!((&r["name"]["reading"], &r["class"]["reading"], &r["meaning"]), (&json!("withheld"), &json!("withheld"), &json!("the device cannot start")));
+}
+
+#[test]
+fn hardware_that_was_not_read_is_no_empty_list() {
+    let nothing = json!({"reading": "not readable", "value": null});
+    let denied = || hardware::Read { drives: Asked::Answered(Err(5)), devices: Asked::Answered(Err(5)) };
+    let late = || hardware::Read { drives: Asked::NoAnswer("one drive did not answer in 10 s, and the others were not read because of it".into()), devices: Asked::NoAnswer("Windows did not answer in 10 s".into()) };
+    let elsewhere = || hardware::Read { drives: Asked::NotAvailable, devices: Asked::NotAvailable };
+    // Windows always has a drive and devices, so an empty answer is none.
+    let cases: [(hardware::Read, &str, &str, &str); 4] = [
+        (denied(), "not readable", "the drives could not be listed, access denied", "access denied"),
+        (late(), "not readable", "one drive did not answer in 10 s, and the others were not read because of it", "Windows did not answer in 10 s"),
+        (elsewhere(), "not available on this system", "TMOP cannot read this source on this system yet", "TMOP cannot read this source on this system yet"),
+        (hardware_of(vec![], vec![]), "not readable", "Windows listed no drive", "Windows listed no devices"),
+    ];
+    for (read, state, drives, devices) in cases {
+        for level in Privacy::ALL {
+            let v = drives_and_devices(read.clone(), level);
+            for (part, list, why) in [(&v["drives"], "list", drives), (&v["devices"], "with_a_problem", devices)] {
+                assert_eq!((&part["state"], &part["reason"]["value"]), (&json!(state), &json!(why)));
+                assert_eq!((&part[list], &part["total"]), (&nothing, &nothing));
+            }
+            let c = v["conclusion"].as_str().unwrap();
+            assert!(c.starts_with("The drives could not be read, so nothing is known about their health. The devices could not be read,"), "{c}");
+        }
+    }
+    // Only drives TMOP does not read: the source is not readable, and each is still listed.
+    let v = drives_and_devices(hardware_of(vec![sata(0)], vec![dev("x", "y", 0)]), Privacy::Names);
+    assert_eq!((&v["drives"]["state"], &v["drives"]["list"]["value"][0]["health"]), (&json!("not readable"), &json!("not readable")));
+    assert_eq!((&v["devices"]["state"], &v["devices"]["with_a_problem"]["value"]), (&json!("read"), &json!([])));
 }
 
 // --- limits (rule 112) ------------------------------------------------------------------------
@@ -659,10 +1070,14 @@ fn a_result_stays_below_its_size_and_a_cut_by_size_is_said() {
             let o = |n: i64| Observation { data: data.clone(), detail: Some(worst.clone()), ..obs(&CRASH, &format!("{n}{worst}"), NOW - n, &[]) };
             let mut r = readable(eventlog::Channel::System.source(), (1..300).map(o).collect(), 7);
             r.stopped = Some(worst.clone());
-            Fake { history: rows((0..60).map(big).collect()), reports: vec![r.clone(), SourceReport { observations: vec![], ..r }], ..Fake::seeded() }
+            // Of a character that takes the most room and is no path.
+            let own = |n: u64, kind| Candidate { is_dir: true, reason: worst.clone(), ..cand(&format!("{worst}{n}"), n, if kind == GroupKind::Leftovers { Level::CheckFirst } else { Level::YourDecision }) };
+            let groups = GroupKind::ALL.map(|k| Group { note: worst.clone(), ..group(k, (0..250).map(|n| own(n, k)).collect()) });
+            let hardware = hardware_of((0..300).map(|n| RawDrive { descriptor: Ok(descriptor(17, &worst)), ..nvme(n, &[(0, 0xff), (3, 5), (5, 255), (160, 1)]) }).collect(), (0..300).map(|n| dev(&format!("{n}{worst}"), &worst, 10)).collect());
+            Fake { history: rows((0..60).map(big).collect()), reports: vec![r.clone(), SourceReport { observations: vec![], ..r }], last_scan: LastScan::Scan(Saved::new(&scan(1), &groups, None)), hardware, ..Fake::seeded() }
         };
         for (name, mut args) in all_calls() {
-            if name != "get_snapshot" {
+            if !["get_snapshot", "get_drives_and_devices"].contains(&name) {
                 args["limit"] = json!(if name == "get_busiest_processes" { 20 } else { 200 });
             }
             let v = call_at(fake(), level, name, args).unwrap();
@@ -679,6 +1094,13 @@ fn a_result_stays_below_its_size_and_a_cut_by_size_is_said() {
                     assert!(v["shown"].as_u64().unwrap() > 0);
                 }
                 "get_busiest_processes" => check_cut(&v["by_cpu"], &v["by_cpu"]["processes"]),
+                "get_drives_and_devices" => {
+                    for (part, list) in [(&v["drives"], "list"), (&v["devices"], "with_a_problem")] {
+                        let shown = part[list]["value"].as_array().unwrap().len();
+                        assert!(shown > 0 && part["shown"] == json!(shown) && part["total"]["value"] == 300 && part["cut"] == true && part["note"].is_string(), "{list}: {shown}");
+                    }
+                }
+                "get_cleanup_candidates" => assert_eq!((&v["cut"], v["note"].is_string()), (&json!(true), true)),
                 _ => {}
             }
         }

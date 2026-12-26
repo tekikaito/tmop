@@ -47,8 +47,9 @@
 #[cfg(windows)]
 mod win;
 
-use super::{clean, quoted, Observation, Rule, Severity, Source, SourceId, SourceReport, SourceState};
+use super::{clean, quoted, Asked, Observation, Rule, Severity, Source, SourceId, SourceReport, SourceState};
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
 
 /// Per cent of the rated life used from which a drive counts as worn (a warning).
 pub const WORN_PCT: u8 = 90;
@@ -63,6 +64,9 @@ pub const SOURCE: SourceId = SourceId { id: "drive-health", name: "Drive health"
 
 /// The words of the time limit ([`super::Timed`]): the drives are asked one after the other.
 pub const HANGS: (&str, &str) = ("one drive", ", and the others were not read because of it");
+
+/// A read of the drives is still running, by whichever way it was asked for.
+pub(super) static RUNNING: AtomicBool = AtomicBool::new(false);
 
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
@@ -210,18 +214,18 @@ rule!(WORN, "F-drive-worn", Severity::Warning, "{} is near the end of its rated 
 rule!(WORN_OUT, "F-drive-worn-out", Severity::Error, "{} has used up its rated life");
 
 /// The critical warning bits other than bit 0 (the spare), in words.
-fn warning_words(bits: u8) -> String {
+pub fn warnings(bits: u8) -> Vec<&'static str> {
     const WORDS: [&str; 5] = ["its temperature is outside its limits", "its reliability is degraded", "it is read-only now", "the backup of its volatile memory failed", "its persistent memory is read-only or unreliable"];
-    let set: Vec<&str> = (1..).zip(WORDS).filter(|(bit, _)| bits & (1 << bit) != 0).map(|(_, w)| w).collect();
+    let set = (1..).zip(WORDS).filter(|(bit, _)| bits & (1 << bit) != 0).map(|(_, w)| w);
     let unknown = (bits & RESERVED != 0).then_some("an unknown warning bit is set");
-    set.into_iter().chain(unknown).collect::<Vec<_>>().join("; ")
+    set.chain(unknown).collect()
 }
 
 /// The rules a health log meets, each with what was measured (rule 96).
 pub fn judge(h: &Health) -> Vec<(&'static Rule, String)> {
     let mut out = Vec::new();
     if h.warning & !(1 | RESERVED) != 0 {
-        out.push((&CRITICAL_WARNING, warning_words(h.warning)));
+        out.push((&CRITICAL_WARNING, warnings(h.warning).join("; ")));
     }
     match (h.spare, h.spare_threshold) {
         (Some(s), Some(t)) if s < t => out.push((&SPARE_LOW, format!("{s} %, and the drive's own limit is {t} %"))),
@@ -270,7 +274,7 @@ pub enum NoHealth {
 }
 
 impl NoHealth {
-    fn text(&self) -> &str {
+    pub fn text(&self) -> &str {
         match self {
             NoHealth::Failed(why) => why,
             NoHealth::NotSupported(why) => why,
@@ -326,6 +330,43 @@ pub fn read_drive(d: &RawDrive) -> Result<Option<(String, Health)>, NoHealth> {
         name.push_str(&format!(" ({})", quoted(&what.model)));
     }
     Ok(Some((name, health)))
+}
+
+/// One drive for a list of all of them (rule 118): what it is, as far as it could be read, and its
+/// health or why there is none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriveState {
+    pub number: u32,
+    /// `None` when the drive did not say what it is.
+    pub what: Option<Description>,
+    pub health: Result<Health, NoHealth>,
+}
+
+/// Every drive of `drives`, disk images left out, judged as [`report`] judges them.
+pub fn states(drives: &[RawDrive]) -> Vec<DriveState> {
+    drives
+        .iter()
+        .filter_map(|d| {
+            let health = match read_drive(d) {
+                Ok(None) => return None,
+                Ok(Some((_, h))) => Ok(h),
+                Err(why) => Err(why),
+            };
+            Some(DriveState { number: d.number, what: d.descriptor.as_ref().ok().and_then(|b| decode_descriptor(b)), health })
+        })
+        .collect()
+}
+
+/// Asks the drives, with the time limit of the Findings page.
+pub fn ask() -> Asked<Vec<RawDrive>> {
+    #[cfg(windows)]
+    {
+        Asked::of(HANGS, &RUNNING, win::read)
+    }
+    #[cfg(not(windows))]
+    {
+        Asked::NotAvailable
+    }
 }
 
 /// The source's report from what the calls returned, or the error of the list of drives (rules 96,
@@ -587,8 +628,8 @@ mod tests {
             assert_eq!(rules(&[(0, 1 << bit)]), [("F-drive-critical-warning", Severity::Error)], "bit {bit}");
         }
         assert_eq!(rules(&[(0, 1), (3, 5)]).len(), 1, "the spare is said once");
-        assert_eq!(warning_words(0b0000_0110), "its temperature is outside its limits; its reliability is degraded");
-        assert_eq!(warning_words(0b0011_1000), "it is read-only now; the backup of its volatile memory failed; its persistent memory is read-only or unreliable");
+        assert_eq!(warnings(0b0000_0110).join("; "), "its temperature is outside its limits; its reliability is degraded");
+        assert_eq!(warnings(0b0011_1000).join("; "), "it is read-only now; the backup of its volatile memory failed; its persistent memory is read-only or unreliable");
     }
 
     #[test]

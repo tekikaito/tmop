@@ -428,27 +428,50 @@ impl<S: Source + Sync + 'static> Source for Timed<S> {
     }
 
     fn read(&self, now: i64) -> SourceReport {
-        let not = |why: String| SourceReport::without(self.source.id(), SourceState::NotReadable(why), 0);
-        if self.running.swap(true, Ordering::AcqRel) {
-            return not(format!("{} still has not answered an earlier read, so nothing was asked again", self.who.0));
-        }
-        let running = Running(self.running);
-        let (tx, rx) = std::sync::mpsc::channel();
         let source = self.source.clone();
-        let spawned = std::thread::Builder::new().name("tmop-finding-source".into()).spawn(move || {
-            let r = source.read(now);
-            // Before the answer, so a read right after it is not refused.
-            drop(running);
-            let _ = tx.send(r);
-        });
-        if let Err(e) = spawned {
-            return not(format!("could not start a thread: {e}"));
-        }
-        match rx.recv_timeout(self.limit) {
-            Ok(r) => r,
-            Err(RecvTimeoutError::Timeout) => not(format!("{} did not answer in {} s{}", self.who.0, self.limit.as_secs(), self.who.1)),
-            Err(RecvTimeoutError::Disconnected) => not("the read failed".into()),
-        }
+        within(self.limit, self.who, self.running, move || source.read(now)).unwrap_or_else(|why| SourceReport::without(self.source.id(), SourceState::NotReadable(why), 0))
+    }
+}
+
+/// `read` on a thread of its own with a time limit, or why there is no answer (rule 57); `who` and
+/// `running` as in [`Timed`].
+fn within<T: Send + 'static>(limit: Duration, who: (&str, &str), running: &'static AtomicBool, read: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    if running.swap(true, Ordering::AcqRel) {
+        return Err(format!("{} still has not answered an earlier read, so nothing was asked again", who.0));
+    }
+    let running = Running(running);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("tmop-finding-source".into()).spawn(move || {
+        let r = read();
+        // Before the answer, so a read right after it is not refused.
+        drop(running);
+        let _ = tx.send(r);
+    });
+    if let Err(e) = spawned {
+        return Err(format!("could not start a thread: {e}"));
+    }
+    match rx.recv_timeout(limit) {
+        Ok(r) => Ok(r),
+        Err(RecvTimeoutError::Timeout) => Err(format!("{} did not answer in {} s{}", who.0, limit.as_secs(), who.1)),
+        Err(RecvTimeoutError::Disconnected) => Err("the read failed".into()),
+    }
+}
+
+/// What asking the system for a list gave, before anything is decided about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked<T> {
+    /// TMOP has no such reader on this system.
+    NotAvailable,
+    /// No answer in time, with the reason.
+    NoAnswer(String),
+    /// The list, or the system's error code.
+    Answered(Result<T, u32>),
+}
+
+impl<T: Send + 'static> Asked<T> {
+    #[cfg(windows)]
+    fn of(who: (&str, &str), running: &'static AtomicBool, read: fn() -> Result<T, u32>) -> Asked<T> {
+        within(TIME_LIMIT, who, running, read).map_or_else(Asked::NoAnswer, Asked::Answered)
     }
 }
 
@@ -460,11 +483,9 @@ pub fn collect(sources: &[Box<dyn Source>], now: i64) -> Report {
 /// The sources TMOP reads on this system.
 pub fn default_sources() -> Vec<Box<dyn Source>> {
     let mut all = eventlog::sources();
-    static DEVICES: AtomicBool = AtomicBool::new(false);
-    static DRIVES: AtomicBool = AtomicBool::new(false);
-    all.push(Box::new(Timed::new(devices::Devices, ("Windows", ""), &DEVICES)));
+    all.push(Box::new(Timed::new(devices::Devices, devices::HANGS, &devices::RUNNING)));
     all.push(Box::new(cpulimit::CpuLimit));
-    all.push(Box::new(Timed::new(drives::DriveHealth, drives::HANGS, &DRIVES)));
+    all.push(Box::new(Timed::new(drives::DriveHealth, drives::HANGS, &drives::RUNNING)));
     all
 }
 

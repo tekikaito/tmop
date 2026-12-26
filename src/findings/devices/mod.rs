@@ -37,7 +37,7 @@
 #[cfg(windows)]
 mod win;
 
-use super::{clean, counted, quoted, Observation, Rule, Severity, Source, SourceId, SourceReport, SourceState};
+use super::{clean, counted, quoted, Asked, Observation, Rule, Severity, Source, SourceId, SourceReport, SourceState};
 
 /// The most devices looked at.
 pub const MAX_DEVICES: usize = 10_000;
@@ -49,6 +49,11 @@ pub const CR_NO_SUCH_DEVNODE: u32 = 13;
 pub const NOT_CONNECTED: u32 = 45;
 
 pub const SOURCE: SourceId = SourceId { id: "windows-devices", name: "Devices (Device Manager)" };
+
+/// The words of the time limit ([`super::Timed`]).
+pub const HANGS: (&str, &str) = ("Windows", "");
+/// A read of the devices is still running, by whichever way it was asked for.
+pub(super) static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// What a problem code means.
 #[derive(Debug)]
@@ -202,12 +207,37 @@ pub fn reason(code: u32) -> String {
     }
 }
 
+/// A device with a problem: its names, empty where Windows gives none, and the problem code.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Problem {
+    pub name: String,
+    pub class: String,
+    pub code: u32,
+}
+
+/// The problem of one device, if it has one (rule 91).
+pub fn problem(d: &RawDevice) -> Option<Problem> {
+    let code = problem_of(d.status)?;
+    let name = [&d.friendly, &d.description].into_iter().map(|b| decode_string(b)).find(|s| !s.is_empty()).unwrap_or_default();
+    Some(Problem { name, class: clean(&d.class), code })
+}
+
+/// Asks for the devices, with the time limit of the Findings page.
+pub fn ask() -> Asked<Raw> {
+    #[cfg(windows)]
+    {
+        Asked::of(HANGS, &RUNNING, win::read)
+    }
+    #[cfg(not(windows))]
+    {
+        Asked::NotAvailable
+    }
+}
+
 /// The observation of one device, if it has a problem (rule 91).
 pub fn observe(d: &RawDevice, now: i64) -> Option<Observation> {
-    let problem = problem_of(d.status)?;
-    let name = [&d.friendly, &d.description].into_iter().map(|b| decode_string(b)).find(|s| !s.is_empty());
-    let class = clean(&d.class);
-    let mut subject = name.as_deref().map_or("without a name".to_string(), quoted);
+    let Problem { name, class, code: problem } = problem(d)?;
+    let mut subject = if name.is_empty() { "without a name".to_string() } else { quoted(&name) };
     if !class.is_empty() {
         subject.push_str(&format!(" (class {})", quoted(&class)));
     }
@@ -218,7 +248,7 @@ pub fn observe(d: &RawDevice, now: i64) -> Option<Observation> {
         data.push(("ProblemName".into(), k.name.into()));
     }
     data.push(("Class".into(), class));
-    data.push(("Name".into(), name.unwrap_or_default()));
+    data.push(("Name".into(), name));
     Some(Observation { rule: &DEVICE_PROBLEM, subject, time: now, data, detail: known.map(|k| format!(": {}", k.meaning)), severity: known.map(|k| k.severity), forgeable: false })
 }
 

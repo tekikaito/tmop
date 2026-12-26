@@ -1,5 +1,5 @@
-//! TMOP's read-only tools for an assistant (#341): the snapshot, the findings, the history and the
-//! busiest processes, as a [`ToolRegistry`] that `TMOP --mcp` serves.
+//! TMOP's read-only tools for an assistant (#341): the snapshot, the findings, the history, the
+//! busiest processes, the clean-up candidates and the drives and devices, as a [`ToolRegistry`] that `TMOP --mcp` serves.
 //!
 //! The registry ([`Tools`]) takes its data through the small trait [`Data`], so the tests use
 //! made-up data; [`live::Live`] is the one that reads this PC. What a tool does with the data is
@@ -30,8 +30,13 @@
 //!   range: it is in a list of its own, and the conclusion counts it. What is dated after the end of
 //!   the range, or after this PC's clock, is said. A source that ended early covers a range only as
 //!   far back as its last record.
+//! - **Rules 116 and 117, the clean-up candidates** ([`cleanup`]), from the file of rule 115
+//!   ([`crate::pro::candidates::saved`]).
+//! - **Rule 118, drives and devices** ([`hardware`]).
 
+pub mod cleanup;
 pub mod findings;
+pub mod hardware;
 pub mod history;
 pub mod live;
 pub mod time;
@@ -44,6 +49,8 @@ pub(crate) mod tests;
 use crate::findings::SourceReport;
 use crate::mcp::{Cancel, ToolAnnotations, ToolInfo, ToolRegistry};
 use crate::metrics::Snapshot;
+use crate::pro::candidates::saved::LastScan;
+use crate::pro::candidates::Level;
 use crate::process::ProcessRow;
 use crate::snapshot::{output, Document, Gate, Identity, Privacy, Safe, Text};
 use serde_json::{json, Map, Value};
@@ -72,6 +79,10 @@ pub trait Data: Send + Sync {
     /// The history's rows starting in `from..to`, and what is known about the history.
     /// `None` when `cancel` was raised.
     fn history(&self, from: i64, to: i64, cancel: &Cancel) -> Option<history::Read>;
+    /// What the app wrote about the candidates of its last scan. No disk is scanned.
+    fn last_scan(&self) -> LastScan;
+    /// What the readers of drives and devices give; `None` when `cancel` was raised.
+    fn hardware(&self, cancel: &Cancel) -> Option<hardware::Read>;
 }
 
 /// The registry: the data, and the privacy level with what it replaces, both fixed (rule 109).
@@ -82,7 +93,7 @@ pub struct Tools<D> {
 }
 
 /// The tools' names, in the order they are listed.
-pub const NAMES: [&str; 4] = ["get_snapshot", "list_findings", "get_history", "get_busiest_processes"];
+pub const NAMES: [&str; 6] = ["get_snapshot", "list_findings", "get_history", "get_busiest_processes", "get_cleanup_candidates", "get_drives_and_devices"];
 
 impl<D: Data> Tools<D> {
     /// The tools at `privacy`; `id` says what is replaced in names (not used at `numbers`).
@@ -133,6 +144,19 @@ impl<D: Data> Tools<D> {
         let read = self.data.history(ask.range.from, ask.range.to, cancel).ok_or_else(|| ToolError::new(CANCELLED))?;
         finish(&history::busiest(read, &ask, now, &gate))
     }
+
+    fn cleanup(&self, args: &Map<String, Value>) -> Result<Map<String, Value>, ToolError> {
+        let gate = self.gate()?;
+        let ask = cleanup::Ask::from_args(args)?;
+        finish(&cleanup::build(&self.data.last_scan(), &ask, self.data.now(), &gate))
+    }
+
+    fn hardware(&self, cancel: &Cancel) -> Result<Map<String, Value>, ToolError> {
+        let gate = self.gate()?;
+        let now = self.data.now();
+        let read = self.data.hardware(cancel).ok_or_else(|| ToolError::new(CANCELLED))?;
+        finish(&hardware::build(read, now, &gate))
+    }
 }
 
 impl<D: Data> ToolRegistry for Tools<D> {
@@ -146,6 +170,8 @@ impl<D: Data> ToolRegistry for Tools<D> {
             "list_findings" => self.findings(arguments, cancel),
             "get_history" => self.history(arguments, cancel),
             "get_busiest_processes" => self.busiest(arguments, cancel),
+            "get_cleanup_candidates" => self.cleanup(arguments),
+            "get_drives_and_devices" => self.hardware(cancel),
             _ => Err(ToolError::new("There is no such tool")),
         }
     }
@@ -240,7 +266,7 @@ pub fn infos() -> Vec<ToolInfo> {
             NAMES[1],
             "Recorded problems",
             "Lists problems this computer recorded, each with its evidence, a count and its first and last time: on Windows disk errors, crashes, unexpected restarts and failed services from the Event Log of the last 7 days, \
-             and devices with a problem and NVMe drive health. These last two are in as_it_is_now: how they are at the time of the read, not in the time range asked for, which applies only to what was recorded. Not read: the CPU's clock over time (only an open TMOP window watches it), SATA drive health, and on Linux and macOS any source yet. \
+             and devices with a problem and NVMe drive health. The result has two lists and both matter: as_it_is_now, with the last two: how they are at the time of the read, not in the time range asked for; and findings, with what was recorded in that range. Tell the person about both. Not read: the CPU's clock over time (only an open TMOP window watches it), SATA drive health, and on Linux and macOS any source yet. \
              Always look at sources and conclusion: a source that was not read, or only in part, says so with the reason, and an empty list is never proof that there are no problems. It can take a minute or more."
                 .into(),
             json!({
@@ -280,6 +306,26 @@ pub fn infos() -> Vec<ToolInfo> {
                 "window_minutes": {"type": "integer", "minimum": 1, "maximum": history::MAX_WINDOW, "description": format!("How many minutes before and after that point to look at (default {}).", history::DEFAULT_WINDOW)},
                 "limit": rows("processes per list", history::DEFAULT_PROCESSES, history::MAX_PROCESSES),
             }),
+        ),
+        tool(
+            NAMES[4],
+            "Clean-up candidates of the last scan",
+            "Lists what TMOP suggested in its Disk Space page (Candidates) for the last scan it worked them out for: possible leftovers of removed apps, old installers and archives, large files not changed for a year and duplicates, with totals per category and safety level. \
+             It does not scan a disk and does not look at the files again: the result says when the scan finished, or that there is none. These are candidates, not files to delete. Only the person can delete them, in TMOP itself; no tool can. \
+             Never call an item safer than its safety says, and say how old the scan is."
+                .into(),
+            json!({
+                "safety": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string", "enum": Level::ALL.map(Level::id)}, "description": "List only candidates of these safety levels (default all). The totals per category are always of all."},
+                "limit": rows("candidates, the largest first,", cleanup::DEFAULT_LIMIT, cleanup::MAX_LIMIT),
+            }),
+        ),
+        tool(
+            NAMES[5],
+            "Drives and devices now",
+            "Reads how this computer's drives and devices are now (Windows only): every drive with what it reports about its own health (NVMe drives; the health of SATA and USB drives is not read, and each such drive says so), and the devices with a problem code in Device Manager. \
+             \"not readable\" comes with the reason and never means that a drive or device is fine. Serial numbers are never given. For what was recorded in the past, such as disk errors, use list_findings. It can take up to 20 seconds."
+                .into(),
+            json!({}),
         ),
     ]
 }

@@ -4,12 +4,14 @@
 //! It only reads: no settings are written or migrated, the history's writer lock is never taken, a
 //! running TMOP is not asked, and nothing goes over a network.
 
+use super::hardware;
 use super::history::{recording, Read};
 use super::Data;
-use crate::findings::{self, cpulimit, SourceReport, SourceState};
+use crate::findings::{self, cpulimit, devices, drives, SourceReport, SourceState};
 use crate::history::{store, Config};
 use crate::mcp::Cancel;
 use crate::metrics::{Collector, Snapshot};
+use crate::pro::candidates::saved::{self, LastScan};
 use crate::process::ProcessRow;
 use crate::settings::LoadOutcome;
 use std::time::{Duration, Instant};
@@ -72,6 +74,15 @@ impl Data for Live {
         let rows = store::read_report_with(&dir, from, to, crate::history::MAX_TOTAL, &|| cancel.is_cancelled());
         let rows = rows.map_err(|e| e.kind()).transpose()?;
         Some(Read { recording, keep_days, rows })
+    }
+
+    fn last_scan(&self) -> LastScan {
+        saved::read(&saved::default_path())
+    }
+
+    fn hardware(&self, cancel: &Cancel) -> Option<hardware::Read> {
+        let drives = drives::ask();
+        (!cancel.is_cancelled()).then(|| hardware::Read { drives, devices: devices::ask() })
     }
 }
 

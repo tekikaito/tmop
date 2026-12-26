@@ -225,7 +225,7 @@ output! {
 
 pub const SWITCHED_OFF: &str = "The history is switched off in TMOP's settings and there are no rows for this range: nothing is known about it, which does not mean that nothing happened.";
 pub const NO_ROWS: &str = "There are no rows for this range: TMOP was not running then, or its history was off or has been deleted since. Nothing is known about it, which does not mean that nothing happened.";
-pub const NO_FOLDER: &str = "There is no history on this computer yet: TMOP writes one row per minute while it runs.";
+pub const NO_FOLDER: &str = "There is no history in TMOP's data folder yet: TMOP writes one row per minute while it runs.";
 pub const ROWS: &str = "A minute without a row was not recorded (TMOP was not running, or its history was off), or it was deleted since.";
 pub const ROWS_OFF: &str = "The history is switched off in TMOP's settings now, so newer minutes are missing. A minute without a row was not recorded, or it was deleted since.";
 pub const IN_PART: &str = "Part of the history could not be read (see files_not_read and damaged_lines), so rows can be missing here that were recorded.";

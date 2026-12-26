@@ -1,11 +1,15 @@
-//! Property tests of the tools (rules 110 to 113). Run by `scripts/property-tests.sh` with the other
+//! Property tests of the tools (rules 110 to 118). Run by `scripts/property-tests.sh` with the other
 //! `props` modules.
 
 use super::history::{Read, Recording};
 use super::tests::{id, readable, row, NOW};
 use super::*;
-use crate::findings::{drives, Observation, Rule, Severity};
+use crate::findings::devices::{DevStatus, Raw, RawDevice, DN_HAS_PROBLEM};
+use crate::findings::{drives, Asked, Observation, Rule, Severity};
 use crate::history::{RangeReport, Row, TopCpu};
+use crate::pro::candidates::saved::tests::{cand, group, scan};
+use crate::pro::candidates::saved::Saved;
+use crate::pro::candidates::{Group, GroupKind};
 use proptest::prelude::*;
 
 static ANY: Rule = Rule { id: "F-any", testing_rule: 57, severity: Severity::Error, at_next_start: false, is_state: false, describe: |s, n| format!("{s} {n}") };
@@ -31,6 +35,16 @@ impl Data for Any {
     fn history(&self, _: i64, _: i64, _: &Cancel) -> Option<Read> {
         let rows = self.0.iter().zip(0..).map(|(n, m)| Row { top_cpu: Some(TopCpu { name: n.clone(), avg_pct: 1.0 }), ..row(m, "") }).collect();
         Some(Read { recording: Recording::On, keep_days: None, rows: Ok(RangeReport { folder: true, rows, ..Default::default() }) })
+    }
+    fn last_scan(&self) -> LastScan {
+        let items = || self.0.iter().flat_map(|s| [Level::CheckFirst, Level::YourDecision].map(|l| crate::pro::candidates::Candidate { reason: s.clone(), ..cand(s, 1, l) })).collect();
+        LastScan::Scan(Saved::new(&scan(1), &GroupKind::ALL.map(|k| Group { note: self.0.concat(), ..group(k, items()) }), None))
+    }
+    fn hardware(&self, _: &Cancel) -> Option<hardware::Read> {
+        let wide = |s: &String| s.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let devices = self.0.iter().map(|s| RawDevice { status: DevStatus::Read { status: DN_HAS_PROBLEM, problem: 10 }, friendly: wide(s), description: vec![], class: s.clone() }).collect();
+        let drives = self.0.iter().map(|s| drives::RawDrive { number: 0, descriptor: Ok([&[0; 16][..], &[36, 0, 0, 0], &[0; 16], s.as_bytes()].concat()), health: Some(Ok(s.clone().into_bytes())) }).collect();
+        Some(hardware::Read { drives: Asked::Answered(Ok(drives)), devices: Asked::Answered(Ok(Raw { devices, ..Raw::default() })) })
     }
 }
 
