@@ -94,7 +94,7 @@ enum Then<'a> {
 ///   An `id` that is gone is kept; the page then shows the first one.
 /// - `Processes`: Processes, as it was left. `Findings`: Findings.
 /// - `Select(pid, created)`: Processes with that process selected, also when it has exited since
-///   or has no known start time (0).
+///   or has no known start time (0), and the search emptied ([`super::show_process`]).
 /// - `Sort(column)`: Processes sorted by `column`, largest first.
 /// - `See(name)`: Processes searching for `name`.
 /// - `ToggleExplain`: opens or closes "What is my PC doing?".
@@ -122,10 +122,7 @@ fn click<'a>(go: Go, s: Clicked<'_>, rows: &'a [ProcessRow], now: Instant) -> Op
         }
         Go::DisksSeparated(on) => return Some(Then::DisksSeparated(on)),
         Go::Processes => *s.page = Page::Processes,
-        Go::Select(pid, created) => {
-            *s.selected = Some((pid, created));
-            *s.page = Page::Processes;
-        }
+        Go::Select(pid, created) => super::show_process((pid, created), s.selected, s.page, s.filter),
         Go::Sort(col) => {
             *s.sort = (col, true);
             *s.page = Page::Processes;
@@ -2559,12 +2556,13 @@ mod tests {
         changes(|| Go::Disk("gone".into()), |s| State { page: Page::Performance, device: Device::Disk, disk: Some("gone".into()), ..s });
     }
 
-    /// The clicks that open Processes with a selection, a sort order or a search (#301).
+    /// The clicks that open Processes with a selection, a sort order or a search (#301). A selection
+    /// empties the old search, which could hide the selected row (#368); a sort keeps it.
     #[test]
     fn a_click_that_opens_processes() {
         // No row list is needed: an exited process, and one without a start time, are selected too.
-        changes(|| Go::Select(42, 1234), |s| State { page: Page::Processes, selected: Some((42, 1234)), ..s });
-        changes(|| Go::Select(4, 0), |s| State { page: Page::Processes, selected: Some((4, 0)), ..s });
+        changes(|| Go::Select(42, 1234), |s| State { page: Page::Processes, selected: Some((42, 1234)), filter: String::new(), ..s });
+        changes(|| Go::Select(4, 0), |s| State { page: Page::Processes, selected: Some((4, 0)), filter: String::new(), ..s });
         for col in [Column::Cpu, Column::Memory, Column::Disk, Column::Gpu] {
             changes(|| Go::Sort(col), |s| State { page: Page::Processes, sort: (col, true), ..s });
         }
