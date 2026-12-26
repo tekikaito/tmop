@@ -99,6 +99,19 @@ anything is left in it. The same locally, without the Docker tests:
 scripts/check-temp-leftovers.sh
 ```
 
+## Replacing a file that is still held open (#376)
+
+- 160. On Windows, a virus scanner or the search indexer can have a file that was just written
+  open without delete sharing. The autostart switch's rename over such a file and its removal of
+  one are tried up to 5 times, 40 ms apart, on "access denied" (5) and on a sharing violation
+  (32) only; any other error and the last refusal are returned. Elsewhere each runs once.
+
+Tests in `pro::inventory::toggle`; they count tries and pauses and time nothing.
+
+The retry is for a short hold. Under load, Windows also refused for more than 5 s to rename
+anything over a file made by hard link (`create_file`), while it could still be opened exclusively;
+`xdg_edited_copy_is_kept` therefore saves its edit as a new file.
+
 ## No wall-clock timing, no shared state
 
 A test in the gating run must pass on a busy machine, beside the other tests (cargo runs them on
