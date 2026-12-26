@@ -223,11 +223,26 @@ pub fn decode_line(line: &str) -> Option<Row> {
 /// the last one is a write that was cut short (or is still going on) and is left out. A damaged
 /// line is skipped and the others are read (rule 88).
 pub fn decode_file(bytes: &[u8]) -> Vec<Row> {
+    decode_counted(bytes).0
+}
+
+/// [`decode_file`], and how many lines were skipped as damaged (or of another version): comments,
+/// empty lines and the unfinished text after the last `\n` are not counted.
+pub fn decode_counted(bytes: &[u8]) -> (Vec<Row>, u32) {
     let complete = match bytes.iter().rposition(|b| *b == b'\n') {
         Some(end) => &bytes[..end],
-        None => return Vec::new(),
+        None => return (Vec::new(), 0),
     };
-    complete.split(|b| *b == b'\n').filter(|l| l.len() <= MAX_LINE + 1).filter_map(|l| std::str::from_utf8(l).ok()).filter_map(decode_line).collect()
+    let (mut rows, mut damaged) = (Vec::new(), 0u32);
+    for line in complete.split(|b| *b == b'\n') {
+        let row = if line.len() <= MAX_LINE + 1 { std::str::from_utf8(line).ok().and_then(decode_line) } else { None };
+        match row {
+            Some(r) => rows.push(r),
+            None if line.is_empty() || line == b"\r" || line.starts_with(b"#") => {}
+            None => damaged = damaged.saturating_add(1),
+        }
+    }
+    (rows, damaged)
 }
 
 #[cfg(test)]

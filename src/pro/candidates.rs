@@ -64,12 +64,13 @@ pub mod dupes;
 pub mod keep;
 pub mod live;
 pub mod names;
+pub mod saved;
 
 use super::diskdelete::{norm_path, ItemMeta, Rules, SystemPaths, Target, Verdict};
 use super::diskspace::{ext_of, Tree, F_REPARSE, NO_PARENT};
 use area::{broad_folder, Picker};
 use keep::{document_like, keep_worthy_dir, keep_worthy_file, wireguard_parts, KEEP_DOCS};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -91,7 +92,7 @@ pub const LARGE_LIMIT: usize = 500;
 // ---------------------------------------------------------------- levels (rules 73, 74)
 
 /// How sure TMOP is about removing a candidate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
     /// TMOP knows what it is and that nothing needs it.
@@ -103,6 +104,18 @@ pub enum Level {
 }
 
 impl Level {
+    /// In the order of the variants.
+    pub const ALL: [Level; 3] = [Level::SafeToRemove, Level::CheckFirst, Level::YourDecision];
+
+    /// Its name for a tool, as it is written in JSON.
+    pub fn id(self) -> &'static str {
+        match self {
+            Level::SafeToRemove => "safe_to_remove",
+            Level::CheckFirst => "check_first",
+            Level::YourDecision => "your_decision",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Level::SafeToRemove => "Safe to remove",
@@ -157,7 +170,7 @@ pub fn with_warnings(reason: &str, verdict: &Verdict) -> String {
 
 // ---------------------------------------------------------------- groups
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GroupKind {
     Leftovers,
@@ -168,6 +181,16 @@ pub enum GroupKind {
 
 impl GroupKind {
     pub const ALL: [GroupKind; 4] = [GroupKind::Leftovers, GroupKind::OldInstallers, GroupKind::LargeUntouched, GroupKind::Duplicates];
+
+    /// Its name for a tool, as it is written in JSON.
+    pub fn id(self) -> &'static str {
+        match self {
+            GroupKind::Leftovers => "leftovers",
+            GroupKind::OldInstallers => "old_installers",
+            GroupKind::LargeUntouched => "large_untouched",
+            GroupKind::Duplicates => "duplicates",
+        }
+    }
 
     pub fn title(self) -> &'static str {
         match self {
@@ -206,6 +229,12 @@ pub struct Candidate {
     pub node: Option<u32>,
     #[serde(skip)]
     pub file: Option<usize>,
+    /// The delete classifier warned about it ([`Group::ready`]).
+    #[serde(skip)]
+    pub warned: bool,
+    /// The copy of a duplicate that stays.
+    #[serde(skip)]
+    pub kept: Option<PathBuf>,
 }
 
 impl Candidate {
@@ -256,6 +285,7 @@ impl Group {
                 Some(level) => {
                     c.level = level;
                     c.reason = with_warnings(&reason, &v);
+                    c.warned = matches!(v, Verdict::Warn(_));
                     g.items.push(c);
                 }
                 None => g.blocked += 1,
@@ -869,7 +899,7 @@ fn leftovers(t: &Tree, inp: &Inputs, classify: &dyn Fn(&Path, ItemMeta) -> Verdi
             let Some(w) = (inp.measure)(&path) else { continue };
             facts = FolderFacts { size: w.size, newest: w.newest, unreadable: w.denied, keep: w.keep || facts.keep, ..facts };
             if let Ok(reason) = leftover_call(&facts, &bases, &apps, &inp.used, SEP, inp.now) {
-                found.push((Level::CheckFirst, reason, Candidate { path, size: w.size, is_dir: true, level: Level::CheckFirst, reason: String::new(), files: w.files, newest: facts.newest, node: Some(k), file: None }));
+                found.push((Level::CheckFirst, reason, Candidate { path, size: w.size, is_dir: true, level: Level::CheckFirst, reason: String::new(), files: w.files, newest: facts.newest, node: Some(k), file: None, warned: false, kept: None }));
             }
         }
     }
@@ -982,7 +1012,7 @@ fn old_installers(t: &Tree, inp: &Inputs, classify: &dyn Fn(&Path, ItemMeta) -> 
                 if level == Level::SafeToRemove && created.is_none() {
                     continue; // not known since when it is here
                 }
-                found.push((level, reason, Candidate { path, size: f.size, is_dir: false, level, reason: String::new(), files: 1, newest: f.modified(), node: None, file: Some(i) }));
+                found.push((level, reason, Candidate { path, size: f.size, is_dir: false, level, reason: String::new(), files: 1, newest: f.modified(), node: None, file: Some(i), warned: false, kept: None }));
             }
         }
     }
@@ -1033,7 +1063,7 @@ fn large_untouched(t: &Tree, inp: &Inputs, classify: &dyn Fn(&Path, ItemMeta) ->
                 full = true;
                 break;
             }
-            found.push((level, reason, Candidate { path: t.file_path(f), size: f.size, is_dir: false, level, reason: String::new(), files: 1, newest: f.modified(), node: None, file: Some(i) }));
+            found.push((level, reason, Candidate { path: t.file_path(f), size: f.size, is_dir: false, level, reason: String::new(), files: 1, newest: f.modified(), node: None, file: Some(i), warned: false, kept: None }));
         }
     }
     let mut note = pick.out.text();

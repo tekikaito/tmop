@@ -239,6 +239,33 @@ fn run_output(cmd: &str, args: &[&str], timeout: Duration) -> Result<(std::proce
     Ok((status, collect(out), collect(err)))
 }
 
+/// Opens `path` for reading when it is a regular file, and an error of the kind `InvalidInput`
+/// otherwise. A pipe of that name does not make it wait.
+pub fn open_regular(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let regular = |m: std::fs::Metadata| if m.is_file() { Ok(()) } else { Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file")) };
+    // Asked first: opening some devices already does something.
+    regular(std::fs::metadata(path)?)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let f = options.open(path)?;
+    regular(f.metadata()?)?;
+    Ok(f)
+}
+
+/// The bytes of the regular file `path`; one larger than `most` is an error of the kind
+/// `FileTooLarge`, found after reading `most` + 1 bytes.
+pub fn read_regular(path: &std::path::Path, most: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    open_regular(path)?.take(most as u64 + 1).read_to_end(&mut out)?;
+    if out.len() > most {
+        return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, "the file is too large"));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,5 +353,24 @@ mod tests {
         let err = run(script, Duration::from_millis(300)).unwrap_err();
         assert!(err.contains("timed out"), "{err}");
         assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn only_a_regular_file_of_a_bounded_size_is_read() {
+        use std::io::ErrorKind;
+        let dir = crate::testenv::TempDir::new("regular");
+        let kind = |name: &str, most| super::read_regular(&dir.join(name), most).map_err(|e| e.kind());
+        std::fs::write(dir.join("f"), "12345").unwrap();
+        assert_eq!(kind("f", 5), Ok(b"12345".to_vec()));
+        assert_eq!(kind("f", 4), Err(ErrorKind::FileTooLarge));
+        assert_eq!(kind("none", 4), Err(ErrorKind::NotFound));
+        std::fs::create_dir(dir.join("d")).unwrap();
+        assert_eq!(kind("d", 4), Err(ErrorKind::InvalidInput));
+        #[cfg(unix)]
+        {
+            // Nobody writes into it, so a plain open would wait.
+            assert!(std::process::Command::new("mkfifo").arg(dir.join("p")).status().unwrap().success());
+            assert_eq!(kind("p", 4), Err(ErrorKind::InvalidInput));
+        }
     }
 }

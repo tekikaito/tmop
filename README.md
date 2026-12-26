@@ -72,7 +72,7 @@ curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
 - **Start, stop or restart a service:** on *Services*, select it and press *Start*, *Stop* or *Restart* above the list, or right-click it. Only what the service's state allows is offered: a service that does not accept Stop, or (macOS) a KeepAlive job that launchd would start again at once, is greyed out with the reason. Stop and Restart ask first and name the running services that stop with it (Windows). TMOP then reads the service again and shows what the system says, or the system's error. It never asks for more rights: without administrator (Windows) or root (Linux system units, macOS daemons) the buttons are greyed out. On Linux the list also holds your own systemd user units (from `~/.config/systemd/user`, `/usr/lib/systemd/user` and the other user unit folders), marked *User* in the *Scope* column; TMOP starts and stops them with `systemctl --user`, without root. A unit name can appear twice, once per scope; each row acts only on its own. When there is no user session to ask (TMOP run through `sudo` or `pkexec`, a container), the list has just the system units.
 - **Find what is using a file:** if a file cannot be moved or deleted because it is open, choose *Find what's using a file…* in the *More* menu (the dots) or on *Processes*, then type, browse to or drop the file. TMOP lists the programs that have it open, each with *Show in Processes* and *End task*. Only files are checked; on Linux and macOS without administrator rights only your own processes are.
 - **Find out what fills your disk:** go to *Disk Space* and start a scan.
-- **See what you may be able to remove:** after a complete scan, the *Candidates* view in *Disk Space* lists possible leftovers of removed apps (Windows), old installers and archives, large files not touched for a year and, when you press *Compare*, duplicates. Each item has a reason and a level (*Safe to remove*, *Check first*, *Your decision*), and nothing is ticked for you. *Compare* reads the contents of files of the same size on this PC; it stores, logs and sends nothing, and leaves out keys, wallets, password databases, mail stores and cloud files. Items only ever go to the Recycle Bin / Trash, and each is checked once more right before it goes.
+- **See what you may be able to remove:** after a complete scan, the *Candidates* view in *Disk Space* lists possible leftovers of removed apps (Windows), old installers and archives, large files not touched for a year and, when you press *Compare*, duplicates. Each item has a reason and a level (*Safe to remove*, *Check first*, *Your decision*), and nothing is ticked for you. *Compare* reads the contents of files of the same size on this PC; it stores, logs and sends nothing of them, and leaves out keys, wallets, password databases, mail stores and cloud files. Items only ever go to the Recycle Bin / Trash, and each is checked once more right before it goes.
 - **Watch how much power the CPU draws:** *Power & Freq* shows a *CPU package power (est.)* graph in watts under the clock history, on the same time axis, so you can see when the clock drops along with the power. It is the processor's own estimate (RAPL), as the system reports it, so its title says "(est.)"; where the system reports none, the card is not there (see the table below).
 - **See which programs drain the CPU's power:** on *Processes*, open *Columns* and tick *Power (est.)*. It is an estimate in watts, shown where the CPU package power is (see the table below): the CPU's power above its idle level, split between the programs by CPU time. With *Group by app* an app's row adds up its processes. Hover the column header for the CPU package figure of the moment and the part no program was given (*system idle / not attributed*). See *Good to know* for how it is worked out and what it leaves out.
 - **Check your laptop battery's health:** *Power & Freq* shows a *Battery health (est.)* tile with the full charge against the design capacity (in percent and Wh) and the cycle count, where the system reports them. The health is an estimate (the full charge is what the battery's fuel gauge has learned), and so is the time left or to full under *Power source* ("1 h 30 min left (est.)").
@@ -113,6 +113,17 @@ recorded are left out (up to N days of lines after N days back); a file dated in
 until that date has passed; and with the date wrongly far ahead for more than ten minutes, the
 older files are deleted.
 
+TMOP can also keep the list of what the *Candidates* view of *Disk Space* found, for `TMOP --mcp` (see
+[Let your own assistant read TMOP](#let-your-own-assistant-read-tmop)). This is off until you switch on
+*Settings → History → Keep the list of clean-up candidates*. While it is on, TMOP writes the file
+`cleanup-candidates.json` into its data folder: the paths, sizes and reasons of the largest candidates
+(at most 2,400, and at most 4 MiB), the totals, and when the scan finished. TMOP never sends it
+anywhere. It is a snapshot of what *Candidates* last worked out for a scan: TMOP writes it when you open
+*Candidates* after a scan or after you deleted something in TMOP, and when a comparison of the files
+ended. What you delete outside TMOP stays in it until the next scan. With several TMOP windows open, the last one to
+write wins. Switch it off and the file is deleted. If you close TMOP right away, or another program
+holds the file open just then, it goes when TMOP starts the next time, and `TMOP --mcp` says nothing
+of it meanwhile. Importing settings never switches it on.
 
 ## Get TMOP
 
@@ -322,7 +333,7 @@ table shows what differs. Where a system can't provide something, TMOP hides it,
 | | Windows | Linux | macOS |
 |---|---|---|---|
 | Settings and palettes | `%LOCALAPPDATA%\TMOP` | `~/.config/tmop` (`$XDG_CONFIG_HOME`) | `~/Library/Application Support/TMOP` |
-| Recordings, benchmarks, logs | `%LOCALAPPDATA%\TMOP` | `~/.local/share/tmop` (`$XDG_DATA_HOME`) | `~/Library/Application Support/TMOP` |
+| Recordings, benchmarks, logs, the list of clean-up candidates (if switched on) | `%LOCALAPPDATA%\TMOP` | `~/.local/share/tmop` (`$XDG_DATA_HOME`) | `~/Library/Application Support/TMOP` |
 | Your skins | `%LOCALAPPDATA%\TMOP\Skins` | `~/.local/share/tmop/skins` | `~/Library/Application Support/TMOP/Skins` |
 | Installed by the install command | `%LOCALAPPDATA%\Programs\TMOP` | `~/.local/bin/tmop`, `~/.local/share/applications/tmop.desktop`, icons in `~/.local/share/icons/hicolor` | `~/Applications/TMOP.app` |
 
@@ -390,6 +401,84 @@ the PC.
   reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f
   ```
 
+## Let your own assistant read TMOP
+
+If you use an assistant that can start local tools over the open
+[Model Context Protocol](https://modelcontextprotocol.io) (MCP), it can read what TMOP knows about
+your computer. You start this yourself, by adding TMOP to that assistant's list of local ("stdio")
+servers:
+
+- **Command:** the full path of `TMOP.exe` (Windows) or `tmop` (Linux, macOS)
+- **Arguments:** `--mcp`, and if you want another level than *names*, `--privacy=numbers` or
+  `--privacy=paths`
+
+Many assistants keep that list in a JSON file with entries like the one below. The name of the file
+and of its fields differ, so look in your assistant's own help. The tools below were tried
+with Claude Code on Windows; no other assistant has been tried yet.
+
+```json
+{ "tmop": { "command": "C:\\Path\\To\\TMOP.exe", "args": ["--mcp", "--privacy=names"] } }
+```
+
+The assistant gets six tools. Each only reads:
+
+| Tool | What it gives |
+|---|---|
+| `get_snapshot` | the computer now: CPU, memory, disks, graphics, network, the health verdict, the 10 largest programs |
+| `list_findings` | the recorded problems of the [*Findings*](#findings-problems-your-pc-recorded) page for a time range, how devices and drives are now, and for each source whether it could be read (Windows only for now) |
+| `get_history` | TMOP's [history](#privacy) for a time range, one row per minute or several minutes combined |
+| `get_busiest_processes` | the busiest programs around a point in time, from the history |
+| `get_cleanup_candidates` | what *Disk Space → Candidates* suggested for the last scan you looked at there, with the time of that scan and the totals per category and safety level; what is gone since is left out of the list |
+| `get_drives_and_devices` | every drive with what it reports about its health, and the devices with a problem code, as they are now (Windows only for now) |
+
+You choose what the tools show when you start the server. The assistant cannot change it:
+
+| `--privacy=` | Shows |
+|---|---|
+| `numbers` | measurements, times and counts; no name of any kind |
+| `names` (default) | adds the names of programs, services, devices and drives; paths are left out |
+| `paths` | adds paths. The profile folders of other people on this computer are replaced only in findings: elsewhere, such as in the path of a program they run, their names can show |
+
+For the two newest tools that means:
+
+| `--privacy=` | `get_cleanup_candidates` | `get_drives_and_devices` |
+|---|---|---|
+| `numbers` | totals, the time of the scan and what was not read; no list, and no look at the disk | health and problem codes, no model or device name |
+| `names` | adds the list: category, safety level, reason, size and age. A leftover folder of a program and a setup file show their own name, never the folder they are in. Of your own files (large files, duplicates, archives, disk images, anything marked *Your decision*) only the file extension shows, if it is a common one | adds models, device names and classes |
+| `paths` | adds full paths and the full reasons | the same as *names* |
+
+Serial numbers are not given by these two at any level.
+
+A setup file of yours that TMOP's delete check warns about is marked *Check first*, not *Your
+decision*, so its name does show at *names*.
+
+For the candidates, first switch on *Settings → History → Keep the list of clean-up candidates*. Then
+scan in *Disk Space* and look at *Candidates*. The server never scans a disk and opens none of the
+files. It reads the list of the last scan, and before it shows an entry it asks the system for one
+thing: whether that file or folder is still there (for a duplicate, also the copy that was to stay). It
+looks at nothing that is not in the list, except the scanned folder itself, and stops looking after 3
+seconds. What is gone is left out and counted. If the scanned drive is not connected or gives no
+answer, the entries stay and are marked as not checked. If you scanned a network folder, that question
+goes to that folder. Sizes are those of the scan, reasons and totals those of when *Candidates* last
+worked them out, and the answer says how old the scan is. They are suggestions, and only you can delete
+them, in TMOP itself.
+
+At *names* and *paths* your user name, profile folder and computer name are replaced, with the same
+limits as in the JSON document (see [Command line](#command-line)): a name joined to other text
+(`ann-tool.exe`) is not replaced.
+
+**What TMOP does not do here:** it has no model and talks to none, it makes no network request (except
+the question about a scanned network folder above), and no tool changes, deletes, stops or starts
+anything. It opens no window and writes no file (on Linux without a usable home folder it creates an
+empty folder in the temp folder). On macOS it runs the system's `scutil` once to read the computer's
+name, so that it can replace it. Command lines, window titles and file contents are never given. **What
+your assistant does with the answers is up to it:** if it uses a model on the internet, it sends what
+it read there. Choose the level with that in mind.
+
+What could not be read is marked as not readable, with the reason: an empty list is not a promise
+that there are no problems. TMOP cannot see over this server how the CPU's clock behaved, because
+only an open TMOP window watches that.
+
 ## Command line
 
 - `tmop --version` (or `-V`) prints the version, `tmop --help` (or `-h`) lists the options. Both
@@ -414,6 +503,10 @@ the PC.
   the user name or the computer name of the PC, it prints no snapshot with names (it says so and
   exits with 1): use `numbers` then. Command lines and window titles are never included, and
   nothing is sent anywhere.
+- `tmop --mcp` runs an MCP server with read-only tools over standard input and output, until the
+  input ends; `--privacy=numbers|names|paths` chooses what the tools show (see
+  [Let your own assistant read TMOP](#let-your-own-assistant-read-tmop)). An unknown level, or
+  `--mcp` together with any other option, ends with exit code 2.
 - `tmop --opaque` switches the see-through background off: on Windows in a running TMOP,
   otherwise in a new, opaque window (see [See-through background](#see-through-background)).
 - `tmop --page=<id>`, `--record[=<folder>]`, `--record-seconds=<s>`, `--bench=<ids>`,

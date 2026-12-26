@@ -1,4 +1,4 @@
-//! Property tests of the clean-up candidates (#339): rules 74 and 78 on generated input.
+//! Property tests of the clean-up candidates (#339): rules 74, 78 and 115 on generated input.
 
 use super::*;
 use proptest::prelude::*;
@@ -21,7 +21,7 @@ proptest! {
         let found: Vec<(Level, String, Candidate)> = items
             .iter()
             .enumerate()
-            .map(|(i, (l, _, size))| (*l, "why".to_string(), Candidate { path: PathBuf::from(format!("f{i}")), size: *size, is_dir: false, level: *l, reason: String::new(), files: 1, newest: None, node: None, file: None }))
+            .map(|(i, (l, _, size))| (*l, "why".to_string(), Candidate { path: PathBuf::from(format!("f{i}")), size: *size, is_dir: false, level: *l, reason: String::new(), files: 1, newest: None, node: None, file: None, warned: false, kept: None }))
             .collect();
         let verdict_of = |p: &Path| -> Verdict {
             let i: usize = p.to_string_lossy()[1..].parse().unwrap();
@@ -81,5 +81,46 @@ proptest! {
         let _ = area::broad_folder(&s, &SystemPaths::default(), '/');
         let _ = trace_paths(&UninstallEntry { location: s.clone(), uninstall: s.clone(), icon: format!("{v}{s}"), ..Default::default() });
         let _ = (keep_worthy_dir(&s), keep_worthy_file(&s), names::product_words(&s));
+    }
+
+    /// Rule 115 for any groups: the file reads back as it was written, within its size, with the
+    /// true totals and never a safer level.
+    #[test]
+    fn the_file_keeps_the_totals_and_levels(items in proptest::collection::vec((".{0,30}", level(), verdict(), any::<u64>()), 0..40), other in 0usize..4) {
+        use saved::{decode, tests::scan, Saved};
+        let kind = GroupKind::ALL[other];
+        // Only a setup file can be safe (rule 76).
+        let ext = if kind == GroupKind::OldInstallers { "/setup.msi" } else { "" };
+        let found = items.iter().map(|(name, l, _, size)| {
+            let l = if kind != GroupKind::OldInstallers && *l == Level::SafeToRemove { Level::CheckFirst } else { *l };
+            (l, "why".to_string(), Candidate { path: PathBuf::from(format!("d/{name}{ext}")), size: *size, is_dir: kind == GroupKind::Leftovers, level: l, reason: String::new(), files: 1, newest: None, node: None, file: None, warned: false, kept: (kind == GroupKind::Duplicates).then(|| "kept\u{0}".into()) })
+        });
+        let g = Group::new(kind, GroupState::Ready);
+        let mut g = Group { items: found.zip(&items).filter_map(|((l, why, c), (_, _, v, _))| capped(l, v).map(|l| Candidate { level: l, reason: with_warnings(&why, v), warned: matches!(v, Verdict::Warn(_)), ..c })).collect(), ..g };
+        g.items.sort_by_key(|c| std::cmp::Reverse(c.size));
+        let done = saved::Compared::Done(g.clone());
+        let s = Saved::new(&scan(1), std::slice::from_ref(&g), (kind == GroupKind::Duplicates).then_some(&done));
+        let back = decode(&serde_json::to_vec(&s).unwrap());
+        prop_assert_eq!(back.as_ref(), Ok(&s));
+        for t in s.categories.iter().flat_map(|c| &c.totals) {
+            let of = || g.items.iter().filter(|c| c.level == t.level);
+            if t.count > 0 {
+                prop_assert_eq!((t.count as usize, t.bytes), (of().count(), of().fold(0u64, |n, c| n.saturating_add(c.size))));
+            }
+        }
+        prop_assert!(s.rows.iter().all(|r| !(r.warned && r.level == Level::SafeToRemove)));
+    }
+
+    /// Any bytes, and any change of one byte of a real file: an answer, never a panic.
+    #[test]
+    fn any_file_is_read_or_refused(bytes in proptest::collection::vec(any::<u8>(), 0..300), at in any::<prop::sample::Index>(), b in any::<u8>()) {
+        use saved::{decode, tests::saved};
+        prop_assert!(decode(&bytes).is_err());
+        let mut file = serde_json::to_vec(&saved()).unwrap();
+        let at = at.index(file.len());
+        file[at] = b;
+        if let Ok(s) = decode(&file) {
+            prop_assert!(s.rows.iter().all(|r| r.level != Level::SafeToRemove || r.category == GroupKind::OldInstallers));
+        }
     }
 }

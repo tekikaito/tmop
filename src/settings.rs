@@ -2,7 +2,7 @@
 //!
 //! * the file is a JSON object `{ "version": 1, "general": {..}, "window": {..},
 //!   "appearance": {..}, "graphs": {..}, "popout": {..}, "docker": {..}, "alerts": {..},
-//!   "tray": {..}, "history": {..} }` with camelCase keys;
+//!   "tray": {..}, "history": {..}, "candidates": {..} }` with camelCase keys;
 //! * an older `version` is upgraded step by step (1→2→…) by [`MIGRATIONS`];
 //! * a file without `version` is TMOG's format (`schemaVersion` 12, also what TMOP 0.1 wrote) and
 //!   is converted by [`migrate_v12`]; TMOG keys TMOP doesn't implement are dropped;
@@ -44,6 +44,7 @@ pub struct Settings {
     pub alerts: Alerts,
     pub tray: Tray,
     pub history: History,
+    pub candidates: Candidates,
     /// Set when the file is from a newer TMOP, or is an old one that couldn't be backed up:
     /// [`Settings::save`] refuses to overwrite it.
     #[serde(skip)]
@@ -286,6 +287,23 @@ pub struct History {
     pub keep_days: u32,
 }
 
+/// The clean-up candidates (#341). Added in 0.27 without a version bump: older files load with it off.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Candidates {
+    /// Keep the list of the last scan in a file for `TMOP --mcp`
+    /// ([`crate::pro::candidates::saved`]).
+    pub keep_list: bool,
+}
+
+impl Candidates {
+    /// Before a save by a TMOP in which the switch was not flipped: what the file says stays, so a
+    /// TMOP that was open before does not switch the list on again. `None`: the file says nothing.
+    pub fn take_switch(&mut self, file: Option<bool>) {
+        self.keep_list = file.unwrap_or(self.keep_list);
+    }
+}
+
 impl Default for History {
     fn default() -> Self {
         Self { enabled: true, keep_days: crate::history::DEFAULT_KEEP_DAYS }
@@ -366,6 +384,7 @@ impl Default for Settings {
             alerts: Alerts::default(),
             tray: Tray::default(),
             history: History::default(),
+            candidates: Candidates::default(),
             read_only: false,
         }
     }
@@ -785,15 +804,30 @@ pub fn tmog_path() -> Option<PathBuf> {
 /// Reads TMOG's settings file and converts it (never modifies it).
 pub fn import_tmog() -> Result<Load, String> {
     let path = tmog_path().ok_or("TMOG settings exist only on Windows")?;
-    std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| Settings::from_json(&t))
+    let mut load = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| Settings::from_json(&t))?;
+    load.settings.candidates = Candidates::default();
+    Ok(load)
+}
+
+/// The most of a settings file [`peek`] reads.
+const MAX_PEEK: usize = 4 << 20;
+
+/// The settings in the file at `path` as it is now, for a reader that must not change it: nothing is
+/// migrated, set aside or written. `Ok(None)`: what is in it does not count (damaged, or from a newer
+/// TMOP).
+pub fn peek(path: &Path) -> Result<Option<Settings>, std::io::ErrorKind> {
+    let bytes = crate::platform::read_regular(path, MAX_PEEK).map_err(|e| e.kind())?;
+    let load = std::str::from_utf8(&bytes).ok().and_then(|t| Settings::from_json(t).ok());
+    Ok(load.filter(|l| matches!(l.outcome, LoadOutcome::Loaded | LoadOutcome::Upgraded(_) | LoadOutcome::MigratedV12)).map(|l| l.settings))
 }
 
 /// The settings after "Import TMOG settings" replaced `current` with `imported`. What TMOG has
 /// no say over is kept: a read-only file stays protected, and the `tray` section stays, since
 /// the tray icon, the shortcut and the Run entry of this TMOP stay in place too, and so does the
-/// `history` section (TMOG has none: an import must not switch a history back on).
+/// `history` and `candidates` sections (TMOG has none: an import must not switch a history back on,
+/// nor the list of candidates).
 pub fn after_import(current: &Settings, imported: Settings) -> Settings {
-    Settings { read_only: current.read_only, tray: current.tray.clone(), history: current.history.clone(), ..imported }
+    Settings { read_only: current.read_only, tray: current.tray.clone(), history: current.history.clone(), candidates: current.candidates.clone(), ..imported }
 }
 
 /// Loads TMOP's settings; on first run imports TMOG's file if present.
@@ -854,7 +888,7 @@ mod tests {
         // Unimplemented TMOG keys are gone from the written file.
         let out: Map<String, Value> = serde_json::from_str(&s.to_json()).unwrap();
         let keys: Vec<&str> = out.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["version", "general", "window", "appearance", "graphs", "popout", "docker", "alerts", "tray", "history"]);
+        assert_eq!(keys, ["version", "general", "window", "appearance", "graphs", "popout", "docker", "alerts", "tray", "history", "candidates"]);
         assert!(!s.to_json().contains("diskLights"));
     }
 
@@ -1161,14 +1195,18 @@ mod tests {
     fn import_keeps_tray_and_read_only() {
         let tray = Tray { keep_running: true, shortcut_enabled: true, shortcut: "Ctrl+Alt+T".into() };
         let history = History { enabled: false, keep_days: 3 };
-        let current = Settings { tray: tray.clone(), history: history.clone(), read_only: true, ..Default::default() };
+        let candidates = Candidates { keep_list: true };
+        let current = Settings { tray: tray.clone(), history: history.clone(), candidates: candidates.clone(), read_only: true, ..Default::default() };
         let imported = parse(SAMPLE).settings;
         assert_eq!(imported.tray, Tray::default());
         let after = after_import(&current, imported.clone());
         assert_eq!(after.tray, tray);
         assert_eq!(after.history, history, "an import never switches the history back on");
+        assert_eq!(after.candidates, candidates);
+        let on = Settings { candidates: Candidates { keep_list: true }, ..imported.clone() };
+        assert!(!after_import(&Settings::default(), on).candidates.keep_list, "an import never switches the list on");
         assert!(after.read_only);
-        assert_eq!(Settings { tray: Tray::default(), history: History::default(), read_only: false, ..after }, imported);
+        assert_eq!(Settings { tray: Tray::default(), history: History::default(), candidates: Candidates::default(), read_only: false, ..after }, imported);
     }
 
     /// The low-power keys (#194) are new in `general`: older files load with both off, the keys
@@ -1229,6 +1267,38 @@ mod tests {
         assert_eq!(parse(r#"{"version":1,"history":{"keepDays":7}}"#).settings.history, History { enabled: true, keep_days: 7 });
         assert!(Settings::from_json(r#"{"version":1,"history":{"enabled":"yes"}}"#).is_err());
         assert_eq!(parse(r#"{"version":1,"history":{"path":"x"}}"#).unknown_keys, ["history.path"]);
+    }
+
+    /// The list of candidates (#341) is off until it is switched on.
+    #[test]
+    fn the_list_of_candidates_is_off_until_set() {
+        let load = parse(r#"{"version":1,"history":{"enabled":true}}"#);
+        assert!(load.unknown_keys.is_empty() && !load.settings.candidates.keep_list);
+        let s = Settings { candidates: Candidates { keep_list: true }, ..Default::default() };
+        let out: Value = serde_json::from_str(&s.to_json()).unwrap();
+        assert_eq!((&out["version"], &out["candidates"]), (&serde_json::json!(1), &serde_json::json!({"keepList": true})));
+        assert_eq!(parse(&s.to_json()).settings, s);
+        for (here, file, after) in [(true, Some(false), false), (false, Some(true), true), (true, None, true), (false, None, false)] {
+            let mut c = Candidates { keep_list: here };
+            c.take_switch(file);
+            assert_eq!(c.keep_list, after, "another TMOP's switch stays: {here} {file:?}");
+        }
+    }
+
+    #[test]
+    fn a_peek_reads_what_counts_and_changes_nothing() {
+        let dir = crate::testenv::TempDir::new("peek");
+        let path = dir.join("settings.json");
+        assert_eq!(peek(&path), Err(std::io::ErrorKind::NotFound));
+        let on = Settings { candidates: Candidates { keep_list: true }, ..Default::default() };
+        for (text, want) in [(on.to_json(), Some(on)), ("{\"version\": 99}".into(), None), ("{".into(), None), ("\u{1}".into(), None)] {
+            std::fs::write(&path, &text).unwrap();
+            assert_eq!(peek(&path), Ok(want), "{text}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+        std::fs::File::create(&path).unwrap().set_len(MAX_PEEK as u64 * 8).unwrap();
+        assert_eq!(peek(&path), Err(std::io::ErrorKind::FileTooLarge));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

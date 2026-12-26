@@ -104,6 +104,24 @@ pub fn redact_with(text: &str, folders: &[String], known: &Known) -> String {
     replace_all(text, all, names, computer)
 }
 
+/// The pieces of a finding's text at its curly quotes. TMOP puts a name in such quotes and never
+/// leaves one inside it ([`super::quoted`]), so a folder in quotes ends with them, and the words
+/// after it are not taken for a part of its name.
+pub(crate) fn pieces(text: &str) -> impl Iterator<Item = &str> {
+    text.split_inclusive(['\u{201c}', '\u{201d}']).map(|p| p.trim_end_matches(['\u{201c}', '\u{201d}']))
+}
+
+/// [`redact_with`] for a finding's text, piece by piece ([`pieces`]).
+fn redact_text(text: &str, folders: &[String], known: &Known) -> String {
+    let mut out = String::with_capacity(text.len());
+    for p in text.split_inclusive(['\u{201c}', '\u{201d}']) {
+        let piece = p.trim_end_matches(['\u{201c}', '\u{201d}']);
+        out.push_str(&redact_with(piece, folders, known));
+        out.push_str(&p[piece.len()..]);
+    }
+    out
+}
+
 /// A finding's text with its user folders replaced.
 pub fn redacted_text(f: &Finding) -> String {
     redact(&f.text, &f.user_folders)
@@ -113,7 +131,7 @@ pub fn redacted_text(f: &Finding) -> String {
 /// subject, the text and the data's names and values; `user_folders` emptied (rule 59).
 pub fn redacted(f: &Finding, known: &Known) -> Finding {
     let r = |s: &str| redact_with(s, &f.user_folders, known);
-    Finding { subject: r(&f.subject), text: r(&f.text), data: f.data.iter().map(|(k, v)| (r(k), r(v))).collect(), user_folders: Vec::new(), ..f.clone() }
+    Finding { subject: r(&f.subject), text: redact_text(&f.text, &f.user_folders, known), data: f.data.iter().map(|(k, v)| (r(k), r(v))).collect(), user_folders: Vec::new(), ..f.clone() }
 }
 
 fn is_sep(c: u8) -> bool {
@@ -578,11 +596,20 @@ mod tests {
         assert!(!format!("{r:?}").contains("alex"));
     }
 
+    #[test]
+    fn a_folder_in_quotes_ends_with_them() {
+        static QUOTED: Rule = Rule { describe: |s, n| format!("{} crashed {n} times", crate::findings::quoted(s)), ..RULE };
+        let o = |t| Observation { rule: &QUOTED, subject: "C:\\Users\\alex b".into(), time: t, data: vec![], detail: None, severity: None, forgeable: false };
+        let f = crate::findings::group(SRC, vec![o(1), o(2)]).remove(0);
+        assert_eq!(f.user_folders, vec!["C:\\Users\\alex b"]);
+        assert_eq!(f.redacted(&Known::default()).text, "\u{201c}<user folder>\u{201d} crashed 2 times");
+    }
+
     /// A path that appears only in the data, not in the text or the subject, is found and replaced.
     #[test]
     fn a_path_only_in_the_data_is_redacted() {
         let o = Observation { rule: &RULE, subject: "tool.exe".into(), time: 10, data: vec![("AppPath".into(), "C:\\Users\\alex\\tool.exe".into()), ("Module".into(), "C:\\\\Users\\\\alex\\\\m.dll".into())], detail: None, severity: None, forgeable: false };
-        let report = Report::build(vec![SourceReport { source: SRC, state: SourceState::Readable, observations: vec![o], examined: 1, skipped: 0, capped: false, unjudged: 0, stopped: None, by_design: false, scope: None, days: 7 }], 20);
+        let report = Report::build(vec![SourceReport { source: SRC, state: SourceState::Readable, observations: vec![o], examined: 1, skipped: 0, capped: false, unjudged: 0, stopped: None, by_design: false, scope: None, days: 7, back_to: None }], 20);
         assert!(!report.findings[0].text.contains("alex"));
         assert_eq!(report.findings[0].user_folders, vec!["C:\\Users\\alex"], "the escaped spelling is the same folder");
         let r = report.redacted(&Known::default());
@@ -597,7 +624,7 @@ mod tests {
     fn the_redacted_report_holds_the_name_in_no_field() {
         let known = Known { user_name: Some("alex".into()), profile: Some("D:\\Profiles\\alex".into()), computer: vec![] };
         let o = Observation { rule: &RULE, subject: "alex-tool.exe".into(), time: 10, data: vec![("alex".into(), "D:\\Profiles\\alex\\x".into())], detail: None, severity: None, forgeable: false };
-        let report = Report::build(vec![SourceReport { source: SRC, state: SourceState::Readable, observations: vec![o], examined: 1, skipped: 0, capped: false, unjudged: 0, stopped: None, by_design: false, scope: None, days: 7 }], 20);
+        let report = Report::build(vec![SourceReport { source: SRC, state: SourceState::Readable, observations: vec![o], examined: 1, skipped: 0, capped: false, unjudged: 0, stopped: None, by_design: false, scope: None, days: 7, back_to: None }], 20);
         let all = serde_json::to_string(&report.redacted(&known)).unwrap().to_lowercase();
         assert!(!all.contains("alex"), "{all}");
     }

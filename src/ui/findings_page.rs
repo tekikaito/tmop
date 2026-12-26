@@ -437,7 +437,7 @@ mod tests {
     const T: i64 = 1_798_135_320;
 
     fn status(state: SourceState, examined: u32, skipped: u32, capped: bool) -> SourceStatus {
-        SourceStatus { source: SRC, state, examined, skipped, capped, unjudged: 0, stopped: None, by_design: false, scope: None, days: 7 }
+        SourceStatus { source: SRC, state, examined, skipped, capped, unjudged: 0, stopped: None, by_design: false, scope: None, days: 7, back_to: None }
     }
 
     fn report(states: &[SourceState], n: usize) -> Report {
