@@ -750,6 +750,11 @@ pub fn default_log() -> PathBuf {
 /// is classified once more right before it is deleted and Blocked ones are skipped. Where
 /// [`Caps::delete_safe`](crate::platform::Caps) is off nothing is touched and every target is skipped.
 pub fn run(targets: Vec<Target>, mode: Mode, rules: Option<&Rules>) -> Report {
+    run_checked(targets, mode, rules, &|_| None)
+}
+
+/// [`run`] with one more question right before each item: `skip` gives the reason to leave it.
+pub fn run_checked(targets: Vec<Target>, mode: Mode, rules: Option<&Rules>, skip: &dyn Fn(&Target) -> Option<String>) -> Report {
     if !crate::platform::Caps::get().delete_safe {
         return refuse_all(targets, mode);
     }
@@ -763,7 +768,7 @@ pub fn run(targets: Vec<Target>, mode: Mode, rules: Option<&Rules>) -> Report {
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let rules = Some(&fresh);
-    run_with_log(targets, mode, Some(&default_log()), rules)
+    run_with_log(targets, mode, Some(&default_log()), rules, skip)
 }
 
 /// Every target skipped, nothing deleted or logged: deleting is not offered on this OS yet.
@@ -782,7 +787,7 @@ pub(crate) fn refuse_reason(path: &Path) -> Option<&'static str> {
     }
 }
 
-fn run_with_log(targets: Vec<Target>, mode: Mode, log: Option<&Path>, rules: Option<&Rules>) -> Report {
+fn run_with_log(targets: Vec<Target>, mode: Mode, log: Option<&Path>, rules: Option<&Rules>, skip: &dyn Fn(&Target) -> Option<String>) -> Report {
     let mut rep = Report { mode, ..Default::default() };
     let mut log_file = log.and_then(|p| {
         if let Some(d) = p.parent() {
@@ -793,8 +798,8 @@ fn run_with_log(targets: Vec<Target>, mode: Mode, log: Option<&Path>, rules: Opt
     let stamp = super::display_stamp();
     let trasher = (mode == Mode::Recycle).then(super::trash::Trasher::new);
     for t in targets {
-        let result = match refuse_reason(&t.path) {
-            Some(why) => Err(why.to_string()),
+        let result = match refuse_reason(&t.path).map(str::to_string).or_else(|| skip(&t)) {
+            Some(why) => Err(why),
             None => act(&t, mode, rules, trasher.as_ref()),
         };
         if let Some(f) = log_file.as_mut() {
@@ -942,9 +947,22 @@ pub use super::trash::has_recycle_bin;
 /// the reason: they are left where they are, never deleted permanently instead. Returns how
 /// many it blocked and whether every bin involved keeps everything ([`super::trash::limit_known`]).
 pub fn block_untrashable(items: &mut [Assessed], vols: &mut super::trash::Volumes) -> (usize, bool) {
+    block_untrashable_with(items, &mut |p| vols.check(p), false)
+}
+
+/// Why an item is left alone when its drive's bin has no size limit on record and nothing may be
+/// deleted for good (the Candidates view).
+pub fn limit_unknown_reason() -> String {
+    format!("the size limit of this drive's {} is not known, so it could be deleted for good instead", crate::platform::trash_word())
+}
+
+/// [`block_untrashable`] with the question put to `check` (reason the path has no bin, the bin
+/// keeps everything). `strict`: an item whose bin may not keep it is blocked as well.
+pub fn block_untrashable_with(items: &mut [Assessed], check: &mut dyn FnMut(&Path) -> (Option<String>, bool), strict: bool) -> (usize, bool) {
     let (mut blocked, mut capped) = (0, true);
     for a in items.iter_mut().filter(|a| !matches!(a.verdict, Verdict::Blocked(_))) {
-        let (why, keeps) = vols.check(&a.target.path);
+        let (why, keeps) = check(&a.target.path);
+        let why = why.or_else(|| (strict && !keeps).then(limit_unknown_reason));
         match why {
             Some(why) => {
                 a.verdict = Verdict::Blocked(format!("can't go to the {}: {why}", crate::platform::trash_word()));

@@ -384,29 +384,42 @@ tested with made-up trees, inventories and times (a fixed "now", no wall clock),
 finder on files in a temporary folder only.
 
 - Rule 73: every candidate has a reason in plain English and one level: *Safe to remove*, *Check
-  first* or *Your decision* (personal files by extension or user folder; TMOP does not judge them).
-  Nothing is ticked for the user (`Level::preticked`).
+  first* or *Your decision*. Personal files (by extension, or in a personal user folder, the Desktop
+  included) are *Your decision* in every group, through one function (`judged`). Nothing is ticked
+  for the user: the view asks `is_ticked` only. Candidates need a complete scan (`scan_gate`): a
+  running, stopped or partial one gives none, and the view says so.
 - Rule 74: a candidate is never safer than the delete classifier allows (`capped`): Blocked is no
   candidate, Warn is *Check first* with the classifier's reasons added. Tested over every level and
-  verdict, and with generated groups in `pro::candidates::props`. Removing uses the manual delete's
-  dialog, check and worker, Recycle Bin / Trash only (`request_recycle_only`: no permanent delete).
-- Rule 75: leftovers of removed apps (`leftover_call`): a folder directly in Program Files,
-  ProgramData or the user's Roaming, Local, LocalLow or Local\Programs that nothing installed or
-  running uses, whose name matches no installed app or publisher (`names::folder_app`, generous on
-  purpose), no shared folder (`shared_name`), fully read, unchanged for 180 days. Always *Check
-  first*; Windows only, elsewhere "Not available on this system yet".
+  verdict, with generated groups in `pro::candidates::props`, and through the function the view runs
+  (`build_groups`). Removing uses the manual delete's dialog, check and worker, Recycle Bin / Trash
+  only: no permanent delete is offered (`offers_permanent`), an item whose bin may not keep it is
+  blocked (`block_untrashable_with`, strict), and no skip reason advises a permanent delete.
+- Rule 75: possible leftovers (`leftover_call`): a folder directly in ProgramData or the user's
+  Roaming, Local or LocalLow (never Program Files or Local\Programs) that no uninstall entry
+  (hidden and nameless ones included, with uninstaller and icon paths), service, startup entry or
+  running program points to, whose name matches no app or publisher (`names::folder_app`, generous
+  on purpose), no shared, licence, key, mail, browser, game or tool folder (`shared_name`), without
+  keep-worthy contents (`keep_worthy_dir`, `keep_worthy_file`), fully read, created and last changed
+  more than 180 days ago. Always *Check first*; Windows only, elsewhere "Not available on this
+  system yet".
 - Rule 76: old installers and archives in Downloads and on the Desktop (`installer_call`): older
-  than 90 days *Check first*; an installer whose name matches exactly one installed app
-  (`names::match_installer`) installed in the same or a newer version *Safe to remove* after 7 days.
-- Rule 77: large files (256 MB+) outside program and app data folders not changed for a year
-  (`untouched_call`); a last access within the year keeps a file off, a missing or possibly stale
-  one is never "never used". The scan record keeps its size (32 bytes; the last-access day uses
-  what was padding) and the scan its speed (`scan_bench`, run by hand).
+  than 90 days *Check first*. *Safe to remove* after 7 days only when the product name equals
+  exactly one installed app's (`names::match_installer`), an architecture in the file name is the
+  app's, and both versions have the same major version with the installed one the same or newer. An
+  `.exe` counts only with a setup-like name or such a name match.
+- Rule 77: large files (256 MB+) in the user area (`in_user_area`: no program, app data, installed
+  app, dot, tool or game library folder) not changed for a year (`untouched_call`); a last access
+  within the year keeps a file off, a missing or possibly stale one is never "never used". The scan
+  record keeps its size (32 bytes; the last-access day uses what was padding) and the scan its speed
+  (`scan_bench`, run by hand).
 - Rule 78: duplicates (`dupes`) only when the user starts them, with progress and cancel: same size,
-  then a std hash of the head and of the whole file, then byte by byte; content is never kept.
-  Unreadable files, cloud placeholders and offline files (never opened), further hard links and
-  Blocked files are skipped. One copy always stays (`dupes::keeper`, `dupes::protect_kept`, also
-  when the kept copy is ticked in another group; a generated test checks it).
+  then a std hash of the head and of the whole file, then byte by byte (tested with a hash that
+  always collides); content is never kept. Cloud placeholders and offline files are never opened
+  (tested on a made-up disk that notes every open). Files that are unreadable, changed, blocked, a
+  further hard link or carry other data streams are skipped and counted by reason. One copy always
+  stays (`dupes::keeper`, `dupes::protect_kept`, folder targets included; a generated test checks
+  it), and right before each duplicate goes the kept copy must exist and both files be unchanged
+  (`dupes::check_guard`).
 
 ```sh
 cargo test --locked --lib -- candidates disk_delete

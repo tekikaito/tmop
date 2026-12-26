@@ -10,15 +10,15 @@ use super::theme;
 use super::widgets::{self, Button, ButtonSize, Icon};
 use super::{App, FrameData};
 use crate::platform::trash_word;
-use crate::pro::candidates::dupes::{self, DupSet, Progress};
-use crate::pro::candidates::{self, Group, GroupKind, GroupState, Inputs, Level};
+use crate::pro::candidates::dupes::{self, DupSet, Progress, Skips};
+use crate::pro::candidates::{self, gone_covers, is_ticked, Candidate, Group, GroupKind, GroupState, Inputs, Level};
 use crate::pro::diskdelete::{self, ItemMeta, Report, Rules, Target, Verdict};
-use crate::pro::diskspace::Tree;
+use crate::pro::diskspace::{ScanProgress, Tree};
 use crate::pro::Loader;
 use crate::process::format_bytes;
 use eframe::egui::{self, pos2, vec2, Align2, Rect, Sense, Stroke};
 use super::widgets::ScrollArea029 as _;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,7 +34,7 @@ const MAX_ROWS: usize = 8;
 #[derive(Clone, Debug)]
 pub enum DupOutcome {
     /// The sets and their candidate group (classifier applied).
-    Done { sets: Vec<DupSet>, group: Group },
+    Done { sets: Vec<DupSet>, group: Group, skips: Skips },
     Cancelled,
     Failed(String),
 }
@@ -62,7 +62,7 @@ pub enum DupView {
     Running(Progress),
     Cancelled,
     Failed(String),
-    Done(Group),
+    Done(Group, Skips),
 }
 
 impl DupRun {
@@ -75,7 +75,7 @@ impl DupRun {
             None => DupView::NotStarted,
             Some(DupOutcome::Cancelled) => DupView::Cancelled,
             Some(DupOutcome::Failed(e)) => DupView::Failed(e.clone()),
-            Some(DupOutcome::Done { group, .. }) => DupView::Done(group.clone()),
+            Some(DupOutcome::Done { group, skips, .. }) => DupView::Done(group.clone(), *skips),
         }
     }
 
@@ -104,9 +104,13 @@ impl DupRun {
         let (shared, cancel) = (self.shared.clone(), self.cancel.clone());
         let spawned = std::thread::Builder::new().name("tmop-duplicates".into()).spawn(move || {
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let groups = dupes::same_size(&tree, &rules.sys, cfg!(windows));
+                // Every path an installed app uses, as for the other groups.
+                let inp = Inputs::new(&rules, candidates::read_installed(), candidates::AccessClock::Unknown, cfg!(windows), SystemTime::now());
+                let groups = dupes::same_size(&tree, &rules.sys, &inp.used, cfg!(windows));
                 let blocked = |p: &Path, size: u64| matches!(diskdelete::classify(p, ItemMeta { is_dir: false, size, is_reparse: false }, &rules), Verdict::Blocked(_));
+                let mut skips = Skips::default();
                 let mut report = |p: &Progress| {
+                    skips = p.skips;
                     if let Ok(mut g) = shared.lock() {
                         g.progress = p.clone();
                     }
@@ -114,7 +118,7 @@ impl DupRun {
                 match dupes::find(groups, &rules.sys, &|p, s| !blocked(p, s), &cancel, &mut report) {
                     Some(sets) => {
                         let group = dupes::group(&sets, &rules.sys, &|p, m| diskdelete::classify_resolved(p, m, &rules));
-                        DupOutcome::Done { sets, group }
+                        DupOutcome::Done { sets, group, skips }
                     }
                     None => DupOutcome::Cancelled,
                 }
@@ -146,7 +150,7 @@ impl DupRun {
     /// Drops what a delete removed from the result (see [`forget_in_sets`]).
     pub fn forget(&self, gone: &HashSet<&Path>) {
         if let Ok(mut g) = self.shared.lock() {
-            if let Some(DupOutcome::Done { sets, group }) = g.outcome.as_mut() {
+            if let Some(DupOutcome::Done { sets, group, .. }) = g.outcome.as_mut() {
                 forget_in_sets(sets, group, gone);
             }
         }
@@ -161,8 +165,8 @@ pub struct CandidatesUi {
     pub groups: Loader<(u64, Vec<Group>)>,
     pub groups_for: Option<u64>,
     pub dupes: DupRun,
-    /// Ticked items by path. Empty at first: nothing is ticked for the user.
-    pub ticked: HashSet<PathBuf>,
+    /// The user's own ticks and unticks by path; an item without one is as [`is_ticked`] says.
+    pub choices: HashMap<PathBuf, bool>,
     pub expanded: HashSet<GroupKind>,
 }
 
@@ -172,20 +176,54 @@ impl CandidatesUi {
     pub fn after_delete(&mut self, rep: &Report) {
         let gone: HashSet<&Path> = rep.deleted.iter().map(|t| t.path.as_path()).collect();
         self.dupes.forget(&gone);
-        self.ticked.retain(|p| !gone.contains(p.as_path()));
+        self.choices.retain(|p, _| !gone_covers(&gone, p));
     }
 }
 
 // ---------------------------------------------------------------- pure helpers
 
-/// Drops the deleted paths from duplicate sets and their group. A set whose kept copy is gone
+/// What the last scan allows the view to do. Candidates come only from a complete scan: the
+/// scanner publishes the tree it has so far, also when it was stopped, and in a partial tree an
+/// app's data can look old, small or unused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanGate {
+    NoScan,
+    Running,
+    /// Stopped before it finished.
+    Stopped,
+    Complete,
+}
+
+pub fn scan_gate(have_tree: bool, p: &ScanProgress) -> ScanGate {
+    if p.running {
+        ScanGate::Running
+    } else if p.cancelled || (have_tree && !p.finished) {
+        ScanGate::Stopped
+    } else if have_tree {
+        ScanGate::Complete
+    } else {
+        ScanGate::NoScan
+    }
+}
+
+/// The line shown instead of the groups (`None`: a complete scan, the groups are shown).
+pub fn gate_text(g: ScanGate) -> Option<&'static str> {
+    match g {
+        ScanGate::NoScan => Some("The candidates come from a scan. Pick a drive above or Scan"),
+        ScanGate::Running => Some("Scanning\u{2026} The candidates come from the finished scan"),
+        ScanGate::Stopped => Some("The scan was stopped. Candidates need a complete scan"),
+        ScanGate::Complete => None,
+    }
+}
+
+/// Drops the deleted paths (and what was inside a deleted folder) from duplicate sets and their group. A set whose kept copy is gone
 /// is dropped with all its items (TMOP no longer knows a copy stays); a set with one file left
 /// is dropped too.
 pub fn forget_in_sets(sets: &mut Vec<DupSet>, group: &mut Group, gone: &HashSet<&Path>) {
     let mut drop_items: HashSet<PathBuf> = HashSet::new();
     sets.retain_mut(|s| {
         let Some(keep) = s.files.get(s.keep).map(|f| f.path.clone()) else { return false };
-        s.files.retain(|f| !gone.contains(f.path.as_path()));
+        s.files.retain(|f| !gone_covers(gone, &f.path));
         match s.files.iter().position(|f| f.path == keep) {
             Some(k) if s.files.len() >= 2 => {
                 s.keep = k;
@@ -197,7 +235,7 @@ pub fn forget_in_sets(sets: &mut Vec<DupSet>, group: &mut Group, gone: &HashSet<
             }
         }
     });
-    group.items.retain(|c| !gone.contains(c.path.as_path()) && !drop_items.contains(&c.path));
+    group.items.retain(|c| !gone_covers(gone, &c.path) && !drop_items.contains(&c.path));
     group.bytes = group.items.iter().map(|c| c.size).sum();
 }
 
@@ -212,10 +250,12 @@ pub fn items_text(n: usize) -> String {
 }
 
 /// The right block of a group row: (top line, line below). A group that could not be worked out
-/// says why, never "nothing found"; an empty ready group says "Nothing found".
+/// says why, never "nothing found"; an empty ready group says "Nothing found", or that what was
+/// found is protected.
 pub fn group_lines(g: &Group) -> (String, String) {
     match &g.state {
         GroupState::NotAvailable(why) | GroupState::NotRead(why) => (why.clone(), String::new()),
+        GroupState::Ready if g.items.is_empty() && g.blocked > 0 => ("Nothing to offer".into(), format!("{} found, but protected", items_text(g.blocked))),
         GroupState::Ready if g.items.is_empty() => ("Nothing found".into(), String::new()),
         GroupState::Ready => (format_bytes(g.bytes as f64), format!("{} \u{2022} {}", items_text(g.items.len()), levels_text(&g.items))),
     }
@@ -235,8 +275,13 @@ pub fn dup_lines(v: &DupView, have_tree: bool) -> (String, String, Option<&'stat
         DupView::Running(p) => ("Comparing\u{2026}".into(), progress_text(p), Some("Cancel")),
         DupView::Cancelled => ("Cancelled".into(), "Nothing was kept from the partial run".into(), Some("Compare")),
         DupView::Failed(e) => (e.clone(), String::new(), Some("Compare")),
-        DupView::Done(g) => {
+        DupView::Done(g, skips) => {
             let (a, b) = group_lines(g);
+            let (a, b) = match (skips.total(), g.items.is_empty()) {
+                (0, _) => (a, b),
+                (_, true) => ("No duplicates in what was compared".into(), skips.text()),
+                (_, false) => (a, format!("{b} \u{2022} {}", skips.text())),
+            };
             (a, b, Some("Compare again"))
         }
     }
@@ -250,8 +295,13 @@ pub enum Tick {
     All,
 }
 
-pub fn group_tick(g: &Group, ticked: &HashSet<PathBuf>) -> Tick {
-    let n = g.items.iter().filter(|c| ticked.contains(&c.path)).count();
+/// [`is_ticked`] for an item with the user's choices.
+pub fn ticked(c: &Candidate, choices: &HashMap<PathBuf, bool>) -> bool {
+    is_ticked(c.level, choices.get(&c.path).copied())
+}
+
+pub fn group_tick(g: &Group, choices: &HashMap<PathBuf, bool>) -> Tick {
+    let n = g.items.iter().filter(|c| ticked(c, choices)).count();
     match n {
         0 if !g.items.is_empty() => Tick::None,
         _ if n == g.items.len() => Tick::All,
@@ -262,17 +312,17 @@ pub fn group_tick(g: &Group, ticked: &HashSet<PathBuf>) -> Tick {
 /// What "Move selected" hands to the delete dialog: every ticked item of the shown groups, once,
 /// in group order; then the kept copy of any duplicate set whose every copy is in it is taken
 /// out ([`dupes::protect_kept`]). Returns the targets and how many kept copies were taken out.
-pub fn selected_targets(groups: &[&Group], ticked: &HashSet<PathBuf>, sets: &[DupSet]) -> (Vec<Target>, usize) {
+pub fn selected_targets(groups: &[&Group], choices: &HashMap<PathBuf, bool>, sets: &[DupSet]) -> (Vec<Target>, usize) {
     let mut seen = HashSet::new();
-    let mut out: Vec<Target> = groups.iter().flat_map(|g| g.items.iter()).filter(|c| ticked.contains(&c.path) && seen.insert(c.path.clone())).map(|c| c.target()).collect();
+    let mut out: Vec<Target> = groups.iter().flat_map(|g| g.items.iter()).filter(|c| ticked(c, choices) && seen.insert(c.path.clone())).map(|c| c.target()).collect();
     let kept = dupes::protect_kept(&mut out, sets);
     (out, kept)
 }
 
 /// Ticks no longer listed in any group are dropped (the item went, or a new scan).
-pub fn prune_ticked(ticked: &mut HashSet<PathBuf>, groups: &[&Group]) {
+pub fn prune_choices(choices: &mut HashMap<PathBuf, bool>, groups: &[&Group]) {
     let listed: HashSet<&Path> = groups.iter().flat_map(|g| g.items.iter()).map(|c| c.path.as_path()).collect();
-    ticked.retain(|p| listed.contains(p.as_path()));
+    choices.retain(|p, _| listed.contains(p.as_path()));
 }
 
 /// The footer text: what is ticked, or that nothing is.
@@ -288,7 +338,9 @@ pub fn footer_text(n: usize, bytes: u64) -> String {
 
 impl App {
     /// The Candidates view in `rect`. True when the user asked for a scan.
-    pub fn candidates_page(&mut self, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<'_>, tree: Option<&Arc<Tree>>, scanning: bool) -> bool {
+    pub fn candidates_page(&mut self, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<'_>, tree: Option<&Arc<Tree>>, progress: &ScanProgress) -> bool {
+        let gate = scan_gate(tree.is_some(), progress);
+        let scanning = gate == ScanGate::Running;
         let pal = fd.pal;
         let p = ui.painter().clone();
         let epoch = self.pro.disk_epoch();
@@ -299,22 +351,21 @@ impl App {
             self.pro.cand.dupes.reset();
         }
         {
-            let need = tree.is_some() && !scanning && self.pro.cand.groups_for != Some(epoch);
+            let need = gate == ScanGate::Complete && self.pro.cand.groups_for != Some(epoch);
             if need {
                 self.pro.del.ensure_rules(fd.rows);
             }
             self.pro.del.rules.poll();
             let c = &mut self.pro.cand;
             c.groups.poll();
-            if tree.is_none() {
+            if gate != ScanGate::Complete {
                 c.groups_for = None;
             }
             if let (true, Some(t), Some(rules)) = (need && !c.groups.is_loading(), tree, self.pro.del.rules.ok().cloned()) {
                 c.groups_for = Some(epoch);
                 let t = t.clone();
                 c.groups.start(move || {
-                    let inp = Inputs::new(&rules, candidates::read_apps(), candidates::read_access_clock(), cfg!(windows), SystemTime::now());
-                    Ok((epoch, candidates::from_tree(&t, &inp, &|p, m| diskdelete::classify_resolved(p, m, &rules))))
+                    Ok((epoch, candidates::build_groups(&t, &rules, candidates::read_installed(), candidates::read_access_clock(), cfg!(windows), SystemTime::now())))
                 });
             }
             if c.groups.is_loading() || c.dupes.running() || self.pro.del.rules.is_loading() {
@@ -326,9 +377,9 @@ impl App {
         let c = &self.pro.cand;
         let content = section_card(&p, rect, &pal, "Clean-up candidates", "");
         let mut want_scan = false;
-        if tree.is_none() {
+        if let Some(why) = gate_text(gate) {
             let r = Rect::from_min_max(pos2(content.left(), content.top() + 10.0), content.max);
-            empty_state(&p, r, &pal, if scanning { "Scanning\u{2026} The candidates come from the scan" } else { "The candidates come from a scan. Pick a drive above or Scan" });
+            empty_state(&p, r, &pal, why);
             if !scanning {
                 let br = Rect::from_center_size(r.center() + vec2(0.0, 40.0), vec2(92.0, 28.0));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(br), |ui| want_scan = Button::new("Scan").icon(Icon::Play).size(ButtonSize::Compact).show(ui, &pal).clicked());
@@ -338,7 +389,7 @@ impl App {
         let scan_groups: Vec<&Group> = c.groups.ok().filter(|(e, _)| *e == epoch).map(|(_, v)| v.iter().collect()).unwrap_or_default();
         let dup_view = c.dupes.view();
         let dup_group = match &dup_view {
-            DupView::Done(g) => Some(g.clone()),
+            DupView::Done(g, _) => Some(g.clone()),
             _ => None,
         };
         let mut shown: Vec<&Group> = scan_groups.clone();
@@ -346,11 +397,11 @@ impl App {
             shown.push(g);
         }
         let sets = c.dupes.sets();
-        let (targets, _) = selected_targets(&shown, &c.ticked, &sets);
+        let (targets, _) = selected_targets(&shown, &c.choices, &sets);
         let sel_bytes: u64 = targets.iter().map(|t| t.size).sum();
         let found: u64 = shown.iter().map(|g| g.bytes).sum();
         let found_n: usize = shown.iter().map(|g| g.items.len()).sum();
-        if c.groups.is_loading() || (!scanning && c.groups_for != Some(epoch)) {
+        if c.groups.is_loading() || c.groups_for != Some(epoch) {
             p.text(pos2(rect.left() + 22.0 + 190.0, rect.top() + 24.0), Align2::LEFT_CENTER, "Working out\u{2026}", theme::ui(12.0), pal.text_dim);
         }
 
@@ -379,7 +430,7 @@ impl App {
                     }
                     list_row(ui.painter(), r, &pal, RowLook::Plain, resp.hovered());
                     if let Some(g) = g.filter(|g| !g.items.is_empty()) {
-                        let tick = group_tick(g, &c.ticked);
+                        let tick = group_tick(g, &c.choices);
                         let mut v = tick == Tick::All;
                         let cb = Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), vec2(20.0, 20.0));
                         if ui.put(cb, egui::Checkbox::without_text(&mut v).indeterminate(tick == Tick::Some)).changed() {
@@ -403,7 +454,6 @@ impl App {
                                 let (a, b) = group_lines(g);
                                 (a, b, None)
                             }
-                            None if scanning => ("Scanning\u{2026}".into(), String::new(), None),
                             None => ("Working out\u{2026}".into(), String::new(), None),
                         }
                     };
@@ -411,7 +461,7 @@ impl App {
                     if let Some(label) = button {
                         let bw = 120.0;
                         let br = Rect::from_min_size(pos2(rx - bw, r.center().y - 14.0), vec2(bw, 28.0));
-                        let enabled = label == "Cancel" || (!scanning && rules_ready);
+                        let enabled = label == "Cancel" || rules_ready;
                         ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
                             ui.add_enabled_ui(enabled, |ui| {
                                 if Button::new(label).size(ButtonSize::Compact).show(ui, &pal).clicked() {
@@ -428,6 +478,9 @@ impl App {
                     if !sub.is_empty() {
                         widgets::text_fit(p, pos2(text_right, r.top() + 38.0), Align2::RIGHT_CENTER, &sub, theme::ui(12.0), pal.text_dim, w);
                     }
+                    if kind == GroupKind::Duplicates && !sub.is_empty() {
+                        resp.on_hover_text(sub.as_str()); // the skip reasons may not fit
+                    }
                     if can_expand {
                         let open = c.expanded.contains(&kind);
                         widgets::draw_icon(ui.painter(), Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(12.0, 12.0)), if open { Icon::ChevronDown } else { Icon::ChevronRight }, pal.text_faint);
@@ -438,7 +491,7 @@ impl App {
                         let lr = lr.translate(vec2(24.0, 0.0));
                         disk_list(ui, lr, ("candidate-list", kind), &pal, ITEM_H, n, |ui, i, r, resp| {
                             let it = &g.items[i];
-                            let mut v = c.ticked.contains(&it.path);
+                            let mut v = ticked(it, &c.choices);
                             let cb = Rect::from_center_size(pos2(r.left() + 14.0, r.center().y), vec2(18.0, 18.0));
                             if ui.put(cb, egui::Checkbox::without_text(&mut v)).changed() {
                                 toggles.push((it.path.clone(), v));
@@ -478,11 +531,7 @@ impl App {
         let listed_ready = c.groups_for == Some(epoch) && !c.groups.is_loading();
         let c = &mut self.pro.cand;
         for (path, v) in toggles {
-            if v {
-                c.ticked.insert(path);
-            } else {
-                c.ticked.remove(&path);
-            }
+            c.choices.insert(path, v);
         }
         for k in expands {
             if !c.expanded.remove(&k) {
@@ -494,7 +543,7 @@ impl App {
             if let Some(g) = &dup_group {
                 listed.push(g);
             }
-            prune_ticked(&mut c.ticked, &listed);
+            prune_choices(&mut c.choices, &listed);
         }
         if dup_button {
             if c.dupes.running() {
@@ -504,7 +553,8 @@ impl App {
             }
         }
         if want_move {
-            self.pro.del.request_recycle_only(targets, epoch, fd.rows);
+            let guards = dupes::guards_for(&targets, &sets);
+            self.pro.del.request_recycle_only(targets, guards, epoch, fd.rows);
             self.pro.del.ensure_rules(fd.rows);
         }
         want_scan
@@ -515,10 +565,9 @@ impl App {
 mod tests {
     use super::*;
     use crate::pro::candidates::dupes::DupFile;
-    use crate::pro::candidates::Candidate;
 
     fn cand(p: &str, size: u64, level: Level) -> Candidate {
-        Candidate { path: PathBuf::from(p), size, is_dir: false, level, reason: "why".into(), node: None, file: None }
+        Candidate { path: PathBuf::from(p), size, is_dir: false, level, reason: "why".into(), reparse: false, node: None, file: None }
     }
 
     fn group(kind: GroupKind, items: Vec<Candidate>) -> Group {
@@ -526,7 +575,7 @@ mod tests {
     }
 
     fn set(paths: &[&str], keep: usize) -> DupSet {
-        DupSet { size: 1, files: paths.iter().map(|p| DupFile { path: PathBuf::from(p), size: 1, modified: None }).collect(), keep, keep_why: String::new() }
+        DupSet { size: 1, files: paths.iter().map(|p| DupFile { path: PathBuf::from(p), size: 1, len: 1, modified: None, web_mark: false }).collect(), keep, keep_why: String::new() }
     }
 
     #[test]
@@ -548,25 +597,37 @@ mod tests {
         assert_eq!(dup_lines(&DupView::NotStarted, false), ("Run a scan first".into(), String::new(), None));
         let (top, sub, b) = dup_lines(&DupView::NotStarted, true);
         assert!(top == "Not compared yet" && sub.contains("nothing is stored or sent") && b == Some("Compare"));
-        let p = Progress { files_done: 1, files_total: 2, bytes_read: 0, sets: 1, skipped: 0 };
+        let p = Progress { files_done: 1, files_total: 2, bytes_read: 0, sets: 1, skips: Skips::default() };
         let (_, sub, b) = dup_lines(&DupView::Running(p.clone()), true);
         assert_eq!((sub.as_str(), b), (progress_text(&p).as_str(), Some("Cancel")));
         assert!(progress_text(&p).starts_with("Comparing 1 of 2 files") && progress_text(&p).ends_with("1 set so far"));
         assert_eq!(dup_lines(&DupView::Cancelled, true).2, Some("Compare"));
         assert_eq!(dup_lines(&DupView::Failed("x".into()), true).0, "x");
-        let (top, _, b) = dup_lines(&DupView::Done(group(GroupKind::Duplicates, vec![])), true);
+        let (top, _, b) = dup_lines(&DupView::Done(group(GroupKind::Duplicates, vec![]), Skips::default()), true);
         assert_eq!((top.as_str(), b), ("Nothing found", Some("Compare again")));
+        // Something was skipped: never "nothing found", and the reasons with their counts.
+        let skips = Skips { unreadable: 1, cloud: 3, ..Default::default() };
+        let (top, sub, _) = dup_lines(&DupView::Done(group(GroupKind::Duplicates, vec![]), skips), true);
+        assert!(!top.contains("Nothing found"), "{top}");
+        assert_eq!(sub, "4 not compared: 3 cloud or offline, 1 could not be read");
+        let (_, sub, _) = dup_lines(&DupView::Done(group(GroupKind::Duplicates, vec![cand("a", 1, Level::CheckFirst)]), skips), true);
+        assert!(sub.starts_with("1 item") && sub.ends_with("1 could not be read"), "{sub}");
+        // Found but protected is not "nothing found" either.
+        let g = Group { blocked: 2, ..group(GroupKind::LargeUntouched, vec![]) };
+        assert_eq!(group_lines(&g).1, "2 items found, but protected");
     }
 
     #[test]
     fn group_ticks() {
         let g = group(GroupKind::OldInstallers, vec![cand("a", 1, Level::CheckFirst), cand("b", 1, Level::CheckFirst)]);
-        let mut t = HashSet::new();
+        let mut t = HashMap::new();
         assert_eq!(group_tick(&g, &t), Tick::None, "nothing is ticked at first");
-        t.insert(PathBuf::from("a"));
+        t.insert(PathBuf::from("a"), true);
         assert_eq!(group_tick(&g, &t), Tick::Some);
-        t.insert(PathBuf::from("b"));
+        t.insert(PathBuf::from("b"), true);
         assert_eq!(group_tick(&g, &t), Tick::All);
+        t.insert(PathBuf::from("b"), false);
+        assert_eq!(group_tick(&g, &t), Tick::Some, "unticked again");
     }
 
     /// One copy always stays, also when the kept copy is ticked in another group; an item listed
@@ -576,21 +637,24 @@ mod tests {
         let large = group(GroupKind::LargeUntouched, vec![cand("k", 5, Level::CheckFirst), cand("x", 7, Level::CheckFirst)]);
         let dup = group(GroupKind::Duplicates, vec![cand("c", 5, Level::CheckFirst), cand("x", 7, Level::CheckFirst)]);
         let sets = [set(&["k", "c"], 0)];
-        let ticked: HashSet<PathBuf> = ["k", "c", "x"].into_iter().map(PathBuf::from).collect();
+        let ticked: HashMap<PathBuf, bool> = ["k", "c", "x"].into_iter().map(|p| (PathBuf::from(p), true)).collect();
         let (t, kept) = selected_targets(&[&large, &dup], &ticked, &sets);
         assert_eq!(t.iter().map(|t| t.path.to_str().unwrap()).collect::<Vec<_>>(), vec!["x", "c"]);
         assert_eq!(kept, 1);
-        let (t, _) = selected_targets(&[&large, &dup], &HashSet::new(), &sets);
+        // Without a choice of the user nothing is selected, whatever the level.
+        let all = group(GroupKind::OldInstallers, vec![cand("s", 1, Level::SafeToRemove), cand("c", 1, Level::CheckFirst), cand("y", 1, Level::YourDecision)]);
+        let (t, _) = selected_targets(&[&all], &HashMap::new(), &[]);
         assert!(t.is_empty(), "nothing ticked, nothing to remove");
+        assert_eq!(group_tick(&all, &HashMap::new()), Tick::None);
     }
 
     #[test]
     fn ticks_of_items_that_went_are_dropped() {
         let g = group(GroupKind::OldInstallers, vec![cand("a", 1, Level::CheckFirst)]);
-        let mut t: HashSet<PathBuf> = ["a", "gone"].into_iter().map(PathBuf::from).collect();
-        prune_ticked(&mut t, &[&g]);
+        let mut t: HashMap<PathBuf, bool> = ["a", "gone"].into_iter().map(|p| (PathBuf::from(p), true)).collect();
+        prune_choices(&mut t, &[&g]);
         assert_eq!(t.len(), 1);
-        prune_ticked(&mut t, &[]);
+        prune_choices(&mut t, &[]);
         assert!(t.is_empty());
     }
 
@@ -611,6 +675,37 @@ mod tests {
         assert_eq!(sets.len(), 1, "the last other copy went: the set is done");
     }
 
+    /// A deleted folder takes the copies and ticks inside it along.
+    #[test]
+    fn a_deleted_folder_takes_its_copies_along() {
+        let p = |a: &str, b: &str| PathBuf::from(a).join(b).display().to_string();
+        let (k, c, other) = (p("old", "k"), p("x", "c"), p("older", "d"));
+        let mut sets = vec![set(&[&k, &c], 0), set(&["k2", &other], 0)];
+        let mut g = group(GroupKind::Duplicates, vec![cand(&c, 1, Level::CheckFirst), cand(&other, 1, Level::CheckFirst)]);
+        forget_in_sets(&mut sets, &mut g, &[Path::new("old")].into_iter().collect());
+        assert_eq!(g.items.iter().map(|c| c.path.display().to_string()).collect::<Vec<_>>(), vec![other.clone()], "the kept copy went with its folder: its duplicate is the last one");
+        let mut ui = CandidatesUi::default();
+        ui.choices.insert(PathBuf::from(&k), true);
+        ui.choices.insert(PathBuf::from(&other), true);
+        let rep = Report { deleted: vec![Target { path: "old".into(), size: 1, is_dir: true, node: None, file: None }], ..Default::default() };
+        ui.after_delete(&rep);
+        assert_eq!(ui.choices.keys().collect::<Vec<_>>(), vec![&PathBuf::from(&other)]);
+    }
+
+    /// Only a finished scan gives candidates; a stopped one says so (the scanner publishes its
+    /// partial tree with `cancelled`).
+    #[test]
+    fn only_a_complete_scan_gives_candidates() {
+        let p = |running, cancelled, finished| ScanProgress { running, cancelled, finished, ..Default::default() };
+        assert_eq!(scan_gate(true, &p(false, false, true)), ScanGate::Complete);
+        assert_eq!(scan_gate(true, &p(false, true, false)), ScanGate::Stopped);
+        assert_eq!(scan_gate(true, &p(false, false, false)), ScanGate::Stopped, "a tree without a finished scan is not trusted");
+        assert_eq!(scan_gate(true, &p(true, false, false)), ScanGate::Running, "partial results of a running scan");
+        assert_eq!(scan_gate(false, &p(false, false, false)), ScanGate::NoScan);
+        assert!(gate_text(ScanGate::Stopped).unwrap().contains("stopped") && gate_text(ScanGate::Stopped).unwrap().contains("complete scan"));
+        assert_eq!(gate_text(ScanGate::Complete), None);
+    }
+
     #[test]
     fn footer_words() {
         assert!(footer_text(0, 0).starts_with("Nothing is ticked"));
@@ -629,7 +724,7 @@ mod tests {
             assert!(t0.elapsed() < Duration::from_secs(30), "the run never finished");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(matches!(run.view(), DupView::Done(ref g) if g.items.is_empty()), "{:?}", run.view());
+        assert!(matches!(run.view(), DupView::Done(ref g, _) if g.items.is_empty()), "{:?}", run.view());
         assert_eq!(run.gen, Some(1));
         run.reset();
         assert_eq!((run.view(), run.gen), (DupView::NotStarted, None));

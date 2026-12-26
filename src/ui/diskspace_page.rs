@@ -122,7 +122,7 @@ impl App {
         // Folder map and details, or the Clean up view.
         let main = Rect::from_min_max(pos2(area.left(), y), area.max);
         if self.pro.disk_mode == super::disk_cleanup::DiskMode::Candidates {
-            if self.candidates_page(ui, main, fd, tree.as_ref(), progress.running) && !progress.running {
+            if self.candidates_page(ui, main, fd, tree.as_ref(), &progress) && !progress.running {
                 start_scan = Some(self.pro.disk_root.clone());
             }
         } else if self.pro.disk_mode == super::disk_cleanup::DiskMode::Cleanup {

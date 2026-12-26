@@ -265,7 +265,7 @@ fn permanent_delete_in_temp() {
     assert!(linked, "junctions need no privilege");
     let log = base.join("deletions.log");
     let missing = base.join("missing");
-    let rep = run_with_log(vec![target(&victim, 100, true), target(&lone, 7, false), target(&missing, 5, false)], Mode::Permanent, Some(&log), None);
+    let rep = run_with_log(vec![target(&victim, 100, true), target(&lone, 7, false), target(&missing, 5, false)], Mode::Permanent, Some(&log), None, &|_| None);
     assert_eq!(rep.deleted.len(), 2);
     assert_eq!(rep.freed, 107);
     assert_eq!(rep.skipped.len(), 1);
@@ -331,7 +331,7 @@ fn run_rechecks_rules_before_deleting() {
         r.sys.unix.mounts.push(norm_path(&std::fs::canonicalize(&guarded).unwrap()));
         r
     };
-    let rep = run_with_log(vec![target(&guarded, 1, true), target(&plain, 1, false)], Mode::Permanent, None, Some(&r));
+    let rep = run_with_log(vec![target(&guarded, 1, true), target(&plain, 1, false)], Mode::Permanent, None, Some(&r), &|_| None);
     assert_eq!(rep.deleted.len(), 1);
     assert_eq!(rep.skipped.len(), 1);
     assert!(rep.skipped[0].1.starts_with("blocked"), "{:?}", rep.skipped);
@@ -349,7 +349,7 @@ fn run_refuses_an_item_whose_type_changed_since_the_scan() {
     std::fs::create_dir_all(base.join("stuff").join("inner")).unwrap();
     std::fs::write(base.join("stuff").join("inner").join("x"), b"x").unwrap();
     std::fs::write(base.join("file"), b"f").unwrap();
-    let rep = run_with_log(vec![target(&base.join("stuff"), 1, false), target(&base.join("file"), 1, true)], Mode::Permanent, None, None);
+    let rep = run_with_log(vec![target(&base.join("stuff"), 1, false), target(&base.join("file"), 1, true)], Mode::Permanent, None, None, &|_| None);
     assert!(rep.deleted.is_empty(), "{:?}", rep.deleted);
     assert_eq!(rep.skipped.len(), 2);
     assert!(rep.skipped.iter().all(|(_, why)| why.contains("changed since the scan")), "{:?}", rep.skipped);
@@ -448,7 +448,7 @@ fn assess_marks_blocked_and_allowed() {
 fn recycle_delete_in_temp() {
     let f = std::env::temp_dir().join(format!("tmop-recycle-{}.txt", std::process::id()));
     std::fs::write(&f, b"x").unwrap();
-    let rep = run_with_log(vec![target(&f, 1, false)], Mode::Recycle, None, None);
+    let rep = run_with_log(vec![target(&f, 1, false)], Mode::Recycle, None, None, &|_| None);
     assert_eq!(rep.deleted.len(), 1, "{:?}", rep.skipped);
     assert!(!f.exists());
 }
@@ -521,4 +521,34 @@ fn run_deletes_nothing_while_delete_is_off() {
     let _ = std::fs::remove_file(&f);
     assert!(rep.deleted.is_empty());
     assert_eq!(rep.skipped.len(), 1);
+}
+
+/// The strict check (Candidates view) blocks an item whose bin may not keep it; the normal one
+/// leaves it to the dialog's warning. No reason advises a permanent delete.
+#[test]
+fn strict_recycle_blocks_an_unknown_bin_limit() {
+    let items = || vec![Assessed { target: target(Path::new("a"), 1, false), verdict: Verdict::Allowed }, Assessed { target: target(Path::new("b"), 1, false), verdict: Verdict::Warn(vec![]) }];
+    let mut check = |p: &Path| (None, p != Path::new("a"));
+    let mut v = items();
+    assert_eq!(block_untrashable_with(&mut v, &mut check, true), (1, true), "what is left is kept by its bin");
+    assert!(matches!(&v[0].verdict, Verdict::Blocked(w) if w.contains("size limit") && !w.contains("use permanent")));
+    assert!(matches!(v[1].verdict, Verdict::Warn(_)));
+    let mut v = items();
+    assert_eq!(block_untrashable_with(&mut v, &mut check, false), (0, false));
+}
+
+/// The question right before each item keeps the item and gives the reason.
+#[test]
+fn run_asks_right_before_each_item() {
+    let d = std::env::temp_dir().join(format!("tmop-runcheck-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let (a, b) = (d.join("a"), d.join("b"));
+    std::fs::write(&a, b"x").unwrap();
+    std::fs::write(&b, b"x").unwrap();
+    let skip = |t: &Target| (t.path == a).then(|| "kept copy is gone".to_string());
+    let rep = run_with_log(vec![target(&a, 1, false), target(&b, 1, false)], Mode::Permanent, None, None, &skip);
+    assert!(a.exists() && !b.exists());
+    assert_eq!((rep.deleted.len(), rep.skipped[0].1.as_str()), (1, "kept copy is gone"));
+    let _ = std::fs::remove_dir_all(&d);
 }
