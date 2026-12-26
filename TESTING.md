@@ -429,6 +429,10 @@ take the settings path, and their tests use a folder of their own under the temp
     read from the shapes drawn, not asked for by the pages, so it holds for a new page too.
   - Rule 108: at 100 % nothing is added to the frame, and dialogs, menus and tooltips keep their
     glass (`Palette::window_fill`); below 100 % that fill is opaque.
+  - `tests/see_through_frame.rs` runs the real `App::ui` without a window, with private folders,
+    at 30 %, 100 % and 30 % again: the ground is the first shape of the frame with the header,
+    rail and status bar in it, at 100 % the frame starts with what follows it otherwise, and an
+    open dialog is opaque only below 100 %.
 - `shot::check_background`: the alpha of the background pixel the smoke runs check, within 2.
 
 The CI smoke runs then start the program: with defaults (background pixel alpha 255), with
