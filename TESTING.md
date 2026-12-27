@@ -15,7 +15,8 @@
   `src/ui/drivers_page.rs`, `src/ui/diskspace_page.rs`). Nothing is shown on screen.
 - **The measurement of a model** for the assistant is no test: a person runs it by hand against a local model. Its
   counting and its cases are tested in `tests/assistant_eval.rs`; see
-  [Measuring a model for the assistant](#measuring-a-model-for-the-assistant).
+  [Measuring a model for the assistant](#measuring-a-model-for-the-assistant). What three local models
+  reached is in [docs/assistant-measurement.md](docs/assistant-measurement.md).
 - **Live tests.** They use the real machine: the real file system, processes, services, a Docker
   engine. The Docker suites are in `tests/docker_*.rs` (shared helpers in `tests/common/`); they
   connect the way TMOP does, run only with `TMOP_DOCKER_TESTS=1` (see
