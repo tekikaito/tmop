@@ -1216,12 +1216,17 @@ rules are written out at the top of `src/assistant/mod.rs`.
     steps and what was not measured may have none.
   - *A number without a unit* ("1912 bad blocks", "Disk 2", "0x7B", a date) has to be anywhere in the entry, names
     and data of the record too, so a name can be repeated. A next step that names no finding, and what was not measured, may
-    have any number that was sent for some finding. Not looked at: digits that are part of a word
-    ("x64", "USB3", "f1", so also a wrong "KB5031234"), ordinals ("13th"), "32-bit" and "64-bit", the marks of a list ("1) ... 2) ..."), and numbers in
-    words ("one", "two problems").
+    have any number that was sent for some finding. A file named "Film 40" so allows "40 bad blocks" for that item, but never "40 GB". Not looked at: digits that touch
+    capital letters or only one or two small ones ("x64", "USB3", "f1", so also a wrong "KB5031234"), ordinals ("13th"), "win32", "32-bit" and "64-bit", the marks of a list ("1) ... 2) ..."), and numbers in
+    words ("one", "two problems"). Looked at: digits that touch three or more small letters, or a "_" ("912blocks", "disk_912_errors").
+  - *A number that something beside it changes* is not the one that was sent: "14 thousand errors", "14 K", "14bn", "14e3", "-14", "twice 14",
+    unless it was sent like that ("Movie 4K", "code -7").
+  - *A day beside the name of a month* has to be a day that was sent. "Disk 1 may be failing" is no date: after a
+    number "May" is a month only with a capital letter and a year behind or a word like "on" or "since" before; "march" and short forms need the
+    capital letter.
   - *The one count a model may make*: a statement may say how many findings it names, as TMOP can check that. The number, in digits, has to stand
     directly before "problem(s)", "issue(s)" or "finding(s)" and be the number of different findings named. Not "2 current
-    problems", "2 errors", "2 of 5 problems" or "2 problems a day", and not in an explanation, a next step or what was not measured.
+    problems", "2 errors", "2 of 5 problems", "2 problems a day", nor what says how many there are in all ("only 2 problems", "at least 2 problems", "all 2 findings"), and not in an explanation, a next step or what was not measured.
   - *What TMOP sent* is read from the entry exactly as it was in the document (`SentFinding::entry`,
     `SentCandidate::entry`), so what was left out for size or privacy does not count. Figures of a finding are those of
     `text` outside curly quotes, "once" and "twice" too. TMOP writes every name in such quotes and none can
@@ -1231,7 +1236,7 @@ rules are written out at the top of `src/assistant/mod.rs`.
     N months"). Its name, its path and other reasons give none.
   - *The same figure*: the same number and the same unit. "1,912" is "1912", "2.20" is "2.2" and "14.0" is "14". "1,4"
     and any number with exactly three decimals never match: "14.000" is fourteen thousand for many. "%" is "percent",
-    "15 months" is "15 mo" ("15 Mo" is not, a megabyte in French), "24 min" is "24 minutes". Only times, per cent, bytes, KB, MB, GB, TB (as written: "Gb" is not
+    "15 months" is "15 mo" ("15 Mo" is not, a megabyte in French), "24 min" is "24 minutes". Only times, per cent, bytes ("B" too), KB, MB, GB, TB (as written: "Gb" is not
     "GB") and lengths of time are compared. Nothing is converted or rounded: "480 days" is not "16 months".
   - *What is checked is what is shown.* A text is read as it is, and once more with anything like an HTML tag taken for a
     space. Both have to pass, so "<about 40 GB>" is found and so is "40 <b>GB</b>". Characters written as numbers
@@ -1240,13 +1245,14 @@ rules are written out at the top of `src/assistant/mod.rs`.
   - *In doubt it is not the same*: "14x", "14 ×", number words ("fourteen times"), a range ("3 up to 14 times"), a
     rate ("14 times a day"), a word that compares after it ("14 days longer", "14 times its size"), two parts ("1 h 20 min"), a sign or
     another number beside it. "N times" passes only before a few plain words ("and", "on", "with"), and not in a
-    sentence with a word of time ("in the last hour", "nightly", "today").
+    text with a word of time anywhere ("in the last hour", "nightly", "Monday", "each", "at start"; but "failed to start 14 times" passes).
   - *Known limits, kept though wrong*: what is said about the figure is not checked. "Windows crashed 14 times"
-    passes when the statement names a finding about an app that crashed 14 times, and so does "less than 14 times". A
+    passes when the statement names a finding about an app that crashed 14 times, and so does "less than 14 times", "It grew 14 times", "93 % chance of failure" when 93 % is
+    the wear, and "It grew 2.2 GB in 16 months" when these are the size and the age. "There are 2 problems in total" passes too. A
     statement that names two findings can swap their figures: one is 14 times, the other 3 times, and the text says it the other way
     round. A sentence of TMOP with two figures can be mixed up too: of a drive with 4 % spare and a limit of 10 %, "10 % spare left"
     passes. A plain number can be any of the entry: "124 bad blocks" when 124 is a code in it.
-  - *Known to be dropped though correct*: "one 3 times", "14 times the same error", "14 times in the last week", "over two
+  - *Known to be dropped though correct*: "one 3 times", "14 times the same error", "14 times in the last week", "14 times" beside a name with a word of time in it ("Daily Backup"), "over two
     years", "2 TB" in the name of a drive, "three times"
     for "3 times", as a figure in words is not matched, and "2 current problems" for two findings.
   - Invisible characters, full-width digits, Markdown marks and punctuation between number and unit do not

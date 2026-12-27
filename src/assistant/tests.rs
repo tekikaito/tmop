@@ -1345,12 +1345,12 @@ fn a_plain_number_has_to_be_one_that_was_sent() {
     let of = |n: &str| p.sent.iter().find(|s| s.entry.to_string().contains(n)).unwrap().id.clone();
     let (first, second) = (of("KB5031234"), of("Disk 7"));
     let good = [
-        "It has 1912 bad blocks.", "It has _1912_ bad blocks, see crash_44.", "It has 1,912 bad blocks.", "Disk 2 is failing.", "Look at KB5031234.", "The code is 0x0000007b.", "The first of the two drives.", "An x64 program with USB3 and f1.", "A 64-bit program, the 3rd one.", "1) Look. 2) Wait.", "Two things: 1) a disk (code 1912), and 2) nothing.",
+        "It has 1912 bad blocks.", "It has _1912_ bad blocks, see crash_1912.", "It has 1,912 bad blocks.", "Disk 2 may be failing.", "Disk 2 is failing.", "Look at KB5031234.", "The code is 0x0000007b.", "The first of the two drives.", "An x64 program with USB3 and f1.", "A 64-bit program, the 3rd one.", "1) Look. 2) Wait.", "Two things: 1) a disk (code 1912), and 2) nothing.",
     ];
     for t in good {
         assert_eq!(kept_of(&p.sent, &[(t, &[&first])]).1, 0, "{t}");
     }
-    let bad = ["It has 912 bad blocks.", "It has 191 bad blocks.", "It has _912_ bad blocks.", "It has 9\u{20E3} bad blocks.", "15. times it failed.", "It has 40 {GB}.", "It has 1.912 bad blocks.", "Disk 7 is failing.", "It has 3 problems.", "On 2024-02-03 it failed.", "It failed on 3 February.", "1) Look at 5. 3) Wait.", "It is an error (code 1), and (code 3)."];
+    let bad = ["It has 912 bad blocks.", "It has 191 bad blocks.", "It has 1912 thousand bad blocks.", "It has -1912 bad blocks.", "It has 912blocks.", "It has _912_ bad blocks.", "It has 9\u{20E3} bad blocks.", "15. times it failed.", "It has 40 {GB}.", "It has 1.912 bad blocks.", "Disk 7 is failing.", "It has 3 problems.", "On 2024-02-03 it failed.", "It failed on 3 February.", "1) Look at 5. 3) Wait.", "It is an error (code 1), and (code 3)."];
     for t in bad {
         let d = answer::diagnosis(&json!({"statements": [{"text": t, "finding_ids": [first], "confidence": "low"}], "next_steps": [{"text": t, "finding_ids": [first]}, {"text": t, "finding_ids": []}], "not_measured": []}).to_string(), &p.sent, &Cancel::new()).unwrap();
         assert_eq!((d.with_other_number, d.statements_dropped), (Unsents { figure: 0, number: 1 }, 1), "{t}");
@@ -1409,6 +1409,10 @@ fn the_words_for_size_and_age_are_those_of_the_pages() {
             assert_eq!([said("It has 2.2 GB."), said(&format!("Not changed for {}.", age_text(days))), said("It has 2.4 GB."), said("It has 2.2 Gb."), said("It has 2 GB."), said("It has 2.2 MB.")], [0, 0, 1, 1, 1, 1]);
         }
     }
+    // A size below 1 KB is written in bytes.
+    let p = request::explain(&c(Privacy::Names), &endpoint(OutputMode::Schema), &Limits::default()).unwrap();
+    let small = |t: &str| answer::explained(&json!({"summary": "", "items": [{"candidate_id": "c2", "explanation": t, "suggest": "check"}]}).to_string(), &p.sent, &Cancel::new()).unwrap().explanations_dropped.figure;
+    assert_eq!([small("It has 5 B."), small("It has 5 bytes."), small("It has 6 B.")], [0, 0, 1]);
     // No reading, no words.
     let p = request::explain(&c(Privacy::Names), &endpoint(OutputMode::Schema), &Limits::default()).unwrap();
     assert_eq!((&p.sent[1].entry["size"], p.sent[1].entry.get("unchanged_for")), (&json!("5 B"), None));
