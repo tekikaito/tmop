@@ -4,20 +4,12 @@ on:
 permissions:
   contents: read
 jobs:
-  faults:
-    name: Faults (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+  diag:
+    name: Diag
+    runs-on: windows-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - run: curl --version | head -1; openssl version; which -a curl openssl
-      - run: cargo test --locked --lib -- assistant::net
-        env:
-          TMOP_TEST_REQUIRE_CURL: '1'
-          TMOP_TEST_REQUIRE_OPENSSL: '1'
-      - run: node .github/faults/run.js
+      - run: '& "C:\Program Files\Git\usr\bin\openssl.exe" version; [Environment]::OSVersion.Version'
+      - run: cargo test --locked --lib -- --nocapture --test-threads 1 only_a_right

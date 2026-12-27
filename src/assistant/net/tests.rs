@@ -1050,7 +1050,7 @@ subjectAltName = DNS:example.test,IP:127.0.0.2
                 .current_dir(dir)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
+                .stderr(Stdio::inherit())
                 .spawn()
                 .unwrap();
             let output = Arc::new(Mutex::new(Vec::new()));

@@ -58,8 +58,10 @@ unsafe extern "system" fn callback(_handle: *mut c_void, context: usize, status:
         WINHTTP_CALLBACK_STATUS_READ_COMPLETE => Event::Read(len as usize),
         // SAFETY: for this status `info` points to a WINHTTP_ASYNC_RESULT.
         WINHTTP_CALLBACK_STATUS_REQUEST_ERROR => Event::Failed(unsafe { info.cast::<WINHTTP_ASYNC_RESULT>().as_ref() }.map_or(0, |r| r.dwError)),
-        _ => return,
+        WINHTTP_CALLBACK_STATUS_SECURE_FAILURE => { eprintln!("DIAG secure failure {:#x}", unsafe { *info.cast::<u32>() }); return }
+        s => { eprintln!("DIAG status {s:#x}"); return }
     };
+    eprintln!("DIAG event {event:?}");
     // SAFETY: the callback's reference is given back only above. Nobody listens any more after a
     // cancel, and then the event is dropped.
     let _ = unsafe { &*shared }.events.send(event);
