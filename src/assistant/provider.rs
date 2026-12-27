@@ -11,6 +11,9 @@ use std::fmt;
 
 /// What stands in place of a key wherever one could be seen.
 pub const MASK: &str = "(hidden)";
+/// The name TMOP gives itself. A header like the others, so the preview shows it. Some services refuse a
+/// request without one.
+pub const USER_AGENT: &str = concat!("TMOP/", env!("CARGO_PKG_VERSION"));
 /// The largest response that is read.
 pub const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 /// The most characters of a server's own error message that are kept.
@@ -335,6 +338,8 @@ pub fn retry_after(value: &str) -> Option<u64> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetError {
     Cancelled,
+    /// The address, the method or a header is written in a way that is not sent; nothing was tried.
+    NotSent,
     /// No connection (nothing listens there, the name is not known, the certificate is refused).
     NoConnection,
     TimedOut,
@@ -342,16 +347,23 @@ pub enum NetError {
     TooLarge,
     /// The connection ended before the response did.
     Interrupted,
+    /// What came back is not HTTP.
+    NotHttp,
+    /// On Linux and macOS the program `curl` does the request, and it is missing or too old.
+    NoCurl,
 }
 
 impl fmt::Display for NetError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(match self {
             NetError::Cancelled => "Cancelled",
+            NetError::NotSent => "TMOP did not send this request, as it does not accept how its address or a header is written",
             NetError::NoConnection => "No connection to the model's address",
             NetError::TimedOut => "The model did not answer in time",
             NetError::TooLarge => TOO_LARGE,
             NetError::Interrupted => "The connection ended before the answer was complete",
+            NetError::NotHttp => "What is at the model's address does not answer in HTTP",
+            NetError::NoCurl => "TMOP needs the program curl (7.63 or newer) to ask a model, and could not use it",
         })
     }
 }

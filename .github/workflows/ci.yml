@@ -54,6 +54,7 @@ jobs:
         env:
           TMP: ${{ runner.temp }}\tmop-tmp
           TEMP: ${{ runner.temp }}\tmop-tmp
+          TMOP_TEST_REQUIRE_OPENSSL: '1'
           TMOP_TEST_REQUIRE_WINDOWS_SERVICE: '1'
           TMOP_TEST_REQUIRE_RESTART_MANAGER: '1'
           TMOP_TEST_REPORT: ${{ runner.temp }}/test-report.txt
@@ -287,6 +288,8 @@ jobs:
           TMOP_DOCKER_TESTS: '1'
           TMOP_TEST_REQUIRE_DOCKER: '1'
           TMOP_TEST_REQUIRE_X11: '1'
+          TMOP_TEST_REQUIRE_CURL: '1'
+          TMOP_TEST_REQUIRE_OPENSSL: '1'
           TMOP_TEST_REQUIRE_SHM: '1'
           TMOP_TEST_REQUIRE_BLOCK_ROOT: '1'
           TMOP_TEST_REQUIRE_SYSTEMD: '1'
@@ -357,6 +360,8 @@ jobs:
       # The Docker suites run in the x86_64 job only.
       - name: Test
         env:
+          TMOP_TEST_REQUIRE_CURL: '1'
+          TMOP_TEST_REQUIRE_OPENSSL: '1'
           TMOP_TEST_REQUIRE_SHM: '1'
           TMOP_TEST_REQUIRE_BLOCK_ROOT: '1'
           TMOP_TEST_REQUIRE_SYSTEMD: '1'
@@ -389,6 +394,8 @@ jobs:
       # The runner has no Docker engine; the docker_* suites run in the Linux job.
       - name: Test (aarch64)
         env:
+          TMOP_TEST_REQUIRE_CURL: '1'
+          TMOP_TEST_REQUIRE_OPENSSL: '1'
           TMOP_TEST_REQUIRE_LAUNCHD: '1'
           TMOP_TEST_REPORT: ${{ runner.temp }}/test-report.txt
         run: cargo test --locked --target aarch64-apple-darwin --lib --bins
