@@ -1286,6 +1286,24 @@ fn a_figure_tmop_sent_for_the_finding_may_be_repeated() {
     assert_eq!((d.next_steps.len(), d.model_says_not_measured.len(), d.others_dropped), (1, 0, 2));
 }
 
+/// Three right sentences about a CPU that a power plan held at 60 %, and what must not come with them.
+#[test]
+fn a_limit_that_was_sent_may_be_said_with_a_to() {
+    let text = "The CPU ran below its base clock while it was busy once: the power plan allows at most 60 % and the clock stayed there, at 50 % on average for 6 minutes";
+    let sent = [SentFinding { id: "f1".into(), now: false, index: 0, entry: json!({"text": {"pc_text": text}}).into() }];
+    let f1: &[&str] = &["f1"];
+    let good = [
+        "The CPU ran below its base clock while busy on battery due to a power plan limiting it to 60%.",
+        "The CPU ran below its base clock while it was busy on battery, likely due to the power plan limiting the CPU to 60 %",
+        "The CPU was busy on a power plan which limits the CPU's clock speed to 60% of its base clock.",
+        // Known limit: the figure is right, what is said of it is not looked at.
+        "The load rose to 60 %.",
+    ];
+    assert_eq!(kept_of(&sent, &good.map(|t| (t, f1))), (good.map(String::from).to_vec(), 0));
+    let bad = ["The power plan limits it to 80 %.", "The power plan limits it to 60 \u{B0}C.", "The clock went from 50 % to 60 %.", "The clock was at 50 to 60 %.", "It is limited to 60 % per hour.", "It is limited to sixty percent."];
+    assert_eq!(kept_of(&sent, &bad.map(|t| (t, f1))), (vec![], bad.len()));
+}
+
 /// A long text is left out of a short entry; then only the count is known.
 #[test]
 fn a_figure_that_was_left_out_for_size_was_not_sent() {

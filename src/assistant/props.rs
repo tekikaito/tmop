@@ -8,8 +8,10 @@
 //!   has a hidden character in it, or an amount that TMOP did not send for the entry the text is about.
 //! - A figure of another finding, or one that is only in a name of the PC, does not survive; the order of the ids
 //!   does not matter, and no text makes the check panic.
+//! - A figure that was sent is kept after any of the words that may stand before one ("to", "at", "under"), one that was
+//!   not sent is dropped there, and so is a range of two that were sent.
 
-use super::amount::{amounts, has_amount, Figure, TIMES};
+use super::amount::{amounts, has_amount, Figure, BEFORE_A_FIGURE, TIMES};
 use super::answer::{self, Basis, ModelWords, NextStep, Suggestion};
 use super::openai::OpenAiChat;
 use super::provider::*;
@@ -260,6 +262,38 @@ proptest! {
         for n in [count, other] {
             let d = answer::diagnosis(&json!({"statements": [{"text": format!("{before} {n} times"), "finding_ids": ["f1"], "confidence": "low"}], "next_steps": [], "not_measured": []}).to_string(), &p.sent, &Cancel::new()).unwrap();
             prop_assert_eq!(d.statements.len() == 1, n == count);
+        }
+    }
+
+    /// A word like "to" or "at" before a figure neither hides nor excuses it, and "50 % to 60 %" is no figure of either.
+    #[test]
+    fn a_figure_is_compared_after_any_word_before_it(
+        parts in prop::collection::vec((prop::sample::select(BEFORE_A_FIGURE), 0usize..3, any::<bool>()), 1..5),
+        sent in prop::array::uniform3(1u32..100),
+        other in 1u32..100,
+        turn in any::<prop::sample::Index>(),
+        up in prop::sample::select(vec!["", "up ", "down ", "and up "]),
+    ) {
+        let units = ["%", "min", "GB"];
+        let own = format!("It allows at most {} % and ran for {} min with {} GB", sent[0], sent[1], sent[2]);
+        let finding = SentFinding { id: "f1".into(), now: false, index: 0, entry: json!({"text": {"pc_text": own}}).into() };
+        let keeps = |text: &str| answer::diagnosis(&json!({"statements": [{"text": text, "finding_ids": ["f1"], "confidence": "low"}], "next_steps": [], "not_measured": []}).to_string(), std::slice::from_ref(&finding), &Cancel::new()).unwrap().statements.len() == 1;
+        let write = |changed: Option<usize>| parts.iter().enumerate().map(|(i, (word, k, glued))| {
+            let n = if changed == Some(i) { other } else { sent[*k] };
+            format!("The clock was held {word} {n}{}{} of it", if *glued { "" } else { " " }, units[*k])
+        }).collect::<Vec<_>>().join(". ");
+        let text = write(None);
+        prop_assert!(keeps(&text), "{:?} {:?}", text, own);
+        let at = turn.index(parts.len());
+        let changed = write(Some(at));
+        prop_assert_eq!(keeps(&changed), other == sent[parts[at].1], "{:?} {:?}", changed, own);
+        // A range, both ends of which were sent.
+        let (_, k, _) = parts[at];
+        for from in ["", "from "] {
+            for first in [format!("{}", sent[k]), format!("{} {}", sent[k], units[k])] {
+                let range = format!("The clock was held {from}{first} {up}to {} {}", sent[k], units[k]);
+                prop_assert!(!keeps(&range), "{:?} {:?}", range, own);
+            }
         }
     }
 

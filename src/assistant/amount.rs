@@ -397,7 +397,9 @@ const PROBLEMS: &[&str] = &["problem", "problems", "issue", "issues", "finding",
 /// Words between two numbers that make one figure of both ("10 to 14 times").
 const JOINS: &[&str] = &["to", "and", "or", "by", "through", "until", "plus", "x", "times"];
 /// Words before a number that change it.
-const SIGNS: &[&str] = &["minus", "negative", "point", "dot", "comma", "to", "once", "twice", "thrice", "double", "triple"];
+const SIGNS: &[&str] = &["minus", "negative", "point", "dot", "comma", "once", "twice", "thrice", "double", "triple"];
+/// Words that may stand between a number and the "to" of its range ("50 % and up to 60 %").
+const BEFORE_TO: &[&str] = &["up", "down", "close", "all", "the", "way", "right", "even", "and", "or", "then"];
 const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 
 /// "1,912" and "1912", "1.0" and "1" are the same number. `None` when it is not clear which one it is:
@@ -458,6 +460,29 @@ impl Parts {
         self.all[i].kind == Kind::Number || NUMBER_WORDS.contains(&self.lower[i].as_str())
     }
 
+    /// Whether the word at `to` is the "to" of a range: a number stands before it, with or without its unit, or
+    /// somewhere behind a "from" ("50 % to", "50 up to", "from 50 % of its base clock to"). Without one the number
+    /// after it is a figure like any other ("limited to 60 %").
+    fn ends_range(&self, to: usize) -> bool {
+        if self.lower[to] != "to" {
+            return false;
+        }
+        let number = |k: usize| self.is_number(k) || is_date(&self.all[k]);
+        let near = (0..to).rev().find(|k| number(*k) || self.all[*k].kind != Kind::Other && !BEFORE_TO.contains(&self.lower[*k].as_str()));
+        if near.is_some_and(|k| number(k) || k > 0 && self.with_unit(k - 1)) {
+            return true;
+        }
+        let sentence = (0..to).rev().take_while(|k| !matches!(self.all[*k].text.as_str(), "." | "!" | "?" | ";"));
+        let mut numbers = false;
+        for k in sentence {
+            numbers |= number(k);
+            if numbers && self.lower[k] == "from" {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Whether nothing before the number at `i` could make another one of it.
     fn clear_before(&self, i: usize) -> bool {
         let (s, all, lower) = (&self.s, &self.all, &self.lower);
@@ -482,7 +507,7 @@ impl Parts {
             let joined = JOINS.contains(&lower[p].as_str()) && p.checked_sub(1).is_some_and(|q| self.is_number(q));
             // "1 h 20 min"
             let second = p > 0 && self.with_unit(p - 1) && spaces(all[p].end, n.start);
-            if self.is_number(p) || joined || second || SIGNS.contains(&lower[p].as_str()) {
+            if self.is_number(p) || joined || second || self.ends_range(p) || SIGNS.contains(&lower[p].as_str()) {
                 return false;
             }
         }
@@ -503,7 +528,9 @@ impl Parts {
         let same_part = self.at(i + 2).is_some_and(|a| self.s[noun.end..a.start].iter().all(markup));
         let more = same_part && (matches!(next, "a" | "an" | "per" | "each" | "every" | "out" | "more" | "other" | "further" | "only" | "x" | "times" | "hourly" | "daily" | "nightly" | "weekly" | "monthly" | "yearly") || self.is_number(i + 2) || next == "of" && i + 3 < self.all.len() && self.is_number(i + 3));
         let sign = self.s[noun.end..].iter().find(|c| !markup(c)).is_some_and(|c| matches!(c, '/' | '+' | '\u{D7}' | '\u{B1}' | '^' | '='));
-        direct && !part && !more && !sign && self.clear_before(i)
+        // "up to 2 problems" does not say how many there are.
+        let limit = i > 0 && self.lower[i - 1] == "to";
+        direct && !part && !more && !sign && !limit && self.clear_before(i)
     }
 
     /// The figure that the number at `i` makes with the unit after it; `None` when anything around it could
@@ -534,7 +561,8 @@ impl Parts {
         if glued || next.is_some_and(|c| matches!(c, '/' | '^' | '+' | '\u{B1}' | '\u{D7}' | '(' | '[')) {
             return None;
         }
-        if unit == TIMES && (self.timed || i > 0 && lower[i - 1] == "by") {
+        // "by 14 times" and "it rose to 14 times" can be a factor.
+        if unit == TIMES && (self.timed || i > 0 && matches!(lower[i - 1].as_str(), "by" | "to")) {
             return None;
         }
         if let Some(a) = all.get(i + 2) {
@@ -812,6 +840,10 @@ pub fn check(text: &str, figures: &[&Sent], numbers: &[&Sent], cited: Option<usi
     Ok(())
 }
 
+/// Words that may stand before a figure without changing it, for the tests.
+#[cfg(test)]
+pub const BEFORE_A_FIGURE: &[&str] = &["to", "up to", "down to", "close to", "at", "by", "of", "under", "over", "about", "around", "nearly", "almost", "below", "above", "only", "at most", "at least", "than", "with", "near", "within", "from", "until", "through", "for", "in", "on", "and", "or"];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -910,6 +942,77 @@ mod tests {
         }
         assert_eq!(amounts("1 h 20 min"), [None, None]);
         assert_eq!(amounts("1 h 20 min 5 s"), [None, None, None]);
+    }
+
+    /// The figures and numbers of a finding about a CPU held at 60 %, and more that a text could mix up.
+    fn held() -> Sent {
+        let mut sent = Sent::of(amounts("at most 60 %; 50 % on average; 6 min; 14 times; 2.2 GB; 4 GB").into_iter().flatten().collect());
+        sent.add("60, 50, 6, 14, 2.2, 4");
+        sent
+    }
+
+    /// "to" before a figure is the end of a range only after another number.
+    #[test]
+    fn a_figure_after_to_is_compared_like_any_other() {
+        let held = held();
+        let wrong: Vec<&str> = [
+            "a power plan limiting it to 60%", "the power plan limiting the CPU to 60 %", "which limits the CPU's clock speed to 60% of its base clock", "Limited to 60 percent.", "limited to **60** %", "limited to: 60 %", "limited to (60 %)", "To 60 %",
+            "limited to up to 60 %", "up to 60 %", "down to 60 %", "close to 60 %", "due to 60 %", "equal to 60 %", "compared to 60 %", "it grew to 2.2 GB", "limited to 60 % for 6 min", "It ran for 6 min. Then it was limited to 60 %", "at 50 % it was limited to 60 %",
+            "It was held for 6 min and limited to 60 %", "from the power plan, which limits it to 60 %", "from 6 min on. It is limited to 60 %", "<b>limited</b> to 60 %",
+            // The meaning is not checked, and none of these is right.
+            "it rose to 60 %", "to 60 % from 50 %", "50 % of its base clock to 60 %",
+        ].into_iter().filter(|t| check(t, &[&held], &[&held], None) != Ok(())).collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert_eq!(amounts("limited to 80 %"), [Some(Figure::new(80, "%"))]);
+        assert_eq!(amounts("50 % to 60 %"), [Some(Figure::new(50, "%")), None]);
+    }
+
+    /// Both ends of these ranges were sent, so only the reading of the range drops them.
+    #[test]
+    fn a_range_is_no_figure_though_both_ends_were_sent() {
+        let held = held();
+        let wrong: Vec<&str> = [
+            "50 to 60 %", "50 % to 60 %", "50% to 60%", "50 percent to 60 percent", "from 50 to 60 %", "from 50 % to 60 %", "50-60 %", "50 %-60 %", "50 \u{2013} 60 %", "**50** % to **60** %", "50 % (to 60 %)", "50 %, to 60 %", "50 % \u{2026} to 60 %", "50 <b>to</b> 60 %", "50 % <b>to</b> 60 %",
+            "2.2 GB to 4 GB", "2.2 to 4 GB", "14 % to 60 %", "50 up to 60 %", "50 % up to 60 %", "60 % down to 50 %", "50 % and up to 60 %", "50 % or even up to 60 %", "50 % all the way up to 60 %", "6 to 14 times", "6 up to 14 times", "fifty to 60 %", "zero to 60 %", "fifty percent to 60 %",
+            "rose from 50 % of its base clock to 60 %", "from 50 % on average to 60 %", "from 50 on average to 60 %", "from 2.2 GB used to 4 GB used", "from 50 % from the first hour to 60 %", "from fifty on average to 60 %", "limited to 50 to 60 %", "limited to 50 % to 60 %", "limited to 50-60 %", "limited to 50 or 60 %", "on 2025-12-25 to 60 %",
+        ].into_iter().filter(|t| check(t, &[&held], &[&held], None) != Err(Unsent::Figure)).collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// What was dropped before a figure after "to" was compared, and has to stay so.
+    #[test]
+    fn nothing_else_passes_with_a_to_before_it() {
+        let held = held();
+        let wrong: Vec<&str> = [
+            // Not sent.
+            "limited to 80 %", "up to 80 %", "close to 80 %", "down to 80 %", "due to 80 %", "rose to 80 %", "limited to 60.5 %", "limited to 6 %", "limited to 60 GB", "limited to 60 \u{B0}C", "limited to 60 days",
+            "80 to 60 %", "60 to 80 %", "60 % to 80 %", "from 80 % to 60 %", "from 60 to 80 %", "60-80 %", "80-60 %", "80 % down to 60 %", "to 60 % from 80 %", "limited to 60 or 80 %",
+            // Another number or unit made of it.
+            "to twice 60 %", "to 2 x 60 %", "to 60 thousand bytes", "to hundred 60 %", "to 3 60 %", "to -60 %", "to minus 60 %", "to ~60 %", "to <60 %", "to 1/60 %", "to 60+ %", "to 0.60.1 %", "to 60.000 %", "to 60 % \u{D7} 2", "to 60 % points", "to sixty percent", "to sixty %", "limited to-60 %",
+            // Comparatives and rates.
+            "to 60 % more", "to 60 % less", "to 60 % higher", "to 60 % slower", "to 60 % per hour", "to 60 %/h", "to 6 min longer", "to 60 % a day",
+            // "It rose to 14 times": a factor, as with "by 14 times".
+            "it rose to 14 times", "up to 14 times", "to 14 times a day", "up to 14 times in the last hour", "up to 14 times. That was today", "to 14 times hotter", "to 14 times its size", "to 14x", "by 14 times", "to fourteen times",
+        ].into_iter().filter(|t| check(t, &[&held], &[&held], None) != Err(Unsent::Figure)).collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        let wrong: Vec<&str> = ["up to 2 problems", "limited to 2 problems", "it comes to **2** issues", "from 1 to 2 problems"].into_iter().filter(|t| check(t, &[&held], &[&held], Some(2)) != Err(Unsent::Number)).collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert_eq!(check("due to the 2 problems", &[&held], &[&held], Some(2)), Ok(()));
+    }
+
+    /// How a figure is read after each of these words, alone and behind another number.
+    #[test]
+    fn a_word_before_a_figure_does_not_change_it() {
+        let held = held();
+        let is = |t: String| check(&t, &[&held], &[&held], None);
+        let wrong: Vec<&str> = BEFORE_A_FIGURE.iter().copied().filter(|w| is(format!("The clock was held {w} 60 % of its base")) != Ok(())).collect();
+        assert!(wrong.is_empty(), "{wrong:?}");
+        let wrong: Vec<&str> = BEFORE_A_FIGURE.iter().copied().filter(|w| is(format!("The clock was held {w} 80 % of its base")) != Err(Unsent::Figure)).collect();
+        assert!(wrong.is_empty(), "{wrong:?}");
+        // What still makes another figure of it.
+        for w in ["minus", "negative", "point", "twice", "double", "triple", "fifty", "50", "50 to", "50 % to", "50 or", "~", "<", "-"] {
+            assert_eq!(is(format!("The clock was held {w} 60 % of its base")), Err(Unsent::Figure), "{w}");
+        }
     }
 
     /// "May" is a month and a word.

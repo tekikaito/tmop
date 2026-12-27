@@ -1266,11 +1266,18 @@ rules are written out at the top of `src/assistant/mod.rs`.
     space. Both have to pass, so "<about 40 GB>" is found and so is "40 <b>GB</b>". Characters written as numbers
     ("&#x31;") are read as themselves. An escape that TMOP writes for a hidden character in a name ("\u{200B}", rule 85) is
     read as that character, so its digits are no number. One of a visible character is left as text.
-  - *In doubt it is not the same*: "14x", "14 ×", number words ("fourteen times"), a range ("3 up to 14 times"), a
+  - *In doubt it is not the same*: "14x", "14 ×", number words ("fourteen times"), a range (below), a
     rate ("14 times a day"), a word that compares after it ("14 days longer", "14 times its size"), two parts ("1 h 20 min"), a sign or
     another number beside it. "N times" passes only before a few plain words ("and", "on", "with"), and not in a
     text with a word of time anywhere ("in the last hour", "nightly", "Monday", "each", "at start"; but "failed to start 14 times" passes).
-  - *Known limits, kept though wrong*: what is said about the figure is not checked. "Windows crashed 14 times"
+  - *A range* is no figure, also when both of its ends were sent: "40 to 60 %", "40-60 %", "40 % to 60 %", "3 up to 14 times". A
+    figure after "to" is the end of one only when a number stands before the "to", with or without its unit ("up", "down", "close", "and" and a few more words may
+    stand between), or when the sentence has a "from" with a number after it before the "to" ("from 40 % of its base clock to
+    60 %"). Any other figure after "to" is compared like one after "at" or "by": "limited to 60 %", "up to 60 %". Two stay out: "to 14 times",
+    which can be a factor like "by 14 times", and "up to 2 problems", which does not say how many there are.
+  - *Known limits, kept though wrong*: what is said about the figure is not checked. "The clock rose to 60 %" passes when TMOP
+    said "at most 60 %", and so do "it fell to 40 % from 60 %" and a range without a "from" and with other words before the "to"
+    ("40 % of its base clock to 60 %") when both were sent. "Windows crashed 14 times"
     passes when the statement names a finding about an app that crashed 14 times, and so does "less than 14 times", "It grew 14 times", "93 % chance of failure" when 93 % is
     the wear, and "It grew 2.2 GB in 16 months" when these are the size and the age. "There are 2 problems in total" passes too. A
     statement that names two findings can swap their figures: one is 14 times, the other 3 times, and the text says it the other way
