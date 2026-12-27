@@ -241,7 +241,9 @@ impl App {
                     let line = |ui: &mut egui::Ui, text: egui::RichText| ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
                     line(ui, egui::RichText::new(format!("{} ({})", crate::APP_NAME, crate::APP_LONG_NAME)).font(theme::semibold(13.0)).color(pal.text));
                     line(ui, egui::RichText::new(format!("A skinnable system monitor for {}.", crate::platform::os_name())).font(theme::ui(12.0)).color(pal.text_dim));
-                    line(ui, egui::RichText::new(ABOUT_PRIVACY_LINE).font(theme::ui(12.0)).color(pal.text_dim));
+                    // Wrapped, so that this long line does not widen the menu.
+                    ui.set_max_width(ABOUT_PRIVACY_WIDTH);
+                    ui.add(egui::Label::new(egui::RichText::new(ABOUT_PRIVACY_LINE).font(theme::ui(12.0)).color(pal.text_dim)).wrap());
                 });
                 ui.separator();
                 if kit::menu_item(ui, "Exit", None, false) {
@@ -500,10 +502,13 @@ fn process_count_text(n: Option<usize>) -> String {
     }
 }
 
-/// The last line of the More menu (#334). It must stay true on every system and with every setting: TMOP can make
+/// The last line of the More menu (#334), also on Settings, About. It must stay true on every system and with every setting: TMOP can make
 /// internet requests (update check, Docker engine, added Docker hosts, the assistant when it is switched on; see the README, "Privacy"), so it says what
 /// TMOP does not do, not that it has no network access.
-const ABOUT_PRIVACY_LINE: &str = "No telemetry, no licensing. TMOP sends no data unless you use the assistant.";
+pub(super) const ABOUT_PRIVACY_LINE: &str = "No telemetry, no licensing. TMOP sends data to a model only when you switch on the assistant and press Send (or Test).";
+
+/// The width at which [`ABOUT_PRIVACY_LINE`] wraps in the More menu.
+const ABOUT_PRIVACY_WIDTH: f32 = 260.0;
 
 #[cfg(test)]
 mod tests {
@@ -514,6 +519,7 @@ mod tests {
     #[test]
     fn about_line_does_not_claim_no_network() {
         assert!(!ABOUT_PRIVACY_LINE.to_lowercase().contains("no network"));
+        assert!(ABOUT_PRIVACY_LINE.ends_with("TMOP sends data to a model only when you switch on the assistant and press Send (or Test)."));
     }
 
     /// The status bar's process count (#322): "1 process", "0 processes", "2 processes", a dash without a reading.

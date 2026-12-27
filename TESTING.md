@@ -1168,7 +1168,7 @@ cargo test --locked --test mcp
 
 `src/assistant/` is the base of an assistant inside TMOP: the request to a model, the reading of its
 response, the check of its answer, in `src/assistant/net/` the network and in `src/assistant/keystore/` the store for
-the key. *Settings → Assistant* sets it up and tests it; nothing asks it about the PC yet. The network is behind the trait `Transport`. For
+the key. *Settings → Assistant* sets it up and tests it; the panels on Candidates and Findings ask it about the PC. The network is behind the trait `Transport`. For
 the pure part `ScriptedTransport` in
 `src/assistant/tests.rs` gives queued responses and records every request, so no test of that part uses the network. The
 rules are written out at the top of `src/assistant/mod.rs`.
@@ -1326,7 +1326,7 @@ The properties in `src/assistant/props.rs` check rules 120 to 132 with generated
 ### The address of the model and the settings
 
 `src/assistant/address.rs` and `src/assistant/config.rs` are pure too: no name is looked up and nothing is
-sent. No page and no command uses them yet.
+sent. The settings page and the panels use them.
 
 - **Rule 162, one plain form per address.** Two programs can read an odd address differently, and then
   TMOP would say "this PC" while the data goes to another one. So only plain forms are taken: `http` or

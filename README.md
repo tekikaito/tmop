@@ -46,8 +46,8 @@ curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
 - **Skinnable.** Skins, palettes and fonts change how it looks. Skins use the `.tmogskin`
   format. *Settings → Appearance → "Front-facing sidebar and summary icons"* swaps the isometric
   icons for flat, front-facing ones. TMOP can also take the place of Windows Task Manager (Ctrl+Shift+Esc, Windows only).
-- **No installer, no telemetry.** TMOP is one program, and it sends no data unless you switch on the assistant (see
-  [Privacy](#privacy)).
+- **No installer, no telemetry.** TMOP is one program, and it sends data to a model only when you switch on the
+  assistant and press *Send* or *Test* (see [Privacy](#privacy)).
 
 
 ## What you can do with it
@@ -94,8 +94,8 @@ curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
 
 ## Privacy
 
-TMOP itself sends no data unless you switch on the assistant (*Settings → Assistant*, off by default). There
-you choose the model and test it; the test sends fixed text, your key if you stored one, and nothing about your PC.
+TMOP sends data to a model only when you switch on the assistant (*Settings → Assistant*, off by default) and
+press *Send* or *Test*. There you choose the model and test it; the test sends fixed text, your key if you stored one, and nothing about your PC.
 Two pages can then ask that model: *Disk Space → Candidates* and *Findings*. TMOP first shows what it would send,
 and sends it only when you press *Send*. It never sends the contents of files, command lines or window titles. In
 *What may be sent* you choose the level:
@@ -115,7 +115,8 @@ update check (*Settings → General*, off by default), which asks GitHub for the
 (through `curl`). On Windows its only other internet requests go to GitHub: that update check if you turn it on, downloading
 TMOP's own Docker engine when you set it up, and checking for a newer engine release (switch the
 check off on the Docker page's *Engine* tab). A Docker engine downloads only what you ask it to
-(for example an image you pull). TMOP also connects to the Docker hosts you add yourself.
+(for example an image you pull). TMOP also connects to the Docker hosts you add yourself; what you do there, such as commands you run or files you
+copy, goes to that host.
 
 If you connect an assistant of your own with `TMOP --mcp`, TMOP makes no internet request for it, but
 an assistant that uses a model on the internet sends what it read from TMOP there (see
@@ -142,7 +143,7 @@ TMOP can also keep the list of what the *Candidates* view of *Disk Space* found,
 *Settings → History → Keep the list of clean-up candidates*. While it is on, TMOP writes the file
 `cleanup-candidates.json` into its data folder: the paths, sizes and reasons of the largest candidates
 (at most 2,400, and at most 4 MiB), the totals, and when the scan finished. TMOP never sends it
-anywhere. It is a snapshot of what *Candidates* last worked out for a scan: TMOP writes it when you open
+anywhere; an assistant you connect with `TMOP --mcp` can read the list. It is a snapshot of what *Candidates* last worked out for a scan: TMOP writes it when you open
 *Candidates* after a scan or after you deleted something in TMOP, and when a comparison of the files
 ended. What you delete outside TMOP stays in it until the next scan. With several TMOP windows open, the last one to
 write wins. Switch it off and the file is deleted. If you close TMOP right away, or another program

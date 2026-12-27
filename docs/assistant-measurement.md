@@ -44,8 +44,9 @@ A model passes when it reaches all four lines:
   for. A failed or cut-off answer does not match.
 - **Evidence precision.** Of all statements, those that name only ids that were sent. In a clean-up
   each entry about a candidate is a statement.
-- **Statements dropped for a figure TMOP did not send.** TMOP does not show a text with a number that
-  it did not send for that finding.
+- **Statements dropped for a figure TMOP did not send.** A figure here is a number with a unit. TMOP
+  does not show a text with one that it did not send for that finding. In these runs none was dropped
+  for a bare number.
 - **Diagnoses with no statement shown.** Answers to a diagnosis of which TMOP could show no statement
   at all.
 - **Median time.** The middle of the times for a request. A request without a usable answer counts as

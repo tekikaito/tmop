@@ -625,7 +625,7 @@ struct HistoryActions {
 /// "Delete history" with a confirm step.
 fn history_rows(ui: &mut egui::Ui, pal: &Palette, h: &mut settings::History, status: &crate::history::Status) -> HistoryActions {
     let mut out = HistoryActions::default();
-    let hint = "One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. Nothing is sent. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.";
+    let hint = "One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.";
     if toggle_row_hint(ui, pal, &mut h.enabled, "Keep a history of readings", hint) {
         out.changed = true;
         out.switched = Some(h.enabled);
@@ -684,7 +684,7 @@ fn history_card(ui: &mut egui::Ui, pal: &Palette, h: &mut settings::History, his
 }
 
 /// What [`candidates_row`] says about the list.
-const KEEP_LIST_HINT: &str = "From the next scan on, saves what Disk Space, Candidates found, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. Nothing is sent. Off: nothing is saved, and a saved list is deleted.";
+const KEEP_LIST_HINT: &str = "From the next scan on, saves what Disk Space, Candidates found, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. TMOP sends it nowhere; an assistant you connect that way can read the list. Off: nothing is saved, and a saved list is deleted.";
 
 /// The switch for the list of clean-up candidates (#341). Returns whether it was flipped.
 fn candidates_row(ui: &mut egui::Ui, pal: &Palette, c: &mut settings::Candidates) -> bool {
@@ -1039,12 +1039,17 @@ impl App {
                             widgets::logo(p, pos2(r.left() + 20.0, r.center().y), 40.0, pal.accent);
                             let title = p.text(pos2(r.left() + 56.0, r.center().y - 17.0), Align2::LEFT_CENTER, format!("{} \u{2014} {}", crate::APP_NAME, crate::APP_LONG_NAME), theme::semibold(16.0), pal.text);
                             p.text(pos2(title.right() + 10.0, title.center().y), Align2::LEFT_CENTER, format!("{} \u{b7} {}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH), theme::mono(12.0), pal.text_faint);
-                            let text = "Free and open source \u{b7} GPL-3.0 \u{b7} sends no data unless you use the assistant \u{b7} fonts: Inter, JetBrains Mono, Michroma (SIL OFL)";
+                            let text = "Free and open source \u{b7} GPL-3.0 \u{b7} fonts: Inter, JetBrains Mono, Michroma (SIL OFL)";
                             widgets::text_fit(p, pos2(r.left() + 56.0, r.center().y + 10.0), Align2::LEFT_CENTER, text, theme::ui(12.0), pal.text_faint, r.width() - 56.0);
                             if caps.pawnio {
                                 let notice = "PawnIO modules: LGPL-2.1-or-later, licence and source in assets/pawnio at github.com/tekikaito/tmop";
                                 widgets::text_fit(p, pos2(r.left() + 56.0, r.center().y + 26.0), Align2::LEFT_CENTER, notice, theme::ui(12.0), pal.text_faint, r.width() - 56.0);
                             }
+                            ui.horizontal(|ui| {
+                                ui.add_space(56.0);
+                                ui.add(egui::Label::new(egui::RichText::new(super::chrome::ABOUT_PRIVACY_LINE).font(theme::ui(12.0)).color(pal.text_faint)).wrap());
+                            });
+                            ui.add_space(6.0);
                             about_links(ui, &pal);
                         });
                     })
