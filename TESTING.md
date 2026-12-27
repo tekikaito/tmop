@@ -174,10 +174,14 @@ make it pass.
 
 The gating runs use a fixed seed, so they try the same cases every time. To look elsewhere, the
 workflow `.github/workflows/nightly-properties.yml` runs the property tests once a night (02:47
-UTC) on Linux and on Windows with a random seed and 50,000 cases per property (about 3 minutes of
-test time on a laptop, the whole job under 15 minutes). It never gates a pull request. It can also
-be started by hand (Actions, Nightly properties, Run workflow) with a seed and a number of cases.
+UTC) on Linux and on Windows with a random seed and 50,000 cases per property. It never gates a
+pull request. It can also be started by hand (Actions, Nightly properties, Run workflow) with a
+seed and a number of cases.
 
+- **Time.** The workflow builds the tests optimised (`CARGO_PROFILE_TEST_OPT_LEVEL=2`); the cases,
+  assertions and overflow checks are those of an unoptimised build. A run with no build cache took
+  about 14 minutes on Linux and 24 on Windows (December 2026). The test step is limited to 60
+  minutes and the job to 75.
 - **Which tests.** `scripts/property-tests.sh` runs every test whose path contains `props::` (the
   `props` modules: `metrics::props`, `metrics::reading::props`, `metrics::windecode::props`,
   `process::windecode::props`, `docker::props`, `ui::ground::props`, `ui::graph_map::props`, `ui::health::props`,
@@ -194,6 +198,9 @@ be started by hand (Actions, Nightly properties, Run workflow) with a seed and a
   night. The issue step runs only on the default branch, for the schedule or a manual run, with
   only `issues: write`. The artifacts `property-failure-Linux` / `-Windows` hold the saved
   regression file and the log.
+- **When it runs out of time** the test step fails at its limit and is reported like a failure;
+  the report says the run did not finish. A job stopped by the job limit ends as cancelled and is
+  reported too. A run cancelled by hand posts nothing.
 - **Reproduce** a failure on your machine with the seed from the summary:
 
   ```sh
@@ -621,6 +628,33 @@ covered by the pure tests only.
 ```sh
 cargo test --locked --lib -- platform::transparency settings:: ui::theme ui::ground shot:: startup:: cli::
 ```
+
+## Theme contrast (#354)
+
+The targets at 100 % opacity, with the WCAG 2 formula: 4.5:1 for normal text, 3:1 for muted and
+faint text. `built_in_palettes_meet_the_contrast_targets` (`src/ui/theme.rs`) states them for every
+built-in palette: all text colours on the background, the bars, the cards, panels and a table row,
+accents and status colours too on the light palettes, text on a selection and on heat-map cells.
+Its `EXCEPTIONS` list is all that stays below, and an entry that is not needed any more fails the
+test. It does not cover selected rows, buttons, chips, or accents and status colours as text on the
+dark palettes.
+
+- 137. On a heat-map cell the text keeps its colour and the fill is limited. The accent wash goes
+  from nothing to a cap worked out from the palette (`Palette::heat_cap`): the largest alpha, up
+  to 46 of 255, at which the table's text has 4.5:1 on the row as it rests and 3:1 under the
+  pointer. A nested row, a new or exited mark and faint text are looked at cell by cell
+  (`Palette::heat_fill`): heat never takes the text below 4.5:1 (faint 3:1), or below what it has
+  on that row without heat. The yellow of a hot figure stays where it reads on the cell, and is
+  the table's text colour where it does not. It is never turned into the opposite light or dark.
+- 138. A label or icon on a selection fill (the selected rail entry, header button, Settings section
+  and terminal tab) keeps its colour where it has 4.5:1, otherwise it is picked the same way
+  (`Palette::text_on_selection`).
+- 139. On a light palette, a status colour (`theme::status`) is darkened, hue kept, as far as it
+  takes to have 4.5:1 on the background and on a table row; where no shade has that (a dark
+  background), it is left as it was.
+
+Palette files are read as before; rules 137 to 139 apply to them too. Property tests in
+`ui::theme::props`.
 
 ## Reader fixtures
 

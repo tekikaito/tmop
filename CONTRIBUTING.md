@@ -22,7 +22,8 @@ cargo test
 
 `TMOP --screenshot=out.png --page=performance --device=disk --window-size=1584x877` makes the
 window render its own frame to a PNG after `--wait=` seconds (default 25, so the graphs have
-history) and exit; nothing is captured from the desktop. Add `--theme=dark|light`,
+history) and exit; nothing is captured from the desktop. Add `--theme=<id>` (`dark`, `light`,
+`high-contrast`, `nord`, `solarized-light`, `classic-dark` or `classic-light`),
 `--settings-section=graphs`, or `--frames=N --every=MS` for numbered frames (`out-0001.png`, ...).
 The run reads real data from your machine but uses a private settings folder (`--shot-home=<dir>`;
 without `--shot-home=` each run uses a folder of its own and removes it at the end), shows a neutral
