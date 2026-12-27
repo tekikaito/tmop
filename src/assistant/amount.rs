@@ -111,7 +111,7 @@ fn timestamp(s: &[char]) -> Option<usize> {
 }
 
 /// The text as it is compared: without invisible characters, line breaks as spaces, full-width forms as
-/// the usual ones, HTML spaces and tags as spaces.
+/// the usual ones, HTML spaces as spaces and characters written as numbers ("&#x31;") as themselves.
 fn plain(text: &str) -> Vec<char> {
     let chars = text.chars().filter_map(|c| match c {
         _ if c.is_whitespace() || c.is_control() => Some(' '),
@@ -123,24 +123,40 @@ fn plain(text: &str) -> Vec<char> {
     let mut out = Vec::with_capacity(chars.len());
     let mut i = 0;
     while i < chars.len() {
-        let rest = &chars[i..];
-        let end = match chars[i] {
-            '&' => space_entity(rest),
-            '<' => tag(rest),
-            _ => None,
-        };
-        out.push(if end.is_some() { ' ' } else { chars[i] });
-        i += end.unwrap_or(1);
+        let found = if chars[i] == '&' { entity(&chars[i..]) } else { None };
+        let (c, len) = found.unwrap_or((chars[i], 1));
+        // "95 \%"
+        if !(c == '\\' && chars.get(i + 1) == Some(&'%')) {
+            out.push(c);
+        }
+        i += len;
     }
     out
 }
 
-/// The length of an HTML space ("&nbsp;", "&#160;") that `s` begins with.
-fn space_entity(s: &[char]) -> Option<usize> {
+/// The text with each HTML tag as a space, when there is one.
+fn without_tags(s: &[char]) -> Option<Vec<char>> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        let end = if s[i] == '<' { tag(&s[i..]) } else { None };
+        out.push(if end.is_some() { ' ' } else { s[i] });
+        i += end.unwrap_or(1);
+    }
+    (out.len() < s.len()).then_some(out)
+}
+
+/// The character an HTML entity ("&nbsp;", "&#160;", "&#x31;") stands for that `s` begins with, and its length.
+fn entity(s: &[char]) -> Option<(char, usize)> {
     let end = s.iter().take(12).position(|c| *c == ';')?;
     let name = s[1..end].iter().collect::<String>().to_ascii_lowercase();
-    let known = matches!(name.as_str(), "nbsp" | "ensp" | "emsp" | "thinsp" | "#32" | "#160" | "#xa0" | "#x20" | "#8201" | "#8239" | "#x2009" | "#x202f");
-    known.then_some(end + 1)
+    let c = match name.strip_prefix('#') {
+        Some(n) => char::from_u32(n.strip_prefix('x').map_or_else(|| n.parse(), |h| u32::from_str_radix(h, 16)).ok()?)?,
+        None if matches!(name.as_str(), "nbsp" | "ensp" | "emsp" | "thinsp") => ' ',
+        None if name == "percnt" => '%',
+        None => return None,
+    };
+    Some((if c.is_whitespace() || c.is_control() || hidden(c) { ' ' } else { c }, end + 1))
 }
 
 /// The length of a tag ("<b>", "</b>", "<span class=x>") that `s` begins with.
@@ -157,7 +173,7 @@ fn glue(c: char) -> bool {
 
 /// U+3380 to U+33DF are squared units ("㎇").
 fn sign(c: char) -> bool {
-    matches!(c, '%' | '\u{2030}' | '\u{66A}' | '\u{B0}' | '\u{2103}' | '\u{2109}' | '\u{3380}'..='\u{33DF}')
+    matches!(c, '%' | '\u{FE6A}' | '\u{2030}' | '\u{66A}' | '\u{B0}' | '\u{2103}' | '\u{2109}' | '\u{3380}'..='\u{33DF}')
 }
 
 fn tokens(s: &[char]) -> Vec<Token> {
@@ -166,7 +182,9 @@ fn tokens(s: &[char]) -> Vec<Token> {
     while let Some(&c) = s.get(i) {
         let start = i;
         let run = |from: usize, keep: fn(char) -> bool| s[from..].iter().position(|c| !keep(*c)).map_or(s.len(), |n| from + n);
-        let kind = if sign(c) {
+        // "14 ×", but not "2×2".
+        let factor = c == '\u{D7}' && out.last().is_some_and(|t: &Token| t.kind == Kind::Number) && !s[i + 1..].iter().find(|c| **c != ' ').is_some_and(|c| c.is_numeric());
+        let kind = if sign(c) || factor {
             i += 1;
             Kind::Sign
         } else if let Some(n) = timestamp(&s[i..]).filter(|_| !i.checked_sub(1).is_some_and(|b| s[b].is_alphanumeric())) {
@@ -196,6 +214,11 @@ fn tokens(s: &[char]) -> Vec<Token> {
         out.push(Token { kind, text: s[start..i].iter().collect(), start, end: i });
     }
     out
+}
+
+/// Of the other tokens only a date or time as the document writes it begins with a digit.
+fn is_date(t: &Token) -> bool {
+    t.kind == Kind::Other && t.text.starts_with(|c: char| c.is_ascii_digit())
 }
 
 fn is_unit_word(w: &str) -> bool {
@@ -248,7 +271,9 @@ fn unit_of(n: &Token, unit: &Token, s: &[char], label: Option<&Token>, after: Op
     if let (Some(c), None) = (chars.next(), chars.next()) {
         // "C:" and "(C)" are drives, and so is the C of "Disk 0 C".
         let drive = next == Some(':') || between.last() == Some(&'(') && next == Some(')') || thing;
-        return !drive && !in_a_name(n, unit, s, after) && (LETTERS.contains(&c) || between.is_empty() && ATTACHED.contains(&c));
+        // "14 x", but not "3 x 4".
+        let factor = c == 'x' && !between.is_empty() && !after.is_some_and(|a| a.kind == Kind::Number);
+        return !drive && !in_a_name(n, unit, s, after) && (factor || LETTERS.contains(&c) || between.is_empty() && ATTACHED.contains(&c));
     }
     let w = unit.text.to_lowercase();
     match w.as_str() {
@@ -264,6 +289,8 @@ fn unit_of(n: &Token, unit: &Token, s: &[char], label: Option<&Token>, after: Op
         // "Windows 11 KB5034441", also with a space.
         "kb" => !after.is_some_and(|a| a.kind == Kind::Number && (a.start == unit.end || a.text.len() >= 6)),
         w if is_unit_word(w) => true,
+        // "40 giga bytes"
+        "kilo" | "mega" | "giga" | "tera" | "kibi" | "mebi" | "gibi" | "tebi" => after.is_some_and(|a| is_unit_word(&a.text.to_lowercase())),
         // "40GBfree"
         _ => between.is_empty() && ["KB", "MB", "GB", "TB"].iter().any(|u| unit.text.starts_with(u)),
     }
@@ -288,6 +315,11 @@ pub fn has_amount(text: &str) -> bool {
     !amounts(text).is_empty()
 }
 
+/// Every amount in `text`: as the figure it is, or `None` when it is not clear which one.
+pub fn amounts(text: &str) -> Vec<Option<Figure>> {
+    readings(text).into_iter().flat_map(|r| r.amounts).collect()
+}
+
 /// A number with its unit, in the one form in which two are compared (rule 130).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Figure {
@@ -308,7 +340,7 @@ pub const DAYS: &str = "days";
 /// The units that are compared, each with its spellings. Any other never matches.
 const SAME: &[(&str, &[&str])] = &[
     (TIMES, &["times"]),
-    ("%", &["%", "percent", "pct"]),
+    ("%", &["%", "\u{FE6A}", "percent", "pct"]),
     (BYTES, &["byte", "bytes"]),
     ("ms", &["ms", "millisecond", "milliseconds"]),
     ("s", &["s", "sec", "secs", "second", "seconds"]),
@@ -319,137 +351,337 @@ const SAME: &[(&str, &[&str])] = &[
     ("months", &["month", "months", "mo", "mos"]),
     ("years", &["year", "years", "yr", "yrs"]),
 ];
-/// Words after a figure that make another one of it: a rate ("14 times a day"), a comparison ("14 times as
-/// many", "2 days longer"), or points instead of per cent.
-const CHANGES: &[&str] = &[
-    "a", "an", "per", "each", "every", "daily", "hourly", "weekly", "monthly", "yearly", "the", "as", "than", "more", "less", "fewer", "larger", "bigger", "greater", "higher", "lower", "smaller", "slower", "faster", "longer", "shorter", "worse", "better",
-    "point", "points",
+/// Units that are compared as written: "Gb" is not "GB".
+const SIZES: [&str; 4] = ["KB", "MB", "GB", "TB"];
+/// Words after a figure that make another one of it, besides the comparatives ("2 days longer").
+const CHANGES: &[&str] = &["a", "an", "per", "each", "every", "daily", "hourly", "weekly", "monthly", "yearly", "nightly", "the", "its", "this", "that", "as", "than", "more", "less", "worse", "point", "points", "out"];
+/// Words that end like a comparative and are none.
+const NO_COMPARATIVES: &[&str] = &["after", "over", "under", "however", "whether", "either", "neither", "together", "other", "another", "never", "ever", "rather", "per"];
+/// Only these words may come after "14 times". Others can make a factor of it ("14 times hotter", "14 times its size").
+const AFTER_TIMES: &[&str] = &[
+    "and", "but", "or", "so", "which", "while", "when", "because", "since", "due", "on", "in", "at", "by", "for", "from", "with", "without", "between", "before", "after", "during", "until", "over", "under", "within", "through", "throughout", "recently", "already",
+    "now", "overall", "altogether", "total", "is", "was", "has", "have", "had", "are", "were", "may", "might", "can", "could", "indicating", "suggesting", "showing", "causing", "meaning", "leading", "including",
+];
+/// Words of time. "14 times" with one in the same sentence is a rate or another count ("14 times in the last hour").
+const TIME_WORDS: &[&str] = &[
+    "minute", "minutes", "hour", "hours", "day", "days", "night", "nights", "week", "weeks", "weekend", "weekends", "month", "months", "year", "years", "today", "yesterday", "tonight", "morning", "evening", "afternoon", "hourly", "daily", "nightly", "weekly", "monthly",
+    "yearly", "annually",
 ];
 /// Words between two numbers that make one figure of both ("10 to 14 times").
 const JOINS: &[&str] = &["to", "and", "or", "by", "through", "until", "plus", "x", "times"];
 /// Words before a number that change it.
-const SIGNS: &[&str] = &["minus", "negative", "point", "dot", "comma"];
+const SIGNS: &[&str] = &["minus", "negative", "point", "dot", "comma", "to", "once", "twice", "thrice", "double", "triple"];
+const MONTHS: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 
-/// "1,912" and "1912", "1.0" and "1" are the same number. `None` when it is not clear which one it is.
+/// "1,912" and "1912", "1.0" and "1" are the same number. `None` when it is not clear which one it is:
+/// "14.000" is fourteen thousand for many.
 fn number(text: &str) -> Option<String> {
     let (whole, part) = text.split_once('.').unwrap_or((text, ""));
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
     let groups: Vec<&str> = whole.split(',').collect();
     let grouped = groups.len() == 1 || (1..=3).contains(&groups[0].len()) && groups[1..].iter().all(|g| g.len() == 3);
     let whole = groups.concat();
-    if whole.is_empty() || !digits(&whole) || !digits(part) || !grouped || whole.len() > 1 && whole.starts_with('0') {
+    if whole.is_empty() || !digits(&whole) || !digits(part) || part.len() == 3 || !grouped || whole.len() > 1 && whole.starts_with('0') {
         return None;
     }
     let part = part.trim_end_matches('0');
     Some(if part.is_empty() { whole } else { format!("{whole}.{part}") })
 }
 
-/// The figure that the number at `i` makes with the unit after it; `None` when anything around it could make
-/// another figure of it.
-fn figure(all: &[Token], lower: &[String], s: &[char], i: usize) -> Option<Figure> {
-    let (n, u) = (&all[i], &all[i + 1]);
-    let markup = |c: &char| matches!(c, ' ' | '*' | '_' | '`');
-    let is_number = |i: usize| all[i].kind == Kind::Number || NUMBER_WORDS.contains(&lower[i].as_str());
-    let spaces = |from: usize, to: usize| s[from..to].iter().all(markup);
-
-    let between: Vec<char> = s[n.end..u.start].iter().filter(|c| !markup(c)).copied().collect();
-    let written = if u.kind == Kind::Sign { u.text.as_str() } else { lower[i + 1].as_str() };
-    let unit = SAME.iter().find(|(_, spellings)| spellings.contains(&written)).map(|(unit, _)| *unit)?;
-    if !matches!(between[..], [] | ['-']) {
-        return None;
-    }
-
-    // Before: only the end of a word, or a mark that cannot belong to the number.
-    let before = &s[..n.start];
-    let near = before.iter().rposition(|c| !matches!(c, ' ' | '*' | '_' | '`' | '(' | '[' | '"' | '\'' | '\u{2018}' | '\u{201C}'));
-    if let Some(at) = near {
-        let apart = at + 1 < n.start;
-        let fine = match s[at] {
-            c if c.is_alphabetic() => apart,
-            '.' | ',' => apart && !s[..at].iter().rev().find(|c| **c != ' ').is_some_and(|c| c.is_numeric()),
-            ':' | ';' | '!' | '?' | ')' | ']' | '%' | '\u{2019}' | '\u{201D}' => true,
-            _ => false,
-        };
-        if !fine {
-            return None;
-        }
-    }
-    if let Some(p) = i.checked_sub(1) {
-        let joined = JOINS.contains(&lower[p].as_str()) && p.checked_sub(1).is_some_and(is_number);
-        // "1 h 20 min"
-        let second = p > 0 && all[p - 1].kind == Kind::Number && unit_of(&all[p - 1], &all[p], s, None, Some(n)) && spaces(all[p].end, n.start);
-        if is_number(p) || joined || second || SIGNS.contains(&lower[p].as_str()) {
-            return None;
-        }
-    }
-
-    // After: no rate, no comparison, and no second part.
-    let rest = &s[u.end..];
-    let glued = rest.first().is_some_and(|c| !(c.is_whitespace() || matches!(c, '*' | '_' | '`' | '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '"' | '\'' | '\u{2019}' | '\u{201D}')));
-    let next = rest.iter().find(|c| !markup(c));
-    if glued || next.is_some_and(|c| matches!(c, '/' | '^' | '+' | '\u{B1}')) {
-        return None;
-    }
-    // With a comma or a full stop between them the words are of another part of the sentence.
-    let same_part = |a: &Token| !s[u.end..a.start].iter().any(|c| matches!(c, ',' | ';' | ':' | '.' | '!' | '?'));
-    if all.get(i + 2).is_some_and(|a| CHANGES.contains(&lower[i + 2].as_str()) && same_part(a) || is_number(i + 2) && spaces(u.end, a.start)) {
-        return None;
-    }
-    Some(Figure { number: number(&n.text)?, unit })
+/// A text cut into tokens, with what is known of each.
+struct Parts {
+    s: Vec<char>,
+    all: Vec<Token>,
+    lower: Vec<String>,
+    /// For each token whether its sentence has a word of time that belongs to no number.
+    timed: Vec<bool>,
 }
 
-/// Every amount in `text`: as the figure it is, or `None` when it is not clear which one.
-pub fn amounts(text: &str) -> Vec<Option<Figure>> {
+impl Parts {
+    fn new(s: Vec<char>) -> Parts {
+        let all = tokens(&s);
+        let lower: Vec<String> = all.iter().map(|t| if t.kind == Kind::Word { t.text.to_lowercase() } else { String::new() }).collect();
+        let mut parts = Parts { timed: vec![false; all.len()], s, all, lower };
+        let mut from = 0;
+        for i in 0..parts.all.len() {
+            let next = parts.all.get(i + 1).map_or(parts.s.len(), |n| n.start);
+            let gap = &parts.s[parts.all[i].start..next];
+            let ends = i + 1 == parts.all.len() || gap.windows(2).any(|w| matches!(w[0], '.' | ';' | '!' | '?') && w[1] == ' ');
+            if ends {
+                let timed = (from..=i).any(|k| TIME_WORDS.contains(&parts.lower[k].as_str()) && !(k > 0 && parts.with_unit(k - 1)));
+                parts.timed[from..=i].fill(timed);
+                from = i + 1;
+            }
+        }
+        parts
+    }
+
+    fn at(&self, i: usize) -> Option<&Token> {
+        self.all.get(i)
+    }
+
+    /// Whether the token is a number and the next one its unit.
+    fn with_unit(&self, i: usize) -> bool {
+        self.all[i].kind == Kind::Number && self.at(i + 1).is_some_and(|u| unit_of(&self.all[i], u, &self.s, i.checked_sub(1).and_then(|p| self.at(p)), self.at(i + 2)))
+    }
+
+    fn is_number(&self, i: usize) -> bool {
+        self.all[i].kind == Kind::Number || NUMBER_WORDS.contains(&self.lower[i].as_str())
+    }
+
+    /// The figure that the number at `i` makes with the unit after it; `None` when anything around it could
+    /// make another figure of it.
+    fn figure(&self, i: usize) -> Option<Figure> {
+        let (s, all, lower) = (&self.s, &self.all, &self.lower);
+        let (n, u) = (&all[i], &all[i + 1]);
+        let markup = |c: &char| matches!(c, ' ' | '*' | '_' | '`');
+        let spaces = |from: usize, to: usize| s[from..to].iter().all(markup);
+
+        let between: Vec<char> = s[n.end..u.start].iter().filter(|c| !markup(c)).copied().collect();
+        if !matches!(between[..], [] | ['-']) {
+            return None;
+        }
+        let written = if u.kind == Kind::Sign { u.text.as_str() } else { lower[i + 1].as_str() };
+        // "Mo" is a megabyte in French.
+        let size = SIZES.iter().find(|z| **z == u.text).copied();
+        let unit = size.or_else(|| SAME.iter().find(|(_, spellings)| spellings.contains(&written) && u.text != "Mo").map(|(unit, _)| *unit))?;
+
+        // Before: only the end of a word, or a mark that cannot belong to the number.
+        let before = &s[..n.start];
+        let near = before.iter().rposition(|c| !matches!(c, ' ' | '*' | '_' | '`' | '(' | '[' | '"' | '\'' | '\u{2018}' | '\u{201C}'));
+        if let Some(at) = near {
+            let apart = at + 1 < n.start;
+            let fine = match s[at] {
+                c if c.is_alphabetic() => apart,
+                '.' | ',' => apart && !s[..at].iter().rev().find(|c| !matches!(c, ' ' | '.' | ',')).is_some_and(|c| c.is_numeric()),
+                ':' | ';' | '!' | '?' | ')' | ']' | '%' | '\u{2019}' | '\u{201D}' => true,
+                _ => false,
+            };
+            if !fine {
+                return None;
+            }
+        }
+        if let Some(p) = i.checked_sub(1) {
+            let joined = JOINS.contains(&lower[p].as_str()) && p.checked_sub(1).is_some_and(|q| self.is_number(q));
+            // "1 h 20 min"
+            let second = p > 0 && self.with_unit(p - 1) && spaces(all[p].end, n.start);
+            if self.is_number(p) || joined || second || SIGNS.contains(&lower[p].as_str()) {
+                return None;
+            }
+        }
+
+        // After: no rate, no comparison, and no second part.
+        let rest = &s[u.end..];
+        let glued = rest.first().is_some_and(|c| !(c.is_whitespace() || matches!(c, '*' | '_' | '`' | '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '"' | '\'' | '\u{2019}' | '\u{201D}')));
+        let next = rest.iter().find(|c| !markup(c));
+        if glued || next.is_some_and(|c| matches!(c, '/' | '^' | '+' | '\u{B1}' | '\u{D7}' | '(' | '[')) {
+            return None;
+        }
+        if unit == TIMES && self.timed[i] {
+            return None;
+        }
+        if let Some(a) = all.get(i + 2) {
+            let w = lower[i + 2].as_str();
+            // With a comma or a full stop between them the words are of another part of the sentence.
+            let same_part = !s[u.end..a.start].iter().any(|c| matches!(c, ',' | ';' | ':' | '.' | '!' | '?'));
+            let compares = CHANGES.contains(&w) || w.ends_with("er") && !NO_COMPARATIVES.contains(&w);
+            let factor = unit == TIMES && a.kind == Kind::Word && !AFTER_TIMES.contains(&w);
+            if same_part && (compares || factor) || self.is_number(i + 2) && spaces(u.end, a.start) {
+                return None;
+            }
+        }
+        Some(Figure { number: number(&n.text)?, unit })
+    }
+
+    fn amounts(&self) -> Vec<Option<Figure>> {
+        let (s, all, lower) = (&self.s, &self.all, &self.lower);
+        let within = |i: usize, words: &[&str]| lower.get(i).is_some_and(|w| words.contains(&w.as_str()));
+        let at = |i: usize| self.at(i);
+        let with_unit = |i: usize| self.with_unit(i);
+        // `Some(None)` is an amount that is no clear figure.
+        let found = |i: usize| -> Option<Option<Figure>> {
+            let t = &all[i];
+            let w = lower[i].as_str();
+            let unclear = |is: bool| is.then_some(None);
+            // The first token after `i` that is none of `words`.
+            let past = |words: &[&str]| (i + 1..).find(|n| !within(*n, words)).unwrap_or(i + 1);
+            if t.kind == Kind::Number {
+                return with_unit(i).then(|| self.figure(i));
+            }
+            if NUMBER_WORDS.contains(&w) {
+                let n = past(ARTICLES);
+                return unclear(at(n).is_some_and(|u| unit_of(t, u, s, None, at(n + 1))));
+            }
+            // "FortyGB"
+            if NUMBER_WORDS.iter().any(|n| w.strip_prefix(n).is_some_and(is_unit_word)) {
+                return Some(None);
+            }
+            if QUANTITIES.contains(&w) || THINGS.contains(&w) {
+                let n = past(LINKS);
+                return unclear(at(n).is_some_and(|t| {
+                    let told = QUANTITIES.contains(&w) || n > i + 1 || s[all[i].end..t.start].iter().any(|c| matches!(c, ':' | '='));
+                    let number = match t.kind {
+                        // Not the 1 of "f1", no address in memory, and not the "13th".
+                        Kind::Number => !s[..t.start].last().is_some_and(|c| c.is_alphabetic()) && !t.text.starts_with("0x") && !(at(n + 1).is_some_and(|a| a.start == t.end) && within(n + 1, &["st", "nd", "rd", "th"])),
+                        Kind::Word => NUMBER_WORDS.contains(&lower[n].as_str()) && !VAGUE.contains(&lower[n].as_str()),
+                        _ => false,
+                    };
+                    // "used by 7-Zip", "used by 32-bit apps".
+                    let compound = t.kind == Kind::Number && s.get(t.end) == Some(&'-') && s.get(t.end + 1).is_some_and(|c| c.is_alphabetic());
+                    // One with a unit of its own is found there.
+                    told && number && !compound && !with_unit(n) && !counts(all, lower, s, n)
+                }));
+            }
+            let unit = t.kind == Kind::Sign || is_unit_word(w) && !matches!(w, "times" | "per");
+            unclear(unit && at(i + 1).is_some_and(|n| {
+                let between = &s[t.end..n.start];
+                let told = between.iter().any(|c| matches!(c, ':' | '='));
+                // The unit of the number before it is not that of the next one ("6 %, and" but also "55 %, 24 min").
+                let taken = i > 0 && with_unit(i - 1);
+                n.kind == Kind::Number && (told || !taken && !between.is_empty() && (t.kind == Kind::Sign || BEFORE.contains(&w) || w.ends_with("byte") || w.ends_with("bytes")))
+            }))
+        };
+        (0..all.len()).filter_map(found).collect()
+    }
+
+    /// The day and month the number at `i` stands for beside the name of a month ("December 22", "22 December").
+    fn day(&self, i: usize) -> Option<(usize, u32)> {
+        let month = |k: usize| self.lower.get(k).and_then(|w| MONTHS.iter().position(|m| m == w || w.len() == 3 && m.starts_with(w.as_str())));
+        let day = self.all[i].text.parse().ok().filter(|d| (1..=31).contains(d))?;
+        let month = i.checked_sub(1).and_then(month).or_else(|| month(i + 1))?;
+        Some((month + 1, day))
+    }
+
+    /// The numbers without a unit that stand alone: no digits of a word ("x64", "USB3", "f1") and none with
+    /// letters behind them ("13th", "3D").
+    fn bare(&self) -> Vec<Bare> {
+        // "crash_12" is a word, "_12_" a number with marks around it.
+        let in_word = |near: Option<&char>, next: Option<&char>| match near {
+            Some('_') => next.is_some_and(|c| c.is_alphanumeric()),
+            c => c.is_some_and(|c| c.is_alphabetic()),
+        };
+        let back = |t: &Token, n: usize| t.start.checked_sub(n).map(|b| &self.s[b]);
+        let alone = |t: &Token| !in_word(back(t, 1), back(t, 2)) && !in_word(self.s.get(t.end), self.s.get(t.end + 1));
+        // "1) ... 2) ...": the numbers of a list, each at the beginning of a part.
+        let mark = |i: usize, n: usize| {
+            let t = &self.all[i];
+            let begins = match self.s[..t.start].iter().rposition(|c| *c != ' ') {
+                None => true,
+                Some(at) => matches!(self.s[at], '.' | ':' | ';' | ',') && at + 1 < t.start || i > 0 && matches!(self.lower[i - 1].as_str(), "and" | "or") && self.all[i - 1].end == at + 1,
+            };
+            t.kind == Kind::Number && t.text == n.to_string() && self.s.get(t.end) == Some(&')') && begins
+        };
+        let mut marks = Vec::new();
+        for i in 0..self.all.len() {
+            if mark(i, marks.len() + 1) {
+                marks.push(i);
+            }
+        }
+        let list = marks.len() > 1;
+        (0..self.all.len())
+            .filter_map(|i| {
+                let t = &self.all[i];
+                match t.kind {
+                    Kind::Other if is_date(t) => Some(Bare::Date(t.text.clone())),
+                    Kind::Number if alone(t) && !self.with_unit(i) && !(list && marks.contains(&i)) => {
+                        // "64-bit" says what kind of program it is.
+                        let kind = matches!(t.text.as_str(), "32" | "64") && self.lower.get(i + 1).is_some_and(|w| w == "bit");
+                        (!kind).then(|| self.day(i).map_or_else(|| Bare::Number(t.text.to_lowercase()), |(month, day)| Bare::Day(month, day)))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+}
+
+/// A number without a unit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Bare {
+    Number(String),
+    /// Month and day.
+    Day(usize, u32),
+    /// A date or time as the document writes it.
+    Date(String),
+}
+
+struct Reading {
+    amounts: Vec<Option<Figure>>,
+    bare: Vec<Bare>,
+}
+
+/// `text` as it is shown, and once more with its HTML tags taken for spaces: a figure can stand in a tag, and a
+/// tag can stand in a figure. Both have to pass.
+fn readings(text: &str) -> Vec<Reading> {
     let s = plain(text);
-    let all = tokens(&s);
-    let lower: Vec<String> = all.iter().map(|t| if t.kind == Kind::Word { t.text.to_lowercase() } else { String::new() }).collect();
-    let within = |i: usize, words: &[&str]| lower.get(i).is_some_and(|w| words.contains(&w.as_str()));
-    let at = |i: usize| all.get(i);
-    let with_unit = |i: usize| all[i].kind == Kind::Number && at(i + 1).is_some_and(|u| unit_of(&all[i], u, &s, i.checked_sub(1).and_then(at), at(i + 2)));
-    // `Some(None)` is an amount that is no clear figure.
-    let found = |i: usize| -> Option<Option<Figure>> {
-        let t = &all[i];
-        let w = lower[i].as_str();
-        let unclear = |is: bool| is.then_some(None);
-        // The first token after `i` that is none of `words`.
-        let past = |words: &[&str]| (i + 1..).find(|n| !within(*n, words)).unwrap_or(i + 1);
-        if t.kind == Kind::Number {
-            return with_unit(i).then(|| figure(&all, &lower, &s, i));
-        }
-        if NUMBER_WORDS.contains(&w) {
-            let n = past(ARTICLES);
-            return unclear(at(n).is_some_and(|u| unit_of(t, u, &s, None, at(n + 1))));
-        }
-        // "FortyGB"
-        if NUMBER_WORDS.iter().any(|n| w.strip_prefix(n).is_some_and(is_unit_word)) {
-            return Some(None);
-        }
-        if QUANTITIES.contains(&w) || THINGS.contains(&w) {
-            let n = past(LINKS);
-            return unclear(at(n).is_some_and(|t| {
-                let told = QUANTITIES.contains(&w) || n > i + 1 || s[all[i].end..t.start].iter().any(|c| matches!(c, ':' | '='));
-                let number = match t.kind {
-                    // Not the 1 of "f1", no address in memory, and not the "13th".
-                    Kind::Number => !s[..t.start].last().is_some_and(|c| c.is_alphabetic()) && !t.text.starts_with("0x") && !(at(n + 1).is_some_and(|a| a.start == t.end) && within(n + 1, &["st", "nd", "rd", "th"])),
-                    Kind::Word => NUMBER_WORDS.contains(&lower[n].as_str()) && !VAGUE.contains(&lower[n].as_str()),
-                    _ => false,
-                };
-                // "used by 7-Zip", "used by 32-bit apps".
-                let compound = t.kind == Kind::Number && s.get(t.end) == Some(&'-') && s.get(t.end + 1).is_some_and(|c| c.is_alphabetic());
-                // One with a unit of its own is found there.
-                told && number && !compound && !with_unit(n) && !counts(&all, &lower, &s, n)
-            }));
-        }
-        let unit = t.kind == Kind::Sign || is_unit_word(w) && !matches!(w, "times" | "per");
-        unclear(unit && at(i + 1).is_some_and(|n| {
-            let between = &s[t.end..n.start];
-            let told = between.iter().any(|c| matches!(c, ':' | '='));
-            // The unit of the number before it is not that of the next one ("6 %, and" but also "55 %, 24 min").
-            let taken = i > 0 && with_unit(i - 1);
-            n.kind == Kind::Number && (told || !taken && !between.is_empty() && (t.kind == Kind::Sign || BEFORE.contains(&w) || w.ends_with("byte") || w.ends_with("bytes")))
-        }))
+    let tags = without_tags(&s);
+    let read = |s: Vec<char>| {
+        let parts = Parts::new(s);
+        Reading { amounts: parts.amounts(), bare: parts.bare() }
     };
-    (0..all.len()).filter_map(found).collect()
+    [Some(s), tags].into_iter().flatten().map(read).collect()
+}
+
+/// What TMOP sent about one entry of a request, as numbers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sent {
+    /// Figures in TMOP's own words.
+    figures: Vec<Figure>,
+    numbers: Vec<String>,
+    dates: Vec<String>,
+}
+
+impl Sent {
+    pub fn of(figures: Vec<Figure>) -> Sent {
+        Sent { figures, ..Default::default() }
+    }
+
+    /// Every number in `text` may be repeated without a unit.
+    pub fn add(&mut self, text: &str) {
+        for t in tokens(&plain(text)) {
+            match t.kind {
+                Kind::Number => {
+                    self.numbers.extend(number(&t.text));
+                    self.numbers.push(t.text.to_lowercase());
+                }
+                Kind::Other if is_date(&t) => {
+                    self.numbers.extend(t.text.get(..4).map(String::from));
+                    self.dates.push(t.text);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn has(&self, n: &Bare) -> bool {
+        match n {
+            Bare::Number(raw) => self.numbers.contains(raw) || number(raw).is_some_and(|n| self.numbers.contains(&n)),
+            Bare::Day(month, day) => self.dates.iter().any(|d| d.get(4..10).is_some_and(|d| d == format!("-{month:02}-{day:02}"))),
+            Bare::Date(date) => self.dates.iter().any(|d| d.starts_with(date.as_str())),
+        }
+    }
+}
+
+/// Why a text is not kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsent {
+    /// An amount that TMOP did not send, or not clearly.
+    Figure,
+    /// A number without a unit that TMOP did not send.
+    Number,
+}
+
+/// Whether every amount in `text` is a figure of one of `figures`, and every other number one of `numbers`.
+pub fn check(text: &str, figures: &[&Sent], numbers: &[&Sent]) -> Result<(), Unsent> {
+    let read = readings(text);
+    let known = |a: &Option<Figure>| a.as_ref().is_some_and(|f| figures.iter().any(|s| s.figures.contains(f)));
+    if !read.iter().flat_map(|r| &r.amounts).all(known) {
+        return Err(Unsent::Figure);
+    }
+    if !read.iter().flat_map(|r| &r.bare).all(|n| numbers.iter().any(|s| s.has(n))) {
+        return Err(Unsent::Number);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -507,12 +739,13 @@ mod tests {
             other => panic!("{t:?}: {other:?}"),
         };
         for (texts, number, unit) in [
-            (&["14 times", "It failed 14 times.", "**14** times", "14\u{A0}times", "\u{FF11}4 times", "(14 times)", "14-times", "14.0 times", "14times", "Failed: 14 times, then no more", "14 times, the last one today", "14 times: a crash", "It ended. 14 times it hung", "seen \u{201C}14 times\u{201D}"][..], "14", TIMES),
+            (&["14 times", "It failed 14 times.", "**14** times", "14\u{A0}times", "\u{FF11}4 times", "(14 times)", "14-times", "14.0 times", "14.00 times", "<b>14</b> times", "&#x31;&#x34; times", "14times", "Failed: 14 times, then no more", "14 times: a crash", "seen \u{201C}14 times\u{201D}"][..], "14", TIMES),
             (&["15 months", "15 month", "15 mo", "15 mos", "15 Months", "for 15 months."], "15", "months"),
             (&["1912 bytes", "1,912 bytes", "1,912.00 bytes"], "1912", BYTES),
-            (&["104 %", "104%", "104 percent", "it has used 104 % of its life", "the wear is at 104 %"], "104", "%"),
+            (&["104 \u{FE6A}", "104 \\%", "104&percnt;", "104 %", "104%", "104 percent", "it has used 104 % of its life", "the wear is at 104 %"], "104", "%"),
             (&["24 min", "24 minutes", "24min"], "24", "min"),
             (&["0.5 h", "0.50 hours"], "0.5", "h"),
+            (&["2.2 GB", "2.20 GB", "2.2GB", "&#x32;.&#50; GB"], "2.2", "GB"),
             (&["8 s", "8 seconds"], "8", "s"),
         ] {
             for t in texts {
@@ -533,9 +766,13 @@ mod tests {
             "\u{B1}14 %", "~14 times", "<14 times", "> 14 times", "1/14 times", "10 to 14 times", "10 or 14 times", "10-14 times", "ten to 14 times", "3 x 14 times", "x14 times", "2e14 bytes", "0x14 bytes", "\u{661}\u{664} times", "14\u{B2} times",
             "14+ times", "14 thousand bytes", "zero point 14 times", "\u{20AC}14 times",
             // Of another unit.
-            "14x", "14 GB", "14 Gb", "14 degrees", "14 \u{B0}C", "14 C", "14m", "14d", "14 percentage", "14 per cent", "14\u{2030}", "14: times",
+            "14x", "14 Gb", "14 degrees", "14 \u{B0}C", "14 C", "14m", "14d", "14 percentage", "14 per cent", "14\u{2030}", "14: times",
             // A rate, a comparison, a second part.
             "14 times a day", "14 times (a day)", "14 times per day", "14 times/day", "14 % / h", "14 %/h", "14 times as many", "14 times more", "14 % higher", "14 % points", "14 percent points", "14-day-old", "14 days\u{B2}", "14 times 3", "14 times two", "14 times+",
+            "14 times hotter than normal", "14 times older", "14 times its normal size", "14 times in the last hour", "14 times in an hour", "14 times this hour", "14 times, a day", "14 times nightly", "14 times out of 20", "3 up to 14 times", "10 .. 14 times",
+            "twice 14 times", "14 times (x1000)", "Today it failed 14 times", "14 times faster", "14 % worse", "14 % of it more or 14 % smaller",
+            // Marks and spellings that once hid them.
+            "14.000 times", "14.000 %", "15 Mo", "14 \u{D7}", "14 x", "It ended. 14 times it hung", "14 times, the last one today", "14 giga bytes", "14 mega bytes", "<about 14 GB>", "<b 14 %>", "<b>14 times</b>",
             // The unit first, or none.
             "%: 14", "bytes = 14", "days: 14", "load at 14", "used 14",
         ] {
@@ -549,7 +786,7 @@ mod tests {
     /// What rule 130 names as its limits. A change here is a change of that list.
     #[test]
     fn the_known_limits() {
-        for t in ["40 more GB", "several days", "1,000 errors", "92 of 100", "40 G\u{412}", "40 Gigaoctet", "drei Tage", "40 {GB}", "40 \\GB", "2 A", "3 T", "40 G", "frees 4K", "load at 92 spikes", "14\u{338} times"] {
+        for t in ["40 more GB", "several days", "1,000 errors", "92 of 100", "14 \u{B7} times", "14. times", "1\u{20E3}4\u{20E3} hotter", "2 a day", "40 G\u{412}", "40 Gigaoctet", "drei Tage", "40 {GB}", "40 \\GB", "2 A", "3 T", "40 G", "frees 4K", "load at 92 spikes", "14\u{338} times"] {
             assert!(!has_amount(t), "{t:?}");
         }
     }

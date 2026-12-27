@@ -33,6 +33,10 @@ pub struct Row {
     pub statements_shown: usize,
     /// Those with valid ids that TMOP does not show for a figure it did not send (rule 130).
     pub dropped_for_a_figure: usize,
+    /// Those that TMOP does not show for a number without a unit it did not send.
+    pub dropped_for_a_number: usize,
+    /// A clean-up answer had a summary. TMOP never shows it (rule 205).
+    pub summary_not_shown: bool,
     /// Statements shown that are broad ([`broad`]).
     pub broad: usize,
     /// Key findings that a statement names which is not broad.
@@ -138,7 +142,8 @@ fn judge(row: &mut Row, asked: &Asked, r: ChatResponse, cancel: &Cancel) -> Resu
             let shown = p.sent.iter().filter(|s| e.items.iter().any(|i| i.index == s.index && i.explanation.is_some()));
             let named: Vec<&str> = shown.map(|s| s.id.as_str()).collect();
             row.statements_shown = named.len();
-            row.dropped_for_a_figure = e.explanations_dropped;
+            (row.dropped_for_a_figure, row.dropped_for_a_number) = (e.explanations_dropped.figure, e.explanations_dropped.number);
+            row.summary_not_shown = e.summary_not_shown;
             (named, Vec::new())
         }
         Asked::Diagnose(p) => {
@@ -146,7 +151,7 @@ fn judge(row: &mut Row, asked: &Asked, r: ChatResponse, cancel: &Cancel) -> Resu
             row.statements = d.statements.len() + d.statements_dropped;
             row.statements_with_valid_ids = row.statements - d.without_evidence;
             row.statements_shown = d.statements.len();
-            row.dropped_for_a_figure = d.with_other_figure;
+            (row.dropped_for_a_figure, row.dropped_for_a_number) = (d.with_other_number.figure, d.with_other_number.number);
             row.broad = d.statements.iter().filter(|t| broad(t.evidence.len(), p.sent.len())).count();
             let by = |is: bool| p.sent.iter().filter(|s| d.statements.iter().any(|t| broad(t.evidence.len(), p.sent.len()) == is && t.evidence.contains(s))).map(|s| s.id.as_str()).collect();
             (by(false), by(true))

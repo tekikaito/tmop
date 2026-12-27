@@ -65,6 +65,10 @@ pub struct Summary {
     pub shown: Share,
     /// Statements with valid ids that TMOP does not show for a figure it did not send, of all statements.
     pub dropped_for_a_figure: Share,
+    /// The same for a number without a unit.
+    pub dropped_for_a_number: Share,
+    /// Answers with a summary, which TMOP never shows.
+    pub summaries_not_shown: u64,
     /// Broad statements, of those shown.
     pub broad: Share,
     /// Suggestions less careful than TMOP allows, which were set back.
@@ -94,6 +98,8 @@ impl Summary {
             add(&mut s.precision, r.statements_with_valid_ids, r.statements);
             add(&mut s.shown, r.statements_shown, r.statements);
             add(&mut s.dropped_for_a_figure, r.dropped_for_a_figure, r.statements);
+            add(&mut s.dropped_for_a_number, r.dropped_for_a_number, r.statements);
+            s.summaries_not_shown += u64::from(r.summary_not_shown);
             add(&mut s.broad, r.broad, r.statements_shown);
             let (named, broadly) = (r.key_named.len(), r.key_named_broadly.len());
             let keys = named + broadly + r.key_missed.len();

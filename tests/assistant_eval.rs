@@ -166,10 +166,11 @@ fn a_bar_is_reached_exactly_and_never_by_rounding() {
 /// What only a broad statement names is not enough for the bar.
 #[test]
 fn recall_is_counted_with_and_without_broad_statements() {
-    let row = Row { broad: 1, key_named: vec!["f1".into()], key_named_broadly: vec!["f2".into(), "f3".into()], key_missed: vec!["f4".into()], dropped_for_a_figure: 1, statements: 4, statements_shown: 3, ..good(5.0) };
+    let row = Row { broad: 1, key_named: vec!["f1".into()], key_named_broadly: vec!["f2".into(), "f3".into()], key_missed: vec!["f4".into()], dropped_for_a_figure: 1, dropped_for_a_number: 2, summary_not_shown: true, statements: 4, statements_shown: 3, ..good(5.0) };
     let s = Summary::of(&[row, good(5.0)]);
     assert_eq!((s.recall, s.recall_with_broad), (Share { part: 2, of: 5 }, Share { part: 4, of: 5 }));
     assert_eq!((s.broad, s.dropped_for_a_figure), (Share { part: 1, of: 5 }, Share { part: 1, of: 6 }));
+    assert_eq!((s.dropped_for_a_number, s.summaries_not_shown), (Share { part: 2, of: 6 }, 1));
     assert!(!passes(&s)[2], "4 of 5 would pass");
     for (named, sent, is) in [(1, 1, false), (2, 2, false), (2, 3, false), (3, 3, true), (3, 4, false), (4, 4, true), (4, 10, true), (3, 10, false), (0, 0, false)] {
         assert_eq!(broad(named, sent), is, "{named} of {sent}");
@@ -465,10 +466,11 @@ fn a_whole_run_is_counted() {
         "| Longest time | 60.0 s | 20.0 s | 60.0 s |",
         "| cut off | 1 |",
         "| no JSON from the server | 1 |",
-        "| diagnose-failing-disk | 1 | answer | yes | 2/2 | 1/2 | 1 | 0 | 2/3 | 2/3 | 0 | 10.0 s | 900/100 | 0 |",
+        "| diagnose-failing-disk | 1 | answer | yes | 2/2 | 1/2 | 1 | 0 | 0 | 2/3 | 2/3 | 0 | 10.0 s | 900/100 | 0 |",
         "| Dropped for a figure TMOP did not send | 10.0 % (1 of 10) | 0.0 % (0 of 3) | 14.2 % (1 of 7) |",
+        "| Summaries of a clean-up, never shown | 1 | 1 | 0 |",
         "| Broad statements, of those shown | 0.0 % (0 of 5) | 0.0 % (0 of 2) | 0.0 % (0 of 3) |",
-        "| diagnose-nothing | 1 | no request, as expected |  |  |  |  |  |  |  |  |  |  |  |",
+        "| diagnose-nothing | 1 | no request, as expected |  |  |  |  |  |  |  |  |  |  |  |  |",
         "- The longest question with its answer had 1000 tokens.",
         "- The tool loop. TMOP does not have it yet",
     ] {
@@ -486,13 +488,37 @@ fn an_invented_candidate_lowers_the_precision() {
     assert_eq!(Summary::of(&rows).precision, Share { part: 1, of: 2 });
 }
 
+/// Each text that is not shown is in one column.
+#[test]
+fn a_dropped_explanation_is_counted_once() {
+    let clean = json!({"summary": "It frees 40 GB in 7351 files.", "items": [item("c1", "It frees 40 GB.", "check"), item("c1", "A setup file.", "check"), item("c2", "It frees 40 GB.", "check"), item("c3", "It has 7351 files.", "check"), item("c4", "A log file.", "check")]});
+    let rows = rows_of(&chosen(&["cleanup-many"]), 1, &ScriptedTransport::of(vec![answers(clean)])).unwrap();
+    let r = &rows[0];
+    assert_eq!((r.statements, r.statements_shown, r.dropped_for_a_figure, r.dropped_for_a_number, r.summary_not_shown), (5, 2, 1, 1, true));
+}
+
+/// The fixtures give the age as TMOP would: the reason of a candidate has the same words as its days.
+#[test]
+fn the_ages_in_the_cases_are_those_of_tmop() {
+    let mut seen = 0;
+    for file in std::fs::read_dir("tests/fixtures/assistant/eval").unwrap().map(|f| f.unwrap().path()) {
+        let case: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        for item in case["cleanup"]["items"].as_array().into_iter().flatten() {
+            let (Some(days), Some((_, rest))) = (item["days"].as_u64(), item["reason"].as_str().and_then(|r| r.split_once("hanged for "))) else { continue };
+            assert!(rest.starts_with(&tmop::pro::candidates::age_text(days)), "{file:?}: {days} days, {rest}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 5, "{seen}");
+}
+
 /// Figures that TMOP sent may be repeated, and a sentence that names everything does not reach the bar.
 #[test]
 fn repeated_figures_are_shown_and_broad_statements_are_apart() {
-    let all = statement("There are 4 problems on this computer.", &["f1", "f2", "f3", "f4"]);
+    let all = statement("All of these are problems of this computer.", &["f1", "f2", "f3", "f4"]);
     let said = json!({"statements": [all, statement("The disk had a bad block 14 times.", &["f1"]), statement("It failed 15 times.", &["f1"])], "next_steps": [], "not_measured": []});
-    // c2 of this case is said to be unchanged for 15 months, c1 to be the setup file of version 11.
-    let clean = json!({"summary": "Files.", "items": [item("c2", "Not changed for 15 months.", "check"), item("c1", "It is 15 months old.", "check")]});
+    // c2 of this case is said to be unchanged for 16 months, c1 to be the setup file of version 11.
+    let clean = json!({"summary": "Files.", "items": [item("c2", "Not changed for 16 months.", "check"), item("c1", "It is 15 months old.", "check")]});
     let rows = rows_of(&chosen(&["diagnose-failing-disk", "cleanup-many"]), 1, &ScriptedTransport::of(vec![answers(said), answers(clean)])).unwrap();
     let r = &rows[0];
     assert_eq!((r.statements, r.statements_with_valid_ids, r.statements_shown, r.dropped_for_a_figure, r.broad), (3, 3, 2, 1, 1));
@@ -504,7 +530,7 @@ fn repeated_figures_are_shown_and_broad_statements_are_apart() {
         "| Recall of key findings without broad statements at least 70 % | 40.0 % (2 of 5) | fail |",
         "| Recall of key findings, all statements | 80.0 % (4 of 5) | 50.0 % (1 of 2) | 100.0 % (3 of 3) |",
         "| Broad statements, of those shown | 33.3 % (1 of 3) | 0.0 % (0 of 1) | 50.0 % (1 of 2) |",
-        "| diagnose-failing-disk | 1 | answer | yes | 3/3 | 2/3 | 1 | 1 | 1/3 | 3/3 | 0 |",
+        "| diagnose-failing-disk | 1 | answer | yes | 3/3 | 2/3 | 1 | 0 | 1 | 1/3 | 3/3 | 0 |",
     ] {
         assert!(text.contains(line), "{line}\n{text}");
     }

@@ -58,7 +58,7 @@ pub fn markdown(about: &About, rows: &[Row]) -> String {
 
     out += "## Figures\n\n";
     type Figure = fn(&Summary) -> String;
-    let lines: [(&str, Figure); 13] = [
+    let lines: [(&str, Figure); 15] = [
         ("Requests", |s| s.asked.to_string()),
         ("Cases with nothing to ask about (no request, not counted)", |s| s.not_asked.to_string()),
         ("Answers that match the schema", |s| s.schema.to_string()),
@@ -68,6 +68,8 @@ pub fn markdown(about: &About, rows: &[Row]) -> String {
         ("Broad statements, of those shown", |s| s.broad.to_string()),
         ("Statements whose text TMOP would show", |s| s.shown.to_string()),
         ("Dropped for a figure TMOP did not send", |s| s.dropped_for_a_figure.to_string()),
+        ("Dropped for a number without a unit TMOP did not send", |s| s.dropped_for_a_number.to_string()),
+        ("Summaries of a clean-up, never shown", |s| s.summaries_not_shown.to_string()),
         ("Suggestions set back (less careful than TMOP)", |s| s.clamped.to_string()),
         ("Median time", |s| seconds(s.median)),
         ("Longest time", |s| seconds(s.worst)),
@@ -83,17 +85,17 @@ pub fn markdown(about: &About, rows: &[Row]) -> String {
 - Evidence precision: statements that name only ids that were sent, of all statements. In a clean-up each entry about a candidate is a statement.\n\
 - Recall: a key finding counts as named when a text about it passes every check, so also the one for figures. The bar uses the recall without broad statements.\n\
 - A broad statement names more than three findings, or all of them when there are at least three. With two findings one sentence that names both is not broad, also when it says nothing (\"2 problems were recorded\"): read those answers. A clean-up has none, as each entry is about one candidate.\n\
-- Dropped for a figure: the text has a number with a unit that TMOP did not send for the findings it names, or for that candidate (rule 130). A text can also be missing because it is empty or beside a suggestion TMOP set back. All of these lower the recall.\n\
+- Dropped for a figure: the text has a number with a unit that TMOP did not send for the findings it names, or for that candidate (rule 130). Dropped for a number: the same for one without a unit (\"9 bad blocks\"). A text can also be missing because it is empty or beside a suggestion TMOP set back. All of these lower the recall.\n\
 - Median time: a request without a usable answer counts as slower than all others. The first request can include the time to load the model.\n\n";
 
     out += "## Cases\n\n";
     let count = |part: usize, of: usize| format!("{part}/{of}");
     table(
         &mut out,
-        &["Case", "Run", "Result", "Schema", "Valid ids", "Shown", "Figure", "Broad", "Key", "Key, all", "Set back", "Time", "Tokens in/out", "Left out"],
+        &["Case", "Run", "Result", "Schema", "Valid ids", "Shown", "Figure", "Number", "Broad", "Key", "Key, all", "Set back", "Time", "Tokens in/out", "Left out"],
         rows.iter().map(|r| {
             if !r.asked {
-                return [r.case.clone(), r.run.to_string(), "no request, as expected".into()].into_iter().chain((0..11).map(|_| String::new())).collect();
+                return [r.case.clone(), r.run.to_string(), "no request, as expected".into()].into_iter().chain((0..12).map(|_| String::new())).collect();
             }
             let keys = r.key_named.len() + r.key_named_broadly.len() + r.key_missed.len();
             let tokens = |t: Option<u64>| t.map_or("?".into(), |t| t.to_string());
@@ -105,6 +107,7 @@ pub fn markdown(about: &About, rows: &[Row]) -> String {
                 count(r.statements_with_valid_ids, r.statements),
                 count(r.statements_shown, r.statements),
                 r.dropped_for_a_figure.to_string(),
+                r.dropped_for_a_number.to_string(),
                 r.broad.to_string(),
                 count(r.key_named.len(), keys),
                 count(r.key_named.len() + r.key_named_broadly.len(), keys),

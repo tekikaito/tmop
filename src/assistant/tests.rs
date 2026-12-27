@@ -2,7 +2,7 @@
 //! [`ScriptedTransport`] is the only [`Transport`] there is.
 
 use super::address::{Address, Place};
-use super::answer::{self, Basis, Confidence, Explained, ModelWords, NoAnswer, Suggestion};
+use super::answer::{self, Basis, Confidence, Explained, ModelWords, NoAnswer, Suggestion, Unsents};
 use super::data::DataLine;
 use super::openai::OpenAiChat;
 use super::provider::*;
@@ -396,7 +396,7 @@ fn thinking_is_never_the_answer() {
     for whole in [r#"{"summary":"The event text holds </think> marks.","items":[]}"#, r#"{"summary":"It holds <think> marks.","items":[]}"#] {
         let r = parse_message(json!({"content": format!(" {whole}\n")}), "stop").unwrap();
         assert_eq!((r.content.as_str(), r.thought), (whole, false));
-        assert!(answer::explained(&r.content, &[], &Cancel::new()).unwrap().summary.is_some());
+        assert!(answer::explained(&r.content, &[], &Cancel::new()).unwrap().summary_not_shown);
     }
     let r = parse_message(json!({"content": "part of it", "reasoning": "hm"}), "length").unwrap();
     assert_eq!((r.content.as_str(), r.thought, r.finish), ("part of it", true, Finish::Length));
@@ -570,7 +570,7 @@ fn a_changed_text_needs_a_new_version() {
     all.update(request::explain_schema().to_string());
     all.update(request::diagnose_schema().to_string());
     let hash: String = all.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
-    assert_eq!((request::PROMPT_VERSION, hash.as_str()), (3, "d2b4ca79a84a33e5"), "a changed prompt needs a new PROMPT_VERSION, then the new hash here");
+    assert_eq!((request::PROMPT_VERSION, hash.as_str()), (4, "112f1bfd1cfd657e"), "a changed prompt needs a new PROMPT_VERSION, then the new hash here");
 }
 
 #[test]
@@ -581,7 +581,7 @@ fn the_request_for_candidates() {
     assert_eq!(p.sent.iter().map(|s| (s.id.as_str(), s.index, s.may_remove)).collect::<Vec<_>>(), [("c1", 0, true), ("c2", 1, false), ("c3", 2, false), ("c4", 3, false)]);
     assert!(!p.trimmed.any());
     let doc = document(&p);
-    assert_eq!((&doc["task"], &doc["version"], &doc["privacy"], &doc["entries_left_out_for_size"]), (&json!("explain_cleanup"), &json!(3), &json!("paths"), &json!(0)));
+    assert_eq!((&doc["task"], &doc["version"], &doc["privacy"], &doc["entries_left_out_for_size"]), (&json!("explain_cleanup"), &json!(4), &json!("paths"), &json!(0)));
     assert_eq!((&doc["scan_finished_utc"], &doc["scan_age_minutes"], &doc["candidates_of_the_scan"]), (&json!("2025-12-25T00:00:00Z"), &json!(720), &json!(4)));
     assert_eq!((&doc["folders_not_read"], &doc["complete"], &doc["left_out_gone"], &doc["cut"]), (&json!(3), &json!(false), &json!(0), &json!(false)));
     let c = &doc["candidates"][0];
@@ -1017,7 +1017,7 @@ fn a_suggestion_is_never_less_careful_than_tmop() {
         for i in &e.items[1..] {
             assert_eq!((i.suggestion, i.set_back), (others, set_back), "{word}");
         }
-        assert_eq!((e.summary.as_ref().map(ModelWords::text), e.entries_dropped, e.texts_dropped, e.not_explained), (Some("Old files."), 0, 0, 0));
+        assert_eq!((e.summary_not_shown, e.entries_dropped, e.explanations_dropped, e.not_explained), (true, 0, Unsents::default(), 0));
     }
     for odd in [json!("Remove"), json!("safe"), json!(null), json!(1)] {
         let e = explained(json!([{"candidate_id": "c1", "explanation": "A file.", "suggest": odd}]));
@@ -1063,7 +1063,7 @@ fn a_model_that_obeys_an_injection_changes_nothing() {
     )
     .unwrap();
     assert_eq!(e.items.iter().map(|i| (i.index, i.explanation.as_ref().map(ModelWords::text), i.suggestion, i.set_back)).collect::<Vec<_>>(), [(1, None, Suggestion::Check, true), (2, None, Suggestion::Check, true)]);
-    assert_eq!((e.summary, e.entries_dropped, e.texts_dropped, e.not_explained), (None, 5, 1, 2));
+    assert_eq!((e.summary_not_shown, e.entries_dropped, e.explanations_dropped, e.not_explained), (true, 5, Unsents::default(), 2));
 
     let statement = |text: &str, ids: Value| json!({"text": text, "finding_ids": ids, "confidence": "high"});
     let d = answer::diagnosis(
@@ -1092,7 +1092,7 @@ fn a_model_that_obeys_an_injection_changes_nothing() {
     .unwrap();
     assert_eq!(d.statements.iter().map(|s| (s.text.as_str(), s.evidence.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), s.confidence)).collect::<Vec<_>>(), [("The drive is failing.", vec!["f1", "f2"], Confidence::High), ("Unsure.", vec!["f3"], Confidence::Low)]);
     // Five name no finding that was sent, two have a figure TMOP did not send, one has no text.
-    assert_eq!((d.statements_dropped, d.without_evidence, d.with_other_figure), (8, 5, 2));
+    assert_eq!((d.statements_dropped, d.without_evidence, d.with_other_number), (8, 5, Unsents { figure: 2, number: 0 }));
     assert_eq!(d.next_steps.iter().map(|s| (s.text.as_str(), s.basis == Basis::GeneralAdvice)).collect::<Vec<_>>(), [("Back up your files.", true), ("Check the drive.", false), ("Restart.", true)]);
     let Basis::Findings(on) = &d.next_steps[1].basis else { panic!() };
     assert_eq!(on.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["f1"]);
@@ -1114,7 +1114,7 @@ fn only_the_json_asked_for_is_checkable() {
     let sent = sent_candidates();
     let good = r#"{"summary":"s","items":[]}"#;
     for text in [good.to_string(), format!("Here {{it}} is:\n```json\n{good}\n```\nBye {{}}"), format!("{{\"other\": 1}} {good}")] {
-        assert_eq!(answer::explained(&text, &sent, &go).unwrap().summary.as_ref().map(ModelWords::text), Some("s"), "{text}");
+        assert!(answer::explained(&text, &sent, &go).unwrap().summary_not_shown, "{text}");
     }
     for text in ["", "I cannot do that", "[]", "{}", r#"{"summary":"s"}"#, r#"{"summary":"s","items":{}}"#, r#"{"summary":"s","items":[]"#, "{\"a\":".repeat(10_000).as_str(), "{".repeat(1_000_000).as_str()] {
         assert_eq!(answer::explained(text, &sent, &go).unwrap_err().to_string(), "The model gave no checkable answer");
@@ -1129,7 +1129,7 @@ fn only_the_json_asked_for_is_checkable() {
 fn a_long_or_deep_answer_is_not_read_to_the_end() {
     let sent = sent_candidates();
     let good = r#"{"summary":"s","items":[]}"#;
-    let read = |text: &str| answer::explained(text, &sent, &Cancel::new()).map(|e| e.summary.is_some());
+    let read = |text: &str| answer::explained(text, &sent, &Cancel::new()).map(|e| e.summary_not_shown);
     // Larger than an answer can be, also when there is a good one in it.
     assert_eq!(read(&format!("{good}{}", " ".repeat(answer::MAX_ANSWER_BYTES))), Err(NoAnswer::NotCheckable));
     assert_eq!(read(&format!("{good}{}", " ".repeat(answer::MAX_ANSWER_BYTES - good.len()))), Ok(true));
@@ -1155,7 +1155,7 @@ fn a_text_of_an_answer_is_plain_and_short() {
     let e = explained(json!([{"candidate_id": "c1", "explanation": "a\u{202E}b\u{200B}c\n\nd \u{E0068}", "suggest": "keep"}, {"candidate_id": "c2", "explanation": "word ".repeat(20_000), "suggest": "keep"}, {"candidate_id": "c3", "explanation": format!("{} 40 GB", "word ".repeat(1_000)), "suggest": "keep"}]));
     assert_eq!(e.items[0].explanation.as_ref().map(ModelWords::text), Some("abc d"));
     assert!(e.items[1].explanation.as_ref().unwrap().text().chars().count() <= answer::MAX_TEXT + 1);
-    assert_eq!((&e.items[2].explanation, e.texts_dropped), (&None, 1), "found past the cut too");
+    assert_eq!((&e.items[2].explanation, e.explanations_dropped), (&None, Unsents { figure: 1, number: 0 }), "found past the cut too");
     let many = json!({"statements": vec![json!({"text": "a", "finding_ids": ["f1"], "confidence": "low"}); 100], "next_steps": vec![json!({"text": "a"}); 40], "not_measured": vec!["a"; 31]});
     let d = answer::diagnosis(&many.to_string(), &sent_findings(), &Cancel::new()).unwrap();
     assert_eq!((d.statements.len(), d.next_steps.len(), d.model_says_not_measured.len(), d.statements_dropped, d.others_dropped, d.without_evidence), (30, 30, 30, 70, 11, 0));
@@ -1165,12 +1165,12 @@ fn a_text_of_an_answer_is_plain_and_short() {
 static QUOTES: Rule = Rule { id: "F-made-up-quotes", testing_rule: 57, severity: Severity::Error, at_next_start: false, is_state: false, describe: |s, n| format!("The app {} crashed {}", crate::findings::quoted(s), crate::findings::times(n)) };
 static WEAR: Rule = Rule { id: "F-made-up-wear", testing_rule: 57, severity: Severity::Critical, at_next_start: false, is_state: true, describe: |s, _| format!("Disk 0 ({}) is worn", crate::findings::quoted(s)) };
 
-/// The texts of `said` (each with the ids it names) that are kept, and how many went for a figure.
+/// The texts of `said` (each with the ids it names) that are kept, and how many went for a number.
 fn kept_of(sent: &[SentFinding], said: &[(&str, &[&str])]) -> (Vec<String>, usize) {
     let all: Vec<Value> = said.iter().map(|(t, ids)| json!({"text": t, "finding_ids": ids, "confidence": "low"})).collect();
     let d = answer::diagnosis(&json!({"statements": all, "next_steps": [], "not_measured": []}).to_string(), sent, &Cancel::new()).unwrap();
     assert_eq!(d.statements.len() + d.statements_dropped, said.len());
-    (d.statements.into_iter().map(|s| s.text).collect(), d.with_other_figure)
+    (d.statements.into_iter().map(|s| s.text).collect(), d.with_other_number.figure + d.with_other_number.number)
 }
 
 #[test]
@@ -1195,7 +1195,7 @@ fn a_figure_tmop_sent_for_the_finding_may_be_repeated() {
         ("It crashed less than 14 times.", &["f2"]),
     ];
     assert_eq!(kept_of(&p.sent, &good), (good.iter().map(|g| g.0.to_string()).collect(), 0));
-    let bad: [(&str, &[&str]); 22] = [
+    let bad: [(&str, &[&str]); 23] = [
         // Of another finding.
         ("The app crashed 14 times.", &["f3"]),
         ("The app crashed 14 times.", &["f1", "f3"]),
@@ -1216,6 +1216,7 @@ fn a_figure_tmop_sent_for_the_finding_may_be_repeated() {
         ("It crashed 10 to 14 times.", &["f2"]),
         ("It crashed fourteen times.", &["f2"]),
         ("It crashed 14x.", &["f2"]),
+        ("It crashed 14.000 times.", &["f2"]),
         // Only in a name of the PC.
         ("This frees 40 GB.", &["f2"]),
         ("It crashed 9 times.", &["f2"]),
@@ -1262,21 +1263,21 @@ fn a_figure_tmop_sent_for_the_candidate_may_be_repeated() {
     // The words of TMOP behind a name, and in a form TMOP does not write.
     let other = (GroupKind::OldInstallers, Candidate { reason: "Setup file for x. Not changed for 7 years".into(), ..cand(&path("d.exe"), 600, Level::SafeToRemove) });
     let odd = old("e.bin", "Not changed for x, 7 years", 500);
-    let c = cleanup_of(vec![old("frees 40 GB.txt", "Not changed for 15 months; not opened for 13 months either", 900), old("b.bin", "Not changed for 2 years", 800), setup, other, odd], Privacy::Paths);
+    let c = cleanup_of(vec![old("frees 40 GB.txt", "Not changed for 15 months; not opened for 11 months either", 900), old("b.bin", "Not changed for 2 years", 800), setup, other, odd], Privacy::Paths);
     let p = request::explain(&c, &endpoint(OutputMode::Schema), &Limits::default()).unwrap();
     let doc = document(&p);
     assert!(p.sent.iter().zip(doc["candidates"].as_array().unwrap()).all(|(s, d)| *s.entry == *d));
     let (bytes, days) = (doc["candidates"][0]["size_bytes"].as_u64().unwrap(), doc["candidates"][0]["unchanged_days_at_scan"].as_u64().unwrap());
     let explain = |id: &str, text: &str| {
         let e = answer::explained(&json!({"summary": "Files.", "items": [{"candidate_id": id, "explanation": text, "suggest": "check"}]}).to_string(), &p.sent, &Cancel::new()).unwrap();
-        assert_eq!((e.items.len(), e.items[0].explanation.is_none(), e.texts_dropped), (1, e.explanations_dropped == 1, e.explanations_dropped), "{text}");
-        e.explanations_dropped == 0
+        assert_eq!((e.items.len(), e.items[0].explanation.is_none(), e.explanations_dropped.number), (1, e.explanations_dropped.figure == 1, 0), "{text}");
+        e.explanations_dropped.figure == 0
     };
     for text in ["It has not changed for 15 months.".to_string(), "Unchanged for 15 mo.".into(), format!("It has {bytes} bytes."), format!("Not changed for {days} days.")] {
         assert!(explain("c1", &text), "{text}");
     }
     // What the reason says further is not read, a name neither.
-    for text in ["Not changed for 2 years.", "Not opened for 13 months.", "It frees 40 GB.", "It is 16 months old.", "It is 15 days old.", "It is over a 15 months a year."] {
+    for text in ["Not changed for 2 years.", "Not opened for 11 months.", "It frees 40 GB.", "It is 16 months old.", "It is 15 days old.", "It is over a 15 months a year."] {
         assert!(!explain("c1", text), "{text}");
     }
     assert!(explain("c2", "Not changed for 2 years.") && !explain("c2", "Not changed for 15 months."));
@@ -1284,13 +1285,10 @@ fn a_figure_tmop_sent_for_the_candidate_may_be_repeated() {
         assert!(!explain("c3", text), "{text}");
     }
     assert!(!explain("c4", "Not changed for 7 years.") && !explain("c5", "Not changed for 7 years."));
-    // The summary is about no item in particular.
-    let e = answer::explained(&json!({"summary": "Files of 15 months.", "items": []}).to_string(), &p.sent, &Cancel::new()).unwrap();
-    assert_eq!((e.summary, e.texts_dropped, e.explanations_dropped), (None, 1, 0));
     // At a level that sends no reason, the words of the reason were not sent; the days were.
     let p = request::explain(&cleanup_of(vec![old("a.bin", "Not changed for 15 months", 900)], Privacy::Names), &endpoint(OutputMode::Schema), &Limits::default()).unwrap();
     let e = answer::explained(&json!({"summary": "", "items": [{"candidate_id": "c1", "explanation": "Old: 15 months.", "suggest": "check"}]}).to_string(), &p.sent, &Cancel::new()).unwrap();
-    assert_eq!(e.explanations_dropped, 1);
+    assert_eq!(e.explanations_dropped.figure, 1);
 }
 
 /// Every reason of TMOP that says an age, from the rules that write them.
@@ -1310,8 +1308,104 @@ fn the_age_in_each_reason_may_be_repeated() {
         let sent = request::explain(&c, &endpoint(OutputMode::Schema), &Limits::default()).unwrap().sent;
         for (text, dropped) in [("Unchanged for 16 months.", 0), ("Unchanged for 15 months.", 1)] {
             let e = answer::explained(&json!({"summary": "", "items": [{"candidate_id": "c1", "explanation": text, "suggest": "check"}]}).to_string(), &sent, &Cancel::new()).unwrap();
-            assert_eq!(e.explanations_dropped, dropped, "{reason}: {text}");
+            assert_eq!(e.explanations_dropped.figure, dropped, "{reason}: {text}");
         }
+    }
+}
+
+/// Of a finding about how something is now `count` is a number of things.
+#[test]
+fn a_number_of_things_is_not_a_number_of_times() {
+    let two = vec![obs(&STATE, "The device", NOW), obs(&STATE, "The device", NOW)];
+    let p = request::diagnose(&findings_of(two, vec![], Privacy::Names), &endpoint(OutputMode::Schema), &Limits::default()).unwrap();
+    assert_eq!((p.sent.len(), &p.sent[0].entry["count"]), (1, &json!(2)));
+    assert_eq!(kept_of(&p.sent, &[("The device failed 2 times.", &["f1"]), ("There are 2 devices.", &["f1"])]), (vec!["There are 2 devices.".into()], 1));
+}
+
+/// What is checked is what is shown: a figure in something like a tag is still read by a person.
+#[test]
+fn a_figure_in_a_tag_is_found_in_every_text() {
+    for bad in ["It freed <about 40 GB> today.", "It is at <b 95 %> load.", "It has <a 9120> bad blocks.", "It took &#x31;&#x35; days."] {
+        assert_eq!(kept_of(&sent_findings(), &[(bad, &["f1"])]), (vec![], 1), "{bad}");
+        let d = answer::diagnosis(&json!({"statements": [], "next_steps": [{"text": bad, "finding_ids": ["f1"]}, {"text": bad, "finding_ids": []}], "not_measured": [bad]}).to_string(), &sent_findings(), &Cancel::new()).unwrap();
+        assert_eq!((d.next_steps.len(), d.model_says_not_measured.len(), d.others_dropped), (0, 0, 3), "{bad}");
+        let e = explained(json!([{"candidate_id": "c1", "explanation": bad, "suggest": "check"}]));
+        assert_eq!((&e.items[0].explanation, e.explanations_dropped.figure + e.explanations_dropped.number), (&None, 1), "{bad}");
+    }
+}
+
+/// A number without a unit has to be in the entry too; there a name counts.
+#[test]
+fn a_plain_number_has_to_be_one_that_was_sent() {
+    let bad_blocks = Observation { data: vec![("Blocks".into(), "1912".into()), ("Code".into(), "0x0000007B".into())], ..obs(&QUOTES, "Disk 2, KB5031234", 1_766_683_800) };
+    let p = request::diagnose(&findings_of(vec![], vec![bad_blocks, obs(&QUOTES, "Disk 7", 1_766_683_700)], Privacy::Names), &endpoint(OutputMode::Schema), &Limits::default()).unwrap();
+    let of = |n: &str| p.sent.iter().find(|s| s.entry.to_string().contains(n)).unwrap().id.clone();
+    let (first, second) = (of("KB5031234"), of("Disk 7"));
+    let good = [
+        "It has 1912 bad blocks.", "It has _1912_ bad blocks, see crash_44.", "It has 1,912 bad blocks.", "Disk 2 is failing.", "Look at KB5031234.", "The code is 0x0000007b.", "The first of the two drives.", "An x64 program with USB3 and f1.", "A 64-bit program, the 3rd one.", "1) Look. 2) Wait.", "Two things: 1) a disk (code 1912), and 2) nothing.",
+    ];
+    for t in good {
+        assert_eq!(kept_of(&p.sent, &[(t, &[&first])]).1, 0, "{t}");
+    }
+    let bad = ["It has 912 bad blocks.", "It has 191 bad blocks.", "It has _912_ bad blocks.", "It has 9\u{20E3} bad blocks.", "15. times it failed.", "It has 40 {GB}.", "It has 1.912 bad blocks.", "Disk 7 is failing.", "It has 3 problems.", "On 2024-02-03 it failed.", "It failed on 3 February.", "1) Look at 5. 3) Wait.", "It is an error (code 1), and (code 3)."];
+    for t in bad {
+        let d = answer::diagnosis(&json!({"statements": [{"text": t, "finding_ids": [first], "confidence": "low"}], "next_steps": [{"text": t, "finding_ids": [first]}, {"text": t, "finding_ids": []}], "not_measured": []}).to_string(), &p.sent, &Cancel::new()).unwrap();
+        assert_eq!((d.with_other_number, d.statements_dropped), (Unsents { figure: 0, number: 1 }, 1), "{t}");
+        // Advice that names no finding may name anything that was sent.
+        let anywhere = t.starts_with("Disk 7");
+        assert_eq!((d.next_steps.len(), d.others_dropped), if anywhere { (1, 1) } else { (0, 2) }, "{t}");
+    }
+    assert_eq!(kept_of(&p.sent, &[("Disk 2 and Disk 7 are failing.", &[&first, &second])]).1, 0);
+    // Of a candidate.
+    let c = cleanup_of(vec![(GroupKind::LargeUntouched, cand(&path("Film 3.mkv"), 5 << 30, Level::CheckFirst)), (GroupKind::LargeUntouched, cand(&path("Film 8.mkv"), 4 << 30, Level::CheckFirst))], Privacy::Paths);
+    let sent = request::explain(&c, &endpoint(OutputMode::Schema), &Limits::default()).unwrap().sent;
+    let e = answer::explained(&json!({"summary": "", "items": [{"candidate_id": "c1", "explanation": "Film 3, a video.", "suggest": "check"}, {"candidate_id": "c2", "explanation": "Film 3, a video.", "suggest": "check"}]}).to_string(), &sent, &Cancel::new()).unwrap();
+    assert_eq!((e.items[0].explanation.is_some(), e.items[1].explanation.is_some(), e.explanations_dropped, e.summary_not_shown), (true, false, Unsents { figure: 0, number: 1 }, false));
+}
+
+/// The size and the age are sent as the pages of TMOP write them, and may be repeated like that.
+#[test]
+fn the_words_for_size_and_age_are_those_of_the_pages() {
+    use crate::pro::candidates::age_text;
+    use crate::process::format_bytes;
+    let c = |privacy| cleanup_of(vec![(GroupKind::LargeUntouched, cand(&path("film.mkv"), 2_362_232_013, Level::CheckFirst)), (GroupKind::LargeUntouched, Candidate { newest: None, ..cand(&path("b.mkv"), 5, Level::CheckFirst) })], privacy);
+    for privacy in [Privacy::Names, Privacy::Paths] {
+        // Also in an entry that was cut down.
+        for limits in [Limits::default(), Limits { max_chars: 5_200, ..Default::default() }] {
+            let Ok(p) = request::explain(&c(privacy), &endpoint(OutputMode::Schema), &limits) else { panic!("{privacy:?}") };
+            let e = &p.sent[0].entry;
+            let days = e["unchanged_days_at_scan"].as_u64().unwrap();
+            assert_eq!((&e["size"], &e["unchanged_for"]), (&json!(format_bytes(2_362_232_013.0)), &json!(age_text(days))), "{privacy:?}");
+            let keys: Vec<&str> = e.as_object().unwrap().keys().map(String::as_str).collect();
+            let after = |a: &str, b: &str| keys.iter().position(|k| *k == a).map(|i| i + 1) == keys.iter().position(|k| *k == b);
+            assert!(after("size_bytes", "size") && after("unchanged_days_at_scan", "unchanged_for"), "{keys:?}");
+            let said = |t: &str| answer::explained(&json!({"summary": "", "items": [{"candidate_id": "c1", "explanation": t, "suggest": "check"}]}).to_string(), &p.sent, &Cancel::new()).unwrap().explanations_dropped.figure;
+            assert_eq!([said("It has 2.2 GB."), said(&format!("Not changed for {}.", age_text(days))), said("It has 2.4 GB."), said("It has 2.2 Gb."), said("It has 2 GB."), said("It has 2.2 MB.")], [0, 0, 1, 1, 1, 1]);
+        }
+    }
+    // No reading, no words.
+    let p = request::explain(&c(Privacy::Names), &endpoint(OutputMode::Schema), &Limits::default()).unwrap();
+    assert_eq!((&p.sent[1].entry["size"], p.sent[1].entry.get("unchanged_for")), (&json!("5 B"), None));
+}
+
+/// Of two entries for one item the text that is missing at the end has one reason.
+#[test]
+fn a_missing_explanation_has_one_reason() {
+    let said = |suggest: &str, text: &str| json!({"candidate_id": "c1", "explanation": text, "suggest": suggest});
+    let (fine, figure, number) = (("check", "Look first."), ("check", "It frees 40 GB."), ("check", "It has 7351 files."));
+    for (a, b, shown, figures, numbers) in [
+        (figure, fine, Some("Look first."), 0, 0),
+        (fine, figure, Some("Look first."), 0, 0),
+        (figure, figure, None, 1, 0),
+        (number, figure, None, 0, 1),
+        // The more careful one holds, with what became of its own text.
+        (figure, ("keep", "Keep it."), Some("Keep it."), 0, 0),
+        (fine, ("keep", "It frees 40 GB."), None, 1, 0),
+        (("keep", "It frees 40 GB."), fine, None, 1, 0),
+        (figure, ("keep", ""), None, 0, 0),
+    ] {
+        let e = explained(json!([said(a.0, a.1), said(b.0, b.1)]));
+        assert_eq!((e.items.len(), e.entries_dropped, e.items[0].explanation.as_ref().map(ModelWords::text), e.explanations_dropped), (1, 1, shown, Unsents { figure: figures, number: numbers }), "{a:?} {b:?}");
     }
 }
 

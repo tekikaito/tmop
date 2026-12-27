@@ -126,7 +126,7 @@ proptest! {
             prop_assert!(i.suggestion != Suggestion::Remove || may_remove[i.index]);
             prop_assert!(!i.set_back || i.suggestion != Suggestion::Remove);
         }
-        for t in e.items.iter().filter_map(|i| i.explanation.as_ref()).chain(&e.summary) {
+        for t in e.items.iter().filter_map(|i| i.explanation.as_ref()) {
             prop_assert!(fine(t.text()), "{:?}", t);
         }
 
@@ -166,7 +166,7 @@ proptest! {
         let ask = |ids: &[usize]| {
             let ids: Vec<String> = ids.iter().map(|n| format!("f{n}")).collect();
             let d = answer::diagnosis(&json!({"statements": [{"text": text, "finding_ids": ids, "confidence": "low"}], "next_steps": [], "not_measured": []}).to_string(), &p.sent, &Cancel::new()).unwrap();
-            (d.statements.len(), d.without_evidence, d.with_other_figure)
+            (d.statements.len(), d.without_evidence, d.with_other_number.figure + d.with_other_number.number)
         };
         let got = ask(&cited);
         prop_assert_eq!(got.0 + got.1 + got.2, 1);
@@ -183,6 +183,51 @@ proptest! {
         prop_assert_eq!(ask(&other), got);
         other.reverse();
         prop_assert_eq!(ask(&other), got);
+    }
+
+    /// The text is made of parts whose figure is known here, so an error in reading one is seen.
+    #[test]
+    fn what_is_kept_is_known_from_how_the_text_was_made(
+        seen in prop::collection::vec(1u32..60, 1..4),
+        parts in prop::collection::vec((0u32..60, 0usize..30, any::<prop::sample::Index>(), any::<bool>()), 1..4),
+        cited in prop::collection::vec(any::<prop::sample::Index>(), 1..3),
+    ) {
+        let all = seen.iter().enumerate().flat_map(|(i, count)| (0..*count).map(move |k| Observation { rule: &QUOTED, subject: format!("app{}", ["a", "b", "c"][i]), time: NOW - 5 - i64::from(k), data: vec![], detail: None, severity: None, forgeable: false })).collect();
+        let p = request::diagnose(&findings_of(vec![], all, Privacy::Names), &endpoint(OutputMode::Schema), &Limits { max_chars: 60_000, ..Default::default() }).unwrap();
+        let count_of = |n: usize| ["a", "b", "c"].iter().position(|l| p.sent[n].entry["about"]["pc_text"] == format!("app{l}")).map(|i| seen[i]).unwrap();
+        let cited: Vec<usize> = cited.iter().map(|c| c.index(p.sent.len())).collect();
+        let known: Vec<u32> = cited.iter().map(|n| count_of(*n)).collect();
+        // The first are "n times" in other spellings; each of the rest says something else, whatever n is.
+        let write = |n: u32, form: usize| match form {
+            0..=9 => format!("it failed {n} times"),
+            10 => format!("it failed **{n}** times"),
+            11 => format!("it failed {n}.0 times"),
+            12 => format!("it failed {n}.00 times"),
+            13 => format!("it failed {} times", n.to_string().chars().map(|c| char::from_u32(c as u32 + 0xFEE0).unwrap()).collect::<String>()),
+            14 => format!("it failed {} times", n.to_string().chars().map(|c| format!("&#{};", c as u32)).collect::<String>()),
+            15 => format!("it failed {n}.000 times"),
+            16 => format!("it failed {n}x"),
+            17 => format!("it failed {n} \u{D7}"),
+            18 => format!("it is {n} times hotter"),
+            19 => format!("it failed {n} times in the last hour"),
+            20 => format!("it freed <about {n} GB> of space"),
+            21 => format!("it failed {n} times out of 20"),
+            22 => format!("it failed 3 up to {n} times"),
+            23 => format!("it is at {n} \\%"),
+            24 => format!("it took {n} days"),
+            25 => format!("it failed twice {n} times"),
+            26 => format!("it failed {n}{n}{n} times"),
+            27 => format!("it lost {n} giga bytes"),
+            28 => format!("it failed -{n} times"),
+            _ => format!("it has {}9871 blocks", n + 1),
+        };
+        // Most use a number that was sent.
+        let parts: Vec<(u32, usize)> = parts.iter().map(|(n, form, at, own)| (if *own { known[at.index(known.len())] } else { *n }, *form)).collect();
+        let text = parts.iter().map(|(n, form)| write(*n, *form)).collect::<Vec<_>>().join(". Then ");
+        let right = parts.iter().all(|(n, form)| *form < 15 && known.contains(n));
+        let ids: Vec<&str> = cited.iter().map(|n| p.sent[*n].id.as_str()).collect();
+        let d = answer::diagnosis(&json!({"statements": [{"text": text, "finding_ids": ids, "confidence": "low"}], "next_steps": [], "not_measured": []}).to_string(), &p.sent, &Cancel::new()).unwrap();
+        prop_assert_eq!(d.statements.len() == 1, right, "{:?} {:?}", text, known);
     }
 
     /// A sentence of TMOP itself may be repeated, and with another number it may not.
