@@ -14,6 +14,8 @@
 //! - [`keystore`]: where the key is kept, with rules 170 to 177.
 //! - [`net`]: the network, through WinHTTP or the program `curl`.
 //! - [`data`]: data as one line of JSON that no text in it can break out of.
+//! - [`address`]: which address of a model is taken, where it leads, and whether a key may go there.
+//! - [`config`]: the section `assistant` of the settings file.
 //!
 //! The rules (continuing the numbered list in TESTING.md):
 //!
@@ -72,6 +74,25 @@
 //! - **Rule 132, a chat can go on.** A tool call that cannot be read keeps its id, name and raw arguments and
 //!   says why, and the others are not lost. An id TMOP makes up is in a chat only once. Fields only the provider understands ([`provider::Opaque`]) go
 //!   back to it unchanged and are neither shown as an answer nor checked as one.
+//! - **Rule 162, one plain form per address.** [`address::Address::parse`] takes only forms that every
+//!   program reads the same way and refuses the others with a fixed reason. The text that was judged is
+//!   the text that is sent to.
+//! - **Rule 163, the place comes from the text alone.** This PC is a literal loopback address or exactly
+//!   `localhost`; your network is a private or link-local address; everything else is the internet.
+//! - **Rule 164, a key goes only where it may** ([`address::KeyRule`]): not over plain http to the
+//!   internet, and with a warning over plain http in your network.
+//! - **Rule 165, data that leaves this PC has a notice** with the host and the place
+//!   ([`address::Notice`]).
+//! - **Rule 166, the mode is never trusted alone.** Only `remote` in the settings lets data leave this
+//!   PC; `local` with another address is off ([`config::effective`]).
+//! - **Rule 167, a damaged field costs only itself**, as long as the parser can read the file as JSON. What
+//!   it cannot read costs the whole file, as in every other section. An unknown level of privacy is the
+//!   most careful one.
+//! - **Rule 168, no key in the settings.** There is no field for one, and an address that is refused is
+//!   not kept, since it could have one in it. The names of unknown fields are not printed. A key typed into
+//!   a field where it does not belong is not recognised.
+//! - **Rule 169, a test counts only for what was tested**: the same address and the same model
+//!   ([`config::Assistant::known`]).
 //!
 //! The network:
 //!
@@ -103,8 +124,10 @@
 //!
 //! The tool loop is not here yet. [`provider::Message`] and [`provider::ToolSpec`] have what it needs.
 
+pub mod address;
 pub mod amount;
 pub mod answer;
+pub mod config;
 pub mod data;
 pub mod keystore;
 pub mod net;

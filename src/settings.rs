@@ -2,11 +2,11 @@
 //!
 //! * the file is a JSON object `{ "version": 1, "general": {..}, "window": {..},
 //!   "appearance": {..}, "graphs": {..}, "popout": {..}, "docker": {..}, "alerts": {..},
-//!   "tray": {..}, "history": {..}, "candidates": {..} }` with camelCase keys;
+//!   "tray": {..}, "history": {..}, "candidates": {..}, "assistant": {..} }` with camelCase keys;
 //! * an older `version` is upgraded step by step (1→2→…) by [`MIGRATIONS`];
 //! * a file without `version` is TMOG's format (`schemaVersion` 12, also what TMOP 0.1 wrote) and
 //!   is converted by [`migrate_v12`]; TMOG keys TMOP doesn't implement are dropped;
-//! * unknown keys are dropped with a warning; values are type-checked ("expected a boolean", ...);
+//! * unknown keys are dropped with a warning (in `assistant` without their names); values are type-checked ("expected a boolean", ...);
 //! * a file that migrates is rewritten at once; the original is kept as `settings.v<old>.bak`
 //!   (TMOG's format: `settings.v12.bak`);
 //! * a file from a newer TMOP opens read-only with defaults and is never overwritten;
@@ -16,6 +16,7 @@
 //! `%LOCALAPPDATA%\TMOP`); on Windows it can import TMOG's file from
 //! `%LOCALAPPDATA%\TMOG\Task Manager\settings.json` (read-only).
 
+use crate::assistant::config::Assistant;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -45,6 +46,9 @@ pub struct Settings {
     pub tray: Tray,
     pub history: History,
     pub candidates: Candidates,
+    /// The assistant (#342), off by default. Added without a version bump: an older TMOP drops the
+    /// section as unknown. As long as the file is JSON, a damaged one costs only the damaged fields.
+    pub assistant: Assistant,
     /// Set when the file is from a newer TMOP, or is an old one that couldn't be backed up:
     /// [`Settings::save`] refuses to overwrite it.
     #[serde(skip)]
@@ -385,6 +389,7 @@ impl Default for Settings {
             tray: Tray::default(),
             history: History::default(),
             candidates: Candidates::default(),
+            assistant: Assistant::default(),
             read_only: false,
         }
     }
@@ -761,6 +766,10 @@ fn migrate_v12(old: &Map<String, Value>) -> Map<String, Value> {
     out
 }
 
+/// Stands for the name of an unknown key in the section `assistant`: what was typed there can be the key
+/// of a model service, and the dotted paths are printed (rule 168).
+const UNNAMED: &str = "(name not shown)";
+
 /// Removes the keys of `obj` that `shape` (the serialized defaults) doesn't have, recording
 /// their dotted paths in `unknown`. Values of the wrong type are left for serde to reject.
 fn strip_unknown(obj: &mut Map<String, Value>, shape: &Map<String, Value>, prefix: &str, unknown: &mut Vec<String>) {
@@ -768,7 +777,7 @@ fn strip_unknown(obj: &mut Map<String, Value>, shape: &Map<String, Value>, prefi
         let path = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
         match (shape.get(k), v) {
             (None, _) => {
-                unknown.push(path);
+                unknown.push(if prefix.split('.').next() == Some("assistant") { format!("{prefix}.{UNNAMED}") } else { path });
                 false
             }
             (Some(Value::Object(sub)), Value::Object(m)) if !FREE_MAPS.contains(&path.as_str()) => {
@@ -804,8 +813,14 @@ pub fn tmog_path() -> Option<PathBuf> {
 /// Reads TMOG's settings file and converts it (never modifies it).
 pub fn import_tmog() -> Result<Load, String> {
     let path = tmog_path().ok_or("TMOG settings exist only on Windows")?;
-    let mut load = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| Settings::from_json(&t))?;
+    std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| from_tmog(&t))
+}
+
+/// TMOG has no list of candidates and no assistant, so a file in its place never switches them on.
+fn from_tmog(text: &str) -> Result<Load, String> {
+    let mut load = Settings::from_json(text)?;
     load.settings.candidates = Candidates::default();
+    load.settings.assistant = Assistant::default();
     Ok(load)
 }
 
@@ -823,11 +838,11 @@ pub fn peek(path: &Path) -> Result<Option<Settings>, std::io::ErrorKind> {
 
 /// The settings after "Import TMOG settings" replaced `current` with `imported`. What TMOG has
 /// no say over is kept: a read-only file stays protected, and the `tray` section stays, since
-/// the tray icon, the shortcut and the Run entry of this TMOP stay in place too, and so does the
-/// `history` and `candidates` sections (TMOG has none: an import must not switch a history back on,
-/// nor the list of candidates).
+/// the tray icon, the shortcut and the Run entry of this TMOP stay in place too, and so do the
+/// `history`, `candidates` and `assistant` sections (TMOG has none: an import must not switch a history
+/// back on, nor the list of candidates or the assistant).
 pub fn after_import(current: &Settings, imported: Settings) -> Settings {
-    Settings { read_only: current.read_only, tray: current.tray.clone(), history: current.history.clone(), candidates: current.candidates.clone(), ..imported }
+    Settings { read_only: current.read_only, tray: current.tray.clone(), history: current.history.clone(), candidates: current.candidates.clone(), assistant: current.assistant.clone(), ..imported }
 }
 
 /// Loads TMOP's settings; on first run imports TMOG's file if present.
@@ -888,7 +903,7 @@ mod tests {
         // Unimplemented TMOG keys are gone from the written file.
         let out: Map<String, Value> = serde_json::from_str(&s.to_json()).unwrap();
         let keys: Vec<&str> = out.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["version", "general", "window", "appearance", "graphs", "popout", "docker", "alerts", "tray", "history", "candidates"]);
+        assert_eq!(keys, ["version", "general", "window", "appearance", "graphs", "popout", "docker", "alerts", "tray", "history", "candidates", "assistant"]);
         assert!(!s.to_json().contains("diskLights"));
     }
 
@@ -1085,10 +1100,12 @@ mod tests {
         s.appearance.theme = "dark".into();
         s.appearance.background_opacity = 40;
         s.appearance.background_transparency = true;
+        s.assistant = Assistant::from_value(&serde_json::json!({"mode": "remote", "baseUrl": "https://api.example.com/v1", "model": "m"}));
         let Value::Object(new) = serde_json::from_str::<Value>(&s.to_json()).unwrap() else { panic!() };
         assert_eq!(new["version"], 1, "no version bump: an older build would open the file read-only");
         const NEW: [&str; 3] = ["backgroundOpacity", "backgroundTransparency", "backgroundTransparencyFailed"];
         let mut old_view = new.clone();
+        assert!(old_view.remove("assistant").is_some(), "a section of its own, which an older build drops as a whole");
         let appearance = old_view.get_mut("appearance").and_then(Value::as_object_mut).unwrap();
         for k in NEW {
             assert!(appearance.remove(k).is_some(), "{k}");
@@ -1099,7 +1116,7 @@ mod tests {
         assert_eq!(appearance["theme"], "dark");
         // And back: the older build's file (new keys dropped) loads here with the defaults and
         // every other value as it was.
-        let without = Settings { appearance: Appearance { background_opacity: 100, background_transparency: false, ..s.appearance.clone() }, ..s.clone() };
+        let without = Settings { appearance: Appearance { background_opacity: 100, background_transparency: false, ..s.appearance.clone() }, assistant: Assistant::default(), ..s.clone() };
         let back = parse(&Value::Object(old_view).to_string());
         assert!(back.unknown_keys.is_empty(), "{:?}", back.unknown_keys);
         assert_eq!(back.settings, without);
@@ -1196,17 +1213,22 @@ mod tests {
         let tray = Tray { keep_running: true, shortcut_enabled: true, shortcut: "Ctrl+Alt+T".into() };
         let history = History { enabled: false, keep_days: 3 };
         let candidates = Candidates { keep_list: true };
-        let current = Settings { tray: tray.clone(), history: history.clone(), candidates: candidates.clone(), read_only: true, ..Default::default() };
+        let assistant = Assistant::from_value(&serde_json::json!({"mode": "local", "baseUrl": "http://localhost:11434/v1"}));
+        let current = Settings { tray: tray.clone(), history: history.clone(), candidates: candidates.clone(), assistant: assistant.clone(), read_only: true, ..Default::default() };
         let imported = parse(SAMPLE).settings;
         assert_eq!(imported.tray, Tray::default());
         let after = after_import(&current, imported.clone());
         assert_eq!(after.tray, tray);
         assert_eq!(after.history, history, "an import never switches the history back on");
-        assert_eq!(after.candidates, candidates);
-        let on = Settings { candidates: Candidates { keep_list: true }, ..imported.clone() };
-        assert!(!after_import(&Settings::default(), on).candidates.keep_list, "an import never switches the list on");
+        assert_eq!((&after.candidates, &after.assistant), (&candidates, &assistant));
+        let on = Settings { candidates: Candidates { keep_list: true }, assistant, ..imported.clone() };
+        let first = from_tmog(&on.to_json()).unwrap().settings;
+        for off in [after_import(&Settings::default(), on), first] {
+            assert!(!off.candidates.keep_list, "an import never switches the list on");
+            assert_eq!(off.assistant, Assistant::default(), "nor the assistant");
+        }
         assert!(after.read_only);
-        assert_eq!(Settings { tray: Tray::default(), history: History::default(), candidates: Candidates::default(), read_only: false, ..after }, imported);
+        assert_eq!(Settings { tray: Tray::default(), history: History::default(), candidates: Candidates::default(), assistant: Assistant::default(), read_only: false, ..after }, imported);
     }
 
     /// The low-power keys (#194) are new in `general`: older files load with both off, the keys
