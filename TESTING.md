@@ -179,7 +179,6 @@ seed and a number of cases.
   assertions and overflow checks are those of an unoptimised build. A run with no build cache took
   about 14 minutes on Linux and 24 on Windows (December 2026). The test step is limited to 60
   minutes and the job to 75.
-
 - **Which tests.** `scripts/property-tests.sh` runs every test whose path contains `props::` (the
   `props` modules: `metrics::props`, `metrics::reading::props`, `metrics::windecode::props`,
   `process::windecode::props`, `docker::props`, `ui::ground::props`, `ui::graph_map::props`, `ui::health::props`,
