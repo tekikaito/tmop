@@ -133,8 +133,10 @@
 //!   an endpoint makes an [`provider::Outgoing`], with its own address, place and key, and nothing of it can
 //!   be changed.
 //! - **Rule 186, one way in.** [`connect::connect`] takes the settings, the key store and the network and gives
-//!   a connection to exactly the address of the settings, with exactly the key stored for it, or the reason
-//!   why there is none. Off, a refused address, a key that may not go there and an error of the key store all
+//!   a connection to exactly the address of the settings, or the reason why there is none. From a store it has
+//!   the key of exactly that scheme, host and port. The key from the environment belongs to no address and
+//!   goes to the one in the settings, where a key may go at all. When others can read the key on the way, the
+//!   connection says so ([`connect::Connection::key_warning`]). Off, a refused address, a key that may not go there and an error of the key store all
 //!   mean that nothing is sent.
 //!
 //! The tool loop is not here yet. [`provider::Message`] and [`provider::ToolSpec`] have what it needs.

@@ -76,6 +76,15 @@ impl UpdateUi {
         *progress.lock().unwrap_or_else(|e| e.into_inner()) = (0, 0);
         self.install.start(move || install(&release, progress));
     }
+
+    /// Once after an install has succeeded: the start of the new version. A failed one stays in the dialog,
+    /// which shows the error.
+    fn next_version(&mut self) -> Option<std::process::Command> {
+        if !self.install.poll() {
+            return None;
+        }
+        self.install.ok().map(|exe| new_version(exe))
+    }
 }
 
 #[cfg(windows)]
@@ -190,11 +199,9 @@ impl App {
                 None => {}
             }
         }
-        // A failed install stays in the dialog, which shows the error.
-        let installed = if u.install.poll() { u.install.ok().cloned() } else { None };
-        if let Some(exe) = installed {
+        if let Some(mut next) = u.next_version() {
             self.save_settings();
-            match new_version(&exe).spawn() {
+            match next.spawn() {
                 Ok(_) => self.quit(ctx),
                 Err(e) => {
                     self.updates.offer = None;
@@ -302,6 +309,34 @@ mod tests {
         let c = new_version(exe);
         assert_eq!((c.get_program(), has(&c, crate::tray::REPLACING_ENV).as_deref()), (exe.as_os_str(), Some("1")));
         assert_eq!(has(&c, ENV_KEY).as_deref(), Some("made-up-key"));
+
+        // What a finished install leads to, which is all that `updates_poll` can start.
+        let finished = |result: Result<PathBuf, String>| {
+            let mut u = UpdateUi::default();
+            assert!(u.next_version().is_none(), "nothing was installed");
+            let (tell, told) = std::sync::mpsc::channel::<()>();
+            u.install.start(move || {
+                let _ = told.recv();
+                result
+            });
+            assert!(u.next_version().is_none(), "it still runs");
+            drop(tell);
+            let end = Instant::now() + Duration::from_secs(60);
+            let next = loop {
+                let next = u.next_version();
+                if !u.install.is_loading() {
+                    break next;
+                }
+                assert!(Instant::now() < end, "the install does not end");
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            assert!(u.next_version().is_none(), "it starts once");
+            next
+        };
+        let next = finished(Ok("made-up-new".into())).unwrap();
+        assert_eq!((next.get_program(), has(&next, ENV_KEY).as_deref()), (std::ffi::OsStr::new("made-up-new"), Some("made-up-key")));
+        assert_eq!(has(&next, crate::tray::REPLACING_ENV).as_deref(), Some("1"));
+        assert!(finished(Err("made up".into())).is_none());
     }
 
     /// Rule 187: the updated TMOP gets the key this one was started with.

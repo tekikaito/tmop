@@ -820,7 +820,7 @@ fn a_config_file_says_what_the_request_says() {
             "Expect:"
         ]
     );
-    // Only a request to this PC goes past a proxy; a GET has no body.
+    // A request to the internet may use a proxy; a GET has no body.
     let remote = curl::config(&get("https://example.test/".into()).done(), WAIT, WAIT, 1);
     assert!(!remote.contains("noproxy") && !remote.contains("data-binary") && remote.contains("\"Content-Type:\""));
     // Nothing in it lets a wrong certificate through, or follows a redirect.
@@ -1178,7 +1178,7 @@ mod with_a_program {
         std::fs::write(dir.join(".curlrc"), "header = \"X-From-Curlrc: 1\"\n").unwrap();
         let (server, proxy) = (Server::saying(ok(b"direct")), Server::saying(ok(b"proxy")));
         let to = OsString::from(proxy.url(""));
-        let environment = vec![("CURL_HOME", dir.as_os_str().to_owned()), ("http_proxy", to.clone()), ("ALL_PROXY", to), ("NO_PROXY", "".into()), ("no_proxy", "".into())];
+        let environment = vec![("CURL_HOME", dir.as_os_str().to_owned()), ("http_proxy", to.clone()), ("https_proxy", to.clone()), ("HTTPS_PROXY", to.clone()), ("ALL_PROXY", to), ("NO_PROXY", "".into()), ("no_proxy", "".into())];
         let net = NetTransport { environment, ..net };
         assert_eq!(net.send(&get(server.url("/")).done(), &Cancel::new()).expect("an answer").body, b"direct");
         assert_eq!(server.one_request().header("X-From-Curlrc"), None);
@@ -1192,9 +1192,21 @@ mod with_a_program {
             assert_eq!(here.send(&r.done(), &Cancel::new()).expect("an answer").body, b"direct", "{url}");
             assert!(url.contains(server.one_request().header("Host").unwrap()), "{url}");
         }
+        // Over https, to a port where nobody listens: no connection, and the proxy is not asked for one.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let to_nobody = format!("exec curl \"$@\" --connect-to '::{}'", taken.local_addr().unwrap());
+        let nobody = NetTransport { program: Some(["/bin/sh", "-c", &to_nobody, "sh"].map(OsString::from).to_vec()), ..net.clone() };
+        for url in ["https://192.168.1.20:8443/", "https://10.0.0.7/", "https://[fd00::1]/"] {
+            let r = Draft { place: Place::YourNetwork, ..get(url.into()) };
+            assert_eq!(nobody.send(&r.done(), &Cancel::new()), Err(NetError::NoConnection), "{url}");
+        }
         assert!(proxy.raw.try_recv().is_err(), "the proxy was asked");
-        // The same settings do reach a proxy for an address elsewhere, so the check above means something.
+        // The same settings do reach a proxy for an address elsewhere, so the checks above mean something.
         assert_eq!(net.send(&get("http://example.test/".into()).done(), &Cancel::new()).expect("an answer").body, b"proxy");
+        assert!(proxy.one_request().line.starts_with("GET http://example.test/ "));
+        net.send(&get("https://example.test/".into()).done(), &Cancel::new()).expect_err("no TLS there");
+        assert!(proxy.one_request().line.starts_with("CONNECT example.test:443 "));
     }
 }
 

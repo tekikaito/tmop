@@ -32,14 +32,14 @@ pub fn hresult(code: i32) -> Option<KeyError> {
 #[cfg(any(target_os = "macos", test))]
 pub const DUPLICATE_ITEM: i32 = -25299;
 
-/// Removes every entry, and says whether there was one. `delete` is one `SecItemDelete`, which removes one entry, although the person can
+/// Removes every entry. `gone` becomes true with the first one, also when a later one is refused. `delete` is one `SecItemDelete`, which removes one entry, although the person can
 /// have more keychains with one each. An end is set for a keychain that says "removed" for ever.
 #[cfg(any(target_os = "macos", test))]
-pub fn delete_all(mut delete: impl FnMut() -> i32) -> Result<bool, KeyError> {
-    for removed in 0..50 {
+pub fn delete_all(mut delete: impl FnMut() -> i32, gone: &mut bool) -> Result<(), KeyError> {
+    for _ in 0..50 {
         match delete() {
-            0 => {}
-            status => return keychain(status).map_or(Ok(removed > 0), Err),
+            0 => *gone = true,
+            status => return keychain(status).map_or(Ok(()), Err),
         }
     }
     Err(KeyError::Failed(0))
@@ -52,12 +52,9 @@ pub fn replace(mut delete: impl FnMut() -> i32, mut add: impl FnMut() -> i32) ->
     let mut gone = false;
     let mut error = KeyError::Failed(DUPLICATE_ITEM);
     for _ in 0..3 {
-        match delete_all(&mut delete) {
-            Ok(removed) => gone |= removed,
-            Err(e) => {
-                error = e;
-                break;
-            }
+        if let Err(e) = delete_all(&mut delete, &mut gone) {
+            error = e;
+            break;
         }
         match add() {
             0 => return Ok(()),

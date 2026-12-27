@@ -14,7 +14,8 @@
 //! - **Rule 171, one address, one key.** A [`KeyId`] is the scheme, the host and the port of a checked
 //!   address ([`KeyId::for_address`]). The host must be written in one exact way; anything else is refused and
 //!   never changed into something that fits. The scheme counts, so a key that was stored for https is never
-//!   found for the same host and port over plain http.
+//!   found for the same host and port over plain http. The key in [`ENV_KEY`] has no id. It belongs to no
+//!   address and goes to the one in the settings, where a key may go at all (rule 164).
 //! - **Rule 172, what [`KeyStore::kind`] says is true.** The environment variable wins, then the system's
 //!   store. Memory is used only when TMOP cannot reach a store now ([`KeyError::NoStore`]). A store that is
 //!   locked, slow or failing stays the one in use and its calls give the error ([`decide`]). On Linux a
@@ -26,7 +27,9 @@
 //! - **Rule 187, the variable is read once and does not stay.** The first thing `main` does is
 //!   [`take_environment`]: the variable goes out of the environment before there is a thread or a child
 //!   process, so no program TMOP starts inherits it. The key is then only in this module. The one program that
-//!   still gets it is the new TMOP after an update ([`hand_on`]). The command-line modes do not keep it.
+//!   still gets it is the new TMOP after an update ([`hand_on`]). The command-line modes do not keep it. This is about the environment of
+//!   this process. A variable that is saved in the user's settings of Windows is given by Windows to programs
+//!   whose environment it builds itself ("Run as administrator", what the running Explorer starts).
 //! - **Rule 174, "no key" is not an error, and an error is not "no key".** Errors are fixed words, at
 //!   most with the number the system gave.
 //! - **Rule 175, `secret-tool` is under control.** It is started only from a whole path of PATH, gets
@@ -37,7 +40,8 @@
 //!   output of `secret-tool`, what `CredReadW` gave, and the `CFData` made for the Keychain. Not
 //!   overwritten: the `CFData` the Keychain gives (it must not be written to), copies inside the system's
 //!   libraries and in the memory where the process environment was (on Linux `/proc/<pid>/environ` still
-//!   shows that), the key from the environment, which is kept until TMOP ends, what a text left behind when it grew before it became a
+//!   shows that), the UTF-16 copy Windows makes while the variable is read, the one in the `Command` made
+//!   by [`hand_on`], the key from the environment, which is kept until TMOP ends, what a text left behind when it grew before it became a
 //!   `Secret`, and the header text made by [`super::provider::HeaderValue::expose`].
 //! - **Rule 177, tests keep away from the real store** unless `TMOP_TEST_REAL_KEYSTORE=1` is set.
 //!
@@ -137,7 +141,8 @@ pub enum KeyError {
     /// A change was begun and TMOP did not see its end, for example because the time was over. The store can
     /// have made it or not.
     Unconfirmed,
-    /// The new key was not stored, and the earlier one is removed (macOS).
+    /// The new key was not stored, and an earlier one is removed (macOS). Another can still be there when
+    /// several keychains had one.
     OldKeyGone,
     /// Empty, longer than [`MAX_KEY_BYTES`], or with a character no key has.
     BadKey,
@@ -162,7 +167,7 @@ impl fmt::Display for KeyError {
             KeyError::Unreadable => "What the key store has for this address is not a key",
             KeyError::TimedOut => "The key store did not answer in time",
             KeyError::Unconfirmed => "It is not known whether the key store made the change",
-            KeyError::OldKeyGone => "The new key could not be stored, and the earlier one is already removed",
+            KeyError::OldKeyGone => "The new key could not be stored, and an earlier one is already removed",
             KeyError::Failed(code) => return write!(f, "The key store reported an error (code {code})"),
         })
     }
@@ -198,9 +203,10 @@ pub trait KeyStore: Send + Sync {
     /// Keeps `key` for `id` in place of an earlier one. Spaces around it are left out, as
     /// [`super::provider::Endpoint::new`] does. On Linux at most one run of 60 seconds. After an error the
     /// earlier key is still there as far as the store said, except after [`KeyError::Unconfirmed`] and
-    /// [`KeyError::OldKeyGone`]. On macOS, of entries in several keychains some can be gone.
+    /// [`KeyError::OldKeyGone`].
     fn set(&self, id: &KeyId, key: &Secret) -> Result<(), KeyError>;
-    /// After `Ok` there is no key for `id`; no error when there was none. On Linux at most three runs of
+    /// After `Ok` there is no key for `id`; no error when there was none. After an error on macOS, of entries
+    /// in several keychains some can be gone. On Linux at most three runs of
     /// 60 seconds.
     fn remove(&self, id: &KeyId) -> Result<(), KeyError>;
     fn kind(&self) -> StoreKind;
@@ -212,8 +218,9 @@ pub trait KeyStore: Send + Sync {
 /// [`StoreKind::UntilClosed`] means that TMOP cannot reach a store now. One that is there and failed is
 /// still [`StoreKind::System`], and its calls give the reason.
 ///
-/// With [`ENV_KEY`] set, `get` gives that key for any id. It belongs to the address that is configured,
-/// so ask only with the id of that one.
+/// With [`ENV_KEY`] set, `get` gives that key for any id, http or https. It belongs to no address and is meant
+/// for the one that is configured, so ask only with the id of that one. The rule for a key and an address
+/// (164) still holds, in [`super::provider::Endpoint::new`].
 ///
 /// The variable itself is not looked at here: [`take_environment`] has taken it.
 pub fn open() -> Box<dyn KeyStore> {
@@ -354,11 +361,12 @@ pub struct MemoryStore {
 
 impl MemoryStore {
     pub fn new() -> Self {
-        Self::fake(StoreKind::UntilClosed, None)
+        Self { keys: Mutex::default(), kind: StoreKind::UntilClosed, fails: None }
     }
 
-    /// For tests: a store that says it is a `kind`, and whose calls all fail with `fails`.
-    pub fn fake(kind: StoreKind, fails: Option<KeyError>) -> Self {
+    /// A store that says it is a `kind`, and whose calls all fail with `fails`.
+    #[cfg(test)]
+    pub(crate) fn fake(kind: StoreKind, fails: Option<KeyError>) -> Self {
         Self { keys: Mutex::default(), kind, fails }
     }
 

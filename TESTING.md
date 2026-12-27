@@ -1307,7 +1307,8 @@ server or the kind of error, not a measured time.
   macOS a real curl gets a proxy of the test through its environment. The test sees that requests to this PC and to
   `192.168.1.20`, `10.0.0.7` and `fd00::1` do not reach that proxy, and that one to the internet does. For the three
   private addresses curl is told to connect to the test's own server, so nothing goes into the network. Not tested: the
-  proxy settings of a real system, and what a VPN or a router does with the request.
+  proxy settings of a real system, and what a VPN or a router does with the request. A name at home such as `nas.local`
+  counts as the internet (rule 163), so a request to it may use the proxy.
 - **Rule 143, the key is only in the request.** Not in an error, and not on a command line or in an
   environment: on Linux a test reads `/proc` while curl runs and the server holds back its answer. On macOS this
   rests on the fixed command line `curl -q -K /dev/fd/N`.
@@ -1362,7 +1363,8 @@ are tested on every system with made-up values.
 - **Rule 171, one address, one key.** The id is made from a checked address: `https://host:port`, with the host in
   lower case, an IP address in its one usual form, and always a port. The path does not count. The scheme does: a key
   that was stored for https is not found for the same host and port over plain http. A host in any other form is
-  refused and never changed into something that fits.
+  refused and never changed into something that fits. This is about stored keys. The key from the environment
+  belongs to no address: it goes to the one in the settings, http or https, where rule 164 lets a key go.
 - **Rule 172, TMOP says where the key is, and it is true.** `TMOP_ASSISTANT_KEY` wins, then the system's store.
   Memory until TMOP closes is used only when TMOP cannot reach a store now. One that is locked, slow or failing at the
   start stays the store in use, and its calls give the error. On Linux a store that is not started and that nothing
@@ -1374,7 +1376,8 @@ are tested on every system with made-up values.
 - **Rule 174, "no key" is not an error, and an error is not "no key".** Errors are fixed words, at most with the
   number the system gave. On Windows the calls run in tests against a stand-in for the four system functions, which
   also sees that what was read is overwritten and freed once. On macOS a new key takes the place of the old one in two
-  steps; when the old one is gone and the new one is not there, in whichever round, the error says so.
+  steps; when an old one is gone and the new one is not there, in whichever round, the error says so, also when
+  several keychains had one and only some were removed.
 - **Rule 175, `secret-tool` is under control.** Only one in a whole path of PATH is started. The key goes through
   standard input, never on the command line or in the environment, and without a line break, which would become part
   of it. Each run is ended after 60 seconds: `set` takes at most one minute, `get` and `open` two, `remove` three. When a
@@ -1385,8 +1388,9 @@ are tested on every system with made-up values.
   that behaves as the source of `secret-tool` says (the findings are at the top of `linux.rs`).
 - **Rule 176, TMOP overwrites the copies it owns** before they are freed: each `Secret` with its spare room, the output
   of `secret-tool`, what `CredReadW` gave, and the data made for the Keychain. Not the data the Keychain gives,
-  copies inside the libraries of the system and in the memory where the process environment was, the key from the
-  environment (it is kept until TMOP ends), what a text left behind when it grew before
+  copies inside the libraries of the system and in the memory where the process environment was, the UTF-16 copy that
+  Windows makes while the variable is read, the copy in the command that starts the new TMOP after an update, the key
+  from the environment (it is kept until TMOP ends), what a text left behind when it grew before
   it became a `Secret`, and the header text for the network. A test sees that the overwriting is called and gives zeros,
   not that the compiler kept it; for that the writes are volatile.
 - **Rule 177, tests keep away from the real store.** Two tests write to it, the second on macOS only, with made-up
@@ -1404,10 +1408,18 @@ are tested on every system with made-up values.
   inherits it ("Run new task", docker, ssh, `xdg-open`, curl, `wsl.exe`). One program gets it: the new TMOP after an
   update. The command-line modes (`--mcp`, `--dump`, `--version` and the others) take it out and do not keep it; a test
   goes through the list of all options, so a new one has to be put on one side. The tests run in processes of their own
-  with made-up keys: a real child shows its environment before and after, and the start of the updated TMOP is looked at.
-  That `main` makes the call first is read in its source text. Not covered: on Linux `/proc/<pid>/environ` still shows
-  what TMOP was started with, to the same user and root. A TMOP that restarts as administrator is started by Windows
-  and does not get the key from this one.
+  with made-up keys: a real child shows its environment before and after, and the command that a finished install leads
+  to is looked at. That `main` makes the call first is read in its source text. On Windows `tests/mcp.rs` also reads the
+  environment of the built program in `--mcp` mode while it runs: another variable is there and this one is not. Not
+  covered:
+  - A variable that is saved in the user's settings of Windows. Windows gives it to every program whose environment it
+    builds itself: one started with "Run as administrator", or by the Explorer that is already running, also when TMOP
+    asked for it. TMOP cannot stop that. This comes from how Windows works and was not tested.
+  - What TMOP was started with can still be read: on Linux in `/proc/<pid>/environ`, by the same user and root. On macOS
+    the same user can usually read it too; this was not checked on a Mac.
+  - A TMOP that restarts as administrator is started by Windows and does not get the key from this one. If it finds no
+    variable, it can use a stored key in its place.
+  - In tray mode, a second start with the variable hands over to the TMOP that runs and ends. The key is not passed on.
 
 The properties in `src/assistant/keystore/props.rs` check rules 171 and 174 with generated hosts, bytes and codes. That
 every checked address has the id of its scheme, host and port is among the properties of `address.rs`.
@@ -1425,8 +1437,12 @@ cargo test --locked --lib -- assistant::keystore
 - **Rule 186, one way in.** `connect` takes the settings, a key store and a network. It gives a connection to the address
   of the settings, or the reason why there is none. With a network that counts, nothing is sent when the assistant is
   off, the address is refused or the mode does not fit it (the key store is not asked either), when there is a key that
-  may not go to the address, and when the key store gives an error. That error is kept and never becomes "no key". An
-  address gets only the key that was stored for it. A model on this PC without a key is asked without an
+  may not go to the address, and when the key store gives an error. That error is kept and never becomes "no key". Of the
+  stored keys, an address gets only the one for its scheme, host and port. The key from the environment belongs to no
+  address and goes to the one in the settings, within rule 164. So one that is meant for https also goes over plain http
+  to `192.168.1.20` when that is the address. A connection with a key that others can read on the way says so
+  (`key_warning`), whichever place the key is from, and a page has to show it. A question that is already made is still
+  sent after a switch to "off": a page has to check again right before it sends. A model on this PC without a key is asked without an
   `Authorization` header. Not checked by the compiler: other code in TMOP could still make an endpoint and a network by
   itself and so pass by the settings. Only the measurement program below does, which is no part of TMOP. Its addresses
   are checked too, and it has no key.

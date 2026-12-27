@@ -354,7 +354,8 @@ fn every_entry_is_removed_and_one_is_added() {
     for entries in [0, 1, 2, 5] {
         let left = Cell::new(entries);
         let delete = || if left.get() == 0 { NOT_FOUND } else { left.set(left.get() - 1); 0 };
-        assert_eq!(raw::delete_all(delete), Ok(entries > 0));
+        let mut gone = false;
+        assert_eq!((raw::delete_all(delete, &mut gone), gone), (Ok(()), entries > 0));
         assert_eq!(left.get(), 0);
         left.set(entries);
         let add = || if left.get() == 0 { left.set(1); 0 } else { raw::DUPLICATE_ITEM };
@@ -371,8 +372,11 @@ fn every_entry_is_removed_and_one_is_added() {
     assert_eq!(duplicate(&[0, NOT_FOUND, -25308]), Err(KeyError::OldKeyGone));
     assert_eq!(duplicate(&[NOT_FOUND, -25308]), Err(KeyError::Refused), "there was none before");
     // One is removed, the next one is refused.
-    let answers = Cell::new(1);
-    assert_eq!(raw::delete_all(|| if answers.replace(0) == 1 { 0 } else { -25308 }), Err(KeyError::Refused));
+    let (answers, mut gone) = (Cell::new(1), false);
+    let one = || if answers.replace(0) == 1 { 0 } else { -25308 };
+    assert_eq!((raw::delete_all(one, &mut gone), gone), (Err(KeyError::Refused), true));
+    answers.set(1);
+    assert_eq!(raw::replace(one, || panic!("added")), Err(KeyError::OldKeyGone));
     // When removing fails nothing is added.
     assert_eq!(raw::replace(|| -128, || panic!("added")), Err(KeyError::Refused));
     assert_eq!(raw::replace(|| NOT_FOUND, || -25307), Err(KeyError::NoStore));
@@ -384,7 +388,7 @@ fn every_entry_is_removed_and_one_is_added() {
     }
     assert_eq!(raw::replace(|| NOT_FOUND, || NOT_FOUND), Err(KeyError::Failed(NOT_FOUND)));
     // Neither goes on for ever.
-    assert_eq!(raw::delete_all(|| 0), Err(KeyError::Failed(0)));
+    assert_eq!(raw::delete_all(|| 0, &mut false), Err(KeyError::Failed(0)));
     assert_eq!(raw::replace(|| NOT_FOUND, || raw::DUPLICATE_ITEM), Err(KeyError::Failed(raw::DUPLICATE_ITEM)));
 }
 
@@ -484,7 +488,7 @@ fn each_error_and_each_place_has_its_words() {
         (KeyError::Unreadable, "What the key store has for this address is not a key"),
         (KeyError::TimedOut, "The key store did not answer in time"),
         (KeyError::Unconfirmed, "It is not known whether the key store made the change"),
-        (KeyError::OldKeyGone, "The new key could not be stored, and the earlier one is already removed"),
+        (KeyError::OldKeyGone, "The new key could not be stored, and an earlier one is already removed"),
         (KeyError::Failed(-7), "The key store reported an error (code -7)"),
     ];
     for (e, words) in errors {
@@ -601,15 +605,13 @@ fn the_variable_is_taken_out_of_the_environment_and_handed_on_only_to_the_next_t
     }
 }
 
-/// No test can see it from outside, so this reads the code: nothing that could start a thread or a program
-/// comes before the call.
+/// Reads the code, as only that shows that nothing which could start a thread or a program comes before the
+/// call. That the built program does it is seen from outside in `tests/mcp.rs`, on Windows.
 #[test]
 fn main_takes_the_variable_first() {
     let main = include_str!("../../main.rs").split("\nfn main()").nth(1).unwrap();
-    let before = main.split("tmop::assistant::keystore::take_environment(!tmop::cli::is_command(&args));").next().unwrap();
-    assert!(before.len() < main.len(), "main does not call it");
-    let code: Vec<&str> = before.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
-    assert_eq!(code, ["-> eframe::Result<()> {", "let args: Vec<String> = std::env::args().skip(1).collect();"]);
+    let code: Vec<&str> = main.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).take(3).collect();
+    assert_eq!(code, ["-> eframe::Result<()> {", "let args: Vec<String> = std::env::args().skip(1).collect();", "tmop::assistant::keystore::take_environment(!tmop::cli::is_command(&args));"]);
 }
 
 /// TMOP has one log ([`crate::startup::append_log`]), and a panic goes there too. The code of this module

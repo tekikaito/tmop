@@ -172,8 +172,9 @@ impl KeyStore for Store {
 
     fn remove(&self, id: &KeyId) -> Result<(), KeyError> {
         let query = entry(id, &[])?;
+        // An error means that a key is still there, so whether another one is gone changes nothing.
         // SAFETY: only read and stays ours; there is no result.
-        raw::delete_all(|| unsafe { SecItemDelete(query.0) }).map(drop)
+        raw::delete_all(|| unsafe { SecItemDelete(query.0) }, &mut false)
     }
 
     fn kind(&self) -> StoreKind {
