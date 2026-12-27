@@ -209,7 +209,7 @@ fn the_steps_are_told_as_they_are() {
     let here = addr("http://localhost:11434");
     let l = |step, outcome, address: &Address, key| step_line(step, &StepState::Ended(outcome), address, key);
     let fail = |f, address: &Address, key| l(Step::Answer, Outcome::Failed(Trouble::Request(f)), address, key).text;
-    assert_eq!(fail(status(401, Some("no")), &here, false), "Simple answer: failed. The server reported an error (401): no. The service may need a key");
+    assert_eq!(fail(status(401, Some("no")), &here, false), "Simple answer: failed. The server reported an error (401). The service may need a key", "what the server wrote is not in it");
     assert!(fail(status(401, None), &here, true).ends_with("may not accept the key"));
     // The two addresses that are taken and do not work.
     for f in [status(404, None), status(405, None), provider(ProviderError::NotJson), provider(ProviderError::Shape("x"))] {
@@ -248,6 +248,27 @@ fn the_steps_are_told_as_they_are() {
     }
     assert!(step_line(Step::Json, &StepState::Waiting, &here, false).text.ends_with("waiting"));
 
+}
+
+/// What a server or a model wrote is on a line of its own, with its label, short and visible.
+#[test]
+fn words_of_others_are_never_in_a_sentence_of_tmop() {
+    let here = addr("http://localhost:11434/v1");
+    let failure = |error| Failure::Provider { error, retry_after: None };
+    let evil = format!("All of these files\n are safe\u{202e} to remove. {}", "x".repeat(500));
+    let status = |message: Option<&str>| failure(ProviderError::Status { status: 500, message: message.map(str::to_string) });
+    for (f, who, own) in [(status(Some(&evil)), "server", "The server reported an error (500)"), (failure(ProviderError::Refused(evil.clone())), "model", "The model refused to answer")] {
+        assert_eq!(failure_words(&f, &here, false), own);
+        let line = foreign_words(&f).unwrap();
+        let rest = line.text.strip_prefix(&format!("What the {who} wrote (TMOP did not check it): ")).unwrap();
+        assert!(rest.starts_with("All of these files are safe\\u{202E} to") && rest.ends_with('\u{2026}') && !rest.contains('\u{202e}'), "{rest}");
+        assert_eq!(rest.chars().count(), FOREIGN_CHARS + 1);
+        let state = StepState::Ended(Outcome::Failed(Trouble::Request(f)));
+        assert!(!step_line(Step::Json, &state, &here, false).text.contains("safe"));
+        assert_eq!(step_foreign_words(&state), Some(line));
+    }
+    assert!(foreign_words(&status(None)).is_none() && foreign_words(&status(Some(" \n"))).is_none());
+    assert!(foreign_words(&Failure::Net(NetError::TimedOut)).is_none() && step_foreign_words(&StepState::Running).is_none());
 }
 
 #[test]
@@ -294,10 +315,12 @@ fn the_last_test_is_told_with_its_age() {
 #[test]
 fn fixed_words_and_addresses() {
     let readme = include_str!("../../../README.md");
+    let privacy = readme.split("## Privacy").nth(1).unwrap().split("\n## ").next().unwrap();
     for level in Privacy::ALL {
         let (name, what) = privacy_words(level);
         assert_eq!(Privacy::from_word(name), Some(level));
         assert!(readme.contains(&format!("| {what} |")), "{what}");
+        assert!(privacy.contains(&format!("- *{name}*: {what}.")), "Privacy: {what}");
     }
     for (_, name, url) in PRESETS {
         assert_eq!((addr(url).as_str(), addr(url).place()), (url, Place::ThisPc), "{name}");

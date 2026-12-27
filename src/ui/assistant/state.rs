@@ -2,6 +2,11 @@
 //! network can take minutes, so each piece of work has a thread and reports back; [`AssistantUi::poll`] takes in
 //! what has come. No thread is started and no store is opened while the assistant is off (rule 196).
 
+#[path = "asking.rs"]
+mod asking;
+
+pub use asking::{Panel, Stage, Stopped};
+
 use super::words::{self, Has, Memory, StepState, Work};
 use crate::assistant::address::Address;
 use crate::assistant::config::{self, Assistant, Changed, Effective, Probe, SavedAddress};
@@ -290,6 +295,10 @@ pub struct AssistantUi {
     changed: Changed,
     /// `--assistant-test`: *Test* is pressed once, as soon as it can be.
     press_test: bool,
+    pc: asking::Pc,
+    panels: asking::Panels,
+    /// What another TMOP has saved, found by *Send*: from the next frame on it holds here too.
+    newer: Option<Assistant>,
     /// The page is not shown, and [`AssistantUi::leave`] has done its part.
     left: bool,
 }
@@ -343,8 +352,8 @@ impl AssistantUi {
         }
     }
 
-    /// TMOP closes. A test is cancelled, and for at most `wait` this waits until its request has ended, so that no
-    /// `curl` is left behind.
+    /// TMOP closes. A test and a question of a page are cancelled, and for at most `wait` in all this waits until the
+    /// request has ended, so that no `curl` is left behind.
     pub fn end(&mut self, a: &mut Assistant, wait: Duration, dirty: &mut bool) {
         self.cancel_test();
         let until = Instant::now() + wait;
@@ -354,13 +363,14 @@ impl AssistantUi {
                 Ok(Told::Done(_)) | Err(_) => break,
             }
         }
+        self.panels.end(until);
         if self.leave(a) {
             self.edited(dirty);
         }
     }
 
     fn with(open: OpenStore, open_net: OpenNet) -> Self {
-        Self { open_net, address: String::new(), address_seen: None, model: String::new(), model_seen: String::new(), keys: Keys::new(open), test: None, models: None, changed: Changed::default(), press_test: false, left: true }
+        Self { open_net, address: String::new(), address_seen: None, model: String::new(), model_seen: String::new(), keys: Keys::new(open), test: None, models: None, changed: Changed::default(), press_test: false, pc: asking::Pc::this(), panels: asking::Panels::default(), newer: None, left: true }
     }
 
     /// Before the page is drawn: takes over what the settings say when they were changed elsewhere (loaded, or
@@ -454,7 +464,7 @@ impl AssistantUi {
     }
 
     fn free(&self, settings: &Assistant) -> bool {
-        matches!(settings.effective(), Effective::On(_)) && self.keys.job.is_none() && !self.testing()
+        matches!(settings.effective(), Effective::On(_)) && !self.occupied()
     }
 
     /// The key part of the page is in view: asks once for each address whether there is a key.
@@ -492,6 +502,8 @@ impl AssistantUi {
                 keys.none_behind = keys.id.clone().filter(|_| keys.has == Some(Ok(false)));
             }
             keys.store = Some(Arc::new(MemoryStore::new()));
+            self.panels.key_changed();
+            let keys = &mut self.keys;
             (keys.kind, keys.chosen, keys.has) = (Some(StoreKind::UntilClosed), true, Some(Ok(false)));
             self.store_key(settings);
         }
@@ -499,7 +511,9 @@ impl AssistantUi {
 
     /// Whether *Test* can be pressed, or why not.
     pub fn may_test(&self, settings: &Assistant) -> Result<(), String> {
-        words::may_test(settings, self.keys.has, self.keys.job.is_some())
+        words::may_test(settings, self.keys.has, self.keys.job.is_some())?;
+        // One request at a time, whoever asks.
+        self.panels.running().map_or(Ok(()), Err)
     }
 
     pub fn start_test(&mut self, settings: &Assistant) {
@@ -526,12 +540,16 @@ impl AssistantUi {
     }
 
     /// Takes in what the threads have told. Returns whether the saved test changed.
-    fn poll(&mut self, settings: &mut Assistant) -> bool {
+    pub(super) fn poll(&mut self, settings: &mut Assistant) -> bool {
+        if let Some(newer) = self.newer.take().filter(|_| !self.changed.section) {
+            *settings = newer;
+        }
         let mut changed = false;
         if let Some(id) = self.keys.poll() {
             self.key_changed(settings, id);
             changed = true;
         }
+        self.poll_panels(settings);
         let Some(test) = &self.test else { return changed };
         // Switched off, or another address or model: the rest is not sent.
         if test.running() && !test.is_about(settings) {
@@ -561,6 +579,7 @@ impl AssistantUi {
             settings.probe = Probe::default();
         }
         self.changed.keys.push(id);
+        self.panels.key_changed();
     }
 
     fn told(&mut self, told: Told, settings: &mut Assistant) -> bool {
@@ -596,9 +615,14 @@ impl AssistantUi {
         false
     }
 
-    /// A thread is at work, so the page has to look again soon.
+    /// The key store is at work or a request runs, so the settings page has to wait with what it offers.
+    pub fn occupied(&self) -> bool {
+        self.keys.job.is_some() || self.testing() || self.panels.running().is_some()
+    }
+
+    /// A thread is at work, so the window has to look again soon.
     pub fn busy(&self) -> bool {
-        self.keys.job.is_some() || self.testing()
+        self.occupied() || self.panels.busy()
     }
 
     /// Polls until the threads have ended.
@@ -616,10 +640,13 @@ impl AssistantUi {
 /// Of the texts being typed only the length: a key can get into the wrong field.
 impl fmt::Debug for AssistantUi {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.debug_struct("AssistantUi").field("address", &self.address.len()).field("address_seen", &self.address_seen).field("model", &self.model.len()).field("keys", &self.keys).field("test", &self.test).field("models", &self.models).finish_non_exhaustive()
+        f.debug_struct("AssistantUi").field("address", &self.address.len()).field("address_seen", &self.address_seen).field("model", &self.model.len()).field("keys", &self.keys).field("test", &self.test).field("models", &self.models).field("panels", &self.panels).finish_non_exhaustive()
     }
 }
 
 #[cfg(test)]
+pub(super) use asking::tests as asking_tests;
+
+#[cfg(test)]
 #[path = "tests.rs"]
-mod tests;
+pub(super) mod tests;

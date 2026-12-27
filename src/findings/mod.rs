@@ -476,8 +476,8 @@ impl<T: Send + 'static> Asked<T> {
 }
 
 /// Runs each source and builds the report. Meant for a worker thread.
-pub fn collect(sources: &[Box<dyn Source>], now: i64) -> Report {
-    Report::build(sources.iter().map(|s| s.read(now)).collect(), now)
+pub fn collect(sources: &[Box<dyn Source>], now: i64) -> Read {
+    Read::of(sources.iter().map(|s| s.read(now)).collect(), now)
 }
 
 /// The sources TMOP reads on this system.
@@ -489,8 +489,22 @@ pub fn default_sources() -> Vec<Box<dyn Source>> {
     all
 }
 
+/// One read of all sources: the report of the page, and what the sources gave. The tools of [`crate::tools`] make
+/// their results from the latter, for a time range and at a privacy level.
+#[derive(Clone, Debug)]
+pub struct Read {
+    pub report: Report,
+    pub sources: Arc<Vec<SourceReport>>,
+}
+
+impl Read {
+    pub fn of(sources: Vec<SourceReport>, now: i64) -> Read {
+        Read { report: Report::build(sources.clone(), now), sources: Arc::new(sources) }
+    }
+}
+
 /// Reads every source now (the clock is read here, the one place it is).
-pub fn read_now() -> Report {
+pub fn read_now() -> Read {
     collect(&default_sources(), now_secs())
 }
 
@@ -770,7 +784,7 @@ mod tests {
             }
         }
         let sources: Vec<Box<dyn Source>> = vec![Box::new(Fixed(SRC, SourceState::Readable)), Box::new(Fixed(SRC2, SourceState::NotReadable("gone".into())))];
-        let r = collect(&sources, 77);
+        let r = collect(&sources, 77).report;
         assert_eq!(r.read_at, 77);
         assert_eq!(r.findings.len(), 1);
         assert_eq!(r.findings[0].last, 77);
@@ -819,10 +833,10 @@ mod tests {
         let hangs = Timed { limit: Duration::from_millis(20), ..Timed::new(Hangs(Mutex::new(wait), asked.clone()), drives::HANGS, &HANG) };
         let patient = Timed { source: hangs.source.clone(), limit: Duration::from_secs(60), who: drives::HANGS, running: &HANG };
         let sources: Vec<Box<dyn Source>> = vec![Box::new(hangs), Box::new(Timed::new(Fine, ("x", ""), &FINE))];
-        let r = collect(&sources, 7);
+        let r = collect(&sources, 7).report;
         assert_eq!(r.sources[0].state, SourceState::NotReadable("one drive did not answer in 0 s, and the others were not read because of it".into()));
         assert_eq!((r.sources[1].state.clone(), r.findings.len()), (SourceState::Readable, 1));
-        let r = collect(&sources, 8);
+        let r = collect(&sources, 8).report;
         assert_eq!(r.sources[0].state, SourceState::NotReadable("one drive still has not answered an earlier read, so nothing was asked again".into()));
         assert_eq!(r.sources[1].state, SourceState::Readable);
         assert!(asked.load(Ordering::SeqCst) <= 1, "one thread at most");

@@ -15,20 +15,20 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::Mutex;
 
-const KEY: &str = "sk-page-made-up-0123456789abcdef";
-const HERE: &str = "http://localhost:11434/v1";
-const NET: &str = "https://api.example.com/v1";
+pub(crate) const KEY: &str = "sk-page-made-up-0123456789abcdef";
+pub(crate) const HERE: &str = "http://localhost:11434/v1";
+pub(crate) const NET: &str = "https://api.example.com/v1";
 
 /// Counts every call and gives the queued errors first.
-struct Store {
-    inner: MemoryStore,
-    calls: Arc<AtomicUsize>,
-    errors: Mutex<VecDeque<Option<E>>>,
-    kind: StoreKind,
+pub(crate) struct Store {
+    pub(crate) inner: MemoryStore,
+    pub(crate) calls: Arc<AtomicUsize>,
+    pub(crate) errors: Mutex<VecDeque<Option<E>>>,
+    pub(crate) kind: StoreKind,
 }
 
 impl Store {
-    fn next(&self) -> Result<(), E> {
+    pub(crate) fn next(&self) -> Result<(), E> {
         self.calls.fetch_add(1, SeqCst);
         self.errors.lock().unwrap().pop_front().flatten().map_or(Ok(()), Err)
     }
@@ -54,18 +54,18 @@ impl KeyStore for Store {
 }
 
 #[derive(Default)]
-struct Net {
-    queue: Mutex<VecDeque<Result<Incoming, NetError>>>,
-    sent: Mutex<Vec<Outgoing>>,
+pub(crate) struct Net {
+    pub(crate) queue: Mutex<VecDeque<Result<Incoming, NetError>>>,
+    pub(crate) sent: Mutex<Vec<Outgoing>>,
     /// Holds each request until it is cancelled.
-    waits: bool,
+    pub(crate) waits: bool,
     /// Does not notice a cancel: a request goes on until this is dropped, or for a long time.
-    stuck: Mutex<Option<Receiver<()>>>,
+    pub(crate) stuck: Mutex<Option<Receiver<()>>>,
     /// The time limit each test was started with.
-    limits: Mutex<Vec<Duration>>,
+    pub(crate) limits: Mutex<Vec<Duration>>,
 }
 
-struct Wire(Arc<Net>);
+pub(crate) struct Wire(Arc<Net>);
 
 impl Transport for Wire {
     fn send(&self, r: &Outgoing, cancel: &Cancel) -> Result<Incoming, NetError> {
@@ -82,16 +82,16 @@ impl Transport for Wire {
 }
 
 /// The page with its settings, as the App has them.
-struct Page {
-    a: Assistant,
-    u: AssistantUi,
-    calls: Arc<AtomicUsize>,
-    opened: Arc<AtomicUsize>,
-    net: Arc<Net>,
+pub(crate) struct Page {
+    pub(crate) a: Assistant,
+    pub(crate) u: AssistantUi,
+    pub(crate) calls: Arc<AtomicUsize>,
+    pub(crate) opened: Arc<AtomicUsize>,
+    pub(crate) net: Arc<Net>,
 }
 
 impl Page {
-    fn new(mode: Mode, address: &str, kind: StoreKind, errors: Vec<Option<E>>, net: Net) -> Page {
+    pub(crate) fn new(mode: Mode, address: &str, kind: StoreKind, errors: Vec<Option<E>>, net: Net) -> Page {
         let (calls, opened, net) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(net));
         let store = Mutex::new(Some(Store { inner: MemoryStore::new(), calls: calls.clone(), errors: Mutex::new(errors.into()), kind }));
         let (count, wire) = (opened.clone(), net.clone());
@@ -108,51 +108,51 @@ impl Page {
         Page { a, u, calls, opened, net }
     }
 
-    fn simple(mode: Mode, address: &str) -> Page {
+    pub(crate) fn simple(mode: Mode, address: &str) -> Page {
         Page::new(mode, address, StoreKind::System, vec![], Net::default())
     }
 
     /// After each action: the key is nowhere it can be seen.
-    fn settle(&mut self) -> bool {
+    pub(crate) fn settle(&mut self) -> bool {
         let changed = self.u.settle(&mut self.a);
         self.check_no_key();
         changed
     }
 
-    fn check_no_key(&self) {
+    pub(crate) fn check_no_key(&self) {
         let saved = Settings { assistant: self.a.clone(), ..Default::default() }.to_json();
         let shown = format!("{:?}", self.u);
         assert!(!saved.contains(KEY) && !shown.contains(KEY), "the key can be seen: {saved} {shown}");
     }
 
-    fn look(&mut self) {
+    pub(crate) fn look(&mut self) {
         self.u.look(&self.a);
         self.settle();
     }
 
-    fn type_key(&mut self, key: &str) {
+    pub(crate) fn type_key(&mut self, key: &str) {
         self.u.keys.draft.text().push_str(key);
         self.check_no_key();
     }
 
-    fn store(&mut self) -> bool {
+    pub(crate) fn store(&mut self) -> bool {
         self.u.store_key(&self.a);
         self.settle()
     }
 
-    fn set_address(&mut self, text: &str) {
+    pub(crate) fn set_address(&mut self, text: &str) {
         self.u.address = text.into();
         self.u.commit(&mut self.a);
         self.u.sync(&self.a);
         self.check_no_key();
     }
 
-    fn requests(&self) -> usize {
+    pub(crate) fn requests(&self) -> usize {
         self.net.sent.lock().unwrap().len()
     }
 }
 
-fn good() -> Net {
+pub(crate) fn good() -> Net {
     let say = |message| Ok(Incoming::new(200, json!({"choices": [{"finish_reason": "stop", "message": message}]}).to_string().into_bytes()));
     let queue = vec![
         Ok(Incoming::new(200, br#"{"data":[{"id":"m:4b"},{"id":"n"}]}"#.to_vec())),
@@ -785,20 +785,20 @@ mod props {
 
 // --- the page ---------------------------------------------------------------------------------
 
-struct Window {
+pub(crate) struct Window {
     /// Counted up by 0.4 seconds with each frame; egui keeps a text to undo only after some time.
-    time: std::cell::Cell<f64>,
-    ctx: egui::Context,
-    size: egui::Vec2,
-    pal: theme::Palette,
+    pub(crate) time: std::cell::Cell<f64>,
+    pub(crate) ctx: egui::Context,
+    pub(crate) size: egui::Vec2,
+    pub(crate) pal: theme::Palette,
 }
 
 impl Window {
-    fn new(width: f32) -> Window {
+    pub(crate) fn new(width: f32) -> Window {
         Window::with(width, theme::DARK)
     }
 
-    fn with(width: f32, pal: theme::Palette) -> Window {
+    pub(crate) fn with(width: f32, pal: theme::Palette) -> Window {
         let ctx = egui::Context::default();
         pal.apply(&ctx);
         theme::install_fonts(&ctx, None);
@@ -806,35 +806,42 @@ impl Window {
     }
 
     /// One frame: the texts with the place of each, and whether the settings changed.
-    fn frame(&self, p: &mut Page, events: Vec<Input>) -> (Vec<(String, Rect)>, bool) {
+    pub(crate) fn frame(&self, p: &mut Page, events: Vec<Input>) -> (Vec<(String, Rect)>, bool) {
         let mut changed = false;
+        let texts = self.draw(events, |ui| crate::ui::assistant::rows(ui, &self.pal, &mut p.a, &mut p.u, 100, &mut changed)).0;
+        p.check_no_key();
+        (texts, changed)
+    }
+
+    /// One frame of `add`: its texts, and what it copied.
+    pub(crate) fn draw(&self, events: Vec<Input>, mut add: impl FnMut(&mut egui::Ui)) -> (Vec<(String, Rect)>, Vec<String>) {
         self.time.set(self.time.get() + 0.4);
         let mut out = self.ctx.run_ui(egui::RawInput { time: Some(self.time.get()), events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), ..Default::default() }, |root| {
-            egui::CentralPanel::default().show(root, |ui| crate::ui::assistant::rows(ui, &self.pal, &mut p.a, &mut p.u, 100, &mut changed));
+            egui::CentralPanel::default().show(root, |ui| add(ui));
         });
         out.textures_delta.clear();
         let mut texts = Vec::new();
         out.shapes.iter().for_each(|c| collect(&c.shape, &mut texts));
-        p.check_no_key();
         assert!(!texts.iter().any(|(t, _)| t.contains(KEY)), "the key is drawn");
-        (texts, changed)
+        let copied = out.platform_output.commands.into_iter().filter_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t) } else { None });
+        (texts, copied.collect())
     }
 
-    fn at(&self, p: &mut Page, text: &str) -> Option<Rect> {
+    pub(crate) fn at(&self, p: &mut Page, text: &str) -> Option<Rect> {
         self.frame(p, vec![]).0.into_iter().find(|(t, _)| t == text).map(|(_, r)| r)
     }
 
-    fn click(&self, p: &mut Page, pos: Pos2) -> bool {
+    pub(crate) fn click(&self, p: &mut Page, pos: Pos2) -> bool {
         let press = |pressed| Input::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         [vec![Input::PointerMoved(pos)], vec![press(true)], vec![press(false)]].into_iter().fold(false, |c, events| c | self.frame(p, events).1)
     }
 
-    fn click_on(&self, p: &mut Page, text: &str) -> bool {
+    pub(crate) fn click_on(&self, p: &mut Page, text: &str) -> bool {
         let at = self.at(p, text).unwrap_or_else(|| panic!("{text} is not drawn: {:?}", self.frame(p, vec![]).0));
         self.click(p, at.center())
     }
 
-    fn key(&self, p: &mut Page, key: Key, modifiers: Modifiers) {
+    pub(crate) fn key(&self, p: &mut Page, key: Key, modifiers: Modifiers) {
         let press = |pressed| Input::Key { key, physical_key: None, pressed, repeat: false, modifiers };
         self.frame(p, vec![press(true)]);
         self.frame(p, vec![press(false)]);
@@ -1024,10 +1031,14 @@ fn rows_fit(width: f32) {
     for (label, control) in [("Use", "Off"), ("Program", "Ollama"), ("Address", HERE), ("Model", "Pick from list"), ("What may be sent", "Numbers")] {
         assert!(find(label).right() + 4.0 < find(control).left(), "{label}: {:?} {:?}", find(label), find(control));
     }
-    for (t, r) in &texts {
+    apart(&texts, width);
+}
+
+/// No text is over another one or out of the window.
+pub(crate) fn apart(texts: &[(String, Rect)], width: f32) {
+    for (t, r) in texts {
         assert!(r.left() >= 0.0 && r.right() <= width, "{t}: {r:?}");
     }
-    // No text is over another one.
     for (i, (a, ra)) in texts.iter().enumerate() {
         for (b, rb) in &texts[..i] {
             let both = ra.shrink(1.0).intersect(rb.shrink(1.0));

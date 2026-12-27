@@ -1567,7 +1567,52 @@ to click and type in it.
   bring back an address or a mode that another one has changed. The result of a test is written at once
   into the file as it is, only `probe`, and only when the file still has the same address and model. When the file is
   missing, damaged or from a newer TMOP, the end of a test writes nothing and the result is only on the page. A
-  later save of another setting writes the file as every save does.
+  later save of another setting writes the file as every save does. *Send* on Candidates or Findings looks at the file once
+  more: when another window has saved that the assistant is off, or another address, model or level, nothing is sent and
+  those settings hold here too. When the file cannot be read, or a change made here is still to be saved, this window goes
+  by its own settings. The *Test* does not look; it sends only fixed text.
+
+### The questions of the pages (`src/assistant/ask.rs`, `src/ui/assistant/asking.rs`, `panel.rs`, `panel_words.rs`)
+
+*Explain with the assistant* on Candidates and *Diagnose with the assistant* on Findings. `ask.rs` goes the whole way of
+one question without a window, `asking.rs` has its thread and state, `panel_words.rs` the sentences, and `panel.rs` draws
+them. The tests use a key store, a network and a PC that are made up and count.
+
+- **Rule 208, nothing is sent before *Send*, and what is sent was shown.** While the assistant is off there is no button,
+  panel, marked finding, thread, look at the key store or request. Opening a panel prepares the request and sends nothing. The panel says
+  where it goes, the model, the privacy level, how many entries are in it and what was left out, what TMOP could not read,
+  and a warning when the key goes over plain http. *What is sent?* shows the first line, the headers with the key hidden,
+  and the body. The buttons are in a row that is always in view, also where little of the panel is. The level that the panel names is taken from the data of the request, and tests read the bytes at each level. The same request is kept and sent; a test compares the body on the screen with the one the network got.
+- **Rule 209, only a tested model is asked, with the measured size.** Without a test in which this model answered at this
+  address, there is no *Send* and nothing of the PC is read. What the test could not find out does not stop a question. A
+  request has at most 7,500 characters, as in the measurement below: Ollama has room for 4,096 tokens unless it is told
+  otherwise, and cuts the rest without a word.
+- **Rule 210, the pages and `--mcp` give the same.** The data of a question comes from the functions of the tools, behind the same
+  privacy gate, and a test compares both at every level. At *Numbers* there is no list of candidates, so the panel says
+  that nothing can be sent. Without the names to replace, only *Numbers* sends anything.
+- **Rule 211, an answer changes nothing.** The question has a copy of the list, and the panel cannot reach the page's list,
+  its ticks or its levels. TMOP's level stands with each explanation, and a suggestion that was set back says so. The
+  panel counts the texts that are not shown, with the reasons. An answer that cannot be checked, is cut off or was
+  stopped by a filter is one sentence of TMOP and no word of the model. The words of a refusal are not shown here. What a server
+  wrote with an error is on a line of its own, cut to 200 characters, with a label that TMOP did not check it, here and in the test.
+- **Rule 212, one question at a time, about what is there now.** The two panels and the test share one request; the others say
+  what they wait for. A change of the settings, of the key or of the list before *Send* makes the prepared request worth
+  nothing. Another address or model while it runs, switching off and closing TMOP cancel it, and an answer that comes later is
+  dropped. Closing TMOP waits at most one second for all requests together. Closing the panel or leaving the page keeps a request and
+  an answer. An answer about an earlier list says so.
+- **Rule 213, what was not read is said by TMOP.** Folders, categories and sources that were not read in full, candidates that are gone and candidates TMOP could not look at stand in the
+  panel before the question and with the answer, also when there is no answer. Under each statement is TMOP's own finding, and a click shows it in the
+  list. No finding, or no statement that can be shown, is never told as "no problems".
+
+Not covered by a test: the two pages as a whole (what they do with the button, the panel and what is pressed there is in functions with tests), and what a model on the internet answers.
+
+`examples/assistant_panel` asks a model on this PC both questions about made-up data and prints the requests and what is
+left of the answers. It has no key.
+
+```sh
+cargo test --locked --lib -- assistant::ask ui::assistant
+cargo run --example assistant_panel -- http://127.0.0.1:11434/v1 <model>
+```
 
 `--assistant-test` is only for pictures: with `--screenshot=` it presses *Test* once. Such a run has an empty key store
 in memory; it never asks the one of the system and does not use `TMOP_ASSISTANT_KEY`.

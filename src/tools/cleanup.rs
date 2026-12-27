@@ -354,7 +354,14 @@ fn cut(shown: u64, total: u64, ask: &Ask, more: bool, full: bool) -> Option<Text
     Some(Text::joined(&[said, Text::fixed(hint)], ""))
 }
 
-fn of_scan(s: &Saved, ask: &Ask, now: i64, g: &Gate, disk: impl FnOnce(&Path) -> Box<dyn Disk>, cancel: &Cancel) -> Option<Cleanup> {
+/// A result, and the row of TMOP's own list behind each of its [`Cleanup::candidates`], in their order. A row has what
+/// the privacy level leaves out: it is for TMOP's window (rule 210) and never for a client or a model.
+pub struct Listed {
+    pub result: Cleanup,
+    pub rows: Vec<Row>,
+}
+
+fn of_scan(s: &Saved, ask: &Ask, now: i64, g: &Gate, disk: impl FnOnce(&Path) -> Box<dyn Disk>, cancel: &Cancel) -> Option<Listed> {
     let age = u64::try_from(now - s.scan_finished).ok().map(|secs| secs / 60);
     let finished = Text::utc(s.scan_finished);
     let mut explanation = vec![Text::fixed("The candidates are from the last scan TMOP worked them out for. It finished at"), finished.clone(), age.map_or(Text::fixed(AFTER_CLOCK), ago), Text::fixed(SINCE)];
@@ -392,7 +399,9 @@ fn of_scan(s: &Saved, ask: &Ask, now: i64, g: &Gate, disk: impl FnOnce(&Path) ->
     let lines = fit(looked.rows.iter().map(|(r, there)| line(r, *there, s.scan_finished, g)).collect(), picked, LIST_BYTES);
     let shown = count(lines.len());
     let left = total.saturating_sub(looked.gone.unwrap_or(0));
-    Some(Cleanup {
+    // The lines are the first of the looked-at rows.
+    let rows = looked.rows.iter().take(lines.len()).map(|(r, _)| (*r).clone()).collect();
+    let result = Cleanup {
         privacy: g.privacy,
         read_at_utc: Text::utc(now),
         state: Text::fixed("a scan"),
@@ -414,19 +423,25 @@ fn of_scan(s: &Saved, ask: &Ask, now: i64, g: &Gate, disk: impl FnOnce(&Path) ->
         cut: shown < left,
         note: if numbers && total > 0 { Some(Text::fixed(NUMBERS)) } else { cut(shown, left, ask, looked.rest > 0, lines.len() < picked) },
         candidates: if numbers { Figure::withheld() } else { Figure::known(lines) },
-    })
+    };
+    Some(Listed { result, rows })
 }
 
 /// The result from what the file gave. `disk` gives the one that looks at what is in the scanned folder;
 /// it is asked for only when there is something to look at. `None` when `cancel` was raised.
 pub fn build(last: &LastScan, ask: &Ask, now: i64, g: &Gate, disk: impl FnOnce(&Path) -> Box<dyn Disk>, cancel: &Cancel) -> Option<Cleanup> {
+    build_listed(last, ask, now, g, disk, cancel).map(|l| l.result)
+}
+
+/// As [`build`], with the rows behind the result.
+pub fn build_listed(last: &LastScan, ask: &Ask, now: i64, g: &Gate, disk: impl FnOnce(&Path) -> Box<dyn Disk>, cancel: &Cancel) -> Option<Listed> {
     let (state, explanation) = match last {
         LastScan::Scan(s) => return of_scan(s, ask, now, g, disk, cancel),
         LastScan::None => ("no scan", NO_SCAN),
         LastScan::Off => ("switched off", OFF),
         LastScan::NotReadable(why) => ("not readable", not_readable(*why)),
     };
-    Some(Cleanup {
+    let result = Cleanup {
         privacy: g.privacy,
         read_at_utc: Text::utc(now),
         state: Text::fixed(state),
@@ -442,5 +457,6 @@ pub fn build(last: &LastScan, ask: &Ask, now: i64, g: &Gate, disk: impl FnOnce(&
         cut: false,
         note: None,
         candidates: Figure::not_readable(),
-    })
+    };
+    Some(Listed { result, rows: Vec::new() })
 }
