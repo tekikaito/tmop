@@ -23,12 +23,19 @@ pub enum BadAddress {
     TooLong,
     /// A space, a control character, a backslash or a character outside ASCII.
     Characters,
-    /// It does not begin with `http://` or `https://`.
+    /// A line break or other white space at the beginning or the end, as from a paste. Plain spaces there
+    /// do not count.
+    WhiteSpaceAround,
+    /// Nothing like `http://` at the beginning, as in `localhost:11434`.
+    NoScheme,
+    /// Another beginning than `http://` or `https://`.
     Scheme,
     /// A user name or password before the host.
     UserInfo,
-    /// A query or a fragment.
-    Extras,
+    /// A query, as in `?api-version=1`.
+    Query,
+    /// A fragment, as in `#top`.
+    Fragment,
     /// No host, or one that is no plain name.
     Host,
     /// Numbers that some programs read as an IPv4 address and that are not four plain decimal ones.
@@ -37,7 +44,9 @@ pub enum BadAddress {
     Ipv6,
     /// An IPv4 address written as IPv6.
     Ipv4InIpv6,
-    /// An address that does not belong to one computer, such as `0.0.0.0` or a multicast one.
+    /// `0.0.0.0` or `[::]`: a server listens there, but it is no address to connect to.
+    Unspecified,
+    /// An address that does not belong to one computer, such as a multicast one.
     NotOneComputer,
     Port,
     Path,
@@ -49,13 +58,17 @@ impl fmt::Display for BadAddress {
             BadAddress::Empty => "There is no address",
             BadAddress::TooLong => "The address is too long",
             BadAddress::Characters => "The address has a character in it that is not allowed, such as a space, a backslash or a letter outside A to Z",
-            BadAddress::Scheme => "The address must begin with http:// or https://",
+            BadAddress::WhiteSpaceAround => "The address has a line break or other white space at its beginning or end",
+            BadAddress::NoScheme => "The address must begin with http:// or https://",
+            BadAddress::Scheme => "The address must begin with exactly http:// or https://, not with something else",
             BadAddress::UserInfo => "The address must not have a user name or a password in it",
-            BadAddress::Extras => "The address must not have a query (?) or a fragment (#) in it",
+            BadAddress::Query => "The address must not have a query (? and what follows) in it",
+            BadAddress::Fragment => "The address must not have a fragment (# and what follows) in it",
             BadAddress::Host => "The name of the computer in the address is missing or not a plain name",
             BadAddress::Ipv4 => "An IPv4 address must be four numbers from 0 to 255 without leading zeros",
             BadAddress::Ipv6 => "An IPv6 address must be complete, in [ ] and without a zone",
             BadAddress::Ipv4InIpv6 => "Write the IPv4 address itself, not its IPv6 form",
+            BadAddress::Unspecified => "0.0.0.0 and [::] are for a server to listen on, not to connect to",
             BadAddress::NotOneComputer => "The address does not belong to one computer",
             BadAddress::Port => "The port must be a number from 1 to 65535",
             BadAddress::Path => "The path in the address has a part or a character that is not allowed",
@@ -112,20 +125,30 @@ impl Address {
         if text.is_empty() {
             return Err(BadAddress::Empty);
         }
+        if text.trim() != text {
+            return Err(BadAddress::WhiteSpaceAround);
+        }
         if text.len() > MAX_ADDRESS {
             return Err(BadAddress::TooLong);
         }
         if !text.bytes().all(|b| b.is_ascii_graphic() && b != b'\\') {
             return Err(BadAddress::Characters);
         }
-        let (scheme, rest) = text.split_once("://").ok_or(BadAddress::Scheme)?;
+        let Some((scheme, rest)) = text.split_once("://") else {
+            // `http:/x` has the beginning, only wrong; putting one in front would not help.
+            let begun = ["http", "https"].iter().any(|s| text.split(':').next().is_some_and(|t| t.eq_ignore_ascii_case(s)));
+            return Err(if begun { BadAddress::Scheme } else { BadAddress::NoScheme });
+        };
         let https = match scheme.to_ascii_lowercase().as_str() {
             "http" => false,
             "https" => true,
             _ => return Err(BadAddress::Scheme),
         };
-        if rest.contains(['?', '#']) {
-            return Err(BadAddress::Extras);
+        // Whichever comes first: a `?` after a `#` is a part of the fragment.
+        match rest.chars().find(|c| matches!(c, '?' | '#')) {
+            Some('?') => return Err(BadAddress::Query),
+            Some(_) => return Err(BadAddress::Fragment),
+            None => {}
         }
         let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
         if authority.contains('@') {
@@ -229,7 +252,9 @@ fn name_or_ipv4(host: &str) -> Result<(String, Place), BadAddress> {
 
 fn ipv4_place(ip: Ipv4Addr) -> Result<Place, BadAddress> {
     match ip.octets() {
-        // "This network" (Linux takes 0.0.0.0 for this PC); multicast, reserved and broadcast.
+        // Linux takes it for this PC, other systems do not.
+        [0, 0, 0, 0] => Err(BadAddress::Unspecified),
+        // "This network"; multicast, reserved and broadcast.
         [0, ..] | [224..=255, ..] => Err(BadAddress::NotOneComputer),
         [127, ..] => Ok(Place::ThisPc),
         [10, ..] | [172, 16..=31, ..] | [192, 168, ..] | [169, 254, ..] => Ok(Place::YourNetwork),
@@ -244,7 +269,8 @@ fn ipv6(text: &str) -> Result<(String, Place), BadAddress> {
     let ip: Ipv6Addr = text.parse().map_err(|_| BadAddress::Ipv6)?;
     let place = match ip.segments() {
         [0, 0, 0, 0, 0, 0, 0, 1] => Place::ThisPc,
-        [0, 0, 0, 0, 0, 0, 0, 0] | [0xff00..=0xffff, ..] => return Err(BadAddress::NotOneComputer),
+        [0, 0, 0, 0, 0, 0, 0, 0] => return Err(BadAddress::Unspecified),
+        [0xff00..=0xffff, ..] => return Err(BadAddress::NotOneComputer),
         // `::ffff:127.0.0.1` and the old `::127.0.0.1`: whether they lead to that IPv4 address is up to
         // the system, and each has a plain form.
         [0, 0, 0, 0, 0, 0 | 0xffff, ..] => return Err(BadAddress::Ipv4InIpv6),
@@ -328,7 +354,7 @@ mod tests {
                 assert_eq!((a.place(), a.as_str()), (place, format!("http://{host}:8080").as_str()));
             }
         }
-        for host in ["0.0.0.0", "0.255.255.255", "224.0.0.0", "239.1.1.1", "240.0.0.1", "255.255.255.255", "[::]", "[ff00::]", "[ff02::1]"] {
+        for host in ["0.0.0.1", "0.255.255.255", "224.0.0.0", "239.1.1.1", "240.0.0.1", "255.255.255.255", "[ff00::]", "[ff02::1]"] {
             assert_eq!(Address::parse(&format!("http://{host}")), Err(B::NotOneComputer), "{host}");
         }
     }
@@ -339,30 +365,50 @@ mod tests {
         refused(&[
             ("", B::Empty),
             ("   ", B::Empty),
-            ("localhost:11434", B::Scheme),
-            ("//localhost", B::Scheme),
+            ("localhost:11434", B::NoScheme),
+            ("localhost", B::NoScheme),
+            ("127.0.0.1:11434/v1", B::NoScheme),
+            ("httpd:8080", B::NoScheme),
+            ("//localhost", B::NoScheme),
             ("http:/localhost", B::Scheme),
             ("http:localhost", B::Scheme),
+            ("HTTPS:/localhost", B::Scheme),
             ("ftp://localhost", B::Scheme),
             ("file:///etc/passwd", B::Scheme),
             ("httpss://localhost", B::Scheme),
             ("://localhost", B::Scheme),
+            // What a server listens on.
+            ("http://0.0.0.0:11434", B::Unspecified),
+            ("http://0.0.0.0", B::Unspecified),
+            ("http://[::]:11434/v1", B::Unspecified),
+            ("http://[0:0:0:0:0:0:0:0]", B::Unspecified),
             // Somebody else's computer behind something that looks like this PC.
             ("http://localhost:11434@evil.example/", B::UserInfo),
             ("http://127.0.0.1@evil.example", B::UserInfo),
             ("http://user:pass@localhost", B::UserInfo),
             ("http://@localhost", B::UserInfo),
-            ("http://evil.example#@localhost/", B::Extras),
-            ("http://localhost?@evil.example/", B::Extras),
+            ("http://evil.example#@localhost/", B::Fragment),
+            ("http://localhost?@evil.example/", B::Query),
             ("http://localhost\\@evil.example", B::Characters),
             ("http:\\\\localhost", B::Characters),
             ("http://localhost/v1\\..", B::Characters),
-            ("http://localhost/v1?key=abc", B::Extras),
-            ("http://localhost/v1#x", B::Extras),
+            ("http://localhost/v1?key=abc", B::Query),
+            ("https://api.example.com/openai?api-version=2024-10-21", B::Query),
+            ("http://localhost?", B::Query),
+            ("http://localhost/v1?a#b", B::Query),
+            ("http://localhost/v1#a?b", B::Fragment),
+            ("http://localhost/v1#x", B::Fragment),
             ("http://localhost/a@b", B::Path),
             // Characters.
             ("http://local host", B::Characters),
-            ("http://localhost\t", B::Characters),
+            ("http://local\thost", B::Characters),
+            ("http://localhost\t", B::WhiteSpaceAround),
+            ("http://localhost:11434/v1\r\n", B::WhiteSpaceAround),
+            ("\nhttp://localhost", B::WhiteSpaceAround),
+            ("  \thttp://localhost  ", B::WhiteSpaceAround),
+            ("http://localhost\n  ", B::WhiteSpaceAround),
+            ("http://localhost\u{a0}", B::WhiteSpaceAround),
+            ("\n", B::WhiteSpaceAround),
             ("http://localhost\r\nX: y", B::Characters),
             ("\u{0}http://localhost", B::Characters),
             ("http://localhost\u{7f}", B::Characters),
@@ -505,7 +551,7 @@ mod tests {
     /// The reasons are fixed words, one for each.
     #[test]
     fn every_reason_has_its_own_words() {
-        let all = [B::Empty, B::TooLong, B::Characters, B::Scheme, B::UserInfo, B::Extras, B::Host, B::Ipv4, B::Ipv6, B::Ipv4InIpv6, B::NotOneComputer, B::Port, B::Path];
+        let all = [B::Empty, B::TooLong, B::Characters, B::WhiteSpaceAround, B::NoScheme, B::Scheme, B::UserInfo, B::Query, B::Fragment, B::Host, B::Ipv4, B::Ipv6, B::Ipv4InIpv6, B::Unspecified, B::NotOneComputer, B::Port, B::Path];
         let words: std::collections::HashSet<String> = all.iter().map(|b| b.to_string()).collect();
         assert_eq!(words.len(), all.len());
     }
@@ -620,7 +666,10 @@ mod props {
                     let want = if ip.is_loopback() { Place::ThisPc } else if ip.is_private() || ip.is_link_local() { Place::YourNetwork } else { Place::Internet };
                     prop_assert_eq!((a.host, a.place), (ip.to_string(), want));
                 }
-                Err(e) => prop_assert!(e == BadAddress::NotOneComputer && (o[0] == 0 || o[0] >= 224)),
+                Err(e) => {
+                    let want = if ip.is_unspecified() { BadAddress::Unspecified } else { BadAddress::NotOneComputer };
+                    prop_assert!(e == want && (o[0] == 0 || o[0] >= 224));
+                }
             }
         }
     }

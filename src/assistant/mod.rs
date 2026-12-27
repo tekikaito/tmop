@@ -82,10 +82,12 @@
 //!   ([`address::Notice`]).
 //! - **Rule 166, the mode is never trusted alone.** Only `remote` in the settings lets data leave this
 //!   PC; `local` with another address is off ([`config::effective`]).
-//! - **Rule 167, a damaged section costs only what is damaged**, never the settings file. An unknown level
-//!   of privacy is the most careful one.
+//! - **Rule 167, a damaged field costs only itself**, as long as the parser can read the file as JSON. What
+//!   it cannot read costs the whole file, as in every other section. An unknown level of privacy is the
+//!   most careful one.
 //! - **Rule 168, no key in the settings.** There is no field for one, and an address that is refused is
-//!   not kept, since it could have one in it.
+//!   not kept, since it could have one in it. The names of unknown fields are not printed. A key typed into
+//!   a field where it does not belong is not recognised.
 //! - **Rule 169, a test counts only for what was tested**: the same address and the same model
 //!   ([`config::Assistant::known`]).
 //!

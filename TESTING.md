@@ -1199,10 +1199,12 @@ sent. No page and no command uses them yet.
   TMOP would say "this PC" while the data goes to another one. So only plain forms are taken: `http` or
   `https`, a name or an address, a port from 1 to 65535, a path of letters, digits and `-._~:`. Refused,
   with a fixed reason that quotes nothing: a user name, a query, a fragment, a backslash, a space or control
-  character, a percent sign, anything outside ASCII, IPv4 that is not four plain decimal numbers
+  character (a line break or other white space at the beginning or end has a reason of its own; plain
+  spaces there do not count), a percent sign, anything outside ASCII, IPv4 that is not four plain decimal numbers
   (`127.1`, `0x7f.1`, `2130706433`, `0177.0.0.1`), IPv6 without brackets, with a zone or with an IPv4
   address in it (`::ffff:127.0.0.1`), a dot at the end of the name, names below `localhost`, addresses
-  that belong to no single computer (`0.0.0.0`, multicast), `.`, `..` and empty parts of a path, more
+  that belong to no single computer (multicast; `0.0.0.0` and `[::]`, on which a server listens, with a
+  reason of their own), `.`, `..` and empty parts of a path, more
   than 512 bytes. What is taken has one written form (small letters, no default port, no slash at the
   end), and that form is what is sent to.
 - **Rule 163, the place comes from the text alone.** *This PC* is `127.0.0.0/8`, `::1` or exactly
@@ -1216,12 +1218,20 @@ sent. No page and no command uses them yet.
 - **Rule 166, the mode is never trusted alone.** `remote` in the settings is needed for every address that is
   not this PC. `local` with such an address is off, with the reason, and so is any mode without an address
   that is taken. An unknown mode is off.
-- **Rule 167, a damaged section costs only what is damaged.** Each field falls back alone and the other
-  settings stay. Numbers are held to their limits (10 to 1,800 seconds, 256 to 16,384 tokens). A level of
+- **Rule 167, a damaged field costs only itself.** Each field falls back alone and the other settings
+  stay, as long as the parser can read the file as JSON. What it cannot read (`1e999`, a broken escape such
+  as `"\ud800"`, more than about 128 levels) costs the whole file, as in every other section: it is renamed
+  to `settings.json.corrupt.<time>` and TMOP starts with the defaults. Numbers are held to their limits (10 to 1,800 seconds, 256 to 16,384 tokens,
+  the time of the last test to the year 9999). A level of
   privacy that is not known is `numbers`, and an unknown word for the tools is `off`.
-- **Rule 168, no key in the settings.** The section has no field for one and an unknown field is dropped. Of
-  an address that is refused only the reason is kept, since it could have a key in it. Not found: a key
-  typed as the name of the model, or as a part of a path.
+- **Rule 168, no key in the settings.** The section has no field for one. An unknown field is dropped, and
+  its name is not printed. Of an address that is refused only the reason is kept, since it could have a key
+  in it. Known limits: a key typed where it does not belong is not recognised and is saved, as the host
+  (then the notice shows it too) or a part of the path of an address, as the name of the model or of the
+  preset, and the same in the remembered test (`probe.baseUrl`, `probe.model`). A key that somebody wrote
+  into the file by hand stays there until TMOP saves its settings. The copies that TMOP sets aside,
+  `settings.json.corrupt.<time>` and `settings.v12.bak`, are the original files: a key in one of them stays
+  until somebody deletes that file.
 - **Rule 169, a test counts only for what was tested.** The remembered result holds while the address (in
   its written form) and the model are the same.
 

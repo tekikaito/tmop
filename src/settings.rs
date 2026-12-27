@@ -6,7 +6,7 @@
 //! * an older `version` is upgraded step by step (1→2→…) by [`MIGRATIONS`];
 //! * a file without `version` is TMOG's format (`schemaVersion` 12, also what TMOP 0.1 wrote) and
 //!   is converted by [`migrate_v12`]; TMOG keys TMOP doesn't implement are dropped;
-//! * unknown keys are dropped with a warning; values are type-checked ("expected a boolean", ...);
+//! * unknown keys are dropped with a warning (in `assistant` without their names); values are type-checked ("expected a boolean", ...);
 //! * a file that migrates is rewritten at once; the original is kept as `settings.v<old>.bak`
 //!   (TMOG's format: `settings.v12.bak`);
 //! * a file from a newer TMOP opens read-only with defaults and is never overwritten;
@@ -47,7 +47,7 @@ pub struct Settings {
     pub history: History,
     pub candidates: Candidates,
     /// The assistant (#342), off by default. Added without a version bump: an older TMOP drops the
-    /// section as unknown. A damaged one costs only the fields that are damaged.
+    /// section as unknown. As long as the file is JSON, a damaged one costs only the damaged fields.
     pub assistant: Assistant,
     /// Set when the file is from a newer TMOP, or is an old one that couldn't be backed up:
     /// [`Settings::save`] refuses to overwrite it.
@@ -766,6 +766,10 @@ fn migrate_v12(old: &Map<String, Value>) -> Map<String, Value> {
     out
 }
 
+/// Stands for the name of an unknown key in the section `assistant`: what was typed there can be the key
+/// of a model service, and the dotted paths are printed (rule 168).
+const UNNAMED: &str = "(name not shown)";
+
 /// Removes the keys of `obj` that `shape` (the serialized defaults) doesn't have, recording
 /// their dotted paths in `unknown`. Values of the wrong type are left for serde to reject.
 fn strip_unknown(obj: &mut Map<String, Value>, shape: &Map<String, Value>, prefix: &str, unknown: &mut Vec<String>) {
@@ -773,7 +777,7 @@ fn strip_unknown(obj: &mut Map<String, Value>, shape: &Map<String, Value>, prefi
         let path = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
         match (shape.get(k), v) {
             (None, _) => {
-                unknown.push(path);
+                unknown.push(if prefix.split('.').next() == Some("assistant") { format!("{prefix}.{UNNAMED}") } else { path });
                 false
             }
             (Some(Value::Object(sub)), Value::Object(m)) if !FREE_MAPS.contains(&path.as_str()) => {

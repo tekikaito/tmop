@@ -5,6 +5,7 @@
 
 use super::address::{Address, BadAddress, Place};
 use super::provider::OutputMode;
+use super::request::DEFAULT_MAX_TOKENS;
 use crate::mcp::pctext::hidden;
 use crate::snapshot::Privacy;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -17,6 +18,8 @@ pub const TIMEOUT_SECONDS: RangeInclusive<u32> = 10..=1800;
 /// The token limit of an answer ([`super::request::Limits::max_tokens`]), the model's thinking included:
 /// fewer have no room for the JSON of a short answer, and a server refuses more than its model can.
 pub const MAX_TOKENS: RangeInclusive<u32> = 256..=16_384;
+/// The last second of the year 9999, the latest time of a test that is taken.
+pub const LATEST: u64 = 253_402_300_799;
 /// The most characters of a model's name.
 pub const MAX_MODEL: usize = 200;
 /// The most characters of the name of a preset.
@@ -112,7 +115,7 @@ pub struct Assistant {
 
 impl Default for Assistant {
     fn default() -> Self {
-        Self { mode: Mode::Off, preset: String::new(), base_url: SavedAddress::None, model: String::new(), privacy: Privacy::Names, timeout_seconds: 180, max_tokens: 1500, tools: Tools::Auto, probe: Probe::default() }
+        Self { mode: Mode::Off, preset: String::new(), base_url: SavedAddress::None, model: String::new(), privacy: Privacy::Names, timeout_seconds: 180, max_tokens: DEFAULT_MAX_TOKENS, tools: Tools::Auto, probe: Probe::default() }
     }
 }
 
@@ -127,7 +130,8 @@ pub struct Probe {
     /// In the file `none`, `json_object` or `json_schema`.
     #[serde(serialize_with = "structured_word")]
     pub structured: OutputMode,
-    /// When, in seconds since 1970; 0: never.
+    /// When, in seconds since 1970; 0: never. At most [`LATEST`] after a load. The file can say any time, so
+    /// a page has to cope with one that is far in the future.
     pub at: u64,
 }
 
@@ -235,7 +239,7 @@ impl Probe {
                 Some("json_object") => OutputMode::JsonObject,
                 _ => OutputMode::Described,
             },
-            at: v.get("at").and_then(Value::as_u64).unwrap_or(0),
+            at: v.get("at").and_then(Value::as_u64).unwrap_or(0).min(LATEST),
         }
     }
 }
@@ -302,7 +306,7 @@ mod tests {
         assert_eq!(s.assistant.effective(), Effective::Off(Why::SwitchedOff));
         let out: Value = serde_json::from_str(&s.to_json()).unwrap();
         let section = json!({
-            "mode": "off", "preset": "", "baseUrl": "", "model": "", "privacy": "names", "timeoutSeconds": 180, "maxTokens": 1500, "tools": "auto",
+            "mode": "off", "preset": "", "baseUrl": "", "model": "", "privacy": "names", "timeoutSeconds": 180, "maxTokens": 2000, "tools": "auto",
             "probe": {"baseUrl": "", "model": "", "answers": false, "tools": false, "structured": "none", "at": 0},
         });
         assert_eq!((&out["version"], &out["assistant"]), (&json!(1), &section));
@@ -361,31 +365,61 @@ mod tests {
         assert_ne!(Why::NotThisPc(Internet).to_string(), Why::SwitchedOff.to_string());
     }
 
-    /// Rule 167: one bad field costs that field only, and never the file.
+    /// Rule 167: one bad field costs that field only.
     #[test]
     fn a_damaged_section_falls_back_field_by_field() {
         let good = serde_json::to_value(full()).unwrap();
-        for key in good.as_object().unwrap().keys() {
-            for bad in [json!(null), json!(true), json!([1]), json!({"a": 1}), json!("\u{202e}?"), json!(-1.5)] {
-                let mut section = good.clone();
-                section[key] = bad.clone();
-                let mut got = serde_json::to_value(read(section)).unwrap();
-                got[key] = good[key].clone();
-                assert_eq!(got, good, "{key} = {bad}");
-            }
+        let bad = [json!(null), json!(true), json!([true]), json!({"a": 1}), json!("\u{202e}?"), json!(-1.5)];
+        // What each field is after any of these: never what stood there, and never more than was asked for.
+        let fields = [("mode", json!("off")), ("preset", json!("")), ("baseUrl", json!("")), ("model", json!("")), ("privacy", json!("numbers")), ("tools", json!("off")), ("probe", serde_json::to_value(Probe::default()).unwrap())];
+        let numbers = [("timeoutSeconds", json!(180), json!(10)), ("maxTokens", json!(2000), json!(256))];
+        assert_eq!(fields.len() + numbers.len(), good.as_object().unwrap().len());
+        let check = |key: &str, bad: &Value, after: &Value| {
+            let (mut section, mut want) = (good.clone(), good.clone());
+            (section[key], want[key]) = (bad.clone(), after.clone());
+            assert_eq!(serde_json::to_value(read(section)).unwrap(), want, "{key} = {bad}");
+        };
+        for b in &bad {
+            fields.iter().for_each(|(key, after)| check(key, b, after));
+            // A number below the limit is held to it, anything else is the default.
+            numbers.iter().for_each(|(key, default, least)| check(key, b, if b.is_number() { least } else { default }));
         }
-        for key in good["probe"].as_object().unwrap().keys() {
-            for bad in [json!(null), json!("yes"), json!([1]), json!(-1)] {
-                let mut section = good.clone();
-                section["probe"][key] = bad.clone();
-                let got = read(section);
-                let mut probe = serde_json::to_value(&got.probe).unwrap();
-                probe[key] = good["probe"][key].clone();
-                assert_eq!((&probe, got.mode, got.max_tokens), (&good["probe"], Mode::Remote, 4000), "{key} = {bad}");
+        let fields = [("baseUrl", json!("")), ("model", json!("")), ("answers", json!(false)), ("tools", json!(false)), ("structured", json!("none")), ("at", json!(0))];
+        assert_eq!(fields.len(), good["probe"].as_object().unwrap().len());
+        for (key, after) in &fields {
+            // Words and numbers that could be taken for a yes; as a model's name a word is good.
+            let yes = [json!("yes"), json!("true"), json!(1), json!(1.0)];
+            let more = if matches!(*key, "answers" | "tools") { &yes[..] } else { &[] };
+            // `true` is a good value for these two.
+            for b in bad.iter().chain(more).filter(|b| more.is_empty() || !b.is_boolean()) {
+                let (mut probe, mut want) = (good["probe"].clone(), good["probe"].clone());
+                (probe[key], want[key]) = (b.clone(), after.clone());
+                check("probe", &probe, &want);
             }
         }
         for section in ["null", "true", "\"remote\"", "[]", "7", "{}", r#"{"probe":[]}"#] {
             assert_eq!(load(section).settings.assistant, Assistant::default(), "{section}");
+        }
+    }
+
+    /// Rule 167 ends where the JSON does: what the parser cannot read costs the whole file, as in every other
+    /// section. The file is set aside as it is, also with a key that somebody wrote into it.
+    #[test]
+    fn what_is_no_json_costs_the_whole_file() {
+        let deep = format!(r#"{{"x":{}1{}}}"#, "[".repeat(200), "]".repeat(200));
+        for section in [r#"{"maxTokens":1e999}"#, r#"{"model":"\ud800"}"#, &deep] {
+            let text = format!(r#"{{"version":1,"general":{{"updateRepo":"sk-made-up-0123456789"}},"assistant":{section}}}"#);
+            let error = Settings::from_json(&text).unwrap_err();
+            assert!(!error.contains("sk-made-up"), "{error}");
+            let dir = crate::testenv::TempDir::new("assistant-corrupt");
+            let path = dir.join("settings.json");
+            std::fs::write(&path, &text).unwrap();
+            let load = Settings::load(&path);
+            assert!(matches!(load.outcome, crate::settings::LoadOutcome::Corrupt(_)) && load.settings == Settings::default(), "{section}");
+            let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|f| f.unwrap().path()).collect();
+            assert_eq!(left.len(), 1);
+            assert!(left[0].file_name().unwrap().to_string_lossy().starts_with("settings.json.corrupt."));
+            assert_eq!(std::fs::read_to_string(&left[0]).unwrap(), text);
         }
     }
 
@@ -415,8 +449,8 @@ mod tests {
             (json!(1e300), 1800, 16_384),
             (json!(u64::MAX), 1800, 16_384),
             (json!(299.6), 300, 300),
-            (json!("60"), 180, 1500),
-            (json!(null), 180, 1500),
+            (json!("60"), 180, 2000),
+            (json!(null), 180, 2000),
         ] {
             let a = read(json!({"timeoutSeconds": v, "maxTokens": v}));
             assert_eq!((a.timeout_seconds, a.max_tokens), (seconds, tokens), "{v}");
@@ -435,7 +469,9 @@ mod tests {
             assert_eq!((&a.model, &a.preset, &a.probe.model), (&model, &preset, &model), "{v}");
         }
         assert!(TIMEOUT_SECONDS.contains(&Assistant::default().timeout_seconds) && MAX_TOKENS.contains(&Assistant::default().max_tokens));
-        assert!(MAX_TOKENS.contains(&crate::assistant::request::DEFAULT_MAX_TOKENS));
+        for (v, at) in [(json!(1_700_000_000), 1_700_000_000), (json!(LATEST), LATEST), (json!(LATEST + 1), LATEST), (json!(u64::MAX), LATEST)] {
+            assert_eq!(read(json!({"probe": {"at": v}})).probe.at, at, "{v}");
+        }
     }
 
     /// Rule 168: a key has no place in the settings.
@@ -449,9 +485,13 @@ mod tests {
 
         const KEY: &str = "sk-made-up-0123456789";
         let l = load(&json!({"mode": "remote", "apiKey": KEY, "key": KEY, "probe": {"at": 5, "authorization": KEY}}).to_string());
-        assert_eq!(l.unknown_keys, ["assistant.apiKey", "assistant.key", "assistant.probe.authorization"]);
+        assert_eq!(l.unknown_keys, ["assistant.(name not shown)", "assistant.(name not shown)", "assistant.probe.(name not shown)"]);
         assert_eq!((l.settings.assistant.mode, l.settings.assistant.probe.at), (Mode::Remote, 5));
         assert!(!format!("{} {l:?}", l.settings.to_json()).contains(KEY));
+        // The name of an unknown field can be one too: it is counted, not printed.
+        let l = Settings::from_json(&json!({"version": 1, "assistantX": 1, "assistant": {KEY: 1, "probe": {KEY: {KEY: 2}}}}).to_string()).unwrap();
+        assert_eq!(l.unknown_keys, ["assistantX", "assistant.(name not shown)", "assistant.probe.(name not shown)"]);
+        assert!(!format!("{} {} {l:?}", l.settings.to_json(), l.describe("settings")).contains(KEY));
         // One in an address that is refused is not kept either.
         for url in [format!("https://me:{KEY}@api.example.com"), format!("https://api.example.com/v1?key={KEY}"), KEY.to_string()] {
             let l = load(&json!({"mode": "remote", "baseUrl": url, "probe": {"baseUrl": url}}).to_string());
