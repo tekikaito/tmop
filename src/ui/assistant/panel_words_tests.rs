@@ -97,6 +97,23 @@ fn what_was_not_read_is_said() {
     assert!(lines.len() == 2 && lines[1].text.contains("does not cover the whole time range"), "{lines:?}");
 }
 
+/// Rule 213: what is gone and what could not be looked at is said too, in TMOP's words.
+#[test]
+fn what_is_gone_or_not_known_is_said() {
+    let look = |l: fn(&std::path::Path) -> Look| {
+        let last = LastScan::Scan(Saved::new(&Scan { folders_not_read: 0, ..scan(1) }, &[group(GroupKind::OldInstallers, (0..4).map(|i| cand(&format!("d/{i}.zip"), 9 - i, Level::CheckFirst)).collect())], None));
+        let listed = cleanup::build_listed(&last, &cleanup::Ask::from_args(&Default::default()).unwrap(), NOW, &Gate { privacy: Privacy::Names, id: &id() }, |_| disk(l), &Default::default()).unwrap();
+        gaps(&About::Cleanup(Box::new(listed))).into_iter().map(|l| (l.tone, l.text)).filter(|(_, t)| !t.contains("did not look at everything")).collect::<Vec<_>>()
+    };
+    assert_eq!(look(|_| Look::There), []);
+    let lines = look(|p| if p.ends_with("1.zip") { Look::Gone } else if p.ends_with("2.zip") || p.ends_with("3.zip") { Look::CannotTell } else { Look::There });
+    assert_eq!(lines, [
+        (Tone::Warn, "1 candidate of the list on this page is not there any more, so TMOP left it out.".to_string()),
+        (Tone::Warn, "Of 2 candidates TMOP could not find out whether they are still there.".to_string()),
+    ]);
+    assert_eq!(look(|p| if p.ends_with("0.zip") || p.ends_with("1.zip") { Look::Gone } else { Look::There })[0].1, "2 candidates of the list on this page are not there any more, so TMOP left them out.");
+}
+
 /// Rule 213: with nothing to ask about TMOP says what it read, and never that all is well.
 #[test]
 fn nothing_to_ask_about_is_said_with_care() {

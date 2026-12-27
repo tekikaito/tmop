@@ -24,14 +24,14 @@ const LIMIT: Duration = Duration::from_secs(60);
 
 pub(crate) const NOW: i64 = 1_766_620_800 + 43_200; // 2025-12-25 12:00:00 UTC, a made-up time
 
-const USER: &str = "zqorvath";
-const COMPUTER: &str = "ZQ-DESK-77";
+pub(crate) const USER: &str = "zqorvath";
+pub(crate) const COMPUTER: &str = "ZQ-DESK-77";
 /// Names that may be shown at `names` and `paths`, not at `numbers`.
-const NAMES_SEEDED: [&str; 11] = ["quuxtool", "Quux Sync", "Quux Radio", "QuuxDisk", "Quux CPU", "Quux GPU", "quuxbg", "QuuxLeft", "QuuxSetup", "QuuxNVMe", "QuuxClass"];
+pub(crate) const NAMES_SEEDED: [&str; 11] = ["quuxtool", "Quux Sync", "Quux Radio", "QuuxDisk", "Quux CPU", "Quux GPU", "quuxbg", "QuuxLeft", "QuuxSetup", "QuuxNVMe", "QuuxClass"];
 /// A folder that is only in paths.
 pub(crate) const FOLDER: &str = "quuxfolder";
 /// The name of a person's own files among the candidates: only in paths, too.
-const OWN_FILE: &str = "wexlerdiary";
+pub(crate) const OWN_FILE: &str = "wexlerdiary";
 /// The serial number of the made-up drives: at no level.
 const SERIAL: &str = "SN-VEXQUO-1";
 /// Another person's profile folder, in an event.

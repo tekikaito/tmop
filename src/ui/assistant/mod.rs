@@ -7,7 +7,7 @@ mod panel_words;
 mod state;
 mod words;
 
-pub use panel::{button, button_width, draw as panel, Act};
+pub use panel::{button, button_width, draw as panel, offered, Act};
 pub use state::AssistantUi;
 pub use words::{badge, Badge};
 
@@ -268,6 +268,9 @@ fn test_rows(ui: &mut egui::Ui, pal: &Palette, a: &Assistant, u: &mut AssistantU
         Some(t) => {
             for (step, state) in Step::ALL.into_iter().zip(&t.steps) {
                 say(ui, pal, &words::step_line(step, state, &t.address, t.has_key));
+                if let Some(line) = words::step_foreign_words(state) {
+                    say(ui, pal, &line);
+                }
             }
         }
         None => {}

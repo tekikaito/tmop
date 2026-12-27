@@ -98,9 +98,14 @@ TMOP itself sends no data unless you switch on the assistant (*Settings → Assi
 you choose the model and test it; the test sends fixed text, your key if you stored one, and nothing about your PC.
 Two pages can then ask that model: *Disk Space → Candidates* and *Findings*. TMOP first shows what it would send,
 and sends it only when you press *Send*. It never sends the contents of files, command lines or window titles. In
-*What may be sent* you choose how much of the names and paths goes with it: with *Numbers* none, with *Names* the
-names of programs, with *Paths* full paths too. If the address is not on this PC, the window header says so. With an address on this PC, TMOP sends nothing beyond it, but the program there can
-pass it on, for example Ollama with a cloud model.
+*What may be sent* you choose the level:
+
+- *Numbers*: measurements, times and counts; no name of any kind. The clean-up candidates cannot be sent at this level.
+- *Names*: adds the names of programs, services, devices and drives, and of other files the ending; paths are left out.
+- *Paths*: adds paths. The profile folders of other people on this computer are replaced only in findings: elsewhere, such as in the path of a program they run, their names can show.
+
+If the address is not on this PC, the window header says so. With an address on this PC, TMOP sends nothing beyond it,
+but the program there can pass it on, for example Ollama with a cloud model.
 
 Otherwise, on Linux and macOS TMOP makes no internet requests unless you turn on the
 update check (*Settings → General*, off by default), which asks GitHub for the newest release
@@ -455,7 +460,7 @@ You choose what the tools show when you start the server. The assistant cannot c
 | `--privacy=` | Shows |
 |---|---|
 | `numbers` | measurements, times and counts; no name of any kind |
-| `names` (default) | adds the names of programs, services, devices and drives; paths are left out |
+| `names` (default) | adds the names of programs, services, devices and drives, and of other files the ending; paths are left out |
 | `paths` | adds paths. The profile folders of other people on this computer are replaced only in findings: elsewhere, such as in the path of a program they run, their names can show |
 
 For the two newest tools that means:

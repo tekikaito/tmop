@@ -1,5 +1,5 @@
 //! What the two panels say (rules 208 to 213). Pure, as [`super::words`]. TMOP's sentences are made from TMOP's own data
-//! only. What a model wrote is never in one of them: it stands alone, under its label.
+//! only. What a model or a server wrote is never in one of them: it stands alone, under its label.
 
 use super::state::Stopped;
 use super::words::{self, Line, Tone};
@@ -185,7 +185,17 @@ fn cleanup_gaps(c: &cleanup::Cleanup) -> Vec<Line> {
             parts.push(format!("{}: not everything was looked at{what}", k.title.as_str()));
         }
     }
-    if parts.is_empty() { Vec::new() } else { vec![warn(format!("TMOP did not look at everything, so there can be more candidates than these. {}.", parts.join("; ")))] }
+    let mut out = Vec::new();
+    if !parts.is_empty() {
+        out.push(warn(format!("TMOP did not look at everything, so there can be more candidates than these. {}.", parts.join("; "))));
+    }
+    if let Some(gone) = c.left_out_gone.value.filter(|n| *n > 0) {
+        out.push(warn(format!("{} of the list on this page {} not there any more, so TMOP left {} out.", counted(gone, "candidate", "candidates"), is(gone), if gone == 1 { "it" } else { "them" })));
+    }
+    if c.not_checked > 0 {
+        out.push(warn(format!("Of {} TMOP could not find out whether {} still there.", counted(c.not_checked, "candidate", "candidates"), if c.not_checked == 1 { "it is" } else { "they are" })));
+    }
+    out
 }
 
 fn findings_gaps(l: &findings::Listed) -> Vec<Line> {
@@ -239,9 +249,10 @@ pub fn changed_nothing(kind: Kind) -> &'static str {
     }
 }
 
-pub fn from(settings: &Assistant, took: Duration) -> String {
+/// Whose answer it is, and what could go with the question.
+pub fn from(settings: &Assistant, about: &About, took: Duration) -> String {
     let host = settings.base_url.address().map_or("", |a| a.host());
-    format!("From {} at {host}, after {}.", make_visible(&settings.model), elapsed(took))
+    format!("From {} at {host}, after {}. What could be sent: {}.", make_visible(&settings.model), elapsed(took), words::privacy_words(about.privacy()).0)
 }
 
 /// The page has another list than the one the answer is about.
@@ -354,7 +365,13 @@ pub fn stopped(settings: &Assistant, sent: Option<&Sheet>, why: &Stopped) -> Vec
         Stopped::Cancelled => "Cancelled.".into(),
         Stopped::Lost => "It ended without a result.".into(),
     };
-    vec![warn(text), plain(reach(sent.is_some(), why).0)]
+    let mut out = vec![warn(text)];
+    // The words of a refusal are not shown here: they would be an answer that nothing checked.
+    if let Stopped::Why(Stop::Failed(f @ Failure::Provider { error: ProviderError::Status { .. }, .. })) = why {
+        out.extend(words::foreign_words(f));
+    }
+    out.push(plain(reach(sent.is_some(), why).0));
+    out
 }
 
 /// Whether the question got to the model, as far as TMOP knows, and what the button for its text says. `pressed`: *Send*
@@ -388,14 +405,12 @@ fn why_stopped(settings: &Assistant, stop: &Stop, has_key: bool) -> String {
         Stop::Cancelled => "Cancelled.".into(),
         Stop::CutOff { thought } => cut(*thought),
         Stop::Failed(Failure::Provider { error: ProviderError::CutOffEmpty { thought }, .. }) => cut(*thought),
-        // The words of a refusal are the model's, and nothing checks them.
-        Stop::Failed(Failure::Provider { error: ProviderError::Refused(_), .. }) => "The model refused to answer.".into(),
         Stop::Failed(f) => {
             let wait = match f {
                 Failure::Provider { retry_after: Some(s), .. } => format!(" The service asks to wait {} before the next try.", elapsed(Duration::from_secs(*s))),
                 _ => String::new(),
             };
-            let words = settings.base_url.address().map_or_else(|| f.to_string(), |a| words::failure_words(f, a, has_key));
+            let words = settings.base_url.address().map_or_else(String::new, |a| words::failure_words(f, a, has_key));
             format!("{}{}{wait}", words, if words.ends_with(['.', '?', '!', '\u{2026}']) { "" } else { "." })
         }
         Stop::Filtered => "The service ended the answer with its content filter, so TMOP shows nothing of it.".into(),

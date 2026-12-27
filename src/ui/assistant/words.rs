@@ -7,6 +7,7 @@ use crate::assistant::config::{Assistant, Effective, Mode, Why};
 use crate::assistant::keystore::{KeyError, StoreKind};
 use crate::assistant::probe::{Found, Outcome, Skipped, Step, Thought, Trouble};
 use crate::assistant::provider::{BadEndpoint, Failure, NetError, OutputMode, ProviderError};
+use crate::mcp::pctext::make_visible;
 use crate::snapshot::Privacy;
 use crate::ui::widgets::counted;
 
@@ -41,7 +42,7 @@ pub const PRESETS_HINT: &str = "Fills in the usual address of the program. Some 
 pub fn privacy_words(level: Privacy) -> (&'static str, &'static str) {
     match level {
         Privacy::Numbers => ("Numbers", "measurements, times and counts; no name of any kind"),
-        Privacy::Names => ("Names", "adds the names of programs, services, devices and drives; paths are left out"),
+        Privacy::Names => ("Names", "adds the names of programs, services, devices and drives, and of other files the ending; paths are left out"),
         Privacy::Paths => ("Paths", "adds paths. The profile folders of other people on this computer are replaced only in findings: elsewhere, such as in the path of a program they run, their names can show"),
     }
 }
@@ -367,7 +368,35 @@ fn trouble_words(step: Step, trouble: &Trouble, address: &Address, has_key: bool
     }
 }
 
-/// The reason of a failed request, with what can be done about it where TMOP can tell.
+/// How much of a text that TMOP did not write is shown with an error.
+const FOREIGN_CHARS: usize = 200;
+
+/// What the server or the model wrote in place of an answer, on a line of its own under a label: nothing checks it, so it
+/// is never inside a sentence of TMOP.
+pub fn foreign_words(f: &Failure) -> Option<Line> {
+    let (who, text) = match f {
+        Failure::Provider { error: ProviderError::Status { message: Some(m), .. }, .. } => ("server", m),
+        Failure::Provider { error: ProviderError::Refused(m), .. } => ("model", m),
+        _ => return None,
+    };
+    let words = make_visible(&text.split_whitespace().collect::<Vec<_>>().join(" "));
+    let mut short: String = words.chars().take(FOREIGN_CHARS).collect();
+    if short.len() < words.len() {
+        short.push('\u{2026}');
+    }
+    (!short.is_empty()).then(|| line(Tone::Plain, format!("What the {who} wrote (TMOP did not check it): {short}")))
+}
+
+/// [`foreign_words`] of a step of the test.
+pub fn step_foreign_words(state: &StepState) -> Option<Line> {
+    match state {
+        StepState::Ended(Outcome::Failed(Trouble::Request(f))) => foreign_words(f),
+        _ => None,
+    }
+}
+
+/// The reason of a failed request, with what can be done about it where TMOP can tell. In TMOP's words only: see
+/// [`foreign_words`].
 pub fn failure_words(f: &Failure, address: &Address, has_key: bool) -> String {
     let hint = match f {
         Failure::Provider { error: ProviderError::Status { status: 401 | 403, .. }, .. } => Some(if has_key { "The service may not accept the key".into() } else { "The service may need a key".to_string() }),
@@ -378,6 +407,8 @@ pub fn failure_words(f: &Failure, address: &Address, has_key: bool) -> String {
     let what = match f {
         // Its own words name two switches that this page does not have.
         Failure::Provider { error: ProviderError::CutOffEmpty { thought: true }, .. } => "The model used all of the token limit for thinking and gave no answer. The limit is maxTokens in the settings file".into(),
+        Failure::Provider { error: ProviderError::Status { status, .. }, .. } => ProviderError::Status { status: *status, message: None }.to_string(),
+        Failure::Provider { error: ProviderError::Refused(_), .. } => "The model refused to answer".into(),
         f => f.to_string(),
     };
     match hint {

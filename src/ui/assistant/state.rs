@@ -297,6 +297,8 @@ pub struct AssistantUi {
     press_test: bool,
     pc: asking::Pc,
     panels: asking::Panels,
+    /// What another TMOP has saved, found by *Send*: from the next frame on it holds here too.
+    newer: Option<Assistant>,
     /// The page is not shown, and [`AssistantUi::leave`] has done its part.
     left: bool,
 }
@@ -368,7 +370,7 @@ impl AssistantUi {
     }
 
     fn with(open: OpenStore, open_net: OpenNet) -> Self {
-        Self { open_net, address: String::new(), address_seen: None, model: String::new(), model_seen: String::new(), keys: Keys::new(open), test: None, models: None, changed: Changed::default(), press_test: false, pc: asking::Pc::this(), panels: asking::Panels::default(), left: true }
+        Self { open_net, address: String::new(), address_seen: None, model: String::new(), model_seen: String::new(), keys: Keys::new(open), test: None, models: None, changed: Changed::default(), press_test: false, pc: asking::Pc::this(), panels: asking::Panels::default(), newer: None, left: true }
     }
 
     /// Before the page is drawn: takes over what the settings say when they were changed elsewhere (loaded, or
@@ -539,6 +541,9 @@ impl AssistantUi {
 
     /// Takes in what the threads have told. Returns whether the saved test changed.
     pub(super) fn poll(&mut self, settings: &mut Assistant) -> bool {
+        if let Some(newer) = self.newer.take().filter(|_| !self.changed.section) {
+            *settings = newer;
+        }
         let mut changed = false;
         if let Some(id) = self.keys.poll() {
             self.key_changed(settings, id);

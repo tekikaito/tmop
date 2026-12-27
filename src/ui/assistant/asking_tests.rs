@@ -6,7 +6,9 @@ use crate::assistant::ask::tests::{candidates, recorded, says, settings};
 use crate::assistant::ask::{NotTested, Sent};
 use crate::assistant::config::Mode;
 use crate::assistant::provider::Incoming;
+use crate::settings::Settings;
 use crate::snapshot::Privacy;
+use crate::testenv::TempDir;
 use crate::tools::presence::Look;
 use crate::tools::tests::{disk, id, NOW};
 use serde_json::json;
@@ -22,7 +24,7 @@ pub(in crate::ui::assistant) fn tested(address: &str, net: Net) -> Page {
     let a = settings(address);
     let mut p = Page::new(a.mode, address, StoreKind::System, vec![], net);
     p.a = a;
-    p.u.pc = Pc { identity: Arc::new(|| Ok(id())), disk: Arc::new(|_, _| disk(|_| Look::There)), now: || NOW };
+    p.u.pc = Pc { identity: Arc::new(|| Ok(id())), disk: Arc::new(|_, _| disk(|_| Look::There)), now: || NOW, file: Arc::new(|| None) };
     p
 }
 
@@ -286,6 +288,81 @@ fn another_setting_does_not_stop_a_request() {
 }
 
 type Change = fn(&mut Assistant);
+
+/// Rule 202: another window has saved other settings. *Send* sees it, nothing goes out, and they hold here too.
+#[test]
+fn another_window_can_forbid_a_question() {
+    let forbids: [Change; 4] = [|a| a.mode = Mode::Off, |a| a.base_url = SavedAddress::from_text("http://localhost:1/v1"), |a| a.model = "other".into(), |a| a.privacy = Privacy::Numbers];
+    let does_not: [Change; 2] = [|_| {}, |a| a.probe.at += 1];
+    let dir = TempDir::new("panel-settings");
+    let cases = forbids.iter().map(|c| (c, true)).chain(does_not.iter().map(|c| (c, false)));
+    for (n, (change, stops)) in cases.enumerate() {
+        let path = dir.join(format!("{n}.json"));
+        let mut p = tested(HERE, answering(&an_answer()));
+        let on_disk = path.clone();
+        p.u.pc.file = Arc::new(move || in_file(&on_disk));
+        let mut file = Settings { assistant: p.a.clone(), ..Default::default() };
+        file.save(&path).unwrap();
+        p.open(candidates(), 1);
+        change(&mut file.assistant);
+        file.save(&path).unwrap();
+        p.u.send(&p.a, Kind::Cleanup, 1);
+        if stops {
+            assert_eq!(p.why(Kind::Cleanup), &Stopped::SettingsChanged, "{n}");
+        }
+        p.settle();
+        assert_eq!(p.requests(), usize::from(!stops), "{n}");
+        assert_eq!(p.a == file.assistant, stops || n == 4, "{n}");
+        assert_eq!(p.u.panel(Kind::Cleanup).is_none(), p.a.mode == Mode::Off);
+    }
+}
+
+/// Without a file that can be read, and while a change made here is still to be saved, this window goes by itself.
+#[test]
+fn this_window_decides_when_the_file_does_not_say() {
+    let dir = TempDir::new("panel-settings");
+    let path = dir.join("settings.json");
+    for (n, content) in [None, Some("{ damaged".to_string()), Some(Settings::default().to_json())].into_iter().enumerate() {
+        if let Some(content) = content {
+            std::fs::write(&path, content).unwrap();
+        }
+        let mut p = tested(HERE, answering(&an_answer()));
+        let on_disk = path.clone();
+        p.u.pc.file = Arc::new(move || in_file(&on_disk));
+        if n == 2 {
+            // The file says off, and here it was switched on a moment ago.
+            p.u.edited(&mut false);
+        }
+        p.open(candidates(), 1);
+        p.u.send(&p.a, Kind::Cleanup, 1);
+        p.settle();
+        assert_eq!((p.requests(), p.a.mode), (1, Mode::Local), "{n}");
+    }
+}
+
+/// While the page reads again it is not known which list it has.
+#[test]
+fn nothing_is_sent_while_the_page_reads_again() {
+    let mut p = tested(HERE, Net::default());
+    p.open(recorded(Span::Day), 1);
+    p.u.send(&p.a, Kind::Findings, None);
+    assert!(p.u.may_send(&p.a, Kind::Findings, None).unwrap_err().contains("reading"));
+    p.settle();
+    assert!(matches!(p.stage(Kind::Findings), Stage::Ready(_)) && p.requests() == 0);
+}
+
+/// With nothing to send there is no *Send* to wait for, so the thread ends.
+#[test]
+fn a_thread_with_nothing_to_send_ends() {
+    let mut p = tested(HERE, Net::default());
+    p.open(Subject::Cleanup { scan: crate::pro::candidates::saved::tests::scan(1), groups: vec![], compared: None }, 1);
+    let until = Instant::now() + Duration::from_secs(30);
+    while p.u.panel(Kind::Cleanup).unwrap().told.is_some() && Instant::now() < until {
+        std::thread::yield_now();
+        p.u.poll(&mut p.a);
+    }
+    assert!(p.u.panel(Kind::Cleanup).unwrap().told.is_none() && matches!(p.stage(Kind::Cleanup), Stage::Ready(_)));
+}
 
 /// Rule 212: before *Send* any change of the settings makes what was prepared worth nothing.
 #[test]

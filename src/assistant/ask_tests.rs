@@ -8,7 +8,7 @@ use crate::pro::candidates::saved::tests::{cand, group, scan};
 use crate::pro::candidates::{GroupKind, Level};
 use crate::snapshot::Safe;
 use crate::tools::presence::Look;
-use crate::tools::tests::{disk, id, seeded, seeded_groups, NOW};
+use crate::tools::tests::{disk, id, seeded, seeded_groups, COMPUTER, FOLDER, NAMES_SEEDED, NOW, OWN_FILE, USER};
 use crate::tools::{Tools, NAMES};
 use serde_json::Value;
 use std::cell::Cell;
@@ -237,6 +237,38 @@ fn a_page_gives_what_the_tools_give() {
                 assert!(!lines.is_empty());
                 assert_eq!(lines.iter().map(|f| f.rule.as_str()).collect::<Vec<_>>(), own.iter().map(|f| f.rule).collect::<Vec<_>>());
             }
+        }
+    }
+}
+
+/// The level the document in the body names, and that the body has no name that this level leaves out.
+pub(crate) fn level_of(body: &str) -> Privacy {
+    let v: Value = serde_json::from_str(body).unwrap();
+    let user = v["messages"][1]["content"].as_str().unwrap();
+    let doc: Value = serde_json::from_str(user.lines().last().unwrap()).unwrap();
+    let level = Privacy::from_word(doc["privacy"].as_str().unwrap()).unwrap();
+    let has = |name: &str| user.to_lowercase().contains(&name.to_lowercase());
+    assert!(!has(USER) && !has(COMPUTER), "{level:?}: {user}");
+    // The words that only paths have.
+    assert_eq!(has(FOLDER) || has(OWN_FILE), level == Privacy::Paths, "{level:?}: {user}");
+    assert_eq!(NAMES_SEEDED.iter().any(|n| has(n)), level != Privacy::Numbers, "{level:?}: {user}");
+    level
+}
+
+/// Rule 208, on the whole way: the bytes that go out are made at the level of the settings, and the panel is told that one.
+#[test]
+fn what_goes_out_has_the_level_of_the_settings() {
+    for privacy in Privacy::ALL {
+        for subject in [candidates(), recorded(Span::Week)] {
+            let kind = subject.kind();
+            let g = Trial { settings: Assistant { privacy, ..settings(HERE) }, ..Trial::new(HERE) }.run(subject);
+            assert_eq!(g.sheet.as_ref().unwrap().about.privacy(), privacy);
+            if (privacy, kind) == (Privacy::Numbers, Kind::Cleanup) {
+                assert!(g.sent.is_empty());
+                continue;
+            }
+            let [sent] = &g.sent[..] else { panic!("{privacy:?} {kind:?}: {} requests", g.sent.len()) };
+            assert_eq!(level_of(std::str::from_utf8(sent.body()).unwrap()), privacy, "{kind:?}");
         }
     }
 }

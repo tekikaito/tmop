@@ -74,6 +74,14 @@ pub enum About {
 }
 
 impl About {
+    /// The level the data was made at, so the one of the request.
+    pub fn privacy(&self) -> Privacy {
+        match self {
+            About::Cleanup(l) => l.result.privacy,
+            About::Findings(l, _) => l.result.privacy,
+        }
+    }
+
     /// How many entries can be asked about.
     fn entries(&self) -> usize {
         match self {

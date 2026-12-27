@@ -19,11 +19,24 @@ pub(super) struct Pc {
     pub identity: Arc<dyn Fn() -> Result<Identity, Unreadable> + Send + Sync>,
     pub disk: OpenDisk,
     pub now: fn() -> i64,
+    /// The assistant's section of the settings file as it is now; `None` when the file cannot be read.
+    pub file: Arc<dyn Fn() -> Option<Assistant> + Send + Sync>,
+}
+
+/// The section `assistant` of the file at `path`.
+pub(super) fn in_file(path: &Path) -> Option<Assistant> {
+    settings::peek(path).ok().flatten().map(|s| s.assistant)
+}
+
+/// Whether what `file` says forbids or changes what was prepared with `settings`: off, or another address, model or level.
+fn overtaken(settings: &Assistant, file: &Assistant) -> bool {
+    let address = |a: &Assistant| if let Effective::On(address) = a.effective() { Some(address.clone()) } else { None };
+    address(settings) != address(file) || settings.model != file.model || settings.privacy != file.privacy
 }
 
 impl Pc {
     pub(super) fn this() -> Pc {
-        Pc { identity: Arc::new(Identity::current), disk: Arc::new(|root, cancel| Live.disk(root, cancel)), now: crate::findings::now_secs }
+        Pc { identity: Arc::new(Identity::current), disk: Arc::new(|root, cancel| Live.disk(root, cancel)), now: crate::findings::now_secs, file: Arc::new(|| in_file(&settings::default_path())) }
     }
 }
 
@@ -313,7 +326,9 @@ impl AssistantUi {
     }
 
     /// Whether *Send* can be pressed, or why not. Looked at again by [`AssistantUi::send`].
-    pub fn may_send(&self, settings: &Assistant, kind: Kind, version: u64) -> Result<(), String> {
+    /// `version`: the list the page has, `None` while it is made again.
+    pub fn may_send(&self, settings: &Assistant, kind: Kind, version: impl Into<Option<u64>>) -> Result<(), String> {
+        let Some(version) = version.into() else { return Err("The page is reading its sources again.".into()) };
         let ready = |p: &&Panel| matches!(&p.stage, Stage::Ready(s) if s.asks.is_ok()) && p.settings == *settings && p.is_of(version);
         if !matches!(settings.effective(), Effective::On(_)) || self.panel(kind).filter(ready).is_none() {
             return Err("There is nothing ready to be sent.".into());
@@ -328,9 +343,16 @@ impl AssistantUi {
     }
 
     /// Sends what the panel shows, when the settings and the list are still those it was made with (rule 212).
-    pub fn send(&mut self, settings: &Assistant, kind: Kind, version: u64) {
+    /// Another window can have changed the settings in the file, so that is looked at once more, unless a change made in
+    /// this window is still to be saved there.
+    pub fn send(&mut self, settings: &Assistant, kind: Kind, version: impl Into<Option<u64>>) {
         if self.may_send(settings, kind, version).is_err() {
             return;
+        }
+        let file = if self.changed.section { None } else { (self.pc.file)() };
+        if let Some(file) = file.filter(|f| overtaken(settings, f)) {
+            self.newer = Some(file);
+            return self.panels.stop_where(Panel::waiting, Stopped::SettingsChanged);
         }
         let Some(p) = self.panel_mut(kind) else { return };
         let Some(go) = p.go.take() else { return };

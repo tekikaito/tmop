@@ -11,7 +11,6 @@ use super::theme;
 use super::widgets::{self, Button, ButtonSize, Icon};
 use super::{App, FrameData};
 use crate::assistant::ask::{Kind, Subject};
-use crate::assistant::config::Effective;
 use crate::platform::trash_word;
 use crate::pro::candidates::dupes::{self, DupFile, DupSet, Progress, Skips};
 use crate::pro::candidates::live::{checks_for, LastLook};
@@ -398,7 +397,17 @@ pub fn footer_text(n: usize, bytes: u64, kept: usize) -> String {
 
 /// Which list the view shows, for what the assistant was asked about: another scan or deletion (`epoch`) and
 /// another comparison (`runs`, `running`) make another list.
-pub fn list_version(epoch: u64, runs: u64, running: bool) -> u64 {
+fn list_version(epoch: u64, dupes: &DupRun) -> u64 {
+    version_of(epoch, dupes.runs, dupes.running())
+}
+
+/// What the assistant is asked about: a copy of the list, with the comparison of the duplicates when one has ended. So
+/// nothing it does can reach the list, the ticks or the levels (rule 211).
+fn question(scan: Scan, groups: &[Group], dupes: &DupRun) -> Subject {
+    Subject::Cleanup { scan, groups: groups.to_vec(), compared: dupes.compared() }
+}
+
+fn version_of(epoch: u64, runs: u64, running: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (epoch, runs, running).hash(&mut h);
@@ -455,12 +464,10 @@ impl App {
         let c = &self.pro.cand;
         let content = section_card(&p, rect, &pal, "Clean-up candidates", "");
         let mut want_scan = false;
-        // Off: nothing of the assistant is here, and none of its code runs (rule 208).
-        let assistant_on = matches!(self.settings.assistant.effective(), Effective::On(_));
-        let version = list_version(epoch, c.dupes.runs, c.dupes.running());
-        if assistant_on && self.assistant_ui.panel_shown(&self.settings.assistant, Kind::Cleanup) {
+        let version = list_version(epoch, &c.dupes);
+        if self.assistant_ui.panel_shown(&self.settings.assistant, Kind::Cleanup) {
             let mut act = Act::Nothing;
-            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| act = assistant::panel(ui, &pal, &self.settings.assistant, &mut self.assistant_ui, Kind::Cleanup, version, 0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| act = assistant::panel(ui, &pal, &self.settings.assistant, &mut self.assistant_ui, Kind::Cleanup, Some(version), 0));
             match act {
                 Act::Ask(_) => self.ask_about_candidates(progress, tree, epoch, version),
                 Act::Settings => self.open_assistant_settings(),
@@ -497,12 +504,11 @@ impl App {
         }
 
         let mut ask = false;
-        if assistant_on {
-            let can = can_explain(c.groups_for == Some(epoch) && !c.groups.is_loading(), found_n);
-            let w = assistant::button_width(&p, &self.assistant_ui, Kind::Cleanup);
-            let at = Rect::from_min_size(pos2(content.right() - w, rect.top() + 7.0), vec2(w, 28.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| ask = assistant::button(ui, &pal, &mut self.assistant_ui, Kind::Cleanup, can));
-        }
+        // While the assistant is off its button draws nothing (rule 208).
+        let can = can_explain(c.groups_for == Some(epoch) && !c.groups.is_loading(), found_n);
+        let w = assistant::button_width(&p, &self.settings.assistant, &self.assistant_ui, Kind::Cleanup);
+        let at = Rect::from_min_size(pos2(content.right() - w, rect.top() + 7.0), vec2(w, 28.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| ask = assistant::button(ui, &pal, &self.settings.assistant, &mut self.assistant_ui, Kind::Cleanup, can));
 
         let mut sel = StatTile::new("Selected", format_bytes(sel_bytes as f64), if targets.is_empty() { "Nothing selected".into() } else { items_text(targets.len()) });
         if found > 0 {
@@ -661,8 +667,7 @@ impl App {
         want_scan
     }
 
-    /// Opens the assistant's panel for the list that is shown. It gets a copy, so nothing it does can reach the list, the
-    /// ticks or the levels (rule 211).
+    /// Opens the assistant's panel for the list that is shown.
     fn ask_about_candidates(&mut self, progress: &ScanProgress, tree: Option<&Arc<Tree>>, epoch: u64, version: u64) {
         let c = &self.pro.cand;
         let gen = self.pro.disk_tree.as_ref().map(|(_, g)| *g);
@@ -670,8 +675,7 @@ impl App {
         let scan = gen.zip(tree).and_then(|(gen, t)| Scan::of(progress, gen, &t.root));
         // Not worked out yet: back to the list, which says so.
         let (Some((_, groups)), Some(scan)) = (groups, scan) else { return self.assistant_ui.close_panel(Kind::Cleanup) };
-        let subject = Subject::Cleanup { scan, groups: groups.clone(), compared: c.dupes.compared() };
-        self.assistant_ui.open_panel(&self.settings.assistant, subject, version);
+        self.assistant_ui.open_panel(&self.settings.assistant, question(scan, groups, &c.dupes), version);
     }
 }
 
@@ -697,10 +701,28 @@ mod tests {
         let all = [(1, 0, false), (2, 0, false), (1, 1, true), (1, 1, false), (0, 1, false), (1, 2, false)];
         for (i, (a, b, c)) in all.into_iter().enumerate() {
             for (j, (x, y, z)) in all.into_iter().enumerate() {
-                assert_eq!(list_version(a, b, c) == list_version(x, y, z), i == j);
+                assert_eq!(version_of(a, b, c) == version_of(x, y, z), i == j);
             }
         }
         assert_eq!([can_explain(false, 3).is_ok(), can_explain(true, 0).is_ok(), can_explain(true, 1).is_ok()], [false, false, true]);
+    }
+
+    /// The question has the list, and the comparison when there is one.
+    #[test]
+    fn a_question_has_the_list_and_the_comparison() {
+        let run = DupRun::default();
+        let groups = [group(GroupKind::OldInstallers, vec![cand("a.zip", 7, Level::CheckFirst)])];
+        let scan = || Scan { gen: 1, finished: SystemTime::UNIX_EPOCH, root: "x".into(), folders_not_read: 0 };
+        let Subject::Cleanup { groups: got, compared: None, .. } = question(scan(), &groups, &run) else { panic!() };
+        assert_eq!((got.len(), got[0].items[0].size), (1, 7));
+        run.shared.lock().unwrap().outcome = Some(DupOutcome::Cancelled);
+        assert!(matches!(question(scan(), &groups, &run), Subject::Cleanup { compared: Some(Compared::Cancelled), .. }));
+        // A comparison that was started makes another list.
+        let before = list_version(1, &run);
+        assert_eq!(before, version_of(1, 0, false));
+        run.shared.lock().unwrap().running = true;
+        assert_ne!(list_version(1, &run), before);
+        assert_ne!(list_version(1, &DupRun { runs: 1, ..DupRun::default() }), before);
     }
 
     /// What the assistant is told of the comparison: nothing while it runs or before there was one.

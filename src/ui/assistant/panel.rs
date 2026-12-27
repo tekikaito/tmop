@@ -7,8 +7,8 @@ use super::state::{AssistantUi, Panel, Stage, Stopped};
 use super::words::{self, Line, Tone};
 use super::{color, say, warning};
 use crate::assistant::answer::{Basis, Diagnosis, Explained};
-use crate::assistant::ask::{About, Asks, Checked, Kind, NotTested, Sent, Sheet, Span, Stop};
-use crate::assistant::config::Assistant;
+use crate::assistant::ask::{About, Asks, Checked, Kind, Sent, Sheet, Span, Stop};
+use crate::assistant::config::{Assistant, Effective};
 use crate::assistant::request::SentFinding;
 use crate::mcp::pctext::make_visible;
 use crate::pro::candidates::Level;
@@ -36,14 +36,25 @@ fn label(u: &AssistantUi, kind: Kind) -> &'static str {
     say_what::button(kind, matches!(stage, Some(Stage::Asking { .. })), matches!(stage, Some(Stage::Answered { .. })))
 }
 
-/// The width of [`button`].
-pub fn button_width(p: &egui::Painter, u: &AssistantUi, kind: Kind) -> f32 {
+/// Whether the pages have anything of the assistant: only while it is on (rule 208).
+pub fn offered(settings: &Assistant) -> bool {
+    matches!(settings.effective(), Effective::On(_))
+}
+
+/// The width of [`button`]; 0 while there is none.
+pub fn button_width(p: &egui::Painter, settings: &Assistant, u: &AssistantUi, kind: Kind) -> f32 {
+    if !offered(settings) {
+        return 0.0;
+    }
     widgets::text_width(p, label(u, kind), theme::semibold(13.0)) + 28.0
 }
 
-/// The button of a page that opens its panel. `ready`: the page has a list. A page draws it only while the assistant is
-/// on. Returns whether a new panel is wanted; one that is there is shown again.
-pub fn button(ui: &mut egui::Ui, pal: &Palette, u: &mut AssistantUi, kind: Kind, ready: Result<(), &str>) -> bool {
+/// The button of a page that opens its panel. `ready`: the page has a list. While the assistant is off it draws nothing.
+/// Returns whether a new panel is wanted; one that is there is shown again.
+pub fn button(ui: &mut egui::Ui, pal: &Palette, settings: &Assistant, u: &mut AssistantUi, kind: Kind, ready: Result<(), &str>) -> bool {
+    if !offered(settings) {
+        return false;
+    }
     let there = u.panel(kind).is_some();
     let r = ui.add_enabled_ui(there || ready.is_ok(), |ui| Button::new(label(u, kind)).size(ButtonSize::Compact).show(ui, pal)).inner;
     let clicked = r.clicked();
@@ -71,9 +82,9 @@ fn small(ui: &mut egui::Ui, pal: &Palette, label: &str) -> bool {
     Button::new(label).size(ButtonSize::Small).show(ui, pal).clicked()
 }
 
-/// A block of its own ground.
+/// A block of its own ground, on which the small labels stay easy to read.
 fn block(ui: &mut egui::Ui, pal: &Palette, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(pal.raise(0.04)).corner_radius(6).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+    egui::Frame::new().fill(pal.control).stroke((1.0, pal.control_stroke)).corner_radius(6).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 4.0;
         add(ui);
@@ -87,22 +98,24 @@ fn models_words(ui: &mut egui::Ui, pal: &Palette, words: &str) {
     text(ui, words, theme::ui(13.0), pal.text);
 }
 
-/// Draws the panel of `kind` over the whole of `ui`. `version`: which list the page has now. `offset`: seconds east of UTC.
-pub fn draw(ui: &mut egui::Ui, pal: &Palette, settings: &Assistant, u: &mut AssistantUi, kind: Kind, version: u64, offset: i64) -> Act {
-    u.page_has(kind, version);
+/// Draws the panel of `kind` over the whole of `ui`. `version`: which list the page has now, `None` while it is made again.
+/// `offset`: seconds east of UTC. The row with the buttons is always in view; the rest scrolls.
+pub fn draw(ui: &mut egui::Ui, pal: &Palette, settings: &Assistant, u: &mut AssistantUi, kind: Kind, version: Option<u64>, offset: i64) -> Act {
+    if let Some(version) = version {
+        u.page_has(kind, version);
+    }
     let may = u.may_send(settings, kind, version);
     let Some(p) = u.panel_mut(kind) else { return Act::Nothing };
     let mut did = Did::default();
-    egui::ScrollArea::vertical().id_salt(("assistant-panel", kind as u8)).auto_shrink([false, false]).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 4.0;
-        ui.horizontal_wrapped(|ui| {
-            text(ui, say_what::title(kind), theme::semibold(15.0), pal.text);
-            ui.add_space(12.0);
-            did.close = small(ui, pal, "Back to the list");
-        });
-        ui.add_space(6.0);
-        contents(ui, pal, p, may, version, offset, &mut did);
+    ui.spacing_mut().item_spacing.y = 4.0;
+    ui.horizontal_wrapped(|ui| {
+        text(ui, say_what::title(kind), theme::semibold(15.0), pal.text);
+        ui.add_space(12.0);
+        buttons(ui, pal, p, may.is_ok(), &mut did);
+        did.close = small(ui, pal, "Back to the list");
     });
+    ui.add_space(4.0);
+    egui::ScrollArea::vertical().id_salt(("assistant-panel", kind as u8)).auto_shrink([false, false]).show(ui, |ui| contents(ui, pal, p, may, version, offset, &mut did));
     if did.send {
         u.send(settings, kind, version);
     }
@@ -113,6 +126,46 @@ pub fn draw(ui: &mut egui::Ui, pal: &Palette, settings: &Assistant, u: &mut Assi
         u.close_panel(kind);
     }
     did.act
+}
+
+/// What can be pressed in this stage.
+fn buttons(ui: &mut egui::Ui, pal: &Palette, p: &mut Panel, may_send: bool, did: &mut Did) {
+    let what = match &p.stage {
+        Stage::Opening { .. } | Stage::Preparing => return,
+        Stage::Ready(sheet) => {
+            if sheet.asks.is_err() {
+                return;
+            }
+            did.send = ui.add_enabled_ui(may_send, |ui| Button::primary("Send").size(ButtonSize::Small).show(ui, pal).clicked()).inner;
+            say_what::WHAT_IS_SENT
+        }
+        Stage::Asking { .. } => {
+            let cancelling = p.cancelling();
+            did.cancel = ui.add_enabled_ui(!cancelling, |ui| small(ui, pal, if cancelling { "Cancelling\u{2026}" } else { "Cancel" })).inner;
+            say_what::WHAT_WAS_SENT
+        }
+        Stage::Answered { .. } => {
+            if small(ui, pal, "Ask again") {
+                did.act = Act::Ask(p.span);
+            }
+            say_what::WHAT_WAS_SENT
+        }
+        Stage::Stopped { sheet, why } => {
+            if matches!(why, Stopped::Why(Stop::NotTested(_))) && small(ui, pal, "Open the settings") {
+                did.act = Act::Settings;
+            }
+            if small(ui, pal, "Prepare again") {
+                did.act = Act::Ask(p.span);
+            }
+            if sheet.is_none() {
+                return;
+            }
+            say_what::reach(true, why).1
+        }
+    };
+    if small(ui, pal, what) {
+        p.open = !p.open;
+    }
 }
 
 /// What was pressed in one frame.
@@ -129,91 +182,50 @@ impl Default for Did {
     }
 }
 
-fn contents(ui: &mut egui::Ui, pal: &Palette, p: &mut Panel, may: Result<(), String>, version: u64, offset: i64, did: &mut Did) {
-    let (kind, span, cancelling, is_of) = (p.kind, p.span, p.cancelling(), p.is_of(version));
-    let settings = p.settings.clone();
+fn contents(ui: &mut egui::Ui, pal: &Palette, p: &Panel, may: Result<(), String>, version: Option<u64>, offset: i64, did: &mut Did) {
+    let plain = |text: String| Line { tone: Tone::Plain, text };
+    let settings = &p.settings;
     match &p.stage {
-        Stage::Opening { .. } | Stage::Preparing => say(ui, pal, &Line { tone: Tone::Plain, text: say_what::PREPARING.into() }),
+        Stage::Opening { .. } | Stage::Preparing => say(ui, pal, &plain(say_what::PREPARING.into())),
         Stage::Ready(sheet) => {
-            let sheet = sheet.clone();
-            before(ui, pal, &settings, &sheet, offset, did);
-            let Ok(asks) = &sheet.asks else { return };
-            let ready = may.is_ok();
-            ui.horizontal_wrapped(|ui| {
-                did.send = ui.add_enabled_ui(ready, |ui| Button::primary("Send").size(ButtonSize::Compact).show(ui, pal).clicked()).inner;
-                if Button::new(say_what::WHAT_IS_SENT).size(ButtonSize::Compact).show(ui, pal).clicked() {
-                    p.open = !p.open;
-                }
-            });
-            ui.add_space(4.0);
-            say(ui, pal, &Line { tone: if ready { Tone::Plain } else { Tone::Warn }, text: may.err().unwrap_or_else(|| format!("{} {}", say_what::NOTHING_SENT, say_what::patience(&settings))) });
-            preview(ui, pal, asks, p.open);
+            if let Ok(asks) = &sheet.asks {
+                place(ui, pal, settings);
+                let ready = may.is_ok();
+                say(ui, pal, &Line { tone: if ready { Tone::Plain } else { Tone::Warn }, text: may.err().unwrap_or_else(|| format!("{} {}", say_what::NOTHING_SENT, say_what::patience(settings))) });
+                preview(ui, pal, asks, p.open);
+            }
+            before(ui, pal, settings, sheet, offset, did);
         }
         Stage::Asking { sheet, since } => {
-            let sheet = sheet.clone();
-            place(ui, pal, &settings);
+            place(ui, pal, settings);
             text(ui, &format!("Waiting for the answer of {}: {}", make_visible(&settings.model), say_what::elapsed(since.elapsed())), theme::ui(13.0), pal.text);
-            say(ui, pal, &Line { tone: Tone::Plain, text: format!("{} You can leave this page meanwhile.", say_what::patience(&settings)) });
-            ui.horizontal_wrapped(|ui| {
-                did.cancel = ui.add_enabled_ui(!cancelling, |ui| small(ui, pal, if cancelling { "Cancelling\u{2026}" } else { "Cancel" })).inner;
-                if small(ui, pal, say_what::WHAT_WAS_SENT) {
-                    p.open = !p.open;
-                }
-            });
+            say(ui, pal, &plain(format!("{} You can leave this page meanwhile.", say_what::patience(settings))));
             sheet.asks.iter().for_each(|a| preview(ui, pal, a, p.open));
         }
         Stage::Answered { sheet, checked, took } => {
-            warning(ui, pal, &format!("{} {}", say_what::FROM_A_MODEL, say_what::changed_nothing(kind)));
-            say(ui, pal, &Line { tone: Tone::Plain, text: say_what::from(&settings, *took) });
-            if !is_of {
-                say(ui, pal, &say_what::older(kind));
+            warning(ui, pal, &format!("{} {}", say_what::FROM_A_MODEL, say_what::changed_nothing(p.kind)));
+            say(ui, pal, &plain(say_what::from(settings, &sheet.about, *took)));
+            if version.is_some_and(|v| !p.is_of(v)) {
+                say(ui, pal, &say_what::older(p.kind));
             }
-            if let (Some(line), Ok(_)) = (say_what::not_shown(checked), &sheet.asks) {
+            let Ok(asks) = &sheet.asks else { return };
+            if let Some(line) = say_what::not_shown(checked) {
                 say(ui, pal, &line);
             }
-            let mut toggle = false;
-            ui.horizontal_wrapped(|ui| {
-                toggle = small(ui, pal, say_what::WHAT_WAS_SENT);
-                if small(ui, pal, "Ask again") {
-                    did.act = Act::Ask(span);
-                }
-            });
-            ui.add_space(6.0);
-            p.open ^= toggle;
-            if let Ok(asks) = &sheet.asks {
-                preview(ui, pal, asks, p.open);
-                match (&sheet.about, &**checked) {
-                    (About::Cleanup(l), Checked::Cleanup(e)) => explained(ui, pal, l, &asks.sent, e, &sheet.about),
-                    (About::Findings(l, _), Checked::Findings(d)) => diagnosis(ui, pal, l, d, &sheet.about, offset, did),
-                    _ => {}
-                }
+            preview(ui, pal, asks, p.open);
+            match (&sheet.about, &**checked) {
+                (About::Cleanup(l), Checked::Cleanup(e)) => explained(ui, pal, l, &asks.sent, e, &sheet.about),
+                (About::Findings(l, _), Checked::Findings(d)) => diagnosis(ui, pal, l, d, &sheet.about, offset, did),
+                _ => {}
             }
         }
         Stage::Stopped { sheet, why } => {
-            for line in say_what::stopped(&settings, sheet.as_deref(), why) {
+            for line in say_what::stopped(settings, sheet.as_deref(), why) {
                 say(ui, pal, &line);
             }
-            let untested = matches!(why, Stopped::Why(Stop::NotTested(NotTested::Unknown | NotTested::NoAnswer)));
-            let what = say_what::reach(sheet.is_some(), why).1;
-            let mut toggle = false;
-            ui.horizontal_wrapped(|ui| {
-                if untested && small(ui, pal, "Open the settings") {
-                    did.act = Act::Settings;
-                }
-                if small(ui, pal, "Prepare again") {
-                    did.act = Act::Ask(span);
-                }
-                if sheet.is_some() {
-                    toggle = small(ui, pal, what);
-                }
-            });
-            ui.add_space(6.0);
-            p.open ^= toggle;
-            if let Some(asks) = sheet.as_ref().and_then(|s| s.asks.as_ref().ok()) {
-                preview(ui, pal, asks, p.open);
-            }
-            // What TMOP could not read is not forgotten because the model gave nothing.
             if let Some(sheet) = sheet {
+                sheet.asks.iter().for_each(|a| preview(ui, pal, a, p.open));
+                // What TMOP could not read is not forgotten because the model gave nothing.
                 gaps(ui, pal, &sheet.about);
             }
         }
@@ -255,10 +267,9 @@ fn before(ui: &mut egui::Ui, pal: &Palette, settings: &Assistant, sheet: &Sheet,
             return gaps(ui, pal, &sheet.about);
         }
     };
-    place(ui, pal, settings);
     text(ui, &say_what::model(settings), theme::ui(13.0), pal.text);
     ui.add_space(4.0);
-    say(ui, pal, &plain(say_what::privacy(settings.privacy)));
+    say(ui, pal, &plain(say_what::privacy(sheet.about.privacy())));
     for line in say_what::counts(&sheet.about, asks) {
         say(ui, pal, &line);
     }
@@ -326,12 +337,12 @@ fn explained(ui: &mut egui::Ui, pal: &Palette, l: &cleanup::Listed, sent: &Sent,
 fn evidence(ui: &mut egui::Ui, pal: &Palette, l: &findings::Listed, all: &[SentFinding], offset: i64, did: &mut Did) {
     text(ui, "TMOP recorded:", theme::ui(11.0), pal.text_faint);
     for f in all.iter().filter_map(|s| say_what::own_finding(l, s)) {
-        let words = format!("{}: {}", f.severity.label(), f.text);
+        let words = format!("{}: {}", f.severity.label(), make_visible(&f.text));
         let r = ui.add(egui::Label::new(RichText::new(words).font(theme::ui(12.0)).color(tone_color(pal, severity_tone(f.severity)))).sense(Sense::click()));
         if r.on_hover_text("Show it in the list").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             did.act = Act::Finding(f.rule, f.subject.clone());
         }
-        text(ui, &detail_line(f, offset), theme::mono(11.0), pal.text_faint);
+        text(ui, &make_visible(&detail_line(f, offset)), theme::mono(11.0), pal.text_faint);
     }
 }
 
