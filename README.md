@@ -42,7 +42,7 @@ curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
 - **More than processes and graphs.** Per-core CPU, memory (with hard faults: pages read back from disk), disk (each disk on its own if you
   like, with the temperature the drive reports on Windows and Linux), network and graphics card, with engines where the system reports them and its temperature (Windows and Linux; Intel, AMD and NVIDIA graphics on Linux); processes with
   end task, suspend and priority; services you can start and stop, startup apps you can turn on and off, installed apps, connections; table
-  columns you can put in any order; a Disk Space scan with a treemap; benchmarks; a flight recorder; and a Docker page.
+  columns you can put in any order; a Disk Space scan with a treemap; benchmarks; a flight recorder; a Docker page; and, on Windows, a list of problems your PC recorded.
 - **Skinnable.** Skins, palettes and fonts change how it looks. Skins use the `.tmogskin`
   format. *Settings → Appearance → "Front-facing sidebar and summary icons"* swaps the isometric
   icons for flat, front-facing ones. TMOP can also take the place of Windows Task Manager (Ctrl+Shift+Esc, Windows only).
@@ -76,6 +76,7 @@ curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
 - **Watch how much power the CPU draws:** *Power & Freq* shows a *CPU package power (est.)* graph in watts under the clock history, on the same time axis, so you can see when the clock drops along with the power. It is the processor's own estimate (RAPL), as the system reports it, so its title says "(est.)"; where the system reports none, the card is not there (see the table below).
 - **See which programs drain the CPU's power:** on *Processes*, open *Columns* and tick *Power (est.)*. It is an estimate in watts, shown where the CPU package power is (see the table below): the CPU's power above its idle level, split between the programs by CPU time. With *Group by app* an app's row adds up its processes. Hover the column header for the CPU package figure of the moment and the part no program was given (*system idle / not attributed*). See *Good to know* for how it is worked out and what it leaves out.
 - **Check your laptop battery's health:** *Power & Freq* shows a *Battery health (est.)* tile with the full charge against the design capacity (in percent and Wh) and the cycle count, where the system reports them. The health is an estimate (the full charge is what the battery's fuel gauge has learned), and so is the time left or to full under *Power source* ("1 h 30 min left (est.)").
+- **See problems your PC recorded (Windows):** the *Recorded problems* link at the top of *Summary* opens the *Findings* page, with things such as disk errors, crashes and unexpected restarts from the last 7 days. [More about Findings](#findings-problems-your-pc-recorded).
 - **See which programs start with your computer, which apps are installed** and a lot more in the
   menu on the left.
 - **Open the small desktop monitor** with the *Popout* button at the bottom left.
@@ -86,6 +87,7 @@ curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
 - **Take a table with you:** right-click a column header and choose *Copy table as CSV* or *Save
   table as CSV…*. You get the visible columns in their current order and the rows as filtered and
   sorted, ready for a spreadsheet or a bug report.
+- **Let your own assistant read TMOP:** if your assistant can start local tools over MCP, add TMOP to it with the argument `--mcp`. TMOP contains no model, and the tools it offers only read. [How to set it up](#let-your-own-assistant-read-tmop).
 - **Get told when something runs hot:** in *Settings → Alerts* TMOP sends a desktop notification when CPU usage, memory usage or the temperature stays above a limit you set for a while, naming the busiest process. All three are off by default, they also work while the window is minimized, and the temperature alert appears only where TMOP can read a temperature. It watches the hottest reading of the CPU, the board sensors and the graphics card's own temperature, and the notification names it ("Hottest: GPU 92°C (WDDM)"). A graphics card's hot spot and memory temperatures are shown but not watched: they run well above the card's own temperature in normal use. Drive temperatures (*Performance → Disk*) are shown but not watched either: a drive has limits of its own, and its figure turns orange and red at them.
 - **Manage your Docker containers:** a *Docker* page shows your containers, images and volumes, with logs, stats and files; you can start, stop and remove them. On Windows it works with Docker Desktop or with TMOP's own engine, which you set up on the page's *Engine* tab (it needs WSL 2; without Docker installed, first switch on *Settings → Other options → Show the Docker page*). On Linux and macOS it uses the Docker you already run (Docker Engine, rootless Docker, Podman, Docker Desktop, Colima or OrbStack); its *Local Docker* tab shows which one TMOP found and how to start it.
 
@@ -97,6 +99,10 @@ update check (*Settings → General*, off by default), which asks GitHub for the
 TMOP's own Docker engine when you set it up, and checking for a newer engine release (switch the
 check off on the Docker page's *Engine* tab). A Docker engine downloads only what you ask it to
 (for example an image you pull). TMOP also connects to the Docker hosts you add yourself.
+
+If you connect an assistant of your own with `TMOP --mcp`, TMOP makes no internet request for it, but
+an assistant that uses a model on the internet sends what it read from TMOP there (see
+[Let your own assistant read TMOP](#let-your-own-assistant-read-tmop)).
 
 TMOP keeps a history of readings on your computer, one line per minute: CPU, memory,
 temperatures, each disk's activity and speed with its name and drive letters, and the names of two
@@ -284,6 +290,7 @@ table shows what differs. Where a system can't provide something, TMOP hides it,
 | | Windows | Linux | macOS |
 |---|---|---|---|
 | Summary and Performance (CPU, memory, disk, network) | ✔ | ✔ (*Swap* instead of *Page file*) | ✔ (*Swap*; no committed memory) |
+| *Findings* page: problems your PC recorded | ✔ | — (says "not available on this system yet") | — (says "not available on this system yet") |
 | Disks separately or grouped (right-click the Disk card) | ✔ | ✔ | ✔ |
 | Disk used / total storage, disk firmware revision (*Performance*) | ✔ | ✔ | — |
 | Drive temperature (*Performance → Disk*, *Thermals*) | Where the drive reports one to Windows (Windows 10 or newer; NVMe drives on Windows' own driver; other drives where their driver passes it on), without administrator rights | NVMe drives (`nvme` hwmon); SATA drives when the `drivetemp` module is loaded | — |
@@ -317,6 +324,8 @@ table shows what differs. Where a system can't provide something, TMOP hides it,
 | Connections | ✔ | ✔ (owners of other users' sockets need root) | ✔ (your own processes) |
 | Disk Space: scan and treemap | ✔ (fast MFT scan as administrator) | ✔ | ✔ (grant *Full Disk Access* for everything) |
 | Disk Space: delete and Clean up | ✔ Recycle Bin | ✔ Trash | ✔ Trash |
+| Disk Space: *Candidates* | ✔ | ✔ (no leftovers of removed apps) | ✔ (no leftovers of removed apps) |
+| `--mcp`: your own assistant reads TMOP | ✔ (tried with Claude Code) | Not tried with an assistant yet; no recorded problems, drive health or problem codes | Not tried with an assistant yet; no recorded problems, drive health or problem codes |
 | Docker: containers, logs, terminal, files, stacks | ✔ | ✔ | ✔ |
 | Docker: TMOP's own engine | ✔ (WSL 2) | — (*Local Docker* status instead) | — (*Local Docker* status instead) |
 | Popout always on top, header pin | ✔ | X11 only (not on Wayland) | ✔ |
@@ -333,7 +342,7 @@ table shows what differs. Where a system can't provide something, TMOP hides it,
 | | Windows | Linux | macOS |
 |---|---|---|---|
 | Settings and palettes | `%LOCALAPPDATA%\TMOP` | `~/.config/tmop` (`$XDG_CONFIG_HOME`) | `~/Library/Application Support/TMOP` |
-| Recordings, benchmarks, logs, the list of clean-up candidates (if switched on) | `%LOCALAPPDATA%\TMOP` | `~/.local/share/tmop` (`$XDG_DATA_HOME`) | `~/Library/Application Support/TMOP` |
+| Recordings, benchmarks, logs, the history of readings, the list of clean-up candidates (if switched on) | `%LOCALAPPDATA%\TMOP` | `~/.local/share/tmop` (`$XDG_DATA_HOME`) | `~/Library/Application Support/TMOP` |
 | Your skins | `%LOCALAPPDATA%\TMOP\Skins` | `~/.local/share/tmop/skins` | `~/Library/Application Support/TMOP/Skins` |
 | Installed by the install command | `%LOCALAPPDATA%\Programs\TMOP` | `~/.local/bin/tmop`, `~/.local/share/applications/tmop.desktop`, icons in `~/.local/share/icons/hicolor` | `~/Applications/TMOP.app` |
 
@@ -356,7 +365,8 @@ TMOP says so in a few fixed ways instead of showing 0:
 | A gap in a graph | No reading at that moment. The line breaks and does not drop to 0. |
 | A missing panel or column | This system never gives that figure, for example the Network column on Linux or the Session column on macOS. The panel or column is hidden, not filled with zeros. A column you chose that has no figures right now stays, and its header tells you why (on Windows, network use per process needs TMOP to run as administrator). |
 
-`TMOP --dump` and exports write `n/a` or an empty cell where the app shows **—**.
+`TMOP --dump` and exports write `n/a` or an empty cell where the app shows **—**; the JSON document
+(`--dump --json`) says `not readable`.
 
 ## Findings: problems your PC recorded
 

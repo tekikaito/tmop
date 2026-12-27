@@ -98,6 +98,22 @@ proptest! {
         }
     }
 
+    /// The findings listed are the first of: the worst, then those not any program could have written,
+    /// then the newest, then by name; the total counts all of them.
+    #[test]
+    fn the_findings_are_cut_in_their_order(made in proptest::collection::vec((0..4usize, 0..5i64, any::<bool>()), 0..80), limit in 1..=findings::MAX_LIMIT) {
+        const LEVELS: [Severity; 4] = [Severity::Info, Severity::Warning, Severity::Error, Severity::Critical];
+        let o = made.iter().zip(0..).map(|(&(s, age, forgeable), n): (_, u32)| Observation { rule: &ANY, subject: format!("s{n:03}"), time: NOW - 10 - age, data: vec![], detail: None, severity: Some(LEVELS[s]), forgeable });
+        let ask = findings::Ask::from_args(serde_json::json!({ "limit": limit }).as_object().unwrap(), NOW).unwrap();
+        let system = crate::findings::eventlog::Channel::System.source();
+        let got = findings::build(vec![readable(system, o.collect(), 7)], &ask, NOW, &Gate { privacy: Privacy::Names, id: &id() });
+        let mut expect: Vec<_> = made.iter().zip(0..).map(|(&(s, age, forgeable), n): (_, u32)| (std::cmp::Reverse(s), forgeable, age, format!("s{n:03}"))).collect();
+        expect.sort();
+        let listed: Vec<String> = got.findings.value.iter().flatten().map(|l| l.about.as_ref().and_then(|a| a.value.as_ref()).map_or(String::new(), |t| t.as_str().to_string())).collect();
+        prop_assert_eq!(listed, expect.iter().take(limit).map(|e| e.3.clone()).collect::<Vec<_>>());
+        prop_assert_eq!(got.total, made.len() as u64);
+    }
+
     /// A written time reads back.
     #[test]
     fn a_time_reads_back(t in 0i64..253_402_300_800) {
