@@ -596,20 +596,20 @@ fn an_error_status_is_an_answer() {
 fn bodies_of_every_framing() {
     let Some(net) = net(WAIT) else { return };
     let whole = |status, body: &[u8]| Ok(Incoming::new(status, body.to_vec()));
-    // WinHTTP does not tell whether such a body is whole; curl does.
-    let both = || if cfg!(windows) { Err(NetError::NotHttp) } else { whole(200, b"hello") };
-    let cases: [(&str, Result<Incoming, NetError>); 12] = [
+    let refused = || Err(NetError::NotHttp);
+    let cases: [(&str, Result<Incoming, NetError>); 13] = [
         ("HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n0\r\n\r\n", whole(200, b"")),
         ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n1;x=y\r\n \r\n5\r\nworld\r\n0\r\n\r\n", whole(200, b"hello world")),
+        ("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello", whole(200, b"hello")),
         ("HTTP/1.1 200 OK\r\n\r\nuntil the end", whole(200, b"until the end")),
         ("HTTP/1.0 200 OK\r\n\r\nold", whole(200, b"old")),
         ("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", whole(200, b"")),
         ("HTTP/1.1 204 No Content\r\n\r\n", whole(204, b"")),
         // The length of what there would be, without a body.
         ("HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n\r\n", whole(304, b"")),
-        // In chunks the length does not count.
-        ("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", both()),
-        ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 300\r\n\r\n5\r\nhello\r\n0\r\n\r\n", both()),
+        // Whole, but it cannot always be told from one that is cut off.
+        ("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", refused()),
+        ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 300\r\n\r\n5\r\nhello\r\n0\r\n\r\n", refused()),
         ("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", whole(200, b"ok")),
         // Not unpacked: nobody asked for it.
         ("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 3\r\n\r\nabc", whole(200, b"abc")),
@@ -621,17 +621,6 @@ fn bodies_of_every_framing() {
     }
 }
 
-/// Whether this system's transport can read a header: curl can since 7.84.
-fn reads_headers() -> bool {
-    if cfg!(windows) {
-        return true;
-    }
-    let out = std::process::Command::new("curl").arg("--version").output().unwrap();
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let mut version = text.split(' ').nth(1).unwrap().split('.').map(|n| n.parse::<u32>().unwrap_or(0));
-    (version.next().unwrap(), version.next().unwrap()) >= (7, 84)
-}
-
 #[test]
 fn retry_after_is_seconds_or_nothing() {
     let Some(net) = net(WAIT) else { return };
@@ -641,7 +630,7 @@ fn retry_after_is_seconds_or_nothing() {
         assert_eq!((got.status, got.body.as_slice()), (503, &b"no"[..]), "{value}");
         // A number of any length is one to curl; WinHTTP's is read up to a limit.
         if value != long {
-            assert_eq!(got.retry_after, seconds.filter(|_| reads_headers()), "{value}");
+            assert_eq!(got.retry_after, seconds, "{value}");
         }
     }
     assert_eq!(outcome(&net, "HTTP/1.1 429 No\r\nContent-Length: 0\r\n\r\n"), Ok(Incoming::new(429, Vec::new())));
@@ -671,6 +660,9 @@ fn a_cut_off_answer_with_two_framings_is_no_answer() {
             if !encoding.contains("chunked") && length <= 4 {
                 continue;
             }
+            // The first length would do for this body, or the last.
+            assert_eq!(outcome(&net, format!("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Length: {}\r\n\r\nhalf", length + 1)).ok(), None);
+            assert_eq!(outcome(&net, format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Length: 4\r\n\r\nhalf", length + 1)).ok(), None);
             for head in [format!("Transfer-Encoding: {encoding}\r\nContent-Length: {length}"), format!("Content-Length: {length}\r\nTransfer-Encoding: {encoding}")] {
                 let got = outcome(&net, format!("HTTP/1.1 200 OK\r\n{head}\r\n\r\n{body}"));
                 assert!(matches!(got, Err(NetError::NotHttp | NetError::Interrupted)), "{head} {body:?}: {got:?}");
@@ -691,12 +683,9 @@ fn what_is_not_http_is_an_error() {
 #[test]
 fn a_length_that_is_no_number_is_no_answer() {
     let Some(net) = net(WAIT) else { return };
-    // The last one is longer than what is read of a header. curl takes a number that is too large for
-    // more than the limit, and "5x" for 5, which is all of this body.
+    // The last one is longer than what is read of a header. curl by itself takes a number that is too
+    // large for more than the limit, and "5x" for 5, which is all of this body.
     for length in ["abc", "x5", "5x", "-5", "99999999999999999999999999", &"9".repeat(300)] {
-        if length == "5x" && !cfg!(windows) {
-            continue;
-        }
         let got = outcome(&net, format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\nhello"));
         assert!(matches!(got, Err(NetError::NotHttp | NetError::TooLarge | NetError::Interrupted)), "{length}: {got:?}");
     }
@@ -754,7 +743,7 @@ fn a_config_file_says_what_the_request_says() {
     assert_eq!(set.last().unwrap().0, "data-binary", "curl would wait for its body before it has read the rest");
     assert_eq!(all("max-filesize"), ["1234"]);
     assert_eq!((all("connect-timeout"), all("max-time")), (vec!["2"], vec!["65"]));
-    assert_eq!(all("write-out"), ["%{stderr}tmop-retry-after=%header{retry-after}\ntmop-uploaded=%{size_upload}\ntmop-tunnel=%{http_connect}\ntmop-status=%{http_code}"]);
+    assert_eq!(all("write-out"), ["%{stderr}\ntmop-uploaded=%{size_upload}\ntmop-tunnel=%{http_connect}\ntmop-status=%{http_code}"]);
     let key = format!("Authorization: Bearer {KEY}");
     assert_eq!(
         all("header"),
@@ -782,17 +771,17 @@ fn a_config_file_says_what_the_request_says() {
 
 #[test]
 fn curls_words_and_exit_codes() {
-    let said = |status, uploaded, retry_after: Option<&str>| Some(curl::Said { status, uploaded, tunnel: None, retry_after: retry_after.map(String::from) });
-    assert_eq!(curl::said("tmop-retry-after=\ntmop-uploaded=12\ntmop-status=200"), said(200, Some(12), None));
-    assert_eq!(curl::said("Warning: x\ntmop-retry-after=30\ntmop-uploaded=0\ntmop-status=429"), said(429, Some(0), Some("30")));
-    assert_eq!(curl::said("tmop-retry-after=\ntmop-uploaded=0\ntmop-status=000"), said(0, Some(0), None));
-    // Before 7.84.
-    assert_eq!(curl::said("tmop-retry-after=%header{retry-after}\ntmop-uploaded=0\ntmop-status=429"), said(429, Some(0), Some("%header{retry-after}")));
+    let said = |text: &str| curl::said(text).map(|s| (s.status, s.uploaded, s.tunnel, s.header("retry-after")));
+    let values = |v: &[&str]| Some(v.iter().map(|v| v.to_string()).collect::<Vec<_>>());
+    assert_eq!(said("HTTP/1.1 200 OK\r\nA: b\r\n\r\n\ntmop-uploaded=12\ntmop-tunnel=000\ntmop-status=200"), Some((200, Some(12), Some(0), values(&[]))));
+    assert_eq!(said("Warning: x\nHTTP/2 429 \r\nretry-after: 30\r\nRetry-After : 40\r\n\r\n\ntmop-uploaded=0\ntmop-tunnel=000\ntmop-status=429"), Some((429, Some(0), Some(0), values(&["30", "40"]))));
+    // Only the last response counts, and without one there are no headers.
+    assert_eq!(said("HTTP/1.1 200 Tunnel\r\nRetry-After: 1\r\n\r\nHTTP/1.1 100 Continue\r\nRetry-After: 2\r\n\r\nHTTP/1.1 503 No\r\nRetry-After: 3\r\n\r\n\ntmop-uploaded=0\ntmop-tunnel=200\ntmop-status=503"), Some((503, Some(0), Some(200), values(&["3"]))));
+    assert_eq!(said("\ntmop-uploaded=0\ntmop-tunnel=407\ntmop-status=000"), Some((0, Some(0), Some(407), None)));
     // A server that writes the marks into its header.
-    assert_eq!(curl::said("tmop-retry-after=9 tmop-uploaded=7 tmop-status=200\ntmop-uploaded=0\ntmop-status=503"), said(503, Some(0), Some("9 tmop-uploaded=7 tmop-status=200")));
-    assert_eq!(curl::said("tmop-retry-after=\ntmop-uploaded=0\ntmop-tunnel=407\ntmop-status=000").and_then(|s| s.tunnel), Some(407));
+    assert_eq!(said("HTTP/1.1 503 No\r\nRetry-After: 9 tmop-uploaded=7 tmop-status=200\r\n\r\n\ntmop-uploaded=0\ntmop-tunnel=000\ntmop-status=503"), Some((503, Some(0), Some(0), values(&["9 tmop-uploaded=7 tmop-status=200"]))));
     for none in ["", "200", "tmop-status=", "tmop-status=20", "tmop-status=2000", "tmop-status=+20", "tmop-status=\u{fc}\u{fc}", "curl: unknown --write-out variable: 'stderr'"] {
-        assert_eq!(curl::said(none), None, "{none}");
+        assert!(curl::said(none).is_none(), "{none}");
     }
     for (code, error) in [(28, NetError::TimedOut), (6, NetError::NoConnection), (7, NetError::NoConnection), (35, NetError::NoConnection), (60, NetError::NoConnection), (1, NetError::NotHttp), (2, NetError::NoCurl), (26, NetError::NoCurl), (127, NetError::NoCurl), (63, NetError::TooLarge), (18, NetError::Interrupted), (52, NetError::Interrupted), (56, NetError::Interrupted), (250, NetError::Interrupted)] {
         assert_eq!(curl::error(Some(code)), error, "{code}");
@@ -870,7 +859,7 @@ mod with_a_program {
     fn an_answer_without_a_status_is_not_http() {
         let Some(_) = net(WAIT) else { return };
         let r = get("http://127.0.0.1:1/".into());
-        let marks = "cat >/dev/null; printf 'tmop-retry-after=\\ntmop-uploaded=0\\ntmop-status=000' >&2; printf SSH-2.0";
+        let marks = "cat >/dev/null; printf 'tmop-uploaded=0\\ntmop-status=000' >&2; printf SSH-2.0";
         assert_eq!(through(&["/bin/sh", "-c", marks], WAIT).send(&r, &Cancel::new()), Err(NetError::NotHttp));
         // A curl of today that is told to do the same.
         let server = Server::saying("SSH-2.0-OpenSSH_9.6\r\n");
@@ -881,7 +870,7 @@ mod with_a_program {
     /// curl passes on headers of up to 100 KB.
     #[test]
     fn a_long_header_does_not_hide_the_status() {
-        let marks = "cat >/dev/null; { printf tmop-retry-after=; head -c 100000 /dev/zero | tr '\\0' 9; printf '\\ntmop-uploaded=0\\ntmop-tunnel=000\\ntmop-status=503'; } >&2";
+        let marks = "cat >/dev/null; { printf 'HTTP/1.1 503 No\\nRetry-After: '; head -c 100000 /dev/zero | tr '\\0' 9; printf '\\ntmop-uploaded=0\\ntmop-tunnel=000\\ntmop-status=503'; } >&2";
         let got = through(&["/bin/sh", "-c", marks], WAIT).send(&get("http://127.0.0.1:1/".into()), &Cancel::new());
         assert_eq!(got.expect("an answer").status, 503);
     }
@@ -929,10 +918,10 @@ mod with_a_program {
         use std::os::fd::{AsRawFd, FromRawFd};
         let dir = TempDir::new("net-strays");
         let (stray, said) = (dir.join("stray"), dir.join("said"));
-        let file = std::fs::File::create(&stray).unwrap();
+        let file = std::fs::File::create_new(&stray).unwrap();
         // SAFETY: a plain system call; the new descriptor belongs to nobody else.
         let open = unsafe { std::fs::File::from_raw_fd(libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 100)) };
-        let script = format!("[ /dev/fd/{} -ef '{}' ] && echo has > '{2}' || echo not > '{2}'; exit 2", open.as_raw_fd(), stray.display(), said.display());
+        let script = format!("if (: <&{}) 2>/dev/null; then echo has; else echo not; fi > '{}'; exit 2", open.as_raw_fd(), said.display());
         // Another program does get it, so the check means something.
         std::process::Command::new("/bin/sh").args(["-c", &script]).status().unwrap();
         assert_eq!(std::fs::read_to_string(&said).unwrap(), "has\n");

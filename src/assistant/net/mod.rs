@@ -119,6 +119,19 @@ fn take(body: &mut Vec<u8>, part: &[u8], max: usize) -> Result<(), NetError> {
     Ok(())
 }
 
+/// How long the body says it is, from all values of `Transfer-Encoding` and `Content-Length`. An error where
+/// a part could pass for the whole: with both, with an encoding that is not just `chunked`, with lengths that
+/// differ or are no number. WinHTTP and curl take each of these in one way or another, and then do not
+/// always notice the end of a connection. RFC 9112, 6.1 and 6.3, lets a client treat them as an error.
+fn framing(encodings: &[String], lengths: &[String]) -> Result<Option<u64>, NetError> {
+    match (encodings, lengths) {
+        ([], []) => Ok(None),
+        ([one], []) if one.trim().eq_ignore_ascii_case("chunked") => Ok(None),
+        ([], [first, more @ ..]) if more.iter().all(|m| m.trim() == first.trim()) => Some(first.trim()).filter(|v| v.bytes().all(|b| b.is_ascii_digit())).and_then(|v| v.parse().ok()).map(Some).ok_or(NetError::NotHttp),
+        _ => Err(NetError::NotHttp),
+    }
+}
+
 /// Whether the request can be written as it is, and whether it goes to this PC. An `Endpoint` lets
 /// through nothing that fails here, except a few odd ways to write an address.
 fn check(r: &Outgoing) -> Result<bool, NetError> {

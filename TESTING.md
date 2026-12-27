@@ -1222,8 +1222,8 @@ server or the kind of error, not a measured time.
 - **Rule 146, at most 2 MB:** exactly the limit is an answer, one byte more and an endless body are the error.
 - **Rule 147, a whole answer or a fixed error.** Any status with its body is an answer. A connection that closes
   before the announced length or the last chunk is an error, never a shorter body, and so is a length that is no
-  number. An answer in chunks that also has a length, or with another `Transfer-Encoding`, is an error on Windows even
-  when it is whole, since WinHTTP does not tell when it is cut off; curl does, and takes a whole one.
+  number. Both a length and a `Transfer-Encoding`, an encoding other than `chunked`, or two lengths that differ are an
+  error even when the answer is whole: WinHTTP and curl do not always tell when such a one is cut off.
 - **Rule 148, what cannot be written as it is goes nowhere:** line breaks, a name or `#` in the address, `..` in
   its path, a port that is not 1 to 65535 in digits, a method other than `GET` and `POST`. The server sees no byte.
 - **Rule 149, curl is under control.** The config file is read back by the rules of curl's own parser. It goes
@@ -1242,8 +1242,8 @@ server or the kind of error, not a measured time.
   `CURL_CA_BUNDLE`. On Windows the last two and the right one run with "unknown authority" ignored, a switch that
   exists only in tests, so a full trust chain is not tested there. That no such flag is set otherwise is read
   back from WinHTTP.
-- **Rule 151, `Retry-After` is read as seconds or not at all.** curl can give a header since 7.84; before, there is
-  none. A header with TMOP's own marks in it cannot change the status.
+- **Rule 151, `Retry-After` is read as seconds or not at all.** curl writes all headers to standard
+  error, before TMOP's own marks. A header with TMOP's own marks in it cannot change the status.
 - **Rule 152, no other program gets an end of a pipe to curl**, whichever part of TMOP or of a library starts it. All
   four (config with the key, body, answer, status) are closed in every other program from the moment they exist: on
   Linux through `pipe2`, on macOS as named pipes opened with `O_CLOEXEC` whose name is gone before a byte is

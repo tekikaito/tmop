@@ -9,14 +9,14 @@
 //! (`MAX_CONFIG_LINE_LENGTH`; 10 MB since 8.2.0). Nothing is written to a file.
 //!
 //! The oldest curl that works is 7.63.0, the first with `%{stderr}` in `--write-out`: the status
-//! goes there, so standard output is the body and nothing else.
+//! goes there, after the headers, so standard output is the body and nothing else.
 
 use super::super::provider::{NetError, Outgoing};
 use std::time::Duration;
 
-/// What comes before each value on standard error. The status is last, since `Retry-After` is the server's
-/// text and could hold any of these.
-const RETRY: &str = "tmop-retry-after=";
+/// What comes before each value on standard error. The headers are before all of them, since they are the
+/// server's text and could hold any of these. (curl writes each header at once and these at its end:
+/// `tool_header_cb` in `src/tool_cb_hdr.c`, the same in 7.63.0, 7.81.0 and 8.7.1.)
 const UPLOADED: &str = "tmop-uploaded=";
 /// What a proxy said to the wish for a tunnel (`000`: there was none).
 const TUNNEL: &str = "tmop-tunnel=";
@@ -71,8 +71,8 @@ pub(super) fn config(r: &Outgoing, loopback: bool, connect: Duration, total: Dur
     set("max-time", &(seconds(total) + 5).to_string());
     // Only what the server announces, in older versions; the bytes are counted here as well.
     set("max-filesize", &max.to_string());
-    // Before 7.84 there is no `%header{}`, and curl writes `%header{retry-after}`: no number, so none.
-    set("write-out", &format!("%{{stderr}}{RETRY}%header{{retry-after}}\n{UPLOADED}%{{size_upload}}\n{TUNNEL}%{{http_connect}}\n{STATUS}%{{http_code}}"));
+    set("dump-header", "/dev/fd/2");
+    set("write-out", &format!("%{{stderr}}\n{UPLOADED}%{{size_upload}}\n{TUNNEL}%{{http_connect}}\n{STATUS}%{{http_code}}"));
     // The last line, as curl reads standard input to its end here, before the rest of its config.
     if !r.body.is_empty() {
         set("data-binary", "@-");
@@ -89,7 +89,17 @@ pub(super) struct Said {
     pub status: u16,
     pub uploaded: Option<u64>,
     pub tunnel: Option<u16>,
-    pub retry_after: Option<String>,
+    headers: String,
+}
+
+impl Said {
+    /// All values of a header in the response, without those of a proxy or of a `100 Continue` before it.
+    /// `None`: there is no response in what curl wrote.
+    pub fn header(&self, name: &str) -> Option<Vec<String>> {
+        let lines: Vec<&str> = self.headers.lines().collect();
+        let first = lines.iter().rposition(|l| l.starts_with("HTTP/"))?;
+        Some(lines[first..].iter().filter_map(|l| l.split_once(':')).filter(|(n, _)| n.trim_end().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()).collect())
+    }
 }
 
 /// Reads standard error. `None`: there is no status.
@@ -98,8 +108,7 @@ pub(super) fn said(stderr: &str) -> Option<Said> {
     let status = Some(status.trim_end()).filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()?;
     let (before, tunnel) = before.rsplit_once(TUNNEL).unwrap_or((before, ""));
     let (before, uploaded) = before.rsplit_once(UPLOADED).unwrap_or((before, ""));
-    let retry_after = before.split_once(RETRY).map(|(_, v)| v.trim_end().to_string()).filter(|v| !v.is_empty());
-    Some(Said { status, uploaded: uploaded.trim_end().parse().ok(), tunnel: tunnel.trim_end().parse().ok(), retry_after })
+    Some(Said { status, uploaded: uploaded.trim_end().parse().ok(), tunnel: tunnel.trim_end().parse().ok(), headers: before.to_string() })
 }
 
 /// The error for an exit code of curl (<https://curl.se/docs/manpage.html#EXIT>), `None` for a signal.
@@ -124,7 +133,7 @@ pub(super) use run::{command, find, pipe, pipe_by_name};
 
 #[cfg(unix)]
 mod run {
-    use super::super::{take, NetTransport, Watch};
+    use super::super::{framing, take, NetTransport, Watch};
     use super::*;
     use crate::assistant::provider::{retry_after, Incoming};
     use std::ffi::{OsStr, OsString};
@@ -140,7 +149,7 @@ mod run {
 
     /// Read size for the body.
     const CHUNK: usize = 16 * 1024;
-    /// Standard error holds three values and at most a few warnings. A header can have 100 KB and more.
+    /// Standard error holds the headers, three values and at most a few warnings. One header can have 100 KB.
     const MAX_STDERR: u64 = 1024 * 1024;
     /// Variables with which curl or its TLS library writes the secrets or the traffic of a connection to
     /// a file. All others stay, on purpose: a company network can need its proxy (`https_proxy`,
@@ -361,12 +370,14 @@ mod run {
         if said.status < 100 {
             return Err(NetError::NotHttp);
         }
+        let header = |name| said.header(name).ok_or(NetError::NoCurl);
+        framing(&header("Transfer-Encoding")?, &header("Content-Length")?)?;
         // A server may refuse a request before it has read all of it. Any other answer to a part of the
         // body is an answer to a question nobody asked.
         if said.status < 400 && said.uploaded != Some(r.body.len() as u64) {
             // With nothing sent curl did not get the body; else the server did not wait for all of it.
             return Err(if said.uploaded.is_some_and(|n| n > 0) { NetError::Interrupted } else { NetError::NoCurl });
         }
-        Ok(Incoming { retry_after: said.retry_after.as_deref().and_then(retry_after), ..Incoming::new(said.status, got) })
+        Ok(Incoming { retry_after: header("Retry-After")?.first().and_then(|v| retry_after(v)), ..Incoming::new(said.status, got) })
     }
 }

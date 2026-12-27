@@ -2,7 +2,7 @@
 //! ended from outside, by closing its handle
 //! (<https://learn.microsoft.com/windows/win32/api/winhttp/nf-winhttp-winhttpclosehandle>).
 
-use super::{take, NetTransport, Watch};
+use super::{framing, take, NetTransport, Watch};
 use crate::assistant::provider::{retry_after, Incoming, NetError, Outgoing};
 use crate::engine::http::{crack, Handle};
 use crate::pro::winutil::wide;
@@ -217,19 +217,10 @@ pub(super) fn send(net: &NetTransport, r: &Outgoing, loopback: bool, watch: &Wat
             }
             Event::Headers => {
                 phase = Phase::Answering;
-                status = number(header(request, WINHTTP_QUERY_STATUS_CODE)?.as_deref()).and_then(|s| u16::try_from(s).ok()).filter(|s| *s >= 100).ok_or(NetError::NotHttp)?;
-                // WinHTTP checks the end of a body in chunks, but not when there is a length as well, nor with
-                // another encoding for the way: then a part looks like the whole. RFC 9112, 6.3 and 6.1,
-                // lets a client treat both as an error.
-                let chunked = header(request, WINHTTP_QUERY_TRANSFER_ENCODING)?;
-                let length = header(request, WINHTTP_QUERY_CONTENT_LENGTH)?;
-                announced = number(length.as_deref());
-                let wrong_encoding = chunked.as_deref().is_some_and(|e| length.is_some() || !e.trim().eq_ignore_ascii_case("chunked"));
-                if wrong_encoding || length.is_some() && announced.is_none() {
-                    return Err(NetError::NotHttp);
-                }
+                status = headers(request, WINHTTP_QUERY_STATUS_CODE)?.first().and_then(|s| s.parse::<u16>().ok()).filter(|s| *s >= 100).ok_or(NetError::NotHttp)?;
+                announced = framing(&headers(request, WINHTTP_QUERY_TRANSFER_ENCODING)?, &headers(request, WINHTTP_QUERY_CONTENT_LENGTH)?)?;
                 // Only a hint, so one that cannot be read is none.
-                again = header(request, WINHTTP_QUERY_RETRY_AFTER).ok().flatten().as_deref().and_then(retry_after);
+                again = headers(request, WINHTTP_QUERY_RETRY_AFTER).ok().and_then(|v| retry_after(v.first()?));
                 read(request, &shared)?;
             }
             Event::Read(0) => break,
@@ -256,20 +247,25 @@ fn read(request: *mut c_void, shared: &Shared) -> Result<(), NetError> {
     unsafe { WinHttpReadData(request, (*shared.buffer.get()).as_mut_ptr().cast(), CHUNK as u32, std::ptr::null_mut()) }.map_err(|e| error(code(e), Phase::Answering))
 }
 
-/// A header, `None` when the answer does not have it. One that cannot be read is an error.
-fn header(request: *mut c_void, which: u32) -> Result<Option<String>, NetError> {
-    let mut text = [0u16; 128];
-    let mut bytes = std::mem::size_of_val(&text) as u32;
-    // SAFETY: `bytes` is the size of `text`; a longer value is an error.
-    match unsafe { WinHttpQueryHeaders(request, which, PCWSTR::null(), Some(text.as_mut_ptr().cast()), &mut bytes, std::ptr::null_mut()) } {
-        Ok(()) => Ok(Some(String::from_utf16_lossy(text.get(..bytes as usize / 2).unwrap_or_default()))),
-        Err(e) if code(e.clone()) == ERROR_WINHTTP_HEADER_NOT_FOUND => Ok(None),
-        Err(_) => Err(NetError::NotHttp),
+/// All values of a header. One that cannot be read is an error.
+fn headers(request: *mut c_void, which: u32) -> Result<Vec<String>, NetError> {
+    let mut all = Vec::new();
+    // Set to the next one by each call.
+    let mut index = 0;
+    loop {
+        let mut text = [0u16; 128];
+        let mut bytes = std::mem::size_of_val(&text) as u32;
+        // SAFETY: `bytes` is the size of `text`; a longer value is an error.
+        match unsafe { WinHttpQueryHeaders(request, which, PCWSTR::null(), Some(text.as_mut_ptr().cast()), &mut bytes, &mut index) } {
+            Ok(()) => all.push(String::from_utf16_lossy(text.get(..bytes as usize / 2).unwrap_or_default())),
+            Err(e) if code(e.clone()) == ERROR_WINHTTP_HEADER_NOT_FOUND => return Ok(all),
+            Err(_) => return Err(NetError::NotHttp),
+        }
+        // There is only one status, and it has no index.
+        if which == WINHTTP_QUERY_STATUS_CODE {
+            return Ok(all);
+        }
     }
-}
-
-fn number(value: Option<&str>) -> Option<u64> {
-    value.map(str::trim).filter(|v| v.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()
 }
 
 #[cfg(test)]
