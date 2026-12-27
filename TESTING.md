@@ -40,6 +40,9 @@
   | windows-service | `TMOP_TEST_REQUIRE_WINDOWS_SERVICE` | Windows x86_64 |
   | restart-manager | `TMOP_TEST_REQUIRE_RESTART_MANAGER` | Windows x86_64 |
   | keystore (a store for secrets, and `TMOP_TEST_REAL_KEYSTORE=1`; see [The store for the key](#the-store-for-the-key-srcassistantkeystore)) | `TMOP_TEST_REQUIRE_KEYSTORE` | Windows x86_64, Linux x86_64 (Key store step), macOS |
+  | curl (the program, for `src/assistant/net/`; Linux and macOS) | `TMOP_TEST_REQUIRE_CURL` | Linux x86_64 (Test), Linux aarch64, macOS |
+  | openssl (the program, 1.1.1 or later, for a TLS server; on Windows the one of Git) | `TMOP_TEST_REQUIRE_OPENSSL` | Linux x86_64 (Test), Linux aarch64, macOS, Windows x86_64 |
+  | ipv6 (`::1` can be listened on) | `TMOP_TEST_REQUIRE_IPV6` | nowhere; a skip shows in the log |
   | identity (a readable user and computer name) | `TMOP_TEST_REQUIRE_IDENTITY` | nowhere; a skip shows in the log |
 
   The Docker suites skip on Windows and macOS: the Windows runner's engine runs Windows
@@ -837,6 +840,8 @@ of its file:
     sleep; forgotten after 7 days), or the CPU was never busy for 60 seconds without a break, which is
     not long enough to judge. A warning only when samples come without a reading for over 30 seconds.
   - The last 100 runs are kept.
+  - A sample whose time on the sampler's clock is not finite is ignored: it starts, extends and ends
+    nothing. A clock that went back ends the run. A run's length is so always finite and not negative.
 - Rule 96, drive health (`src/findings/drives/mod.rs`), from an NVMe drive's 512-byte health log:
   - Error: spare below the drive's own threshold, any critical warning bit, 100 % or more of the rated
     life used. Warning: more than 0 media errors over the drive's life, 90 % or more used.
@@ -1134,8 +1139,9 @@ cargo test --locked --test mcp
 ## Assistant (#342)
 
 `src/assistant/` is the base of an assistant inside TMOP: the request to a model, the reading of its
-response, the check of its answer and, in `src/assistant/keystore/`, the store for the key. Nothing in the window or on the command line reaches it yet, and nothing
-in it can send: the network is the trait `Transport`, which only the tests implement. `ScriptedTransport` in
+response, the check of its answer, in `src/assistant/net/` the network and in `src/assistant/keystore/` the store for
+the key. Nothing in the window or on the command line reaches it yet. The network is behind the trait `Transport`. For
+the pure part `ScriptedTransport` in
 `src/assistant/tests.rs` gives queued responses and records every request, so no test uses the network. The
 rules are written out at the top of `src/assistant/mod.rs`.
 
@@ -1229,6 +1235,63 @@ The properties in `src/assistant/props.rs` check rules 120 to 132 with generated
 cargo test --locked --lib -- assistant::
 ```
 
+### The network (`src/assistant/net/`)
+
+Windows uses WinHTTP, Linux and macOS the program `curl`. Each test starts its own server on `127.0.0.1`
+(one on `::1`) with a port the system chooses and an answer written by hand; no test sends anything elsewhere.
+The same tests run on every system against that system's code. What decides them is an event at the
+server or the kind of error, not a measured time.
+
+- **Rule 140, a request goes out as it is.** Method, address, headers and body arrive unchanged (all byte
+  values, up to 256 KB and once 1.2 MB). Only `Host`, `Content-Length` and WinHTTP's `Connection` are added. The
+  adapter sets `User-Agent: TMOP/<version>`, and a test compares the headers of the preview with those that arrive.
+- **Rule 141, one request, one server.** No redirect is followed (301, 302, 303, 307, 308: a second server is not
+  even connected to), no demand for a sign-in answered, no cookie kept.
+- **Rule 142, a request to this PC uses no proxy.** `127.0.0.0/8`, `::1` and `localhost`. Every other way to write
+  this PC that is known here is refused with an error of its own: `127.1`, `0x7f000001`, `0.0.0.0`, `::`, `localhost.`, `a.localhost`, a percent
+  sign in the host. On Windows a test checks the value TMOP chooses for the session; a wrong
+  argument in the `WinHttpOpen` call itself would not be noticed, since WinHTTP does not give it back. On Linux and macOS a test gives curl a proxy of its own.
+- **Rule 143, the key is only in the request.** Not in an error, and not on a command line or in an
+  environment: on Linux a test reads `/proc` while curl runs and the server holds back its answer. On macOS this
+  rests on the fixed command line `curl -q -K /dev/fd/N`.
+- **Rule 144, a cancel ends a request at any point:** before the start, while waiting, in the middle of an
+  answer, and while bytes come without a pause. The server sees the connection close.
+- **Rule 145, the total time always holds**, also with a byte every 20 ms. The limit for the connection ends a
+  TLS greeting nobody answers, and does not end a slow answer. On Windows the limits are also read back from WinHTTP.
+- **Rule 146, at most 2 MB:** exactly the limit is an answer, one byte more and an endless body are the error.
+- **Rule 147, a whole answer or a fixed error.** Any status with its body is an answer. A connection that closes
+  before the announced length or the last chunk is an error, never a shorter body, and so is a length that is no
+  number. Both a length and a `Transfer-Encoding`, an encoding other than `chunked`, or two lengths that differ are an
+  error even when the answer is whole: WinHTTP and curl do not always tell when such a one is cut off.
+- **Rule 148, what cannot be written as it is goes nowhere:** line breaks, a name or `#` in the address, `..` in
+  its path, a port that is not 1 to 65535 in digits, a method other than `GET` and `POST`. The server sees no byte.
+- **Rule 149, curl is under control.** The config file is read back by the rules of curl's own parser. It goes
+  through a pipe of its own and the body through standard input: a curl that cannot open `/dev/fd/N` then has no
+  address and sends nothing (tested with a number that is not open). An answer below 400 counts only when curl says
+  it sent the whole body. A proxy that refuses a tunnel is "no connection". Only a `curl` in a whole path of PATH is started. `SSLKEYLOGFILE` and `QLOGDIR` are taken
+  out of its environment, since with them it can write the secrets of a connection to a file. The variables for a
+  proxy and for certificates (`https_proxy`, `NO_PROXY`, `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR`) stay on
+  purpose, as company networks need them. No `.curlrc` counts. A curl that is missing or older than 7.63 is an error
+  of its own (tested with scripts in its place), and one that is ended early is killed with all it started, and
+  reaped.
+- **Rule 150, only a right certificate gets the request.** `openssl s_server` on `127.0.0.1`, with certificates made
+  for the test: a right one gets the request and its answer comes back, also when the server asks for a certificate
+  of the client. One of an unknown authority, for another host or expired is "no connection", and the server decrypts
+  no byte of the request. No certificate store is touched: curl gets the test's authority through
+  `CURL_CA_BUNDLE`. On Windows the last two and the right one run with "unknown authority" ignored, a switch that
+  exists only in tests, so a full trust chain is not tested there. That no such flag is set otherwise is read
+  back from WinHTTP.
+- **Rule 151, `Retry-After` is read as seconds or not at all.** curl writes all headers to standard
+  error, before TMOP's own marks. A header with TMOP's own marks in it cannot change the status.
+- **Rule 152, no other program gets an end of a pipe to curl**, whichever part of TMOP or of a library starts it. All
+  four (config with the key, body, answer, status) are closed in every other program from the moment they exist: on
+  Linux through `pipe2`, on macOS as named pipes opened with `O_CLOEXEC` whose name is gone before a byte is
+  written. Tests check the mark on both ends, that no name stays, that TMOP keeps no end of the config pipe, and on
+  macOS that all four pipes curl gets are of this kind, so one made in another way is noticed. That there is no
+  moment without the mark is read in the sources of `std` and of the macOS kernel, not tested. curl in turn gets no
+  descriptor of others, and a start that hangs ends with the total time or a cancel.
+- **Rule 153, an answer without a status is not an answer.** curl before 7.66 takes any bytes for HTTP/0.9.
+
 ### The store for the key (`src/assistant/keystore/`)
 
 Windows uses the Credential Manager, macOS the Keychain, Linux the Secret Service through the program
@@ -1267,8 +1330,8 @@ are tested on every system with made-up values.
   not that the compiler kept it; for that the writes are volatile.
 - **Rule 177, tests keep away from the real store.** Two tests write to it, the second on macOS only, with made-up
   keys under names of their own ending in `.invalid`. Both remove their entries also when they fail, but not when they
-  are killed. They run only with `TMOP_TEST_REAL_KEYSTORE=1`, which CI sets. The first makes a whole round trip. On Linux CI it runs twice: without a Secret Service, where it checks
-  that the key is then kept in memory, and with a GNOME Keyring started for it, which it also locks
+  are killed. They run only with `TMOP_TEST_REAL_KEYSTORE=1`, which CI sets. The first makes a whole round trip.
+  On Linux CI it runs twice: without a Secret Service, where it checks that the key is then kept in memory, and with a GNOME Keyring started for it, which it also locks
   (`TMOP_TEST_LOCK_KEYSTORE=1`; do not set this on your own desktop). On macOS it tells the Keychain not to show a
   dialog; if one is needed the test skips with the reason, and on CI it fails. The second test
   (`TMOP_TEST_SECOND_KEYCHAIN=1`; meant for CI, as it changes your list of keychains for a moment) puts an entry made by another

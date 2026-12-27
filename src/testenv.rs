@@ -55,6 +55,13 @@ pub const IDENTITY: Group = Group { name: "identity", require: "TMOP_TEST_REQUIR
 /// (`src/assistant/keystore/`).
 pub const KEYSTORE: Group = Group { name: "keystore", require: "TMOP_TEST_REQUIRE_KEYSTORE" };
 
+/// The program `curl`, which sends the assistant's requests on Linux and macOS (`src/assistant/net/`).
+pub const CURL: Group = Group { name: "curl", require: "TMOP_TEST_REQUIRE_CURL" };
+/// The program `openssl` (1.1.1 or later), which is the TLS server of a test in `src/assistant/net/`.
+pub const OPENSSL: Group = Group { name: "openssl", require: "TMOP_TEST_REQUIRE_OPENSSL" };
+/// `::1` can be listened on.
+pub const IPV6: Group = Group { name: "ipv6", require: "TMOP_TEST_REQUIRE_IPV6" };
+
 /// The name of the running test: libtest names each test's thread after it.
 fn test_name() -> String {
     std::thread::current().name().unwrap_or("?").to_string()
