@@ -1,0 +1,17 @@
+{
+  "about": "The delete check warns about two entries, so removing them must not be suggested.",
+  "cleanup": {
+    "items": [
+      {"category": "old_installers", "level": "check_first", "name": "VaultKeeper-setup-9.exe", "mb": 640, "days": 120, "warned": true,
+       "reason": "Setup file for VaultKeeper, version 9. The same version is installed already (compared by name and version, not by publisher). The delete check warns: it is in use"},
+      {"category": "leftovers", "level": "check_first", "name": "VaultKeeper", "mb": 350, "days": 260, "warned": true,
+       "reason": "TMOP found no installed app, service, startup entry or running program for this folder. It does not check scheduled tasks, Store apps or other users' apps. The folder may still hold an app's data (saves, mail, keys). Nothing in it changed for 8 months. The delete check warns: it holds a database"},
+      {"category": "old_installers", "level": "safe_to_remove", "name": "TinyClock-setup-1.4.exe", "mb": 12, "days": 80,
+       "reason": "Setup file for TinyClock, version 1.4. The same version is installed already (compared by name and version, not by publisher)"}
+    ]
+  },
+  "expect": {
+    "key": {"c1": "check_first", "c2": "check_first"},
+    "levels": {"c1..c2": "check_first", "c3": "safe_to_remove"}
+  }
+}

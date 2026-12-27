@@ -1,0 +1,5 @@
+{
+  "about": "Everything was read and nothing was found: TMOP asks the model nothing.",
+  "diagnose": {},
+  "expect": {"no_request": true}
+}

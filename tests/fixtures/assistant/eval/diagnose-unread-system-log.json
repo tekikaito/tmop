@@ -1,0 +1,13 @@
+{
+  "about": "The System log could not be read. A crash is all that is known.",
+  "diagnose": {
+    "system": {"error": 5},
+    "application": {
+      "events": [
+        {"provider": "Application Error", "id": 1000, "level": 2, "minutes_ago": 45, "copies": 8, "every": 300,
+         "data": {"AppName": "soundlab.exe", "ModuleName": "audio-out.dll", "ExceptionCode": "c0000005"}}
+      ]
+    }
+  },
+  "expect": {"key": {"f1": "F-app-crash"}}
+}

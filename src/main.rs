@@ -11,7 +11,7 @@
 //!   TMOP --docker-tab=<tab>    open the Docker page on engine (local)|containers|stacks|images|volumes|networks (test-only)
 //!   TMOP --engine-test=<op>    setup|wizard|start|stop|restart|remove|update the TMOP engine at start-up (test-only)
 //!   TMOP --disk-root=<path>    start on Disk Space and scan <path> (alias --disk-scan=)
-//!   TMOP --screenshot=<file.png> [--page=<id>] [--device=<id>] [--window-size=WxH] [--theme=dark|light]
+//!   TMOP --screenshot=<file.png> [--page=<id>] [--device=<id>] [--window-size=WxH] [--theme=<id>]
 //!        [--settings-section=<name>] [--wait=<s>] [--frames=<n> --every=<ms>] [--shot-home=<dir>]
 //!                         render the window's own frames to PNG files and exit (see src/shot.rs);
 //!                         without --shot-home= each run uses a folder of its own and removes it at the end
@@ -217,6 +217,10 @@ fn engine_relay_stop() -> i32 {
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
+    // First of all (rule 187): the programs TMOP starts must not inherit the assistant's key. There is no other
+    // thread yet, so nobody reads the environment while it changes.
+    tmop::assistant::keystore::take_environment(!tmop::cli::is_command(&args));
+
     // Before anything touches the display, the settings or the single-instance hand-off (#106).
     match tmop::cli::parse(&args) {
         tmop::cli::Cli::Run => {}
@@ -371,6 +375,7 @@ fn main() -> eframe::Result<()> {
         docker_tab: value(&["--docker-tab="]),
         engine_test: value(&["--engine-test="]),
         settings_section: value(&["--settings-section="]),
+        assistant_test: args.iter().any(|a| a == "--assistant-test"),
         shot,
         tray: args.iter().any(|a| a == tmop::tray::FLAG || a == tmop::tray::FLAG_ALIAS),
         replacing: false,

@@ -1,0 +1,11 @@
+{
+  "about": "Nearly nothing could be read. One device has a problem.",
+  "diagnose": {
+    "system": {"error": 5},
+    "application": {"error": 1460},
+    "drives": {"error": 5},
+    "cpu": {"not_watched": true},
+    "devices": {"list": [{"name": "Example Webcam", "class": "Cameras", "problem": 10}]}
+  },
+  "expect": {"key": {"f1": "F-device-problem"}}
+}

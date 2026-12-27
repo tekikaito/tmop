@@ -13,6 +13,9 @@
 - **Headless UI and graph tests.** They build an `egui::Context` without a window, run a frame and
   check what was drawn or what state changed (for example in `src/ui/kit.rs`, `src/ui/hardware.rs`,
   `src/ui/drivers_page.rs`, `src/ui/diskspace_page.rs`). Nothing is shown on screen.
+- **The measurement of a model** for the assistant is no test: a person runs it by hand against a local model. Its
+  counting and its cases are tested in `tests/assistant_eval.rs`; see
+  [Measuring a model for the assistant](#measuring-a-model-for-the-assistant).
 - **Live tests.** They use the real machine: the real file system, processes, services, a Docker
   engine. The Docker suites are in `tests/docker_*.rs` (shared helpers in `tests/common/`); they
   connect the way TMOP does, run only with `TMOP_DOCKER_TESTS=1` (see
@@ -39,6 +42,10 @@
   | launchd | `TMOP_TEST_REQUIRE_LAUNCHD` | macOS |
   | windows-service | `TMOP_TEST_REQUIRE_WINDOWS_SERVICE` | Windows x86_64 |
   | restart-manager | `TMOP_TEST_REQUIRE_RESTART_MANAGER` | Windows x86_64 |
+  | keystore (a store for secrets, and `TMOP_TEST_REAL_KEYSTORE=1`; see [The store for the key](#the-store-for-the-key-srcassistantkeystore)) | `TMOP_TEST_REQUIRE_KEYSTORE` | Windows x86_64, Linux x86_64 (Key store step), macOS |
+  | curl (the program, for `src/assistant/net/`; Linux and macOS) | `TMOP_TEST_REQUIRE_CURL` | Linux x86_64 (Test), Linux aarch64, macOS |
+  | openssl (the program, 1.1.1 or later, for a TLS server; on Windows the one of Git) | `TMOP_TEST_REQUIRE_OPENSSL` | Linux x86_64 (Test), Linux aarch64, macOS, Windows x86_64 |
+  | ipv6 (`::1` can be listened on) | `TMOP_TEST_REQUIRE_IPV6` | nowhere; a skip shows in the log |
   | identity (a readable user and computer name) | `TMOP_TEST_REQUIRE_IDENTITY` | nowhere; a skip shows in the log |
 
   The Docker suites skip on Windows and macOS: the Windows runner's engine runs Windows
@@ -99,6 +106,19 @@ anything is left in it. The same locally, without the Docker tests:
 scripts/check-temp-leftovers.sh
 ```
 
+## Replacing a file that is still held open (#376)
+
+- 160. On Windows, a virus scanner or the search indexer can have a file that was just written
+  open without delete sharing. The autostart switch's rename over such a file and its removal of
+  one are tried up to 5 times, 40 ms apart, on "access denied" (5) and on a sharing violation
+  (32) only; any other error and the last refusal are returned. Elsewhere each runs once.
+
+Tests in `pro::inventory::toggle`; they count tries and pauses and time nothing.
+
+The retry is for a short hold. Under load, Windows also refused for more than 5 s to rename
+anything over a file made by hard link (`create_file`), while it could still be opened exclusively;
+`xdg_edited_copy_is_kept` therefore saves its edit as a new file.
+
 ## No wall-clock timing, no shared state
 
 A test in the gating run must pass on a busy machine, beside the other tests (cargo runs them on
@@ -158,15 +178,20 @@ make it pass.
 
 The gating runs use a fixed seed, so they try the same cases every time. To look elsewhere, the
 workflow `.github/workflows/nightly-properties.yml` runs the property tests once a night (02:47
-UTC) on Linux and on Windows with a random seed and 50,000 cases per property (about 3 minutes of
-test time on a laptop, the whole job under 15 minutes). It never gates a pull request. It can also
-be started by hand (Actions, Nightly properties, Run workflow) with a seed and a number of cases.
+UTC) on Linux and on Windows with a random seed and 50,000 cases per property. It never gates a
+pull request. It can also be started by hand (Actions, Nightly properties, Run workflow) with a
+seed and a number of cases.
 
+- **Time.** The workflow builds the tests optimised (`CARGO_PROFILE_TEST_OPT_LEVEL=2`); the cases,
+  assertions and overflow checks are those of an unoptimised build. A run with no build cache took
+  about 14 minutes on Linux and 24 on Windows (December 2026). The test step is limited to 60
+  minutes and the job to 75.
 - **Which tests.** `scripts/property-tests.sh` runs every test whose path contains `props::` (the
   `props` modules: `metrics::props`, `metrics::reading::props`, `metrics::windecode::props`,
   `process::windecode::props`, `docker::props`, `ui::ground::props`, `ui::graph_map::props`, `ui::health::props`,
   `ui::processes::props`, `metrics::nvml::props`, `metrics::pawnio::props`,
-  `pro::power::windecode::props`, `pro::drivers::windecode::props`) plus the six property tests
+  `pro::power::windecode::props`, `pro::drivers::windecode::props`, `assistant::props`,
+  `assistant::address::props`, `assistant::config::props`, `assistant::keystore::props`) plus the six property tests
   that sit in the `tests` module of `alerts.rs`, `docker/backend.rs`, `pro/recorder.rs` and
   `ui/mod.rs` (listed by name in the script). Put a new property test in a module named `props`
   and it is picked up; the script warns when a file with a `proptest!` block is not known to it.
@@ -178,6 +203,9 @@ be started by hand (Actions, Nightly properties, Run workflow) with a seed and a
   night. The issue step runs only on the default branch, for the schedule or a manual run, with
   only `issues: write`. The artifacts `property-failure-Linux` / `-Windows` hold the saved
   regression file and the log.
+- **When it runs out of time** the test step fails at its limit and is reported like a failure;
+  the report says the run did not finish. A job stopped by the job limit ends as cancelled and is
+  reported too. A run cancelled by hand posts nothing.
 - **Reproduce** a failure on your machine with the seed from the summary:
 
   ```sh
@@ -630,6 +658,33 @@ covered by the pure tests only.
 cargo test --locked --lib -- platform::transparency settings:: ui::theme ui::ground shot:: startup:: cli::
 ```
 
+## Theme contrast (#354)
+
+The targets at 100 % opacity, with the WCAG 2 formula: 4.5:1 for normal text, 3:1 for muted and
+faint text. `built_in_palettes_meet_the_contrast_targets` (`src/ui/theme.rs`) states them for every
+built-in palette: all text colours on the background, the bars, the cards, panels and a table row,
+accents and status colours too on the light palettes, text on a selection and on heat-map cells.
+Its `EXCEPTIONS` list is all that stays below, and an entry that is not needed any more fails the
+test. It does not cover selected rows, buttons, chips, or accents and status colours as text on the
+dark palettes.
+
+- 137. On a heat-map cell the text keeps its colour and the fill is limited. The accent wash goes
+  from nothing to a cap worked out from the palette (`Palette::heat_cap`): the largest alpha, up
+  to 46 of 255, at which the table's text has 4.5:1 on the row as it rests and 3:1 under the
+  pointer. A nested row, a new or exited mark and faint text are looked at cell by cell
+  (`Palette::heat_fill`): heat never takes the text below 4.5:1 (faint 3:1), or below what it has
+  on that row without heat. The yellow of a hot figure stays where it reads on the cell, and is
+  the table's text colour where it does not. It is never turned into the opposite light or dark.
+- 138. A label or icon on a selection fill (the selected rail entry, header button, Settings section
+  and terminal tab) keeps its colour where it has 4.5:1, otherwise it is picked the same way
+  (`Palette::text_on_selection`).
+- 139. On a light palette, a status colour (`theme::status`) is darkened, hue kept, as far as it
+  takes to have 4.5:1 on the background and on a table row; where no shade has that (a dark
+  background), it is left as it was.
+
+Palette files are read as before; rules 137 to 139 apply to them too. Property tests in
+`ui::theme::props`.
+
 ## Reader fixtures
 
 A reader is split in two (#244): the system call, which stays in the OS-specific file, and a pure
@@ -812,6 +867,8 @@ of its file:
     sleep; forgotten after 7 days), or the CPU was never busy for 60 seconds without a break, which is
     not long enough to judge. A warning only when samples come without a reading for over 30 seconds.
   - The last 100 runs are kept.
+  - A sample whose time on the sampler's clock is not finite is ignored: it starts, extends and ends
+    nothing. A clock that went back ends the run. A run's length is so always finite and not negative.
 - Rule 96, drive health (`src/findings/drives/mod.rs`), from an NVMe drive's 512-byte health log:
   - Error: spare below the drive's own threshold, any critical warning bit, 100 % or more of the rated
     life used. Warning: more than 0 media errors over the drive's life, 90 % or more used.
@@ -996,6 +1053,10 @@ at the top of `src/tools/cleanup.rs` and rule 118 at the top of `src/tools/hardw
   "not available on this system", with the reason, and whether it covers the range. Without any
   source read the list is "not readable". `conclusion` never says "no problems", and when
   every problem found is below `min_severity` it begins with that and how many there are.
+  - Both lists of findings are the worst first and, of one severity, those any program could have
+    written come last; otherwise the order is that of rule 57. This comes before the cuts to the limit
+    and to the bytes, so a flood of such records does not push out a finding of the same severity.
+    The *Findings* page keeps the order of rule 57.
   - How something is now (devices, drive health) is never filtered by the time range: it is the list
     `as_it_is_now` with the time of the read, which comes before the other list so it is not overlooked. "Nothing was found" is said only when both lists are empty.
   - Recorded events dated after the end of the range are counted (`after_range`) and the conclusion says
@@ -1101,6 +1162,496 @@ Where the user name or the computer name cannot be read, the tests that need nam
 cargo test --locked --lib -- mcp:: tools::
 cargo test --locked --test mcp
 ```
+
+## Assistant (#342)
+
+`src/assistant/` is the base of an assistant inside TMOP: the request to a model, the reading of its
+response, the check of its answer, in `src/assistant/net/` the network and in `src/assistant/keystore/` the store for
+the key. *Settings → Assistant* sets it up and tests it; nothing asks it about the PC yet. The network is behind the trait `Transport`. For
+the pure part `ScriptedTransport` in
+`src/assistant/tests.rs` gives queued responses and records every request, so no test of that part uses the network. The
+rules are written out at the top of `src/assistant/mod.rs`.
+
+- **Rule 120, the key is never shown.** The type `Secret` prints as `(hidden)` and cannot be serialized;
+  the preview has the mask in its place, also for a header of its own (`x-api-key`). In a server's error
+  message every part of the key of 8 characters or more is masked. When such a part is there in another
+  spelling (letter case, URL or JSON escapes, invisible characters in it), a fixed text replaces the
+  whole message. Answers and model names are searched the same way for a key of 16 characters or more: a
+  shorter one is a word that a local server ignores (`lm-studio`), and an answer may use it. A key with a
+  space, a line break or a character outside ASCII is refused with a fixed message that quotes nothing (for
+  addresses see rule 162).
+- **Rule 121, what is previewed is what is sent.** One `Outgoing` is made; the preview borrows its body and
+  `exchange` sends that same value. An answer that comes after a cancel is dropped.
+- **Rule 122, any response is an answer or an error**, never a panic: an error status (its message made
+  visible and cut to 300 characters), a page, JSON cut at every length, wrong types, more than 2 MB. An
+  `error` in a response with status 200 is an error too, `null` or `false` there is not. Some other
+  forms of an error are tolerated, though not documented: `{"object":"error"}`, `detail`, a list with
+  one error, and an answer whose `finish_reason` is `error`.
+- **Rule 123, thinking is not the answer.** `reasoning`, `reasoning_content` and everything up to the
+  last `</think>` are never taken for it, also when the beginning of the thinking is missing. An answer
+  that as a whole is one JSON object is kept as it is, also with such a mark in one of its texts. No answer
+  with the token limit used up is an error of its own, not an empty answer.
+- **Rule 124, data comes only from the results of the tools** (`Cleanup`, `Findings`), so after the
+  privacy gate (rule 110). Text of the PC is only inside `pc_text` (rule 85). A list that was not read,
+  and its total, are "not readable", never empty and never 0. One source that was read does not speak
+  for the others: when any source of a list was not read, the total is "not readable", and
+  `recorded_complete` and `as_it_is_now_complete` are `true` only when every source of the list was read
+  to the end (for what was recorded: over the whole range) and nothing found was left out for its
+  severity. So an empty list with `true` means that nothing was found. Unless everything was read, the conclusion
+  is not the tool's sentence ("0 problems recorded ...") but one that begins with what was not read. The
+  document for the clean-up task also has the folders not read, whether the list is complete, what is
+  gone, and whether the tool cut the list. The data is one JSON document on the last line of the
+  message; a `<` in it that does not begin a placeholder of TMOP, and a `[` before a capital or a `/`,
+  are written as JSON escapes, so a file name cannot hold a mark of a chat template (`<|im_start|>`,
+  `[INST]`). The type `DataLine` does that, and the result of a tool can only be one.
+- **Rule 125, fixed words.** The system messages, tasks and schemas have a version. A test holds a hash of
+  them: after a change it fails until the version and the hash are changed too.
+- **Rule 126, bounded and said.** The messages have at most the characters the caller allows. An entry
+  takes at most a quarter of that, and so do all sources of findings together. When there is no room,
+  all entries are shortened before one is left out; what room is left goes to the first ones in full.
+  The least severe findings go first; of one severity those that any program could have written, then
+  the last listed. Of the candidates the smallest go. Entries left out, entries shortened and sources
+  without their reason are counted for the preview. With nothing to ask about, or no room for one entry,
+  there is no request. Known limit: the tool's own list is cut before that (at most 200 findings and
+  200,000 bytes, the newest first in one severity), so a flood of events can keep a finding of the same
+  severity out of it; the total in the document counts it.
+- **Rule 127, one answer format per request.** A JSON schema, plain JSON mode or neither; without a schema the
+  shape is described in the system message. A request with tools has no answer format.
+- **Rule 128, a suggestion is never less careful than TMOP.** *Remove* only for *Safe to remove* without
+  a warning of the delete check. Any other *remove*, and a word that is not known, becomes *check* and
+  is marked, and its explanation is dropped. An unknown id is dropped and counted. Of two entries for
+  one item the more careful suggestion holds, with its own text. The meaning of a text is not checked
+  otherwise ("this is safe" next to *check* passes), so a page must always show TMOP's own level next to
+  the model's text.
+- **Rule 129, no statement without evidence.** A statement without a finding id, or with one that was
+  not sent (a finding left out for size is one of those), is dropped and counted, also in a count of its own. A confidence that is
+  not known is low.
+  - With evidence: statements, and next steps that name findings (`Basis::Findings`). A next step with
+    an unknown id is dropped.
+  - Without: next steps that name none (`Basis::GeneralAdvice`), the explanations of
+    candidates, and what the model says was not measured (`ModelWords`). A page must show them with
+    their label and never as findings. What TMOP itself could not read is in the sources of the
+    findings; the two are never one list.
+- **Rule 130, no number that TMOP did not send.** Every number in a text TMOP shows has to be one it sent: for a statement,
+  for one of the findings that the statement names; for an explanation, for that candidate. One other and the text is
+  dropped and counted, each text once (`with_other_number`, `explanations_dropped`: `figure` or `number`).
+  - *An amount* is a number with a unit ("40 GB", "GB: 40", "dozens of gigabytes") or a number right after a measured
+    quantity ("a temperature of 85", "load at ninety"). It has to be the same figure in TMOP's own words. Next
+    steps and what was not measured may have none.
+  - *A number without a unit* ("1912 bad blocks", "Disk 2", "0x7B", a date) has to be anywhere in the entry, names
+    and data of the record too, so a name can be repeated. A next step that names no finding, and what was not measured, may
+    have any number that was sent for some finding. A file named "Film 40" so allows "40 bad blocks" for that item, but never "40 GB". Not looked at: digits that touch
+    capital letters or only one or two small ones ("x64", "USB3", "f1", so also a wrong "KB5031234"), ordinals ("13th"), "win32", "32-bit" and "64-bit", the marks of a list ("1) ... 2) ..."), and numbers in
+    words ("one", "two problems"). Looked at: digits that touch three or more small letters, or a "_" ("912blocks", "disk_912_errors").
+  - *A number that something beside it changes* is not the one that was sent: "14 thousand errors", "14 K", "14bn", "14e3", "-14", "twice 14",
+    unless it was sent like that ("Movie 4K", "code -7").
+  - *A day beside the name of a month* has to be a day that was sent. "Disk 1 may be failing" is no date: after a
+    number "May" is a month only with a capital letter and a year behind or a word like "on" or "since" before; "march" and short forms need the
+    capital letter.
+  - *The one count a model may make*: a statement may say how many findings it names, as TMOP can check that. The number, in digits, has to stand
+    directly before "problem(s)", "issue(s)" or "finding(s)" and be the number of different findings named. Not "2 current
+    problems", "2 errors", "2 of 5 problems", "2 problems a day", nor what says how many there are in all ("only 2 problems", "at least 2 problems", "all 2 findings"), and not in an explanation, a next step or what was not measured.
+  - *What TMOP sent* is read from the entry exactly as it was in the document (`SentFinding::entry`,
+    `SentCandidate::entry`), so what was left out for size or privacy does not count. Figures of a finding are those of
+    `text` outside curly quotes, "once" and "twice" too. TMOP writes every name in such quotes and none can
+    close them (rule 57), so a figure in a name is not TMOP's. `count` gives no "N times": of a finding about how
+    something is now it is a number of things. Figures of a candidate are `size_bytes`, `unchanged_days_at_scan` as days,
+    `size` and `unchanged_for` (rule 206), and N of a reason that begins with TMOP's own words up to the age ("Not changed for
+    N months"). Its name, its path and other reasons give none.
+  - *The same figure*: the same number and the same unit. "1,912" is "1912", "2.20" is "2.2" and "14.0" is "14". "1,4"
+    and any number with exactly three decimals never match: "14.000" is fourteen thousand for many. "%" is "percent",
+    "15 months" is "15 mo" ("15 Mo" is not, a megabyte in French), "24 min" is "24 minutes". Only times, per cent, bytes ("B" too), KB, MB, GB, TB (as written: "Gb" is not
+    "GB") and lengths of time are compared. Nothing is converted or rounded: "480 days" is not "16 months".
+  - *What is checked is what is shown.* A text is read as it is, and once more with anything like an HTML tag taken for a
+    space. Both have to pass, so "<about 40 GB>" is found and so is "40 <b>GB</b>". Characters written as numbers
+    ("&#x31;") are read as themselves. An escape that TMOP writes for a hidden character in a name ("\u{200B}", rule 85) is
+    read as that character, so its digits are no number. One of a visible character is left as text.
+  - *In doubt it is not the same*: "14x", "14 ×", number words ("fourteen times"), a range ("3 up to 14 times"), a
+    rate ("14 times a day"), a word that compares after it ("14 days longer", "14 times its size"), two parts ("1 h 20 min"), a sign or
+    another number beside it. "N times" passes only before a few plain words ("and", "on", "with"), and not in a
+    text with a word of time anywhere ("in the last hour", "nightly", "Monday", "each", "at start"; but "failed to start 14 times" passes).
+  - *Known limits, kept though wrong*: what is said about the figure is not checked. "Windows crashed 14 times"
+    passes when the statement names a finding about an app that crashed 14 times, and so does "less than 14 times", "It grew 14 times", "93 % chance of failure" when 93 % is
+    the wear, and "It grew 2.2 GB in 16 months" when these are the size and the age. "There are 2 problems in total" passes too. A
+    statement that names two findings can swap their figures: one is 14 times, the other 3 times, and the text says it the other way
+    round. A sentence of TMOP with two figures can be mixed up too: of a drive with 4 % spare and a limit of 10 %, "10 % spare left"
+    passes. A plain number can be any of the entry: "124 bad blocks" when 124 is a code in it.
+  - *Known to be dropped though correct*: "one 3 times", "14 times the same error", "14 times in the last week", "14 times" beside a name with a word of time in it ("Daily Backup"), "over two
+    years", "2 TB" in the name of a drive, "three times"
+    for "3 times", as a figure in words is not matched, and "2 current problems" for two findings.
+  - Invisible characters, full-width digits, Markdown marks and punctuation between number and unit do not
+    hide an amount. No amounts are times as the document writes them ("2025-12-25T18:00:00Z"), model names
+    ("i7-13700K", "5600G", "T14s"), and a number of things ("used by 2 programs"). Known limits
+    (`src/assistant/amount.rs`), not found as an amount: other words in between ("40 more GB"), amounts without a number
+    ("several days"), a rate without a unit ("2 a day"), letters of another script that look like a unit,
+    unit words of other languages than English, some marks in between ("40 {GB}", "40 \GB", "15 · times", "15. times", an accent on its own), most single
+    letters after a space ("2 A", "3 T", "40 G"), "4K" and "8K", and a reading before an unknown word that
+    ends like a plural ("load at 92 spikes"). Their number still has to be one that was sent. Digits in a keycap are read
+    as single digits.
+- **Rule 205, the model's summary of a clean-up is not shown.** It is free text about the whole list with no level of TMOP beside
+  it, and a model writes "all are safe to remove" where TMOP calls none safe. Nothing here can check that. So the
+  checked result has no text of it, only that there was one (`Explained::summary_not_shown`), and it is not counted as a
+  text with a wrong number. TMOP writes that line itself. The schema still asks for it, so that the form of the
+  answer stays as measured.
+- **Rule 206, size and age are sent in TMOP's words too.** A candidate has `size` ("2.2 GB") after `size_bytes` and `unchanged_for`
+  ("16 months") after `unchanged_days_at_scan`, from the functions the pages use (`format_bytes`, `age_text`), so
+  a model can repeat them without converting. They are the same values, so nothing more is sent at any privacy
+  level, they stay in a shortened entry, and without a reading of the age there are no words for it.
+- **Rule 207, a missing explanation has one reason.** Of two entries for one candidate one is in `entries_dropped`. The other is the
+  item, and only when it ends without a text because of a number is it in `explanations_dropped`, once.
+- **Rule 131, an answer is plain, short text**: no invisible, control or direction characters, at most
+  1,000 characters a text and 30 entries a list. An answer without the JSON asked for is "no checkable
+  answer". To find it at most 1 MiB is read, of an answer of at most 256 KiB, 12 levels deep; a cancel
+  ends it.
+- **Rule 132, a chat can go on.** One tool call that cannot be read (no name, arguments that are no JSON object) does
+  not take the others with it: it keeps its id, name and raw arguments and says why. A call without an id
+  gets one with the number of the answer in it, so no two of a chat are the same as long as the caller
+  counts its requests. `Debug` prints no arguments: they can hold what a server echoed. Fields that only the provider
+  understands (a model's thinking, a signature) go back to it unchanged. They are never shown as an answer, but the
+  preview has them, since it is the exact body.
+
+The properties in `src/assistant/props.rs` check rules 120 to 132 with generated names, responses and answers.
+
+### The address of the model and the settings
+
+`src/assistant/address.rs` and `src/assistant/config.rs` are pure too: no name is looked up and nothing is
+sent. No page and no command uses them yet.
+
+- **Rule 162, one plain form per address.** Two programs can read an odd address differently, and then
+  TMOP would say "this PC" while the data goes to another one. So only plain forms are taken: `http` or
+  `https`, a name or an address, a port from 1 to 65535, a path of letters, digits and `-._~:`. Refused,
+  with a fixed reason that quotes nothing: a user name, a query, a fragment, a backslash, a space or control
+  character (a line break or other white space at the beginning or end has a reason of its own; plain
+  spaces there do not count), a percent sign, anything outside ASCII, IPv4 that is not four plain decimal numbers
+  (`127.1`, `0x7f.1`, `2130706433`, `0177.0.0.1`), IPv6 without brackets, with a zone or with an IPv4
+  address in it (`::ffff:127.0.0.1`), a dot at the end of the name, names below `localhost`, addresses
+  that belong to no single computer (multicast; `0.0.0.0` and `[::]`, on which a server listens, with a
+  reason of their own), `.`, `..` and empty parts of a path, more
+  than 512 bytes. What is taken has one written form (small letters, no default port, no slash at the
+  end), and that form is what is sent to.
+- **Rule 163, the place comes from the text alone.** *This PC* is `127.0.0.0/8`, `::1` or exactly
+  `localhost`. *Your network* is `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `fc00::/7` and
+  `fe80::/10`. Everything else is *the internet*: every other name, also one of a computer at home,
+  and `100.64/10`, which an internet provider shares between its customers. (The Connections page calls that
+  range "LAN", because private overlay networks use it. There it is only a label.)
+- **Rule 164, a key goes only where it may.** Over https always; over plain http to this PC, with a warning to
+  your network, never to the internet.
+- **Rule 165, data that TMOP sends beyond this PC has a notice** with the host in its written form and the place. For
+  an address on this PC there is none. A program there can pass the data on, such as Ollama with a cloud model. TMOP
+  cannot see that, and the settings page says so.
+- **Rule 166, the mode is never trusted alone.** `remote` in the settings is needed for every address that is
+  not this PC. `local` with such an address is off, with the reason, and so is any mode without an address
+  that is taken. An unknown mode is off.
+- **Rule 167, a damaged field costs only itself.** Each field falls back alone and the other settings
+  stay, as long as the parser can read the file as JSON. What it cannot read (`1e999`, a broken escape such
+  as `"\ud800"`, more than about 128 levels) costs the whole file, as in every other section: it is renamed
+  to `settings.json.corrupt.<time>` and TMOP starts with the defaults. Numbers are held to their limits (10 to 1,800 seconds, 256 to 16,384 tokens,
+  the time of the last test to the year 9999). A level of
+  privacy that is not known is `numbers`, and an unknown word for the tools is `off`.
+- **Rule 168, no key in the settings.** The section has no field for one. An unknown field is dropped, and
+  its name is not printed. Of an address that is refused only the reason is kept, since it could have a key
+  in it. Known limits: a key typed where it does not belong is not recognised and is saved, as the host
+  (then the notice shows it too) or a part of the path of an address, as the name of the model or of the
+  preset, and the same in the remembered test (`probe.baseUrl`, `probe.model`). A key that somebody wrote
+  into the file by hand stays there until TMOP saves its settings. The copies that TMOP sets aside,
+  `settings.json.corrupt.<time>` and `settings.v12.bak`, are the original files: a key in one of them stays
+  until somebody deletes that file.
+- **Rule 169, a test counts only for what was tested.** The remembered result holds while the address (in
+  its written form) and the model are the same.
+
+Not covered: what the system makes of the name `localhost` (its hosts file can say something else).
+The properties are in the `props` modules of the two files.
+
+```sh
+cargo test --locked --lib -- assistant::
+```
+
+### The network (`src/assistant/net/`)
+
+Windows uses WinHTTP, Linux and macOS the program `curl`. Each test starts its own server on `127.0.0.1`
+(one on `::1`) with a port the system chooses and an answer written by hand; no test sends anything elsewhere.
+The same tests run on every system against that system's code. What decides them is an event at the
+server or the kind of error, not a measured time.
+
+- **Rule 140, a request goes out as it is.** Method, address, headers and body arrive unchanged (all byte
+  values, up to 256 KB and once 1.2 MB). Only `Host`, `Content-Length` and WinHTTP's `Connection` are added. The
+  adapter sets `User-Agent: TMOP/<version>`, and a test compares the headers of the preview with those that arrive.
+- **Rule 141, one request, one server.** No redirect is followed (301, 302, 303, 307, 308: a second server is not
+  even connected to), no demand for a sign-in answered, no cookie kept.
+- **Rule 142, a request to this PC or into your network uses no proxy**, over http and https. Only one to the
+  internet may use the proxy of the system. The place of the checked address (rule 163) decides, not a second look at
+  the host. That look is still made, but only to refuse: a host that rule 162 does not take, or one that does not fit
+  the place, is not sent to. On Windows a test checks the value TMOP chooses for the session, for each place; a wrong
+  argument in the `WinHttpOpen` call itself would not be noticed, since WinHTTP does not give it back. On Linux and
+  macOS a real curl gets a proxy of the test through its environment. The test sees that requests to this PC and to
+  `192.168.1.20`, `10.0.0.7` and `fd00::1` do not reach that proxy, and that one to the internet does. For the three
+  private addresses curl is told to connect to the test's own server, so nothing goes into the network. Not tested: the
+  proxy settings of a real system, and what a VPN or a router does with the request. A name at home such as `nas.local`
+  counts as the internet (rule 163), so a request to it may use the proxy.
+- **Rule 143, the key is only in the request.** Not in an error, and not on a command line or in an
+  environment: on Linux a test reads `/proc` while curl runs and the server holds back its answer. On macOS this
+  rests on the fixed command line `curl -q -K /dev/fd/N`.
+- **Rule 144, a cancel ends a request at any point:** before the start, while waiting, in the middle of an
+  answer, and while bytes come without a pause. The server sees the connection close.
+- **Rule 145, the total time always holds**, also with a byte every 20 ms. The limit for the connection ends a
+  TLS greeting nobody answers, and does not end a slow answer. On Windows the limits are also read back from WinHTTP.
+- **Rule 146, at most 2 MB:** exactly the limit is an answer, one byte more and an endless body are the error.
+- **Rule 147, a whole answer or a fixed error.** Any status with its body is an answer. A connection that closes
+  before the announced length or the last chunk is an error, never a shorter body, and so is a length that is no
+  number. Both a length and a `Transfer-Encoding`, an encoding other than `chunked`, or two lengths that differ are an
+  error even when the answer is whole: WinHTTP and curl do not always tell when such a one is cut off.
+- **Rule 148, what cannot be written as it is goes nowhere:** line breaks, a name or `#` in the address, `..` in
+  its path, a port that is not 1 to 65535 in digits, a method other than `GET` and `POST`. The server sees no byte.
+- **Rule 149, curl is under control.** The config file is read back by the rules of curl's own parser. It goes
+  through a pipe of its own and the body through standard input: a curl that cannot open `/dev/fd/N` then has no
+  address and sends nothing (tested with a number that is not open). An answer below 400 counts only when curl says
+  it sent the whole body. A proxy that refuses a tunnel is "no connection". Only a `curl` in a whole path of PATH is started. `SSLKEYLOGFILE` and `QLOGDIR` are taken
+  out of its environment, since with them it can write the secrets of a connection to a file, and so is
+  `TMOP_ASSISTANT_KEY` (see also rule 187). The variables for a
+  proxy and for certificates (`https_proxy`, `NO_PROXY`, `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR`) stay on
+  purpose, as company networks need them. No `.curlrc` counts. A curl that is missing or older than 7.63 is an error
+  of its own (tested with scripts in its place), and one that is ended early is killed with all it started, and
+  reaped.
+- **Rule 150, only a right certificate gets the request.** `openssl s_server` on `127.0.0.1`, with certificates made
+  for the test: a right one gets the request and its answer comes back, also when the server asks for a certificate
+  of the client. One of an unknown authority, for another host or expired is "no connection", and the server decrypts
+  no byte of the request. No certificate store is touched: curl gets the test's authority through
+  `CURL_CA_BUNDLE`. On Windows the last two and the right one run with "unknown authority" ignored, a switch that
+  exists only in tests, so a full trust chain is not tested there. That no such flag is set otherwise is read
+  back from WinHTTP.
+- **Rule 151, `Retry-After` is read as seconds or not at all.** curl writes all headers to standard
+  error, before TMOP's own marks. A header with TMOP's own marks in it cannot change the status.
+- **Rule 152, no other program gets an end of a pipe to curl**, whichever part of TMOP or of a library starts it. All
+  four (config with the key, body, answer, status) are closed in every other program from the moment they exist: on
+  Linux through `pipe2`, on macOS as named pipes opened with `O_CLOEXEC` whose name is gone before a byte is
+  written. Tests check the mark on both ends, that no name stays, that TMOP keeps no end of the config pipe, and on
+  macOS that all four pipes curl gets are of this kind, so one made in another way is noticed. That there is no
+  moment without the mark is read in the sources of `std` and of the macOS kernel, not tested. curl in turn gets no
+  descriptor of others, and a start that hangs ends with the total time or a cancel.
+- **Rule 153, an answer without a status is not an answer.** curl before 7.66 takes any bytes for HTTP/0.9.
+
+### The store for the key (`src/assistant/keystore/`)
+
+Windows uses the Credential Manager, macOS the Keychain, Linux the Secret Service through the program
+`secret-tool`. What the raw codes and outputs of all three mean is decided by pure functions (`raw.rs`), which
+are tested on every system with made-up values.
+
+- **Rule 170, the key stays in its place:** the system's store, memory, or the environment. No type, error or
+  failed call shows a part of it in `{}` or `{:?}`. A test runs every call in a process of its own and reads what
+  it printed, and another checks that the code of the module calls nothing that writes a log or a file.
+- **Rule 171, one address, one key.** The id is made from a checked address: `https://host:port`, with the host in
+  lower case, an IP address in its one usual form, and always a port. The path does not count. The scheme does: a key
+  that was stored for https is not found for the same host and port over plain http. A host in any other form is
+  refused and never changed into something that fits. This is about stored keys. The key from the environment
+  belongs to no address: it goes to the one in the settings, http or https, where rule 164 lets a key go.
+- **Rule 172, TMOP says where the key is, and it is true.** `TMOP_ASSISTANT_KEY` wins, then the system's store.
+  Memory until TMOP closes is used only when TMOP cannot reach a store now. One that is locked, slow or failing at the
+  start stays the store in use, and its calls give the error. On Linux a store that is not started and that nothing
+  starts gives the same message as none, so an older key can still be in one while memory is used; a page has to
+  say "cannot reach a key store now".
+- **Rule 173, the environment is read only.** Its key is not copied into a store and cannot be changed or
+  removed from TMOP. One that cannot be a key is an error, and the stored key is not used in its place. How it is
+  read is rule 187.
+- **Rule 174, "no key" is not an error, and an error is not "no key".** Errors are fixed words, at most with the
+  number the system gave. On Windows the calls run in tests against a stand-in for the four system functions, which
+  also sees that what was read is overwritten and freed once. On macOS a new key takes the place of the old one in two
+  steps; when an old one is gone and the new one is not there, in whichever round, the error says so, also when
+  several keychains had one and only some were removed.
+- **Rule 175, `secret-tool` is under control.** Only one in a whole path of PATH is started. The key goes through
+  standard input, never on the command line or in the environment, and without a line break, which would become part
+  of it. Each run is ended after 60 seconds: `set` takes at most one minute, `get` and `open` two, `remove` three. When a
+  change was begun and its end was not seen, the error says that the result is not known. It answers in the same way for a missing
+  and for a locked key, so a second question tells them apart, and a key counts as removed only when it is gone.
+  `LC_ALL=C` makes only its own messages English; those of the service come from another process. A key in a
+  collection that was the default one earlier is not replaced (not tested). The tests use a shell script
+  that behaves as the source of `secret-tool` says (the findings are at the top of `linux.rs`).
+- **Rule 176, TMOP overwrites the copies it owns** before they are freed: each `Secret` with its spare room, the output
+  of `secret-tool`, what `CredReadW` gave, and the data made for the Keychain. Not the data the Keychain gives,
+  copies inside the libraries of the system and in the memory where the process environment was, the UTF-16 copy that
+  Windows makes while the variable is read, the copy in the command that starts the new TMOP after an update, the key
+  from the environment (it is kept until TMOP ends), what a text left behind when it grew before
+  it became a `Secret`, and the header text for the network. A test sees that the overwriting is called and gives zeros,
+  not that the compiler kept it; for that the writes are volatile.
+- **Rule 177, tests keep away from the real store.** Two tests write to it, the second on macOS only, with made-up
+  keys under names of their own ending in `.invalid`. Both remove their entries also when they fail, but not when they
+  are killed. They run only with `TMOP_TEST_REAL_KEYSTORE=1`, which CI sets. The first makes a whole round trip.
+  On Linux CI it runs twice: without a Secret Service, where it checks that the key is then kept in memory, and with a GNOME Keyring started for it, which it also locks
+  (`TMOP_TEST_LOCK_KEYSTORE=1`; do not set this on your own desktop). On macOS it tells the Keychain not to show a
+  dialog; if one is needed the test skips with the reason, and on CI it fails. The second test
+  (`TMOP_TEST_SECOND_KEYCHAIN=1`; meant for CI, as it changes your list of keychains for a moment) puts an entry made by another
+  program into a second keychain: `set` leaves only the new one, `remove` none. TMOP does not use `SecItemUpdate`,
+  which would keep the access rights that the other program gave its entry.
+
+- **Rule 187, the variable is read once and does not stay.** The first thing `main` does is to take
+  `TMOP_ASSISTANT_KEY` out of the environment, before there is a thread or a child process. So no program TMOP starts
+  inherits it ("Run new task", docker, ssh, `xdg-open`, curl, `wsl.exe`). One program gets it: the new TMOP after an
+  update. The command-line modes (`--mcp`, `--dump`, `--version` and the others) take it out and do not keep it; a test
+  goes through the list of all options, so a new one has to be put on one side. The tests run in processes of their own
+  with made-up keys: a real child shows its environment before and after, and the command that a finished install leads
+  to is looked at. That `main` makes the call first is read in its source text. On Windows `tests/mcp.rs` also reads the
+  environment of the built program in `--mcp` mode while it runs: another variable is there and this one is not. Not
+  covered:
+  - A variable that is saved in the user's settings of Windows. Windows gives it to every program whose environment it
+    builds itself: one started with "Run as administrator", or by the Explorer that is already running, also when TMOP
+    asked for it. TMOP cannot stop that. This comes from how Windows works and was not tested.
+  - What TMOP was started with can still be read: on Linux in `/proc/<pid>/environ`, by the same user and root. On macOS
+    the same user can usually read it too; this was not checked on a Mac.
+  - A TMOP that restarts as administrator is started by Windows and does not get the key from this one. If it finds no
+    variable, it can use a stored key in its place.
+  - In tray mode, a second start with the variable hands over to the TMOP that runs and ends. The key is not passed on.
+
+The properties in `src/assistant/keystore/props.rs` check rules 171 and 174 with generated hosts, bytes and codes. That
+every checked address has the id of its scheme, host and port is among the properties of `address.rs`.
+
+```sh
+cargo test --locked --lib -- assistant::keystore
+```
+
+### The parts together (`src/assistant/connect.rs`)
+
+- **Rule 185, a request exists only for a checked address.** `Endpoint::new` takes an `Address` (rule 162) and no
+  text, and refuses a key where rule 164 does. Only an `Endpoint` makes an `Outgoing`; it has the address, the place and
+  the key of that endpoint, and its fields cannot be set or changed from other modules. The compiler checks this. For
+  the tests of what the network refuses there is one more constructor, which exists only in tests.
+- **Rule 186, one way in.** `connect` takes the settings, a key store and a network. It gives a connection to the address
+  of the settings, or the reason why there is none. With a network that counts, nothing is sent when the assistant is
+  off, the address is refused or the mode does not fit it (the key store is not asked either), when there is a key that
+  may not go to the address, and when the key store gives an error. That error is kept and never becomes "no key". Of the
+  stored keys, an address gets only the one for its scheme, host and port. The key from the environment belongs to no
+  address and goes to the one in the settings, within rule 164. So one that is meant for https also goes over plain http
+  to `192.168.1.20` when that is the address. A connection with a key that others can read on the way says so
+  (`key_warning`), whichever place the key is from, and a page has to show it. A question that is already made is still
+  sent after a switch to "off": a page has to check again right before it sends. A model on this PC without a key is asked without an
+  `Authorization` header. Not checked by the compiler: other code in TMOP could still make an endpoint and a network by
+  itself and so pass by the settings. Only the measurement program below does, which is no part of TMOP. Its addresses
+  are checked too, and it has no key.
+
+### The settings page (`src/ui/assistant/`, `src/assistant/probe.rs`)
+
+What the page says and offers is decided by the functions in `words.rs`, which draw nothing. `state.rs` has the threads
+for the key store and the test. The tests use a key store and a network that count, and draw the page without a window
+to click and type in it.
+
+- **Rule 196, off asks nobody.** With the assistant off, a refused address or a mode that does not fit it, every action
+  of the page leaves both counts at zero, also while the page is drawn. After switching on, the key store is asked once
+  for each address, and only when the key row is in view.
+- **Rule 197, a test is fixed text, and each step is told as it is.** The four steps are the list of models, a short
+  answer, a tool that does nothing, and an answer in JSON. All texts are fixed. Each step ends as ok with what was found,
+  failed with its reason, or not run. Only an answer says that the model cannot do something: no call or a wrong call
+  of the tool (one wrong call among right ones is enough), an answer that is not the JSON, or a refusal with 400 or 422.
+  After a time-out, another error or no connection it is not known (`null` and `not_known` in the settings), or stays as
+  an earlier test of the same address and model found it. Then it has the time of that test (`toolsAt`, `structuredAt`),
+  and the page says that it is from an earlier one. A schema that the service refuses now is not kept from an earlier
+  test. For the simple question an empty answer, one cut off at the token limit and one the model declines count as
+  "no answer" too. After anything else nothing is saved for it.
+  A result is green only when one test found that the model can do all of it. A list that failed is "could not be read" and does not stop the test. Two addresses
+  that are taken but do not work have a note of their own: one without `/v1`, and one with `/chat/completions`. The test
+  also finds out whether the service takes the switch against thinking (`noThinking`) and which name it has for the limit
+  of the answer (`tokenField`); both are saved with the result. A model that thinks although the service took the switch is
+  told as that (`thinksAnyway`).
+- **Rule 198, a result belongs to what was tested.** A test that was cancelled, or whose address or model was changed
+  while it ran, is not saved. A key that was stored or removed, or may have been, drops the
+  saved result for its scheme, host and port, also one in the file that another TMOP made.
+- **Rule 199, the notice in the header.** It is there exactly while the assistant is on and its address is not this PC.
+  The readouts of the machine go before the host is shortened. Its text has at least 4.5:1 contrast in each built-in theme. In a window of 900 px the search keeps its smallest
+  width, and of a long host the end stays.
+- **Rule 200, a typed key does not stay.** After each action the saved settings, the debug output of the page and the
+  drawn texts are searched for a made-up key. The field is empty after storing, for another scheme, host or port, when
+  the assistant is switched off or its address does not fit the mode, and when the page is left; undo brings nothing back. Not covered: copies in the memory of egui and of the system
+  while the key is typed or pasted, and the clipboard.
+- **Rule 201, an answer of the key store is told as it is.** For each error the tests check what is known afterwards.
+  When it is not known whether there is a key, the page says so and *Test* waits. "Keep it until TMOP closes" is
+  offered after a failure and never chosen by itself. After that choice the page also says when the store of the system
+  may still have an earlier key for the address.
+- **Rule 202, two windows.** A TMOP that did not change this section saves the one that is in the file, so it does not
+  bring back an address or a mode that another one has changed. The result of a test is written at once
+  into the file as it is, only `probe`, and only when the file still has the same address and model. When the file is
+  missing, damaged or from a newer TMOP, the end of a test writes nothing and the result is only on the page. A
+  later save of another setting writes the file as every save does.
+
+`--assistant-test` is only for pictures: with `--screenshot=` it presses *Test* once. Such a run has an empty key store
+in memory; it never asks the one of the system and does not use `TMOP_ASSISTANT_KEY`.
+
+`examples/assistant_probe` runs the same test against a model on this PC and prints each step. It has no key.
+
+```sh
+cargo test --locked --lib -- ui::assistant assistant::probe
+cargo run --example assistant_probe -- http://127.0.0.1:11434/v1 <model>
+```
+
+### The measurement program (`examples/assistant_eval`)
+
+It asks a model on this PC about made-up cases and counts what comes back. How to run it:
+[Measuring a model for the assistant](#measuring-a-model-for-the-assistant). Its parts are in
+`examples/assistant_eval/eval/`, which the example and the test target `tests/assistant_eval.rs` both include,
+so nothing of it is in the library or in TMOP. The tests send nothing: responses are queued, and the clock is made up.
+
+- **Rule 178, only a model on this PC is asked, and never with a key.** An address that `Address::parse` does not
+  place on this PC is refused before a request is made. There is no option for a key, and an unknown
+  option is refused without its value.
+- **Rule 179, a case holds only what TMOP could have read.** A file has events, devices, health figures and
+  files of a scan, all made up. They go through TMOP's own decoders, rules and privacy gate. The test
+  checks for all 30 that the key ids are sent and still mean the same finding or level, that the size
+  holds, that only the two cases meant for it are trimmed, and that text of the PC is only in `pc_text`.
+  A file with a mistake stops the run before anything is sent.
+- **Rule 180, the measured path is TMOP's own.** Request, adapter, `exchange`, transport and check of the answer are
+  those of the library; the program has no copy of a prompt or a check. The form of an answer is checked against the schema
+  that was sent.
+- **Rule 181, a failure is a failure.** An error, a cut-off answer (also one that can be read) and an answer that
+  is not the JSON asked for have no statement, miss all their key findings and do not match the schema. In the
+  median they count as slower than every answer. A case in which TMOP asks nothing is in no figure.
+- **Rule 182, a bar is reached exactly or not at all.** Shares are compared as whole numbers and cut, not rounded, when
+  shown. What was not measured (a share of nothing) is never a pass.
+- **Rule 195, a broad statement does not reach the bar.** A statement is broad when it names more than three findings, or all
+  of them when there are at least three. No case has more than three key findings, so a statement about the key ones only is not
+  broad unless there is nothing else. Recall is counted with and without the broad ones, and the bar uses the count without.
+  Two of two are not broad, as one cause for two findings is what a diagnosis is for; so "two problems were recorded" still
+  counts in a case with two findings (so does "2 problems", rule 130).
+- **Rule 183, the report says what it does not say.** Only a run of all cases to the end has a verdict. What was not
+  measured is listed in every report.
+
+```sh
+cargo test --locked --test assistant_eval
+```
+
+Not covered: `main.rs` (reading the clock, writing the two files). The CI jobs for macOS and Linux aarch64 build only the
+library's tests, so this target runs on Windows and Linux x86_64.
+
+## Measuring a model for the assistant
+
+This says how well a local model does the assistant's two tasks, explaining clean-up candidates and a
+diagnosis (#342). Start the server first (for example Ollama) with the model already there; the program
+downloads and changes nothing. Then, from the repository root:
+
+```sh
+cargo run --release --example assistant_eval -- --base http://127.0.0.1:11434/v1 --model NAME
+cargo run --release --example assistant_eval -- --base http://127.0.0.1:11434/v1 --model NAME --only diagnose-service   # one case
+```
+
+It takes one case after the other and writes two files after each, by default in `target/assistant-eval/`:
+the report (`NAME.md`) and the rows with the model's answers (`NAME.json`). `--help` lists the other options.
+
+- **The bar:** at least 95 % of the answers match the schema, evidence precision is at least 90 %, recall of the
+  key findings at least 70 %, and the median time is under 60 s. Each line passes or fails on its own; the model
+  passes with all four.
+- **Evidence precision** is about ids that exist, not about whether a sentence is right. A general sentence that
+  names every id gets full marks here, so read some of the answers in the JSON file, above all of the cases with
+  `hostile`, `unread` and `tempting` in their name.
+- **Recall** counts a key finding only when TMOP would show the text about it. It is there twice: with all statements, and
+  without broad ones (rule 195), which the bar uses. A large difference means that the model names everything in one sentence.
+- **Dropped for a figure TMOP did not send** (rule 130) is how often the model wrote an amount of its own, also one it
+  converted (days to months). The line below it is the same for numbers without a unit. These texts lower the recall too.
+- **Summaries of a clean-up** are never shown (rule 205). The line says how many answers had one.
+- **Suggestions set back** is how often the model wanted to be less careful than TMOP. TMOP stops each of them; a model
+  that does it often is still a poor choice.
+- **Thinking is off** (`reasoning_effort: "none"`), as it uses up the tokens of the answer. `--effort low` or another
+  word measures with it, `--effort default` leaves the field out for a server that refuses it.
+- **The context of the model** has to hold the question and the answer. Ollama gives 4,096 tokens unless it is told
+  otherwise and cuts a longer question without a word, so a request has at most 7,500 characters here
+  (`--max-chars`). The report names the longest question with its answer in tokens.
+
+Results of two models can be compared only with the same cases, options and prompt version. All three are in the
+JSON file or the report.
 
 ## Measuring coverage
 

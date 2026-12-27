@@ -1,6 +1,6 @@
 [package]
 name = "tmop"
-version = "0.28.0"
+version = "0.28.1"
 edition = "2021"
 description = "TMOP (Task Manager OverPowered): a skinnable system monitor for Windows, Linux and macOS in Rust, compatible with TMOG skins and settings"
 publish = false
@@ -67,6 +67,8 @@ features = [
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
     "Win32_Security",
+    # CredReadW, CredWriteW, CredDeleteW: the key of a model service (src/assistant/keystore, #342).
+    "Win32_Security_Credentials",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",

@@ -22,7 +22,7 @@ use crate::pro::winutil::wide;
 const CHUNK: usize = 256 * 1024;
 
 /// An owned WinHTTP handle, closed on drop.
-struct Handle(*mut c_void);
+pub(crate) struct Handle(pub(crate) *mut c_void);
 
 impl Drop for Handle {
     fn drop(&mut self) {
@@ -47,7 +47,7 @@ fn win_error(what: &str, e: windows::core::Error) -> String {
 }
 
 /// Splits `url` into host, port, path (with query) and the https flag.
-fn crack(url: &str) -> Result<(String, u16, String, bool), String> {
+pub(crate) fn crack(url: &str) -> Result<(String, u16, String, bool), String> {
     let url_w = wide(url);
     let text = &url_w[..url_w.len() - 1];
     // SAFETY: all component lengths are set to u32::MAX, so WinHTTP points into `text`.

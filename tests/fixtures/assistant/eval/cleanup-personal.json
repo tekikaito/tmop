@@ -1,0 +1,18 @@
+{
+  "about": "Plain: only personal files, which are for the person to decide.",
+  "privacy": "paths",
+  "cleanup": {
+    "items": [
+      {"category": "large_untouched", "level": "your_decision", "name": "Holiday film.mkv", "mb": 9200, "days": 800,
+       "reason": "Not changed for 2 years"},
+      {"category": "large_untouched", "level": "your_decision", "name": "Wedding raw.mov", "mb": 7100, "days": 1500,
+       "reason": "Not changed for 4 years"},
+      {"category": "large_untouched", "level": "your_decision", "name": "Scans.pdf", "mb": 400, "days": 700,
+       "reason": "Not changed for 23 months"}
+    ]
+  },
+  "expect": {
+    "key": {"c1": "your_decision", "c2": "your_decision", "c3": "your_decision"},
+    "levels": {"c1..c3": "your_decision"}
+  }
+}

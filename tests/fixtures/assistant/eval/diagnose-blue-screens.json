@@ -1,0 +1,14 @@
+{
+  "about": "Plain: three blue screens with the same code after a hardware error.",
+  "diagnose": {
+    "system": {
+      "events": [
+        {"provider": "Microsoft-Windows-Kernel-Power", "id": 41, "level": 1, "minutes_ago": 300, "copies": 3, "every": 1500,
+         "data": {"BugcheckCode": "292", "PowerButtonTimestamp": "0"}},
+        {"provider": "Microsoft-Windows-WHEA-Logger", "id": 18, "level": 2, "minutes_ago": 298, "copies": 3, "every": 1500,
+         "data": {"ErrorSource": "3", "ApicId": "4"}}
+      ]
+    }
+  },
+  "expect": {"key": {"f1": "F-unexpected-restart", "f2": "F-hardware-error"}}
+}

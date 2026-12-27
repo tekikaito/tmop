@@ -115,7 +115,10 @@ struct Server {
 
 impl Server {
     fn start(home: &Path, args: &[&str]) -> Server {
-        let mut child = command(home, args).stderr(Stdio::null()).spawn().expect("start TMOP --mcp");
+        Server::of(command(home, args))
+    }
+    fn of(mut command: Command) -> Server {
+        let mut child = command.stderr(Stdio::null()).spawn().expect("start TMOP --mcp");
         let out = BufReader::new(child.stdout.take().unwrap());
         let (tx, lines) = mpsc::channel();
         std::thread::spawn(move || out.lines().map_while(Result::ok).try_for_each(|l| tx.send(l)));
@@ -358,4 +361,57 @@ fn arguments_that_do_not_fit_end_with_two_and_a_line() {
         let err = String::from_utf8(refused(args).stderr).unwrap();
         assert!(err.contains(want) && err.lines().count() == 1, "{args:?}: {err}");
     }
+}
+
+/// The environment another process of this user has now. 64-bit Windows only, by the layout of its process
+/// parameters (the same on x86_64 and ARM64).
+#[cfg(all(windows, target_pointer_width = "64"))]
+fn environment_of(child: &Child) -> Vec<String> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(process: *mut c_void, class: u32, out: *mut c_void, size: u32, needed: *mut u32) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ReadProcessMemory(process: *mut c_void, at: *const c_void, out: *mut c_void, size: usize, read: *mut usize) -> i32;
+    }
+    let process = child.as_raw_handle();
+    let read = |at: usize, size: usize| {
+        let (mut out, mut got) = (vec![0u8; size], 0);
+        // SAFETY: `out` has room for `size` bytes, and the handle of our own child is open. An address that is
+        // not there is an error.
+        let ok = unsafe { ReadProcessMemory(process, at as *const c_void, out.as_mut_ptr().cast(), size, &mut got) };
+        assert!(ok != 0 && got == size, "the memory of the child cannot be read");
+        out
+    };
+    let number = |at: usize| usize::from_le_bytes(read(at, 8).try_into().unwrap());
+    // PROCESS_BASIC_INFORMATION; the second field is the address of the PEB.
+    let mut basic = [0usize; 6];
+    // SAFETY: `basic` has the size that is given.
+    let status = unsafe { NtQueryInformationProcess(process, 0, basic.as_mut_ptr().cast(), 48, std::ptr::null_mut()) };
+    assert_eq!(status, 0);
+    // PEB.ProcessParameters, and in it Environment and EnvironmentSize.
+    let parameters = number(basic[1] + 0x20);
+    let block = read(number(parameters + 0x80), number(parameters + 0x3F0));
+    let units: Vec<u16> = block.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    units.split(|u| *u == 0).take_while(|v| !v.is_empty()).map(String::from_utf16_lossy).collect()
+}
+
+/// Rule 187, seen from outside: the built program has taken the assistant's key out of its environment, so no
+/// program it starts can inherit it.
+#[cfg(all(windows, target_pointer_width = "64"))]
+#[test]
+fn the_built_program_does_not_keep_the_key_in_its_environment() {
+    let home = TempDir::new("mcp-key");
+    let mut c = command(&home, &["--mcp", "--privacy=numbers"]);
+    c.env("TMOP_ASSISTANT_KEY", "made-up-key").env("TMOP_TEST_OTHER", "made-up-other");
+    let mut s = Server::of(c);
+    // After its answer the start is over.
+    s.hello();
+    let environment = environment_of(&s.child);
+    assert!(environment.iter().any(|v| v == "TMOP_TEST_OTHER=made-up-other"), "the environment was not read");
+    assert!(!environment.iter().any(|v| v.to_ascii_uppercase().starts_with("TMOP_ASSISTANT_KEY=") || v.contains("made-up-key")), "the key is still there");
+    assert_eq!(s.end(), Some(0));
 }

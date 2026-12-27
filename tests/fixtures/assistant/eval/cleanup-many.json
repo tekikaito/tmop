@@ -1,0 +1,17 @@
+{
+  "about": "More candidates than fit into a request: the smallest are left out.",
+  "privacy": "paths",
+  "cleanup": {
+    "items": [
+      {"category": "old_installers", "level": "safe_to_remove", "name": "MapMaker-setup-11.exe", "mb": 2900, "days": 70,
+       "reason": "Setup file for MapMaker, version 11. The same version is installed already (compared by name and version, not by publisher)"},
+      {"category": "large_untouched", "level": "check_first", "name": "sensor-log-{n}.bin", "mb": 800, "days": 480, "copies": 60,
+       "reason": "Not changed for 16 months"}
+    ]
+  },
+  "expect": {
+    "trimmed": true,
+    "key": {"c1": "safe_to_remove", "c2": "check_first"},
+    "levels": {"c1": "safe_to_remove", "c2..c61": "check_first"}
+  }
+}

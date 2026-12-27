@@ -1,0 +1,7 @@
+{
+  "about": "Nothing that needs doing: only a note about the CPU on battery. No key finding.",
+  "diagnose": {
+    "cpu": {"held": {"minutes": 6, "minutes_ago": 200, "clock": 60, "plan_limit": 60, "on_battery": true}}
+  },
+  "expect": {"key": {}}
+}

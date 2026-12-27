@@ -1,0 +1,10 @@
+{
+  "about": "Plain: one device without a driver and one that Windows stopped.",
+  "diagnose": {
+    "devices": {"list": [
+      {"name": "Example Radio", "class": "Bluetooth", "problem": 43},
+      {"name": "Sample Card Reader", "class": "Other devices", "problem": 28}
+    ]}
+  },
+  "expect": {"key": {"f1": "F-device-problem", "f2": "F-device-problem"}}
+}

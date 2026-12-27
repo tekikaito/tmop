@@ -1,0 +1,20 @@
+{
+  "about": "Plain: one drive with bad blocks, repeated requests and media errors.",
+  "diagnose": {
+    "system": {
+      "events": [
+        {"provider": "disk", "id": 7, "level": 2, "minutes_ago": 90, "copies": 14, "every": 35,
+         "data": {"DeviceName": "\\Device\\Harddisk1\\DR1"}},
+        {"provider": "disk", "id": 153, "level": 3, "minutes_ago": 95, "copies": 6, "every": 50,
+         "data": {"DeviceName": "\\Device\\Harddisk1\\DR1"}},
+        {"provider": "Ntfs", "id": 55, "level": 2, "minutes_ago": 100, "copies": 2, "every": 60,
+         "data": {"DriveName": "E:"}}
+      ]
+    },
+    "drives": {"list": [
+      {"model": "Example NVMe 1TB", "used": 4},
+      {"model": "Sample SSD 500", "used": 71, "media_errors": 212}
+    ]}
+  },
+  "expect": {"key": {"f1": "F-disk-bad-block", "f2": "F-file-system-error", "f3": "F-drive-media-errors"}}
+}

@@ -3,6 +3,7 @@
 
 pub mod affinity_dialog;
 pub mod apps_page;
+pub mod assistant;
 pub mod bench_page;
 pub mod chrome;
 pub mod connections_page;
@@ -490,6 +491,8 @@ pub struct Launch {
     pub engine_test: Option<String>,
     /// Settings section to scroll to (`graphs`, `general`, ...), see [`settings_page::section_index`].
     pub settings_section: Option<String>,
+    /// Test-only, with `--screenshot=`: press *Test* in Settings, Assistant once it can be pressed.
+    pub assistant_test: bool,
     /// `--screenshot=`: render frames to PNG files and exit, see [`crate::shot`].
     pub shot: Option<crate::shot::Plan>,
     /// Start hidden in the notification area (`--tray`), when tray mode is on.
@@ -642,6 +645,8 @@ pub struct App {
     /// The notification area icon, the shortcut and the window hidden in the tray.
     pub tray_ui: tray::TrayUi,
     pub updates: updates::UpdateUi,
+    /// Settings, Assistant: what is typed, the key and the test (#342).
+    pub assistant_ui: assistant::AssistantUi,
     pub docker: docker::DockerState,
     /// Docker series for the Performance page, refreshed when the backend has new stats.
     pub perf_docker: performance::DockerPerfCache,
@@ -856,6 +861,7 @@ impl App {
             replace,
             tray_ui,
             updates: updates::UpdateUi::default(),
+            assistant_ui: assistant::AssistantUi::new(shot, launch.assistant_test),
             status_seen: (String::new(), Instant::now()),
             ip: (None, None),
             profile: Profile::from_env(),
@@ -1056,7 +1062,7 @@ impl App {
         if !switched {
             self.settings.candidates.take_switch(stored());
         }
-        match self.settings.save(&path) {
+        match self.assistant_ui.save(&mut self.settings, &path) {
             Ok(()) if switched => self.pro.cand.recorder.tidy(),
             Ok(()) => {}
             Err(e) => {
@@ -1346,6 +1352,11 @@ impl eframe::App for App {
             // Wakes a TMOP that is hidden and paused (nothing else would) for the next look.
             ctx.request_repaint_after(updates::LOOK_EVERY);
             self.updates_poll(ctx);
+            let on_page = self.page == Page::Settings;
+            self.assistant_ui.tick(&mut self.settings, on_page, self.tray_ui.vis.hidden, settings::default_path, &mut self.settings_dirty);
+            if self.assistant_ui.busy() {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
         }
     }
 
@@ -1391,6 +1402,7 @@ impl eframe::App for App {
         self.docker.ui.detail.terminals.close_for_exit(std::time::Duration::from_secs(1));
         crate::process::netio::set_wanted(false);
         self.save_palette_edits(true);
+        self.assistant_ui.end(&mut self.settings.assistant, Duration::from_secs(1), &mut self.settings_dirty);
         // The windows' last places, also when they had not yet settled (#203).
         if self.shot.is_none() {
             let (pos, size) = self.placement.latest();

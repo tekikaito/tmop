@@ -13,6 +13,13 @@ const HELD_READOUT: &str = "The GPU is idle and read only now and then: this is 
 
 /// Window width below which the header drops the live readouts.
 const READOUTS_MIN_W: f32 = 1100.0;
+/// How wide the readouts of the header are, with the space after each.
+pub(super) fn readouts_width(p: &egui::Painter, readouts: &[(&str, String, bool)]) -> f32 {
+    readouts.iter().map(|(label, value, _)| widgets::text_width(p, value, theme::mono_medium(12.0)) + widgets::text_width(p, label, theme::mono(12.0)) + 6.0 + 14.0).sum()
+}
+
+/// The smallest width of the search field; with less room it is left out.
+pub(super) const SEARCH_MIN_W: f32 = 140.0;
 const RAIL_ITEM: (f32, f32) = (60.0, 46.0);
 const RAIL_GAP: f32 = 2.0;
 const RAIL_MIN_STEP: f32 = 38.0;
@@ -44,7 +51,7 @@ fn icon_button(ui: &mut egui::Ui, rect: Rect, id: &str, icon: Icon, pal: &Palett
     } else if resp.hovered() {
         p.rect_filled(rect, 6.0, pal.raise(0.06));
     }
-    let color = if on { pal.accent } else if resp.hovered() { pal.text } else { pal.text_faint };
+    let color = if on { pal.text_on_selection(pal.accent) } else if resp.hovered() { pal.text } else { pal.text_faint };
     draw_icon(p, Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), icon, color);
     resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -114,7 +121,10 @@ impl App {
                 // (#243, rule 44).
                 readouts.push(("GPU", self.smooth.gpu_share().text(pct0), snap.gpu.utilization_held()));
             }
-            let show_readouts = full.width() >= READOUTS_MIN_W;
+            // While data can leave this PC the header says so (#342, rule 199). It comes before the readouts of the
+            // machine and the search, which keeps its smallest width.
+            let badge = super::assistant::badge(&self.settings.assistant);
+            let show_readouts = full.width() >= READOUTS_MIN_W && super::assistant::readouts_can_stay(&p, badge.as_ref(), left + 8.0, right, readouts_width(&p, &readouts), 20.0, SEARCH_MIN_W);
             if show_readouts {
                 let mut x = right;
                 for (label, value, held) in readouts.iter().rev() {
@@ -131,6 +141,15 @@ impl App {
                 }
                 right = x;
             }
+            if let Some(badge) = badge {
+                let room = super::assistant::badge_room(left + 8.0, right, 20.0, SEARCH_MIN_W);
+                let rect = super::assistant::header_badge(&p, right, cy, room, &badge, pal);
+                if super::assistant::badge_response(ui, rect, &badge).clicked() {
+                    self.page = Page::Settings;
+                    self.pending_section = super::settings_page::section_index(super::settings_page::ASSISTANT, &self.caps);
+                }
+                right = rect.left();
+            }
             // The machine line yields first when space gets short, then the search narrows.
             let mut avail = right - 20.0 - (left + machine_w + 20.0);
             let show_machine = machine_w > 0.0 && avail >= 260.0;
@@ -142,7 +161,7 @@ impl App {
                 avail = right - 20.0 - left;
             }
             let w = avail.clamp(0.0, 520.0);
-            if w >= 140.0 {
+            if w >= SEARCH_MIN_W {
                 let search = Rect::from_min_size(pos2(left + (avail - w) / 2.0, cy - 20.0), vec2(w, 40.0));
                 p.rect_filled(search, 6.0, pal.control);
                 p.rect_stroke(search, 6.0, Stroke::new(1.0_f32, pal.control_stroke), egui::StrokeKind::Outside);
@@ -247,7 +266,7 @@ impl App {
             p.rect_filled(rect, 8.0, pal.hover);
         }
         let color = if active {
-            pal.accent
+            pal.text_on_selection(pal.accent)
         } else if resp.hovered() {
             pal.text_dim
         } else {
@@ -478,9 +497,9 @@ fn process_count_text(n: Option<usize>) -> String {
 }
 
 /// The last line of the More menu (#334). It must stay true on every system and with every setting: TMOP can make
-/// internet requests (update check, Docker engine, added Docker hosts; see the README, "Privacy"), so it says what
+/// internet requests (update check, Docker engine, added Docker hosts, the assistant when it is switched on; see the README, "Privacy"), so it says what
 /// TMOP does not do, not that it has no network access.
-const ABOUT_PRIVACY_LINE: &str = "No telemetry, no licensing. TMOP sends no data.";
+const ABOUT_PRIVACY_LINE: &str = "No telemetry, no licensing. TMOP sends no data unless you use the assistant.";
 
 #[cfg(test)]
 mod tests {
