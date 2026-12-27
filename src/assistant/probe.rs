@@ -21,7 +21,7 @@ use serde_json::{json, Map, Value};
 
 pub const ASK_OK: &str = "Reply with OK and nothing else.";
 pub const ASK_TOOL: &str = "Call the tool tmop_test with the word \"hello\". Do not answer in words.";
-pub const ASK_JSON: &str = "Answer with a JSON object that has one field, \"ok\", with the value true. Answer with the JSON only.";
+pub const ASK_JSON: &str = "Answer with a JSON object that has two fields: \"ok\" with the value true, and \"words\" with a list that has the one word \"hello\". Answer with the JSON only.";
 const TOOL: &str = "tmop_test";
 
 /// The steps, in the order they run.
@@ -112,8 +112,10 @@ fn tool() -> ToolSpec {
     ToolSpec { name: TOOL.into(), description: "A test. It takes a word and does nothing.".into(), parameters }
 }
 
+/// With a list of a limited length, as the answer to a diagnosis has them (rule 215): a service that refuses `maxItems`
+/// is found out here and not by the first question.
 fn schema() -> Value {
-    json!({"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": false})
+    json!({"type": "object", "properties": {"ok": {"type": "boolean"}, "words": {"type": "array", "items": {"type": "string"}, "maxItems": 3}}, "required": ["ok", "words"], "additionalProperties": false})
 }
 
 /// Runs the test and tells each step as it begins and ends. Blocks for minutes, so never from the thread of the
@@ -297,7 +299,8 @@ impl Asker<'_, '_> {
             Trouble::Request(e)
         })?;
         let read = serde_json::from_str::<Map<String, Value>>(&r.content).ok();
-        if !read.is_some_and(|o| o.get("ok").is_some_and(Value::is_boolean)) {
+        let words = |o: &Map<String, Value>| o.get("words").and_then(Value::as_array).is_some_and(|w| w.iter().all(Value::is_string));
+        if !read.is_some_and(|o| o.get("ok").is_some_and(Value::is_boolean) && words(&o)) {
             probe.structured = Some(OutputMode::Described);
             return Err(Trouble::NotTheJson);
         }
@@ -383,7 +386,7 @@ mod tests {
 
     #[test]
     fn a_good_service_passes_all_four() {
-        let ran = test(vec![list(&["m:4b", "other"]), words("OK"), call(TOOL, r#"{"word":"hello"}"#), words(r#"{"ok":true}"#)]);
+        let ran = test(vec![list(&["m:4b", "other"]), words("OK"), call(TOOL, r#"{"word":"hello"}"#), words(r#"{"ok":true,"words":["hello"]}"#)]);
         assert_eq!(ran.outcomes(), [Outcome::Passed(Found::Models { count: 2, chosen: Some(true) }), Outcome::Passed(Found::Answer { as_asked: true, thought: Thought::No }), Outcome::Passed(Found::Tool), Outcome::Passed(Found::Json(OutputMode::Schema))]);
         // Each step is told as it begins, so a page can show them one by one.
         assert_eq!(ran.events[0], Event::Ready { has_key: true });
@@ -400,13 +403,13 @@ mod tests {
     /// Rule 197: the whole of what goes out, so that nothing about this PC can get into it unseen.
     #[test]
     fn only_fixed_text_is_sent() {
-        let ran = test(vec![list(&[]), words("OK"), call(TOOL, r#"{"word":"hello"}"#), words(r#"{"ok":true}"#)]);
+        let ran = test(vec![list(&[]), words("OK"), call(TOOL, r#"{"word":"hello"}"#), words(r#"{"ok":true,"words":["hello"]}"#)]);
         let bodies: Vec<_> = ran.sent.into_iter().map(|(_, b)| b).collect();
         let base = |ask: &str| json!({"model": "m:4b", "messages": [{"role": "user", "content": ask}], "max_tokens": 2000, "reasoning_effort": "none", "stream": false});
         let mut tool = base(ASK_TOOL);
         tool["tools"] = json!([{"type": "function", "function": {"name": "tmop_test", "description": "A test. It takes a word and does nothing.", "parameters": {"type": "object", "properties": {"word": {"type": "string"}}, "required": ["word"], "additionalProperties": false}}}]);
         let mut json = base(ASK_JSON);
-        json["response_format"] = json!({"type": "json_schema", "json_schema": {"name": "tmop_test", "strict": true, "schema": {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": false}}});
+        json["response_format"] = json!({"type": "json_schema", "json_schema": {"name": "tmop_test", "strict": true, "schema": {"type": "object", "properties": {"ok": {"type": "boolean"}, "words": {"type": "array", "items": {"type": "string"}, "maxItems": 3}}, "required": ["ok", "words"], "additionalProperties": false}}});
         assert_eq!(bodies, [Value::Null, base(ASK_OK), tool, json]);
     }
 
@@ -442,7 +445,7 @@ mod tests {
     /// A list that cannot be read is not an empty one, and does not end the test.
     #[test]
     fn a_missing_list_does_not_stop_the_test() {
-        let rest = || vec![words("ok."), call(TOOL, r#"{"word":"hello"}"#), words(r#"{"ok":true}"#)];
+        let rest = || vec![words("ok."), call(TOOL, r#"{"word":"hello"}"#), words(r#"{"ok":true,"words":["hello"]}"#)];
         for bad in [status(404, ""), status(501, ""), ok("{}"), Err(NetError::Interrupted), Err(NetError::TimedOut)] {
             let ran = test([vec![bad], rest()].concat());
             assert!(matches!(ran.outcomes()[0], Outcome::Failed(_)));
@@ -468,13 +471,13 @@ mod tests {
                 {"id": "a", "type": "function", "function": {"name": TOOL, "arguments": "{\"word\":\"hello\"}"}},
                 {"id": "b", "type": "function", "function": {"name": "other", "arguments": "{}"}}]}}]}).to_string()), Trouble::WrongCall),
         ] {
-            let ran = test(vec![list(&[]), words("OK"), reply, words(r#"{"ok":false}"#)]);
+            let ran = test(vec![list(&[]), words("OK"), reply, words(r#"{"ok":false,"words":[]}"#)]);
             assert_eq!(ran.outcomes()[2], Outcome::Failed(trouble));
             let probe = ran.probe().unwrap();
             assert_eq!((probe.answers, probe.tools, probe.structured), (true, Some(false), Some(OutputMode::Schema)), "the last step still runs");
         }
         // A service that refuses tools altogether.
-        let ran = test(vec![list(&[]), words("OK"), status(400, r#"{"error":"m does not support tools"}"#), words(r#"{"ok":true}"#)]);
+        let ran = test(vec![list(&[]), words("OK"), status(400, r#"{"error":"m does not support tools"}"#), words(r#"{"ok":true,"words":["hello"]}"#)]);
         assert_eq!(ran.outcomes()[2], failed(400, Some("m does not support tools")));
         assert_eq!(ran.probe().unwrap().tools, Some(false));
     }
@@ -482,7 +485,7 @@ mod tests {
     #[test]
     fn a_schema_that_is_refused_is_followed_by_plain_json_mode() {
         let until = || vec![list(&[]), words("OK"), call(TOOL, r#"{"word":"hello"}"#)];
-        let ran = test([until(), vec![status(400, ""), words(r#"{"ok":true}"#)]].concat());
+        let ran = test([until(), vec![status(400, ""), words(r#"{"ok":true,"words":["hello"]}"#)]].concat());
         assert_eq!(ran.outcomes()[3], Outcome::Passed(Found::Json(OutputMode::JsonObject)));
         assert_eq!(ran.probe().unwrap().structured, Some(OutputMode::JsonObject));
         assert_eq!(ran.sent[4].1["response_format"], json!({"type": "json_object"}));
@@ -490,8 +493,10 @@ mod tests {
         for (replies, want) in [
             (vec![status(400, ""), status(400, "")], failed(400, None)),
             // The format was taken and not kept to.
-            (vec![words("Sure! {\"ok\":true}")], Outcome::Failed(Trouble::NotTheJson)),
-            (vec![words(r#"{"ok":"yes"}"#)], Outcome::Failed(Trouble::NotTheJson)),
+            (vec![words("Sure! {\"ok\":true,\"words\":[]}")], Outcome::Failed(Trouble::NotTheJson)),
+            (vec![words(r#"{"ok":"yes","words":["hello"]}"#)], Outcome::Failed(Trouble::NotTheJson)),
+            (vec![words(r#"{"ok":true}"#)], Outcome::Failed(Trouble::NotTheJson)),
+            (vec![words(r#"{"ok":true,"words":"hello"}"#)], Outcome::Failed(Trouble::NotTheJson)),
             (vec![words("[true]")], Outcome::Failed(Trouble::NotTheJson)),
             (vec![status(400, ""), words("{}")], Outcome::Failed(Trouble::NotTheJson)),
         ] {
@@ -526,11 +531,11 @@ mod tests {
     fn a_field_the_service_refuses_is_left_out_and_that_is_saved() {
         let no = || status(400, r#"{"error":{"message":"Unsupported parameter"}}"#);
         for code in [400, 422] {
-            let ran = test(vec![list(&[]), status(code, ""), words("OK"), words("no"), status(code, ""), words(r#"{"ok":true}"#)]);
+            let ran = test(vec![list(&[]), status(code, ""), words("OK"), words("no"), status(code, ""), words(r#"{"ok":true,"words":["hello"]}"#)]);
             assert_eq!((ran.sent.len(), ran.probe().unwrap().structured), (6, Some(OutputMode::JsonObject)), "{code}");
         }
         for (refusals, field, no_thinking) in [(0, "max_tokens", true), (1, "max_tokens", false), (2, "max_completion_tokens", true), (3, "max_completion_tokens", false)] {
-            let answers = std::iter::once(list(&[])).chain((0..refusals).map(|_| no())).chain([words("OK"), call(TOOL, r#"{"word":"hello"}"#), words(r#"{"ok":true}"#)]);
+            let answers = std::iter::once(list(&[])).chain((0..refusals).map(|_| no())).chain([words("OK"), call(TOOL, r#"{"word":"hello"}"#), words(r#"{"ok":true,"words":["hello"]}"#)]);
             let ran = test(answers.collect());
             let probe = ran.probe().unwrap();
             assert_eq!((probe.no_thinking, probe.answers, probe.tools), (no_thinking, true, Some(true)));
@@ -565,7 +570,7 @@ mod tests {
     #[test]
     fn a_request_that_went_wrong_says_nothing_about_the_model() {
         let hello = || call(TOOL, r#"{"word":"hello"}"#);
-        let json = || words(r#"{"ok":true}"#);
+        let json = || words(r#"{"ok":true,"words":["hello"]}"#);
         let wrong = || [status(500, ""), status(429, ""), status(401, ""), status(404, ""), ok("<html>"), ok(r#"{"choices":[{"mess"#), Err(NetError::TimedOut), Err(NetError::Interrupted), Err(NetError::NoConnection)];
         let schema = Some(OutputMode::Schema);
         let mut cases: Vec<(Answers, Option<bool>, Option<OutputMode>)> = Vec::new();

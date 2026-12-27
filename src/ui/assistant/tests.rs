@@ -158,7 +158,7 @@ pub(crate) fn good() -> Net {
         Ok(Incoming::new(200, br#"{"data":[{"id":"m:4b"},{"id":"n"}]}"#.to_vec())),
         say(json!({"content": "OK"})),
         say(json!({"content": "", "tool_calls": [{"id": "1", "function": {"name": "tmop_test", "arguments": "{\"word\":\"hello\"}"}}]})),
-        say(json!({"content": "{\"ok\":true}"})),
+        say(json!({"content": "{\"ok\":true,\"words\":[\"hello\"]}"})),
     ];
     Net { queue: Mutex::new(queue.into()), ..Default::default() }
 }

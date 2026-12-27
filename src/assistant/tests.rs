@@ -578,7 +578,7 @@ fn a_changed_text_needs_a_new_version() {
     all.update(request::explain_schema().to_string());
     all.update(request::diagnose_schema().to_string());
     let hash: String = all.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
-    assert_eq!((request::PROMPT_VERSION, hash.as_str()), (4, "112f1bfd1cfd657e"), "a changed prompt needs a new PROMPT_VERSION, then the new hash here");
+    assert_eq!((request::PROMPT_VERSION, hash.as_str()), (5, "5822514d1a04064f"), "a changed prompt needs a new PROMPT_VERSION, then the new hash here");
 }
 
 #[test]
@@ -589,7 +589,7 @@ fn the_request_for_candidates() {
     assert_eq!(p.sent.iter().map(|s| (s.id.as_str(), s.index, s.may_remove)).collect::<Vec<_>>(), [("c1", 0, true), ("c2", 1, false), ("c3", 2, false), ("c4", 3, false)]);
     assert!(!p.trimmed.any());
     let doc = document(&p);
-    assert_eq!((&doc["task"], &doc["version"], &doc["privacy"], &doc["entries_left_out_for_size"]), (&json!("explain_cleanup"), &json!(4), &json!("paths"), &json!(0)));
+    assert_eq!((&doc["task"], &doc["version"], &doc["privacy"], &doc["entries_left_out_for_size"]), (&json!("explain_cleanup"), &json!(5), &json!("paths"), &json!(0)));
     assert_eq!((&doc["scan_finished_utc"], &doc["scan_age_minutes"], &doc["candidates_of_the_scan"]), (&json!("2025-12-25T00:00:00Z"), &json!(720), &json!(4)));
     assert_eq!((&doc["folders_not_read"], &doc["complete"], &doc["left_out_gone"], &doc["cut"]), (&json!(3), &json!(false), &json!(0), &json!(false)));
     let c = &doc["candidates"][0];
@@ -1166,7 +1166,27 @@ fn a_text_of_an_answer_is_plain_and_short() {
     assert_eq!((&e.items[2].explanation, e.explanations_dropped), (&None, Unsents { figure: 1, number: 0 }), "found past the cut too");
     let many = json!({"statements": vec![json!({"text": "a", "finding_ids": ["f1"], "confidence": "low"}); 100], "next_steps": vec![json!({"text": "a"}); 40], "not_measured": vec!["a"; 31]});
     let d = answer::diagnosis(&many.to_string(), &sent_findings(), &Cancel::new()).unwrap();
-    assert_eq!((d.statements.len(), d.next_steps.len(), d.model_says_not_measured.len(), d.statements_dropped, d.others_dropped, d.without_evidence), (30, 30, 30, 70, 11, 0));
+    assert_eq!((d.statements.len(), d.next_steps.len(), d.model_says_not_measured.len(), d.statements_dropped, d.others_dropped, d.others_too_many, d.without_evidence), (30, 3, 6, 70, 0, 62, 0));
+}
+
+/// More than TMOP asks for costs only what is too much (rule 215), and what may not be shown takes no place.
+#[test]
+fn a_list_that_is_too_long_is_cut_and_said() {
+    let step = |t: &str| json!({"text": t, "finding_ids": ["f1"]});
+    let answer = json!({"statements": [{"text": "It fails.", "finding_ids": ["f1"], "confidence": "low"}], "next_steps": [step("One."), step("Wait 3 days."), step("Two."), step("Three."), step("Four."), step("Five.")], "not_measured": ["a", "b", "c", "d", "e", "f", "g"]});
+    let d = answer::diagnosis(&answer.to_string(), &sent_findings(), &Cancel::new()).unwrap();
+    assert_eq!((d.statements.len(), d.statements_dropped), (1, 0));
+    assert_eq!(d.next_steps.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["One.", "Two.", "Three."]);
+    assert_eq!((d.model_says_not_measured.len(), d.others_dropped, d.others_too_many), (6, 1, 3));
+
+    // The words say the same bounds as the format, also where no format is sent.
+    let most = |list: &str| request::diagnose_schema()["properties"][list]["maxItems"].as_u64();
+    assert_eq!((most("statements"), most("next_steps"), most("not_measured")), (Some(12), Some(3), Some(6)));
+    for mode in [OutputMode::Schema, OutputMode::JsonObject, OutputMode::Described] {
+        let p = request::diagnose(&some_findings(), &endpoint(mode), &Limits::default()).unwrap();
+        let system = system_and_user(&p).0;
+        assert!(system.contains("at most three, each one short sentence") && system.contains("not in the document: at most six"));
+    }
 }
 
 /// Findings of rules that write a name in quotes, as those of TMOP do.
@@ -1179,6 +1199,22 @@ fn kept_of(sent: &[SentFinding], said: &[(&str, &[&str])]) -> (Vec<String>, usiz
     let d = answer::diagnosis(&json!({"statements": all, "next_steps": [], "not_measured": []}).to_string(), sent, &Cancel::new()).unwrap();
     assert_eq!(d.statements.len() + d.statements_dropped, said.len());
     (d.statements.into_iter().map(|s| s.text).collect(), d.with_other_number.figure + d.with_other_number.number)
+}
+
+/// What the request tells a model about numbers is what the check does (rule 214).
+#[test]
+fn the_request_says_what_the_check_drops() {
+    let seen = (0..10).map(|n| obs(&QUOTES, "tool.exe", NOW - 1 - n)).chain((0..3).map(|n| obs(&QUOTES, "other.exe", NOW - 100 - n))).collect();
+    let p = request::diagnose(&findings_of(vec![], seen, Privacy::Names), &endpoint(OutputMode::Schema), &Limits::default()).unwrap();
+    let system = system_and_user(&p).0;
+    for said in ["\"10 times\", never \"ten times\"", "any other number", "a number in words", "in what time span", "how often in a time", "how many problems there are in all"] {
+        assert!(system.contains(said), "{said}");
+    }
+    let f1: &[&str] = &["f1"];
+    let good = [("The app crashes, a file of it may be damaged.", f1), ("The app crashed 10 times.", f1)];
+    assert_eq!(kept_of(&p.sent, &good).1, 0);
+    let bad = ["It crashed 9 times.", "It crashed 3 times.", "It crashed ten times.", "It crashed 10 times in the last 6 hours.", "It crashed 10 times a day.", "There are 13 problems in all."];
+    assert_eq!(kept_of(&p.sent, &bad.map(|t| (t, f1))), (vec![], bad.len()));
 }
 
 #[test]
