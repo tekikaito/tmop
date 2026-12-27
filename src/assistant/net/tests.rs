@@ -150,19 +150,45 @@ fn net(total: Duration) -> Option<NetTransport> {
     Some(NetTransport::new(total))
 }
 
-fn post(url: String, body: &[u8]) -> Outgoing {
-    let headers = vec![("Content-Type", HeaderValue::Plain("application/json")), ("Authorization", HeaderValue::Bearer(Secret::new(KEY)))];
-    Outgoing { method: "POST", url, headers, body: body.to_vec() }
+/// A request that can still be changed. The real ones cannot: only an `Endpoint` makes them.
+#[derive(Clone, Debug)]
+struct Draft {
+    method: &'static str,
+    url: String,
+    place: Place,
+    headers: Vec<(&'static str, HeaderValue)>,
+    body: Vec<u8>,
 }
 
-fn get(url: String) -> Outgoing {
-    Outgoing { method: "GET", url, headers: vec![("Authorization", HeaderValue::Bearer(Secret::new(KEY)))], body: Vec::new() }
+impl Draft {
+    fn done(&self) -> Outgoing {
+        Outgoing::unchecked(self.method, self.url.clone(), self.place, self.headers.clone(), self.body.clone())
+    }
+}
+
+/// The place for the addresses of these tests.
+fn place(url: &str) -> Place {
+    let host = url.split("//").nth(1).unwrap_or_default();
+    if ["127.0.0.1", "[::1]"].iter().any(|h| host.starts_with(h)) {
+        Place::ThisPc
+    } else {
+        Place::Internet
+    }
+}
+
+fn post(url: String, body: &[u8]) -> Draft {
+    let headers = vec![("Content-Type", HeaderValue::Plain("application/json")), ("Authorization", HeaderValue::Bearer(Secret::new(KEY)))];
+    Draft { method: "POST", place: place(&url), url, headers, body: body.to_vec() }
+}
+
+fn get(url: String) -> Draft {
+    Draft { method: "GET", place: place(&url), url, headers: vec![("Authorization", HeaderValue::Bearer(Secret::new(KEY)))], body: Vec::new() }
 }
 
 /// What a request to a server that gives this answer comes to.
 fn outcome(net: &NetTransport, answer: impl Into<Vec<u8>>) -> Result<Incoming, NetError> {
     let server = Server::saying(answer);
-    let got = net.send(&post(server.url("/v1/chat/completions"), b"{}"), &Cancel::new());
+    let got = net.send(&post(server.url("/v1/chat/completions"), b"{}").done(), &Cancel::new());
     server.one_request();
     if let Err(e) = got {
         let words = format!("{e:?} {e}");
@@ -179,7 +205,7 @@ fn a_request_arrives_byte_for_byte_and_the_answer_comes_back_so() {
     for size in [2, 5_000, 256 * 1024] {
         let (question, answer) = (bytes(size), bytes(size + 1));
         let server = Server::saying(ok(&answer));
-        let got = net.send(&post(server.url("/v1/chat/completions"), &question), &Cancel::new()).expect("an answer");
+        let got = net.send(&post(server.url("/v1/chat/completions"), &question).done(), &Cancel::new()).expect("an answer");
         assert_eq!(got.status, 200);
         assert!(got.body == answer, "the answer of {size} bytes changed");
         let seen = server.one_request();
@@ -197,7 +223,7 @@ fn nothing_is_sent_that_the_preview_does_not_show() {
     let server = Server::saying(ok(b"{}"));
     // A body past 1 MB, where curl would else ask first with `Expect`.
     for r in [get(server.url("/v1/models")), post(server.url("/v1"), &bytes(1_200_000)), post(server.url("/v1"), b"")] {
-        net.send(&r, &Cancel::new()).expect("an answer");
+        net.send(&r.done(), &Cancel::new()).expect("an answer");
         let seen = server.one_request();
         assert_eq!((seen.line.split(' ').next(), seen.body.len()), (Some(r.method), r.body.len()));
         let mut extra: Vec<String> = seen.headers.iter().map(|(n, _)| n.to_ascii_lowercase()).collect();
@@ -213,7 +239,7 @@ fn the_preview_and_the_network_have_the_same_headers() {
     use super::super::provider::{Adapter, Capabilities, ChatRequest, Endpoint, Message, Output, MASK, USER_AGENT};
     let Some(net) = net(WAIT) else { return };
     let server = Server::saying(ok(b"{}"));
-    let endpoint = Endpoint::new(&server.url("/v1"), "made-up", Some(Secret::new(KEY)), Capabilities::default()).unwrap();
+    let endpoint = Endpoint::new(&Address::parse(&server.url("/v1")).unwrap(), "made-up", Some(Secret::new(KEY)), Capabilities::default()).unwrap();
     let chat = ChatRequest { messages: vec![Message::User("a".into())], tools: Vec::new(), output: Output::Text, max_tokens: 5, effort: None, temperature: None };
     let adapter = crate::assistant::openai::OpenAiChat;
     for r in [adapter.models_request(&endpoint), adapter.chat_request(&endpoint, &chat)] {
@@ -233,8 +259,8 @@ fn the_preview_and_the_network_have_the_same_headers() {
 fn a_key_in_a_header_of_its_own_arrives() {
     let Some(net) = net(WAIT) else { return };
     let server = Server::saying(ok(b"{}"));
-    let r = Outgoing { headers: vec![("x-api-key", HeaderValue::Key(Secret::new(KEY)))], ..get(server.url("/")) };
-    net.send(&r, &Cancel::new()).expect("an answer");
+    let r = Draft { headers: vec![("x-api-key", HeaderValue::Key(Secret::new(KEY)))], ..get(server.url("/")) };
+    net.send(&r.done(), &Cancel::new()).expect("an answer");
     assert_eq!(server.one_request().header("x-api-key"), Some(KEY));
 }
 
@@ -243,7 +269,7 @@ fn the_address_is_used_as_written() {
     let Some(net) = net(WAIT) else { return };
     let server = Server::saying(ok(b"{}"));
     let path = "/v1/a%20b/%2e/..c/{x,y}/[1-3]/<\"|^`>?q=/../%2F&r=[z]{a,b}&s=%zz<\"|^`>";
-    net.send(&get(server.url(path)), &Cancel::new()).expect("an answer");
+    net.send(&get(server.url(path)).done(), &Cancel::new()).expect("an answer");
     assert_eq!(server.one_request().line, format!("GET {path} HTTP/1.1"));
 }
 
@@ -255,7 +281,7 @@ fn an_ipv6_loopback_works() {
         return;
     }
     let server = server.unwrap();
-    assert_eq!(net.send(&get(server.url("/")), &Cancel::new()).expect("an answer").body, b"six");
+    assert_eq!(net.send(&get(server.url("/")).done(), &Cancel::new()).expect("an answer").body, b"six");
     server.one_request();
 }
 
@@ -267,7 +293,7 @@ fn a_redirect_is_not_followed() {
     for status in [301, 302, 303, 307, 308] {
         let other = Server::saying(ok(b"followed"));
         let server = Server::saying(format!("HTTP/1.1 {status} Moved\r\nLocation: {}\r\nContent-Length: 4\r\n\r\nmove", other.url("/v1")));
-        let got = net.send(&post(server.url("/v1"), b"{}"), &Cancel::new()).expect("an answer");
+        let got = net.send(&post(server.url("/v1"), b"{}").done(), &Cancel::new()).expect("an answer");
         assert_eq!(got, Incoming::new(status, b"move".to_vec()));
         server.one_request();
         assert!(other.raw.try_recv().is_err(), "{status} was followed");
@@ -285,19 +311,34 @@ fn a_demand_for_a_sign_in_is_an_answer() {
 
 // --- rules 142 and 148: where a request may go --------------------------------------------------
 
+/// Rule 142: the place that came with the request decides, not a second look at its host.
 #[test]
-fn loopback_is_what_is_written_as_loopback() {
-    for this_pc in ["127.0.0.1", "127.0.0.1:11434", "127.9.8.7:1", "localhost", "LocalHost:80", "localhost:65535", "[::1]", "[::1]:8080", "[0:0:0:0:0:0:0:1]", "[::ffff:127.0.0.1]:1"] {
-        assert_eq!(is_loopback(this_pc), Some(true), "{this_pc}");
+fn only_a_request_to_the_internet_may_use_a_proxy() {
+    for (place, expected) in [(Place::ThisPc, true), (Place::YourNetwork, true), (Place::Internet, false)] {
+        for url in ["http://127.0.0.1/", "http://192.168.1.20/", "https://example.test/"] {
+            let r = Draft { place, ..get(url.into()) }.done();
+            assert_eq!(direct(&r), expected, "{place:?} {url}");
+            let config = curl::config(&r, WAIT, WAIT, 1);
+            assert_eq!(config.lines().any(|l| l == "noproxy = \"*\""), expected, "{place:?} {url}");
+        }
     }
-    for other in ["128.0.0.1", "10.0.0.1:80", "example.test", "example.test.", "localhost.example.test", "127.0.0.1.example.test", "xlocalhost", "[::2]:80", "[fe80::1]", "a1.b2", "0xbox:1", "my_pc", "nas-1:8080", "a.0xg"] {
-        assert_eq!(is_loopback(other), Some(false), "{other}");
+}
+
+/// A host that TMOP does not take, or one whose place is not the one that came with it.
+#[test]
+fn a_host_that_was_not_checked_is_not_sent_to() {
+    let net = NetTransport::new(Duration::ZERO);
+    let sent = |url: &str, place| net.send(&Draft { place, ..get(url.into()) }.done(), &Cancel::new());
+    for (url, place) in [("http://127.0.0.1:1/", Place::ThisPc), ("HTTP://LocalHost:1/v1?x=http://y", Place::ThisPc), ("http://[::1]:1", Place::ThisPc), ("http://192.168.1.20:1/", Place::YourNetwork), ("https://example.test/", Place::Internet)] {
+        for p in [Place::ThisPc, Place::YourNetwork, Place::Internet] {
+            // With no time left it is "timed out" when nothing else is wrong.
+            assert_eq!(sent(url, p), Err(if p == place { NetError::TimedOut } else { NetError::NotSent }), "{url} {p:?}");
+        }
     }
-    let disguised = ["127.1", "2130706433", "0x7f.1", "0x7f000001", "0X7F000001", "0x", "127.0.0.01", "127.0.0.1.", "1.2.3.256", "0.0.0.0", "0.0.0.0:80", "[::]", "[::]:80", "[::ffff:0.0.0.0]", "localhost.", "a.localhost", "a.LocalHost.", "%6cocalhost", "127.0.0.%31"];
-    let odd = ["", ".", ":80", "a@127.0.0.1", "a@example.test", "localhost@example.test", "localhost:80@example.test", "[::1", "[::1]x", "[::1%1]", "::1", "a,b", "a;b", "a*", "[::1]:0", "[::1]:"];
-    let ports = ["localhost:", "localhost:x", "localhost:0", "localhost:00", "localhost:+80", "localhost:-1", "localhost: 80", "localhost:65536", "localhost:99999"];
-    for refused in disguised.iter().chain(&odd).chain(&ports) {
-        assert_eq!(is_loopback(refused), None, "{refused}");
+    for host in ["127.1", "2130706433", "0x7f000001", "127.0.0.1.", "0.0.0.0", "[::]", "[::ffff:127.0.0.1]", "localhost.", "a.localhost", "%6cocalhost", "a@127.0.0.1", "localhost:80@example.test", "", ":80", "[::1", "a,b", "localhost:", "localhost:0", "localhost:+80", "localhost:65536"] {
+        for p in [Place::ThisPc, Place::YourNetwork, Place::Internet] {
+            assert_eq!(sent(&format!("http://{host}/v1"), p), Err(NetError::NotSent), "{host}");
+        }
     }
 }
 
@@ -306,7 +347,7 @@ fn a_request_that_cannot_be_written_goes_nowhere() {
     let server = Server::saying(ok(b"{}"));
     let net = NetTransport::new(WAIT);
     let good = post(server.url("/v1"), b"{}");
-    let with = |change: &dyn Fn(&mut Outgoing)| {
+    let with = |change: &dyn Fn(&mut Draft)| {
         let mut r = good.clone();
         change(&mut r);
         r
@@ -344,7 +385,7 @@ fn a_request_that_cannot_be_written_goes_nowhere() {
         with(&|r| r.url = server.url(&format!("/{}", "a".repeat(MAX_LINE)))),
     ];
     for r in bad {
-        assert_eq!(net.send(&r, &Cancel::new()), Err(NetError::NotSent), "{r:?}");
+        assert_eq!(net.send(&r.done(), &Cancel::new()), Err(NetError::NotSent), "{r:?}");
     }
     assert!(server.raw.try_recv().is_err(), "something was sent");
 }
@@ -361,7 +402,7 @@ fn an_https_address_gets_nothing_in_the_clear() {
         let server = Server::new(|_| {});
         let net = NetTransport { connect: Duration::from_secs(limit), total: LONG, ..net.clone() };
         let start = Instant::now();
-        assert_eq!(net.send(&post(format!("https://{}/v1", server.addr), b"question"), &Cancel::new()), Err(NetError::TimedOut));
+        assert_eq!(net.send(&post(format!("https://{}/v1", server.addr), b"question").done(), &Cancel::new()), Err(NetError::TimedOut));
         assert!(start.elapsed() < LONG / 2, "only the total time ended it");
         Some(server.raw.try_iter().flatten().collect::<Vec<u8>>()).filter(|sent| !sent.is_empty())
     });
@@ -384,7 +425,7 @@ fn an_https_address_with_plain_http_behind_it_is_no_connection() {
         let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
         some[..n].to_vec()
     });
-    assert_eq!(net.send(&post(format!("https://{addr}/v1"), b"{}"), &Cancel::new()), Err(NetError::NoConnection));
+    assert_eq!(net.send(&post(format!("https://{addr}/v1"), b"{}").done(), &Cancel::new()), Err(NetError::NoConnection));
     assert!(!served.join().unwrap().windows(KEY.len()).any(|w| w == KEY.as_bytes()));
 }
 
@@ -400,7 +441,7 @@ fn the_key_is_in_no_command_line_and_no_environment() {
         let _ = s.write_all(&ok(b"{}"));
     });
     let r = post(server.url("/v1"), b"a question of one's own");
-    let asked = thread::spawn(move || net.send(&r, &Cancel::new()));
+    let asked = thread::spawn(move || net.send(&r.done(), &Cancel::new()));
     server.one_request();
     let mut curls = 0;
     for dir in std::fs::read_dir("/proc").unwrap().flatten() {
@@ -432,7 +473,7 @@ fn a_cancel_before_the_start_sends_nothing() {
     cancel.cancel();
     // More than once: a connection that is begun and dropped at once does not always reach the server.
     for _ in 0..20 {
-        assert_eq!(NetTransport::new(WAIT).send(&get(server.url("/")), &cancel), Err(NetError::Cancelled));
+        assert_eq!(NetTransport::new(WAIT).send(&get(server.url("/")).done(), &cancel), Err(NetError::Cancelled));
     }
     // Gives a connection that should not be there time to show; a slow machine cannot make this fail.
     assert_eq!(server.raw.recv_timeout(Duration::from_millis(300)).ok(), None, "there was a connection");
@@ -456,7 +497,7 @@ fn cancelled_after(first: &'static [u8]) {
     });
     let (cancel, r) = (Cancel::new(), post(server.url("/v1"), b"{}"));
     let flag = cancel.clone();
-    let asked = thread::spawn(move || net.send(&r, &flag));
+    let asked = thread::spawn(move || net.send(&r.done(), &flag));
     assert_eq!(closed.recv_timeout(WAIT), Ok(false), "the server got no request");
     cancel.cancel();
     assert_eq!(asked.join().unwrap(), Err(NetError::Cancelled));
@@ -489,7 +530,7 @@ fn a_cancel_ends_an_answer_that_never_pauses() {
             }
         }
     });
-    assert_eq!(net.send(&get(server.url("/")), &cancel), Err(NetError::Cancelled));
+    assert_eq!(net.send(&get(server.url("/")).done(), &cancel), Err(NetError::Cancelled));
 }
 
 #[test]
@@ -504,7 +545,7 @@ fn the_total_time_holds_while_bytes_keep_coming() {
                 thread::sleep(Duration::from_millis(20));
             }
         });
-        assert_eq!(net.send(&get(server.url("/")), &Cancel::new()), Err(NetError::TimedOut), "{size}");
+        assert_eq!(net.send(&get(server.url("/")).done(), &Cancel::new()), Err(NetError::TimedOut), "{size}");
     }
 }
 
@@ -515,11 +556,11 @@ fn a_server_that_never_answers_runs_into_the_total_time() {
     let arrived = [1, 5, 25].into_iter().any(|total| {
         let server = Server::new(|s| drop(s.read(&mut [0; 16])));
         let net = NetTransport { total: Duration::from_secs(total), ..net.clone() };
-        assert_eq!(net.send(&post(server.url("/v1"), b"{}"), &Cancel::new()), Err(NetError::TimedOut));
+        assert_eq!(net.send(&post(server.url("/v1"), b"{}").done(), &Cancel::new()), Err(NetError::TimedOut));
         server.seen.try_recv().is_ok()
     });
     assert!(arrived, "no request arrived");
-    assert_eq!(NetTransport::new(Duration::ZERO).send(&get("http://127.0.0.1:1/".into()), &Cancel::new()), Err(NetError::TimedOut));
+    assert_eq!(NetTransport::new(Duration::ZERO).send(&get("http://127.0.0.1:1/".into()).done(), &Cancel::new()), Err(NetError::TimedOut));
     assert!(NetTransport::new(Duration::MAX).total == LONGEST);
 }
 
@@ -536,7 +577,7 @@ fn the_connection_limit_does_not_end_a_slow_answer() {
             thread::sleep(limit + Duration::from_millis(1_500));
             let _ = s.write_all(&ok(b"slow"));
         });
-        match net.send(&post(server.url("/v1"), b"{}"), &Cancel::new()) {
+        match net.send(&post(server.url("/v1"), b"{}").done(), &Cancel::new()) {
             Ok(got) => got.body == b"slow",
             Err(e) => {
                 assert_eq!(e, NetError::TimedOut);
@@ -569,7 +610,7 @@ fn an_endless_answer_is_not_read_to_its_end() {
         let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
         while s.write_all(&[b'x'; 65_536]).is_ok() {}
     });
-    assert_eq!(net.send(&get(server.url("/")), &Cancel::new()), Err(NetError::TooLarge));
+    assert_eq!(net.send(&get(server.url("/")).done(), &Cancel::new()), Err(NetError::TooLarge));
 }
 
 #[test]
@@ -718,7 +759,7 @@ fn nobody_there_is_no_connection() {
     // The client's end of a connection: its port is taken for as long as it is open, by nobody who listens.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let taken = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    assert_eq!(net.send(&get(format!("http://{}/", taken.local_addr().unwrap())), &Cancel::new()), Err(NetError::NoConnection));
+    assert_eq!(net.send(&get(format!("http://{}/", taken.local_addr().unwrap())).done(), &Cancel::new()), Err(NetError::NoConnection));
 }
 
 // --- rule 149: curl -----------------------------------------------------------------------------
@@ -750,7 +791,7 @@ fn a_config_file_says_what_the_request_says() {
     r.headers.push(("X-Odd", HeaderValue::Plain("quote \" back \\ slash \\n # = : @end\\")));
     r.headers.push(("X-Break", HeaderValue::Plain("a\nurl = \"http://example.test\"\r\t")));
     r.headers.push(("X-Empty", HeaderValue::Plain("")));
-    let text = curl::config(&r, true, Duration::from_millis(1_200), Duration::from_secs(60), 1234);
+    let text = curl::config(&r.done(), Duration::from_millis(1_200), Duration::from_secs(60), 1234);
     assert!(text.ends_with('\n') && !text.contains("never in the config"));
     let (plain, set): (Vec<&str>, Vec<&str>) = text.lines().partition(|l| !l.contains(" = "));
     assert_eq!(plain, ["silent", "no-buffer", "globoff", "path-as-is"]);
@@ -779,8 +820,8 @@ fn a_config_file_says_what_the_request_says() {
             "Expect:"
         ]
     );
-    // Only a request to this PC goes past a proxy; a GET has no body.
-    let remote = curl::config(&get("https://example.test/".into()), false, WAIT, WAIT, 1);
+    // A request to the internet may use a proxy; a GET has no body.
+    let remote = curl::config(&get("https://example.test/".into()).done(), WAIT, WAIT, 1);
     assert!(!remote.contains("noproxy") && !remote.contains("data-binary") && remote.contains("\"Content-Type:\""));
     // Nothing in it lets a wrong certificate through, or follows a redirect.
     for text in [&text, &remote] {
@@ -816,6 +857,7 @@ fn curls_words_and_exit_codes() {
 #[cfg(unix)]
 mod with_a_program {
     use super::*;
+    use crate::assistant::keystore::ENV_KEY;
     use crate::testenv::TempDir;
     use std::ffi::OsString;
 
@@ -836,7 +878,7 @@ mod with_a_program {
             vec!["/bin/sh", "-c", "exec /tmop-no-such-program"],
         ] {
             for r in [post(server.url("/v1"), &bytes(300_000)), get(server.url("/v1"))] {
-                assert_eq!(through(&command, WAIT).send(&r, &Cancel::new()), Err(NetError::NoCurl), "{command:?}");
+                assert_eq!(through(&command, WAIT).send(&r.done(), &Cancel::new()), Err(NetError::NoCurl), "{command:?}");
             }
         }
         assert!(server.raw.try_recv().is_err());
@@ -850,7 +892,7 @@ mod with_a_program {
         for path in ["/dev/fd/987", "/tmop-no-such-folder/9"] {
             let net = through(&["/bin/sh", "-c", &format!("exec curl -q -K {path}")], WAIT);
             for r in [post(server.url("/v1"), b"{}"), post(server.url("/v1"), &bytes(300_000)), get(server.url("/v1"))] {
-                assert_eq!(net.send(&r, &Cancel::new()), Err(NetError::NoCurl), "{path}");
+                assert_eq!(net.send(&r.done(), &Cancel::new()), Err(NetError::NoCurl), "{path}");
             }
         }
         assert_eq!(server.raw.recv_timeout(Duration::from_millis(300)).ok(), None, "there was a connection");
@@ -862,15 +904,15 @@ mod with_a_program {
         // This curl finds nothing on its standard input.
         let net = through(&["/bin/sh", "-c", "exec curl \"$@\" </dev/null", "sh"], WAIT);
         let server = Server::saying(ok(b"{}"));
-        assert_eq!(net.send(&post(server.url("/v1"), b"{}"), &Cancel::new()), Err(NetError::NoCurl));
+        assert_eq!(net.send(&post(server.url("/v1"), b"{}").done(), &Cancel::new()), Err(NetError::NoCurl));
         assert!(server.one_request().body.is_empty());
-        assert_eq!(net.send(&get(server.url("/v1")), &Cancel::new()).expect("an answer").status, 200);
+        assert_eq!(net.send(&get(server.url("/v1")).done(), &Cancel::new()).expect("an answer").status, 200);
         // This one gets the beginning: then it is not curl that is missing.
         let part = through(&["/bin/sh", "-c", "head -c 5 | curl \"$@\"", "sh"], WAIT);
         for (status, accepted) in [(200, false), (302, false), (399, false), (400, true), (413, true)] {
             let server = Server::saying(format!("HTTP/1.1 {status} X\r\nContent-Length: 0\r\n\r\n"));
             for (net, sent, error) in [(&net, 0, NetError::NoCurl), (&part, 5, NetError::Interrupted)] {
-                let got = net.send(&post(server.url("/v1"), &bytes(300_000)), &Cancel::new());
+                let got = net.send(&post(server.url("/v1"), &bytes(300_000)).done(), &Cancel::new());
                 // A refusal is one also when it comes early.
                 assert_eq!(got, if accepted { Ok(Incoming::new(status, Vec::new())) } else { Err(error) }, "{status} {sent}");
                 assert_eq!(server.one_request().body.len(), sent);
@@ -884,18 +926,18 @@ mod with_a_program {
         let Some(_) = net(WAIT) else { return };
         let r = get("http://127.0.0.1:1/".into());
         let marks = "cat >/dev/null; printf 'tmop-uploaded=0\\ntmop-status=000' >&2; printf SSH-2.0";
-        assert_eq!(through(&["/bin/sh", "-c", marks], WAIT).send(&r, &Cancel::new()), Err(NetError::NotHttp));
+        assert_eq!(through(&["/bin/sh", "-c", marks], WAIT).send(&r.done(), &Cancel::new()), Err(NetError::NotHttp));
         // A curl of today that is told to do the same.
         let server = Server::saying("SSH-2.0-OpenSSH_9.6\r\n");
         let net = through(&["/bin/sh", "-c", "exec curl \"$@\" --http0.9", "sh"], WAIT);
-        assert_eq!(net.send(&get(server.url("/")), &Cancel::new()), Err(NetError::NotHttp));
+        assert_eq!(net.send(&get(server.url("/")).done(), &Cancel::new()), Err(NetError::NotHttp));
     }
 
     /// curl passes on headers of up to 100 KB.
     #[test]
     fn a_long_header_does_not_hide_the_status() {
         let marks = "cat >/dev/null; { printf 'HTTP/1.1 503 No\\nRetry-After: '; head -c 100000 /dev/zero | tr '\\0' 9; printf '\\ntmop-uploaded=0\\ntmop-tunnel=000\\ntmop-status=503'; } >&2";
-        let got = through(&["/bin/sh", "-c", marks], WAIT).send(&get("http://127.0.0.1:1/".into()), &Cancel::new());
+        let got = through(&["/bin/sh", "-c", marks], WAIT).send(&get("http://127.0.0.1:1/".into()).done(), &Cancel::new());
         assert_eq!(got.expect("an answer").status, 503);
     }
 
@@ -907,13 +949,13 @@ mod with_a_program {
             let proxy = Server::saying(format!("HTTP/1.1 {status} No\r\nContent-Length: 0\r\n\r\n"));
             let environment = vec![("https_proxy", proxy.url("").into()), ("NO_PROXY", "".into()), ("no_proxy", "".into())];
             let net = NetTransport { environment, ..net.clone() };
-            assert_eq!(net.send(&post("https://example.test/v1".into(), b"{}"), &Cancel::new()), Err(NetError::NoConnection), "{status}");
+            assert_eq!(net.send(&post("https://example.test/v1".into(), b"{}").done(), &Cancel::new()), Err(NetError::NoConnection), "{status}");
             let seen = proxy.one_request();
             assert!(seen.line.starts_with("CONNECT example.test:443 ") && seen.header("Authorization").is_none(), "{seen:?}");
         }
         // Every other end keeps its own error, whatever a proxy said before it.
         let late = through(&["/bin/sh", "-c", "printf 'tmop-uploaded=0\\ntmop-tunnel=407\\ntmop-status=000' >&2; exit 28"], WAIT);
-        assert_eq!(late.send(&get("https://example.test/".into()), &Cancel::new()), Err(NetError::TimedOut));
+        assert_eq!(late.send(&get("https://example.test/".into()).done(), &Cancel::new()), Err(NetError::TimedOut));
     }
 
     /// On macOS `std` can wait in a start until a program that started at the same moment ends.
@@ -927,7 +969,7 @@ mod with_a_program {
             let hold = held.lock().unwrap();
             let (cancel, r, (tell, told)) = (Cancel::new(), post(server.url("/v1"), b"{}"), channel());
             let flag = cancel.clone();
-            thread::spawn(move || tell.send(net.send(&r, &flag)));
+            thread::spawn(move || tell.send(net.send(&r.done(), &flag)));
             if !late {
                 assert!(told.recv_timeout(Duration::from_millis(200)).is_err(), "it did not wait for the start");
                 cancel.cancel();
@@ -960,7 +1002,7 @@ mod with_a_program {
             // Another program does get it, so the check means something.
             std::process::Command::new("/bin/sh").args(["-c", &script]).status().unwrap();
             assert_eq!(std::fs::read_to_string(&said).unwrap(), "has\n");
-            assert_eq!(through(&["/bin/sh", "-c", &script], WAIT).send(&get("http://127.0.0.1:1/".into()), &Cancel::new()), Err(NetError::NoCurl));
+            assert_eq!(through(&["/bin/sh", "-c", &script], WAIT).send(&get("http://127.0.0.1:1/".into()).done(), &Cancel::new()), Err(NetError::NoCurl));
             assert_eq!(std::fs::read_to_string(&said).unwrap(), "not\n");
         }
     }
@@ -973,7 +1015,7 @@ mod with_a_program {
         let dir = TempDir::new("net-four");
         let file = dir.join("devices");
         let script = format!("for f in 0 1 2 ${{3##*/}}; do /usr/bin/stat -f %d <&$f >> '{}'; done; exit 2", file.display());
-        assert_eq!(through(&["/bin/sh", "-c", &script, "sh"], WAIT).send(&get("http://127.0.0.1:1/".into()), &Cancel::new()), Err(NetError::NoCurl));
+        assert_eq!(through(&["/bin/sh", "-c", &script, "sh"], WAIT).send(&get("http://127.0.0.1:1/".into()).done(), &Cancel::new()), Err(NetError::NoCurl));
         let device = std::fs::metadata(&*dir).unwrap().dev().to_string();
         assert_eq!(std::fs::read_to_string(&file).unwrap().lines().collect::<Vec<_>>(), [device.as_str(); 4]);
     }
@@ -1030,7 +1072,7 @@ mod with_a_program {
         let long: &'static str = Box::leak("h".repeat(MAX_LINE).into_boxed_str());
         let mut r = post("http://127.0.0.1:1/".into(), &bytes(300_000));
         r.headers.extend((0..6).map(|_| ("X-Long", HeaderValue::Plain(long))));
-        assert_eq!(net.send(&r, &Cancel::new()), Err(NetError::NoCurl));
+        assert_eq!(net.send(&r.done(), &Cancel::new()), Err(NetError::NoCurl));
         let said = std::fs::read_to_string(&file).unwrap();
         let inode: u64 = said.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no inode: {said:?}"));
         let open = || {
@@ -1045,44 +1087,21 @@ mod with_a_program {
     }
 
     #[test]
-    fn curl_is_looked_for_in_whole_paths_only() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = TempDir::new("net-path");
-        for (name, mode) in [("no", 0o644), ("first", 0o755), ("second", 0o755)] {
-            std::fs::create_dir(dir.join(name)).unwrap();
-            std::fs::write(dir.join(name).join("curl"), "").unwrap();
-            std::fs::set_permissions(dir.join(name).join("curl"), std::fs::Permissions::from_mode(mode)).unwrap();
-        }
-        std::fs::create_dir_all(dir.join("folder/curl")).unwrap();
-        let path = |names: &[&str]| std::env::join_paths(names.iter().map(|n| dir.join(n))).unwrap();
-        assert_eq!(curl::find(&path(&["none", "no", "folder", "first", "second"])), Some(dir.join("first/curl")));
-        assert_eq!(curl::find(&path(&["none", "no", "folder"])), None);
-        // The current folder of a test is the one with Cargo.toml.
-        std::fs::metadata("Cargo.toml").expect("the folder of the package");
-        let up = "../".repeat(40);
-        let relative = format!("{}{}", up, dir.join("first").strip_prefix("/").unwrap().display());
-        assert!(std::fs::metadata(&relative).is_ok(), "{relative} leads nowhere");
-        for path in [relative.clone(), format!(":{relative}:"), String::new(), ".".into()] {
-            assert_eq!(curl::find(path.as_ref()), None, "{path}");
-        }
-    }
-
-    #[test]
     fn curl_is_not_told_to_write_secrets_down() {
         let dir = TempDir::new("net-env");
         let file = dir.join("env");
         let mut net = through(&["/bin/sh", "-c", &format!("env > '{}'; exit 2", file.display())], WAIT);
         let kept = ["https_proxy", "NO_PROXY", "CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR"];
-        net.environment = ["SSLKEYLOGFILE", "QLOGDIR"].iter().chain(&kept).map(|n| (*n, "made-up".into())).collect();
-        assert_eq!(net.send(&get("http://127.0.0.1:1/".into()), &Cancel::new()), Err(NetError::NoCurl));
+        net.environment = ["SSLKEYLOGFILE", "QLOGDIR", ENV_KEY].iter().chain(&kept).map(|n| (*n, "made-up".into())).collect();
+        assert_eq!(net.send(&get("http://127.0.0.1:1/".into()).done(), &Cancel::new()), Err(NetError::NoCurl));
         let text = std::fs::read_to_string(&file).unwrap();
         let has = |name: &str| text.lines().any(|l| l.split('=').next() == Some(name));
-        assert!(!has("SSLKEYLOGFILE") && !has("QLOGDIR"), "{text}");
+        assert!(!has("SSLKEYLOGFILE") && !has("QLOGDIR") && !has(ENV_KEY), "{text}");
         assert!(kept.iter().all(|n| has(n)), "{text}");
         // The same of the command itself, for the real program.
         let command = curl::command(&net).unwrap();
         let removed: Vec<_> = command.get_envs().filter(|(_, v)| v.is_none()).map(|(n, _)| n.to_str().unwrap()).collect();
-        assert_eq!(removed, ["QLOGDIR", "SSLKEYLOGFILE"]);
+        assert_eq!(removed, ["QLOGDIR", "SSLKEYLOGFILE", ENV_KEY]);
     }
 
     #[test]
@@ -1091,7 +1110,7 @@ mod with_a_program {
         let (words, environment) = (dir.join("words"), dir.join("environment"));
         let script = format!("printf '%s\\n' \"$@\" > '{}'; env > '{}'; exit 2", words.display(), environment.display());
         let r = post("http://127.0.0.1:1/an-address".into(), b"a question of one's own");
-        assert_eq!(through(&["/bin/sh", "-c", &script, "sh"], WAIT).send(&r, &Cancel::new()), Err(NetError::NoCurl));
+        assert_eq!(through(&["/bin/sh", "-c", &script, "sh"], WAIT).send(&r.done(), &Cancel::new()), Err(NetError::NoCurl));
         let (words, environment) = (std::fs::read_to_string(words).unwrap(), std::fs::read_to_string(environment).unwrap());
         let number = words.strip_prefix("-q\n-K\n/dev/fd/").and_then(|n| n.strip_suffix('\n')).unwrap_or_default();
         assert!(number.parse::<u16>().is_ok(), "{words}");
@@ -1108,7 +1127,7 @@ mod with_a_program {
             let net = through(&["/bin/sh", "-c", "exec >&- 2>&-; sleep 600"], if late { Duration::from_secs(1) } else { LONG });
             let (cancel, (tell, told)) = (Cancel::new(), channel());
             let flag = cancel.clone();
-            thread::spawn(move || tell.send(net.send(&get("http://127.0.0.1:1/".into()), &flag)));
+            thread::spawn(move || tell.send(net.send(&get("http://127.0.0.1:1/".into()).done(), &flag)));
             if !late {
                 assert!(told.recv_timeout(Duration::from_millis(500)).is_err(), "it did not wait for the end");
                 cancel.cancel();
@@ -1128,7 +1147,7 @@ mod with_a_program {
             let net = through(&["/bin/sh", "-c", &script], if late { Duration::from_secs(2) } else { LONG });
             let cancel = Cancel::new();
             let flag = cancel.clone();
-            let asked = thread::spawn(move || net.send(&post("http://127.0.0.1:1/".into(), &bytes(300_000)), &flag));
+            let asked = thread::spawn(move || net.send(&post("http://127.0.0.1:1/".into(), &bytes(300_000)).done(), &flag));
             if !late {
                 while !file.exists() {
                     assert!(!asked.is_finished());
@@ -1153,19 +1172,41 @@ mod with_a_program {
     }
 
     #[test]
-    fn no_curlrc_and_no_proxy_for_this_pc() {
+    fn no_curlrc_and_no_proxy_for_this_pc_and_the_own_network() {
         let Some(net) = net(WAIT) else { return };
         let dir = TempDir::new("net-curlrc");
         std::fs::write(dir.join(".curlrc"), "header = \"X-From-Curlrc: 1\"\n").unwrap();
         let (server, proxy) = (Server::saying(ok(b"direct")), Server::saying(ok(b"proxy")));
         let to = OsString::from(proxy.url(""));
-        let environment = vec![("CURL_HOME", dir.as_os_str().to_owned()), ("http_proxy", to.clone()), ("ALL_PROXY", to), ("NO_PROXY", "".into()), ("no_proxy", "".into())];
+        let environment = vec![("CURL_HOME", dir.as_os_str().to_owned()), ("http_proxy", to.clone()), ("https_proxy", to.clone()), ("HTTPS_PROXY", to.clone()), ("ALL_PROXY", to), ("NO_PROXY", "".into()), ("no_proxy", "".into())];
         let net = NetTransport { environment, ..net };
-        assert_eq!(net.send(&get(server.url("/")), &Cancel::new()).expect("an answer").body, b"direct");
+        assert_eq!(net.send(&get(server.url("/")).done(), &Cancel::new()).expect("an answer").body, b"direct");
         assert_eq!(server.one_request().header("X-From-Curlrc"), None);
         assert!(proxy.raw.try_recv().is_err(), "the proxy was asked");
-        // The same settings do reach a proxy for an address elsewhere, so the check above means something.
-        assert_eq!(net.send(&get("http://example.test/".into()), &Cancel::new()).expect("an answer").body, b"proxy");
+        // An address in the own network: this curl connects to the test's server in its place (`--connect-to`), so
+        // nothing is sent into the network.
+        let to_the_server = format!("exec curl \"$@\" --connect-to '::{}'", server.addr);
+        let here = NetTransport { program: Some(["/bin/sh", "-c", &to_the_server, "sh"].map(OsString::from).to_vec()), ..net.clone() };
+        for url in ["http://192.168.1.20:8080/", "http://10.0.0.7/", "http://[fd00::1]:8080/"] {
+            let r = Draft { place: Place::YourNetwork, ..get(url.into()) };
+            assert_eq!(here.send(&r.done(), &Cancel::new()).expect("an answer").body, b"direct", "{url}");
+            assert!(url.contains(server.one_request().header("Host").unwrap()), "{url}");
+        }
+        // Over https, to a port where nobody listens: no connection, and the proxy is not asked for one.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let to_nobody = format!("exec curl \"$@\" --connect-to '::{}'", taken.local_addr().unwrap());
+        let nobody = NetTransport { program: Some(["/bin/sh", "-c", &to_nobody, "sh"].map(OsString::from).to_vec()), ..net.clone() };
+        for url in ["https://192.168.1.20:8443/", "https://10.0.0.7/", "https://[fd00::1]/"] {
+            let r = Draft { place: Place::YourNetwork, ..get(url.into()) };
+            assert_eq!(nobody.send(&r.done(), &Cancel::new()), Err(NetError::NoConnection), "{url}");
+        }
+        assert!(proxy.raw.try_recv().is_err(), "the proxy was asked");
+        // The same settings do reach a proxy for an address elsewhere, so the checks above mean something.
+        assert_eq!(net.send(&get("http://example.test/".into()).done(), &Cancel::new()).expect("an answer").body, b"proxy");
+        assert!(proxy.one_request().line.starts_with("GET http://example.test/ "));
+        net.send(&get("https://example.test/".into()).done(), &Cancel::new()).expect_err("no TLS there");
+        assert!(proxy.one_request().line.starts_with("CONNECT example.test:443 "));
     }
 }
 
@@ -1341,7 +1382,7 @@ subjectAltName = DNS:example.test,IP:127.0.0.2
             let url = format!("https://127.0.0.1:{}/v1/models", self.port);
             let (net, r) = (net.clone(), if body.is_empty() { get(url) } else { post(url, body.as_bytes()) });
             let line = format!("{} /v1/models HTTP/1.1\n", r.method);
-            let asked = thread::spawn(move || net.send(&r, &Cancel::new()));
+            let asked = thread::spawn(move || net.send(&r.done(), &Cancel::new()));
             let mut input = self.child.stdin.take().unwrap();
             while !asked.is_finished() {
                 if self.text().contains(&line) && self.text().contains(&format!("\n\n{body}")) {

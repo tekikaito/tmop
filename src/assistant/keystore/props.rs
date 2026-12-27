@@ -1,9 +1,10 @@
 //! Property tests of rules 171, 174 and 175. Same settings as [`crate::metrics::props`]; a failure writes
 //! its seed to `proptest-regressions/assistant/keystore/props.txt`.
 //!
-//! - Any text as a host gives an id or [`KeyError::BadAddress`]; an id is the host and port as given, and has
-//!   only characters of a fixed set.
-//! - Two different pairs of host and port never have the same id.
+//! - Any text as a host gives an id or [`KeyError::BadAddress`]; an id is the scheme, host and port as given,
+//!   and has only characters of a fixed set.
+//! - Two different services never have the same id. (That every checked address has an id is in the
+//!   properties of [`crate::assistant::address`].)
 //! - Any bytes in a store are a key that a header can carry, or an error.
 //! - Any code and output of the three systems has a meaning, and no error has a text of theirs.
 
@@ -34,21 +35,21 @@ proptest! {
     #![proptest_config(config(1024))]
 
     #[test]
-    fn an_id_is_the_host_and_port_as_given_or_refused(host in host(), port in port()) {
-        match KeyId::new(&host, port) {
+    fn an_id_is_the_host_and_port_as_given_or_refused(https in any::<bool>(), host in host(), port in port()) {
+        match KeyId::new(https, &host, port) {
             Ok(id) => {
-                prop_assert_eq!(id.as_str(), format!("{host}:{port}"));
+                prop_assert_eq!(id.as_str(), format!("{}://{host}:{port}", if https { "https" } else { "http" }));
                 prop_assert!(id.as_str().len() <= MAX_ID);
-                prop_assert!(id.as_str().bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_' | b':' | b'[' | b']')));
-                prop_assert!(!id.as_str().starts_with('-'));
+                prop_assert!(id.as_str().bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_' | b':' | b'/' | b'[' | b']')));
+                prop_assert!(id.as_str().starts_with("http"));
             }
             Err(e) => prop_assert_eq!(e, KeyError::BadAddress),
         }
     }
 
     #[test]
-    fn two_services_never_share_an_id(a in (host(), port()), b in (host(), port())) {
-        if let (Ok(x), Ok(y)) = (KeyId::new(&a.0, a.1), KeyId::new(&b.0, b.1)) {
+    fn two_services_never_share_an_id(a in (any::<bool>(), host(), port()), b in (any::<bool>(), host(), port())) {
+        if let (Ok(x), Ok(y)) = (KeyId::new(a.0, &a.1, a.2), KeyId::new(b.0, &b.1, b.2)) {
             prop_assert_eq!(x == y, a == b);
         }
     }

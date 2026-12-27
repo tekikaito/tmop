@@ -91,6 +91,9 @@ pub fn endpoint(ip: &IpAddr, port: u16) -> String {
 }
 
 /// Loopback / LAN / link-local / internet, decided locally.
+/// 100.64.0.0/10 is "LAN" here, as private overlay networks use it. The assistant counts it as the internet
+/// (`ipv4_place` in `crate::assistant::address`), since an internet provider can share it between strangers
+/// and a key must not go to one in plain text. This is only a label.
 pub fn classify(ip: &IpAddr) -> &'static str {
     match ip {
         IpAddr::V4(a) => {

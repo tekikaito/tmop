@@ -20,12 +20,14 @@
 //! start (`pipe2` with `O_CLOEXEC`), so no other child of TMOP gets one. A program of the same user with
 //! the right to look into other processes can still read them, as it can read TMOP's memory.
 
+#[cfg(target_os = "linux")]
+use super::super::program;
 use super::super::provider::Secret;
 use super::{checked, raw, stored, KeyError, KeyId, KeyStore, StoreKind, Wiped, ENV_KEY};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{sync_channel, Receiver};
@@ -46,16 +48,7 @@ pub struct Store {
     pub(super) limit: Duration,
 }
 
-/// The first `secret-tool` in the folders of PATH that are written from the root. An empty or relative
-/// entry means the current folder, where anybody could have put one.
-pub(super) fn find(path: &OsStr) -> Option<PathBuf> {
-    std::env::split_paths(path)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("secret-tool"))
-        .find(|file| std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
-}
-
-/// The arguments for one action. The id begins with a letter, a digit, `_` or `[`, so never like an option.
+/// The arguments for one action. The id begins with `http`, so never like an option.
 pub(super) fn arguments(action: &str, id: &KeyId) -> Vec<String> {
     let mut all = vec![action.to_string()];
     if action == "store" {
@@ -123,7 +116,7 @@ fn read(pipe: impl Read + Send + 'static) -> Result<Receiver<Result<Wiped, KeyEr
 impl Store {
     #[cfg(target_os = "linux")]
     pub fn find() -> Self {
-        let program = std::env::var_os("PATH").and_then(|p| find(&p));
+        let program = std::env::var_os("PATH").and_then(|p| program::find(&p, "secret-tool"));
         Self { program: program.map(PathBuf::into_os_string).into_iter().collect(), limit: LIMIT }
     }
 

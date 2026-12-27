@@ -99,6 +99,30 @@ pub fn parse(args: &[String]) -> Cli {
     }
 }
 
+/// Options with which TMOP does one thing and ends, without its window.
+const COMMANDS: &[&str] = &[
+    "--mcp",
+    "--dump",
+    "--json",
+    "--json-level",
+    "--json-level=",
+    "--exit",
+    "--engine-relay",
+    "--engine-relay-stop",
+    "--volume-caches=",
+    "--set-taskmgr-replacement=",
+    "--restore-taskmgr",
+    "--clear-runasadmin",
+    "--open-taskmgr",
+];
+
+/// Whether this start is a command and opens no window: such a start does not need the assistant's key
+/// (rule 187).
+pub fn is_command(args: &[String]) -> bool {
+    let command = |a: &String| COMMANDS.iter().any(|c| if c.ends_with('=') { a.starts_with(c) } else { a == c });
+    parse(args) != Cli::Run || args.iter().any(command)
+}
+
 /// `tmop <version>`.
 pub fn version_text() -> String {
     format!("tmop {}\n", env!("CARGO_PKG_VERSION"))
@@ -279,6 +303,24 @@ mod tests {
         ] {
             assert_eq!(p(a), Cli::Run, "{a:?}");
         }
+    }
+
+    /// Every option is on one side; a new one has to be put on one here.
+    #[test]
+    fn a_command_opens_no_window() {
+        let is = |a: &[&str]| is_command(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let window = ["--page=", "--device=", "--disk-root=", "--screenshot=", "--window-size=", "--theme=", "--settings-section=", "--wait=", "--frames=", "--every=", "--shot-home=", "--popout-skin=", "--record=", "--record-seconds=", "--bench=", "--start-page=", "--start-device=", "--disk-scan=", "--docker-terminal=", "--docker-tab=", "--engine-test=", "--popout", "--maximized", "--opaque", "--record", "--manual", crate::tray::FLAG, crate::tray::FLAG_ALIAS, crate::tray::REPLACING_FLAG];
+        // Only with `--mcp`; alone they are an error.
+        let level = ["--privacy", "--privacy="];
+        for o in VALUE_OPTIONS.iter().chain(FLAG_OPTIONS) {
+            let sides = [window.contains(o), COMMANDS.contains(o), level.contains(o)];
+            assert_eq!(sides.iter().filter(|s| **s).count(), 1, "{o}");
+            assert_eq!(is(&["--maximized", &format!("{o}{}", if o.ends_with('=') { "x" } else { "" })]), COMMANDS.contains(o), "{o}");
+        }
+        for a in [&["--version"][..], &["-V"], &["--help"], &["-h"], &["--no-such-option"], &["--mcp", "--privacy", "names"], &["--dump", "--json"]] {
+            assert!(is(a), "{a:?}");
+        }
+        assert!(!is(&[]) && !is(&["--page=--dump"]));
     }
 
     #[test]

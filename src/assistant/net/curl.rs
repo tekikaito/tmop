@@ -12,6 +12,7 @@
 //! goes there, after the headers, so standard output is the body and nothing else.
 
 use super::super::provider::{NetError, Outgoing};
+use super::direct;
 use std::time::Duration;
 
 /// What comes before each value on standard error. The headers are before all of them, since they are the
@@ -45,16 +46,17 @@ fn quoted(s: &str) -> String {
 }
 
 /// The config file for a request.
-pub(super) fn config(r: &Outgoing, loopback: bool, connect: Duration, total: Duration, max: usize) -> String {
+pub(super) fn config(r: &Outgoing, connect: Duration, total: Duration, max: usize) -> String {
     let mut lines: Vec<String> = ["silent", "no-buffer", "globoff", "path-as-is"].map(String::from).to_vec();
     let mut set = |name: &str, value: &str| lines.push(format!("{name} = {}", quoted(value)));
-    set("url", &r.url);
+    set("url", r.url());
     set("proto", "=http,https");
-    set("request", r.method);
-    if loopback {
+    set("request", r.method());
+    // Also over a proxy that the environment names, whatever `NO_PROXY` says.
+    if direct(r) {
         set("noproxy", "*");
     }
-    for (name, value) in &r.headers {
+    for (name, value) in r.headers() {
         let value = value.expose();
         // A header without a value ends with a semicolon; with a colon curl would leave it out.
         set("header", &if value.is_empty() { format!("{name};") } else { format!("{name}: {value}") });
@@ -62,7 +64,7 @@ pub(super) fn config(r: &Outgoing, loopback: bool, connect: Duration, total: Dur
     // What curl adds by itself is left out, as the preview does not show it. `Expect` would also make
     // curl wait before a large body.
     for name in ["Accept", "User-Agent", "Content-Type", "Expect"] {
-        if !r.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+        if !r.headers().iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
             set("header", &format!("{name}:"));
         }
     }
@@ -74,9 +76,9 @@ pub(super) fn config(r: &Outgoing, loopback: bool, connect: Duration, total: Dur
     set("dump-header", "/dev/fd/2");
     set("write-out", &format!("%{{stderr}}\n{UPLOADED}%{{size_upload}}\n{TUNNEL}%{{http_connect}}\n{STATUS}%{{http_code}}"));
     // The last line, as curl reads standard input to its end here, before the rest of its config.
-    if !r.body.is_empty() {
+    if !r.body().is_empty() {
         set("data-binary", "@-");
-    } else if r.method == "POST" {
+    } else if r.method() == "POST" {
         set("data-binary", "");
     }
     lines.push(String::new());
@@ -136,19 +138,21 @@ pub(super) fn error(code: Option<i32>) -> NetError {
 #[cfg(unix)]
 pub(super) use run::send;
 #[cfg(all(unix, test))]
-pub(super) use run::{command, find, folder, pipe, pipe_by_name};
+pub(super) use run::{command, folder, pipe, pipe_by_name};
 
 #[cfg(unix)]
 mod run {
     use super::super::{framing, take, NetTransport, Watch};
     use super::*;
+    use crate::assistant::keystore::ENV_KEY;
+    use crate::assistant::program;
     use crate::assistant::provider::{retry_after, Incoming};
-    use std::ffi::{OsStr, OsString};
+    use std::ffi::OsString;
     use std::fs::File;
     use std::io::{self, Read, Write};
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::CommandExt;
+    #[cfg(any(not(target_os = "linux"), test))]
     use std::path::PathBuf;
     use std::process::{Child, Command, ExitStatus};
     use std::sync::mpsc::{channel, sync_channel};
@@ -160,15 +164,9 @@ mod run {
     const MAX_STDERR: u64 = 1024 * 1024;
     /// Variables with which curl or its TLS library writes the secrets or the traffic of a connection to
     /// a file. All others stay, on purpose: a company network can need its proxy (`https_proxy`,
-    /// `NO_PROXY`) and its own certificates (`CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR`).
-    const LEFT_OUT: [&str; 2] = ["SSLKEYLOGFILE", "QLOGDIR"];
-
-    /// The first `curl` in the folders of PATH that are written from the root. An empty or relative entry
-    /// means the current folder, where anybody could have put one. The same on macOS, so a curl of
-    /// Homebrew counts when its folder comes first; an app opened from the Finder has only the system's.
-    pub(in super::super) fn find(path: &OsStr) -> Option<PathBuf> {
-        std::env::split_paths(path).filter(|dir| dir.is_absolute()).map(|dir| dir.join("curl")).find(|file| std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
-    }
+    /// `NO_PROXY`) and its own certificates (`CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR`). And the
+    /// variable with a key, which TMOP takes out of its own environment at its start already.
+    const LEFT_OUT: [&str; 3] = ["SSLKEYLOGFILE", "QLOGDIR", ENV_KEY];
 
     /// The program with its environment, without its arguments.
     pub(in super::super) fn command(net: &NetTransport) -> Option<Command> {
@@ -178,7 +176,9 @@ mod run {
         let program: Option<Vec<OsString>> = None;
         let program = match program {
             Some(p) => p,
-            None => vec![find(&std::env::var_os("PATH")?)?.into_os_string()],
+            // On macOS a curl of Homebrew counts when its folder comes first; an app opened from the Finder has
+            // only the system's.
+            None => vec![program::find(&std::env::var_os("PATH")?, "curl")?.into_os_string()],
         };
         let (first, rest) = program.split_first()?;
         let mut command = Command::new(first);
@@ -306,7 +306,7 @@ mod run {
         thread::Builder::new().name("assistant-curl".into()).spawn(work).map(drop).map_err(|_| NetError::NoCurl)
     }
 
-    pub(in super::super) fn send(net: &NetTransport, r: &Outgoing, loopback: bool, watch: &Watch) -> Result<Incoming, NetError> {
+    pub(in super::super) fn send(net: &NetTransport, r: &Outgoing, watch: &Watch) -> Result<Incoming, NetError> {
         let mut command = command(net).ok_or(NetError::NoCurl)?;
         // Four pipes: the config with the key, the body, the answer, the status. None is left to `Stdio::piped`,
         // which on macOS has the gap that `pipe` closes.
@@ -331,7 +331,7 @@ mod run {
                 Ok(())
             });
         }
-        let config = config(r, loopback, net.connect, net.total, net.max_bytes);
+        let config = config(r, net.connect, net.total, net.max_bytes);
 
         // In a thread, since a start can take as long as another program runs: `std` waits there for the end of a
         // pipe of its own, and on macOS that one can get into a program started at the same moment. When
@@ -351,7 +351,7 @@ mod run {
         })?;
         let mut run = watch.next(&started)?.and_then(Result::ok).ok_or(NetError::NoCurl)?;
 
-        let body = r.body.clone();
+        let body = r.body().to_vec();
         start(move || {
             let sent = writer.write_all(config.as_bytes());
             drop(writer);
@@ -396,7 +396,7 @@ mod run {
         framing(&header("Transfer-Encoding")?, &header("Content-Length")?)?;
         // A server may refuse a request before it has read all of it. Any other answer to a part of the
         // body is an answer to a question nobody asked.
-        if said.status < 400 && said.uploaded != Some(r.body.len() as u64) {
+        if said.status < 400 && said.uploaded != Some(r.body().len() as u64) {
             // With nothing sent curl did not get the body; else the server did not wait for all of it.
             return Err(if said.uploaded.is_some_and(|n| n > 0) { NetError::Interrupted } else { NetError::NoCurl });
         }

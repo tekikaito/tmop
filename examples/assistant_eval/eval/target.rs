@@ -53,7 +53,7 @@ impl Target {
 
 /// The one place that makes an [`Endpoint`]. It never has a key.
 fn endpoint(address: &Address, model: &str) -> Result<Endpoint, BadEndpoint> {
-    Endpoint::new(address.as_str(), model, None, Capabilities::default())
+    Endpoint::new(address, model, None, Capabilities::default())
 }
 
 #[derive(Clone, Debug)]

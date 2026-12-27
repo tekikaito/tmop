@@ -429,9 +429,9 @@ fn a_whole_run_is_counted() {
     let sent = net.sent.lock().unwrap();
     assert_eq!(sent.len(), 6);
     for r in sent.iter() {
-        assert_eq!((r.method, r.url.as_str()), ("POST", "http://127.0.0.1:11434/v1/chat/completions"));
-        assert!(!r.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("authorization") || n.contains("key")));
-        let body: Value = serde_json::from_slice(&r.body).unwrap();
+        assert_eq!((r.method(), r.url()), ("POST", "http://127.0.0.1:11434/v1/chat/completions"));
+        assert!(!r.headers().iter().any(|(n, _)| n.eq_ignore_ascii_case("authorization") || n.contains("key")));
+        let body: Value = serde_json::from_slice(r.body()).unwrap();
         assert_eq!((&body["reasoning_effort"], &body["temperature"], &body["response_format"]["type"], &body["model"]), (&json!("none"), &json!(0.0), &json!("json_schema"), &json!("made-up:4b")));
     }
 
