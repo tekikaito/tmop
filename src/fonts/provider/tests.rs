@@ -282,6 +282,7 @@ fn a_slow_disk_does_not_hold_a_frame() {
     assert!(b.fonts.0.state().running && b.log.reads().is_empty());
     open.send(()).unwrap();
     b.settle();
+    assert_eq!(b.log.wakes.load(SeqCst), 1, "one start for the font, not one for each character");
     b.frame("中文");
     assert_eq!((b.shown_in('中'), b.shown_in('文'), b.log.reads().len()), (families().len(), families().len(), 1));
 }
