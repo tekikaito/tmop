@@ -328,6 +328,7 @@ fn a_face_in_a_collection_and_the_limit_of_a_file() {
     b.show("中");
     assert_eq!((b.shown_in('中'), b.loaded().len()), (0, 0));
     assert_eq!(b.fonts.0.system.read(&path), None);
+    assert!(b.fonts.0.system.candidates().is_empty());
 }
 
 /// Rule 222: the limits of the program itself. Nothing is read here.
@@ -423,6 +424,9 @@ fn reads_font_files_up_to_the_limit() {
     assert_eq!(read_file(path, size).map(|b| b == bytes), Some(true));
     assert_eq!(read_file(path, size - 1), None);
     assert_eq!(read_file(&dir.join("missing.ttf"), size), None);
+    // The ranges are counted over all files. These two characters are two ranges.
+    std::fs::write(dir.join("c.ttf"), &bytes).unwrap();
+    assert_eq!([4, 3, 2, 1].map(|left| scan(&dirs, size, left).len()), [2, 1, 1, 0]);
     let read = |len, max| read_whole(&bytes[..], len, max).map(|b| b.len() as u64);
     assert_eq!((read(size, size), read(10, size), read(10, size - 1), read(u64::MAX, size)), (Some(size), Some(size), None, None));
 }
