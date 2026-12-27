@@ -63,6 +63,8 @@ struct Fake {
 struct Log {
     scans: AtomicUsize,
     wakes: AtomicUsize,
+    /// Files asked for, also those that wait at the gate.
+    opened: AtomicUsize,
     reads: Mutex<Vec<String>>,
 }
 
@@ -84,6 +86,7 @@ impl System for Fake {
     }
 
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
+        self.log.opened.fetch_add(1, SeqCst);
         if let Some(gate) = &self.gate {
             gate.lock().unwrap().recv_timeout(Duration::from_secs(60)).unwrap();
         }
@@ -135,9 +138,13 @@ impl Bench {
     }
 
     fn settle(&self) {
+        self.until(|| !self.fonts.0.state().running);
+    }
+
+    fn until(&self, done: impl Fn() -> bool) {
         let end = Instant::now() + Duration::from_secs(60);
-        while self.fonts.0.state().running {
-            assert!(Instant::now() < end, "the search does not end");
+        while !done() {
+            assert!(Instant::now() < end, "the search does not get on");
             std::thread::sleep(Duration::from_millis(2));
         }
     }
@@ -276,9 +283,11 @@ fn tries_and_memory_are_limited() {
 fn a_slow_disk_does_not_hold_a_frame() {
     let (open, gate) = mpsc::channel();
     let b = Bench::with(vec![("Slow", "中文", font("中文"))], Some(Mutex::new(gate)), 1 << 30);
-    for text in ["中", "中文", "文ไ"] {
-        b.frame(text);
-    }
+    b.frame("中");
+    // The others are asked for while the file is read.
+    b.until(|| b.log.opened.load(SeqCst) == 1);
+    b.frame("中文");
+    b.frame("文ไ");
     assert!(b.fonts.0.state().running && b.log.reads().is_empty());
     open.send(()).unwrap();
     b.settle();
