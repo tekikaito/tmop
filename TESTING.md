@@ -39,6 +39,9 @@
   | launchd | `TMOP_TEST_REQUIRE_LAUNCHD` | macOS |
   | windows-service | `TMOP_TEST_REQUIRE_WINDOWS_SERVICE` | Windows x86_64 |
   | restart-manager | `TMOP_TEST_REQUIRE_RESTART_MANAGER` | Windows x86_64 |
+  | curl (the program, for `src/assistant/net/`; Linux and macOS) | `TMOP_TEST_REQUIRE_CURL` | Linux x86_64 (Test), Linux aarch64, macOS |
+  | openssl (the program, 1.1.1 or later, for a TLS server; on Windows the one of Git) | `TMOP_TEST_REQUIRE_OPENSSL` | Linux x86_64 (Test), Linux aarch64, macOS, Windows x86_64 |
+  | ipv6 (`::1` can be listened on) | `TMOP_TEST_REQUIRE_IPV6` | nowhere; a skip shows in the log |
   | identity (a readable user and computer name) | `TMOP_TEST_REQUIRE_IDENTITY` | nowhere; a skip shows in the log |
 
   The Docker suites skip on Windows and macOS: the Windows runner's engine runs Windows
@@ -1080,9 +1083,9 @@ cargo test --locked --test mcp
 
 ## Assistant (#342)
 
-`src/assistant/` is the pure part of an assistant inside TMOP: the request to a model, the reading of its
-response and the check of its answer. Nothing in the window or on the command line reaches it yet, and nothing
-in it can send: the network is the trait `Transport`, which only the tests implement. `ScriptedTransport` in
+`src/assistant/` is the base of an assistant inside TMOP: the request to a model, the reading of its
+response, the check of its answer and, in `src/assistant/net/`, the network. Nothing in the window or on the
+command line reaches it yet. The network is behind the trait `Transport`. For the pure part `ScriptedTransport` in
 `src/assistant/tests.rs` gives queued responses and records every request, so no test uses the network. The
 rules are written out at the top of `src/assistant/mod.rs`.
 
@@ -1175,6 +1178,54 @@ The properties in `src/assistant/props.rs` check rules 120 to 132 with generated
 ```sh
 cargo test --locked --lib -- assistant::
 ```
+
+### The network (`src/assistant/net/`)
+
+Windows uses WinHTTP, Linux and macOS the program `curl`. Each test starts its own server on `127.0.0.1`
+(one on `::1`) with a port the system chooses and an answer written by hand; no test sends anything elsewhere.
+The same tests run on every system against that system's code. What decides them is an event at the
+server or the kind of error, not a measured time.
+
+- **Rule 140, a request goes out as it is.** Method, address, headers and body arrive unchanged (all byte
+  values, up to 256 KB and once 1.2 MB). Only `Host`, `Content-Length` and WinHTTP's `Connection` are added. The
+  adapter sets `User-Agent: TMOP/<version>`, and a test compares the headers of the preview with those that arrive.
+- **Rule 141, one request, one server.** No redirect is followed (301, 302, 303, 307, 308: a second server is not
+  even connected to), no demand for a sign-in answered, no cookie kept.
+- **Rule 142, a request to this PC uses no proxy.** `127.0.0.0/8`, `::1` and `localhost`. Every other way to write
+  this PC that is known here is refused: `127.1`, `0x7f000001`, `0.0.0.0`, `::`, `localhost.`, `a.localhost`, a percent
+  sign in the host. On Windows a test checks what the session is opened with, not its effect, as it cannot change
+  the proxy settings; on Linux and macOS a test gives curl a proxy of its own.
+- **Rule 143, the key is only in the request.** Not in an error, and not on a command line or in an
+  environment: on Linux a test reads `/proc` while curl runs and the server holds back its answer. On macOS this
+  rests on the fixed command line `curl -q -K /dev/fd/N`.
+- **Rule 144, a cancel ends a request at any point:** before the start, while waiting, in the middle of an
+  answer, and while bytes come without a pause. The server sees the connection close.
+- **Rule 145, the total time always holds**, also with a byte every 20 ms. The limit for the connection ends a
+  TLS greeting nobody answers, and does not end a slow answer. On Windows the limits are also read back from WinHTTP.
+- **Rule 146, at most 2 MB:** exactly the limit is an answer, one byte more and an endless body are the error.
+- **Rule 147, a whole answer or a fixed error.** Any status with its body is an answer. A connection that closes
+  before the announced length or the last chunk is an error, never a shorter body, and so is a length that is no
+  number. In chunks the length does not count.
+- **Rule 148, what cannot be written as it is goes nowhere:** line breaks, a name or `#` in the address, `..` in
+  its path, a port that is not 1 to 65535 in digits, a method other than `GET` and `POST`. The server sees no byte.
+- **Rule 149, curl is under control.** The config file is read back by the rules of curl's own parser. It goes
+  through a pipe of its own and the body through standard input: a curl that cannot open `/dev/fd/N` then has no
+  address and sends nothing (tested with a number that is not open). An answer below 400 counts only when curl says
+  it sent the whole body. Only a `curl` in a whole path of PATH is started. `SSLKEYLOGFILE` and `QLOGDIR` are taken
+  out of its environment, since with them it can write the secrets of a connection to a file. The variables for a
+  proxy and for certificates (`https_proxy`, `NO_PROXY`, `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR`) stay on
+  purpose, as company networks need them. No `.curlrc` counts. A curl that is missing or older than 7.63 is an error
+  of its own (tested with scripts in its place), and one that is ended early is killed with all it started, and
+  reaped.
+- **Rule 150, only a right certificate gets the request.** `openssl s_server` on `127.0.0.1`, with certificates made
+  for the test: a right one gets the request and its answer comes back, also when the server asks for a certificate
+  of the client. One of an unknown authority, for another host or expired is "no connection", and the server decrypts
+  no byte of the request. No certificate store is touched: curl gets the test's authority through
+  `CURL_CA_BUNDLE`. On Windows the last two and the right one run with "unknown authority" ignored, a switch that
+  exists only in tests, so a full trust chain is not tested there. That no such flag is set otherwise is read
+  back from WinHTTP.
+- **Rule 151, `Retry-After` is read as seconds or not at all.** curl can give a header since 7.84; before, there is
+  none. A header with TMOP's own marks in it cannot change the status.
 
 ## Measuring coverage
 

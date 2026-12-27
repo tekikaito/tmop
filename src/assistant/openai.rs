@@ -114,7 +114,7 @@ impl Adapter for OpenAiChat {
 }
 
 fn headers(cfg: &Endpoint, body: bool) -> Vec<(&'static str, HeaderValue)> {
-    let mut h = vec![("Accept", HeaderValue::Plain("application/json"))];
+    let mut h = vec![("Accept", HeaderValue::Plain("application/json")), ("User-Agent", HeaderValue::Plain(USER_AGENT))];
     if body {
         h.push(("Content-Type", HeaderValue::Plain("application/json")));
     }
