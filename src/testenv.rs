@@ -51,6 +51,10 @@ pub const RESTART_MANAGER: Group = Group { name: "restart-manager", require: "TM
 /// A user name and a computer name that can be read (`tests/mcp.rs`).
 pub const IDENTITY: Group = Group { name: "identity", require: "TMOP_TEST_REQUIRE_IDENTITY" };
 
+/// A store for secrets this user can write to, and `TMOP_TEST_REAL_KEYSTORE=1`, which allows a test to
+/// (`src/assistant/keystore/`).
+pub const KEYSTORE: Group = Group { name: "keystore", require: "TMOP_TEST_REQUIRE_KEYSTORE" };
+
 /// The name of the running test: libtest names each test's thread after it.
 fn test_name() -> String {
     std::thread::current().name().unwrap_or("?").to_string()

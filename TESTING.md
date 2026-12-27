@@ -39,6 +39,7 @@
   | launchd | `TMOP_TEST_REQUIRE_LAUNCHD` | macOS |
   | windows-service | `TMOP_TEST_REQUIRE_WINDOWS_SERVICE` | Windows x86_64 |
   | restart-manager | `TMOP_TEST_REQUIRE_RESTART_MANAGER` | Windows x86_64 |
+  | keystore (a store for secrets, and `TMOP_TEST_REAL_KEYSTORE=1`; see [The store for the key](#the-store-for-the-key-srcassistantkeystore)) | `TMOP_TEST_REQUIRE_KEYSTORE` | Windows x86_64, Linux x86_64 (Key store step) |
   | identity (a readable user and computer name) | `TMOP_TEST_REQUIRE_IDENTITY` | nowhere; a skip shows in the log |
 
   The Docker suites skip on Windows and macOS: the Windows runner's engine runs Windows
@@ -179,7 +180,8 @@ be started by hand (Actions, Nightly properties, Run workflow) with a seed and a
   `props` modules: `metrics::props`, `metrics::reading::props`, `metrics::windecode::props`,
   `process::windecode::props`, `docker::props`, `ui::ground::props`, `ui::graph_map::props`, `ui::health::props`,
   `ui::processes::props`, `metrics::nvml::props`, `metrics::pawnio::props`,
-  `pro::power::windecode::props`, `pro::drivers::windecode::props`, `assistant::props`) plus the six property tests
+  `pro::power::windecode::props`, `pro::drivers::windecode::props`, `assistant::props`,
+  `assistant::keystore::props`) plus the six property tests
   that sit in the `tests` module of `alerts.rs`, `docker/backend.rs`, `pro/recorder.rs` and
   `ui/mod.rs` (listed by name in the script). Put a new property test in a module named `props`
   and it is picked up; the script warns when a file with a `proptest!` block is not known to it.
@@ -1097,8 +1099,8 @@ cargo test --locked --test mcp
 
 ## Assistant (#342)
 
-`src/assistant/` is the pure part of an assistant inside TMOP: the request to a model, the reading of its
-response and the check of its answer. Nothing in the window or on the command line reaches it yet, and nothing
+`src/assistant/` is the base of an assistant inside TMOP: the request to a model, the reading of its
+response, the check of its answer and, in `src/assistant/keystore/`, the store for the key. Nothing in the window or on the command line reaches it yet, and nothing
 in it can send: the network is the trait `Transport`, which only the tests implement. `ScriptedTransport` in
 `src/assistant/tests.rs` gives queued responses and records every request, so no test uses the network. The
 rules are written out at the top of `src/assistant/mod.rs`.
@@ -1191,6 +1193,43 @@ The properties in `src/assistant/props.rs` check rules 120 to 132 with generated
 
 ```sh
 cargo test --locked --lib -- assistant::
+```
+
+### The store for the key (`src/assistant/keystore/`)
+
+Windows uses the Credential Manager, macOS the Keychain, Linux the Secret Service through the program
+`secret-tool`. What the raw codes and outputs of all three mean is decided by pure functions (`raw.rs`), which
+are tested on every system with made-up values.
+
+- **Rule 170, the key stays in its place:** the system's store, memory, or the environment. No type, error or
+  failed call shows a part of it in `{}` or `{:?}`. A test runs every call in a process of its own and reads what
+  it printed, and another checks that the code of the module calls nothing that writes a log or a file.
+- **Rule 171, one address, one key.** The id is `host:port`, with the host in lower case and an IP address in its
+  one usual form. Anything else is refused and never changed into something that fits.
+- **Rule 172, TMOP says where the key is, and it is true.** `TMOP_ASSISTANT_KEY` wins, then the system's store if
+  it works, then memory until TMOP closes. This is chosen once; a store that fails later is an error.
+- **Rule 173, the environment is read only.** Its key is not copied into a store and cannot be changed or
+  removed from TMOP. One that cannot be a key is an error, and the stored key is not used in its place.
+- **Rule 174, "no key" is not an error, and an error is not "no key".** Errors are fixed words, at most with the
+  number the system gave.
+- **Rule 175, `secret-tool` is under control.** Only one in a whole path of PATH is started. The key goes through
+  standard input, never on the command line or in the environment, and without a line break, which would become part
+  of it. The program is ended after a time limit. It answers in the same way for a missing and for a locked key, so a
+  second question tells them apart, and a key counts as removed only when it is gone. The tests use a shell script
+  that behaves as the source of `secret-tool` says (the findings are at the top of `linux.rs`).
+- **Rule 176, copies are overwritten** before they are freed: every `Secret`, and the buffers it was read into.
+  Copies inside the libraries of the system are not covered.
+- **Rule 177, tests keep away from the real store.** One test writes to it, with a made-up key under a
+  random name ending in `.invalid`, and removes that entry also when it fails. It runs only with
+  `TMOP_TEST_REAL_KEYSTORE=1`, which CI sets. On Linux CI it runs twice: without a Secret Service, where it checks
+  that the key is then kept in memory, and with a GNOME Keyring started for it, which it also locks
+  (`TMOP_TEST_LOCK_KEYSTORE=1`; do not set this on your own desktop). On macOS it tells the Keychain not to show a
+  dialog, and skips with the reason if that is needed.
+
+The properties in `src/assistant/keystore/props.rs` check rules 171 and 174 with generated hosts, bytes and codes.
+
+```sh
+cargo test --locked --lib -- assistant::keystore
 ```
 
 ## Measuring coverage

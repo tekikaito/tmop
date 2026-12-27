@@ -67,6 +67,8 @@ features = [
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
     "Win32_Security",
+    # CredReadW, CredWriteW, CredDeleteW: the key of a model service (src/assistant/keystore, #342).
+    "Win32_Security_Credentials",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",

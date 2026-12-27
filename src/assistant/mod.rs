@@ -1,5 +1,6 @@
-//! The assistant inside TMOP (#342), first part: pure code only. It builds the request to a model
-//! the person chose, reads the answer, and checks the answer before anything of it may be shown.
+//! The assistant inside TMOP (#342), first part: pure code, and the store for the key. It builds the
+//! request to a model the person chose, reads the answer, and checks the answer before anything of it
+//! may be shown.
 //!
 //! Nothing here is reachable from the window or the command line yet, and nothing here can send: the
 //! network is behind the trait [`provider::Transport`], which only the tests implement.
@@ -10,6 +11,7 @@
 //! - [`request`]: the request for one of the two tasks, from the results of [`crate::tools`].
 //! - [`answer`]: what of an answer may be shown.
 //! - [`amount`]: whether a text holds a number with a unit.
+//! - [`keystore`]: where the key is kept, with rules 170 to 177.
 //! - [`data`]: data as one line of JSON that no text in it can break out of.
 //!
 //! The rules (continuing the numbered list in TESTING.md):
@@ -75,6 +77,7 @@
 pub mod amount;
 pub mod answer;
 pub mod data;
+pub mod keystore;
 pub mod openai;
 pub mod provider;
 pub mod request;
