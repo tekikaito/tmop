@@ -74,6 +74,7 @@ struct Clicked<'a> {
     selected: &'a mut Option<(u32, i64)>,
     sort: &'a mut (Column, bool),
     filter: &'a mut String,
+    jump: &'a mut Option<(u32, i64)>,
     summary: &'a mut SummaryState,
 }
 
@@ -94,7 +95,8 @@ enum Then<'a> {
 ///   An `id` that is gone is kept; the page then shows the first one.
 /// - `Processes`: Processes, as it was left. `Findings`: Findings.
 /// - `Select(pid, created)`: Processes with that process selected, also when it has exited since
-///   or has no known start time (0), and the search emptied ([`super::show_process`]).
+///   or has no known start time (0), the search emptied and the row to be brought into view
+///   ([`super::show_process`]).
 /// - `Sort(column)`: Processes sorted by `column`, largest first.
 /// - `See(name)`: Processes searching for `name`.
 /// - `ToggleExplain`: opens or closes "What is my PC doing?".
@@ -122,7 +124,7 @@ fn click<'a>(go: Go, s: Clicked<'_>, rows: &'a [ProcessRow], now: Instant) -> Op
         }
         Go::DisksSeparated(on) => return Some(Then::DisksSeparated(on)),
         Go::Processes => *s.page = Page::Processes,
-        Go::Select(pid, created) => super::show_process((pid, created), s.selected, s.page, s.filter),
+        Go::Select(pid, created) => super::show_process((pid, created), s.selected, s.page, s.filter, s.jump),
         Go::Sort(col) => {
             *s.sort = (col, true);
             *s.page = Page::Processes;
@@ -211,7 +213,7 @@ impl App {
     /// Applies the click the page recorded ([`click`], which says what each one does).
     fn go(&mut self, go: Option<Go>, fd: &FrameData<'_>, now: Instant) {
         let Some(go) = go else { return };
-        let state = Clicked { page: &mut self.page, device: &mut self.device, perf: &mut self.perf, selected: &mut self.selected, sort: &mut self.sort, filter: &mut self.filter, summary: &mut self.summary };
+        let state = Clicked { page: &mut self.page, device: &mut self.device, perf: &mut self.perf, selected: &mut self.selected, sort: &mut self.sort, filter: &mut self.filter, jump: &mut self.proc.jump, summary: &mut self.summary };
         match click(go, state, fd.rows, now) {
             Some(Then::GpuMenu(m)) => self.apply_gpu_menu(m),
             Some(Then::DisksSeparated(on)) => self.apply_disk_menu(on),
@@ -2457,6 +2459,7 @@ mod tests {
         selected: Option<(u32, i64)>,
         sort: (Column, bool),
         filter: String,
+        jump: Option<(u32, i64)>,
         explain: bool,
         dismissed_until: Option<Instant>,
     }
@@ -2475,6 +2478,7 @@ mod tests {
             selected: Some((900, 77)),
             sort: (Column::Name, false),
             filter: "old search".into(),
+            jump: Some((901, 78)),
             explain: true,
             dismissed_until: Some(now + Duration::from_secs(5)),
         }
@@ -2494,6 +2498,7 @@ mod tests {
             selected: None,
             sort: (Column::Cpu, true),
             filter: String::new(),
+            jump: None,
             explain: false,
             dismissed_until: None,
         }
@@ -2516,7 +2521,7 @@ mod tests {
         (perf.core_view, perf.gpu_selected, perf.disk_selected) = (a.core_view, a.gpu.clone(), a.disk.clone());
         (perf.gpu_activity, perf.thermal_peak) = (a.gpu_activity, a.thermal_peak.clone());
         let mut summary = SummaryState { explain: a.explain, dismissed_until: a.dismissed_until, ..Default::default() };
-        let state = Clicked { page: &mut a.page, device: &mut a.device, perf: &mut perf, selected: &mut a.selected, sort: &mut a.sort, filter: &mut a.filter, summary: &mut summary };
+        let state = Clicked { page: &mut a.page, device: &mut a.device, perf: &mut perf, selected: &mut a.selected, sort: &mut a.sort, filter: &mut a.filter, jump: &mut a.jump, summary: &mut summary };
         let then = click(go, state, rows, now);
         a.core_view = perf.core_view;
         a.gpu = perf.gpu_selected.clone();
@@ -2561,8 +2566,8 @@ mod tests {
     #[test]
     fn a_click_that_opens_processes() {
         // No row list is needed: an exited process, and one without a start time, are selected too.
-        changes(|| Go::Select(42, 1234), |s| State { page: Page::Processes, selected: Some((42, 1234)), filter: String::new(), ..s });
-        changes(|| Go::Select(4, 0), |s| State { page: Page::Processes, selected: Some((4, 0)), filter: String::new(), ..s });
+        changes(|| Go::Select(42, 1234), |s| State { page: Page::Processes, selected: Some((42, 1234)), filter: String::new(), jump: Some((42, 1234)), ..s });
+        changes(|| Go::Select(4, 0), |s| State { page: Page::Processes, selected: Some((4, 0)), filter: String::new(), jump: Some((4, 0)), ..s });
         for col in [Column::Cpu, Column::Memory, Column::Disk, Column::Gpu] {
             changes(|| Go::Sort(col), |s| State { page: Page::Processes, sort: (col, true), ..s });
         }

@@ -296,7 +296,7 @@ impl App {
             match row {
                 Some(row) if end => self.request(Action::EndTask, row),
                 Some(row) => {
-                    super::show_process((row.pid, row.create_time), &mut self.selected, &mut self.page, &mut self.filter);
+                    super::show_process((row.pid, row.create_time), &mut self.selected, &mut self.page, &mut self.filter, &mut self.proc.jump);
                     self.file_in_use.close();
                 }
                 None => self.status = "That process has already ended.".into(),
