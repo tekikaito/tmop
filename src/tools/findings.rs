@@ -268,8 +268,13 @@ fn known(id: &Identity) -> Known {
 
 /// Whether the source has only the present, not a past: what it saw has the time of the read.
 fn is_now_only(s: &SourceStatus) -> bool {
+    of_now(s.source.id)
+}
+
+/// Whether the source with this id gives [`Findings::as_it_is_now`], and not what was recorded.
+pub(crate) fn of_now(id: &str) -> bool {
     use crate::findings::{devices, drives};
-    [devices::SOURCE, drives::SOURCE].contains(&s.source)
+    [devices::SOURCE, drives::SOURCE].iter().any(|s| s.id == id)
 }
 
 /// Whether the range is meant to reach up to now ([`UP_TO_NOW`]).
