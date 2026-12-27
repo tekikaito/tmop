@@ -194,7 +194,7 @@ mod tests {
     }
 
     fn id() -> KeyId {
-        KeyId::new("a.example", 443).unwrap()
+        KeyId::new(true, "a.example", 443).unwrap()
     }
 
     fn calls(store: Store<Fake>) -> Vec<String> {
@@ -206,7 +206,7 @@ mod tests {
         for (blob, want) in [(&b"made-up"[..], Ok(Some(Secret::new("made-up")))), (b"two words", Err(KeyError::Unreadable)), (b"", Err(KeyError::Unreadable))] {
             let store = fake(Ok(blob));
             assert_eq!(store.get(&id()), want);
-            assert_eq!(calls(store), ["read TMOP/assistant/a.example:443$".to_string(), format!("free {} bytes, 0 not overwritten", blob.len())]);
+            assert_eq!(calls(store), ["read TMOP/assistant/https://a.example:443$".to_string(), format!("free {} bytes, 0 not overwritten", blob.len())]);
         }
     }
 
@@ -215,7 +215,7 @@ mod tests {
         let mut store = fake(Ok(b"made-up"));
         store.0.null = true;
         assert_eq!(store.get(&id()), Err(KeyError::Failed(0)));
-        assert_eq!(calls(store), ["read TMOP/assistant/a.example:443$"], "null is not freed");
+        assert_eq!(calls(store), ["read TMOP/assistant/https://a.example:443$"], "null is not freed");
     }
 
     #[test]
@@ -223,7 +223,7 @@ mod tests {
         let store = fake(Ok(b""));
         store.set(&id(), &Secret::new("made-up")).unwrap();
         // Generic (1), local machine (2).
-        assert_eq!(calls(store), ["write TMOP/assistant/a.example:443 1 2 7"]);
+        assert_eq!(calls(store), ["write TMOP/assistant/https://a.example:443 1 2 7"]);
     }
 
     #[test]
@@ -246,7 +246,7 @@ mod tests {
         let store = fake(Err(NOT_FOUND));
         assert_eq!((store.get(&id()), store.remove(&id())), (Ok(None), Ok(())));
         assert_eq!(store.set(&id(), &Secret::new("made-up")), Err(KeyError::Failed(1168)), "nothing was kept");
-        assert_eq!(calls(store)[1], "delete TMOP/assistant/a.example:443$");
+        assert_eq!(calls(store)[1], "delete TMOP/assistant/https://a.example:443$");
         assert_eq!(fake(Ok(b"")).remove(&id()), Ok(()));
     }
 

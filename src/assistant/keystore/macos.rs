@@ -287,7 +287,7 @@ mod tests {
         let second = Second::new(&dir);
         never_ask();
         // Dropped before `second`, so while both keychains are in the list.
-        let entry = Entry(KeyId::new(&format!("tmop-test-second-{}.invalid", std::process::id()), 1).unwrap());
+        let entry = Entry(KeyId::new(true, &format!("tmop-test-second-{}.invalid", std::process::id()), 1).unwrap());
         let id = &entry.0;
         let read = || Store.get(id).unwrap().map(|k| k.expose().to_string());
         second.add(id);

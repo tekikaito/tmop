@@ -1,5 +1,6 @@
 //! Where the key of a model service is kept (#342): the system's own store for secrets, or only the
-//! memory of this TMOP, or an environment variable. Nothing in TMOP uses this yet.
+//! memory of this TMOP, or an environment variable. Only [`super::connect`] asks for a key, and nothing in the
+//! window or on the command line reaches that yet.
 //!
 //! - `windows`: the Credential Manager (`CredReadW`, `CredWriteW`, `CredDeleteW`).
 //! - `macos`: the default keychain (`SecItemCopyMatching` and its family).
@@ -10,8 +11,10 @@
 //!
 //! - **Rule 170, the key stays in its place.** It is in the store, in memory or in the environment, and
 //!   nowhere else: no message, `Debug` text or error has it, and this module writes no file and no log.
-//! - **Rule 171, one address, one key.** A [`KeyId`] is the host and the port. Both must be written in
-//!   one exact way; anything else is refused and never changed into something that fits.
+//! - **Rule 171, one address, one key.** A [`KeyId`] is the scheme, the host and the port of a checked
+//!   address ([`KeyId::for_address`]). The host must be written in one exact way; anything else is refused and
+//!   never changed into something that fits. The scheme counts, so a key that was stored for https is never
+//!   found for the same host and port over plain http.
 //! - **Rule 172, what [`KeyStore::kind`] says is true.** The environment variable wins, then the system's
 //!   store. Memory is used only when TMOP cannot reach a store now ([`KeyError::NoStore`]). A store that is
 //!   locked, slow or failing stays the one in use and its calls give the error ([`decide`]). On Linux a
@@ -19,9 +22,11 @@
 //!   one while [`StoreKind::UntilClosed`] is in use. The choice is made once, in [`open`].
 //! - **Rule 173, the environment is read only.** [`ENV_KEY`] wins over a stored key, is never copied into a
 //!   store, and `set` and `remove` answer [`KeyError::FromEnvironment`]. One that cannot be a key is
-//!   an error, not a reason to use the stored key. **Open until the next part of #342:** every program TMOP
-//!   starts inherits the variable (*Run new task*, docker, ssh, the file manager and `xdg-open` or `open`,
-//!   curl for updates, wsl.exe). Only `secret-tool` is started without it.
+//!   an error, not a reason to use the stored key.
+//! - **Rule 187, the variable is read once and does not stay.** The first thing `main` does is
+//!   [`take_environment`]: the variable goes out of the environment before there is a thread or a child
+//!   process, so no program TMOP starts inherits it. The key is then only in this module. The one program that
+//!   still gets it is the new TMOP after an update ([`hand_on`]). The command-line modes do not keep it.
 //! - **Rule 174, "no key" is not an error, and an error is not "no key".** Errors are fixed words, at
 //!   most with the number the system gave.
 //! - **Rule 175, `secret-tool` is under control.** It is started only from a whole path of PATH, gets
@@ -31,7 +36,8 @@
 //! - **Rule 176, TMOP overwrites the copies it owns.** These are each [`Secret`] with its spare room, the
 //!   output of `secret-tool`, what `CredReadW` gave, and the `CFData` made for the Keychain. Not
 //!   overwritten: the `CFData` the Keychain gives (it must not be written to), copies inside the system's
-//!   libraries and in the process environment, what a text left behind when it grew before it became a
+//!   libraries and in the memory where the process environment was (on Linux `/proc/<pid>/environ` still
+//!   shows that), the key from the environment, which is kept until TMOP ends, what a text left behind when it grew before it became a
 //!   `Secret`, and the header text made by [`super::provider::HeaderValue::expose`].
 //! - **Rule 177, tests keep away from the real store** unless `TMOP_TEST_REAL_KEYSTORE=1` is set.
 //!
@@ -40,12 +46,14 @@
 //! at most one minute, `get` and [`open`] two, and `remove` three. On Windows and macOS there is no limit
 //! from TMOP: a dialog of the Keychain waits as long as the person does.
 
+use super::address::Address;
 use super::provider::{wipe, Secret};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::process::Command;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 #[cfg(any(target_os = "linux", all(unix, test)))]
 mod linux;
@@ -69,25 +77,31 @@ pub const ENV_KEY: &str = "TMOP_ASSISTANT_KEY";
 pub const MAX_KEY_BYTES: usize = 2560;
 /// The longest name of a computer in DNS.
 const MAX_HOST: usize = 253;
-/// The longest [`KeyId`]: a host, a colon and a port.
-pub const MAX_ID: usize = MAX_HOST + 6;
+/// The longest [`KeyId`]: `https://`, a host, a colon and a port.
+pub const MAX_ID: usize = 8 + MAX_HOST + 6;
 
-/// Which key: the host and the port of a model's address, "api.example.com:443" (rule 171).
+/// Which key: the scheme, the host and the port of a model's address, "https://api.example.com:443" (rule 171).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct KeyId(String);
 
 impl KeyId {
+    /// The id for the key of this address. The path does not count: it is the same computer and program.
+    pub fn for_address(address: &Address) -> Result<KeyId, KeyError> {
+        KeyId::new(address.is_https(), address.host(), address.port())
+    }
+
     /// `host` as it is in an address, in lower case: a name, an IPv4 address, or an IPv6 address in
     /// brackets. An IP address must be in its shortest usual form, since `127.1` and `[0::1]` would be
-    /// second names for one computer. The port is always given, also when it is the usual one.
-    pub fn new(host: &str, port: u16) -> Result<KeyId, KeyError> {
+    /// second names for one computer. The port is always given, also when it is the usual one. An
+    /// [`Address`] is written so already; this looks once more, as the text becomes a name in the store.
+    fn new(https: bool, host: &str, port: u16) -> Result<KeyId, KeyError> {
         let six = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
         let good = match six {
             Some(ip) => ip.parse::<Ipv6Addr>().is_ok_and(|a| a.to_string() == ip),
             None => name_or_ipv4(host),
         };
         if good && port != 0 {
-            Ok(KeyId(format!("{host}:{port}")))
+            Ok(KeyId(format!("{}://{host}:{port}", if https { "https" } else { "http" })))
         } else {
             Err(KeyError::BadAddress)
         }
@@ -200,8 +214,35 @@ pub trait KeyStore: Send + Sync {
 ///
 /// With [`ENV_KEY`] set, `get` gives that key for any id. It belongs to the address that is configured,
 /// so ask only with the id of that one.
+///
+/// The variable itself is not looked at here: [`take_environment`] has taken it.
 pub fn open() -> Box<dyn KeyStore> {
-    open_with(std::env::var_os(ENV_KEY), system())
+    open_with(GIVEN.get().cloned(), system())
+}
+
+/// The key TMOP was started with, or that what was in [`ENV_KEY`] cannot be one.
+static GIVEN: OnceLock<Result<Secret, KeyError>> = OnceLock::new();
+
+/// Takes [`ENV_KEY`] out of the environment of this process, so that no child inherits it, and with `keep`
+/// remembers it for [`open`] and [`hand_on`] (rule 187). `main` calls it first of all: on Linux and macOS the
+/// environment must not change while another thread may read it.
+pub fn take_environment(keep: bool) {
+    let Some(value) = std::env::var_os(ENV_KEY) else { return };
+    std::env::remove_var(ENV_KEY);
+    if let (Some(key), true) = (from_environment(Some(value)), keep) {
+        let _ = GIVEN.set(key);
+    }
+}
+
+/// Gives the key TMOP was started with to `command`. Only for the TMOP that takes the place of this one after
+/// an update, which would otherwise lose it. Do not print the command: its `Debug` text has the variables.
+pub fn hand_on(command: &mut Command) {
+    match GIVEN.get() {
+        Some(Ok(key)) => command.env(ENV_KEY, key.expose()),
+        // Not a key either (it has spaces), so the new TMOP says so too and does not use a stored one.
+        Some(Err(_)) => command.env(ENV_KEY, "this was not a key"),
+        None => command,
+    };
 }
 
 fn system() -> Option<Box<dyn KeyStore>> {
@@ -215,10 +256,9 @@ fn system() -> Option<Box<dyn KeyStore>> {
     None
 }
 
-fn open_with(environment: Option<OsString>, system: Option<Box<dyn KeyStore>>) -> Box<dyn KeyStore> {
-    let key = from_environment(environment);
+fn open_with(key: Option<Result<Secret, KeyError>>, system: Option<Box<dyn KeyStore>>) -> Box<dyn KeyStore> {
     let answer = match (&key, &system) {
-        (None, Some(system)) => system.get(&KeyId("probe.tmop.invalid:1".into())).map(drop),
+        (None, Some(system)) => system.get(&KeyId("https://probe.tmop.invalid:1".into())).map(drop),
         _ => Err(KeyError::NoStore),
     };
     match (decide(key.is_some(), answer), key, system) {

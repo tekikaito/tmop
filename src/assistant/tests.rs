@@ -1,6 +1,7 @@
 //! The assistant's pure code on made-up data (rules 120 to 132). No test uses the network:
 //! [`ScriptedTransport`] is the only [`Transport`] there is.
 
+use super::address::{Address, Place};
 use super::answer::{self, Basis, Confidence, Explained, ModelWords, NoAnswer, Suggestion};
 use super::data::DataLine;
 use super::openai::OpenAiChat;
@@ -56,7 +57,12 @@ static MILD: Rule = Rule { id: "F-made-up-mild", testing_rule: 57, severity: Sev
 static STATE: Rule = Rule { id: "F-made-up-state", testing_rule: 57, severity: Severity::Critical, at_next_start: false, is_state: true, describe: |s, _| format!("{s} is worn out") };
 
 pub(super) fn endpoint(output: OutputMode) -> Endpoint {
-    Endpoint::new("http://localhost:11434/v1/", "made-up:4b", Some(Secret::new(KEY)), Capabilities { output, ..Default::default() }).unwrap()
+    let address = Address::parse("http://localhost:11434/v1/").unwrap();
+    Endpoint::new(&address, "made-up:4b", Some(Secret::new(KEY)), Capabilities { output, ..Default::default() }).unwrap()
+}
+
+fn with_key(address: &str, model: &str, key: &str) -> Result<Endpoint, BadEndpoint> {
+    Endpoint::new(&Address::parse(address).unwrap(), model, Some(Secret::new(key)), Capabilities::default())
 }
 
 fn path(name: &str) -> String {
@@ -146,12 +152,12 @@ fn the_key_is_never_seen() {
     let cfg = endpoint(OutputMode::Schema);
     let p = request::explain(&some_cleanup(), &cfg, &Limits::default()).unwrap();
     for out in [OpenAiChat.chat_request(&cfg, &p.request), OpenAiChat.models_request(&cfg)] {
-        let real = out.headers.iter().find(|(n, _)| *n == "Authorization").unwrap().1.expose();
+        let real = out.headers().iter().find(|(n, _)| *n == "Authorization").unwrap().1.expose();
         assert_eq!(real, format!("Bearer {KEY}"));
         let preview = out.preview();
         assert!(preview.headers.contains(&("Authorization", "Bearer (hidden)".into())), "{preview:?}");
         assert!(preview.headers.contains(&("Accept", "application/json".into())));
-        for seen in [format!("{out:?}"), format!("{preview:?}"), format!("{cfg:?} {cfg:#?}"), String::from_utf8(out.body.clone()).unwrap()] {
+        for seen in [format!("{out:?}"), format!("{preview:?}"), format!("{cfg:?} {cfg:#?}"), String::from_utf8(out.body().to_vec()).unwrap()] {
             assert!(!seen.contains(&KEY[..8]), "{seen}");
         }
     }
@@ -176,29 +182,48 @@ fn a_server_that_quotes_the_key_is_shown_without_it() {
     }
     assert_eq!(cfg.scrub(&format!("a é{KEY}é b")), "a é(hidden)é b");
     assert_eq!(cfg.scrub("nothing in it"), "nothing in it");
-    let short = Endpoint::new("http://localhost/v1", "m", Some(Secret::new("abc")), Capabilities::default()).unwrap();
+    let short = with_key("http://localhost/v1", "m", "abc").unwrap();
     assert_eq!(short.scrub("key abc is wrong"), "key (hidden) is wrong");
 }
 
+/// The address is one that was checked (rule 162), so what is left to refuse is the model and the key.
 #[test]
-fn only_a_plain_address_and_key_are_taken() {
-    let new = |base: &str, model: &str, key: &str| Endpoint::new(base, model, Some(Secret::new(key)), Capabilities::default());
-    let ok = new(" HTTPS://models.example/v1// ", " m ", " k ").unwrap();
-    assert_eq!((ok.base(), ok.model(), ok.key().unwrap().expose()), ("HTTPS://models.example/v1", "m", "k"));
-    assert!(new("http://[::1]:8080/v1", "m", "").unwrap().key().is_none());
-    for base in ["", "localhost:11434", "ftp://x/v1", "http://", "http:///v1", "http://:80/v1", "http://a b/v1", "http://a\r\nX: y/v1", "http://ä.example/v1", "http://a\\b"] {
-        assert_eq!(new(base, "m", ""), Err(BadEndpoint::Address), "{base:?}");
-    }
-    for base in ["https://user:pw@host/v1", "https://host/v1?key=secretvalue", "https://host/v1#x"] {
-        let e = new(base, "m", "").unwrap_err();
-        assert_eq!(e, BadEndpoint::AddressWithExtras);
-        assert!(!e.to_string().contains("secretvalue"));
-    }
-    assert_eq!(new("http://h", "  ", ""), Err(BadEndpoint::Model));
+fn an_endpoint_has_a_checked_address_a_model_and_a_plain_key() {
+    let ok = with_key(" HTTPS://models.example/v1/ ", " m ", " k ").unwrap();
+    assert_eq!((ok.base(), ok.model(), ok.key().unwrap().expose()), ("https://models.example/v1", "m", "k"));
+    assert_eq!(ok.address().place(), Place::Internet);
+    assert!(with_key("http://[::1]:8080/v1", "m", "").unwrap().key().is_none());
+    assert_eq!(with_key("http://localhost", "  ", ""), Err(BadEndpoint::Model));
     for key in ["a\r\nX-Other: 1", "a b", "ké"] {
-        let e = new("http://h", "m", key).unwrap_err();
+        let e = with_key("http://localhost", "m", key).unwrap_err();
         assert_eq!(e, BadEndpoint::Key);
         assert!(!e.to_string().contains(key));
+    }
+}
+
+/// Rule 185: with a key there is no endpoint where a key may not go.
+#[test]
+fn a_key_is_tied_to_an_address_it_may_go_to() {
+    for address in ["http://api.example.com/v1", "http://api.example.com:443", "http://nas.local", "http://100.64.0.1:11434", "http://8.8.8.8"] {
+        let e = with_key(address, "m", KEY).unwrap_err();
+        assert_eq!(e, BadEndpoint::KeyNotAllowed, "{address}");
+        assert!(!e.to_string().contains("example") && !e.to_string().contains(&KEY[..8]));
+        for none in ["", "  "] {
+            assert!(with_key(address, "m", none).unwrap().key().is_none(), "no key is no reason to refuse");
+        }
+    }
+    for address in ["https://api.example.com/v1", "http://localhost:11434", "http://127.0.0.1", "http://[::1]", "http://192.168.1.20", "http://[fd00::1]"] {
+        assert_eq!(with_key(address, "m", KEY).unwrap().key().unwrap().expose(), KEY, "{address}");
+    }
+}
+
+/// Rule 185: a request has the host and the place of the address, also when that has no path.
+#[test]
+fn a_request_goes_to_the_address_of_its_endpoint() {
+    for (address, base, place) in [("http://localhost:80", "http://localhost", Place::ThisPc), ("http://192.168.1.20:8080/v1/", "http://192.168.1.20:8080/v1", Place::YourNetwork), ("https://API.example.com", "https://api.example.com", Place::Internet)] {
+        let cfg = with_key(address, "m", KEY).unwrap();
+        let r = OpenAiChat.models_request(&cfg);
+        assert_eq!((r.url(), r.place()), (format!("{base}/models").as_str(), place));
     }
 }
 
@@ -214,16 +239,16 @@ fn the_preview_is_what_is_sent() {
     assert_eq!(r, ChatResponse { content: "hello".into(), tool_calls: vec![], finish: Finish::Stop, usage: Usage { prompt: Some(100), completion: Some(20) }, thought: false, opaque: Opaque::default() });
     let sent = net.sent.lock().unwrap();
     assert_eq!(sent.len(), 1);
-    assert_eq!((sent[0].method, sent[0].url.as_str()), ("POST", "http://localhost:11434/v1/chat/completions"));
+    assert_eq!((sent[0].method(), sent[0].url()), ("POST", "http://localhost:11434/v1/chat/completions"));
     let preview = out.preview();
-    assert_eq!(preview.body, sent[0].body);
-    assert_eq!((preview.method, preview.url), (sent[0].method, sent[0].url.as_str()));
+    assert_eq!(preview.body, sent[0].body());
+    assert_eq!((preview.method, preview.url), (sent[0].method(), sent[0].url()));
     assert!(!preview.body.is_empty());
 }
 
 #[test]
 fn the_body_has_the_fields_of_the_interface() {
-    let body = |cfg: &Endpoint, req: &ChatRequest| serde_json::from_slice::<Value>(&OpenAiChat.chat_request(cfg, req).body).unwrap();
+    let body = |cfg: &Endpoint, req: &ChatRequest| serde_json::from_slice::<Value>(OpenAiChat.chat_request(cfg, req).body()).unwrap();
     let mut cfg = endpoint(OutputMode::Schema);
     let mut req = ChatRequest { messages: vec![Message::System("s".into()), Message::User("u".into())], tools: vec![], output: Output::Schema { name: "n", schema: json!({"type": "object"}) }, max_tokens: 7, effort: None, temperature: None };
     let whole = json!({
@@ -275,7 +300,7 @@ fn the_messages_of_a_tool_call_have_their_form() {
         effort: None,
         temperature: None,
     };
-    let b: Value = serde_json::from_slice(&OpenAiChat.chat_request(&endpoint(OutputMode::Schema), &req).body).unwrap();
+    let b: Value = serde_json::from_slice(OpenAiChat.chat_request(&endpoint(OutputMode::Schema), &req).body()).unwrap();
     assert_eq!(
         b["messages"],
         json!([
@@ -290,7 +315,7 @@ fn the_messages_of_a_tool_call_have_their_form() {
 fn a_cancelled_request_gives_no_answer() {
     let cfg = endpoint(OutputMode::Schema);
     let out = OpenAiChat.models_request(&cfg);
-    assert_eq!((out.method, out.url.as_str(), out.body.len()), ("GET", "http://localhost:11434/v1/models", 0));
+    assert_eq!((out.method(), out.url(), out.body().len()), ("GET", "http://localhost:11434/v1/models", 0));
     let cancel = Cancel::new();
     let net = ScriptedTransport { cancels: true, ..ScriptedTransport::of(vec![Ok(Incoming::new(200, answer("late".into(), "stop")))]) };
     assert_eq!(exchange(&OpenAiChat, &net, &cfg, 1, &out, &cancel), Err(Failure::Net(NetError::Cancelled)));
@@ -416,7 +441,7 @@ fn a_broken_tool_call_does_not_take_the_others_with_it() {
 
 fn sent_back(m: Message) -> Value {
     let req = ChatRequest { messages: vec![m], tools: vec![], output: Output::Text, max_tokens: 1, effort: None, temperature: None };
-    serde_json::from_slice::<Value>(&OpenAiChat.chat_request(&endpoint(OutputMode::Schema), &req).body).unwrap()["messages"][0].take()
+    serde_json::from_slice::<Value>(OpenAiChat.chat_request(&endpoint(OutputMode::Schema), &req).body()).unwrap()["messages"][0].take()
 }
 
 #[test]
@@ -496,13 +521,13 @@ fn the_key_in_another_spelling_hides_the_whole_text() {
         assert_eq!(cfg.scrub(plain), plain);
     }
     // The word a local server ignores as a key does not change an answer.
-    let local = Endpoint::new("http://localhost/v1", "m", Some(Secret::new("lm-studio")), Capabilities::default()).unwrap();
+    let local = with_key("http://localhost/v1", "m", "lm-studio").unwrap();
     let r = OpenAiChat.parse_chat(&local, 1, 200, &answer("LM-Studio and lm-studio".into(), "stop")).unwrap();
     assert_eq!(r.content, "LM-Studio and lm-studio");
     assert_eq!(local.scrub("bad lm-studio key"), "bad (hidden) key");
     // From 16 characters on it is a real key.
     let said = |key: &str| {
-        let cfg = Endpoint::new("http://localhost/v1", "m", Some(Secret::new(key)), Capabilities::default()).unwrap();
+        let cfg = with_key("http://localhost/v1", "m", key).unwrap();
         OpenAiChat.parse_chat(&cfg, 1, 200, &answer(format!("it is {key}.").into(), "stop")).unwrap().content
     };
     assert_eq!((said("abcdefghij12345"), said("abcdefghij123456")), ("it is abcdefghij12345.".into(), "it is (hidden).".into()));
@@ -510,8 +535,8 @@ fn the_key_in_another_spelling_hides_the_whole_text() {
 
 #[test]
 fn a_key_in_a_header_of_its_own_is_masked_too() {
-    let out = Outgoing { method: "GET", url: "http://localhost".into(), headers: vec![("x-api-key", HeaderValue::Key(Secret::new(KEY)))], body: vec![] };
-    assert_eq!(out.headers[0].1.expose(), KEY);
+    let out = Outgoing::unchecked("GET", "http://localhost".into(), Place::ThisPc, vec![("x-api-key", HeaderValue::Key(Secret::new(KEY)))], vec![]);
+    assert_eq!(out.headers()[0].1.expose(), KEY);
     assert_eq!(out.preview().headers, [("x-api-key", MASK.to_string())]);
     assert!(!format!("{out:?} {:?}", out.preview()).contains(&KEY[..8]));
 }
@@ -949,7 +974,7 @@ fn hostile_text_of_the_pc_stays_data() {
                 let probe: String = name.chars().filter(|c| !hidden(*c)).take(9).collect();
                 assert!(!texts.iter().any(|t| t.contains(&probe)), "{name:?} outside pc_text");
                 assert!(doc.to_string().contains("pc_text"));
-                let body = OpenAiChat.chat_request(&cfg, request).body;
+                let body = OpenAiChat.chat_request(&cfg, request).body().to_vec();
                 let back: Value = serde_json::from_slice(&body).unwrap();
                 let message = back["messages"][1]["content"].as_str().unwrap();
                 assert_eq!(back["messages"].as_array().unwrap().len(), 2);

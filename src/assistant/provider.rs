@@ -1,6 +1,7 @@
 //! What every provider of a model shares: the key, the address, the request and response shapes and
 //! the traits for a provider's format ([`Adapter`]) and for the network ([`Transport`]). Rules 120 to 123.
 
+use super::address::{Address, KeyRule, Place};
 use super::data::DataLine;
 use crate::findings::shorten;
 use crate::mcp::pctext::{hidden, make_visible};
@@ -133,50 +134,40 @@ impl Default for Capabilities {
     }
 }
 
-/// Why an address, model or key cannot be used. No value is quoted: it could hold a key.
+/// Why a model or key cannot be used. No value is quoted: it could hold a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BadEndpoint {
-    Address,
-    AddressWithExtras,
     Model,
     Key,
+    /// There is a key, and this address must not get one ([`KeyRule::Refused`]).
+    KeyNotAllowed,
 }
 
 impl fmt::Display for BadEndpoint {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(match self {
-            BadEndpoint::Address => "The address must begin with http:// or https:// and name a computer",
-            BadEndpoint::AddressWithExtras => "The address must not have a user name, a password, a query or a fragment in it",
             BadEndpoint::Model => "No model is chosen",
             BadEndpoint::Key => "The key has a character in it that a key cannot have, such as a space or a line break",
+            BadEndpoint::KeyNotAllowed => "TMOP does not send a key over plain http to the internet. Use an address that begins with https://",
         })
     }
 }
 
 impl std::error::Error for BadEndpoint {}
 
-/// The model a request goes to. Made only by [`Endpoint::new`], so its address and key are checked.
+/// The model a request goes to (rule 185). Made only by [`Endpoint::new`], from an address that was checked and
+/// with a key only where one may go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
-    base: String,
+    address: Address,
     model: String,
     key: Option<Secret>,
     pub capabilities: Capabilities,
 }
 
 impl Endpoint {
-    /// `base` as the provider gives it, usually with `/v1` at the end. An empty key is none.
-    pub fn new(base: &str, model: &str, key: Option<Secret>, capabilities: Capabilities) -> Result<Endpoint, BadEndpoint> {
-        let base = base.trim().trim_end_matches('/');
-        let lower = base.to_ascii_lowercase();
-        let rest = ["http://", "https://"].iter().find_map(|s| lower.strip_prefix(s)).ok_or(BadEndpoint::Address)?;
-        let host = rest.split('/').next().unwrap_or_default();
-        if base.contains(['?', '#']) || host.contains('@') {
-            return Err(BadEndpoint::AddressWithExtras);
-        }
-        if host.is_empty() || host.starts_with(':') || !base.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b'"' | b'<' | b'>')) {
-            return Err(BadEndpoint::Address);
-        }
+    /// `address` as the provider gives it, usually with `/v1` at the end. An empty key is none.
+    pub fn new(address: &Address, model: &str, key: Option<Secret>, capabilities: Capabilities) -> Result<Endpoint, BadEndpoint> {
         let model = model.trim();
         if model.is_empty() {
             return Err(BadEndpoint::Model);
@@ -185,12 +176,27 @@ impl Endpoint {
         if key.as_ref().is_some_and(|k| !k.expose().bytes().all(|b| b.is_ascii_graphic())) {
             return Err(BadEndpoint::Key);
         }
-        Ok(Endpoint { base: base.to_string(), model: model.to_string(), key, capabilities })
+        if key.is_some() && address.key_rule() == KeyRule::Refused {
+            return Err(BadEndpoint::KeyNotAllowed);
+        }
+        Ok(Endpoint { address: address.clone(), model: model.to_string(), key, capabilities })
     }
 
-    /// The address without a slash at the end.
+    pub fn address(&self) -> &Address {
+        &self.address
+    }
+
+    /// The address as it is written, without a slash at the end.
     pub fn base(&self) -> &str {
-        &self.base
+        self.address.as_str()
+    }
+
+    /// A request to `path` below the address, with these headers and the key, when there is one. The slash
+    /// is put here, so no `path` can change the host.
+    pub(super) fn request(&self, method: &'static str, path: &'static str, headers: &[(&'static str, &'static str)], body: Vec<u8>) -> Outgoing {
+        let mut headers: Vec<_> = headers.iter().map(|(n, v)| (*n, HeaderValue::Plain(v))).collect();
+        headers.extend(self.key.clone().map(|k| ("Authorization", HeaderValue::Bearer(k))));
+        Outgoing { method, url: format!("{}/{path}", self.base()), place: self.address.place(), headers, body }
     }
 
     pub fn model(&self) -> &str {
@@ -317,12 +323,15 @@ impl HeaderValue {
 }
 
 /// One HTTP request, complete: a transport adds only what the protocol needs (`Host`, `Content-Length`).
+/// Only an [`Endpoint`] makes one, and nothing can be changed afterwards, so its address was checked and its
+/// key is the one of that endpoint (rule 185).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outgoing {
-    pub method: &'static str,
-    pub url: String,
-    pub headers: Vec<(&'static str, HeaderValue)>,
-    pub body: Vec<u8>,
+    method: &'static str,
+    url: String,
+    place: Place,
+    headers: Vec<(&'static str, HeaderValue)>,
+    body: Vec<u8>,
 }
 
 /// What *What is sent?* shows. `body` is the body of the request itself.
@@ -335,6 +344,33 @@ pub struct Preview<'a> {
 }
 
 impl Outgoing {
+    pub fn method(&self) -> &'static str {
+        self.method
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Where it goes, as the checked address says.
+    pub fn place(&self) -> Place {
+        self.place
+    }
+
+    pub fn headers(&self) -> &[(&'static str, HeaderValue)] {
+        &self.headers
+    }
+
+    pub fn body(&self) -> &[u8] {
+        &self.body
+    }
+
+    /// Any request at all, for the tests of what a transport refuses.
+    #[cfg(test)]
+    pub(super) fn unchecked(method: &'static str, url: String, place: Place, headers: Vec<(&'static str, HeaderValue)>, body: Vec<u8>) -> Outgoing {
+        Outgoing { method, url, place, headers, body }
+    }
+
     pub fn preview(&self) -> Preview<'_> {
         Preview { method: self.method, url: &self.url, headers: self.headers.iter().map(|(n, v)| (*n, v.shown())).collect(), body: &self.body }
     }

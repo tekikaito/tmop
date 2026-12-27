@@ -114,6 +114,7 @@ pub struct Notice {
 pub struct Address {
     url: String,
     host: String,
+    port: u16,
     https: bool,
     place: Place,
 }
@@ -163,19 +164,31 @@ impl Address {
             let (host, place) = name_or_ipv4(name)?;
             (host, place, port)
         };
-        let port = match port_number(port)? {
-            Some(p) if p != if https { 443 } else { 80 } => format!(":{p}"),
-            _ => String::new(),
-        };
+        let (scheme, usual) = if https { ("https", 443) } else { ("http", 80) };
+        let port = port_number(port)?.unwrap_or(usual);
+        let shown = if port == usual { String::new() } else { format!(":{port}") };
         let path = plain_path(path)?;
-        let scheme = if https { "https" } else { "http" };
-        Ok(Address { url: format!("{scheme}://{host}{port}{path}"), host, https, place })
+        Ok(Address { url: format!("{scheme}://{host}{shown}{path}"), host, port, https, place })
     }
 
     /// The one written form: scheme and host in small letters, no default port, no slash at the end. This,
-    /// not what was typed, is the base for [`super::provider::Endpoint::new`].
+    /// not what was typed, is what a request goes to ([`super::provider::Endpoint`]).
     pub fn as_str(&self) -> &str {
         &self.url
+    }
+
+    /// The host in its written form: a name in small letters, an IPv4 address, or an IPv6 address in brackets.
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// The port, also when it is the default one of the scheme (80 or 443).
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn is_https(&self) -> bool {
+        self.https
     }
 
     pub fn place(&self) -> Place {
@@ -259,7 +272,9 @@ fn ipv4_place(ip: Ipv4Addr) -> Result<Place, BadAddress> {
         [127, ..] => Ok(Place::ThisPc),
         [10, ..] | [172, 16..=31, ..] | [192, 168, ..] | [169, 254, ..] => Ok(Place::YourNetwork),
         // 100.64.0.0/10 too: an internet provider shares it between its customers, so it can be a
-        // stranger's computer. A private overlay network that uses it cannot be told from that.
+        // stranger's computer. A private overlay network that uses it cannot be told from that. The
+        // Connections page says "LAN" for it (`crate::pro::connections::classify`): that is only a label, and
+        // here it decides whether a key may go over plain http.
         _ => Ok(Place::Internet),
     }
 }
@@ -284,6 +299,7 @@ fn ipv6(text: &str) -> Result<(String, Place), BadAddress> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assistant::keystore::KeyId;
     use crate::assistant::provider::{Capabilities, Endpoint};
     use crate::findings::clean;
     use crate::mcp::pctext::hidden;
@@ -559,11 +575,13 @@ mod tests {
     /// What was judged is what an endpoint sends to.
     pub(super) fn is_sound(a: &Address) -> Result<(), String> {
         let form = a.as_str();
-        let e = Endpoint::new(form, "m", None, Capabilities::default()).map_err(|e| format!("{form}: {e}"))?;
+        let e = Endpoint::new(a, "m", None, Capabilities::default()).map_err(|e| format!("{form}: {e}"))?;
+        let id = KeyId::for_address(a).map_err(|e| format!("{form}: {e}"))?;
         let shown = a.notice().map(|n| n.host);
         let rules = [
             ("the endpoint keeps the form", e.base() == form),
             ("the form reads back", Address::parse(form).as_ref() == Ok(a)),
+            ("the id of its key is scheme, host and port", id.as_str() == format!("{}://{}:{}", if form.starts_with("https:") { "https" } else { "http" }, a.host, a.port)),
             ("plain characters", form.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'@' | b'\\' | b'%' | b'?' | b'#'))),
             ("the host is in the form", form.split('/').nth(2).is_some_and(|h| h.starts_with(&a.host))),
             ("the host is shown as it is", shown.is_none_or(|h| h == a.host && clean(&h) == h && !h.chars().any(hidden))),

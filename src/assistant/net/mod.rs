@@ -2,8 +2,9 @@
 //! ([`winhttp`]); Linux and macOS run `curl` ([`curl`]), since TMOP has no TLS code of its own.
 //! Rules 140 to 153.
 //!
-//! Nothing in TMOP calls it yet, only the measurement program `examples/assistant_eval`. It does not
-//! decide whether an address may be used, or whether a key may go to it: that is for the caller to settle before a request is made.
+//! Nothing in TMOP calls it yet, only the measurement program `examples/assistant_eval`. Whether an address may
+//! be used, and whether a key may go to it, is settled before: an [`Outgoing`] exists only for an address that
+//! was checked. [`super::connect`] is the way in.
 
 #[cfg(any(unix, test))]
 mod curl;
@@ -13,9 +14,9 @@ mod winhttp;
 #[cfg(test)]
 mod tests;
 
+use super::address::{Address, Place};
 use super::provider::{Incoming, NetError, Outgoing, Transport, MAX_RESPONSE_BYTES};
 use crate::mcp::Cancel;
-use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -69,13 +70,13 @@ impl NetTransport {
 
 impl Transport for NetTransport {
     fn send(&self, r: &Outgoing, cancel: &Cancel) -> Result<Incoming, NetError> {
-        let loopback = check(r)?;
+        check(r)?;
         let watch = Watch { cancel, end: Instant::now() + self.total };
         watch.check()?;
         #[cfg(windows)]
-        return winhttp::send(self, r, loopback, &watch);
+        return winhttp::send(self, r, &watch);
         #[cfg(unix)]
-        return curl::send(self, r, loopback, &watch);
+        return curl::send(self, r, &watch);
     }
 }
 
@@ -132,60 +133,36 @@ fn framing(encodings: &[String], lengths: &[String]) -> Result<Option<u64>, NetE
     }
 }
 
-/// Whether the request can be written as it is, and whether it goes to this PC. An `Endpoint` lets
-/// through nothing that fails here, except a few odd ways to write an address.
-fn check(r: &Outgoing) -> Result<bool, NetError> {
+/// Whether a request goes past any proxy (rule 142): to this PC and in the person's own network. A proxy would
+/// see what is asked and, over plain http, the key.
+fn direct(r: &Outgoing) -> bool {
+    match r.place() {
+        Place::ThisPc | Place::YourNetwork => true,
+        Place::Internet => false,
+    }
+}
+
+/// Whether the request can be written as it is (rule 148). An `Endpoint` makes none that fails here, but for a
+/// key that is too long. The host is looked at once more, and only to refuse: what decides about the proxy is
+/// the place that came with the request.
+fn check(r: &Outgoing) -> Result<(), NetError> {
     let token = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     let value = |s: &str| s.len() <= MAX_LINE && s.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
     // `HEAD` has an answer without the body it announces; nothing here needs it, so it is not handled.
-    let method = matches!(r.method, "GET" | "POST");
-    let url = r.url.len() <= MAX_LINE && r.url.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b'#'));
-    if !url || !method || !r.headers.iter().all(|(n, v)| token(n) && value(&v.expose())) {
+    let method = matches!(r.method(), "GET" | "POST");
+    let url = r.url().len() <= MAX_LINE && r.url().bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b'#'));
+    if !url || !method || !r.headers().iter().all(|(n, v)| token(n) && value(&v.expose())) {
         return Err(NetError::NotSent);
     }
-    let rest = ["http://", "https://"].iter().find_map(|s| r.url.get(..s.len()).filter(|p| p.eq_ignore_ascii_case(s)).map(|_| &r.url[s.len()..]));
-    let rest = rest.ok_or(NetError::NotSent)?;
+    let (scheme, rest) = r.url().split_once("://").ok_or(NetError::NotSent)?;
     let path = rest.split('?').next().unwrap_or_default();
     // WinHTTP takes these out of a path, so they would not go out as written.
     if path.split('/').skip(1).any(|part| matches!(part, "." | "..")) {
         return Err(NetError::NotSent);
     }
-    is_loopback(path.split('/').next().unwrap_or_default()).ok_or(NetError::NotSent)
-}
-
-/// Whether `host[:port]` is this PC: `127.0.0.0/8`, `::1` or `localhost`. `None`: not a host this
-/// takes. That includes every other way to write this PC that is known here, since it would count as
-/// remote and still go to this PC: numbers that systems read as an address (`127.1`, `0x7f000001`), a
-/// percent sign (curl decodes it, WinHTTP does not), `0.0.0.0` and `::`, and `localhost.` and
-/// `a.localhost`, which some systems look up at a name server. A name that a name server gives an
-/// address of this PC is not seen.
-fn is_loopback(authority: &str) -> Option<bool> {
-    // Digits only, as `parse` takes a plus sign too; 0 would mean the default port to WinHTTP.
-    let number = |p: &str| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|p| p > 0);
-    let port = |p: &str| p.is_empty() || p.strip_prefix(':').is_some_and(number);
-    if let Some(v6) = authority.strip_prefix('[') {
-        let (host, rest) = v6.split_once(']')?;
-        let ip: Ipv6Addr = host.parse().ok()?;
-        let v4 = ip.to_ipv4_mapped();
-        if !port(rest) || ip.is_unspecified() || v4.is_some_and(|v4| v4.is_unspecified()) {
-            return None;
-        }
-        return Some(ip.is_loopback() || v4.is_some_and(|v4| v4.is_loopback()));
+    let host = path.split('/').next().unwrap_or_default();
+    match Address::parse(&format!("{scheme}://{host}")) {
+        Ok(a) if a.place() == r.place() => Ok(()),
+        _ => Err(NetError::NotSent),
     }
-    let (host, rest) = authority.split_at(authority.find(':').unwrap_or(authority.len()));
-    if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_')) || !port(rest) {
-        return None;
-    }
-    if let Ok(ip) = host.parse::<Ipv4Addr>() {
-        return (!ip.is_unspecified()).then(|| ip.is_loopback());
-    }
-    if host.eq_ignore_ascii_case("localhost") {
-        return Some(true);
-    }
-    let last = host.trim_end_matches('.').rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
-    let number = match last.strip_prefix("0x") {
-        Some(hex) => hex.bytes().all(|b| b.is_ascii_hexdigit()),
-        None => last.bytes().all(|b| b.is_ascii_digit()),
-    };
-    (!number && last != "localhost").then_some(false)
 }

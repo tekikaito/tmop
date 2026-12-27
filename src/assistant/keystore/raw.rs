@@ -46,13 +46,19 @@ pub fn delete_all(mut delete: impl FnMut() -> i32) -> Result<bool, KeyError> {
 }
 
 /// Leaves one entry, the new one. Again when somebody else added one between the two steps. When the new one
-/// cannot be added, the error says whether an earlier one is lost.
+/// is not there at the end, the error says whether an earlier one is lost.
 #[cfg(any(target_os = "macos", test))]
 pub fn replace(mut delete: impl FnMut() -> i32, mut add: impl FnMut() -> i32) -> Result<(), KeyError> {
     let mut gone = false;
     let mut error = KeyError::Failed(DUPLICATE_ITEM);
     for _ in 0..3 {
-        gone |= delete_all(&mut delete)?;
+        match delete_all(&mut delete) {
+            Ok(removed) => gone |= removed,
+            Err(e) => {
+                error = e;
+                break;
+            }
+        }
         match add() {
             0 => return Ok(()),
             DUPLICATE_ITEM => {}
