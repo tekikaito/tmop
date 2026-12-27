@@ -375,6 +375,7 @@ fn main() -> eframe::Result<()> {
         docker_tab: value(&["--docker-tab="]),
         engine_test: value(&["--engine-test="]),
         settings_section: value(&["--settings-section="]),
+        assistant_test: args.iter().any(|a| a == "--assistant-test"),
         shot,
         tray: args.iter().any(|a| a == tmop::tray::FLAG || a == tmop::tray::FLAG_ALIAS),
         replacing: false,

@@ -48,7 +48,7 @@ KNOWN="src/alerts.rs src/docker/backend.rs src/pro/recorder.rs src/ui/mod.rs"
 for f in $(grep -rl 'proptest!' src); do
   case "$f" in
     */props.rs) ;;
-    src/metrics/reading.rs | src/ui/processes.rs | src/ui/ground.rs | src/ui/theme.rs | src/metrics/nvml.rs | src/metrics/pawnio.rs | src/pro/power/windecode.rs | src/pro/drivers/windecode.rs | src/findings/devices/mod.rs | src/findings/cpulimit.rs | src/findings/drives/mod.rs | src/assistant/address.rs | src/assistant/config.rs) ;;
+    src/metrics/reading.rs | src/ui/processes.rs | src/ui/ground.rs | src/ui/theme.rs | src/metrics/nvml.rs | src/metrics/pawnio.rs | src/pro/power/windecode.rs | src/pro/drivers/windecode.rs | src/findings/devices/mod.rs | src/findings/cpulimit.rs | src/findings/drives/mod.rs | src/assistant/address.rs | src/assistant/config.rs | src/ui/assistant/tests.rs) ;;
     *) case " $KNOWN " in *" $f "*) ;; *) echo "::warning::$f has property tests the nightly run does not select (scripts/property-tests.sh)";; esac;;
   esac
 done

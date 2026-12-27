@@ -23,9 +23,11 @@ const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
 const NAV_W: f32 = 180.0;
 /// While the background is see-through (#365), how far the list's ground reaches beside and above it.
 const NAV_PAD: f32 = 6.0;
-const SECTIONS: [&str; 11] = ["Appearance", "Graphs", "General", "Alerts", "Window management", "Other options", TRAY, TASK_MANAGER, HISTORY, "Skins and files", "About"];
+const SECTIONS: [&str; 12] = ["Appearance", "Graphs", "General", "Alerts", "Window management", "Other options", TRAY, TASK_MANAGER, HISTORY, ASSISTANT, "Skins and files", "About"];
 /// The history on disk (#338).
 const HISTORY: &str = "History";
+/// The model TMOP may ask (#342).
+pub(super) const ASSISTANT: &str = "Assistant";
 /// The sections only Windows has (see [`shown_sections`]).
 const TRAY: &str = "Notification area";
 const TASK_MANAGER: &str = "Task Manager";
@@ -1004,7 +1006,11 @@ impl App {
                                 changed = true;
                             }
                         });
-                        section(ui, &pal, &mut sections, SECTIONS[9], |ui| {
+                        section(ui, &pal, &mut sections, ASSISTANT, |ui| {
+                            let (a, u) = (&mut self.settings.assistant, &mut self.assistant_ui);
+                            super::assistant::rows(ui, &pal, a, u, crate::update::now_secs(), &mut changed);
+                        });
+                        section(ui, &pal, &mut sections, SECTIONS[10], |ui| {
                             ui.add_space(2.0);
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
@@ -1033,7 +1039,7 @@ impl App {
                             widgets::logo(p, pos2(r.left() + 20.0, r.center().y), 40.0, pal.accent);
                             let title = p.text(pos2(r.left() + 56.0, r.center().y - 17.0), Align2::LEFT_CENTER, format!("{} \u{2014} {}", crate::APP_NAME, crate::APP_LONG_NAME), theme::semibold(16.0), pal.text);
                             p.text(pos2(title.right() + 10.0, title.center().y), Align2::LEFT_CENTER, format!("{} \u{b7} {}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH), theme::mono(12.0), pal.text_faint);
-                            let text = "Free and open source \u{b7} GPL-3.0 \u{b7} sends no data \u{b7} fonts: Inter, JetBrains Mono, Michroma (SIL OFL)";
+                            let text = "Free and open source \u{b7} GPL-3.0 \u{b7} sends no data unless you use the assistant \u{b7} fonts: Inter, JetBrains Mono, Michroma (SIL OFL)";
                             widgets::text_fit(p, pos2(r.left() + 56.0, r.center().y + 10.0), Align2::LEFT_CENTER, text, theme::ui(12.0), pal.text_faint, r.width() - 56.0);
                             if caps.pawnio {
                                 let notice = "PawnIO modules: LGPL-2.1-or-later, licence and source in assets/pawnio at github.com/tekikaito/tmop";
@@ -1490,7 +1496,8 @@ mod tests {
         let w = Caps::WINDOWS;
         assert_eq!(section_index("graphs", &w), Some(1));
         assert_eq!(section_index("alerts", &w), Some(3));
-        assert_eq!(section_index(" About ", &w), Some(10));
+        assert_eq!(section_index(" About ", &w), Some(11));
+        assert_eq!(section_index("assistant", &w), Some(9));
         assert_eq!(section_index("history", &w), Some(8));
         assert_eq!(section_index("nope", &w), None);
         // The Windows-only sections take a spelling without spaces for --settings-section=.
@@ -1501,8 +1508,8 @@ mod tests {
         let linux = Caps::LINUX;
         assert_eq!(section_index("notification-area", &linux), None);
         assert_eq!(section_index("history", &linux), Some(6));
-        assert_eq!(section_index("skins-and-files", &linux), Some(7));
-        assert_eq!(section_index("about", &linux), Some(8));
+        assert_eq!(section_index("skins-and-files", &linux), Some(8));
+        assert_eq!(section_index("about", &linux), Some(9));
     }
 
     /// The accent swatches lay out and change nothing until clicked; the active entry follows the

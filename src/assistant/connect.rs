@@ -1,5 +1,5 @@
-//! The one way from the saved settings to a request (rule 186). Nothing in the window or on the command line
-//! calls it yet.
+//! The one way from the saved settings to a request (rule 186). In the window only the Test of Settings,
+//! Assistant uses it ([`super::probe`]).
 //!
 //! [`connect`] puts the checked parts together: the address the settings allow ([`Assistant::effective`]),
 //! the key that is stored for exactly that address ([`KeyId::for_address`]), and the network. Any of them can
@@ -12,7 +12,7 @@
 use super::address::KeyRule;
 use super::config::{Assistant, Effective, Why};
 use super::keystore::{KeyError, KeyId, KeyStore};
-use super::provider::{exchange, Adapter, BadEndpoint, Capabilities, ChatRequest, ChatResponse, Endpoint, Failure, Outgoing, Preview, Transport};
+use super::provider::{exchange, Adapter, BadEndpoint, Capabilities, ChatRequest, ChatResponse, Endpoint, Failure, NetError, Outgoing, Preview, Transport};
 use crate::mcp::Cancel;
 use std::fmt;
 
@@ -42,6 +42,46 @@ impl std::error::Error for NotReady {}
 /// What [`Connection::key_warning`] says.
 pub const KEY_IN_THE_OPEN: &str = "The key goes over plain http, so others in your network can read it on the way";
 
+/// The service at the address of the settings, with its key, before a model is chosen. Made only by [`service`].
+/// It gives the list of models, which a person may need to choose one, and a [`Connection`] for a model.
+pub struct Service<'a> {
+    /// Its model stands for none and is in no request: [`Adapter::models_request`] has no model.
+    listing: Endpoint,
+    transport: &'a dyn Transport,
+}
+
+/// Reads the key and gives the service, or why there is none. As [`connect`], but a missing model is no reason.
+pub fn service<'a>(settings: &Assistant, store: &dyn KeyStore, transport: &'a dyn Transport) -> Result<Service<'a>, NotReady> {
+    let address = match settings.effective() {
+        Effective::On(address) => address,
+        Effective::Off(why) => return Err(NotReady::Off(why)),
+    };
+    let key = KeyId::for_address(address).and_then(|id| store.get(&id)).map_err(NotReady::KeyStore)?;
+    let listing = Endpoint::new(address, "none", key, Capabilities::default()).map_err(NotReady::Endpoint)?;
+    Ok(Service { listing, transport })
+}
+
+impl<'a> Service<'a> {
+    pub fn has_key(&self) -> bool {
+        self.listing.key().is_some()
+    }
+
+    /// Asks for the list of models. Nothing about this PC is in the request.
+    pub fn models(&self, adapter: &dyn Adapter, cancel: &Cancel) -> Result<Vec<String>, Failure> {
+        let cancelled = || if cancel.is_cancelled() { Err(Failure::Net(NetError::Cancelled)) } else { Ok(()) };
+        cancelled()?;
+        let got = self.transport.send(&adapter.models_request(&self.listing), cancel);
+        cancelled()?;
+        let got = got.map_err(Failure::Net)?;
+        adapter.parse_models(&self.listing, got.status, &got.body).map_err(|error| Failure::Provider { error, retry_after: got.retry_after })
+    }
+
+    pub fn connection(&self, model: &str, capabilities: Capabilities) -> Result<Connection<'a>, NotReady> {
+        let endpoint = Endpoint::new(self.listing.address(), model, self.listing.key().cloned(), capabilities).map_err(NotReady::Endpoint)?;
+        Ok(Connection { endpoint, transport: self.transport })
+    }
+}
+
 /// An address that may be asked, with its key. It holds what the settings were: make a new one for each
 /// question, so that a switch to "off" counts. Show what [`Connection::key_warning`] says.
 pub struct Connection<'a> {
@@ -53,13 +93,7 @@ pub struct Connection<'a> {
 /// the assistant is on. Can block for as long as the store does (see [`super::keystore`]), so never call it
 /// from the thread of the window.
 pub fn connect<'a>(settings: &Assistant, capabilities: Capabilities, store: &dyn KeyStore, transport: &'a dyn Transport) -> Result<Connection<'a>, NotReady> {
-    let address = match settings.effective() {
-        Effective::On(address) => address,
-        Effective::Off(why) => return Err(NotReady::Off(why)),
-    };
-    let key = KeyId::for_address(address).and_then(|id| store.get(&id)).map_err(NotReady::KeyStore)?;
-    let endpoint = Endpoint::new(address, &settings.model, key, capabilities).map_err(NotReady::Endpoint)?;
-    Ok(Connection { endpoint, transport })
+    service(settings, store, transport)?.connection(&settings.model, capabilities)
 }
 
 impl Connection<'_> {
@@ -109,7 +143,7 @@ mod tests {
     use super::super::config::{Mode, SavedAddress};
     use super::super::keystore::{MemoryStore, StoreKind};
     use super::super::openai::OpenAiChat;
-    use super::super::provider::{Incoming, Message, NetError, Output, Secret, MASK};
+    use super::super::provider::{Incoming, Message, Output, Secret, MASK};
     use super::*;
     use std::sync::Mutex;
 
