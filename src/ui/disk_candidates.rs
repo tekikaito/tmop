@@ -3,12 +3,14 @@
 //! removing goes through the manual delete's confirm dialog, safety check and worker
 //! ([`super::disk_delete`]), to the Recycle Bin / Trash only. Nothing is ticked for the user.
 
+use super::assistant::{self, Act};
 use super::diskspace_page::disk_list;
 use super::kit::{empty_state, section_card, stat_grid, StatTile};
 use super::pro_pages::{list_row, RowLook};
 use super::theme;
 use super::widgets::{self, Button, ButtonSize, Icon};
 use super::{App, FrameData};
+use crate::assistant::ask::{Kind, Subject};
 use crate::platform::trash_word;
 use crate::pro::candidates::dupes::{self, DupFile, DupSet, Progress, Skips};
 use crate::pro::candidates::live::{checks_for, LastLook};
@@ -65,6 +67,8 @@ pub struct DupRun {
     cancel: Arc<AtomicBool>,
     /// Scan generation the run (or its result) is for.
     pub gen: Option<u64>,
+    /// How many runs were started: with [`DupRun::running`] it tells one result from another.
+    runs: u64,
 }
 
 /// Compares the files of `groups` and builds the candidate group with the delete classifier's
@@ -110,6 +114,11 @@ impl DupRun {
         }
     }
 
+    /// How the last run ended, for the assistant; `None` when none has.
+    fn compared(&self) -> Option<Compared> {
+        self.shared.lock().ok().filter(|g| !g.running).and_then(|g| g.outcome.as_ref().map(DupOutcome::for_the_file))
+    }
+
     pub fn running(&self) -> bool {
         self.shared.lock().map(|g| g.running).unwrap_or(false)
     }
@@ -130,6 +139,7 @@ impl DupRun {
         }
         self.cancel = Arc::new(AtomicBool::new(false));
         self.gen = Some(gen);
+        self.runs += 1;
         if let Ok(mut g) = self.shared.lock() {
             *g = DupShared { running: true, ..Default::default() };
         }
@@ -385,6 +395,34 @@ pub fn footer_text(n: usize, bytes: u64, kept: usize) -> String {
     s
 }
 
+/// Which list the view shows, for what the assistant was asked about: another scan or deletion (`epoch`) and
+/// another comparison (`runs`, `running`) make another list.
+fn list_version(epoch: u64, dupes: &DupRun) -> u64 {
+    version_of(epoch, dupes.runs, dupes.running())
+}
+
+/// What the assistant is asked about: a copy of the list, with the comparison of the duplicates when one has ended. So
+/// nothing it does can reach the list, the ticks or the levels (rule 211).
+fn question(scan: Scan, groups: &[Group], dupes: &DupRun) -> Subject {
+    Subject::Cleanup { scan, groups: groups.to_vec(), compared: dupes.compared() }
+}
+
+fn version_of(epoch: u64, runs: u64, running: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (epoch, runs, running).hash(&mut h);
+    h.finish()
+}
+
+/// Why the assistant cannot be asked about the list now.
+pub fn can_explain(worked_out: bool, items: usize) -> Result<(), &'static str> {
+    match (worked_out, items) {
+        (false, _) => Err("The candidates are still being worked out"),
+        (true, 0) => Err("There is no candidate to ask about"),
+        (true, _) => Ok(()),
+    }
+}
+
 // ---------------------------------------------------------------- page
 
 impl App {
@@ -426,6 +464,17 @@ impl App {
         let c = &self.pro.cand;
         let content = section_card(&p, rect, &pal, "Clean-up candidates", "");
         let mut want_scan = false;
+        let version = list_version(epoch, &c.dupes);
+        if self.assistant_ui.panel_shown(&self.settings.assistant, Kind::Cleanup) {
+            let mut act = Act::Nothing;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| act = assistant::panel(ui, &pal, &self.settings.assistant, &mut self.assistant_ui, Kind::Cleanup, Some(version), 0));
+            match act {
+                Act::Ask(_) => self.ask_about_candidates(progress, tree, epoch, version),
+                Act::Settings => self.open_assistant_settings(),
+                Act::Nothing | Act::Finding(..) => {}
+            }
+            return false;
+        }
         if let Some(why) = gate_text(gate) {
             let r = Rect::from_min_max(pos2(content.left(), content.top() + 10.0), content.max);
             empty_state(&p, r, &pal, why);
@@ -453,6 +502,13 @@ impl App {
         if c.groups.is_loading() || c.groups_for != Some(epoch) {
             p.text(pos2(rect.left() + 22.0 + 190.0, rect.top() + 24.0), Align2::LEFT_CENTER, "Working out\u{2026}", theme::ui(12.0), pal.text_dim);
         }
+
+        let mut ask = false;
+        // While the assistant is off its button draws nothing (rule 208).
+        let can = can_explain(c.groups_for == Some(epoch) && !c.groups.is_loading(), found_n);
+        let w = assistant::button_width(&p, &self.settings.assistant, &self.assistant_ui, Kind::Cleanup);
+        let at = Rect::from_min_size(pos2(content.right() - w, rect.top() + 7.0), vec2(w, 28.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| ask = assistant::button(ui, &pal, &self.settings.assistant, &mut self.assistant_ui, Kind::Cleanup, can));
 
         let mut sel = StatTile::new("Selected", format_bytes(sel_bytes as f64), if targets.is_empty() { "Nothing selected".into() } else { items_text(targets.len()) });
         if found > 0 {
@@ -605,7 +661,21 @@ impl App {
             self.pro.del.request_recycle_only(targets, look, epoch, fd.rows);
             self.pro.del.ensure_rules(fd.rows);
         }
+        if ask {
+            self.ask_about_candidates(progress, tree, epoch, version);
+        }
         want_scan
+    }
+
+    /// Opens the assistant's panel for the list that is shown.
+    fn ask_about_candidates(&mut self, progress: &ScanProgress, tree: Option<&Arc<Tree>>, epoch: u64, version: u64) {
+        let c = &self.pro.cand;
+        let gen = self.pro.disk_tree.as_ref().map(|(_, g)| *g);
+        let groups = c.groups.ok().filter(|(e, _)| *e == epoch && scan_gate(tree.is_some(), progress) == ScanGate::Complete);
+        let scan = gen.zip(tree).and_then(|(gen, t)| Scan::of(progress, gen, &t.root));
+        // Not worked out yet: back to the list, which says so.
+        let (Some((_, groups)), Some(scan)) = (groups, scan) else { return self.assistant_ui.close_panel(Kind::Cleanup) };
+        self.assistant_ui.open_panel(&self.settings.assistant, question(scan, groups, &c.dupes), version);
     }
 }
 
@@ -623,6 +693,51 @@ mod tests {
 
     fn set(paths: &[&str], keep: usize) -> DupSet {
         DupSet { size: 1, files: paths.iter().map(|p| DupFile { path: PathBuf::from(p), size: 1, len: 1, modified: None, web_mark: false }).collect(), keep, keep_why: String::new() }
+    }
+
+    /// Rule 212: a scan, a deletion and a comparison (its start and its end) make another list; a look at the same one not.
+    #[test]
+    fn another_list_has_another_version() {
+        let all = [(1, 0, false), (2, 0, false), (1, 1, true), (1, 1, false), (0, 1, false), (1, 2, false)];
+        for (i, (a, b, c)) in all.into_iter().enumerate() {
+            for (j, (x, y, z)) in all.into_iter().enumerate() {
+                assert_eq!(version_of(a, b, c) == version_of(x, y, z), i == j);
+            }
+        }
+        assert_eq!([can_explain(false, 3).is_ok(), can_explain(true, 0).is_ok(), can_explain(true, 1).is_ok()], [false, false, true]);
+    }
+
+    /// The question has the list, and the comparison when there is one.
+    #[test]
+    fn a_question_has_the_list_and_the_comparison() {
+        let run = DupRun::default();
+        let groups = [group(GroupKind::OldInstallers, vec![cand("a.zip", 7, Level::CheckFirst)])];
+        let scan = || Scan { gen: 1, finished: SystemTime::UNIX_EPOCH, root: "x".into(), folders_not_read: 0 };
+        let Subject::Cleanup { groups: got, compared: None, .. } = question(scan(), &groups, &run) else { panic!() };
+        assert_eq!((got.len(), got[0].items[0].size), (1, 7));
+        run.shared.lock().unwrap().outcome = Some(DupOutcome::Cancelled);
+        assert!(matches!(question(scan(), &groups, &run), Subject::Cleanup { compared: Some(Compared::Cancelled), .. }));
+        // A comparison that was started makes another list.
+        let before = list_version(1, &run);
+        assert_eq!(before, version_of(1, 0, false));
+        run.shared.lock().unwrap().running = true;
+        assert_ne!(list_version(1, &run), before);
+        assert_ne!(list_version(1, &DupRun { runs: 1, ..DupRun::default() }), before);
+    }
+
+    /// What the assistant is told of the comparison: nothing while it runs or before there was one.
+    #[test]
+    fn only_a_comparison_that_ended_is_passed_on() {
+        let run = DupRun::default();
+        assert!(run.compared().is_none());
+        let set = |running, outcome| {
+            let mut g = run.shared.lock().unwrap();
+            (g.running, g.outcome) = (running, outcome);
+        };
+        set(true, Some(DupOutcome::Cancelled));
+        assert!(run.compared().is_none());
+        set(false, Some(DupOutcome::Cancelled));
+        assert_eq!(run.compared(), Some(Compared::Cancelled));
     }
 
     #[test]

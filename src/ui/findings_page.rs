@@ -6,12 +6,15 @@
 //! What the page shows is decided by the small pure functions below (TESTING.md, "What the pages
 //! decide"); the drawing code only lays their results out.
 
+use super::assistant::{self, Act, AssistantUi};
 use super::kit::empty_state;
 use super::pro_pages::{page_layout, toolbar};
 use super::theme::{self, with_alpha, Palette};
 use super::widgets::{self, Icon};
 use super::{App, FrameData};
-use crate::findings::{clean, counted, not_judged, Finding, Report, Severity, SourceState, SourceStatus};
+use crate::assistant::ask::{Kind, Span, Subject};
+use crate::assistant::config::Assistant;
+use crate::findings::{clean, counted, not_judged, Finding, Read, Report, Severity, SourceState, SourceStatus};
 use crate::pro::Loader;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense};
 
@@ -59,9 +62,9 @@ pub struct View<'a> {
 
 /// Takes a finished read in and says what the loader holds. The page and the Summary link get their
 /// view only here, so neither can show a loader it forgot to poll.
-pub fn polled(load: &mut Loader<Report>, now: i64) -> View<'_> {
+pub fn polled(load: &mut Loader<Read>, now: i64) -> View<'_> {
     load.poll();
-    View { report: load.ok(), loading: load.is_loading(), error: load.error(), available: AVAILABLE, now }
+    View { report: load.ok().map(|r| &r.report), loading: load.is_loading(), error: load.error(), available: AVAILABLE, now }
 }
 
 /// The findings link of the Summary hero: its text and its tooltip. Only [`polled_link`] makes one,
@@ -83,7 +86,7 @@ impl Link {
 }
 
 /// The Summary hero's link from the loader, polled.
-pub fn polled_link(load: &mut Loader<Report>, now: i64, offset: i64) -> Link {
+pub fn polled_link(load: &mut Loader<Read>, now: i64, offset: i64) -> Link {
     let v = polled(load, now);
     Link { text: summary_link(v), tooltip: link_tooltip(v, offset) }
 }
@@ -338,7 +341,7 @@ pub(super) fn local_offset() -> i64 {
     local.map(|l| ((l - crate::findings::now_secs()) as f64 / 60.0).round() as i64 * 60).unwrap_or(0)
 }
 
-fn tone_color(pal: &Palette, t: Tone) -> Color32 {
+pub(super) fn tone_color(pal: &Palette, t: Tone) -> Color32 {
     let st = theme::status(pal);
     match t {
         Tone::Danger => st.danger,
@@ -368,15 +371,35 @@ impl App {
         let now = crate::findings::now_secs();
         let sub = subtitle(polled(&mut self.pro.findings, now), offset);
         let body = self.page_title(ui, &pal, "Findings", &sub);
-        let (tools, area) = page_layout(body, TOOLBAR_W);
+        // While the assistant is off its button has no width and draws nothing (rule 208).
+        let button_w = assistant::button_width(ui.painter(), &self.settings.assistant, &self.assistant_ui, Kind::Findings);
+        let (tools, area) = page_layout(body, TOOLBAR_W + if button_w > 0.0 { 8.0 + button_w } else { 0.0 });
         let mut refresh = false;
+        let mut ask = false;
+        let can = can_diagnose(self.pro.findings.ok().is_some(), self.pro.findings.is_loading());
         toolbar(ui, tools, |ui| {
             refresh = widgets::button(ui, "Refresh", &pal, Some(Icon::Refresh)).clicked();
+            ask = assistant::button(ui, &pal, &self.settings.assistant, &mut self.assistant_ui, Kind::Findings, can);
         });
+        if ask {
+            self.act_on_panel(Act::Ask(Span::default()));
+        }
         let load = &mut self.pro.findings;
         if wants_read(load.get().is_some(), load.is_loading(), refresh) {
             load.start(|| Ok(crate::findings::read_now()));
         }
+        let panel = self.assistant_ui.panel_shown(&self.settings.assistant, Kind::Findings);
+        self.pro.finding_mark.keep(assistant::offered(&self.settings.assistant), refresh, panel);
+        if panel {
+            let version = read_version(self.pro.findings.ok(), self.pro.findings.is_loading());
+            widgets::card(ui.painter(), area, &pal);
+            let mut act = Act::Nothing;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(area.shrink2(vec2(22.0, 16.0))), |ui| act = assistant::panel(ui, &pal, &self.settings.assistant, &mut self.assistant_ui, Kind::Findings, version, offset));
+            self.act_on_panel(act);
+            return;
+        }
+        let scroll = std::mem::take(&mut self.pro.finding_mark.scroll);
+        let mark = &self.pro.finding_mark;
         let view = polled(&mut self.pro.findings, now);
         let report = view.report;
         let p = ui.painter().clone();
@@ -409,6 +432,12 @@ impl App {
                 y = r.bottom() + 8.0;
                 let color = tone_color(&pal, severity_tone(f.severity));
                 widgets::card(&p, r, &pal);
+                if mark.is_on(f) {
+                    p.rect_stroke(r, 10.0, egui::Stroke::new(1.5_f32, pal.accent), egui::StrokeKind::Inside);
+                    if scroll {
+                        ui.scroll_to_rect(r, Some(egui::Align::Center));
+                    }
+                }
                 p.rect_filled(Rect::from_min_size(r.min, vec2(4.0, r.height())), 2.0, color);
                 let label = f.severity.label();
                 let badge = Rect::from_min_size(pos2(r.left() + 16.0, r.top() + 12.0), vec2(badge_width(&p, f.severity), 18.0));
@@ -423,6 +452,65 @@ impl App {
             ui.allocate_rect(Rect::from_min_size(top, vec2(w, y - top.y)), Sense::hover());
         });
     }
+
+    fn act_on_panel(&mut self, act: Act) {
+        if act_on(act, self.pro.findings.ok(), &self.settings.assistant, &mut self.assistant_ui, &mut self.pro.finding_mark) {
+            self.open_assistant_settings();
+        }
+    }
+}
+
+/// Does what the panel or its button asks for. `read`: what the page has. Returns whether to open the settings.
+fn act_on(act: Act, read: Option<&Read>, settings: &Assistant, u: &mut AssistantUi, mark: &mut Mark) -> bool {
+    match act {
+        Act::Ask(span) => match (read, read_version(read, false)) {
+            (Some(read), Some(version)) => {
+                let subject = Subject::Findings { sources: read.sources.clone(), read_at: read.report.read_at, span };
+                u.open_panel(settings, subject, version);
+            }
+            _ => u.close_panel(Kind::Findings),
+        },
+        Act::Finding(rule, subject) => *mark = Mark { finding: Some((rule, subject)), scroll: true },
+        Act::Settings => return true,
+        Act::Nothing => {}
+    }
+    false
+}
+
+/// Which read the page shows, for what the assistant was asked about. `None`: there is none, or a new one is on its way.
+fn read_version(read: Option<&Read>, loading: bool) -> Option<u64> {
+    read.filter(|_| !loading).map(|r| r.report.read_at as u64)
+}
+
+/// The finding that an answer of the assistant led to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Mark {
+    /// Its rule and what it is about, whatever the count.
+    finding: Option<(&'static str, String)>,
+    /// It is still to be scrolled to.
+    scroll: bool,
+}
+
+impl Mark {
+    /// Once a frame: the mark ends with the assistant (`on`), with a new read and when a panel is shown.
+    fn keep(&mut self, on: bool, refresh: bool, panel: bool) {
+        if !on || refresh || panel {
+            *self = Mark::default();
+        }
+    }
+
+    fn is_on(&self, f: &Finding) -> bool {
+        self.finding.as_ref().is_some_and(|(rule, subject)| f.rule == *rule && f.subject == *subject)
+    }
+}
+
+/// Why the assistant cannot be asked about the findings now.
+fn can_diagnose(read: bool, loading: bool) -> Result<(), &'static str> {
+    match (read, loading) {
+        (_, true) => Err("The sources are still being read"),
+        (false, _) => Err("The sources were not read"),
+        (true, _) => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -435,6 +523,53 @@ mod tests {
     const SRC2: SourceId = SourceId { id: "u", name: "Other log" };
     /// 2026-12-24 18:02:00 UTC.
     const T: i64 = 1_798_135_320;
+
+    /// Rule 213: evidence leads to its own finding, whatever its count is by now.
+    #[test]
+    fn the_marked_finding_is_the_one_of_the_answer() {
+        let f = |subject: &str| {
+            let o = Observation { rule: &RULE, subject: subject.into(), time: T, data: vec![], detail: None, severity: None, forgeable: false };
+            Report::build(vec![SourceReport { observations: vec![o], ..SourceReport::without(SRC, SourceState::Readable, 7) }], T).findings.remove(0)
+        };
+        let mark = |rule| Mark { finding: Some((rule, "Disk 1".to_string())), scroll: true };
+        assert!(mark("F-test").is_on(&f("Disk 1")));
+        assert!(!mark("F-test").is_on(&f("Disk 2")) && !Mark::default().is_on(&f("Disk 1")) && !mark("F-other").is_on(&f("Disk 1")));
+        assert_eq!([can_diagnose(true, false).is_ok(), can_diagnose(true, true).is_ok(), can_diagnose(false, false).is_ok()], [true, false, false]);
+    }
+
+    /// Rule 208: nothing of an answer is left on the page when the assistant is off, after a new read or with a new panel.
+    #[test]
+    fn the_mark_ends_with_the_assistant() {
+        let set = Mark { finding: Some(("F-test", "Disk 1".to_string())), scroll: true };
+        for (on, refresh, panel, stays) in [(true, false, false, true), (false, false, false, false), (true, true, false, false), (true, false, true, false)] {
+            let mut mark = set.clone();
+            mark.keep(on, refresh, panel);
+            assert_eq!(mark, if stays { set.clone() } else { Mark::default() }, "{on} {refresh} {panel}");
+        }
+    }
+
+    /// What is pressed in the panel does what it says: the range that was chosen, the settings, the finding in the list.
+    #[test]
+    fn what_is_pressed_is_done() {
+        let read = |at| Read::of(vec![SourceReport::without(SRC, SourceState::Readable, 7)], at);
+        let a = crate::assistant::ask::tests::settings("http://localhost:11434/v1");
+        // It has no test, so its panel starts no thread and opens no key store.
+        let a = Assistant { probe: Default::default(), ..a };
+        let (mut u, mut mark, first) = (AssistantUi::new(true, false), Mark::default(), read(T));
+        for span in [Span::Day, Span::Week] {
+            assert!(!act_on(Act::Ask(span), Some(&first), &a, &mut u, &mut mark));
+            let p = u.panel(Kind::Findings).unwrap();
+            assert_eq!(p.span, span);
+            assert!(p.is_of(read_version(Some(&first), false).unwrap()) && !p.is_of(read_version(Some(&read(T + 1)), false).unwrap()));
+        }
+        assert_eq!((read_version(Some(&first), true), read_version(None, false)), (None, None), "a new read is on its way, or there is none");
+        assert_eq!(mark, Mark::default());
+        act_on(Act::Finding("F-test", "Disk 1".into()), Some(&first), &a, &mut u, &mut mark);
+        assert_eq!(mark, Mark { finding: Some(("F-test", "Disk 1".into())), scroll: true });
+        assert!(act_on(Act::Settings, Some(&first), &a, &mut u, &mut mark) && !act_on(Act::Nothing, Some(&first), &a, &mut u, &mut mark));
+        act_on(Act::Ask(Span::Day), None, &a, &mut u, &mut mark);
+        assert!(u.panel(Kind::Findings).is_none(), "back to the page, which says why");
+    }
 
     fn status(state: SourceState, examined: u32, skipped: u32, capped: bool) -> SourceStatus {
         SourceStatus { source: SRC, state, examined, skipped, capped, unjudged: 0, stopped: None, by_design: false, scope: None, days: 7, back_to: None }
@@ -710,7 +845,7 @@ mod tests {
     #[test]
     fn the_view_and_the_link_poll_the_loader() {
         for link in [false, true] {
-            let mut l: Loader<Report> = Loader::default();
+            let mut l: Loader<Read> = Loader::default();
             l.start(|| Err("boom".into()));
             let mut done = false;
             for _ in 0..500 {

@@ -87,16 +87,25 @@ curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
 - **Take a table with you:** right-click a column header and choose *Copy table as CSV* or *Save
   table as CSV…*. You get the visible columns in their current order and the rows as filtered and
   sorted, ready for a spreadsheet or a bug report.
+- **Ask a model about what TMOP found (off by default):** connect a model of your own, on this PC (for example with Ollama) or at an address you choose, in *Settings → Assistant*. It can then explain the clean-up candidates and suggest what the recorded problems can mean. You see what is sent before it is sent. The model can be wrong, and it can change nothing: TMOP shows its own level or its own finding with each answer.
 - **Let your own assistant read TMOP:** if your assistant can start local tools over MCP, add TMOP to it with the argument `--mcp`. TMOP contains no model, and the tools it offers only read. [How to set it up](#let-your-own-assistant-read-tmop).
 - **Get told when something runs hot:** in *Settings → Alerts* TMOP sends a desktop notification when CPU usage, memory usage or the temperature stays above a limit you set for a while, naming the busiest process. All three are off by default, they also work while the window is minimized, and the temperature alert appears only where TMOP can read a temperature. It watches the hottest reading of the CPU, the board sensors and the graphics card's own temperature, and the notification names it ("Hottest: GPU 92°C (WDDM)"). A graphics card's hot spot and memory temperatures are shown but not watched: they run well above the card's own temperature in normal use. Drive temperatures (*Performance → Disk*) are shown but not watched either: a drive has limits of its own, and its figure turns orange and red at them.
 - **Manage your Docker containers:** a *Docker* page shows your containers, images and volumes, with logs, stats and files; you can start, stop and remove them. On Windows it works with Docker Desktop or with TMOP's own engine, which you set up on the page's *Engine* tab (it needs WSL 2; without Docker installed, first switch on *Settings → Other options → Show the Docker page*). On Linux and macOS it uses the Docker you already run (Docker Engine, rootless Docker, Podman, Docker Desktop, Colima or OrbStack); its *Local Docker* tab shows which one TMOP found and how to start it.
 
 ## Privacy
 
-TMOP itself sends no data unless you switch on the assistant (*Settings → Assistant*, off by default). For now you can
-only set it up and test it there; the test sends fixed text, your key if you stored one, and nothing about your PC. If its address is not on
-this PC, the window header says so. With an address on this PC, TMOP sends nothing beyond it, but the program there can
-pass it on, for example Ollama with a cloud model.
+TMOP itself sends no data unless you switch on the assistant (*Settings → Assistant*, off by default). There
+you choose the model and test it; the test sends fixed text, your key if you stored one, and nothing about your PC.
+Two pages can then ask that model: *Disk Space → Candidates* and *Findings*. TMOP first shows what it would send,
+and sends it only when you press *Send*. It never sends the contents of files, command lines or window titles. In
+*What may be sent* you choose the level:
+
+- *Numbers*: measurements, times and counts; no name of any kind. The clean-up candidates cannot be sent at this level.
+- *Names*: adds the names of programs, services, devices and drives, and of other files the ending; paths are left out.
+- *Paths*: adds paths. The profile folders of other people on this computer are replaced only in findings: elsewhere, such as in the path of a program they run, their names can show.
+
+If the address is not on this PC, the window header says so. With an address on this PC, TMOP sends nothing beyond it,
+but the program there can pass it on, for example Ollama with a cloud model.
 
 Otherwise, on Linux and macOS TMOP makes no internet requests unless you turn on the
 update check (*Settings → General*, off by default), which asks GitHub for the newest release
@@ -451,7 +460,7 @@ You choose what the tools show when you start the server. The assistant cannot c
 | `--privacy=` | Shows |
 |---|---|
 | `numbers` | measurements, times and counts; no name of any kind |
-| `names` (default) | adds the names of programs, services, devices and drives; paths are left out |
+| `names` (default) | adds the names of programs, services, devices and drives, and of other files the ending; paths are left out |
 | `paths` | adds paths. The profile folders of other people on this computer are replaced only in findings: elsewhere, such as in the path of a program they run, their names can show |
 
 For the two newest tools that means:

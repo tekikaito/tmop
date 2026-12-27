@@ -347,7 +347,7 @@ pub(super) fn level(word: &Text) -> Level {
 
 /// Whether the candidates are all there are: every folder was read, every category worked out, and none
 /// says that it left something out.
-fn complete(c: &Cleanup) -> bool {
+pub(super) fn complete(c: &Cleanup) -> bool {
     c.scan.as_ref().is_some_and(|s| s.folders_not_read == 0) && c.categories.value.as_ref().is_some_and(|c| c.iter().all(|c| c.state.as_str() == "worked out" && c.left_out.is_none()))
 }
 

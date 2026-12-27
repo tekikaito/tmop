@@ -89,6 +89,11 @@ pub trait Data: Send + Sync {
     fn hardware(&self, cancel: &Cancel) -> Option<hardware::Read>;
 }
 
+/// The gate at `privacy`; `None` when names would be let through and what to replace in them is not known (rule 80).
+pub fn gate(privacy: Privacy, id: &Identity) -> Option<Gate<'_>> {
+    (privacy == Privacy::Numbers || id.check().is_ok()).then_some(Gate { privacy, id })
+}
+
 /// The registry: the data, and the privacy level with what it replaces, both fixed (rule 109).
 pub struct Tools<D> {
     data: D,
@@ -112,10 +117,7 @@ impl<D: Data> Tools<D> {
     /// The gate at the level in force. Names are let through only when what to replace in them is
     /// known (rule 80).
     fn gate(&self) -> Result<Gate<'_>, ToolError> {
-        if self.privacy != Privacy::Numbers && self.id.check().is_err() {
-            return Err(ToolError::new(NO_IDENTITY));
-        }
-        Ok(Gate { privacy: self.privacy, id: &self.id })
+        gate(self.privacy, &self.id).ok_or_else(|| ToolError::new(NO_IDENTITY))
     }
 
     fn snapshot(&self, cancel: &Cancel) -> Result<Map<String, Value>, ToolError> {
