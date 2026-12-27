@@ -674,8 +674,10 @@ dark palettes.
   to 46 of 255, at which the table's text has 4.5:1 on the row as it rests and 3:1 under the
   pointer. A nested row, a new or exited mark and faint text are looked at cell by cell
   (`Palette::heat_fill`): heat never takes the text below 4.5:1 (faint 3:1), or below what it has
-  on that row without heat. The yellow of a hot figure stays where it reads on the cell, and is
-  the table's text colour where it does not. It is never turned into the opposite light or dark.
+  on that row without heat. On a plain row a barely warm cell whose wash is too weak for that gets a
+  slightly stronger one, up to the wash of a heat of 0.05. The yellow of a hot figure stays where
+  it reads on the cell, and is the table's text colour where it does not. It is never turned into
+  the opposite light or dark.
 - 138. A label or icon on a selection fill (the selected rail entry, header button, Settings section
   and terminal tab) keeps its colour where it has 4.5:1, otherwise it is picked the same way
   (`Palette::text_on_selection`).
