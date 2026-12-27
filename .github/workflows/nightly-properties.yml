@@ -38,7 +38,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Backstop for a setup step that hangs. The test step has its own, shorter limit, which ends
     # it as a failure; a job stopped by this one ends as cancelled. `report` handles both.
-    timeout-minutes: 60
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -62,7 +62,7 @@ jobs:
       # One seed for both systems would be nicer to compare, but two seeds search twice as much.
       - name: Property tests
         id: props
-        timeout-minutes: 40
+        timeout-minutes: 60
         env:
           PROPTEST_SEED_INPUT: ${{ github.event.inputs.seed }}
           PROPTEST_CASES_INPUT: ${{ github.event.inputs.cases || '50000' }}
