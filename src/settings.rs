@@ -174,11 +174,23 @@ pub struct Appearance {
     /// Transparency was switched off because it could not be used; Settings says so next to the
     /// control until the control is changed.
     pub background_transparency_failed: bool,
+    /// The language of the interface (#398): `en`, `de`, `zh-CN` or `system` (the system's own language, read at start).
+    /// Optional (`en`, so an update never changes the language). A value this
+    /// version does not know shows English and stays in the file; one that is no text is `en`.
+    #[serde(deserialize_with = "language")]
+    pub language: String,
 }
 
 fn background_opacity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     Ok(crate::platform::transparency::opacity_from_json(&Value::deserialize(d)?))
 }
+
+fn language<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Value::deserialize(d)?.as_str().unwrap_or(ENGLISH).to_string())
+}
+
+/// `appearance.language` of a file without it.
+const ENGLISH: &str = "en";
 
 impl Appearance {
     /// Switches background transparency off (#291, `--opaque`): on Windows the experimental
@@ -456,6 +468,7 @@ impl Default for Appearance {
             background_opacity: crate::platform::transparency::OPACITY_MAX,
             background_transparency: false,
             background_transparency_failed: false,
+            language: ENGLISH.into(),
         }
     }
 }
@@ -840,9 +853,9 @@ pub fn peek(path: &Path) -> Result<Option<Settings>, std::io::ErrorKind> {
 /// no say over is kept: a read-only file stays protected, and the `tray` section stays, since
 /// the tray icon, the shortcut and the Run entry of this TMOP stay in place too, and so do the
 /// `history`, `candidates` and `assistant` sections (TMOG has none: an import must not switch a history
-/// back on, nor the list of candidates or the assistant).
+/// back on, nor the list of candidates or the assistant) and the language.
 pub fn after_import(current: &Settings, imported: Settings) -> Settings {
-    Settings { read_only: current.read_only, tray: current.tray.clone(), history: current.history.clone(), candidates: current.candidates.clone(), assistant: current.assistant.clone(), ..imported }
+    Settings { read_only: current.read_only, tray: current.tray.clone(), history: current.history.clone(), candidates: current.candidates.clone(), assistant: current.assistant.clone(), appearance: Appearance { language: current.appearance.language.clone(), ..imported.appearance }, ..imported }
 }
 
 /// Loads TMOP's settings; on first run imports TMOG's file if present.
@@ -1056,6 +1069,24 @@ mod tests {
         assert!(parse(&set.settings.to_json()).settings.window.disks_separated);
     }
 
+    /// Rule 227: the language (#398) is a new key without a `version` bump. A file without it stays English, one with a value
+    /// this version does not know keeps it, and one with something else than text loses nothing but that.
+    #[test]
+    fn the_language_is_optional_and_an_unknown_one_is_kept() {
+        let get = |json: &str| parse(&format!(r#"{{"version":1,"appearance":{{"theme":"dark"{json}}}}}"#));
+        for (json, want) in [("", "en"), (r#","language":"de""#, "de"), (r#","language":"system""#, "system"), (r#","language":"zh-CN""#, "zh-CN"), (r#","language":"tlh""#, "tlh"), (r#","language":5"#, "en"), (r#","language":null"#, "en")] {
+            let load = get(json);
+            assert!(matches!(load.outcome, LoadOutcome::Loaded) && load.unknown_keys.is_empty(), "{json}");
+            assert_eq!((load.settings.appearance.language.as_str(), load.settings.appearance.theme.as_str()), (want, "dark"), "{json}");
+            let Value::Object(out) = serde_json::from_str::<Value>(&load.settings.to_json()).unwrap() else { panic!() };
+            assert_eq!((&out["version"], &out["appearance"]["language"]), (&Value::from(1), &Value::from(want)), "written back as it was");
+        }
+        // TMOG knows no language: its settings do not change this one.
+        let mut current = Settings::default();
+        current.appearance.language = "de".into();
+        assert_eq!(after_import(&current, parse(SAMPLE).settings).appearance.language, "de");
+    }
+
     /// The background opacity keys (#291) are new, without a migration or a `version` bump: an
     /// older file loads with 100 % and the switch off, and every key it had is kept as it was.
     #[test]
@@ -1103,7 +1134,7 @@ mod tests {
         s.assistant = Assistant::from_value(&serde_json::json!({"mode": "remote", "baseUrl": "https://api.example.com/v1", "model": "m"}));
         let Value::Object(new) = serde_json::from_str::<Value>(&s.to_json()).unwrap() else { panic!() };
         assert_eq!(new["version"], 1, "no version bump: an older build would open the file read-only");
-        const NEW: [&str; 3] = ["backgroundOpacity", "backgroundTransparency", "backgroundTransparencyFailed"];
+        const NEW: [&str; 4] = ["backgroundOpacity", "backgroundTransparency", "backgroundTransparencyFailed", "language"];
         let mut old_view = new.clone();
         assert!(old_view.remove("assistant").is_some(), "a section of its own, which an older build drops as a whole");
         let appearance = old_view.get_mut("appearance").and_then(Value::as_object_mut).unwrap();

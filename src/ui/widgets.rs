@@ -944,8 +944,8 @@ pub fn parse_hex_color(text: &str) -> Option<Color32> {
 /// way to `#123456` would flash through `#112233`). While it reads nothing the text is drawn in
 /// the warning colour and `color` stays as it was, and when the field loses focus it shows
 /// `color` again. `key` tells the field apart from the page's other colours and gives it a
-/// stable id. Returns whether `color` changed.
-pub fn color_edit(ui: &mut Ui, pal: &Palette, key: impl std::hash::Hash + std::fmt::Debug, color: &mut Color32) -> bool {
+/// stable id; `hint` is the field's tooltip. Returns whether `color` changed.
+pub fn color_edit(ui: &mut Ui, pal: &Palette, key: impl std::hash::Hash + std::fmt::Debug, color: &mut Color32, hint: &str) -> bool {
     // Not an auto id: those count the widgets before the field, and a warning appearing in front
     // of it (typing `#123` can trigger one) would change the id and drop focus and the text.
     let id = color_hex_id(ui, key);
@@ -955,7 +955,7 @@ pub fn color_edit(ui: &mut Ui, pal: &Palette, key: impl std::hash::Hash + std::f
     let mut text = typed.clone().unwrap_or_else(|| theme::to_skin(*color).to_string());
     let ink = if typed.is_some() && parse_hex_color(&text).is_none() { pal.warn } else { pal.text_dim };
     let edit = egui::TextEdit::singleline(&mut text).id(id).desired_width(68.0 + 8.0).font(theme::mono(12.0)).text_color(ink);
-    let resp = ui.add(text_edit(edit, true)).on_hover_text("Hex colour, such as #5EEAD4 or 5eead4");
+    let resp = ui.add(text_edit(edit, true)).on_hover_text(hint);
     if (resp.changed() && is_full_hex(&text)) || resp.lost_focus() {
         if let Some(c) = parse_hex_color(&text).filter(|c| c != color) {
             *color = c;
@@ -2309,7 +2309,7 @@ mod tests {
                             id.set(Some(field));
                             ui.memory_mut(|m| m.request_focus(field));
                         }
-                        color_edit(ui, &pal, "text", color);
+                        color_edit(ui, &pal, "text", color, "");
                     });
                 });
             })

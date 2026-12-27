@@ -705,7 +705,7 @@ mod tests {
             snap.cpu.power = (i % 5 != 2).then(|| CpuPower { watts: 20.0 + i as f32, packages: if i > 8 { vec![(0, 10.0), (1, 10.0 + i as f32)] } else { vec![(0, 20.0 + i as f32)] }, source: SOURCE_WINDOWS });
             hist.push(&snap);
             for (w, h) in [(560.0, 150.0), (300.0, 60.0)] {
-                let fd = FrameData { snap: &snap, hist: &hist, rows: &[], smooth: &smooth, pal, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+                let fd = FrameData { snap: &snap, hist: &hist, rows: &[], smooth: &smooth, pal, lang: crate::i18n::Lang::En, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
                 ctx.run_ui(egui::RawInput::default(), |root| {
                     egui::CentralPanel::default().show(root, |ui| cpu_power_card(ui, Rect::from_min_size(pos2(10.0, 10.0), vec2(w, h)), &fd, i % 2 == 0));
                 })

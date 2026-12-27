@@ -338,53 +338,52 @@ pub const SOLARIZED_LIGHT: Palette = Palette {
     backdrop: None,
 };
 
-/// A colour role of a [`Palette`]: its `.tmoptheme` key and its label in the editor.
+/// A colour role of a [`Palette`]: its `.tmoptheme` key. Its name in the editor is `settings_page::role_label`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Role {
     pub key: &'static str,
-    pub label: &'static str,
 }
 
-const fn role(key: &'static str, label: &'static str) -> Role {
-    Role { key, label }
+const fn role(key: &'static str) -> Role {
+    Role { key }
 }
 
 /// All 22 roles, in file order.
 pub const ROLES: [Role; 22] = [
-    role("chrome", "Title and status bars"),
-    role("body", "Background"),
-    role("sidebar", "Sidebar"),
-    role("sidebarRule", "Sidebar rule"),
-    role("card", "Surface"),
-    role("cardStroke", "Surface border"),
-    role("panel", "Panel"),
-    role("panelStroke", "Panel border"),
-    role("hover", "Hover"),
-    role("selection", "Selection"),
-    role("accent", "Accent"),
-    role("text", "Text"),
-    role("textDim", "Secondary text"),
-    role("textFaint", "Hint text"),
-    role("grid", "Grid"),
-    role("ledBg", "LED background"),
-    role("ledDim", "LED unlit"),
-    role("ledLit", "LED lit"),
-    role("ok", "OK"),
-    role("warn", "Warning"),
-    role("control", "Control"),
-    role("controlStroke", "Control border"),
+    role("chrome"),
+    role("body"),
+    role("sidebar"),
+    role("sidebarRule"),
+    role("card"),
+    role("cardStroke"),
+    role("panel"),
+    role("panelStroke"),
+    role("hover"),
+    role("selection"),
+    role("accent"),
+    role("text"),
+    role("textDim"),
+    role("textFaint"),
+    role("grid"),
+    role("ledBg"),
+    role("ledDim"),
+    role("ledLit"),
+    role("ok"),
+    role("warn"),
+    role("control"),
+    role("controlStroke"),
 ];
 
 /// The roles the editor shows by default; [`Palette::derived`] computes the others from them.
 pub const CORE_ROLES: [Role; 8] = [
-    role("body", "Background"),
-    role("card", "Surface"),
-    role("sidebar", "Sidebar"),
-    role("accent", "Accent"),
-    role("text", "Text"),
-    role("ok", "OK"),
-    role("warn", "Warning"),
-    role("grid", "Grid"),
+    role("body"),
+    role("card"),
+    role("sidebar"),
+    role("accent"),
+    role("text"),
+    role("ok"),
+    role("warn"),
+    role("grid"),
 ];
 
 /// Text roles that must stay readable (WCAG AA, 4.5:1) on every [`SURFACE_ROLES`] colour.

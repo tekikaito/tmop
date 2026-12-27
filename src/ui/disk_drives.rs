@@ -1,9 +1,11 @@
 //! The disk context menu: the disks grouped, or each one on its own.
 
 use super::{App, FrameData};
+use crate::i18n::Lang;
 use crate::metrics::DiskDrive;
 use crate::process::{format_bytes, format_rate};
 use crate::settings;
+use crate::tr;
 use eframe::egui;
 
 /// The menu is only there to be offered with more than one disk: one disk is its own group.
@@ -14,7 +16,7 @@ pub fn offers_menu(fd: &FrameData<'_>) -> bool {
 /// Fills a context menu of the disk section. Returns whether the disks are to be shown
 /// separately, once the entry is clicked.
 pub fn disk_menu(ui: &mut egui::Ui, fd: &FrameData<'_>) -> Option<bool> {
-    let label = if fd.disks_separated { "Show disks grouped" } else { "Show disks separately" };
+    let label = if fd.disks_separated { tr!(fd.lang, menu_disks_grouped) } else { tr!(fd.lang, menu_disks_separate) };
     if ui.button(super::theme::button_text(label)).clicked() {
         ui.close();
         return Some(!fd.disks_separated);
@@ -40,8 +42,8 @@ pub fn space_text((used, total): (u64, u64)) -> String {
 /// figure (the rates are on the Performance page), else its rates; then what tells it from the
 /// other disks. Drive letters go first, as they are short and the line is cut where the card
 /// ends; a model goes last.
-pub fn drive_footer(d: &DiskDrive) -> String {
-    let rates = format!("R {} \u{b7} W {}", d.read().text(format_rate), d.write().text(format_rate));
+pub fn drive_footer(lang: Lang, d: &DiskDrive) -> String {
+    let rates = tr!(lang, disk_rates, read = d.read().text(format_rate), write = d.write().text(format_rate));
     if let Some(space) = d.space {
         let space = space_text(space);
         return if !d.volumes.is_empty() {
@@ -118,14 +120,14 @@ mod tests {
         assert_eq!(drive_subtitle(&drives[0]), "Samsung SSD 990 PRO 2TB");
         assert_eq!(drive_subtitle(&drives[1]), "Active time of this disk");
         let rates = format!("R {} \u{b7} W {}", format_rate(0.0), format_rate(0.0));
-        assert_eq!(drive_footer(&drives[0]), format!("{rates} \u{b7} Samsung SSD 990 PRO 2TB"));
-        assert_eq!(drive_footer(&DiskDrive { volumes: "C: D:".into(), ..drives[0].clone() }), format!("C: D: \u{b7} {rates}"));
-        assert_eq!(drive_footer(&drives[1]), rates);
+        assert_eq!(drive_footer(Lang::En, &drives[0]), format!("{rates} \u{b7} Samsung SSD 990 PRO 2TB"));
+        assert_eq!(drive_footer(Lang::En, &DiskDrive { volumes: "C: D:".into(), ..drives[0].clone() }), format!("C: D: \u{b7} {rates}"));
+        assert_eq!(drive_footer(Lang::En, &drives[1]), rates);
         let gb = 1024u64.pow(3);
         let full = DiskDrive { space: Some((gb, 4 * gb)), volumes: "C:".into(), ..drives[0].clone() };
-        assert_eq!(drive_footer(&full), "1.0 GB / 4.0 GB \u{b7} C:");
-        assert_eq!(drive_footer(&DiskDrive { volumes: String::new(), ..full.clone() }), "1.0 GB / 4.0 GB \u{b7} Samsung SSD 990 PRO 2TB");
-        assert_eq!(drive_footer(&DiskDrive { volumes: String::new(), model: String::new(), ..full.clone() }), "1.0 GB / 4.0 GB");
+        assert_eq!(drive_footer(Lang::En, &full), "1.0 GB / 4.0 GB \u{b7} C:");
+        assert_eq!(drive_footer(Lang::En, &DiskDrive { volumes: String::new(), ..full.clone() }), "1.0 GB / 4.0 GB \u{b7} Samsung SSD 990 PRO 2TB");
+        assert_eq!(drive_footer(Lang::En, &DiskDrive { volumes: String::new(), model: String::new(), ..full.clone() }), "1.0 GB / 4.0 GB");
     }
 
     /// A disk without a reading (the first sample, counters that could not be read) is "\u{2014}",
@@ -138,10 +140,10 @@ mod tests {
         assert_eq!(active_times(&[none.clone(), none.clone()]), "\u{2014} / \u{2014}");
         assert_eq!(active_times(&[some(4.0), none.clone(), some(23.0)]), "max 23%");
         assert_eq!(active_times(&[none.clone(), none.clone(), none.clone(), none.clone()]), "\u{2014}");
-        assert_eq!(drive_footer(&none), "R \u{2014} \u{b7} W \u{2014}");
+        assert_eq!(drive_footer(Lang::En, &none), "R \u{2014} \u{b7} W \u{2014}");
         // A Windows disk PDH lists with an active time but no write rate (#244, rule 55).
         let no_write = DiskDrive { read_bps: Some(0.0), ..some(3.0) };
-        assert_eq!(drive_footer(&no_write), format!("R {} \u{b7} W \u{2014}", format_rate(0.0)));
+        assert_eq!(drive_footer(Lang::En, &no_write), format!("R {} \u{b7} W \u{2014}", format_rate(0.0)));
     }
 
     /// The disk menu entry changes its setting, to be saved, and no other (#301).

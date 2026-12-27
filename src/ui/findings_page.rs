@@ -15,7 +15,9 @@ use super::{App, FrameData};
 use crate::assistant::ask::{Kind, Span, Subject};
 use crate::assistant::config::Assistant;
 use crate::findings::{clean, counted, not_judged, Finding, Read, Report, Severity, SourceState, SourceStatus};
+use crate::i18n::Lang;
 use crate::pro::Loader;
+use crate::tr;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense};
 
 /// Width the toolbar needs: the Refresh button.
@@ -86,9 +88,9 @@ impl Link {
 }
 
 /// The Summary hero's link from the loader, polled.
-pub fn polled_link(load: &mut Loader<Read>, now: i64, offset: i64) -> Link {
+pub fn polled_link(lang: Lang, load: &mut Loader<Read>, now: i64, offset: i64) -> Link {
     let v = polled(load, now);
-    Link { text: summary_link(v), tooltip: link_tooltip(v, offset) }
+    Link { text: summary_link(lang, v), tooltip: link_tooltip(lang, v, offset) }
 }
 
 /// Whether this system has a source TMOP can read.
@@ -179,65 +181,65 @@ pub fn empty_text(v: View<'_>) -> String {
 }
 
 /// How old a read is, once it is older than an hour: "read 3 h ago".
-pub fn age_text(read_at: i64, now: i64) -> Option<String> {
+pub fn age_text(lang: Lang, read_at: i64, now: i64) -> Option<String> {
     let hours = now.saturating_sub(read_at) / 3600;
     match hours {
         i64::MIN..=0 => None,
-        1..=47 => Some(format!("read {hours} h ago")),
-        _ => Some(format!("read {} days ago", hours / 24)),
+        1..=47 => Some(tr!(lang, problems_age_hours, hours = hours.to_string())),
+        _ => Some(tr!(lang, problems_age_days, n = (hours / 24) as u64)),
     }
 }
 
 /// The link on the Summary hero: how the findings stand, in a few words, with what was not read or
 /// not judged, and the age of an old read (rule 57).
-pub fn summary_link(v: View<'_>) -> String {
+pub fn summary_link(lang: Lang, v: View<'_>) -> String {
     let state = match v {
-        View { loading: true, .. } => "reading\u{2026}".to_string(),
-        View { error: Some(_), .. } => "could not be read".into(),
-        View { available: false, .. } => NOT_AVAILABLE.into(),
-        View { report: None, .. } => "not read yet".into(),
+        View { loading: true, .. } => tr!(lang, problems_reading),
+        View { error: Some(_), .. } => tr!(lang, problems_failed),
+        View { available: false, .. } => tr!(lang, problems_unavailable),
+        View { report: None, .. } => tr!(lang, problems_not_read),
         View { report: Some(r), .. } => {
             let (partial, unread) = r.gaps();
             let mut t = if unread == r.sources.len() {
-                "not readable".to_string()
+                tr!(lang, problems_not_readable)
             } else {
                 let mut t = if !r.findings.is_empty() {
-                    counted(r.findings.len() as u64, "finding", "findings")
+                    tr!(lang, problems_found, n = r.findings.len() as u64)
                 } else if r.complete() {
-                    "none of those TMOP looks for".to_string()
+                    tr!(lang, problems_none)
                 } else {
-                    "none found in what was read".to_string()
+                    tr!(lang, problems_none_in_part)
                 };
                 let mut notes = Vec::new();
                 if partial > 0 {
-                    notes.push(format!("{} read in part", counted(partial as u64, "source", "sources")));
+                    notes.push(tr!(lang, problems_sources_part, n = partial as u64));
                 }
                 if unread > 0 {
-                    notes.push(format!("{} not read", counted(unread as u64, "source", "sources")));
+                    notes.push(tr!(lang, problems_sources_unread, n = unread as u64));
                 }
                 if r.findings.is_empty() && r.unjudged() > 0 {
-                    notes.push(not_judged(r.unjudged()));
+                    notes.push(tr!(lang, problems_not_judged, n = r.unjudged()));
                 }
                 if !notes.is_empty() {
                     t.push_str(&format!(" ({})", notes.join(", ")));
                 }
                 t
             };
-            if let Some(age) = age_text(r.read_at, v.now) {
+            if let Some(age) = age_text(lang, r.read_at, v.now) {
                 t.push_str(&format!(", {age}"));
             }
             t
         }
     };
-    format!("Recorded problems: {state} \u{203a}")
+    tr!(lang, problems_link, state = state)
 }
 
 /// The tooltip of the Summary link: what the findings are, and when they were read.
-pub fn link_tooltip(v: View<'_>, offset: i64) -> String {
-    let what = if v.available { "Problems Windows recorded (disk and file system errors, crashes, unexpected shutdowns), devices with a problem, a CPU held below its limit and drive health" } else { "Problems the system recorded: not available on this system yet" };
+pub fn link_tooltip(lang: Lang, v: View<'_>, offset: i64) -> String {
+    let what = if v.available { tr!(lang, problems_hint) } else { tr!(lang, problems_hint_unavailable) };
     match v.report {
-        Some(r) if v.available && !v.loading => format!("{what}\nRead at {}", clock(r.read_at, offset)),
-        _ => what.into(),
+        Some(r) if v.available && !v.loading => format!("{what}\n{}", tr!(lang, problems_read_at, time = clock(r.read_at, offset))),
+        _ => what,
     }
 }
 
@@ -805,7 +807,7 @@ mod tests {
         for r in [partly(true, 0, None), partly(false, 2, None), partly(true, 2, None), partly(false, 0, Some("no answer"))] {
             let t = empty_text(v(Some(&r)));
             assert!(t.contains("in what could be read") && t.contains("there may be more"), "{t}");
-            let link = summary_link(v(Some(&r)));
+            let link = summary_link(Lang::En, v(Some(&r)));
             assert_eq!(link, "Recorded problems: none found in what was read (1 source read in part) \u{203a}");
         }
     }
@@ -822,7 +824,7 @@ mod tests {
         let r = make(412);
         assert_eq!(empty_text(v(Some(&r))), "None of the problems TMOP looks for were found.\n412 other warnings and errors in the log were not judged.");
         assert_eq!(empty_text(v(Some(&make(1)))), "None of the problems TMOP looks for were found.\n1 other warning or error in the log was not judged.");
-        assert_eq!(summary_link(v(Some(&r))), "Recorded problems: none of those TMOP looks for (412 other warnings and errors not judged) \u{203a}");
+        assert_eq!(summary_link(Lang::En, v(Some(&r))), "Recorded problems: none of those TMOP looks for (412 other warnings and errors not judged) \u{203a}");
         assert_eq!(subtitle(v(Some(&r)), 0), "Last 7 days \u{b7} None of the problems TMOP looks for \u{b7} 412 other warnings and errors not judged \u{b7} read at 24 Dec 18:02");
         assert_eq!(source_line(&r.sources[0]), ("Test log: read 500 records \u{b7} 412 other warnings and errors not judged".into(), Tone::Ok));
         let p = partly(false, 0, Some("no answer, after 10 records had been read"));
@@ -832,13 +834,13 @@ mod tests {
     #[test]
     fn an_old_read_says_its_age() {
         let r = report(&[SourceState::Readable], 2);
-        let link = |now| summary_link(View { now, ..v(Some(&r)) });
+        let link = |now| summary_link(Lang::En, View { now, ..v(Some(&r)) });
         assert_eq!(link(T + 3599), "Recorded problems: 2 findings \u{203a}");
         assert_eq!(link(T + 3 * 3600 + 5), "Recorded problems: 2 findings, read 3 h ago \u{203a}");
-        assert_eq!(age_text(T, T + 3600).as_deref(), Some("read 1 h ago"));
-        assert_eq!(age_text(T, T + 48 * 3600).as_deref(), Some("read 2 days ago"));
-        assert_eq!(age_text(T, T - 90_000), None, "a clock that was set back");
-        let _ = age_text(i64::MIN, i64::MAX);
+        assert_eq!(age_text(Lang::En, T, T + 3600).as_deref(), Some("read 1 h ago"));
+        assert_eq!(age_text(Lang::En, T, T + 48 * 3600).as_deref(), Some("read 2 days ago"));
+        assert_eq!(age_text(Lang::En, T, T - 90_000), None, "a clock that was set back");
+        let _ = age_text(Lang::En, i64::MIN, i64::MAX);
     }
 
     /// The Summary link and the page take a finished read in themselves: neither waits for the other.
@@ -850,7 +852,7 @@ mod tests {
             let mut done = false;
             for _ in 0..500 {
                 if link {
-                    polled_link(&mut l, T, 0);
+                    polled_link(Lang::En, &mut l, T, 0);
                 } else {
                     polled(&mut l, T);
                 }
@@ -868,7 +870,7 @@ mod tests {
     fn a_failed_read_is_an_error_not_an_empty_list() {
         let e = View { error: Some("worker stopped"), ..v(None) };
         assert!(empty_text(e).starts_with("The sources could not be read: worker stopped"));
-        assert_eq!(summary_link(e), "Recorded problems: could not be read \u{203a}");
+        assert_eq!(summary_link(Lang::En, e), "Recorded problems: could not be read \u{203a}");
     }
 
     #[test]
@@ -876,28 +878,40 @@ mod tests {
         let na = report(&[SourceState::NotAvailable, SourceState::NotAvailable], 0);
         for r in [None, Some(&na)] {
             let off = View { available: false, ..v(r) };
-            assert_eq!(summary_link(off), "Recorded problems: not available on this system yet \u{203a}");
+            assert_eq!(summary_link(Lang::En, off), "Recorded problems: not available on this system yet \u{203a}");
             assert_eq!(empty_text(off), "Recorded problems are not available on this system yet.");
-            assert!(!link_tooltip(off, 0).contains("Windows"));
+            assert!(!link_tooltip(Lang::En, off, 0).contains("Windows"));
         }
     }
 
     #[test]
     fn the_link_tooltip_says_when_it_was_read() {
         let ok = report(&[SourceState::Readable], 0);
-        assert_eq!(link_tooltip(v(Some(&ok)), 0), "Problems Windows recorded (disk and file system errors, crashes, unexpected shutdowns), devices with a problem, a CPU held below its limit and drive health\nRead at 24 Dec 18:02");
-        assert!(!link_tooltip(v(None), 0).contains("Read at"));
+        assert_eq!(link_tooltip(Lang::En, v(Some(&ok)), 0), "Problems Windows recorded (disk and file system errors, crashes, unexpected shutdowns), devices with a problem, a CPU held below its limit and drive health\nRead at 24 Dec 18:02");
+        assert!(!link_tooltip(Lang::En, v(None), 0).contains("Read at"));
+    }
+
+    /// Rule 223: the link in German, each count with its own form.
+    #[test]
+    fn the_summary_link_in_german() {
+        let link = |r: Option<&Report>| summary_link(Lang::De, v(r));
+        assert_eq!(link(None), "Aufgezeichnete Probleme: noch nicht gelesen \u{203a}");
+        assert_eq!(link(Some(&report(&[SourceState::Readable], 1))), "Aufgezeichnete Probleme: 1 Befund \u{203a}");
+        let part = report(&[SourceState::Readable, SourceState::NotAvailable], 3);
+        assert_eq!(link(Some(&part)), "Aufgezeichnete Probleme: 3 Befunde (1 Quelle nicht gelesen) \u{203a}");
+        assert_eq!(summary_link(Lang::De, View { now: T + 72 * 3600, ..v(Some(&part)) }), "Aufgezeichnete Probleme: 3 Befunde (1 Quelle nicht gelesen), vor 3 Tagen gelesen \u{203a}");
+        assert!(link_tooltip(Lang::De, v(Some(&part)), 0).contains("\nGelesen: "));
     }
 
     #[test]
     fn the_summary_link_for_each_state() {
-        assert_eq!(summary_link(v(None)), "Recorded problems: not read yet \u{203a}");
-        assert_eq!(summary_link(View { loading: true, ..v(None) }), "Recorded problems: reading\u{2026} \u{203a}");
-        assert_eq!(summary_link(v(Some(&report(&[SourceState::Readable], 0)))), "Recorded problems: none of those TMOP looks for \u{203a}");
-        assert_eq!(summary_link(v(Some(&report(&[SourceState::Readable], 1)))), "Recorded problems: 1 finding \u{203a}");
-        assert_eq!(summary_link(v(Some(&report(&[SourceState::Readable, SourceState::NotAvailable], 3)))), "Recorded problems: 3 findings (1 source not read) \u{203a}");
-        assert_eq!(summary_link(v(Some(&report(&[SourceState::Readable, SourceState::NotAvailable], 0)))), "Recorded problems: none found in what was read (1 source not read) \u{203a}");
-        assert_eq!(summary_link(v(Some(&report(&[SourceState::NotAvailable, SourceState::NotAvailable], 0)))), "Recorded problems: not readable \u{203a}");
+        assert_eq!(summary_link(Lang::En, v(None)), "Recorded problems: not read yet \u{203a}");
+        assert_eq!(summary_link(Lang::En, View { loading: true, ..v(None) }), "Recorded problems: reading\u{2026} \u{203a}");
+        assert_eq!(summary_link(Lang::En, v(Some(&report(&[SourceState::Readable], 0)))), "Recorded problems: none of those TMOP looks for \u{203a}");
+        assert_eq!(summary_link(Lang::En, v(Some(&report(&[SourceState::Readable], 1)))), "Recorded problems: 1 finding \u{203a}");
+        assert_eq!(summary_link(Lang::En, v(Some(&report(&[SourceState::Readable, SourceState::NotAvailable], 3)))), "Recorded problems: 3 findings (1 source not read) \u{203a}");
+        assert_eq!(summary_link(Lang::En, v(Some(&report(&[SourceState::Readable, SourceState::NotAvailable], 0)))), "Recorded problems: none found in what was read (1 source not read) \u{203a}");
+        assert_eq!(summary_link(Lang::En, v(Some(&report(&[SourceState::NotAvailable, SourceState::NotAvailable], 0)))), "Recorded problems: not readable \u{203a}");
     }
 
     #[test]

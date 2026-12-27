@@ -3,8 +3,11 @@
 use super::theme::{self, Palette};
 use super::widgets::{self, draw_icon, Icon};
 use super::{fmt_clock, fmt_hms, kit, App, Page, HEADER_H, RAIL_W, STATUS_H, TOP_BAR_H};
+#[cfg(test)]
+use crate::i18n::Lang;
 use crate::metrics::reading::{pct0, NONE_TEXT};
 use crate::metrics::Snapshot;
+use crate::tr;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Key, Rect, Response, Sense, Stroke};
 use std::time::{Duration, Instant};
 
@@ -208,7 +211,7 @@ impl App {
             if icon_button(ui, theme_rect, "hdr-theme", icon, pal, false, &tip).clicked() {
                 self.settings.appearance.theme = if pal.dark { "light" } else { "dark" }.into();
                 self.settings_dirty = true;
-                self.palette_ui.note_theme_change(&self.palettes);
+                self.palette_ui.note_theme_change(self.lang(), &self.palettes);
             }
             // Overflow menu.
             let dots = icon_button(ui, dots_rect, "hdr-dots", Icon::Dots, pal, false, "More");
@@ -279,6 +282,7 @@ impl App {
 
     /// The 84 px navigation rail: every page, then Settings and the popout toggle at the bottom.
     pub(super) fn rail(&mut self, root: &mut egui::Ui, pal: &Palette) {
+        let lang = self.lang();
         egui::Panel::left("rail").exact_size(RAIL_W).resizable(false).frame(egui::Frame::new()).show_separator_line(false).show(root, |ui| {
             let full = ui.max_rect();
             let p = ui.painter().clone();
@@ -339,20 +343,20 @@ impl App {
                 if !rail_entry_visible(rect.top(), rect.bottom(), nav_rect.top(), nav_rect.bottom()) {
                     continue;
                 }
-                let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &clip, rect, rect, page.id(), page.icon(), page.rail_label(), self.page == page, pal);
-                let tip = if page.shortcut().is_empty() { page.title().to_string() } else { format!("{}  {}", page.title(), page.shortcut()) };
+                let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &clip, rect, rect, page.id(), page.icon(), &page.rail_label(lang), self.page == page, pal);
+                let tip = if page.shortcut().is_empty() { page.title(lang) } else { format!("{}  {}", page.title(lang), page.shortcut()) };
                 if resp.on_hover_text(tip).clicked() {
                     self.page = page;
                 }
             }
             let settings = Rect::from_min_size(pos2(x, bottom_top), vec2(RAIL_ITEM.0, item_h));
-            let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &p, settings, settings, "nav-settings", Icon::Gear, "Settings", self.page == Page::Settings, pal);
-            if resp.on_hover_text(format!("Settings  {}", Page::Settings.shortcut())).clicked() {
+            let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &p, settings, settings, "nav-settings", Icon::Gear, &Page::Settings.rail_label(lang), self.page == Page::Settings, pal);
+            if resp.on_hover_text(format!("{}  {}", Page::Settings.title(lang), Page::Settings.shortcut())).clicked() {
                 self.page = Page::Settings;
             }
             let popout = Rect::from_min_size(pos2(x, bottom_top + step), vec2(RAIL_ITEM.0, item_h));
-            let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &p, popout, popout, "nav-popout", Icon::Popout, "Popout", self.popout_open, pal);
-            if resp.on_hover_text(if self.popout_open { "Close the popout" } else { "Open the popout" }).clicked() {
+            let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &p, popout, popout, "nav-popout", Icon::Popout, &tr!(lang, rail_popout), self.popout_open, pal);
+            if resp.on_hover_text(if self.popout_open { tr!(lang, rail_popout_close) } else { tr!(lang, rail_popout_open) }).clicked() {
                 let open = !self.popout_open;
                 self.set_popout(open);
             }
@@ -385,7 +389,7 @@ impl App {
                 let resp = ui.interact(chip, ui.scope_id().with("status-low-power"), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
                 if resp.clicked() {
                     self.page = Page::Settings;
-                    self.pending_section = super::settings_page::section_index("General", &self.caps);
+                    self.pending_section = super::settings_page::section_index(super::settings_page::GENERAL, &self.caps);
                 }
                 x = chip.right() + 10.0;
             }
@@ -540,9 +544,10 @@ mod tests {
         assert_eq!(RAIL_MIN_STEP - RAIL_GAP, 36.0);
         for height in [36.0, 39.9, 40.0, 43.9, 44.0, 46.0] {
         let entry = Rect::from_min_size(pos2(12., 40.), vec2(RAIL_ITEM.0, height));
-        let mut items: Vec<(Icon, &str)> = Page::NAV.iter().map(|p| (p.icon(), p.rail_label())).collect();
-        items.extend([(Icon::Gear, "Settings"), (Icon::Popout, "Popout")]);
-        for (icon, label) in items {
+        let mut items: Vec<(Icon, String)> = Page::NAV.iter().map(|p| (p.icon(), p.rail_label(Lang::En))).collect();
+        items.extend([(Icon::Gear, "Settings".to_string()), (Icon::Popout, "Popout".to_string())]);
+        for (icon, label) in &items {
+            let icon = *icon;
             for active in [false, true] {
                 let (_, label_rect) = painted_bounds(|p| rail_art(true, p, entry, icon, label, active, Color32::WHITE));
                 let glyph = rail_glyph(entry, true);
@@ -554,6 +559,34 @@ mod tests {
             }
         }
         }
+    }
+
+    /// Rule 229: the short names of every language and every system fit the sidebar entry, also in the heavier type of the
+    /// page shown.
+    #[test]
+    fn rail_labels_fit_in_every_language() {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx, None);
+        let mut wide = Vec::new();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            for lang in Lang::ALL {
+                let labels = [
+                    tr!(lang, rail_kernel_modules),
+                    tr!(lang, rail_kernel_extensions),
+                    tr!(lang, rail_drivers),
+                    tr!(lang, rail_popout),
+                ];
+                for label in Page::NAV.into_iter().chain([Page::Findings, Page::Settings]).map(|p| p.rail_label(lang)).chain(labels) {
+                    let w = [theme::ui(10.0), theme::semibold(10.0)].map(|f| widgets::tracked_width(ui.painter(), &label, f, 0.04)).into_iter().fold(0.0, f32::max);
+                    assert!(w > 5.0, "{label:?} was measured");
+                    if w > RAIL_ITEM.0 {
+                        wide.push(format!("{label}: {w}"));
+                    }
+                }
+            }
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(wide, Vec::<String>::new());
     }
 
     #[test]

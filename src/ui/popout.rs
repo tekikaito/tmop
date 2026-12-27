@@ -53,7 +53,7 @@ pub fn reading(q: Quadrant, fd: &FrameData<'_>, fahrenheit: bool) -> Reading {
     let sm = fd.smooth;
     let pct = |v: f32| Some((v / 100.0).clamp(0.0, 1.0));
     match q {
-        Quadrant::Cpu => Reading { quadrant: q, fraction: sm.cpu.and_then(pct), text: s.cpu.total().text(pct0), aux: super::speed_text(s.cpu.clock(), s.cpu.base_mhz).unwrap_or_default() },
+        Quadrant::Cpu => Reading { quadrant: q, fraction: sm.cpu.and_then(pct), text: s.cpu.total().text(pct0), aux: super::speed_text(crate::i18n::Lang::En, s.cpu.clock(), s.cpu.base_mhz).unwrap_or_default() },
         Quadrant::Memory => Reading {
             quadrant: q,
             // No memory reading (the placeholder, a failed read): "\u{2014}" and no line under it,
@@ -1193,7 +1193,7 @@ mod tests {
         for corners in [Corners::Rounded, Corners::Square] {
             ctx.run_ui(egui::RawInput::default(), |root| {
                 egui::CentralPanel::default().show(root, |ui| {
-                    let fd = FrameData { snap: &snap, hist: &hist, rows: &rows, smooth: &smooth, pal, metric_colors: MetricColors::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+                    let fd = FrameData { snap: &snap, hist: &hist, rows: &rows, smooth: &smooth, pal, lang: crate::i18n::Lang::En, metric_colors: MetricColors::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
                     let ev = draw(ui, Rect::from_min_size(pos2(0.0, 0.0), size), &skin, &fd, 0.85, false, corners, &mut Textures::default(), &mut icons);
                     assert!(!ev.close && !ev.menu);
                 });

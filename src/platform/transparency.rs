@@ -437,30 +437,6 @@ pub fn note(created: bool, wanted: bool, blocked: Option<Blocked>, failed: bool)
     }
 }
 
-/// The text of a [`Note`]; `None` for [`Note::None`].
-/// How to get out of a see-through window that cannot be used, for the Settings hint: true for
-/// `os`, as only Windows can hand `--opaque` to a running TMOP ([`opaque_start`]).
-pub fn way_out(os: Os) -> &'static str {
-    if os == Os::Windows {
-        "If the window becomes unusable, run tmop --opaque: a running TMOP turns opaque at once."
-    } else {
-        "If the window becomes unusable, close TMOP, then start it with tmop --opaque."
-    }
-}
-
-pub fn note_text(n: Note) -> Option<&'static str> {
-    Some(match n {
-        Note::None => return None,
-        Note::Restart => "Takes effect the next time TMOP starts.",
-        Note::Failed => "Background transparency could not be used on this system, so TMOP switched it off.",
-        Note::Blocked(Blocked::NoCompositor) => "No compositor was found when TMOP started, so the background stays opaque.",
-        Note::Blocked(Blocked::NoArgbVisual) => "The X server offers no transparent window format, so the background stays opaque.",
-        Note::Blocked(Blocked::Unsupported) => "Not available on this windowing system; the background stays opaque.",
-        Note::Blocked(Blocked::SoftwareGl) => "Not available with software OpenGL; the background stays opaque.",
-        Note::Blocked(Blocked::CannotSave) => "The settings folder cannot be written, so the background stays opaque.",
-    })
-}
-
 /// What Settings shows for the background (#291).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Controls {
@@ -1109,12 +1085,6 @@ mod tests {
         assert_eq!(note(false, false, Some(Blocked::NoCompositor), false), Note::None, "nothing asked, nothing to say");
         assert_eq!(note(false, false, None, true), Note::Failed);
         assert_eq!(note(false, true, None, true), Note::Failed);
-        assert_eq!(note_text(Note::None), None);
-        assert!(way_out(Os::Windows).contains("running TMOP turns opaque"));
-        for os in [Os::Linux, Os::MacOs] {
-            assert!(way_out(os).contains("close TMOP, then start it with tmop --opaque"), "{os:?}");
-        }
-        assert!(note_text(Note::Restart).unwrap().contains("next time TMOP starts"));
     }
 
     #[test]

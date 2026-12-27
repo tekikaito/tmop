@@ -1,0 +1,232 @@
+# German word list
+
+The words TMOP uses in German, so that the same thing has the same name on every page. It is for everybody who writes or
+reads the texts in [`src/i18n/de.txt`](../../src/i18n/de.txt); that file says at its top how it is written.
+
+Rules for the texts:
+
+- The reader is not addressed: no "du" and no "Sie". A question or a button is an infinitive ("Datei löschen?",
+  "Abbrechen"), a hint is impersonal.
+- Technical error messages of the system stay English, with a translated sentence in front:
+  "Löschen fehlgeschlagen: Access is denied."
+- "Speicher" is never used alone, as it can mean both memory ("Arbeitsspeicher") and disk space ("Speicherplatz").
+- Units, PID, CPU, GPU and VRAM stay. "/s" stays, "{} s ago" is "vor {} s".
+- "stays English" marks a word that is not translated on purpose.
+- The command line, `--dump`, `--json`, the MCP server, the keys of files and what a model is told are never translated.
+
+## Pages and navigation
+
+| English | German | Note |
+|---|---|---|
+| Summary | Übersicht |  |
+| Performance | Leistung | sidebar: Leistung |
+| Processes | Prozesse |  |
+| Docker | Docker | stays English |
+| System Info | Systeminformationen | sidebar: System |
+| App history | App-Verlauf | sidebar: Verlauf |
+| Startup apps | Autostart |  |
+| Users | Benutzer |  |
+| Services | Dienste |  |
+| Power & Freq | Energie & Takt |  |
+| Flight Recorder | Flight Recorder | stays English; sidebar: Recorder |
+| Connections | Verbindungen | sidebar: Netzverb. |
+| Installed Apps | Installierte Apps | sidebar: Apps |
+| Drivers | Treiber |  |
+| Kernel modules | Kernelmodule | Linux |
+| Kernel extensions | Kernel-Erweiterungen | macOS; sidebar: Kexts |
+| Disk Space | Speicherplatz | sidebar: Platz |
+| Benchmarks | Benchmarks | stays English; sidebar: Tests |
+| Findings | Befunde |  |
+| Settings | Einstellungen | sidebar: Einstell. |
+
+## Settings
+
+| English | German | Note |
+|---|---|---|
+| Appearance | Darstellung |  |
+| Graphs | Diagramme |  |
+| General | Allgemein |  |
+| Alerts | Warnungen |  |
+| Window management | Fensterverwaltung |  |
+| Other options | Weitere Optionen |  |
+| Skins and files | Skins und Dateien |  |
+| About | Info |  |
+| History | Verlauf |  |
+| Assistant | Assistent |  |
+| Notification area | Infobereich |  |
+| Task Manager | Task-Manager |  |
+| Theme | Design |  |
+| System / Dark / Light | System / Dunkel / Hell |  |
+| Palette | Farbpalette |  |
+| Keep a history of readings | Messwerte im Verlauf speichern |  |
+| Low-power mode | Energiesparmodus |  |
+| Popout skin | Popout-Skin |  |
+| High frequency visuals | Flüssige Animationen |  |
+| Real-time update speed | Aktualisierungsgeschwindigkeit |  |
+| Paused (Update speed) | Angehalten |  |
+| Default start page | Startseite |  |
+| Always on top | Immer im Vordergrund |  |
+| Start with Windows | Mit Windows starten |  |
+
+## Table columns and measured values
+
+| English | German | Note |
+|---|---|---|
+| Status | Status |  |
+| Memory | Arbeitsspeicher | never „Speicher“ alone |
+| Disk | Datenträger |  |
+| Network | Netzwerk |  |
+| Disk read / Disk write | Gelesen / Geschrieben (Datenträger) |  |
+| Peak memory | Höchster Arbeitsspeicher |  |
+| Page faults | Seitenfehler |  |
+| Command line | Befehlszeile |  |
+| Threads | Threads | stays English |
+| Handles | Handles | stays English |
+| Session | Sitzung |  |
+| Priority | Priorität |  |
+| Parent PID | Übergeordnete PID | PID stays |
+| Parent | Übergeordneter Prozess |  |
+| Commit size | Zugesicherter Speicher |  |
+| Working set | Arbeitssatz |  |
+| Image path | Abbildpfad |  |
+| Power (est.) | Energie (geschätzt) | „Leistung“ is the page Performance |
+| Publisher | Herausgeber |  |
+| Size | Größe |  |
+| Modified | Geändert |  |
+| Location | Speicherort |  |
+| Process | Prozess |  |
+| Protocol | Protokoll | for event logs write „Ereignisprotokoll“ |
+| Local address | Lokale Adresse |  |
+| Remote address | Remoteadresse |  |
+| State | Status | „Zustand“ where State and Status are in one table |
+| Scope | Bereich | connections; for installed apps: „Gilt für“ |
+| Image | Image | Docker only; stays English |
+| Container / Containers | Container | stays English |
+| Stack / Stacks | Stack / Stacks | stays English |
+| Volumes | Volumes | stays English |
+| Networks | Netzwerke |  |
+| Active time | Aktive Zeit |  |
+| Utilization | Auslastung |  |
+| Clock speed | Takt |  |
+| Base speed | Basisgeschwindigkeit |  |
+| Cores / Logical processors | Kerne / Logische Prozessoren |  |
+| Up time | Betriebszeit |  |
+| In use | In Verwendung |  |
+| Available | Verfügbar |  |
+| Committed | Zugesichert |  |
+| Cached | Im Cache |  |
+| Dedicated memory / Shared memory | Dedizierter / Gemeinsam genutzter Speicher |  |
+| Receive / Send | Empfangen / Senden |  |
+| Thermals | Temperaturen |  |
+
+## Buttons and actions
+
+| English | German | Note |
+|---|---|---|
+| End task | Task beenden |  |
+| End task tree… | Prozessstruktur beenden… |  |
+| Force quit | Sofort beenden |  |
+| Suspend / Resume | Anhalten / Fortsetzen | „Anhalten“ is not used for Stop |
+| Run new task | Neuen Task ausführen |  |
+| Run as administrator | Als Administrator ausführen |  |
+| Open file location | Dateipfad öffnen |  |
+| Properties | Eigenschaften |  |
+| Search online | Online suchen |  |
+| Create dump file | Abbilddatei erstellen |  |
+| Set priority | Priorität festlegen |  |
+| Set affinity… | Zugehörigkeit festlegen… |  |
+| View details | Details anzeigen |  |
+| Find what's using a file… | Dateinutzung ermitteln… |  |
+| Group by app | Nach App gruppieren |  |
+| Tree view | Strukturansicht |  |
+| Refresh | Aktualisieren |  |
+| Cancel | Abbrechen |  |
+| Delete | Löschen |  |
+| Remove | Entfernen |  |
+| Delete permanently | Endgültig löschen |  |
+| Move to {} | In den {} verschieben | {} = Papierkorb |
+| Restart | Neu starten |  |
+| Start / Stop | Starten / Beenden |  |
+| Enable / Disable | Aktivieren / Deaktivieren |  |
+| Send | Senden |  |
+| Test | Testen |  |
+| Scan / Stop scan | Scannen / Scan abbrechen |  |
+| Clean up | Aufräumen |  |
+| Browse… | Durchsuchen… |  |
+| Don't ask again | Nicht mehr nachfragen |  |
+| I know what I'm doing | Risiko verstanden |  |
+
+## States and ratings
+
+| English | German | Note |
+|---|---|---|
+| Running | Wird ausgeführt |  |
+| Suspended | Angehalten |  |
+| Not responding | Keine Rückmeldung |  |
+| Stopped | Beendet |  |
+| Starting / Stopping | Wird gestartet / Wird beendet |  |
+| Paused | Angehalten |  |
+| Boot / System / Automatic / Manual / Disabled | Systemstart / System / Automatisch / Manuell / Deaktiviert |  |
+| Enabled | Aktiviert |  |
+| Failed | Fehlgeschlagen |  |
+| Apps | Apps | stays English |
+| Background processes | Hintergrundprozesse |  |
+| Access denied | Zugriff verweigert |  |
+| Low / Below normal / Normal / Above normal / High / Realtime | Niedrig / Niedriger als normal / Normal / Höher als normal / Hoch / Echtzeit |  |
+| Efficiency mode | Effizienzmodus |  |
+| Established | Hergestellt |  |
+| Listening | Abhören |  |
+| Read-only | Schreibgeschützt |  |
+| Asleep | Im Ruhezustand |  |
+| Held | Letzter Wert |  |
+| not available on this system yet | auf diesem System noch nicht verfügbar |  |
+| has no reading | hat keinen Messwert |  |
+| Everything looks good. | Alles in Ordnung. |  |
+| Elevated / Critical | Erhöht / Kritisch |  |
+| Info / Warning / Error / Critical | Info / Warnung / Fehler / Kritisch |  |
+| Safe to remove | Unbedenklich entfernbar |  |
+| Check first | Erst prüfen |  |
+| Your decision | Eigene Entscheidung |  |
+
+## Assistant
+
+| English | German | Note |
+|---|---|---|
+| Explain these candidates | Diese Kandidaten erklären |  |
+| Diagnose these findings | Diese Befunde untersuchen |  |
+| What is sent? / What was sent? | Was wird gesendet? / Was wurde gesendet? |  |
+| What may be sent | Was gesendet werden darf |  |
+| Numbers | Zahlen | name of a privacy level; the same everywhere |
+| Names | Namen | name of a privacy level |
+| Paths | Pfade | name of a privacy level |
+| A model on this PC | Modell auf diesem PC |  |
+| Key | Schlüssel |  |
+| key store | Schlüsselspeicher |  |
+| service | Anbieter | of the assistant; a Windows service is „Dienst“ |
+| Answer from a model. It can be wrong. | Antwort eines Modells. Sie kann falsch sein. |  |
+| The model suggests: {word}. | Vorschlag des Modells: {word}. |  |
+| remove it / check it first / keep it | entfernen / erst prüfen / behalten |  |
+| What the findings can mean | Mögliche Bedeutung der Befunde |  |
+| What you can do next | Mögliche nächste Schritte |  |
+
+## Findings and disk space
+
+| English | German | Note |
+|---|---|---|
+| finding | Befund |  |
+| candidate | Kandidat |  |
+| Clean-up candidates | Aufräumkandidaten |  |
+| Recorded problems | Aufgezeichnete Probleme |  |
+| read in part | teilweise gelesen |  |
+| Drive health | Laufwerkszustand |  |
+| Devices (Device Manager) | Geräte (Geräte-Manager) |  |
+| Seen {} times | {}-mal aufgetreten |  |
+| Keep the list of clean-up candidates | Liste der Aufräumkandidaten speichern | Keep = speichern here |
+| kept copy | behaltene Kopie |  |
+| Possible leftovers | Mögliche Überreste |  |
+| Old installers and archives | Alte Installationsdateien und Archive |  |
+| Large files not changed for a year | Große, seit einem Jahr unveränderte Dateien |  |
+| Duplicate files | Doppelte Dateien |  |
+| Folder map | Ordnerkarte |  |
+| Recycle Bin | Papierkorb | also for Trash |
+| Windows Disk Cleanup | Datenträgerbereinigung (Windows) |  |

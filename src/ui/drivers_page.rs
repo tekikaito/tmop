@@ -478,7 +478,7 @@ mod tests {
         ];
         let (snap, hist, smooth) = (Snapshot::default(), History::new(8), super::super::Smooth::default());
         let rows = vec![ProcessRow { pid: 2112, name: "svchost.exe".into(), create_time: 7, cpu_pct: Some(0.1), ..Default::default() }];
-        let fd = FrameData { snap: &snap, hist: &hist, rows: &rows, smooth: &smooth, pal, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+        let fd = FrameData { snap: &snap, hist: &hist, rows: &rows, smooth: &smooth, pal, lang: crate::i18n::Lang::En, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
         let mut info = InfoCache::default();
         for (width, drivers, selected) in [(1500.0, false, None), (1500.0, false, Some("Dnscache")), (900.0, false, Some("Spooler")), (1500.0, true, None), (900.0, true, Some("Spooler"))] {
             let mut state = TableState { selected: selected.map(String::from), ..Default::default() };
@@ -578,7 +578,7 @@ mod tests {
         let unit = |user: bool, pid| Service { name: "dbus".into(), display: "D-Bus".into(), state: "Running", running: true, pid, control: Control::Systemd { unit: "dbus.service".into(), user, can_start: true, can_stop: true }, ..Default::default() };
         let list = vec![unit(false, 10), unit(true, 20)];
         let (snap, hist, smooth) = (Snapshot::default(), History::new(8), super::super::Smooth::default());
-        let fd = FrameData { snap: &snap, hist: &hist, rows: &[], smooth: &smooth, pal, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+        let fd = FrameData { snap: &snap, hist: &hist, rows: &[], smooth: &smooth, pal, lang: crate::i18n::Lang::En, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
         let mut info = InfoCache::default();
         let mut state = TableState { selected: Some(list[1].key()), filter: "user".into(), ..Default::default() };
         ctx.run_ui(egui::RawInput::default(), |root| {

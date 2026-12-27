@@ -13,10 +13,12 @@ use super::theme::{self, lighten, mix, with_alpha, Palette};
 use super::widgets::{self, draw_graph, Button, ButtonSize, Graph, GraphLine, Icon};
 use super::{App, Device, FrameData};
 use crate::docker::model::{Container, EngineStatus};
+use crate::i18n::Lang;
 use crate::metrics::drive_temp::Level as DriveLevel;
 use crate::metrics::reading::{ghz, pct0, Reading, NONE_TEXT};
 use crate::metrics::{Clock, DiskDrive, History, SampleStamps, GpuAdapter, GpuRead, GpuTempKind, Series, Stamp, SOURCES};
 use crate::process::{format_bytes, format_rate};
+use crate::tr;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense, Shape, Stroke};
 use super::widgets::ScrollArea029 as _;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -660,7 +662,7 @@ impl App {
                 let mut facts = vec![("Utilization".to_string(), util.text(|v| format!("{v:.1}%"))), (memory.0.to_string(), memory.1)];
                 // Shared memory only where the system reports it (Windows, amdgpu): a dash would
                 // read as "none". Unified memory is the row above.
-                if let Some(text) = gpu_memory(shared.0, shared.1).filter(|_| !unified) {
+                if let Some(text) = gpu_memory(Lang::En, shared.0, shared.1).filter(|_| !unified) {
                     facts.push(("Shared memory".to_string(), text));
                 }
                 if self.caps.gpu_engines {
@@ -1526,18 +1528,18 @@ fn figure_at(p: &egui::Painter, pal: &Palette, kind: Exploded, gx: f32, y: f32, 
 /// (Apple Silicon, #243 rule 43); none reported is "\u{2014}", never "0 B" (rule 42).
 fn gpu_memory_row(unified: bool, dedicated: (Option<u64>, Option<u64>), shared: (Option<u64>, Option<u64>)) -> (&'static str, String) {
     if unified {
-        ("Unified memory", dash_or(gpu_memory(shared.0, shared.1)))
+        ("Unified memory", dash_or(gpu_memory(Lang::En, shared.0, shared.1)))
     } else {
-        ("Dedicated memory", dash_or(gpu_memory(dedicated.0, dedicated.1)))
+        ("Dedicated memory", dash_or(gpu_memory(Lang::En, dedicated.0, dedicated.1)))
     }
 }
 
 /// "0.2 / 6.0 GB" with a known size, else what is known of use and size.
-pub(super) fn gpu_memory(used: Option<u64>, total: Option<u64>) -> Option<String> {
+pub(super) fn gpu_memory(lang: Lang, used: Option<u64>, total: Option<u64>) -> Option<String> {
     match (used, total) {
         (Some(u), Some(t)) => Some(bytes_pair(u, t)),
-        (Some(u), None) => Some(format!("{} in use", format_bytes(u as f64))),
-        (None, Some(t)) => Some(format!("{} total", format_bytes(t as f64))),
+        (Some(u), None) => Some(tr!(lang, memory_in_use, size = format_bytes(u as f64))),
+        (None, Some(t)) => Some(tr!(lang, memory_total, size = format_bytes(t as f64))),
         (None, None) => None,
     }
 }
@@ -2373,10 +2375,10 @@ mod tests {
 
     #[test]
     fn gpu_memory_reads_use_and_size() {
-        assert_eq!(gpu_memory(Some(237 << 20), Some(6 << 30)).as_deref(), Some("0.2 / 6.0 GB"));
-        assert_eq!(gpu_memory(Some(237 << 20), None).as_deref(), Some("237.0 MB in use"));
-        assert_eq!(gpu_memory(None, Some(16 << 30)).as_deref(), Some("16.0 GB total"));
-        assert_eq!(gpu_memory(None, None), None);
+        assert_eq!(gpu_memory(Lang::En, Some(237 << 20), Some(6 << 30)).as_deref(), Some("0.2 / 6.0 GB"));
+        assert_eq!(gpu_memory(Lang::En, Some(237 << 20), None).as_deref(), Some("237.0 MB in use"));
+        assert_eq!(gpu_memory(Lang::En, None, Some(16 << 30)).as_deref(), Some("16.0 GB total"));
+        assert_eq!(gpu_memory(Lang::En, None, None), None);
     }
 
     #[test]

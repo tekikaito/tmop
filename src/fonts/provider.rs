@@ -68,7 +68,7 @@ impl System for Installed {
     }
 
     fn languages(&self) -> Vec<String> {
-        fallback::system_tags()
+        crate::platform::languages::preferred()
     }
 
     fn read(&self, path: &Path) -> Option<Vec<u8>> {

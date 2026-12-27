@@ -1,0 +1,355 @@
+//! The pages in German (#398), drawn by the real app without a window: the sidebar, Settings, Appearance and the Summary say
+//! German and nothing English, and no text runs into another one or out of its card (rules 228 and 229). The readings and the
+//! programs are made up.
+//!
+//! One test in a file of its own: it points this process at a scratch folder, a Docker host nobody listens on and a pipe name
+//! of its own, before the app reads any of them.
+
+use eframe::egui::{self, epaint::ClippedShape, pos2, Event, Rect, Shape};
+use std::collections::BTreeSet;
+use std::time::Duration;
+use tmop::i18n::Lang;
+use tmop::metrics::{DiskDrive, GpuAdapter, History, Snapshot};
+use tmop::pro::recorder::{Event as Recorded, EventKind};
+use tmop::process::ProcessRow;
+use tmop::settings::Settings;
+use tmop::testenv::TempDir;
+use tmop::ui::health::Lasting;
+use tmop::ui::{App, FrameData, Launch, Page, Smooth};
+
+/// The smallest window TMOP allows, the size it starts with, and larger ones; then the widths again in a window high enough for
+/// the whole page, as what is scrolled out of view cannot be judged.
+const SIZES: [(f32, f32); 9] = [(900.0, 600.0), (1200.0, 800.0), (1366.0, 768.0), (1920.0, 1080.0), (900.0, 2000.0), (1000.0, 2000.0), (1200.0, 2000.0), (1366.0, 2000.0), (1920.0, 2000.0)];
+const GB: u64 = 1 << 30;
+
+/// Private folders for everything the app reads or writes.
+fn private_env() -> TempDir {
+    let home = TempDir::new("language");
+    std::fs::create_dir_all(home.join("docker")).unwrap();
+    for name in ["LOCALAPPDATA", "APPDATA", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
+        std::env::set_var(name, home.path());
+    }
+    std::env::set_var("DOCKER_CONFIG", home.join("docker"));
+    std::env::set_var("DOCKER_HOST", "tcp://127.0.0.1:1");
+    std::env::set_var("TMOP_TASKMGR_PIPE", format!("tmop-language-{}", std::process::id()));
+    home
+}
+
+fn new_app(ctx: &egui::Context) -> App {
+    let mut s = Settings::default();
+    s.general.update_speed = "paused".into();
+    s.general.check_for_updates = false;
+    s.docker.hide_page = false;
+    s.docker.show_page = true;
+    s.docker.engine_update_check = false;
+    s.popout.mode = "off".into();
+    // A screenshot run (none is taken this early) has no tray icon and no shortcut.
+    let shot = tmop::shot::Plan::parse(&["--screenshot=unused.png".to_string(), "--wait=3600".to_string()]).unwrap();
+    let launch = Launch { shot, start_page: Some(Page::Settings), ..Default::default() };
+    App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), s, String::new(), launch)
+}
+
+/// A text as it is drawn: what of it is ink, and what of the window it may be drawn in.
+#[derive(Clone, Debug)]
+struct Drawn {
+    text: String,
+    ink: Rect,
+    clip: Rect,
+}
+
+fn texts(shapes: &[ClippedShape]) -> Vec<Drawn> {
+    fn walk(shape: &Shape, clip: Rect, out: &mut Vec<Drawn>) {
+        match shape {
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+            Shape::Text(t) if !t.galley.text().trim().is_empty() => out.push(Drawn { text: t.galley.text().to_string(), ink: shape.visual_bounding_rect(), clip }),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|s| walk(&s.shape, s.clip_rect, &mut out));
+    out
+}
+
+struct Run {
+    ctx: egui::Context,
+    app: App,
+}
+
+impl Run {
+    fn input(&self, size: (f32, f32), events: Vec<Event>) -> egui::RawInput {
+        // A press and its release close together, else it is no click; frames without either far apart, so what fades in is there.
+        let time = Some(self.ctx.input(|i| i.time) + if events.is_empty() { 1.0 } else { 0.05 });
+        egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size.into())), time, max_texture_side: Some(4096), events, ..Default::default() }
+    }
+
+    /// The whole window, after `events`.
+    fn window(&mut self, size: (f32, f32), events: Vec<Event>) -> Vec<Drawn> {
+        let input = self.input(size, events);
+        let app = &mut self.app;
+        let mut out = self.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest()));
+        out.textures_delta.clear();
+        texts(&out.shapes)
+    }
+
+    /// The window at rest.
+    fn settled(&mut self, size: (f32, f32)) -> Vec<Drawn> {
+        (0..3).for_each(|_| drop(self.window(size, Vec::new())));
+        self.window(size, Vec::new())
+    }
+
+    fn click(&mut self, size: (f32, f32), at: egui::Pos2) {
+        let press = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+            self.window(size, events);
+        }
+    }
+
+    /// The Summary page alone, where the window has it, with made-up readings.
+    fn summary(&mut self, lang: Lang, size: (f32, f32), case: &Case) -> Vec<Drawn> {
+        let (snap, rows, lasting) = (&case.snap, &case.rows, case.lasting);
+        let mut hist = History::new(60);
+        (0..3).for_each(|_| hist.push(snap));
+        let smooth = Smooth { cpu: snap.cpu.total_pct, memory: snap.memory.used_pct, disk: snap.disk.active_pct, gpu: snap.gpu.utilization_pct, net: Some(3.0), ..Default::default() };
+        self.app.summary = Default::default();
+        self.app.summary.explain = case.explain;
+        self.app.recorder.events = case.events.clone();
+        let mut out = Vec::new();
+        for _ in 0..2 {
+            let fd = FrameData { snap, hist: &hist, rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: case.separate, disks_separated: case.separate };
+            let input = self.input(size, Vec::new());
+            let app = &mut self.app;
+            let mut frame = self.ctx.run_ui(input, |root| {
+                // The sidebar, the header, the status bar and the margins of the window.
+                let margin = egui::Margin { left: 84 + 8, right: 32, top: 64 + 12, bottom: 30 + 36 };
+                egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(margin)).show(root, |ui| app.summary_page(ui, &fd));
+            });
+            frame.textures_delta.clear();
+            out = texts(&frame.shapes);
+        }
+        out
+    }
+}
+
+/// One state of the Summary page.
+struct Case {
+    name: &'static str,
+    snap: Snapshot,
+    rows: Vec<ProcessRow>,
+    lasting: Lasting,
+    explain: bool,
+    separate: bool,
+    events: std::collections::VecDeque<Recorded>,
+}
+
+fn row(pid: u32, name: &str, cpu: f32, memory: u64) -> ProcessRow {
+    ProcessRow { pid, create_time: i64::from(pid), name: name.into(), cpu_pct: Some(cpu), private_working_set: Some(memory), io_bps: Some(f64::from(cpu) * 4e6), has_window: pid < 20, ..Default::default() }
+}
+
+fn cases() -> Vec<Case> {
+    let adapter = |i: u32, name: &str| GpuAdapter { id: format!("gpu{i}"), name: name.into(), utilization_pct: Some(12.0), dedicated_used: Some(2 * GB), dedicated_total: Some(12 * GB), ..Default::default() };
+    let drive = |i: u32| DiskDrive { id: i.to_string(), name: format!("Disk {i}"), active_pct: Some(7.0), read_bps: Some(1e6), write_bps: Some(2e6), ..Default::default() };
+    let made = |name, cpu: f32, memory: f32, disk: f32| {
+        let mut snap = Snapshot { seq: 9, ..Default::default() };
+        snap.cpu.total_pct = Some(cpu);
+        snap.cpu.base_mhz = Some(3400);
+        snap.memory.used_pct = Some(memory);
+        snap.memory.total = 32 * GB;
+        snap.memory.available = (32.0 * (1.0 - memory / 100.0) * GB as f32) as u64;
+        snap.memory.cached = Some(GB / 2);
+        snap.disk.active_pct = Some(disk);
+        snap.disk.read_bps = Some(123e6);
+        snap.disk.write_bps = Some(456e6);
+        snap.disk.drives = vec![drive(0), drive(1)];
+        snap.gpu.utilization_pct = Some(12.0);
+        snap.gpu.adapters = vec![adapter(0, "Made Up GPU 4000"), adapter(1, "Other GPU 100")];
+        snap.network.rx_bps = Some(5e6);
+        snap.network.tx_bps = Some(6e6);
+        let rows = vec![row(1, "studio.made", 40.0, 9 * GB), row(2, "mail.made", 9.0, GB), row(30, "helper.made", 1.0, GB / 4), ProcessRow { parent_pid: 1, ..row(31, "studio.made", 2.0, GB) }];
+        let event = |kind, text: &str| Recorded { time: "2025-12-25 14:03:09".into(), kind, text: text.into() };
+        let events = [event(EventKind::Started, "mail.made (2)"), event(EventKind::Exited, "old.made (77)")].into_iter().collect();
+        let long = Duration::from_secs(200);
+        Case { name, snap, rows, lasting: Lasting { cpu: long, disk: long, at_level: [long; 4] }, explain: false, separate: false, events }
+    };
+    let mut first = made("first", 0.0, 0.0, 0.0);
+    first.snap = Snapshot::default();
+    first.rows.clear();
+    first.events.clear();
+    let mut parts = made("no reading of the CPU and the disk", 10.0, 40.0, 3.0);
+    (parts.snap.cpu.total_pct, parts.snap.disk.active_pct, parts.explain) = (None, None, true);
+    vec![
+        first,
+        parts,
+        made("calm", 12.0, 40.0, 3.0),
+        Case { separate: true, ..made("calm, separate", 12.0, 40.0, 3.0) },
+        Case { explain: true, ..made("calm, explained", 12.0, 40.0, 3.0) },
+        Case { explain: true, ..made("elevated", 12.0, 80.0, 70.0) },
+        made("memory", 12.0, 95.0, 97.0),
+        made("CPU", 99.0, 40.0, 3.0),
+        made("disk", 12.0, 40.0, 97.0),
+    ]
+}
+
+/// Texts drawn over each other, and texts cut off at the edge of what they are drawn in or of the window.
+fn collisions(drawn: &[Drawn], size: (f32, f32)) -> BTreeSet<String> {
+    let window = Rect::from_min_size(pos2(0.0, 0.0), size.into());
+    // What is scrolled out of view is not there.
+    let seen: Vec<&Drawn> = drawn.iter().filter(|d| d.clip.intersects(d.ink)).collect();
+    let mut out = BTreeSet::new();
+    for (i, a) in seen.iter().enumerate() {
+        if a.ink.right() > a.clip.right().min(window.right()) + 0.5 || a.ink.left() < a.clip.left() - 0.5 {
+            out.insert(format!("cut: {:?}", a.text));
+        }
+        for b in &seen[i + 1..] {
+            // The same text twice is one: a link is drawn again while the pointer is on it.
+            if a.ink.shrink(1.0).intersects(b.ink.shrink(1.0)) && a.text != b.text {
+                out.insert(format!("over each other: {:?} and {:?}", a.text, b.text));
+            }
+        }
+    }
+    out
+}
+
+/// Whether a text is the same in both languages by right: a figure, a name, or a word German has too.
+fn same_in_both(text: &str) -> bool {
+    const SAME: &[&str] = &[
+        "CPU", "GPU", "GPU 0", "GPU 1", "DISK 0", "DISK 1", "APP", "Cache", "Normal", "Windows", "System", "Docker", "Recorder", "Apps", "Kexts", "Popout", "POPOUT", "Flight Recorder", "Benchmarks", "Task Manager", "Inter", "Desktop",
+    ];
+    // Figures: no word of more than three letters that is not a unit.
+    let figure = text.split(|c: char| !c.is_alphabetic()).all(|w| matches!(w, "" | "B" | "KB" | "MB" | "GB" | "GHz" | "MHz" | "s" | "min" | "C" | "F" | "CPU" | "GPU" | "VRAM"));
+    // A program without an icon shows its first letter.
+    figure || text.chars().count() == 1 || SAME.contains(&text) || text.contains(".made") || text.contains("Made Up GPU") || text.contains("Other GPU")
+}
+
+/// The texts of the German frame that are also in the English one, without those that may be.
+fn left_english(de: &[Drawn], en: &[Drawn]) -> BTreeSet<String> {
+    let en: BTreeSet<&str> = en.iter().map(|d| d.text.as_str()).collect();
+    de.iter().map(|d| d.text.clone()).filter(|t| en.contains(t.as_str()) && !same_in_both(t)).collect()
+}
+
+fn has(drawn: &[Drawn], text: &str) -> bool {
+    drawn.iter().any(|d| d.text == text)
+}
+
+fn find<'a>(drawn: &'a [Drawn], text: &str) -> &'a Drawn {
+    drawn.iter().find(|d| d.text == text).unwrap_or_else(|| panic!("{text:?} is not drawn: {:?}", drawn.iter().map(|d| d.text.as_str()).collect::<Vec<_>>()))
+}
+
+/// Rule 228 on the Summary: each state in each window size.
+fn the_summary(run: &mut Run) {
+    let mut all = BTreeSet::new();
+    let mut wrong = Vec::new();
+    for case in cases() {
+        for size in SIZES {
+            let en = run.summary(Lang::En, size, &case);
+            let de = run.summary(Lang::De, size, &case);
+            let what = format!("{} at {size:?}", case.name);
+            wrong.extend(left_english(&de, &en).into_iter().map(|t| format!("{what}: still English: {t:?}")));
+            wrong.extend(collisions(&en, size).into_iter().map(|t| format!("{what}, English: {t}")));
+            wrong.extend(collisions(&de, size).into_iter().map(|t| format!("{what}: {t}")));
+            all.extend(de.into_iter().map(|d| d.text));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    for want in ["SYSTEMZUSTAND", "Alles in Ordnung.", "Der Arbeitsspeicher ist fast voll.", "GR\u{d6}SSTE VERBRAUCHER", "ZEITACHSE", "mail.made gestartet", "old.made beendet", "WAS MACHT DER PC GERADE?", "studio.made beenden\u{2026}", "Alle Prozesse \u{2192}", "2 Prozesse", "studio.made belegt mit 2 Prozessen 10.0 GB Arbeitsspeicher.", "Kritisch \u{b7} 3 min"] {
+        assert!(all.contains(want), "{want:?} was never drawn: {all:#?}");
+    }
+}
+
+/// Rule 228 on Settings, Appearance: everything between its heading and the next one.
+fn the_appearance_section(run: &mut Run) {
+    // High enough for the whole section.
+    let size = (1200.0, 2400.0);
+    run.app.page = Page::Settings;
+    let mut custom = None;
+    for editor in [false, true] {
+        if editor {
+            let id = run.app.palettes.duplicate("nord").expect("a copy in the scratch folder");
+            run.app.settings.appearance.theme = id.clone();
+            custom = Some(id);
+        }
+        let section = |run: &mut Run, language: &str, heading: &str, next: &str| -> Vec<Drawn> {
+            run.app.settings.appearance.language = language.into();
+            let drawn = run.settled(size);
+            let (top, bottom) = (find(&drawn, heading).ink.top(), find(&drawn, next).ink.top());
+            let left = find(&drawn, heading).ink.left() - 1.0;
+            assert_eq!(collisions(&drawn, size), BTreeSet::new(), "{language}, custom palette: {editor}");
+            drawn.into_iter().filter(|d| d.ink.left() >= left && d.ink.top() >= top && d.ink.top() < bottom).collect()
+        };
+        let en = section(run, "en", "APPEARANCE", "GRAPHS");
+        let de = section(run, "de", "DARSTELLUNG", "DIAGRAMME");
+        assert!(de.len() > 20 && de.len() == en.len(), "{} and {} texts", de.len(), en.len());
+        let mut left = left_english(&de, &en);
+        // The palette, the font and the skin are names; the clock face of the popout is one too.
+        left.retain(|t| !["Dark", "Light", "Nord", "Nord copy", "Classic"].contains(&t.as_str()) && !run.app.catalog.skins.iter().any(|s| s.name == *t) && !run.app.palettes.palettes.iter().any(|p| p.name == *t));
+        assert_eq!(left, BTreeSet::new(), "still English, custom palette: {editor}");
+        assert!(has(&de, "Sprache") && has(&de, "Deutsch") && has(&de, "Farbpalette"));
+        assert_eq!(has(&de, "Umbenennen"), editor);
+    }
+    let id = custom.unwrap();
+    run.app.palettes.delete(&id).unwrap();
+    run.app.settings.appearance.theme = "dark".into();
+}
+
+/// Rule 229: the sidebar in German, and every label within its entry.
+fn the_sidebar(run: &mut Run) {
+    for language in ["en", "de"] {
+        run.app.settings.appearance.language = language.into();
+        let lang = run.app.lang();
+        for size in [(900.0, 600.0), (1200.0, 1200.0)] {
+            run.app.page = Page::Settings;
+            let drawn = run.settled(size);
+            let rail: Vec<&Drawn> = drawn.iter().filter(|d| d.ink.right() < 84.0 && d.ink.top() > 64.0 && d.ink.bottom() < size.1 - 30.0).collect();
+            assert!(rail.len() > 8, "{rail:?}");
+            for d in &rail {
+                assert!(d.ink.left() >= 11.0 && d.ink.right() <= 72.0, "{:?} leaves its entry: {:?}", d.text, d.ink);
+            }
+            if size.1 > 1000.0 {
+                let labels: Vec<String> = rail.iter().map(|d| d.text.clone()).collect();
+                for p in Page::NAV.iter().filter(|p| p.supported(&run.app.caps)).chain([&Page::Settings]) {
+                    assert!(labels.contains(&p.rail_label(lang)), "{p:?} in {language}: {labels:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Rule 227: the setting decides from the next frame on; an unknown value is English and stays; picking a language writes it.
+fn the_setting(run: &mut Run) {
+    let size = (1200.0, 2400.0);
+    run.app.page = Page::Settings;
+    for (value, system, want) in [("en", Lang::De, "Settings"), ("de", Lang::En, "Einstellungen"), ("system", Lang::De, "Einstellungen"), ("system", Lang::En, "Settings"), ("zh-CN", Lang::De, "Settings"), ("tlh", Lang::De, "Settings")] {
+        run.app.settings.appearance.language = value.into();
+        run.app.system_lang = system;
+        assert!(has(&run.settled(size), want), "{value}, system {system:?}");
+        assert_eq!(run.app.settings.appearance.language, value);
+    }
+    // The choice itself: opened, then Deutsch picked.
+    run.app.system_lang = Lang::En;
+    let drawn = run.settled(size);
+    let row = find(&drawn, "Language").ink.center().y;
+    let shown = drawn.iter().find(|d| d.text == "English" && (d.ink.center().y - row).abs() < 40.0).expect("the language in use").ink.center();
+    run.click(size, shown);
+    let open = run.settled(size);
+    for choice in ["System (English)", "Deutsch"] {
+        find(&open, choice);
+    }
+    run.click(size, find(&open, "Deutsch").ink.center());
+    assert_eq!(run.app.settings.appearance.language, "de");
+    let saved = Settings::load(&tmop::settings::default_path());
+    assert_eq!(saved.settings.appearance.language, "de", "in the file in the scratch folder");
+    assert!(has(&run.settled(size), "Darstellung"));
+}
+
+#[test]
+fn the_pages_speak_german() {
+    let _home = private_env();
+    let ctx = egui::Context::default();
+    let app = new_app(&ctx);
+    assert_eq!(app.lang(), Lang::En, "the default");
+    let mut run = Run { ctx, app };
+    run.settled(SIZES[1]);
+    the_setting(&mut run);
+    the_sidebar(&mut run);
+    the_appearance_section(&mut run);
+    the_summary(&mut run);
+}

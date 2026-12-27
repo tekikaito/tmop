@@ -48,14 +48,16 @@ pub mod updates;
 pub mod widgets;
 
 use crate::docker::model::EngineStatus;
+use crate::i18n::Lang;
 use crate::metrics::reading::Reading;
 use crate::metrics::{history_capacity, History, Sampler, Snapshot};
 use crate::palette::{self, PaletteCatalog};
-use crate::platform::Caps;
+use crate::platform::{Caps, Os};
 use crate::pro::{bench::Bench, recorder::Recorder};
 use crate::process::{Column, ProcessRow};
 use crate::settings::{self, Settings};
 use crate::skin::{self, SkinCatalog};
+use crate::tr;
 use eframe::egui::{self, Color32, Key, Sense, ViewportBuilder, ViewportCommand, ViewportId};
 use std::time::{Duration, Instant};
 use theme::{MetricColors, Palette};
@@ -178,26 +180,31 @@ impl Page {
             Page::Settings => "settings",
         }
     }
-    pub fn title(self) -> &'static str {
+    /// The name of the page.
+    pub fn title(self, lang: Lang) -> String {
         match self {
-            Page::Summary => "Summary",
-            Page::Performance => "Performance",
-            Page::Processes => "Processes",
-            Page::Docker => "Docker",
-            Page::SystemInfo => "System Info",
-            Page::AppHistory => "App history",
-            Page::StartupApps => "Startup apps",
-            Page::Users => "Users",
-            Page::Services => "Services",
-            Page::PowerFreq => "Power & Freq",
-            Page::FlightRecorder => "Flight Recorder",
-            Page::Connections => "Connections",
-            Page::InstalledApps => "Installed Apps",
-            Page::Drivers => crate::pro::drivers::DRIVERS_TITLE,
-            Page::DiskSpace => "Disk Space",
-            Page::Benchmarks => "Benchmarks",
-            Page::Findings => "Findings",
-            Page::Settings => "Settings",
+            Page::Summary => tr!(lang, nav_summary),
+            Page::Performance => tr!(lang, nav_performance),
+            Page::Processes => tr!(lang, nav_processes),
+            Page::Docker => tr!(lang, nav_docker),
+            Page::SystemInfo => tr!(lang, nav_system_info),
+            Page::AppHistory => tr!(lang, nav_app_history),
+            Page::StartupApps => tr!(lang, nav_startup_apps),
+            Page::Users => tr!(lang, nav_users),
+            Page::Services => tr!(lang, nav_services),
+            Page::PowerFreq => tr!(lang, nav_power),
+            Page::FlightRecorder => tr!(lang, nav_flight_recorder),
+            Page::Connections => tr!(lang, nav_connections),
+            Page::InstalledApps => tr!(lang, nav_installed_apps),
+            Page::Drivers => match crate::platform::OS {
+                Os::Linux => tr!(lang, nav_kernel_modules),
+                Os::MacOs => tr!(lang, nav_kernel_extensions),
+                Os::Windows | Os::Other => tr!(lang, nav_drivers),
+            },
+            Page::DiskSpace => tr!(lang, nav_disk_space),
+            Page::Benchmarks => tr!(lang, nav_benchmarks),
+            Page::Findings => tr!(lang, nav_findings),
+            Page::Settings => tr!(lang, nav_settings),
         }
     }
     pub fn icon(self) -> Icon {
@@ -222,27 +229,31 @@ impl Page {
             Page::Settings => Icon::Gear,
         }
     }
-    /// Short name under the rail icon.
-    pub fn rail_label(self) -> &'static str {
+    /// Short name under the rail icon: it has to fit the entry, which a test of [`chrome`] measures.
+    pub fn rail_label(self, lang: Lang) -> String {
         match self {
-            Page::Summary => "Summary",
-            Page::Performance => "Perform.",
-            Page::Processes => "Processes",
-            Page::Docker => "Docker",
-            Page::SystemInfo => "System",
-            Page::AppHistory => "History",
-            Page::StartupApps => "Startup",
-            Page::Users => "Users",
-            Page::Services => "Services",
-            Page::PowerFreq => "Power",
-            Page::FlightRecorder => "Recorder",
-            Page::Connections => "Connect.",
-            Page::InstalledApps => "Apps",
-            Page::Drivers => crate::pro::drivers::DRIVERS_RAIL,
-            Page::DiskSpace => "Disk",
-            Page::Benchmarks => "Bench",
-            Page::Findings => "Findings",
-            Page::Settings => "Settings",
+            Page::Summary => tr!(lang, rail_summary),
+            Page::Performance => tr!(lang, rail_performance),
+            Page::Processes => tr!(lang, rail_processes),
+            Page::Docker => tr!(lang, rail_docker),
+            Page::SystemInfo => tr!(lang, rail_system_info),
+            Page::AppHistory => tr!(lang, rail_app_history),
+            Page::StartupApps => tr!(lang, rail_startup_apps),
+            Page::Users => tr!(lang, rail_users),
+            Page::Services => tr!(lang, rail_services),
+            Page::PowerFreq => tr!(lang, rail_power),
+            Page::FlightRecorder => tr!(lang, rail_flight_recorder),
+            Page::Connections => tr!(lang, rail_connections),
+            Page::InstalledApps => tr!(lang, rail_installed_apps),
+            Page::Drivers => match crate::platform::OS {
+                Os::Linux => tr!(lang, rail_kernel_modules),
+                Os::MacOs => tr!(lang, rail_kernel_extensions),
+                Os::Windows | Os::Other => tr!(lang, rail_drivers),
+            },
+            Page::DiskSpace => tr!(lang, rail_disk_space),
+            Page::Benchmarks => tr!(lang, rail_benchmarks),
+            Page::Findings => tr!(lang, rail_findings),
+            Page::Settings => tr!(lang, rail_settings),
         }
     }
     /// The pages with a keyboard shortcut: the key that opens the page when pressed with Ctrl
@@ -414,10 +425,10 @@ impl Smooth {
 /// The CPU's speed in one short text, for a card footer or a popout line: the current clock
 /// `live` ("4.80 GHz") when there is one, else the base clock labelled as such ("Base 3.40
 /// GHz"), never passed off as the current one (#243, rule 38); `None` without either.
-pub fn speed_text(live: Reading<u32>, base_mhz: Option<u32>) -> Option<String> {
+pub fn speed_text(lang: Lang, live: Reading<u32>, base_mhz: Option<u32>) -> Option<String> {
     match live.value() {
         Some(_) => Some(live.text(crate::metrics::reading::ghz)),
-        None => base_mhz.filter(|b| *b > 0).map(|b| format!("Base {}", crate::metrics::reading::ghz(b))),
+        None => base_mhz.filter(|b| *b > 0).map(|b| tr!(lang, base_clock, clock = crate::metrics::reading::ghz(b))),
     }
 }
 
@@ -435,6 +446,8 @@ pub struct FrameData<'a> {
     pub rows: &'a [ProcessRow],
     pub smooth: &'a Smooth,
     pub pal: Palette,
+    /// The language of the texts (#398).
+    pub lang: Lang,
     /// Metric colours with the user's overrides (see [`FrameData::metric`]).
     pub metric_colors: MetricColors,
     pub bloom: f32,
@@ -622,6 +635,8 @@ pub struct App {
     /// Installed fonts for characters TMOP's own fonts do not have (#397).
     system_fonts: crate::fonts::provider::SystemFonts,
     pub font_list: settings_page::FontList,
+    /// The language for `appearance.language: system`, read at the start.
+    pub system_lang: Lang,
     last_seq: u64,
     last_sample_at: Instant,
     /// When the sample last taken was taken, on the rates' clock (`Snapshot::rate_secs`): App
@@ -740,6 +755,11 @@ fn sampler_hook(alerts: impl Fn(&Snapshot, &[ProcessRow]) + Send + 'static, repa
 }
 
 impl App {
+    /// The language of the interface (#398).
+    pub fn lang(&self) -> Lang {
+        Lang::of_setting(&self.settings.appearance.language, self.system_lang)
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings, status: String, launch: Launch) -> Self {
         let popout_only = launch.popout_only;
         let settings_maximized = settings.window.maximized;
@@ -847,6 +867,7 @@ impl App {
             display_font,
             system_fonts,
             font_list: settings_page::FontList::default(),
+            system_lang: Lang::of_tags(&crate::platform::languages::preferred()),
             last_seq: 0,
             last_sample_at: Instant::now(),
             sample_interval: None,
@@ -1718,7 +1739,7 @@ impl App {
         // The drives are asked for their temperature only while the Disk or Thermals view lists it:
         // not for the popout alone, nor while hidden in the notification area with the popout open.
         crate::metrics::drive_temp::set_wanted(drive_temps_shown(self.popout_only, self.tray_ui.vis.hidden, self.page, self.device));
-        let fd = FrameData { snap: &snap, hist: &hist, rows: &rows, smooth: &smooth, pal, metric_colors: self.metric_colors(), bloom: self.bloom(), phase, glide: hf && interval.is_some(), time: ctx.input(|i| i.time), show_self: self.settings.general.show_self_in_reports, lasting, gpus_separated, disks_separated };
+        let fd = FrameData { snap: &snap, hist: &hist, rows: &rows, smooth: &smooth, pal, lang: self.lang(), metric_colors: self.metric_colors(), bloom: self.bloom(), phase, glide: hf && interval.is_some(), time: ctx.input(|i| i.time), show_self: self.settings.general.show_self_in_reports, lasting, gpus_separated, disks_separated };
 
         if self.popout_only {
             let skin = self.current_skin();
@@ -2064,7 +2085,7 @@ mod tests {
         #[test]
         fn the_speed_line_never_passes_the_base_off_as_current(live in proptest::option::of(0..8000u32), base in proptest::option::of(0..8000u32)) {
             let r = Reading::measured(live.filter(|m| *m > 0));
-            let got = speed_text(r, base);
+            let got = speed_text(Lang::En, r, base);
             match (live.filter(|m| *m > 0), base.filter(|b| *b > 0)) {
                 (Some(m), _) => proptest::prop_assert_eq!(got, Some(crate::metrics::reading::ghz(m))),
                 (None, Some(b)) => proptest::prop_assert_eq!(got, Some(format!("Base {}", crate::metrics::reading::ghz(b)))),

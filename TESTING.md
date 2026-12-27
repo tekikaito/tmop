@@ -702,6 +702,43 @@ cargo test --locked --release --lib -- fonts::provider::tests::what_this_machine
 Known limits: text from right to left is not laid out reliably by egui. When a Korean name comes first on a system that is not
 Korean, Chinese characters that the Korean font has too are drawn by it until the font for Chinese is loaded.
 
+## Languages (#398)
+
+The English texts stand in the code, in the table of `src/i18n/texts.rs`. Every other language is one text file next to it, built
+into the program: `src/i18n/de.txt`. `src/i18n/file.rs` reads such a file. The German words are in
+`docs/translating/german-glossary.md`. German so far: the sidebar, *Settings → Appearance* and the *Summary* page.
+
+- **Rule 223, a text is a whole sentence.** Every language has its own sentence with its own order of the arguments and its
+  own plural forms; nothing is glued from parts. The code names a text and gives its arguments with `tr!`: a key or an argument that does
+  not exist, or one that is missing, does not compile. What the code compares is never a text that is shown.
+- **Rule 224, a mistake in a language file fails a test, and never shows.** Found are: bad syntax, an unknown key, a key
+  that is there twice, an empty text, a missing or additional placeholder, wrong braces, escapes or marks, and a plural form the
+  language does not have. In the program such a text, like a missing one, is the English one: never a key, never an empty field.
+- **Rule 225, a warning is not shown outdated.** The translation of a warning carries the English text it was made from. When
+  the English text has changed since, the English one is shown.
+- **Rule 226, what programs read stays English.** The command line, `--dump`, `--json`, the MCP server, the keys of files, CSV
+  headers, log lines and what a model is told. Only `src/ui/` may use the texts, which a test of the source files checks. The
+  language is a value that is passed on, not a global.
+- **Rule 227, the language is a choice.** `appearance.language` is `en`, `de`, `zh-CN` or `system`. Without it TMOP is
+  English, so an update changes nothing. An unknown value is English and stays in the file, and so does `zh-CN`, which has no
+  texts yet.
+- **Rule 228, a translated page shows no English and keeps its layout.** At each window size tested, the German page is compared with
+  the English one: a text in both is a figure, a name or a word both languages have. No text is drawn over another one or cut off.
+- **Rule 229, the sidebar has room for 60 points.** The short name of every page in every language fits, also in the heavier
+  type of the page shown.
+
+`tests/language_frame.rs` runs the real app without a window, with made-up readings and folders of its own.
+`tests/language_output.rs` runs the built program with German settings.
+
+```sh
+cargo test --locked --lib -- i18n:: rail_labels_fit
+cargo test --locked --doc -- i18n
+cargo test --locked --test language_frame --test language_output
+```
+
+Not covered: menus and tooltips, which are drawn only when opened, and whether the system's language is read right on a real macOS or Linux
+desktop (the tests give the values). A program's name that is longer than the ones in the test can still be shortened.
+
 ## Theme contrast (#354)
 
 The targets at 100 % opacity, with the WCAG 2 formula: 4.5:1 for normal text, 3:1 for muted and

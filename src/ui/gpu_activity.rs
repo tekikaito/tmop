@@ -9,6 +9,7 @@ use crate::metrics::{GpuAdapter, GpuProcessUsage};
 use crate::metrics::reading::pct0;
 use crate::process::format_bytes;
 use crate::settings;
+use crate::tr;
 use eframe::egui::{self, pos2, vec2, Rect};
 use std::collections::HashMap;
 
@@ -35,12 +36,12 @@ pub enum GpuMenu {
 /// Fills a context menu of the GPU section.
 pub fn gpu_menu(ui: &mut egui::Ui, fd: &FrameData<'_>, activity: bool) -> Option<GpuMenu> {
     let mut out = None;
-    let label = if fd.gpus_separated { "Show GPUs grouped" } else { "Show GPUs separately" };
-    let toggle = ui.add_enabled(fd.snap.gpu.adapters.len() >= 2, egui::Button::new(super::theme::button_text(label))).on_disabled_hover_text("TMOP found only one GPU");
+    let label = if fd.gpus_separated { tr!(fd.lang, menu_gpus_grouped) } else { tr!(fd.lang, menu_gpus_separate) };
+    let toggle = ui.add_enabled(fd.snap.gpu.adapters.len() >= 2, egui::Button::new(super::theme::button_text(label))).on_disabled_hover_text(tr!(fd.lang, menu_one_gpu));
     if toggle.clicked() {
         out = Some(GpuMenu::Separated(!fd.gpus_separated));
     }
-    if ui.button(super::theme::button_text(if activity { "Hide GPU activity" } else { "View GPU activity" })).clicked() {
+    if ui.button(super::theme::button_text(if activity { tr!(fd.lang, menu_gpu_activity_hide) } else { tr!(fd.lang, menu_gpu_activity) })).clicked() {
         out = Some(GpuMenu::Activity(!activity));
     }
     if out.is_some() {
