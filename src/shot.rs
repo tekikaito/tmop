@@ -21,7 +21,7 @@ pub struct Plan {
     pub frames: u32,
     pub every: Duration,
     pub wait: Duration,
-    /// `dark` or `light`.
+    /// The id of a built-in palette ([`crate::palette::built_in`]).
     pub theme: String,
     /// `--shot-home=`, the caller's folder for settings; `None` for one of the run's own.
     pub home: Option<PathBuf>,
@@ -40,8 +40,9 @@ impl Plan {
             Some(v) => v.trim().parse::<u64>().map_err(|_| format!("{name} needs a whole number, not {v:?}")),
         };
         let theme = value("--theme=").unwrap_or_else(|| "dark".into());
-        if theme != "dark" && theme != "light" {
-            return Err(format!("--theme= is dark or light, not {theme:?}"));
+        let ids: Vec<String> = crate::palette::built_in().into_iter().map(|p| p.id).collect();
+        if !ids.contains(&theme) {
+            return Err(format!("--theme= is one of {}, not {theme:?}", ids.join(", ")));
         }
         let frames = number("--frames=", 1)?.clamp(1, 10_000) as u32;
         Ok(Some(Plan {
@@ -408,9 +409,18 @@ mod tests {
     }
 
     #[test]
+    fn every_built_in_palette_can_be_shot() {
+        for p in crate::palette::built_in() {
+            let plan = Plan::parse(&args(&["--screenshot=a.png", &format!("--theme={}", p.id)])).unwrap().unwrap();
+            assert_eq!(plan.theme, p.id);
+        }
+    }
+
+    #[test]
     fn bad_values_are_errors() {
         assert!(Plan::parse(&args(&["--screenshot=a.png", "--frames=x"])).is_err());
-        assert!(Plan::parse(&args(&["--screenshot=a.png", "--theme=blue"])).is_err());
+        let err = Plan::parse(&args(&["--screenshot=a.png", "--theme=blue"])).unwrap_err();
+        assert_eq!(err, "--theme= is one of dark, light, high-contrast, nord, solarized-light, classic-dark, classic-light, not \"blue\"");
         assert!(Plan::parse(&args(&["--screenshot="])).is_err());
     }
 

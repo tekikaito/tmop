@@ -1,5 +1,5 @@
 {
-    "version": "0.28.0",
+    "version": "0.28.1",
     "description": "Task Manager OverPowered: a skinnable task manager and system monitor",
     "homepage": "https://tekikaito.github.io/tmop/",
     "license": "GPL-3.0-only",
@@ -9,12 +9,12 @@
     ],
     "architecture": {
         "64bit": {
-            "url": "https://github.com/tekikaito/tmop/releases/download/v0.28.0/TMOP-v0.28.0-windows-x64.zip",
-            "hash": "96d37833e217d0b77ffb618692ff7ac5b11030081c72b3ce5c91813cf4674fd9"
+            "url": "https://github.com/tekikaito/tmop/releases/download/v0.28.1/TMOP-v0.28.1-windows-x64.zip",
+            "hash": "bb9e7cd702ebb5087aeeb133fe0b95a66449c007f8df0783b5bef32a87fe0bd9"
         },
         "arm64": {
-            "url": "https://github.com/tekikaito/tmop/releases/download/v0.28.0/TMOP-v0.28.0-windows-arm64.zip",
-            "hash": "cb929599f6021e03150e17a1a0ea82ae9ac9236db128bb9096fbe27304a2fff7"
+            "url": "https://github.com/tekikaito/tmop/releases/download/v0.28.1/TMOP-v0.28.1-windows-arm64.zip",
+            "hash": "3b5693cce97ee5768931166212d41db75d8e1242ff8ef3de03a24f0f9cc944ec"
         }
     },
     "bin": "TMOP.exe",
