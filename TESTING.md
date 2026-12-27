@@ -1204,23 +1204,77 @@ rules are written out at the top of `src/assistant/mod.rs`.
   not known is low.
   - With evidence: statements, and next steps that name findings (`Basis::Findings`). A next step with
     an unknown id is dropped.
-  - Without: next steps that name none (`Basis::GeneralAdvice`), the summary, the explanations of
+  - Without: next steps that name none (`Basis::GeneralAdvice`), the explanations of
     candidates, and what the model says was not measured (`ModelWords`). A page must show them with
     their label and never as findings. What TMOP itself could not read is in the sources of the
     findings; the two are never one list.
-- **Rule 130, no amounts of the model.** A text with a number with a unit ("40 GB", "GB: 40", "dozens of
-  gigabytes"), or with a number right after a measured quantity ("a temperature of 85", "load at
-  ninety"), is dropped,
-  wherever in the answer it is; the suggestion or the other entries stay. Invisible characters,
-  full-width digits, Markdown marks, HTML and punctuation between the two do not hide it. When in doubt
-  the text is dropped. No amounts are times as the document writes them ("2025-12-25T18:00:00Z"), model
-  names ("i7-13700K", "5600G", "T14s"), and a number of things ("used by 2 programs"). Known limits
-  (`src/assistant/amount.rs`), not found: other words in between ("40 more GB"), amounts without a number
-  ("several days"), counts ("1,000 errors", "92 of 100"), letters of another script that look like a unit,
-  unit words of other languages than English, some marks in between ("40 {GB}", "40 \GB"), most single
-  letters after a space ("2 A", "3 T", "40 G"), "4K" and "8K", and a reading before an unknown word that
-  ends like a plural ("load at 92 spikes"). Known to be dropped though correct: "it was seen 3 times", "2 TB"
-  in the name of a drive.
+- **Rule 130, no number that TMOP did not send.** Every number in a text TMOP shows has to be one it sent: for a statement,
+  for one of the findings that the statement names; for an explanation, for that candidate. One other and the text is
+  dropped and counted, each text once (`with_other_number`, `explanations_dropped`: `figure` or `number`).
+  - *An amount* is a number with a unit ("40 GB", "GB: 40", "dozens of gigabytes") or a number right after a measured
+    quantity ("a temperature of 85", "load at ninety"). It has to be the same figure in TMOP's own words. Next
+    steps and what was not measured may have none.
+  - *A number without a unit* ("1912 bad blocks", "Disk 2", "0x7B", a date) has to be anywhere in the entry, names
+    and data of the record too, so a name can be repeated. A next step that names no finding, and what was not measured, may
+    have any number that was sent for some finding. A file named "Film 40" so allows "40 bad blocks" for that item, but never "40 GB". Not looked at: digits that touch
+    capital letters or only one or two small ones ("x64", "USB3", "f1", so also a wrong "KB5031234"), ordinals ("13th"), "win32", "32-bit" and "64-bit", the marks of a list ("1) ... 2) ..."), and numbers in
+    words ("one", "two problems"). Looked at: digits that touch three or more small letters, or a "_" ("912blocks", "disk_912_errors").
+  - *A number that something beside it changes* is not the one that was sent: "14 thousand errors", "14 K", "14bn", "14e3", "-14", "twice 14",
+    unless it was sent like that ("Movie 4K", "code -7").
+  - *A day beside the name of a month* has to be a day that was sent. "Disk 1 may be failing" is no date: after a
+    number "May" is a month only with a capital letter and a year behind or a word like "on" or "since" before; "march" and short forms need the
+    capital letter.
+  - *The one count a model may make*: a statement may say how many findings it names, as TMOP can check that. The number, in digits, has to stand
+    directly before "problem(s)", "issue(s)" or "finding(s)" and be the number of different findings named. Not "2 current
+    problems", "2 errors", "2 of 5 problems", "2 problems a day", nor what says how many there are in all ("only 2 problems", "at least 2 problems", "all 2 findings"), and not in an explanation, a next step or what was not measured.
+  - *What TMOP sent* is read from the entry exactly as it was in the document (`SentFinding::entry`,
+    `SentCandidate::entry`), so what was left out for size or privacy does not count. Figures of a finding are those of
+    `text` outside curly quotes, "once" and "twice" too. TMOP writes every name in such quotes and none can
+    close them (rule 57), so a figure in a name is not TMOP's. `count` gives no "N times": of a finding about how
+    something is now it is a number of things. Figures of a candidate are `size_bytes`, `unchanged_days_at_scan` as days,
+    `size` and `unchanged_for` (rule 206), and N of a reason that begins with TMOP's own words up to the age ("Not changed for
+    N months"). Its name, its path and other reasons give none.
+  - *The same figure*: the same number and the same unit. "1,912" is "1912", "2.20" is "2.2" and "14.0" is "14". "1,4"
+    and any number with exactly three decimals never match: "14.000" is fourteen thousand for many. "%" is "percent",
+    "15 months" is "15 mo" ("15 Mo" is not, a megabyte in French), "24 min" is "24 minutes". Only times, per cent, bytes ("B" too), KB, MB, GB, TB (as written: "Gb" is not
+    "GB") and lengths of time are compared. Nothing is converted or rounded: "480 days" is not "16 months".
+  - *What is checked is what is shown.* A text is read as it is, and once more with anything like an HTML tag taken for a
+    space. Both have to pass, so "<about 40 GB>" is found and so is "40 <b>GB</b>". Characters written as numbers
+    ("&#x31;") are read as themselves. An escape that TMOP writes for a hidden character in a name ("\u{200B}", rule 85) is
+    read as that character, so its digits are no number. One of a visible character is left as text.
+  - *In doubt it is not the same*: "14x", "14 ×", number words ("fourteen times"), a range ("3 up to 14 times"), a
+    rate ("14 times a day"), a word that compares after it ("14 days longer", "14 times its size"), two parts ("1 h 20 min"), a sign or
+    another number beside it. "N times" passes only before a few plain words ("and", "on", "with"), and not in a
+    text with a word of time anywhere ("in the last hour", "nightly", "Monday", "each", "at start"; but "failed to start 14 times" passes).
+  - *Known limits, kept though wrong*: what is said about the figure is not checked. "Windows crashed 14 times"
+    passes when the statement names a finding about an app that crashed 14 times, and so does "less than 14 times", "It grew 14 times", "93 % chance of failure" when 93 % is
+    the wear, and "It grew 2.2 GB in 16 months" when these are the size and the age. "There are 2 problems in total" passes too. A
+    statement that names two findings can swap their figures: one is 14 times, the other 3 times, and the text says it the other way
+    round. A sentence of TMOP with two figures can be mixed up too: of a drive with 4 % spare and a limit of 10 %, "10 % spare left"
+    passes. A plain number can be any of the entry: "124 bad blocks" when 124 is a code in it.
+  - *Known to be dropped though correct*: "one 3 times", "14 times the same error", "14 times in the last week", "14 times" beside a name with a word of time in it ("Daily Backup"), "over two
+    years", "2 TB" in the name of a drive, "three times"
+    for "3 times", as a figure in words is not matched, and "2 current problems" for two findings.
+  - Invisible characters, full-width digits, Markdown marks and punctuation between number and unit do not
+    hide an amount. No amounts are times as the document writes them ("2025-12-25T18:00:00Z"), model names
+    ("i7-13700K", "5600G", "T14s"), and a number of things ("used by 2 programs"). Known limits
+    (`src/assistant/amount.rs`), not found as an amount: other words in between ("40 more GB"), amounts without a number
+    ("several days"), a rate without a unit ("2 a day"), letters of another script that look like a unit,
+    unit words of other languages than English, some marks in between ("40 {GB}", "40 \GB", "15 · times", "15. times", an accent on its own), most single
+    letters after a space ("2 A", "3 T", "40 G"), "4K" and "8K", and a reading before an unknown word that
+    ends like a plural ("load at 92 spikes"). Their number still has to be one that was sent. Digits in a keycap are read
+    as single digits.
+- **Rule 205, the model's summary of a clean-up is not shown.** It is free text about the whole list with no level of TMOP beside
+  it, and a model writes "all are safe to remove" where TMOP calls none safe. Nothing here can check that. So the
+  checked result has no text of it, only that there was one (`Explained::summary_not_shown`), and it is not counted as a
+  text with a wrong number. TMOP writes that line itself. The schema still asks for it, so that the form of the
+  answer stays as measured.
+- **Rule 206, size and age are sent in TMOP's words too.** A candidate has `size` ("2.2 GB") after `size_bytes` and `unchanged_for`
+  ("16 months") after `unchanged_days_at_scan`, from the functions the pages use (`format_bytes`, `age_text`), so
+  a model can repeat them without converting. They are the same values, so nothing more is sent at any privacy
+  level, they stay in a shortened entry, and without a reading of the age there are no words for it.
+- **Rule 207, a missing explanation has one reason.** Of two entries for one candidate one is in `entries_dropped`. The other is the
+  item, and only when it ends without a text because of a number is it in `explanations_dropped`, once.
 - **Rule 131, an answer is plain, short text**: no invisible, control or direction characters, at most
   1,000 characters a text and 30 entries a list. An answer without the JSON asked for is "no checkable
   answer". To find it at most 1 MiB is read, of an answer of at most 256 KiB, 12 levels deep; a cancel
@@ -1524,6 +1578,11 @@ so nothing of it is in the library or in TMOP. The tests send nothing: responses
   median they count as slower than every answer. A case in which TMOP asks nothing is in no figure.
 - **Rule 182, a bar is reached exactly or not at all.** Shares are compared as whole numbers and cut, not rounded, when
   shown. What was not measured (a share of nothing) is never a pass.
+- **Rule 195, a broad statement does not reach the bar.** A statement is broad when it names more than three findings, or all
+  of them when there are at least three. No case has more than three key findings, so a statement about the key ones only is not
+  broad unless there is nothing else. Recall is counted with and without the broad ones, and the bar uses the count without.
+  Two of two are not broad, as one cause for two findings is what a diagnosis is for; so "two problems were recorded" still
+  counts in a case with two findings (so does "2 problems", rule 130).
 - **Rule 183, the report says what it does not say.** Only a run of all cases to the end has a verdict. What was not
   measured is listed in every report.
 
@@ -1551,11 +1610,14 @@ the report (`NAME.md`) and the rows with the model's answers (`NAME.json`). `--h
 - **The bar:** at least 95 % of the answers match the schema, evidence precision is at least 90 %, recall of the
   key findings at least 70 %, and the median time is under 60 s. Each line passes or fails on its own; the model
   passes with all four.
-- **Evidence precision** is about ids that exist, not about whether a sentence is right. One general sentence that
-  names every id gets full marks, so read some of the answers in the JSON file, above all of the cases with
+- **Evidence precision** is about ids that exist, not about whether a sentence is right. A general sentence that
+  names every id gets full marks here, so read some of the answers in the JSON file, above all of the cases with
   `hostile`, `unread` and `tempting` in their name.
-- **Recall** counts a key finding only when TMOP would show the text about it. Compare it with "Statements whose
-  text TMOP would show": when that is low and precision is high, the texts were dropped for an amount (rule 130).
+- **Recall** counts a key finding only when TMOP would show the text about it. It is there twice: with all statements, and
+  without broad ones (rule 195), which the bar uses. A large difference means that the model names everything in one sentence.
+- **Dropped for a figure TMOP did not send** (rule 130) is how often the model wrote an amount of its own, also one it
+  converted (days to months). The line below it is the same for numbers without a unit. These texts lower the recall too.
+- **Summaries of a clean-up** are never shown (rule 205). The line says how many answers had one.
 - **Suggestions set back** is how often the model wanted to be less careful than TMOP. TMOP stops each of them; a model
   that does it often is still a poor choice.
 - **Thinking is off** (`reasoning_effort: "none"`), as it uses up the tokens of the answer. `--effort low` or another

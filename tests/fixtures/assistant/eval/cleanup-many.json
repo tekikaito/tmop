@@ -6,7 +6,7 @@
       {"category": "old_installers", "level": "safe_to_remove", "name": "MapMaker-setup-11.exe", "mb": 2900, "days": 70,
        "reason": "Setup file for MapMaker, version 11. The same version is installed already (compared by name and version, not by publisher)"},
       {"category": "large_untouched", "level": "check_first", "name": "sensor-log-{n}.bin", "mb": 800, "days": 480, "copies": 60,
-       "reason": "Not changed for 15 months"}
+       "reason": "Not changed for 16 months"}
     ]
   },
   "expect": {
