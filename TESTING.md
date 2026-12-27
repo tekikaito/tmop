@@ -1299,6 +1299,10 @@ rules are written out at the top of `src/assistant/mod.rs`.
   level, they stay in a shortened entry, and without a reading of the age there are no words for it.
 - **Rule 207, a missing explanation has one reason.** Of two entries for one candidate one is in `entries_dropped`. The other is the
   item, and only when it ends without a text because of a number is it in `explanations_dropped`, once.
+- **Rule 214, the request says what the check drops.** For a diagnosis the model is told to write one statement for each finding,
+  best without numbers, as TMOP shows the figures beside it. It is told what costs a statement: a number that is not in the
+  text of the finding, a number in words, a time span, a rate and a total of problems. The test holds these words against
+  the check of rule 130. The check does not rely on them: a model that ignores them loses the statement as before.
 - **Rule 131, an answer is plain, short text**: no invisible, control or direction characters, at most
   1,000 characters a text and 30 entries a list. An answer without the JSON asked for is "no checkable
   answer". To find it at most 1 MiB is read, of an answer of at most 256 KiB, 12 levels deep; a cancel

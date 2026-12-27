@@ -1181,6 +1181,22 @@ fn kept_of(sent: &[SentFinding], said: &[(&str, &[&str])]) -> (Vec<String>, usiz
     (d.statements.into_iter().map(|s| s.text).collect(), d.with_other_number.figure + d.with_other_number.number)
 }
 
+/// What the request tells a model about numbers is what the check does (rule 214).
+#[test]
+fn the_request_says_what_the_check_drops() {
+    let seen = (0..10).map(|n| obs(&QUOTES, "tool.exe", NOW - 1 - n)).chain((0..3).map(|n| obs(&QUOTES, "other.exe", NOW - 100 - n))).collect();
+    let p = request::diagnose(&findings_of(vec![], seen, Privacy::Names), &endpoint(OutputMode::Schema), &Limits::default()).unwrap();
+    let system = system_and_user(&p).0;
+    for said in ["\"10 times\", never \"ten times\"", "any other number", "a number in words", "in what time span", "how often in a time", "how many problems there are in all"] {
+        assert!(system.contains(said), "{said}");
+    }
+    let f1: &[&str] = &["f1"];
+    let good = [("The app crashes, a file of it may be damaged.", f1), ("The app crashed 10 times.", f1)];
+    assert_eq!(kept_of(&p.sent, &good).1, 0);
+    let bad = ["It crashed 9 times.", "It crashed 3 times.", "It crashed ten times.", "It crashed 10 times in the last 6 hours.", "It crashed 10 times a day.", "There are 13 problems in all."];
+    assert_eq!(kept_of(&p.sent, &bad.map(|t| (t, f1))), (vec![], bad.len()));
+}
+
 #[test]
 fn a_figure_tmop_sent_for_the_finding_may_be_repeated() {
     // f1: worn, 104 %; f2: 14 times, by a name with figures in it; f3: 3 times.
