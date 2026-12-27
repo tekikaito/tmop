@@ -482,22 +482,13 @@ impl AssistantUi {
         self.keys.job.is_some() || self.testing()
     }
 
-    /// Waits for the threads as [`AssistantUi::poll`] would see them end.
+    /// Polls until the threads have ended.
     #[cfg(test)]
     fn settle(&mut self, settings: &mut Assistant) -> bool {
-        let mut changed = false;
-        if let Some((work, told)) = self.keys.job.take() {
-            match told.recv() {
-                Ok(a) => {
-                    if self.keys.answered(a) {
-                        changed |= self.key_changed(settings);
-                    }
-                }
-                Err(_) => self.keys.lost(work),
-            }
-        }
-        while let Some(told) = self.test.as_ref().and_then(|t| t.told.as_ref()).map(Receiver::recv) {
-            changed |= self.told(told.expect("the test ends with a report"), settings);
+        let mut changed = self.poll(settings);
+        while self.busy() {
+            std::thread::yield_now();
+            changed |= self.poll(settings);
         }
         changed
     }

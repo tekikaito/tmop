@@ -361,6 +361,20 @@ fn a_test_ends_when_what_it_is_about_changes() {
     }
 }
 
+/// The result of a test that had already ended when the model was changed.
+#[test]
+fn a_result_for_another_model_is_not_saved() {
+    for (model, saved) in [("m:4b", true), ("other", false)] {
+        let mut p = Page::new(Mode::Local, HERE, StoreKind::System, vec![], good());
+        p.look();
+        p.u.start_test(&p.a);
+        p.a.model = model.into();
+        let probe = Probe { base_url: p.a.base_url.clone(), model: "m:4b".into(), answers: true, at: 5, ..Default::default() };
+        assert_eq!(p.u.told(Told::Done(Ok(Report { models: None, probe: Some(probe) })), &mut p.a), saved, "{model}");
+        assert_eq!(p.a.probe != Probe::default(), saved, "{model}");
+    }
+}
+
 #[test]
 fn a_key_that_may_not_go_there_stops_the_test() {
     let mut p = Page::new(Mode::Remote, "http://api.example.com/v1", StoreKind::Environment, vec![], good());
@@ -394,6 +408,11 @@ fn typing_is_not_fought_and_nothing_bad_is_saved() {
     // What another TMOP wrote meanwhile is not gone over, and is in the field when the page comes back.
     p.a.base_url = SavedAddress::from_text(HERE);
     assert!(!p.u.leave(&mut p.a));
+    p.u.sync(&p.a);
+    p.a.base_url = SavedAddress::from_text(NET);
+    assert!(!p.u.leave(&mut p.a), "nothing was typed");
+    assert_eq!(p.a.base_url.address().unwrap().as_str(), NET);
+    p.a.base_url = SavedAddress::from_text(HERE);
     p.u.sync(&p.a);
     assert_eq!((p.u.address.as_str(), p.a.base_url.address().unwrap().as_str()), (HERE, HERE));
 }
@@ -451,6 +470,8 @@ mod props {
 // --- the page ---------------------------------------------------------------------------------
 
 struct Window {
+    /// Counted up by 0.4 seconds with each frame; egui keeps a text to undo only after some time.
+    time: std::cell::Cell<f64>,
     ctx: egui::Context,
     size: egui::Vec2,
     pal: theme::Palette,
@@ -465,13 +486,14 @@ impl Window {
         let ctx = egui::Context::default();
         pal.apply(&ctx);
         theme::install_fonts(&ctx, None);
-        Window { ctx, size: vec2(width, 1400.0), pal }
+        Window { time: Default::default(), ctx, size: vec2(width, 1400.0), pal }
     }
 
     /// One frame: the texts with the place of each, and whether the settings changed.
     fn frame(&self, p: &mut Page, events: Vec<Input>) -> (Vec<(String, Rect)>, bool) {
         let mut changed = false;
-        let mut out = self.ctx.run_ui(egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), ..Default::default() }, |root| {
+        self.time.set(self.time.get() + 0.4);
+        let mut out = self.ctx.run_ui(egui::RawInput { time: Some(self.time.get()), events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), ..Default::default() }, |root| {
             egui::CentralPanel::default().show(root, |ui| changed = crate::ui::assistant::rows(ui, &self.pal, &mut p.a, &mut p.u, 100));
         });
         out.textures_delta.clear();
@@ -565,6 +587,32 @@ fn a_key_is_typed_stored_and_gone_from_the_field() {
     w.click_on(&mut p, "Remove");
     p.settle();
     assert_eq!(p.u.keys.has(), Some(Ok(false)));
+}
+
+/// The undo that the key field must not have, in a field that has it: so the test for the key means something. The
+/// typed key itself is brought back by an undo only while it is in the field.
+#[test]
+fn an_undo_works_in_the_other_fields_and_not_for_the_key() {
+    let w = Window::new(900.0);
+    let mut p = Page::simple(Mode::Remote, NET);
+    w.frame(&mut p, vec![]);
+    p.settle();
+    let type_and_undo = |p: &mut Page, at: Pos2| {
+        w.click(p, at);
+        for part in ["abc", "def"] {
+            w.frame(p, vec![Input::Text(part.into())]);
+            for _ in 0..5 {
+                w.frame(p, vec![]);
+            }
+        }
+        w.key(p, Key::Z, Modifiers::COMMAND);
+    };
+    let model = w.at(&mut p, "m:4b").unwrap();
+    type_and_undo(&mut p, model.right_center() - vec2(1.0, 0.0));
+    assert!(!p.u.model.contains("abcdef"), "{}", p.u.model);
+    let row = w.at(&mut p, "Store").unwrap();
+    type_and_undo(&mut p, pos2(row.left() - 60.0, row.center().y));
+    assert_eq!(p.u.keys.draft.text().as_str(), "abcdef");
 }
 
 /// A click on a button takes what is still in a field first.
