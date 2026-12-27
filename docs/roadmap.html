@@ -1,0 +1,234 @@
+<!doctype html>
+<!-- Written by scripts/build-roadmap.mjs. Change it there. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TMOP roadmap</title>
+<meta name="description" content="What is being built for TMOP, what comes after it, and every release so far.">
+<link rel="canonical" href="https://tekikaito.github.io/tmop/roadmap.html">
+<meta property="og:title" content="TMOP roadmap">
+<meta property="og:description" content="What is being built for TMOP, what comes after it, and every release so far.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="TMOP">
+<meta property="og:url" content="https://tekikaito.github.io/tmop/roadmap.html">
+<meta property="og:image" content="https://tekikaito.github.io/tmop/screenshots/summary.png">
+<meta property="og:image:width" content="1584">
+<meta property="og:image:height" content="877">
+<meta property="og:image:alt" content="TMOP's summary page with live CPU, memory, network, disk and GPU monitors">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%230b0d12'/><polyline points='4,22 10,22 13,10 18,26 21,16 28,16' fill='none' stroke='%2333e07a' stroke-width='3' stroke-linejoin='round' stroke-linecap='round'/></svg>">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+
+<header class="top">
+  <a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#56dcc4"/><stop offset=".5" stop-color="#8894f7"/><stop offset="1" stop-color="#f5a3b6"/></linearGradient></defs><circle cx="16" cy="16" r="12" fill="none" stroke="url(#lg)" stroke-width="3" stroke-dasharray="58 18" stroke-linecap="round" transform="rotate(-60 16 16)"/><circle cx="16" cy="16" r="4" fill="#f2f5f9"/></svg>TMOP</a>
+  <nav aria-label="Site">
+    <a href="#now" aria-current="page">Roadmap</a>
+    <a href="#shipped">Releases</a>
+    <a href="https://github.com/tekikaito/tmop">GitHub</a>
+    <a class="go" href="index.html#install">Download</a>
+  </nav>
+</header>
+
+<main>
+
+<div class="intro">
+  <h1>What is <span class="grad">next</span> for TMOP.</h1>
+  <p class="say">What is being built, what comes after it, and everything that has shipped. The order shows intent and is not a promise: nothing that is not released has a date.</p>
+  <p class="note mono">Last updated 2026-12-27. Latest release 0.28.1.</p>
+</div>
+
+<section class="sec" id="timeline">
+  <h2>Timeline<small>51 releases since the first one on 14 October 2026.</small></h2>
+  <div class="sec-body">
+    <div class="chart scroll" role="region" aria-label="Release chart" tabindex="0"><svg viewBox="0 0 1040 262" style="min-width:738px" role="img" aria-labelledby="ct cd"><title id="ct">TMOP releases by day</title><desc id="cd">51 releases from 14 October 2026 to 27 December 2026. All of them are listed as text under Shipped.</desc><line class="ax" x1="24" y1="214" x2="1016" y2="214"/><line class="tick" x1="45.6" y1="214" x2="45.6" y2="219"/><line class="tick" x1="121.0" y1="214" x2="121.0" y2="219"/><line class="tick" x1="196.5" y1="214" x2="196.5" y2="219"/><line class="tick" x1="272.0" y1="214" x2="272.0" y2="219"/><line class="tick" x1="347.5" y1="214" x2="347.5" y2="219"/><line class="tick" x1="423.0" y1="214" x2="423.0" y2="219"/><line class="tick" x1="498.4" y1="214" x2="498.4" y2="219"/><line class="tick" x1="573.9" y1="214" x2="573.9" y2="219"/><line class="tick" x1="649.4" y1="214" x2="649.4" y2="219"/><line class="tick" x1="724.9" y1="214" x2="724.9" y2="219"/><line class="tick" x1="800.3" y1="214" x2="800.3" y2="219"/><line class="tick" x1="875.8" y1="214" x2="875.8" y2="219"/><line class="tick" x1="951.3" y1="214" x2="951.3" y2="219"/><text x="29.0" y="234">Oct 2026</text><line class="grid" x1="261.2" y1="34" x2="261.2" y2="214"/><text x="266.2" y="234">Nov</text><line class="grid" x1="584.7" y1="34" x2="584.7" y2="214"/><text x="589.7" y="234">Dec</text><line class="grid" x1="919.0" y1="34" x2="919.0" y2="214"/><text x="924.0" y="234">Jan 2027</text>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.1.0" tabindex="-1"><rect class="minor" x="68.0" y="194" width="9" height="14"><title>0.1.0, 2026-10-14: The first release, for Windows.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.1.1" tabindex="-1"><rect class="patch" x="111.2" y="194" width="9" height="14"><title>0.1.1, 2026-10-18: Fixes for the live CPU clock, the popout controls and skins.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.2.0" tabindex="-1"><rect class="minor" x="111.2" y="177" width="9" height="14"><title>0.2.0, 2026-10-18: Adds three big features: a Docker page, an option to replace Windows Task Manager, and full control over colours and the display font.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.2.1" tabindex="-1"><rect class="patch" x="111.2" y="160" width="9" height="14"><title>0.2.1, 2026-10-18: Makes getting TMOP much easier: a download page, a one-command installer, and a plain `.exe` you can start without unzipping. The app itself is unchanged from 0.2.0.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.3.0" tabindex="-1"><rect class="minor" x="165.1" y="194" width="9" height="14"><title>0.3.0, 2026-10-23: Shows you the actual files on the Disk Space page: their names, when they were last changed, and which ones take up the room in the folder you're looking at.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.4.0" tabindex="-1"><rect class="minor" x="175.8" y="194" width="9" height="14"><title>0.4.0, 2026-10-24: Turns the Disk Space page into a cleanup tool: delete what you find, clean up caches and temporary files in a few clicks, and scan much faster. It also fixes the CPU clock and temperature readings reported on Reddit.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.5.0" tabindex="-1"><rect class="minor" x="175.8" y="177" width="9" height="14"><title>0.5.0, 2026-10-24: A complete redesign: a new look for every page, a Summary that tells you at a glance whether your PC is healthy, and an app-first process list.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.5.1" tabindex="-1"><rect class="patch" x="186.6" y="194" width="9" height="14"><title>0.5.1, 2026-10-25: Makes the graphs smooth again.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.5.2" tabindex="-1"><rect class="patch" x="186.6" y="177" width="9" height="14"><title>0.5.2, 2026-10-25: Polishes the new design: hardware illustrations for every device on *Performance*, cleaner health rings, even lettering and a proper program icon.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.6.0" tabindex="-1"><rect class="minor" x="186.6" y="160" width="9" height="14"><title>0.6.0, 2026-10-25: Runs on Linux and macOS as well as Windows.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.6.1" tabindex="-1"><rect class="patch" x="219.0" y="194" width="9" height="14"><title>0.6.1, 2026-10-28: Makes the Performance, Summary and Processes pages easier to read, and shows the Docker page only when you need it.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.6.2" tabindex="-1"><rect class="patch" x="229.8" y="194" width="9" height="14"><title>0.6.2, 2026-10-29: Fixes the Linux AppImage on systems without libxkbcommon-x11.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.7.0" tabindex="-1"><rect class="minor" x="262.1" y="194" width="9" height="14"><title>0.7.0, 2026-11-01: Shows each of your GPUs on its own and what every process uses of it, can read the CPU temperature directly on Windows, and keeps tables readable in smaller windows.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.7.1" tabindex="-1"><rect class="patch" x="337.6" y="194" width="9" height="14"><title>0.7.1, 2026-11-08: Fixes process sorting with *Group by app*, the process table in narrow windows and missing disk readings on some Windows PCs, and adds a Homebrew install for macOS.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.7.2" tabindex="-1"><rect class="patch" x="348.4" y="194" width="9" height="14"><title>0.7.2, 2026-11-09: Shows how much memory your graphics card has, not only how much is in use, and adds shared GPU memory.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.7.3" tabindex="-1"><rect class="patch" x="434.6" y="194" width="9" height="14"><title>0.7.3, 2026-11-17: Fixes Ctrl+Shift+Esc and the taskbar's *Task Manager* item when TMOP.exe is set to run as administrator.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.8.0" tabindex="-1"><rect class="minor" x="434.6" y="177" width="9" height="14"><title>0.8.0, 2026-11-17: Can tell you when a new version is out and, on Windows, update itself with one click.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.8.1" tabindex="-1"><rect class="patch" x="434.6" y="160" width="9" height="14"><title>0.8.1, 2026-11-17: Shows the peak temperature on the Thermals page and explains why, when it can't start.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.9.0" tabindex="-1"><rect class="minor" x="434.6" y="143" width="9" height="14"><title>0.9.0, 2026-11-17: Lets forks of TMOP ship their own updates, and brings every library TMOP uses up to date.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.9.1" tabindex="-1"><rect class="patch" x="434.6" y="126" width="9" height="14"><title>0.9.1, 2026-11-17: Brings TMOP's building blocks up to date, most visibly the library that draws its window. There are no new features, and your settings carry over unchanged.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.10.0" tabindex="-1"><rect class="minor" x="456.2" y="194" width="9" height="14"><title>0.10.0, 2026-11-19: Runs on Windows machines without a graphics driver, and polishes the whole app: one consistent page layout, keyboard navigation in every table, and a number of layout fixes.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.11.0" tabindex="-1"><rect class="minor" x="467.0" y="194" width="9" height="14"><title>0.11.0, 2026-11-20: Lets you see each disk on its own with how full it is, put table columns in any order, see network use per process on Windows, and makes the server package far lighter on the CPU.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.11.1" tabindex="-1"><rect class="patch" x="467.0" y="177" width="9" height="14"><title>0.11.1, 2026-11-20: Shows the firmware revision of each disk, tells you plainly when security software blocks the Task Manager replacement, and can be installed with Scoop.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.11.2" tabindex="-1"><rect class="patch" x="477.8" y="194" width="9" height="14"><title>0.11.2, 2026-11-21: Fixes updating for TMOP installed with Scoop.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.12.0" tabindex="-1"><rect class="minor" x="477.8" y="177" width="9" height="14"><title>0.12.0, 2026-11-21: Adds two things to the Processes page: you can start a program from TMOP, and you can choose which processors a program may run on.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.13.0" tabindex="-1"><rect class="minor" x="477.8" y="160" width="9" height="14"><title>0.13.0, 2026-11-21: Adds more to the right-click menu of a program on the Processes page: look it up, open its properties, jump to its services, dump its memory, or send it a specific signal.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.14.0" tabindex="-1"><rect class="minor" x="477.8" y="143" width="9" height="14"><title>0.14.0, 2026-11-21: Lets you take any table with you as a CSV file, and adds links to the project in Settings.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.14.1" tabindex="-1"><rect class="patch" x="477.8" y="126" width="9" height="14"><title>0.14.1, 2026-11-21: Fixes the command line: `tmop --version` and `tmop --help` now exist, and the options print where you can see them.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.15.0" tabindex="-1"><rect class="minor" x="477.8" y="109" width="9" height="14"><title>0.15.0, 2026-11-21: Adds a Tree view to Processes, so you can see which program started which, and makes `tmop --dump` print plain values.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.15.1" tabindex="-1"><rect class="patch" x="477.8" y="92" width="9" height="14"><title>0.15.1, 2026-11-21: Adds .deb and .rpm packages for Linux. The app itself is unchanged from 0.15.0.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.16.1" tabindex="-1"><rect class="patch" x="488.5" y="194" width="9" height="14"><title>0.16.1, 2026-11-22: Adds alerts for high CPU, memory and temperature, a way to find which program is holding a file open, a battery health tile, highlighting of new and exited processes, and Enable / Disable for startup apps.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.17.1" tabindex="-1"><rect class="patch" x="488.5" y="177" width="9" height="14"><title>0.17.1, 2026-11-22: Adds Start, Stop and Restart for the services on the *Services* page.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.18.0" tabindex="-1"><rect class="minor" x="488.5" y="160" width="9" height="14"><title>0.18.0, 2026-11-22: Adds Intel graphics to the GPU figures on Linux, and fixes a toolbar overlap on the *Services* page.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.19.0" tabindex="-1"><rect class="minor" x="488.5" y="143" width="9" height="14"><title>0.19.0, 2026-11-22: Adds AMD graphics to the per-program GPU column on Linux, a Nix flake, and update hints that fit Nix and .deb/.rpm installs.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.19.1" tabindex="-1"><rect class="patch" x="499.3" y="194" width="9" height="14"><title>0.19.1, 2026-11-23: Fixes the layout at the smallest window size, the corners of the popout in several cases, and problems on the Power &amp; Freq, Installed Apps and System Info pages.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.20.0" tabindex="-1"><rect class="minor" x="499.3" y="177" width="9" height="14"><title>0.20.0, 2026-11-23: Shows GPU temperatures: on *Performance → GPU*, in *Thermals*, and as the sensor named in the temperature alert.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.20.1" tabindex="-1"><rect class="patch" x="499.3" y="160" width="9" height="14"><title>0.20.1, 2026-11-23: Fixes two things: *Group by app* on Linux and macOS now gives one row per service or program instead of one giant row, and a round of layout defects at the smallest window size (900x600) is gone.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.20.2" tabindex="-1"><rect class="patch" x="499.3" y="143" width="9" height="14"><title>0.20.2, 2026-11-23: Fixes a bug that affected your own containers: closing a terminal tab on the Docker page could leave its shell, and anything running in it, alive inside the container.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.20.3" tabindex="-1"><rect class="patch" x="531.7" y="194" width="9" height="14"><title>0.20.3, 2026-11-26: A small polish release for the Thermals chart.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.21.0" tabindex="-1"><rect class="minor" x="531.7" y="177" width="9" height="14"><title>0.21.0, 2026-11-26: Adds an option on Windows to keep TMOP running in the notification area, and to bring it up again with a keyboard shortcut.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.22.0" tabindex="-1"><rect class="minor" x="542.5" y="194" width="9" height="14"><title>0.22.0, 2026-11-27: Adds a low-power mode that makes TMOP itself use much less CPU, and trims its idle cost for everyone.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.23.0" tabindex="-1"><rect class="minor" x="553.2" y="194" width="9" height="14"><title>0.23.0, 2026-11-28: Makes graphs keep the right time after the update speed changes, remembers where you put the window, and reads settings files that start with a byte order mark.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.24.0" tabindex="-1"><rect class="minor" x="715.0" y="194" width="9" height="14"><title>0.24.0, 2026-12-13: Opens its window again on Linux with Wayland, adds CPU power in watts and a hard faults graph, and finishes placing graphs by real time.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.25.0" tabindex="-1"><rect class="minor" x="833.6" y="194" width="9" height="14"><title>0.25.0, 2026-12-24: Adds an estimate of each program's power use, drive temperatures and your own systemd services on Linux. It also makes every figure honest about what it knows: a value the system did not give is shown as missing, not as 0.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.25.1" tabindex="-1"><rect class="patch" x="833.6" y="177" width="9" height="14"><title>0.25.1, 2026-12-24: Fixes places where the app showed a dash, a blank or &quot;0 B&quot; for the wrong reason, and puts rows without a value last in every table, whichever way you sort.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.25.2" tabindex="-1"><rect class="patch" x="844.4" y="194" width="9" height="14"><title>0.25.2, 2026-12-25: Fixes sentences and figures that said more than TMOP had read: on the Summary page, on *Power &amp; Freq* and in the CPU details.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.26.0" tabindex="-1"><rect class="minor" x="844.4" y="177" width="9" height="14"><title>0.26.0, 2026-12-25: Adds an optional see-through window background, and fixes a few texts and one sort order.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.26.1" tabindex="-1"><rect class="patch" x="855.2" y="194" width="9" height="14"><title>0.26.1, 2026-12-26: Fixes the see-through background, which made text unreadable when the wallpaper and the theme did not match, and corrects one line in the *More* menu.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.27.0" tabindex="-1"><rect class="minor" x="855.2" y="177" width="9" height="14"><title>0.27.0, 2026-12-26: Tells you about problems your PC recorded, shows what you may be able to remove from your disk, and keeps a short history of readings on your computer. Nothing of this is sent anywhere.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.28.0" tabindex="-1"><rect class="minor" x="855.2" y="160" width="9" height="14"><title>0.28.0, 2026-12-26: Lets an AI assistant of your own read what TMOP knows about your computer, if you set that up. TMOP itself contains no model, talks to none, and nothing changes until you add it to your assistant yourself.</title></rect></a>
+<a href="https://github.com/tekikaito/tmop/releases/tag/v0.28.1" tabindex="-1"><rect class="patch" x="865.9" y="194" width="9" height="14"><title>0.28.1, 2026-12-27: Fixes text and marks that were hard to read in the built-in themes, calms the heat map and the group row on the Processes page, and makes `list_findings` harder to flood.</title></rect></a>
+<line class="now" x1="870.4" y1="34" x2="870.4" y2="240"/><text class="now-label" x="870.4" y="254" text-anchor="middle">updated 27 Dec</text></svg></div>
+    <ul class="legend">
+      <li><i class="k-minor"></i>release with new features (0.x.0)</li>
+      <li><i></i>fixes (0.x.y)</li>
+    </ul>
+  </div>
+</section>
+
+<section class="sec" id="now">
+  <h2>Now<small>Being built or tested.</small></h2>
+  <div class="sec-body">
+<ul class="plan">
+<li><div><h3>Assistant in TMOP, experimental</h3><span class="state">in testing, next as 0.29.0</span></div><a class="ref" href="https://github.com/tekikaito/tmop/issues/342" aria-label="Issue 342: Assistant in TMOP, experimental">#342</a><p>Two questions you can ask a model of your choice: <i>Explain these candidates</i> on Disk Space and <i>Diagnose these findings</i> on Findings. It works with a model on your own computer, or with a provider you choose. It is off until you switch it on, and you see what is sent before it is sent.</p></li>
+<li><div><h3>Names in other scripts</h3><span class="state">being built</span></div><a class="ref" href="https://github.com/tekikaito/tmop/issues/397" aria-label="Issue 397: Names in other scripts">#397</a><p>Chinese, Japanese, Korean, Thai and other names show as text instead of boxes, with fonts your system already has.</p></li>
+</ul>
+  </div>
+</section>
+
+<section class="sec" id="next">
+  <h2>Next<small>Decided, not started.</small></h2>
+  <div class="sec-body">
+<ul class="plan">
+<li><div><h3>TMOP in other languages</h3></div><a class="ref" href="https://github.com/tekikaito/tmop/issues/398" aria-label="Issue 398: TMOP in other languages">#398</a><p>English and German first. After that one language at a time, starting with Simplified Chinese.</p></li>
+<li><div><h3>The assistant can look things up</h3></div><a class="ref" href="https://github.com/tekikaito/tmop/issues/395" aria-label="Issue 395: The assistant can look things up">#395</a><p>While it answers, the model may ask TMOP for more detail. It can only read; it changes nothing on your computer.</p></li>
+</ul>
+  </div>
+</section>
+
+<section class="sec" id="later">
+  <h2>Later<small>Wanted, in no fixed order.</small></h2>
+  <div class="sec-body">
+<ul class="plan">
+<li><div><h3>Assistant: follow-up questions, Linux and macOS sources, a restore list</h3></div><a class="ref" href="https://github.com/tekikaito/tmop/issues/343" aria-label="Issue 343: Assistant: follow-up questions, Linux and macOS sources, a restore list">#343</a><p>Ask again about an answer, and get findings on Linux and macOS too.</p></li>
+<li><div><h3>Show when the CPU is being held back</h3></div><a class="ref" href="https://github.com/tekikaito/tmop/issues/220" aria-label="Issue 220: Show when the CPU is being held back">#220</a><p>A sign on the Performance page when the processor is throttled.</p></li>
+<li><div><h3>Graphics cards and disks easier to find</h3></div><a class="ref" href="https://github.com/tekikaito/tmop/issues/217" aria-label="Issue 217: Graphics cards and disks easier to find">#217</a><p>Make the separate cards for each graphics card and disk, and the GPU activity, easier to reach.</p></li>
+<li><div><h3>Nightly comparison with the system's own tools</h3></div><a class="ref" href="https://github.com/tekikaito/tmop/issues/246" aria-label="Issue 246: Nightly comparison with the system's own tools">#246</a><p>Check TMOP's values every night against what the operating system itself reports.</p></li>
+</ul>
+  </div>
+</section>
+
+<section class="sec" id="fixed">
+  <h2>Does not change<small>Whatever is built next.</small></h2>
+  <div class="sec-body">
+    <ul class="fixed">
+      <li><b>Every feature is free</b>There is no paid tier, and none is planned.</li>
+      <li><b>No telemetry</b>TMOP sends nothing until you switch something on or set it up.</li>
+      <li><b>No model and no key inside</b>The assistant is off until you connect a model yourself. It explains; it never acts on your computer.</li>
+      <li><b>A missing value is shown as missing</b>What TMOP could not read is never shown as zero or as "no problems".</li>
+    </ul>
+  </div>
+</section>
+
+<section class="sec" id="shipped">
+  <h2>Shipped<small>Newest first. Each version links to its release notes.</small></h2>
+  <div class="sec-body">
+    <div>
+<h3 class="month">December 2026, 9 releases</h3>
+<ul class="rel">
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.28.1">0.28.1</a></span><span class="d">2026-12-27</span><p>Fixes text and marks that were hard to read in the built-in themes, calms the heat map and the group row on the Processes page, and makes <code>list_findings</code> harder to flood.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.28.0">0.28.0</a></span><span class="d">2026-12-26</span><p>Lets an AI assistant of your own read what TMOP knows about your computer, if you set that up. TMOP itself contains no model, talks to none, and nothing changes until you add it to your assistant yourself.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.27.0">0.27.0</a></span><span class="d">2026-12-26</span><p>Tells you about problems your PC recorded, shows what you may be able to remove from your disk, and keeps a short history of readings on your computer. Nothing of this is sent anywhere.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.26.1">0.26.1</a></span><span class="d">2026-12-26</span><p>Fixes the see-through background, which made text unreadable when the wallpaper and the theme did not match, and corrects one line in the <i>More</i> menu.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.26.0">0.26.0</a></span><span class="d">2026-12-25</span><p>Adds an optional see-through window background, and fixes a few texts and one sort order.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.25.2">0.25.2</a></span><span class="d">2026-12-25</span><p>Fixes sentences and figures that said more than TMOP had read: on the Summary page, on <i>Power &amp; Freq</i> and in the CPU details.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.25.1">0.25.1</a></span><span class="d">2026-12-24</span><p>Fixes places where the app showed a dash, a blank or &quot;0 B&quot; for the wrong reason, and puts rows without a value last in every table, whichever way you sort.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.25.0">0.25.0</a></span><span class="d">2026-12-24</span><p>Adds an estimate of each program's power use, drive temperatures and your own systemd services on Linux. It also makes every figure honest about what it knows: a value the system did not give is shown as missing, not as 0.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.24.0">0.24.0</a></span><span class="d">2026-12-13</span><p>Opens its window again on Linux with Wayland, adds CPU power in watts and a hard faults graph, and finishes placing graphs by real time.</p></li>
+</ul>
+<h3 class="month">November 2026, 30 releases</h3>
+<ul class="rel">
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.23.0">0.23.0</a></span><span class="d">2026-11-28</span><p>Makes graphs keep the right time after the update speed changes, remembers where you put the window, and reads settings files that start with a byte order mark.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.22.0">0.22.0</a></span><span class="d">2026-11-27</span><p>Adds a low-power mode that makes TMOP itself use much less CPU, and trims its idle cost for everyone.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.21.0">0.21.0</a></span><span class="d">2026-11-26</span><p>Adds an option on Windows to keep TMOP running in the notification area, and to bring it up again with a keyboard shortcut.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.20.3">0.20.3</a></span><span class="d">2026-11-26</span><p>A small polish release for the Thermals chart.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.20.2">0.20.2</a></span><span class="d">2026-11-23</span><p>Fixes a bug that affected your own containers: closing a terminal tab on the Docker page could leave its shell, and anything running in it, alive inside the container.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.20.1">0.20.1</a></span><span class="d">2026-11-23</span><p>Fixes two things: <i>Group by app</i> on Linux and macOS now gives one row per service or program instead of one giant row, and a round of layout defects at the smallest window size (900x600) is gone.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.20.0">0.20.0</a></span><span class="d">2026-11-23</span><p>Shows GPU temperatures: on <i>Performance → GPU</i>, in <i>Thermals</i>, and as the sensor named in the temperature alert.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.19.1">0.19.1</a></span><span class="d">2026-11-23</span><p>Fixes the layout at the smallest window size, the corners of the popout in several cases, and problems on the Power &amp; Freq, Installed Apps and System Info pages.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.19.0">0.19.0</a></span><span class="d">2026-11-22</span><p>Adds AMD graphics to the per-program GPU column on Linux, a Nix flake, and update hints that fit Nix and .deb/.rpm installs.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.18.0">0.18.0</a></span><span class="d">2026-11-22</span><p>Adds Intel graphics to the GPU figures on Linux, and fixes a toolbar overlap on the <i>Services</i> page.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.17.1">0.17.1</a></span><span class="d">2026-11-22</span><p>Adds Start, Stop and Restart for the services on the <i>Services</i> page.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.16.1">0.16.1</a></span><span class="d">2026-11-22</span><p>Adds alerts for high CPU, memory and temperature, a way to find which program is holding a file open, a battery health tile, highlighting of new and exited processes, and Enable / Disable for startup apps.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.15.1">0.15.1</a></span><span class="d">2026-11-21</span><p>Adds .deb and .rpm packages for Linux. The app itself is unchanged from 0.15.0.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.15.0">0.15.0</a></span><span class="d">2026-11-21</span><p>Adds a Tree view to Processes, so you can see which program started which, and makes <code>tmop --dump</code> print plain values.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.14.1">0.14.1</a></span><span class="d">2026-11-21</span><p>Fixes the command line: <code>tmop --version</code> and <code>tmop --help</code> now exist, and the options print where you can see them.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.14.0">0.14.0</a></span><span class="d">2026-11-21</span><p>Lets you take any table with you as a CSV file, and adds links to the project in Settings.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.13.0">0.13.0</a></span><span class="d">2026-11-21</span><p>Adds more to the right-click menu of a program on the Processes page: look it up, open its properties, jump to its services, dump its memory, or send it a specific signal.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.12.0">0.12.0</a></span><span class="d">2026-11-21</span><p>Adds two things to the Processes page: you can start a program from TMOP, and you can choose which processors a program may run on.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.11.2">0.11.2</a></span><span class="d">2026-11-21</span><p>Fixes updating for TMOP installed with Scoop.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.11.1">0.11.1</a></span><span class="d">2026-11-20</span><p>Shows the firmware revision of each disk, tells you plainly when security software blocks the Task Manager replacement, and can be installed with Scoop.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.11.0">0.11.0</a></span><span class="d">2026-11-20</span><p>Lets you see each disk on its own with how full it is, put table columns in any order, see network use per process on Windows, and makes the server package far lighter on the CPU.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.10.0">0.10.0</a></span><span class="d">2026-11-19</span><p>Runs on Windows machines without a graphics driver, and polishes the whole app: one consistent page layout, keyboard navigation in every table, and a number of layout fixes.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.9.1">0.9.1</a></span><span class="d">2026-11-17</span><p>Brings TMOP's building blocks up to date, most visibly the library that draws its window. There are no new features, and your settings carry over unchanged.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.9.0">0.9.0</a></span><span class="d">2026-11-17</span><p>Lets forks of TMOP ship their own updates, and brings every library TMOP uses up to date.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.8.1">0.8.1</a></span><span class="d">2026-11-17</span><p>Shows the peak temperature on the Thermals page and explains why, when it can't start.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.8.0">0.8.0</a></span><span class="d">2026-11-17</span><p>Can tell you when a new version is out and, on Windows, update itself with one click.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.7.3">0.7.3</a></span><span class="d">2026-11-17</span><p>Fixes Ctrl+Shift+Esc and the taskbar's <i>Task Manager</i> item when TMOP.exe is set to run as administrator.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.7.2">0.7.2</a></span><span class="d">2026-11-09</span><p>Shows how much memory your graphics card has, not only how much is in use, and adds shared GPU memory.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.7.1">0.7.1</a></span><span class="d">2026-11-08</span><p>Fixes process sorting with <i>Group by app</i>, the process table in narrow windows and missing disk readings on some Windows PCs, and adds a Homebrew install for macOS.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.7.0">0.7.0</a></span><span class="d">2026-11-01</span><p>Shows each of your GPUs on its own and what every process uses of it, can read the CPU temperature directly on Windows, and keeps tables readable in smaller windows.</p></li>
+</ul>
+<h3 class="month">October 2026, 12 releases</h3>
+<ul class="rel">
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.6.2">0.6.2</a></span><span class="d">2026-10-29</span><p>Fixes the Linux AppImage on systems without libxkbcommon-x11.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.6.1">0.6.1</a></span><span class="d">2026-10-28</span><p>Makes the Performance, Summary and Processes pages easier to read, and shows the Docker page only when you need it.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.6.0">0.6.0</a></span><span class="d">2026-10-25</span><p>Runs on Linux and macOS as well as Windows.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.5.2">0.5.2</a></span><span class="d">2026-10-25</span><p>Polishes the new design: hardware illustrations for every device on <i>Performance</i>, cleaner health rings, even lettering and a proper program icon.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.5.1">0.5.1</a></span><span class="d">2026-10-25</span><p>Makes the graphs smooth again.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.5.0">0.5.0</a></span><span class="d">2026-10-24</span><p>A complete redesign: a new look for every page, a Summary that tells you at a glance whether your PC is healthy, and an app-first process list.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.4.0">0.4.0</a></span><span class="d">2026-10-24</span><p>Turns the Disk Space page into a cleanup tool: delete what you find, clean up caches and temporary files in a few clicks, and scan much faster. It also fixes the CPU clock and temperature readings reported on Reddit.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.3.0">0.3.0</a></span><span class="d">2026-10-23</span><p>Shows you the actual files on the Disk Space page: their names, when they were last changed, and which ones take up the room in the folder you're looking at.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.2.1">0.2.1</a></span><span class="d">2026-10-18</span><p>Makes getting TMOP much easier: a download page, a one-command installer, and a plain <code>.exe</code> you can start without unzipping. The app itself is unchanged from 0.2.0.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.2.0">0.2.0</a></span><span class="d">2026-10-18</span><p>Adds three big features: a Docker page, an option to replace Windows Task Manager, and full control over colours and the display font.</p></li>
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.1.1">0.1.1</a></span><span class="d">2026-10-18</span><p>Fixes for the live CPU clock, the popout controls and skins.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.1.0">0.1.0</a></span><span class="d">2026-10-14</span><p>The first release, for Windows.</p></li>
+</ul>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <span>TMOP is free and open source under the <a href="https://github.com/tekikaito/tmop/blob/main/LICENSE">GPL-3.0</a>.</span>
+  <nav aria-label="Project">
+    <a href="index.html">Download page</a>
+    <a href="https://github.com/tekikaito/tmop">Source</a>
+    <a href="https://github.com/tekikaito/tmop/releases">Releases</a>
+    <a href="https://github.com/tekikaito/tmop/issues">Suggest something</a>
+  </nav>
+</footer>
+
+</div>
+</body>
+</html>
