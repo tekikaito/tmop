@@ -578,7 +578,7 @@ fn a_changed_text_needs_a_new_version() {
     all.update(request::explain_schema().to_string());
     all.update(request::diagnose_schema().to_string());
     let hash: String = all.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
-    assert_eq!((request::PROMPT_VERSION, hash.as_str()), (4, "112f1bfd1cfd657e"), "a changed prompt needs a new PROMPT_VERSION, then the new hash here");
+    assert_eq!((request::PROMPT_VERSION, hash.as_str()), (5, "87a1466290c3538d"), "a changed prompt needs a new PROMPT_VERSION, then the new hash here");
 }
 
 #[test]
@@ -589,7 +589,7 @@ fn the_request_for_candidates() {
     assert_eq!(p.sent.iter().map(|s| (s.id.as_str(), s.index, s.may_remove)).collect::<Vec<_>>(), [("c1", 0, true), ("c2", 1, false), ("c3", 2, false), ("c4", 3, false)]);
     assert!(!p.trimmed.any());
     let doc = document(&p);
-    assert_eq!((&doc["task"], &doc["version"], &doc["privacy"], &doc["entries_left_out_for_size"]), (&json!("explain_cleanup"), &json!(4), &json!("paths"), &json!(0)));
+    assert_eq!((&doc["task"], &doc["version"], &doc["privacy"], &doc["entries_left_out_for_size"]), (&json!("explain_cleanup"), &json!(5), &json!("paths"), &json!(0)));
     assert_eq!((&doc["scan_finished_utc"], &doc["scan_age_minutes"], &doc["candidates_of_the_scan"]), (&json!("2025-12-25T00:00:00Z"), &json!(720), &json!(4)));
     assert_eq!((&doc["folders_not_read"], &doc["complete"], &doc["left_out_gone"], &doc["cut"]), (&json!(3), &json!(false), &json!(0), &json!(false)));
     let c = &doc["candidates"][0];
