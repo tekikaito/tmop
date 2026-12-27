@@ -29,7 +29,7 @@ fn line(tone: Tone, text: impl Into<String>) -> Line {
     Line { tone, text: text.into() }
 }
 
-pub const INTRO: &str = "Asks a model of your choice. TMOP brings no model and no key, and sends nothing while this is off. When it is on and tested, two pages have a button to ask it: Disk Space, Candidates (explain the clean-up candidates) and Findings (a diagnosis). You see what is sent before it is sent, and the model can change nothing.";
+pub const INTRO: &str = "Experimental. Asks a model of your choice. TMOP brings no model and no key, and sends nothing to a model while this is off. When it is on and tested, two pages have a button to ask it: Disk Space, Candidates (explain the clean-up candidates) and Findings (a diagnosis). Before a question is sent you see what is sent, and the model can change nothing.";
 pub const MODES: [(Mode, &str); 3] = [(Mode::Off, "Off"), (Mode::Local, "A model on this PC"), (Mode::Remote, "A model at another address")];
 pub const NEVER_SENT: &str = "TMOP never sends the contents of files, command lines or window titles.";
 
@@ -277,7 +277,7 @@ pub fn key_on_the_way(rule: KeyRule, has: Has) -> Option<(bool, String)> {
 // ---------------------------------------------------------------------------------------------
 // The test.
 
-pub const TEST_HINT: &str = "Asks the service for its models and then the model a few short made-up questions. Nothing about this PC is sent; a key, if there is one, goes with the questions. It can take minutes when the model has to be loaded first.";
+pub const TEST_HINT: &str = "Asks the service for its models and then the model a few short, fixed, made-up questions, without a preview. Nothing about this PC is sent; a key, if there is one, goes with the questions. It can take minutes when the model has to be loaded first.";
 
 /// Why the test cannot be started now; `Ok` when it can.
 pub fn may_test(settings: &Assistant, has: Has, busy: bool) -> Result<(), String> {

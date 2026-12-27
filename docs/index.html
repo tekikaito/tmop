@@ -557,7 +557,8 @@
       <details>
         <summary>Does TMOP send my data anywhere?</summary>
         <div class="a">
-          <p>No. On Linux and macOS TMOP itself makes no internet requests unless you turn on the update check (<i>Settings → General</i>, off by default), which asks GitHub for the newest release. On Windows its only requests go to GitHub: that update check if you turn it on, downloading TMOP's own Docker engine when you set it up, and checking for a newer engine release (you can switch that off on the Docker page's <i>Engine</i> tab). TMOP also connects to the Docker hosts you add yourself.</p>
+          <p>Not by default. Apart from the assistant described at the end: on Linux and macOS TMOP itself makes no internet requests unless you turn on the update check (<i>Settings → General</i>, off by default), which asks GitHub for the newest release. On Windows its only requests go to GitHub: that update check if you turn it on, downloading TMOP's own Docker engine when you set it up, and checking for a newer engine release (you can switch that off on the Docker page's <i>Engine</i> tab). TMOP also connects to the Docker hosts you add yourself.</p>
+          <p>If your version has <i>Settings → Assistant</i> (experimental, off until you switch it on), TMOP also talks to the model at the address you choose there, on this computer or elsewhere. Its test sends made-up questions, and your key if you stored one. Data about your computer goes there only when you press <i>Send</i>.</p>
         </div>
       </details>
       <details>
