@@ -6,7 +6,7 @@
 #
 # Which tests: every test whose path contains `props::` (the modules `metrics::props`,
 # `metrics::reading::props`, `metrics::windecode::props`, `process::windecode::props`,
-# `docker::props`, `ui::ground::props`, `ui::graph_map::props`, `ui::health::props`, `ui::processes::props`, `metrics::nvml::props`,
+# `docker::props`, `ui::ground::props`, `ui::theme::props`, `ui::graph_map::props`, `ui::health::props`, `ui::processes::props`, `metrics::nvml::props`,
 # `metrics::pawnio::props`, `pro::power::windecode::props`, `pro::drivers::windecode::props`,
 # `findings::devices::props`, `findings::cpulimit::props`, `findings::drives::props`,
 # `assistant::props`, `assistant::keystore::props`) plus the property tests that live in the
@@ -47,7 +47,7 @@ KNOWN="src/alerts.rs src/docker/backend.rs src/pro/recorder.rs src/ui/mod.rs"
 for f in $(grep -rl 'proptest!' src); do
   case "$f" in
     */props.rs) ;;
-    src/metrics/reading.rs | src/ui/processes.rs | src/ui/ground.rs | src/metrics/nvml.rs | src/metrics/pawnio.rs | src/pro/power/windecode.rs | src/pro/drivers/windecode.rs | src/findings/devices/mod.rs | src/findings/cpulimit.rs | src/findings/drives/mod.rs) ;;
+    src/metrics/reading.rs | src/ui/processes.rs | src/ui/ground.rs | src/ui/theme.rs | src/metrics/nvml.rs | src/metrics/pawnio.rs | src/pro/power/windecode.rs | src/pro/drivers/windecode.rs | src/findings/devices/mod.rs | src/findings/cpulimit.rs | src/findings/drives/mod.rs) ;;
     *) case " $KNOWN " in *" $f "*) ;; *) echo "::warning::$f has property tests the nightly run does not select (scripts/property-tests.sh)";; esac;;
   esac
 done
@@ -68,6 +68,22 @@ echo "=================================================="
 } >> "$summary"
 
 export PROPTEST_RNG_SEED=$seed PROPTEST_CASES=$cases
+
+# Stands in until cargo returns: a run stopped by the time limit leaves this report behind.
+{
+  echo "# Nightly property run did not finish"
+  echo
+  echo "Seed **$seed**, $cases cases per property, on ${RUNNER_OS:-this machine} (stopped before the end)."
+  echo
+  echo "The test run did not come to an end, most likely because of the time limit. The log of the run shows how far it got."
+  echo
+  echo "Reproduce locally:"
+  echo
+  echo '```sh'
+  echo "$repro"
+  echo '```'
+} > "$report"
+
 start=$(date +%s)
 cargo test --locked --lib -- "${FILTERS[@]}" "${EXTRA[@]}" 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
@@ -76,6 +92,7 @@ secs=$(( $(date +%s) - start ))
 passed=$(grep -E '^test result:' "$log" | tail -1)
 echo "- Run time: ${secs} s (build included)" >> "$summary"
 if [ "$status" -eq 0 ]; then
+  rm -f "$report"
   echo "- Result: ${passed:-ok}" >> "$summary"
   exit 0
 fi
