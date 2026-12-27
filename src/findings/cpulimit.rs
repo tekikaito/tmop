@@ -394,8 +394,14 @@ impl Tracker {
         &mut self.hours[last]
     }
 
+    /// Takes in one sample. One whose time is not finite is not taken at all (#387): it starts,
+    /// extends and ends nothing and leaves the last time as it was. A clock that went back ends the
+    /// run, and a new one may begin there. So every run has a finite length that is not negative.
     pub fn push(&mut self, s: &Sample) {
-        // NaN and a clock that went back are no span.
+        if !s.secs.is_finite() {
+            return;
+        }
+        // A clock that went back is no span, and neither is one too large to be a number.
         let step = self.last.map(|l| s.secs - l.secs).filter(|d| d.is_finite() && *d > 0.0);
         let joined = step.filter(|d| *d <= MAX_GAP && s.cores.is_some() && self.last.is_some_and(|l| l.cores.is_some()));
         let was_busy = self.last.is_some_and(|l| l.busy());
@@ -414,7 +420,9 @@ impl Tracker {
                 h.busy += d;
             }
         } else if let Some(d) = since.filter(|d| d.is_finite() && *d >= MAX_GAP) {
-            self.hour(s.secs).gap += d;
+            // Gaps between huge times would add up to infinity.
+            let h = self.hour(s.secs);
+            h.gap = (h.gap + d).min(f64::MAX);
         }
         if !s.busy() {
             self.busy_since = None;
@@ -961,6 +969,59 @@ mod tests {
     }
 
     #[test]
+    fn a_time_that_adds_up_to_infinity_gives_no_endless_run() {
+        // The nightly property's case (#387): two finite steps whose sum is infinite.
+        let mut t = Tracker::new();
+        let mut secs = 0.0;
+        for step in [1.3123343545743576e308, 1.3809195536381868e308] {
+            secs += step;
+            t.push(&slow(secs));
+            for run in t.done.iter().chain(&t.run) {
+                assert!(run.secs().is_finite() && run.secs() >= 0.0, "{}", run.secs());
+            }
+        }
+    }
+
+    /// A time that is not finite is ignored, whatever else the sample says (#387): nothing that
+    /// is kept or printed changes.
+    #[test]
+    fn a_time_that_is_not_finite_is_ignored() {
+        let mut clean = Tracker::new();
+        feed_all(&mut clean, 0, 120, slow);
+        for odd in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut t = Tracker::new();
+            t.push(&slow(odd));
+            assert_eq!((t.last, t.read, t.run, t.hours.len()), (None, None, None, 0), "{odd}");
+            for i in 0..=120 {
+                t.push(&slow(f64::from(i)));
+                for s in [slow(odd), idle(odd), Sample { cores: None, ..slow(odd) }, Sample { on_battery: Some(true), ..slow(odd) }] {
+                    t.push(&s);
+                }
+            }
+            assert_eq!(findings(&t), findings(&clean), "{odd}");
+            assert_eq!(status(&t, 0.0), status(&clean, 0.0), "{odd}");
+            assert_eq!(findings(&t)[0].data[0], ("Seconds".to_string(), "120".to_string()));
+        }
+    }
+
+    #[test]
+    fn a_clock_that_went_back_ends_the_run() {
+        let mut t = Tracker::new();
+        feed_all(&mut t, 100, 170, slow);
+        feed_all(&mut t, 0, 80, slow);
+        assert_eq!(t.done.iter().chain(&t.run).map(Run::secs).collect::<Vec<_>>(), [70.0, 80.0]);
+    }
+
+    #[test]
+    fn gaps_between_huge_times_add_up_to_a_finite_time() {
+        let mut t = Tracker::new();
+        for secs in [1e30, 1e308, 1e30, 1e308] {
+            t.push(&idle(secs));
+        }
+        assert_eq!(t.hours.iter().map(|h| h.gap).collect::<Vec<_>>(), [f64::MAX]);
+    }
+
+    #[test]
     fn a_sleep_is_not_time_under_load() {
         let mut t = Tracker::new();
         feed_all(&mut t, 0, 40, slow);
@@ -1025,8 +1086,10 @@ mod props {
                 let r = t.report(0, step);
                 prop_assert!(r.state == SourceState::Readable || r.observations.is_empty());
                 prop_assert!(t.hours.len() <= HOURS as usize + 1);
+                prop_assert!(t.hours.iter().all(|h| [h.watched, h.busy, h.gap].iter().all(|v| v.is_finite() && *v >= 0.0)));
+                prop_assert!(t.last.is_none_or(|l| l.secs.is_finite()));
                 for run in t.done.iter().chain(&t.run) {
-                    prop_assert!(run.secs() >= 0.0);
+                    prop_assert!(run.secs().is_finite() && run.secs() >= 0.0);
                     prop_assert!(run.busy / run.n >= BUSY_SHARE - 1e-6 && run.clock() < LOW_PCT + 1e-6);
                 }
             }
