@@ -157,7 +157,8 @@ Options:
                            window, no network); --privacy=numbers|names|paths chooses
                            what the tools show (default names), as --json-level does
   --screenshot=<file.png>  render the window's own frame to a PNG and exit; with
-                           --theme=dark|light, --settings-section=<name>, --wait=<s>,
+                           --theme=<built-in theme id>,
+                           --settings-section=<name>, --wait=<s>,
                            --frames=<n> --every=<ms> and --shot-home=<dir>; without
                            --shot-home= each run uses a folder of its own and removes it
                            at the end

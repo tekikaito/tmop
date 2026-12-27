@@ -351,7 +351,7 @@ fn session_tab(ui: &mut egui::Ui, pal: &Palette, index: usize, s: &Session, sele
         p.rect_filled(label_rect, 4.0, pal.hover);
     }
     p.circle_filled(pos2(label_rect.left() + 10.0, label_rect.center().y), 3.5, status_color(&s.transport.state(), pal));
-    let color = if selected { pal.text } else { pal.text_dim };
+    let color = if selected { pal.text_on_selection(pal.text) } else { pal.text_dim };
     p.text(pos2(label_rect.left() + 19.0, label_rect.center().y), Align2::LEFT_CENTER, &s.label, font, color);
     if close.hovered() {
         p.rect_filled(close_rect, 4.0, pal.hover);
