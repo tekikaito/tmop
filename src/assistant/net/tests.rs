@@ -209,6 +209,36 @@ fn nothing_is_sent_that_the_preview_does_not_show() {
 }
 
 #[test]
+fn the_preview_and_the_network_have_the_same_headers() {
+    use super::super::provider::{Adapter, Capabilities, ChatRequest, Endpoint, Message, Output, MASK, USER_AGENT};
+    let Some(net) = net(WAIT) else { return };
+    let server = Server::saying(ok(b"{}"));
+    let endpoint = Endpoint::new(&server.url("/v1"), "made-up", Some(Secret::new(KEY)), Capabilities::default()).unwrap();
+    let chat = ChatRequest { messages: vec![Message::User("a".into())], tools: Vec::new(), output: Output::Text, max_tokens: 5, effort: None, temperature: None };
+    let adapter = crate::assistant::openai::OpenAiChat;
+    for r in [adapter.models_request(&endpoint), adapter.chat_request(&endpoint, &chat)] {
+        net.send(&r, &Cancel::new()).expect("an answer");
+        let seen = server.one_request();
+        let shown = r.preview();
+        assert!(shown.headers.contains(&("User-Agent", USER_AGENT.to_string())), "{shown:?}");
+        for (name, value) in &shown.headers {
+            assert_eq!(seen.header(name).map(|v| v.replace(KEY, MASK)).as_ref(), Some(value), "{name}");
+            assert_eq!(seen.headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name)).count(), 1, "{name} twice");
+        }
+        assert_eq!(seen.body, shown.body);
+    }
+}
+
+#[test]
+fn a_key_in_a_header_of_its_own_arrives() {
+    let Some(net) = net(WAIT) else { return };
+    let server = Server::saying(ok(b"{}"));
+    let r = Outgoing { headers: vec![("x-api-key", HeaderValue::Key(Secret::new(KEY)))], ..get(server.url("/")) };
+    net.send(&r, &Cancel::new()).expect("an answer");
+    assert_eq!(server.one_request().header("x-api-key"), Some(KEY));
+}
+
+#[test]
 fn the_address_is_used_as_written() {
     let Some(net) = net(WAIT) else { return };
     let server = Server::saying(ok(b"{}"));
@@ -238,7 +268,7 @@ fn a_redirect_is_not_followed() {
         let other = Server::saying(ok(b"followed"));
         let server = Server::saying(format!("HTTP/1.1 {status} Moved\r\nLocation: {}\r\nContent-Length: 4\r\n\r\nmove", other.url("/v1")));
         let got = net.send(&post(server.url("/v1"), b"{}"), &Cancel::new()).expect("an answer");
-        assert_eq!(got, Incoming { status, body: b"move".to_vec() });
+        assert_eq!(got, Incoming::new(status, b"move".to_vec()));
         server.one_request();
         assert!(other.raw.try_recv().is_err(), "{status} was followed");
     }
@@ -249,7 +279,7 @@ fn a_demand_for_a_sign_in_is_an_answer() {
     let Some(net) = net(WAIT) else { return };
     for scheme in ["Negotiate", "NTLM", "Basic realm=\"x\""] {
         let got = outcome(&net, format!("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: {scheme}\r\nSet-Cookie: a=b\r\nContent-Length: 2\r\n\r\nno"));
-        assert_eq!(got, Ok(Incoming { status: 401, body: b"no".to_vec() }), "{scheme}");
+        assert_eq!(got, Ok(Incoming::new(401, b"no".to_vec())), "{scheme}");
     }
 }
 
@@ -558,14 +588,14 @@ fn an_error_status_is_an_answer() {
     let Some(net) = net(WAIT) else { return };
     for status in [400, 404, 407, 429, 500, 503] {
         let got = outcome(&net, format!("HTTP/1.1 {status} No\r\nContent-Length: 13\r\n\r\n{{\"error\":\"x\"}}"));
-        assert_eq!(got, Ok(Incoming { status, body: b"{\"error\":\"x\"}".to_vec() }));
+        assert_eq!(got, Ok(Incoming::new(status, b"{\"error\":\"x\"}".to_vec())));
     }
 }
 
 #[test]
 fn bodies_of_every_framing() {
     let Some(net) = net(WAIT) else { return };
-    let whole = |status, body: &[u8]| Ok(Incoming { status, body: body.to_vec() });
+    let whole = |status, body: &[u8]| Ok(Incoming::new(status, body.to_vec()));
     let cases: [(&str, Result<Incoming, NetError>); 11] = [
         ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n1;x=y\r\n \r\n5\r\nworld\r\n0\r\n\r\n", whole(200, b"hello world")),
         ("HTTP/1.1 200 OK\r\n\r\nuntil the end", whole(200, b"until the end")),
@@ -586,6 +616,32 @@ fn bodies_of_every_framing() {
     for (answer, expected) in cases {
         assert_eq!(outcome(&net, answer), expected, "{answer:?}");
     }
+}
+
+/// Whether this system's transport can read a header: curl can since 7.84.
+fn reads_headers() -> bool {
+    if cfg!(windows) {
+        return true;
+    }
+    let out = std::process::Command::new("curl").arg("--version").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut version = text.split(' ').nth(1).unwrap().split('.').map(|n| n.parse::<u32>().unwrap_or(0));
+    (version.next().unwrap(), version.next().unwrap()) >= (7, 84)
+}
+
+#[test]
+fn retry_after_is_seconds_or_nothing() {
+    let Some(net) = net(WAIT) else { return };
+    let long = "9".repeat(5_000);
+    for (value, seconds) in [("30", Some(30)), ("0", Some(0)), ("Fri, 31 Dec 1999 23:59:59 GMT", None), ("-1", None), ("", None), (long.as_str(), None), ("tmop-status=200", None), ("5 tmop-uploaded=2 tmop-status=200", None)] {
+        let got = outcome(&net, format!("HTTP/1.1 503 No\r\nRetry-After: {value}\r\nContent-Length: 2\r\n\r\nno")).expect("an answer");
+        assert_eq!((got.status, got.body.as_slice()), (503, &b"no"[..]), "{value}");
+        // A number of any length is one to curl; WinHTTP's is read up to a limit.
+        if value != long {
+            assert_eq!(got.retry_after, seconds.filter(|_| reads_headers()), "{value}");
+        }
+    }
+    assert_eq!(outcome(&net, "HTTP/1.1 429 No\r\nContent-Length: 0\r\n\r\n"), Ok(Incoming::new(429, Vec::new())));
 }
 
 #[test]

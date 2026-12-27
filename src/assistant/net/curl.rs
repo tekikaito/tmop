@@ -122,7 +122,7 @@ pub(super) use run::{command, find};
 mod run {
     use super::super::{take, NetTransport, Watch};
     use super::*;
-    use crate::assistant::provider::Incoming;
+    use crate::assistant::provider::{retry_after, Incoming};
     use std::ffi::{OsStr, OsString};
     use std::io::{Read, Write};
     use std::os::fd::AsRawFd;
@@ -274,6 +274,6 @@ mod run {
         if said.status < 400 && said.uploaded != Some(r.body.len() as u64) {
             return Err(NetError::NoCurl);
         }
-        Ok(Incoming { status: said.status, body: got })
+        Ok(Incoming { retry_after: said.retry_after.as_deref().and_then(retry_after), ..Incoming::new(said.status, got) })
     }
 }

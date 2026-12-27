@@ -3,7 +3,7 @@
 //! (<https://learn.microsoft.com/windows/win32/api/winhttp/nf-winhttp-winhttpclosehandle>).
 
 use super::{take, NetTransport, Watch};
-use crate::assistant::provider::{Incoming, NetError, Outgoing};
+use crate::assistant::provider::{retry_after, Incoming, NetError, Outgoing};
 use crate::engine::http::{crack, Handle};
 use crate::pro::winutil::wide;
 use std::cell::UnsafeCell;
@@ -195,6 +195,7 @@ pub(super) fn send(net: &NetTransport, r: &Outgoing, loopback: bool, watch: &Wat
     let mut got = Vec::new();
     let mut status = 0;
     let mut announced = None;
+    let mut again = None;
     loop {
         let event = if phase == Phase::Connecting { &connecting } else { watch }.next(&events)?.ok_or(NetError::Interrupted)?;
         match event {
@@ -215,6 +216,8 @@ pub(super) fn send(net: &NetTransport, r: &Outgoing, loopback: bool, watch: &Wat
                         return Err(NetError::NotHttp);
                     }
                 }
+                // Only a hint, so one that cannot be read is none.
+                again = header(request, WINHTTP_QUERY_RETRY_AFTER).ok().flatten().as_deref().and_then(retry_after);
                 read(request, &shared)?;
             }
             Event::Read(0) => break,
@@ -232,7 +235,7 @@ pub(super) fn send(net: &NetTransport, r: &Outgoing, loopback: bool, watch: &Wat
     if !bodiless && announced.is_some_and(|n| n != got.len() as u64) {
         return Err(NetError::Interrupted);
     }
-    Ok(Incoming { status, body: got })
+    Ok(Incoming { retry_after: again, ..Incoming::new(status, got) })
 }
 
 /// Asks for the next part of the body.

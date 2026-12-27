@@ -1,4 +1,4 @@
-//! Property tests of rules 120 to 131. Same settings as [`crate::metrics::props`]; a failure writes its
+//! Property tests of rules 120 to 132. Same settings as [`crate::metrics::props`]; a failure writes its
 //! seed to `proptest-regressions/assistant/props.txt`.
 //!
 //! - Whatever the names of the PC are, the body is valid JSON, no such name is outside `pc_text`, the
@@ -8,13 +8,14 @@
 //!   has an amount or a hidden character in it.
 
 use super::amount::has_amount;
-use super::answer::{self, Suggestion};
+use super::answer::{self, Basis, ModelWords, NextStep, Suggestion};
 use super::openai::OpenAiChat;
 use super::provider::*;
 use super::request::{self, Limits, NoRequest, SentCandidate, SentFinding};
 use super::tests::{cleanup_of, document, endpoint, findings_of, outside, KEY};
 use crate::findings::{Observation, Rule, Severity};
 use crate::mcp::pctext::hidden;
+use crate::mcp::Cancel;
 use crate::metrics::props::config;
 use crate::pro::candidates::saved::tests::cand;
 use crate::pro::candidates::{Candidate, GroupKind, Level};
@@ -109,26 +110,31 @@ proptest! {
         let sent: Vec<SentCandidate> = may_remove.iter().zip(1..).map(|(m, n)| SentCandidate { id: format!("c{n}"), index: n - 1, may_remove: *m }).collect();
         let list: Vec<Value> = items.iter().map(|(id, t, s)| json!({"candidate_id": id, "explanation": t, "suggest": s})).chain([junk.clone()]).collect();
         let all = list.len();
-        let e = answer::explained(&json!({"summary": junk, "items": list}).to_string(), &sent).unwrap();
+        let e = answer::explained(&json!({"summary": junk, "items": list}).to_string(), &sent, &Cancel::new()).unwrap();
         prop_assert_eq!(e.items.len() + e.entries_dropped, all);
         prop_assert_eq!(e.items.len() + e.not_explained, sent.len());
         for i in &e.items {
             prop_assert!(i.suggestion != Suggestion::Remove || may_remove[i.index]);
+            prop_assert!(!i.set_back || i.suggestion != Suggestion::Remove);
         }
         for t in e.items.iter().filter_map(|i| i.explanation.as_ref()).chain(&e.summary) {
-            prop_assert!(fine(t), "{:?}", t);
+            prop_assert!(fine(t.text()), "{:?}", t);
         }
 
         let sent: Vec<SentFinding> = (1..4).map(|n| SentFinding { id: format!("f{n}"), now: false, index: n }).collect();
         let list: Vec<Value> = statements.iter().map(|(ids, t, c)| json!({"finding_ids": ids, "text": t, "confidence": c})).chain([junk.clone()]).collect();
-        let d = answer::diagnosis(&json!({"statements": list, "next_steps": list, "not_measured": [junk]}).to_string(), &sent).unwrap();
+        let d = answer::diagnosis(&json!({"statements": list, "next_steps": list, "not_measured": [junk]}).to_string(), &sent, &Cancel::new()).unwrap();
         prop_assert_eq!(d.statements.len() + d.statements_dropped, list.len());
         prop_assert!(d.statements.iter().all(|s| fine(&s.text) && !s.evidence.is_empty() && s.evidence.iter().all(|e| sent.contains(e))));
-        prop_assert!(d.next_steps.iter().all(|s| fine(&s.text) && s.evidence.iter().all(|e| sent.contains(e))));
-        prop_assert!(d.not_measured.iter().all(|t| fine(t)));
+        let based = |s: &NextStep| match &s.basis {
+            Basis::Findings(f) => !f.is_empty() && f.iter().all(|e| sent.contains(e)),
+            Basis::GeneralAdvice => true,
+        };
+        prop_assert!(d.next_steps.iter().all(|s| fine(&s.text) && based(s)));
+        prop_assert!(d.model_says_not_measured.iter().map(ModelWords::text).all(fine));
         // And anything at all, as a text.
-        let _ = answer::explained(&junk.to_string(), &[]);
-        let _ = answer::diagnosis(&junk.to_string(), &sent);
+        let _ = answer::explained(&junk.to_string(), &[], &Cancel::new());
+        let _ = answer::diagnosis(&junk.to_string(), &sent, &Cancel::new());
     }
 
     /// A number with a unit is found in any words.

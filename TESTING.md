@@ -40,6 +40,7 @@
   | windows-service | `TMOP_TEST_REQUIRE_WINDOWS_SERVICE` | Windows x86_64 |
   | restart-manager | `TMOP_TEST_REQUIRE_RESTART_MANAGER` | Windows x86_64 |
   | curl (the program, for `src/assistant/net/`; Linux and macOS) | `TMOP_TEST_REQUIRE_CURL` | Linux x86_64 (Test), Linux aarch64, macOS |
+  | openssl (the program, 1.1.1 or later, for a TLS server; on Windows the one of Git) | `TMOP_TEST_REQUIRE_OPENSSL` | Linux x86_64 (Test), Linux aarch64, macOS, Windows x86_64 |
   | ipv6 (`::1` can be listened on) | `TMOP_TEST_REQUIRE_IPV6` | nowhere; a skip shows in the log |
   | identity (a readable user and computer name) | `TMOP_TEST_REQUIRE_IDENTITY` | nowhere; a skip shows in the log |
 
@@ -444,6 +445,16 @@ code to raise the coverage figure are not wanted.
 ```sh
 cargo test --locked --lib -- ui::summary ui::gpu_activity ui::performance ui::power_page pro::inventory
 ```
+
+## Table rows that carry a label (#373)
+
+- 135. The group row of the Processes table ("APPS · 142") is washed with the text colour at 2 % as
+  egui premultiplies it (`group_wash`): it differs from an ordinary row by 6 levels of 255 at most.
+  `with_alpha` keeps egui 0.29's premultiplication, which on a dark palette gives many times that.
+- 136. The label of a group row and of a "more processes" row is faint text where that has 3:1 on
+  the row, otherwise dim text or text (`row_label_color`); every built-in palette reaches 3:1.
+
+Pure tests in `ui::processes::row_band_tests`; the painted frame is not tested.
 
 ## Clean-up candidates (#339)
 
@@ -1078,46 +1089,78 @@ command line reaches it yet. The network is behind the trait `Transport`. For th
 `src/assistant/tests.rs` gives queued responses and records every request, so no test uses the network. The
 rules are written out at the top of `src/assistant/mod.rs`.
 
-- **Rule 120, the key is never shown.** The type `Secret` prints as `(hidden)` and cannot be serialized; the
-  preview has the mask in its place. A server's own error message is shown without the key and without any part
-  of it of 8 characters or more. An address with a name, a password, a query or a fragment, and a key with a
-  space, a line break or a character outside ASCII, are refused with a fixed message that quotes nothing.
+- **Rule 120, the key is never shown.** The type `Secret` prints as `(hidden)` and cannot be serialized;
+  the preview has the mask in its place, also for a header of its own (`x-api-key`). In a server's error
+  message every part of the key of 8 characters or more is masked. When such a part is there in another
+  spelling (letter case, URL or JSON escapes, invisible characters in it), a fixed text replaces the
+  whole message. Answers and model names are searched the same way for a key of 16 characters or more: a
+  shorter one is a word that a local server ignores (`lm-studio`), and an answer may use it. An address
+  with a name, a password, a query or a fragment, and a key with a space, a line break or a character
+  outside ASCII, are refused with a fixed message that quotes nothing.
 - **Rule 121, what is previewed is what is sent.** One `Outgoing` is made; the preview borrows its body and
   `exchange` sends that same value. An answer that comes after a cancel is dropped.
-- **Rule 122, any response is an answer or an error**, never a panic: an error status (its message made visible
-  and cut to 300 characters), a page, JSON cut at every length, wrong types, tool arguments that are no JSON
-  object, more than 2 MB. An `error` in a response with status 200 is an error too.
-- **Rule 123, thinking is not the answer.** `reasoning`, `reasoning_content` and a `<think>` part before the
-  answer are never taken for it. No answer with the token limit used up is an error of its own, not an empty
-  answer.
-- **Rule 124, data comes only from the results of the tools** (`Cleanup`, `Findings`), so after the privacy gate
-  (rule 110). Text of the PC is only inside `pc_text` (rule 85). The data is one JSON document on the last
-  line of the message; a `<` in it that does not begin a placeholder of TMOP, and a `[` before a capital or a
-  `/`, are written as JSON escapes, so a file name cannot hold a mark of a chat template (`<|im_start|>`,
-  `[INST]`).
+- **Rule 122, any response is an answer or an error**, never a panic: an error status (its message made
+  visible and cut to 300 characters), a page, JSON cut at every length, wrong types, more than 2 MB. An
+  `error` in a response with status 200 is an error too, `null` or `false` there is not. Some other
+  forms of an error are tolerated, though not documented: `{"object":"error"}`, `detail`, a list with
+  one error, and an answer whose `finish_reason` is `error`.
+- **Rule 123, thinking is not the answer.** `reasoning`, `reasoning_content` and everything up to the
+  last `</think>` are never taken for it, also when the beginning of the thinking is missing. No answer
+  with the token limit used up is an error of its own, not an empty answer.
+- **Rule 124, data comes only from the results of the tools** (`Cleanup`, `Findings`), so after the
+  privacy gate (rule 110). Text of the PC is only inside `pc_text` (rule 85). A list that was not read,
+  and its total, are "not readable", never empty and never 0. Unless everything was read, the conclusion
+  is not the tool's sentence ("0 problems recorded ...") but one that begins with what was not read. The
+  document for the clean-up task also has the folders not read, whether the list is complete, what is
+  gone, and whether the tool cut the list. The data is one JSON document on the last line of the
+  message; a `<` in it that does not begin a placeholder of TMOP, and a `[` before a capital or a `/`,
+  are written as JSON escapes, so a file name cannot hold a mark of a chat template (`<|im_start|>`,
+  `[INST]`). The type `DataLine` does that, and the result of a tool can only be one.
 - **Rule 125, fixed words.** The system messages, tasks and schemas have a version. A test holds a hash of
   them: after a change it fails until the version and the hash are changed too.
-- **Rule 126, bounded and said.** The messages have at most the characters the caller allows. An entry takes at
-  most a quarter of that; a larger one loses its long fields and says `shortened`, so one event that anybody can
-  write does not push out the others. Then the least severe findings go first, of equal ones the last listed;
-  of the candidates the smallest. What was left out is counted, in the document and for the preview. With nothing
-  to ask about, or no room for one entry, there is no request.
+- **Rule 126, bounded and said.** The messages have at most the characters the caller allows. An entry
+  takes at most a quarter of that, and so do all sources of findings together. When there is no room,
+  all entries are shortened before one is left out; what room is left goes to the first ones in full.
+  The least severe findings go first; of one severity those that any program could have written, then
+  the last listed. Of the candidates the smallest go. Entries left out, entries shortened and sources
+  without their reason are counted for the preview. With nothing to ask about, or no room for one entry,
+  there is no request. Known limit: the tool's own list is cut before that (at most 200 findings and
+  200,000 bytes, the newest first in one severity), so a flood of events can keep a finding of the same
+  severity out of it; the total in the document counts it.
 - **Rule 127, one answer format per request.** A JSON schema, plain JSON mode or neither; without a schema the
   shape is described in the system message. A request with tools has no answer format.
-- **Rule 128, a suggestion is never less careful than TMOP.** *Remove* only for *Safe to remove* without a
-  warning of the delete check. Any other *remove*, and a word that is not known, becomes *check* and is marked.
-  An unknown id is dropped and counted. Of two entries for one item the more careful suggestion holds.
-- **Rule 129, no statement without evidence.** A statement without a finding id, or with one that was not sent (a
-  finding left out for size is one of those), is dropped and counted. A next step with an unknown id is dropped,
-  one without ids is general advice. A confidence that is not known is low.
-- **Rule 130, no numbers of the model.** A text with a number with a unit is dropped, wherever in the answer
-  it is; the suggestion or the other entries stay. Invisible characters, full-width digits, Markdown marks and
-  number words do not hide it. Known limits (`src/assistant/amount.rs`): units are symbols and English words,
-  "40 more GB" is not found, and neither is a count of things ("3 crashes").
-- **Rule 131, an answer is plain, short text**: no invisible, control or direction characters, at most 1,000
-  characters a text and 30 entries a list. An answer without the JSON asked for is "no checkable answer".
+- **Rule 128, a suggestion is never less careful than TMOP.** *Remove* only for *Safe to remove* without
+  a warning of the delete check. Any other *remove*, and a word that is not known, becomes *check* and
+  is marked, and its explanation is dropped. An unknown id is dropped and counted. Of two entries for
+  one item the more careful suggestion holds, with its own text. The meaning of a text is not checked
+  otherwise ("this is safe" next to *check* passes), so a page must always show TMOP's own level next to
+  the model's text.
+- **Rule 129, no statement without evidence.** A statement without a finding id, or with one that was
+  not sent (a finding left out for size is one of those), is dropped and counted. A confidence that is
+  not known is low.
+  - With evidence: statements, and next steps that name findings (`Basis::Findings`). A next step with
+    an unknown id is dropped.
+  - Without: next steps that name none (`Basis::GeneralAdvice`), the summary, the explanations of
+    candidates, and what the model says was not measured (`ModelWords`). A page must show them with
+    their label and never as findings. What TMOP itself could not read is in the sources of the
+    findings; the two are never one list.
+- **Rule 130, no amounts of the model.** A text with a number with a unit ("40 GB", "GB: 40", "dozens of
+  gigabytes"), or with a number right after a measured quantity ("a temperature of 85"), is dropped,
+  wherever in the answer it is; the suggestion or the other entries stay. Invisible characters,
+  full-width digits, Markdown marks, HTML and punctuation between the two do not hide it. When in doubt
+  the text is dropped. Known limits (`src/assistant/amount.rs`), not found: other words in between ("40
+  more GB"), amounts without a number ("several days"), counts ("1,000 errors", "92 of 100"), letters of
+  another script that look like a unit, and unit words of other languages than English.
+- **Rule 131, an answer is plain, short text**: no invisible, control or direction characters, at most
+  1,000 characters a text and 30 entries a list. An answer without the JSON asked for is "no checkable
+  answer". To find it at most 1 MiB is read, of an answer of at most 256 KiB, 12 levels deep; a cancel
+  ends it.
+- **Rule 132, a chat can go on.** One tool call that cannot be read (no name, arguments that are no JSON object) does
+  not take the others with it: it keeps its id, name and raw arguments and says why. Fields that only the provider
+  understands (a model's thinking, a signature) go back to it unchanged. They are never shown as an answer, but the
+  preview has them, since it is the exact body.
 
-The properties in `src/assistant/props.rs` check rules 120 to 131 with generated names, responses and answers.
+The properties in `src/assistant/props.rs` check rules 120 to 132 with generated names, responses and answers.
 
 ```sh
 cargo test --locked --lib -- assistant::
@@ -1131,28 +1174,45 @@ The same tests run on every system against that system's code. What decides them
 server or the kind of error, not a measured time.
 
 - **Rule 140, a request goes out as it is.** Method, address, headers and body arrive unchanged (all byte
-  values, up to 256 KB and once 1.2 MB). Only `Host`, `Content-Length` and WinHTTP's `Connection` are added: no
-  `User-Agent` or `Accept`, since the preview does not show them.
+  values, up to 256 KB and once 1.2 MB). Only `Host`, `Content-Length` and WinHTTP's `Connection` are added. The
+  adapter sets `User-Agent: TMOP/<version>`, and a test compares the headers of the preview with those that arrive.
 - **Rule 141, one request, one server.** No redirect is followed (301, 302, 303, 307, 308: a second server is not
   even connected to), no demand for a sign-in answered, no cookie kept.
-- **Rule 142, a request to this PC uses no proxy.** `127.0.0.0/8`, `::1` and `localhost`. On Windows a test
-  checks the choice of WinHTTP's access type only, as it cannot change the proxy settings; on Linux and
-  macOS a test gives curl a proxy of its own.
+- **Rule 142, a request to this PC uses no proxy.** `127.0.0.0/8`, `::1` and `localhost`. Every other way to write
+  this PC that is known here is refused: `127.1`, `0x7f000001`, `0.0.0.0`, `::`, `localhost.`, `a.localhost`, a percent
+  sign in the host. On Windows a test checks what the session is opened with, not its effect, as it cannot change
+  the proxy settings; on Linux and macOS a test gives curl a proxy of its own.
 - **Rule 143, the key is only in the request.** Not in an error, and not on a command line or in an
   environment: on Linux a test reads `/proc` while curl runs and the server holds back its answer. On macOS this
-  rests on the fixed command line `curl -q -K -`.
+  rests on the fixed command line `curl -q -K /dev/fd/N`.
 - **Rule 144, a cancel ends a request at any point:** before the start, while waiting, in the middle of an
   answer, and while bytes come without a pause. The server sees the connection close.
 - **Rule 145, the total time always holds**, also with a byte every 20 ms. The limit for the connection ends a
-  TLS greeting nobody answers, and does not end a slow answer.
+  TLS greeting nobody answers, and does not end a slow answer. On Windows the limits are also read back from WinHTTP.
 - **Rule 146, at most 2 MB:** exactly the limit is an answer, one byte more and an endless body are the error.
 - **Rule 147, a whole answer or a fixed error.** Any status with its body is an answer. A connection that closes
-  before the announced length or the last chunk is an error, never a shorter body.
+  before the announced length or the last chunk is an error, never a shorter body, and so is a length that is no
+  number. In chunks the length does not count.
 - **Rule 148, what cannot be written as it is goes nowhere:** line breaks, a name or `#` in the address, `..` in
-  its path, `127.1` and other disguises of this PC. The server sees no byte.
-- **Rule 149, curl is under control.** The config file is read back by the rules of curl's own parser. No
-  `.curlrc` counts. A curl that is missing or older than 7.63 is an error of its own (tested with scripts in
-  its place), and one that is ended early is killed with all it started, and reaped.
+  its path, a port that is not 1 to 65535 in digits, a method other than `GET` and `POST`. The server sees no byte.
+- **Rule 149, curl is under control.** The config file is read back by the rules of curl's own parser. It goes
+  through a pipe of its own and the body through standard input: a curl that cannot open `/dev/fd/N` then has no
+  address and sends nothing (tested with a number that is not open). An answer below 400 counts only when curl says
+  it sent the whole body. Only a `curl` in a whole path of PATH is started. `SSLKEYLOGFILE` and `QLOGDIR` are taken
+  out of its environment, since with them it can write the secrets of a connection to a file. The variables for a
+  proxy and for certificates (`https_proxy`, `NO_PROXY`, `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR`) stay on
+  purpose, as company networks need them. No `.curlrc` counts. A curl that is missing or older than 7.63 is an error
+  of its own (tested with scripts in its place), and one that is ended early is killed with all it started, and
+  reaped.
+- **Rule 150, only a right certificate gets the request.** `openssl s_server` on `127.0.0.1`, with certificates made
+  for the test: a right one gets the request and its answer comes back, also when the server asks for a certificate
+  of the client. One of an unknown authority, for another host or expired is "no connection", and the server decrypts
+  no byte of the request. No certificate store is touched: curl gets the test's authority through
+  `CURL_CA_BUNDLE`. On Windows the last two and the right one run with "unknown authority" ignored, a switch that
+  exists only in tests, so a full trust chain is not tested there. That no such flag is set otherwise is read
+  back from WinHTTP.
+- **Rule 151, `Retry-After` is read as seconds or not at all.** curl can give a header since 7.84; before, there is
+  none. A header with TMOP's own marks in it cannot change the status.
 
 ## Measuring coverage
 

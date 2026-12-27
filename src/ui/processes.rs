@@ -5,6 +5,7 @@
 use super::icons::IconCache;
 use super::kit;
 use super::pro_pages::{page_layout, toolbar};
+use super::ground::over;
 use super::table::{self, Cell as TableCell, Col, TableState};
 use super::theme::{self, with_alpha, Palette};
 use super::graph_map;
@@ -763,6 +764,26 @@ fn apps_processes_text(apps: usize, processes: usize) -> String {
     format!("{} \u{b7} {}", widgets::counted(apps as u64, "app", "apps"), widgets::counted(processes as u64, "process", "processes"))
 }
 
+/// The wash of a group row ("APPS · 142"): `text` at 2 % (5 of 255), premultiplied as egui does
+/// it, so the row is 2 % of the way from what is behind it to the text colour. Not [`with_alpha`]:
+/// that keeps egui 0.29's premultiplication, under which 2 % of a light text colour on a dark row
+/// shows like 15 %, a band the label cannot be read on (#373, rule 135).
+fn group_wash(pal: &Palette) -> Color32 {
+    let [r, g, b, _] = theme::srgba_unmultiplied(pal.text);
+    Color32::from_rgba_unmultiplied(r, g, b, 5)
+}
+
+/// The colour of the label of a table row washed with `wash` (a group row, "more processes"):
+/// faint text where it has 3:1 there, otherwise dim text or text, whichever has it first, and
+/// otherwise the one of the three that reads best (rule 136).
+fn row_label_color(pal: &Palette, wash: Color32) -> Color32 {
+    // The row: the table's wash over the background, then the row's own.
+    let behind = over(wash, over(pal.raise(0.03), pal.ground_color()));
+    let ratio = |c: Color32| theme::contrast(c, behind);
+    let all = [pal.text_faint, pal.text_dim, pal.text];
+    all.into_iter().find(|c| ratio(*c) >= 3.0).unwrap_or_else(|| all.into_iter().fold(pal.text, |best, c| if ratio(c) > ratio(best) { c } else { best }))
+}
+
 /// "+ 1 more process", "+ N more processes": the row that stands for hidden group members (#322).
 fn more_processes_text(n: usize) -> String {
     format!("+ {n} more {}", widgets::noun(n as u64, "process", "processes"))
@@ -1333,28 +1354,32 @@ impl App {
                     .body(|body| {
                         body.heterogeneous_rows(heights.iter().copied(), |mut row| match &entries[row.index()] {
                             Entry::Group(name, n) => {
+                                let wash = group_wash(&pal);
+                                let label = row_label_color(&pal, wash);
                                 for ci in 0..=cols.len() {
                                     row.col(|ui| {
                                         let r = ui.max_rect();
                                         drawn_bottom.set(drawn_bottom.get().max(r.bottom()));
                                         let p = ui.painter();
-                                        p.rect_filled(r, 0.0, with_alpha(pal.text, 0.02));
+                                        p.rect_filled(r, 0.0, wash);
                                         p.line_segment([pos2(r.left(), r.top() + 0.5), pos2(r.right(), r.top() + 0.5)], Stroke::new(1.0_f32, pal.row_rule()));
                                         if ci == 0 {
                                             let clip = p.with_clip_rect(r.expand2(vec2(600.0, 0.0)));
-                                            widgets::tracked_text(&clip, pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, &format!("{} \u{b7} {n}", name.to_uppercase()), theme::semibold(11.0), pal.text_faint, 0.12);
+                                            widgets::tracked_text(&clip, pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, &format!("{} \u{b7} {n}", name.to_uppercase()), theme::semibold(11.0), label, 0.12);
                                         }
                                     });
                                 }
                             }
                             Entry::More { key, n } => {
+                                let wash = with_alpha(pal.text, 0.025);
+                                let label = row_label_color(&pal, wash);
                                 for ci in 0..=cols.len() {
                                     row.col(|ui| {
                                         let r = ui.max_rect();
                                         drawn_bottom.set(drawn_bottom.get().max(r.bottom()));
-                                        ui.painter().rect_filled(r, 0.0, with_alpha(pal.text, 0.025));
+                                        ui.painter().rect_filled(r, 0.0, wash);
                                         if ci == 0 {
-                                            ui.painter().text(pos2(r.left() + 56.0, r.center().y), Align2::LEFT_CENTER, more_processes_text(*n), theme::ui(13.0), pal.text_faint);
+                                            ui.painter().text(pos2(r.left() + 56.0, r.center().y), Align2::LEFT_CENTER, more_processes_text(*n), theme::ui(13.0), label);
                                         }
                                     });
                                 }
@@ -3730,5 +3755,58 @@ mod props {
                 prop_assert!(text.chars().next().is_some_and(|c| c.is_ascii_digit()), "{}", text);
             }
         }
+    }
+}
+
+/// The group row and the "more processes" row (#373, rules 135 and 136).
+#[cfg(test)]
+mod row_band_tests {
+    use super::*;
+
+    /// A table row as it looks: the table's wash over the background.
+    fn row(pal: &Palette) -> Color32 {
+        over(pal.raise(0.03), pal.ground_color())
+    }
+
+    /// The largest difference of a channel.
+    fn apart(a: Color32, b: Color32) -> u8 {
+        a.r().abs_diff(b.r()).max(a.g().abs_diff(b.g())).max(a.b().abs_diff(b.b()))
+    }
+
+    #[test]
+    fn the_group_band_is_two_percent_of_the_way_to_the_text_colour() {
+        for p in crate::palette::built_in() {
+            let pal = p.palette;
+            let band = over(group_wash(&pal), row(&pal));
+            // 2 % of 255 levels is 5; one more for rounding.
+            assert!(apart(band, row(&pal)) <= 6, "{}: {band:?} on {:?}", p.id, row(&pal));
+        }
+        // On a dark row `with_alpha` gives many times that.
+        let pal = theme::CLASSIC_DARK;
+        assert!(apart(over(with_alpha(pal.text, 0.02), row(&pal)), row(&pal)) > 30);
+    }
+
+    #[test]
+    fn the_label_has_3_to_1_on_its_row() {
+        for p in crate::palette::built_in() {
+            let pal = p.palette;
+            for wash in [group_wash(&pal), with_alpha(pal.text, 0.025)] {
+                let c = theme::contrast(row_label_color(&pal, wash), over(wash, row(&pal)));
+                assert!(c >= 3.0, "{}: {c:.2}:1 on a wash of {wash:?}", p.id);
+            }
+        }
+    }
+
+    #[test]
+    fn the_label_is_faint_where_that_reads_and_the_best_colour_where_none_does() {
+        let mut pal = theme::HIGH_CONTRAST;
+        assert_eq!(row_label_color(&pal, group_wash(&pal)), pal.text_faint);
+        // A palette file can make all three the background's colour, or nearly.
+        pal.text_faint = pal.body;
+        pal.text_dim = pal.body;
+        assert_eq!(row_label_color(&pal, group_wash(&pal)), pal.text);
+        pal.text = pal.body;
+        pal.text_dim = Color32::from_gray(0x20);
+        assert_eq!(row_label_color(&pal, group_wash(&pal)), pal.text_dim);
     }
 }
