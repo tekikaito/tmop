@@ -18,6 +18,7 @@ use eframe::egui;
 use egui::epaint::text::{FallbackRequest, FontInsert, FontProvider, Fonts, TextOptions, VariationCoords};
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId};
 use std::collections::HashSet;
+use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -62,11 +63,16 @@ fn scan(dirs: &[std::path::PathBuf], max: u64) -> Vec<Candidate> {
     files.flat_map(|(path, _)| sfnt::file_candidates(&path).into_iter().map(move |(face, coverage)| Candidate { face, path: path.clone(), coverage })).collect()
 }
 
-/// A file of at most `max` bytes; one that is larger, or grows while it is read, is not.
+/// A file of at most `max` bytes.
 fn read_file(path: &Path, max: u64) -> Option<Vec<u8>> {
-    use std::io::Read;
     let file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
+    read_whole(file, len, max)
+}
+
+/// All of a file that said it has `len` bytes; `None` when it has more than `max`, also when it
+/// grows while it is read.
+fn read_whole(file: impl Read, len: u64, max: u64) -> Option<Vec<u8>> {
     if len > max {
         return None;
     }
@@ -94,7 +100,7 @@ struct State {
     /// The search thread runs.
     running: bool,
     loaded: Vec<Loaded>,
-    /// egui does not know all of `loaded`, or was asked before it did.
+    /// egui does not know all of `loaded` yet.
     changed: bool,
 }
 
@@ -147,10 +153,11 @@ impl Inner {
         }
     }
 
-    /// Looks for a font for `c`. True when one of the loaded fonts has it now, so egui has to ask again.
+    /// Looks for a font for `c`. True when one was loaded, so that egui has to start over.
     fn find(&self, search: &mut Search, c: char) -> bool {
+        // Egui asked before it had a font that was loaded in the meantime, and gets that one anyway.
         if self.state().loaded.iter().any(|l| l.coverage.has(c)) {
-            return true;
+            return false;
         }
         let (faces, order) = search.known.get_or_insert_with(|| (self.system.candidates(), fallback::han_order(&self.system.languages())));
         let mut without_picture = HashSet::new();

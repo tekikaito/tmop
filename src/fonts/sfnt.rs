@@ -491,6 +491,47 @@ mod tests {
         assert_eq!(super::super::collection_index(&ttc, &name_table(&[(3, 1, 0x0409, 1, "Coll")])), Some(0));
     }
 
+    /// The faces that can be chosen for a missing character: with outlines and a table of
+    /// characters. Faces that share a table read it once, others keep their own.
+    #[test]
+    fn candidates_have_outlines_and_characters() {
+        use super::cmap::tests::{table, twelve};
+        let name = || (b"name", name_table(&[(3, 1, 0x0409, 1, "Test")]));
+        let cmap = |c: char| (b"cmap", table(&[(3, 10, twelve(&[(c as u32, c as u32, 1)]))]));
+        for outlines in [b"glyf", b"CFF ", b"CFF2"] {
+            let got = candidates(&mut read_slice(&font(0x0001_0000, &[cmap('中'), (outlines, vec![0]), name()])));
+            assert_eq!((got.len(), got[0].1.has('中'), got[0].0.family.as_str()), (1, true, "Test"));
+        }
+        let none = |tables: &[(&[u8; 4], Vec<u8>)]| candidates(&mut read_slice(&font(0x0001_0000, tables))).is_empty();
+        assert!(none(&[cmap('中'), (b"CBDT", vec![0]), name()]), "pictures only");
+        assert!(none(&[(b"glyf", vec![0]), name()]), "no characters");
+        assert!(none(&[cmap('中'), (b"glyf", vec![0])]), "no name");
+        assert!(none(&[(b"cmap", vec![0; 3]), (b"glyf", vec![0]), name()]), "damaged");
+
+        // A length of 4 GB and an offset beyond the end; no reader is asked for that much.
+        let good = font(0x0001_0000, &[cmap('中'), (b"glyf", vec![0]), name()]);
+        for (field, value) in [(24, u32::MAX), (24, cmap::MAX_CMAP as u32 + 1), (20, u32::MAX)] {
+            let mut bad = good.clone();
+            bad[field..field + 4].copy_from_slice(&value.to_be_bytes());
+            let mut read = |off: u64, len: usize| {
+                assert!(len <= cmap::MAX_CMAP, "{len} bytes");
+                read_slice(&bad)(off, len)
+            };
+            assert!(candidates(&mut read).is_empty());
+        }
+
+        // Three faces: the second has the table of the first, the third its own.
+        let mut ttc = b"ttcf".to_vec();
+        ttc.extend([0x0001_0000u32, 3, 24, 24, 0].into_iter().flat_map(u32::to_be_bytes));
+        ttc.extend(sfnt_at(24, 0x0001_0000, &[cmap('中'), (b"glyf", vec![0]), name()]));
+        let third = ttc.len() as u32;
+        ttc[20..24].copy_from_slice(&third.to_be_bytes());
+        ttc.extend(sfnt_at(third as usize, 0x0001_0000, &[cmap('ไ'), (b"glyf", vec![0]), name()]));
+        let got = candidates(&mut read_slice(&ttc));
+        assert_eq!(got.iter().map(|f| (f.0.index, f.1.has('中'), f.1.has('ไ'))).collect::<Vec<_>>(), [(0, true, false), (1, true, false), (2, false, true)]);
+        assert!(Arc::ptr_eq(&got[0].1, &got[1].1));
+    }
+
     fn scanned(family: &str, weight: u16, italic: bool, path: &str) -> ScannedFace {
         ScannedFace { face: FaceInfo { family: family.into(), weight, italic, index: 0 }, path: PathBuf::from(path) }
     }

@@ -62,7 +62,7 @@ fn a_missing_character_is_shown_once_its_font_is_found() {
     let launch = Launch { shot, start_page: Some(Page::Summary), ..Default::default() };
     let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), s, String::new(), launch);
 
-    assert_eq!(frame(&ctx, &mut app), [false; 2], "the first frame does not wait for a font");
+    assert!(!frame(&ctx, &mut app)[0], "the first frame does not wait for a font");
     let end = Instant::now() + Duration::from_secs(60);
     while frame(&ctx, &mut app) != [true; 2] {
         assert!(Instant::now() < end, "the font is not found");

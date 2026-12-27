@@ -13,7 +13,8 @@ const LAST: u32 = 0x10_FFFF;
 pub struct Coverage(Vec<(u32, u32)>);
 
 impl Coverage {
-    /// Adds `start..=end`. Ranges come in ascending order; what is at or below the end of the last one is left out.
+    /// Adds `start..=end`. Ranges come in ascending order: of one that goes back only what is
+    /// behind the last one counts, and one that is upside down adds nothing.
     fn push(&mut self, start: u32, end: u32) {
         let end = end.min(LAST);
         match self.0.last_mut() {
@@ -84,25 +85,26 @@ pub fn parse(table: &[u8]) -> Option<Coverage> {
 
 fn subtable(t: &[u8]) -> Option<Coverage> {
     match be16(t, 0)? {
-        4 => format4(t),
+        4 => format4(t).map(|(c, _)| c),
         12 => format12(t),
         _ => None,
     }
 }
 
 /// Segments of 16-bit code points. The length field is not used: it is too small for large tables
-/// and real fonts have it wrong.
-fn format4(t: &[u8]) -> Option<Coverage> {
+/// and real fonts have it wrong. Also returns how many glyphs were looked up.
+fn format4(t: &[u8]) -> Option<(Coverage, u32)> {
     let size = (be16(t, 6)? & !1) as usize;
     let (ends, starts, deltas, offsets) = (14, 16 + size, 16 + 2 * size, 16 + 3 * size);
     let mut out = Coverage::default();
     // The first code point not looked at yet. Segments that go back are cut to it, so that no more
     // than 65,536 glyphs are looked up.
-    let mut next = 0u32;
+    let (mut next, mut looked_up) = (0u32, 0u32);
     for at in (0..size).step_by(2) {
         let (end, start) = (be16(t, ends + at)? as u32, be16(t, starts + at)?);
         let (delta, offset) = (be16(t, deltas + at)?, be16(t, offsets + at)? as usize);
         for c in (start as u32).max(next)..=end.min(0xFFFE) {
+            looked_up += 1;
             let glyph = if offset == 0 {
                 (c as u16).wrapping_add(delta)
             } else {
@@ -117,7 +119,7 @@ fn format4(t: &[u8]) -> Option<Coverage> {
         }
         next = next.max(end + 1);
     }
-    Some(out)
+    Some((out, looked_up))
 }
 
 /// Groups of code points with 32 bits.
@@ -125,15 +127,10 @@ fn format12(t: &[u8]) -> Option<Coverage> {
     let count = be32(t, 12)? as usize;
     let groups = t.get(16..16usize.checked_add(count.checked_mul(12)?)?)?;
     let mut out = Coverage::default();
-    let mut next = 0u32;
     for g in groups.as_chunks::<12>().0 {
         let (start, end, glyph) = (be32(g, 0)?, be32(g, 4)?, be32(g, 8)?);
         // Glyph 0 is the box for a missing character.
-        let first = start.saturating_add((glyph == 0) as u32).max(next);
-        if first <= end {
-            out.push(first, end);
-            next = end.saturating_add(1);
-        }
+        out.push(start.saturating_add((glyph == 0) as u32), end);
     }
     Some(out)
 }
@@ -188,7 +185,7 @@ pub mod tests {
     #[test]
     fn reads_format_4() {
         // A-C by delta; a-d through the glyph array, where c has glyph 0; the closing segment.
-        let t = table(&[(3, 1, four(&[(0x41, 0x43, 1, 0), (0x61, 0x64, 0, 4), (0xFFFF, 0xFFFF, 1, 0)], &[7, 8, 0, 9]))]);
+        let t = table(&[(3, 1, four(&[(0x41, 0x43, 1, 0), (0x61, 0x64, 3, 4), (0xFFFF, 0xFFFF, 5, 0)], &[7, 8, 0, 9]))]);
         let c = parse(&t).unwrap();
         assert_eq!((has(&c, "@ABCD`abcde\u{ffff}").as_str(), c.count(), c.ranges()), ("ABCabd", 6, 3));
         // A delta that leads to glyph 0, straight and through the array.
@@ -249,8 +246,8 @@ pub mod tests {
     /// 8,000 segments that each claim every code point are 65,535 look-ups, not 500 million.
     #[test]
     fn overlapping_segments_are_looked_up_once() {
-        let c = parse(&table(&[(3, 1, four(&[(0, 0xFFFF, 1, 0); 8000], &[]))])).unwrap();
-        assert_eq!((c.count(), c.ranges()), (0xFFFF, 1));
+        let (c, looked_up) = format4(&four(&[(0, 0xFFFF, 1, 0); 8000], &[])).unwrap();
+        assert_eq!((c.count(), c.ranges(), looked_up), (0xFFFF, 1, 0xFFFF));
         // The later segment gives only what the first did not reach.
         let c = parse(&table(&[(3, 1, four(&[(0x41, 0x43, 0u16.wrapping_sub(0x42), 0), (0x41, 0x45, 1, 0)], &[]))])).unwrap();
         assert_eq!(has(&c, "ABCDE"), "ACDE");

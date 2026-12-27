@@ -163,15 +163,20 @@ impl Bench {
 /// Rule 218: one search and one read serve every family and every later character of the font.
 #[test]
 fn a_found_font_serves_every_family() {
-    let b = Bench::new(vec![("Latin", "abc", font("abc")), ("Some Font", "中文", font("中文"))]);
+    // The file is held back until the frame is over: a family that is first used after the font
+    // was found has it at once.
+    let (open, gate) = mpsc::channel();
+    let b = Bench::with(vec![("Latin", "abc", font("abc")), ("Some Font", "中文", font("中文"))], Some(Mutex::new(gate)), 1 << 30);
     b.frame("中");
     assert_eq!(b.shown_in('中'), 0, "the frame does not wait");
+    open.send(()).unwrap();
     b.settle();
     assert_eq!((b.shown_in('中'), b.log.wakes.load(SeqCst)), (0, 1), "a frame is asked for");
     b.frame("中");
     assert_eq!((b.shown_in('中'), b.shown_in('文')), (families().len(), families().len()));
     b.show("中文");
     assert_eq!((b.log.scans.load(SeqCst), b.log.reads(), b.log.wakes.load(SeqCst)), (1, vec!["Some Font".to_string()], 1));
+    assert!(!b.fonts.0.state().changed, "egui starts over once, not in every frame");
     // Another display font makes egui start over: the found font stays, without a search.
     theme::install_fonts(&b.ctx, None);
     b.frame("中");
@@ -203,19 +208,19 @@ fn a_broken_font_is_passed_over() {
     let good = font("中文");
     let cut = good[..good.len() / 3].to_vec();
     let b = Bench::new(vec![
-        ("Microsoft YaHei", "中文", vec![]),
-        ("PingFang SC", "中文", b"not a font".to_vec()),
-        ("Hiragino Sans GB", "中文", cut),
+        ("Microsoft YaHei", "中ไ", vec![]),
+        ("PingFang SC", "中ไ", b"not a font".to_vec()),
+        ("Hiragino Sans GB", "中ไ", cut),
         // Its table promised a character that the file does not have.
-        ("Heiti SC", "中文", font("abc")),
-        ("Panics", "文", good.clone()),
+        ("Heiti SC", "中ไ", font("abc")),
+        ("SimSun", "ไ", font("ไ")),
         ("Zzz", "中", good),
     ]);
     b.show("中");
     assert_eq!((b.shown_in('中'), b.loaded()), (families().len(), vec!["system 5: Zzz".to_string()]));
     assert_eq!(b.log.reads(), ["Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Heiti SC", "Zzz"]);
-    b.show("中文");
-    assert_eq!(b.log.reads().len(), 5, "the others are not read again");
+    b.show("中ไ");
+    assert_eq!((b.shown_in('ไ'), b.log.reads().len()), (families().len(), 6), "the others are not read again");
 }
 
 /// A panic in the search ends the look-up of one character, not of the next one.
@@ -299,7 +304,7 @@ fn a_variable_font_is_regular() {
 }
 
 /// Files on a disk: the characters come from the file, one that is too large is not opened, and
-/// one that grew since is not read.
+/// one that grows while it is read is not taken.
 #[test]
 fn reads_font_files_up_to_the_limit() {
     let dir = TempDir::new("fallback-fonts");
@@ -316,6 +321,8 @@ fn reads_font_files_up_to_the_limit() {
     assert_eq!(read_file(path, size).map(|b| b == bytes), Some(true));
     assert_eq!(read_file(path, size - 1), None);
     assert_eq!(read_file(&dir.join("missing.ttf"), size), None);
+    let read = |len, max| read_whole(&bytes[..], len, max).map(|b| b.len() as u64);
+    assert_eq!((read(size, size), read(10, size), read(10, size - 1), read(u64::MAX, size)), (Some(size), Some(size), None, None));
 }
 
 /// Damage at any place of a font file: never a panic that leaves the search, whatever comes out.
