@@ -250,15 +250,25 @@ mod tests {
         }
     }
 
-    /// Changes the list of keychains of this user for a moment, so only where that is allowed (CI).
+    const CHILD: &str = "TMOP_TEST_KEYCHAIN_CHILD";
+
+    /// Changes the list of keychains of this user for a moment, so only where that is allowed (CI). Runs in
+    /// a process of its own: one that has used the Keychain before keeps the list it read then.
     #[test]
     fn an_entry_in_a_second_keychain_is_replaced_and_removed_too() {
         if ["TMOP_TEST_REAL_KEYSTORE", "TMOP_TEST_SECOND_KEYCHAIN"].iter().any(|n| std::env::var(n).as_deref() != Ok("1")) {
             return testenv::skipped(testenv::KEYSTORE, "TMOP_TEST_REAL_KEYSTORE and TMOP_TEST_SECOND_KEYCHAIN are not 1");
         }
-        never_ask();
+        if std::env::var_os(CHILD).is_none() {
+            let name = "assistant::keystore::macos::tests::an_entry_in_a_second_keychain_is_replaced_and_removed_too";
+            let out = std::process::Command::new(std::env::current_exe().unwrap()).args([name, "--exact", "--nocapture"]).env(CHILD, "1").output().unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            return testenv::ran(testenv::KEYSTORE);
+        }
         let dir = testenv::TempDir::new("keychain");
         let second = Second::new(&dir);
+        never_ask();
         let id = KeyId::new(&format!("tmop-test-second-{}.invalid", std::process::id()), 1).unwrap();
         let read = || Store.get(&id).unwrap().map(|k| k.expose().to_string());
         second.add(&id);
@@ -271,6 +281,5 @@ mod tests {
         let removed = Store.remove(&id);
         assert_eq!((set, after_set.as_deref(), left), (Ok(()), Some("new-made-up"), false));
         assert_eq!((removed, read(), second.has(&id)), (Ok(()), None, false));
-        testenv::ran(testenv::KEYSTORE);
     }
 }
