@@ -1243,7 +1243,8 @@ rules are written out at the top of `src/assistant/mod.rs`.
     round. A sentence of TMOP with two figures can be mixed up too: of a drive with 4 % spare and a limit of 10 %, "10 % spare left"
     passes. A plain number can be any of the entry: "124 bad blocks" when 124 is a code in it.
   - *Known to be dropped though correct*: "one 3 times", "14 times the same error", "14 times in the last week", "over two
-    years", "2 TB" in the name of a drive, and "2 problems" for two findings, as TMOP does not send how many a statement names.
+    years", "2 TB" in the name of a drive, a name
+    with an invisible character written out ("\u{200B}" holds "200B"), and "2 problems" for two findings, as TMOP does not send how many a statement names.
   - Invisible characters, full-width digits, Markdown marks and punctuation between number and unit do not
     hide an amount. No amounts are times as the document writes them ("2025-12-25T18:00:00Z"), model names
     ("i7-13700K", "5600G", "T14s"), and a number of things ("used by 2 programs"). Known limits
