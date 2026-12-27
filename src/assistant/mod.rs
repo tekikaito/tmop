@@ -1,6 +1,7 @@
 //! The assistant inside TMOP (#342). It builds the request to a model the person chose, reads the
 //! answer, and checks the answer before anything of it may be shown. All of that is pure code; the
-//! network is behind the trait [`provider::Transport`], and [`net`] is the only thing that sends.
+//! network is behind the trait [`provider::Transport`], and [`net`] is the only thing that sends. The key
+//! is kept by [`keystore`].
 //!
 //! Nothing here is reachable from the window or the command line yet, and nothing calls [`net`].
 //!
@@ -10,6 +11,7 @@
 //! - [`request`]: the request for one of the two tasks, from the results of [`crate::tools`].
 //! - [`answer`]: what of an answer may be shown.
 //! - [`amount`]: whether a text holds a number with a unit.
+//! - [`keystore`]: where the key is kept, with rules 170 to 177.
 //! - [`net`]: the network, through WinHTTP or the program `curl`.
 //! - [`data`]: data as one line of JSON that no text in it can break out of.
 //! - [`address`]: which address of a model is taken, where it leads, and whether a key may go there.
@@ -127,6 +129,7 @@ pub mod amount;
 pub mod answer;
 pub mod config;
 pub mod data;
+pub mod keystore;
 pub mod net;
 pub mod openai;
 pub mod provider;
