@@ -1,10 +1,10 @@
 /* TMOP's site: index.html and roadmap.html. One dark world, by choice. */
 
-/* The fonts are served from here, so the pages load nothing from another server. All are under
+/* The fonts are served from here, not from another server. All are under
    the SIL Open Font License 1.1, see the OFL files next to them. */
 @font-face { font-family: "Geist"; src: url("fonts/Geist-Variable.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
-@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-Regular.ttf") format("truetype"); font-weight: 400; font-display: swap; }
-@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-Medium.ttf") format("truetype"); font-weight: 500 700; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-Medium.woff2") format("woff2"); font-weight: 500 700; font-display: swap; }
 @font-face { font-family: "Michroma"; src: url("fonts/Michroma-Regular.ttf") format("truetype"); font-weight: 400; font-display: swap; }
 
 :root {
@@ -257,7 +257,8 @@ tbody th { font-weight: 400; }
 .todo { list-style: none; margin: 0; padding: 0; display: grid; gap: 1rem; }
 .todo li { padding-left: 1.4rem; position: relative; color: var(--muted); font-size: 0.9375rem; line-height: 1.5; }
 .todo li::before { content: ""; position: absolute; left: 0; top: 0.45rem; width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--spectrum); }
-.todo b { display: block; color: var(--ink); font-size: 1.0625rem; }
+.todo b { color: var(--ink); font-size: 1.0625rem; margin-right: 0.6rem; }
+.todo p { margin-top: 0.2rem; }
 
 /* Help */
 .faq { max-width: 50rem; margin: 0 auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); padding: 0 1.6rem; }
@@ -314,7 +315,7 @@ footer a:hover { color: var(--ink); }
 .plan h3 { display: inline; font-size: 1.125rem; margin-right: 0.6rem; }
 .plan p { grid-column: 1; color: var(--muted); font-size: 0.9375rem; line-height: 1.5; max-width: 44rem; }
 .plan .ref { grid-column: 2; grid-row: 1; font: 400 0.8125rem/1.4 var(--mono); white-space: nowrap; }
-.plan .state { font: 500 0.75rem/1 var(--mono); color: #06080c; background: var(--spectrum); border-radius: 999px; padding: 0.3rem 0.6rem; display: inline-block; white-space: nowrap; vertical-align: 0.15em; }
+.state { font: 500 0.75rem/1 var(--mono); color: #06080c; background: var(--spectrum); border-radius: 999px; padding: 0.3rem 0.6rem; display: inline-block; white-space: nowrap; vertical-align: 0.15em; }
 .fixed { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
 .fixed li { padding: 1.2rem 1.4rem; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); font-size: 0.9375rem; color: var(--muted); line-height: 1.5; }
 .fixed b { display: block; font-size: 1.0625rem; color: var(--ink); font-weight: 600; }

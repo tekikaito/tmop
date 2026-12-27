@@ -18,9 +18,9 @@ const NOW = [
   { issue: 342, title: 'Assistant in TMOP, experimental', state: 'in testing, next as 0.29.0',
     text: 'Two questions you can ask a model of your choice: *Explain these candidates* on Disk Space and *Diagnose these findings* on Findings. It works with a model on your own computer, or with a provider you choose. It is off until you switch it on, and you see what is sent before it is sent.',
     short: 'Ask a model of your choice to explain what TMOP found. Off until you switch it on.' },
-  { issue: 397, title: 'Names in other scripts', state: 'being built',
-    text: 'Chinese, Japanese, Korean, Thai and other names show as text instead of boxes, with fonts your system already has.',
-    short: 'Chinese, Japanese, Korean, Thai and other names as text instead of boxes.' },
+  { issue: 397, title: 'Names in other scripts', state: 'done, in the next release',
+    text: 'Chinese, Japanese, Korean, Thai and other names show as text instead of boxes. TMOP uses fonts your system already has; without such a font the boxes stay.',
+    short: 'Chinese, Japanese, Korean, Thai and other names as text instead of boxes, with fonts your system already has. Without such a font the boxes stay.' },
 ];
 const NEXT = [
   { issue: 398, title: 'TMOP in other languages', text: 'English and German first. After that one language at a time, starting with Simplified Chinese.' },
@@ -253,7 +253,7 @@ const sentence = s => (/^.*?[.!?](?= [A-Z]|$)/.exec(s) || [s])[0];
 fill('pill', `<b>${latest.v}</b><span>Released ${dayMonth(latest.date)}. See what is new</span>`);
 fill('count', String(rel.length));
 fill('latest', '\n' + rel.slice(0, 3).map(r => li(r, sentence(r.text))).join(''));
-fill('now', '\n' + NOW.map(p => `<li><b>${esc(p.title)}</b>${md(p.short)}</li>\n`).join(''));
+fill('now', '\n' + NOW.map(p => `<li><b>${esc(p.title)}</b><span class="state">${esc(p.state)}</span><p>${md(p.short)}</p></li>\n`).join(''));
 writeFileSync(INDEX, index);
 
 console.log(`${rel.length} releases, latest ${latest.v}: wrote docs/roadmap.html and the marked places in docs/index.html`);
