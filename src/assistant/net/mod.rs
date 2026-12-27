@@ -1,6 +1,6 @@
 //! The network behind [`Transport`]: one request, one whole response (#342). Windows uses WinHTTP
 //! ([`winhttp`]); Linux and macOS run `curl` ([`curl`]), since TMOP has no TLS code of its own.
-//! Rules 140 to 149.
+//! Rules 140 to 153.
 //!
 //! Nothing calls it yet. It does not decide whether an address may be used, or whether a key may go
 //! to it: that is for the caller to settle before a request is made.
@@ -40,6 +40,9 @@ pub struct NetTransport {
     /// What a test adds to the environment, as if TMOP had been started with it.
     #[cfg(all(unix, test))]
     environment: Vec<(&'static str, std::ffi::OsString)>,
+    /// `curl` starts only once a test lets go of this.
+    #[cfg(all(unix, test))]
+    held: std::sync::Arc<std::sync::Mutex<()>>,
     /// A test's own certificates come from nobody Windows knows. Every other fault of one still counts.
     #[cfg(all(windows, test))]
     any_issuer: bool,
@@ -56,6 +59,8 @@ impl NetTransport {
             program: None,
             #[cfg(all(unix, test))]
             environment: Vec::new(),
+            #[cfg(all(unix, test))]
+            held: Default::default(),
             #[cfg(all(windows, test))]
             any_issuer: false,
         }
@@ -123,16 +128,16 @@ fn check(r: &Outgoing) -> Result<bool, NetError> {
     let method = matches!(r.method, "GET" | "POST");
     let url = r.url.len() <= MAX_LINE && r.url.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b'#'));
     if !url || !method || !r.headers.iter().all(|(n, v)| token(n) && value(&v.expose())) {
-        return Err(NetError::NoConnection);
+        return Err(NetError::NotSent);
     }
     let rest = ["http://", "https://"].iter().find_map(|s| r.url.get(..s.len()).filter(|p| p.eq_ignore_ascii_case(s)).map(|_| &r.url[s.len()..]));
-    let rest = rest.ok_or(NetError::NoConnection)?;
+    let rest = rest.ok_or(NetError::NotSent)?;
     let path = rest.split('?').next().unwrap_or_default();
     // WinHTTP takes these out of a path, so they would not go out as written.
     if path.split('/').skip(1).any(|part| matches!(part, "." | "..")) {
-        return Err(NetError::NoConnection);
+        return Err(NetError::NotSent);
     }
-    is_loopback(path.split('/').next().unwrap_or_default()).ok_or(NetError::NoConnection)
+    is_loopback(path.split('/').next().unwrap_or_default()).ok_or(NetError::NotSent)
 }
 
 /// Whether `host[:port]` is this PC: `127.0.0.0/8`, `::1` or `localhost`. `None`: not a host this

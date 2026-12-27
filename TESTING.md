@@ -1209,9 +1209,9 @@ server or the kind of error, not a measured time.
 - **Rule 141, one request, one server.** No redirect is followed (301, 302, 303, 307, 308: a second server is not
   even connected to), no demand for a sign-in answered, no cookie kept.
 - **Rule 142, a request to this PC uses no proxy.** `127.0.0.0/8`, `::1` and `localhost`. Every other way to write
-  this PC that is known here is refused: `127.1`, `0x7f000001`, `0.0.0.0`, `::`, `localhost.`, `a.localhost`, a percent
-  sign in the host. On Windows a test checks what the session is opened with, not its effect, as it cannot change
-  the proxy settings; on Linux and macOS a test gives curl a proxy of its own.
+  this PC that is known here is refused with an error of its own: `127.1`, `0x7f000001`, `0.0.0.0`, `::`, `localhost.`, `a.localhost`, a percent
+  sign in the host. On Windows a test checks the value the session is opened with, not its effect: it cannot change
+  the proxy settings, and WinHTTP does not give the value back; on Linux and macOS a test gives curl a proxy of its own.
 - **Rule 143, the key is only in the request.** Not in an error, and not on a command line or in an
   environment: on Linux a test reads `/proc` while curl runs and the server holds back its answer. On macOS this
   rests on the fixed command line `curl -q -K /dev/fd/N`.
@@ -1222,13 +1222,14 @@ server or the kind of error, not a measured time.
 - **Rule 146, at most 2 MB:** exactly the limit is an answer, one byte more and an endless body are the error.
 - **Rule 147, a whole answer or a fixed error.** Any status with its body is an answer. A connection that closes
   before the announced length or the last chunk is an error, never a shorter body, and so is a length that is no
-  number. In chunks the length does not count.
+  number. An answer in chunks that also has a length, or with another `Transfer-Encoding`, is an error on Windows even
+  when it is whole, since WinHTTP does not tell when it is cut off; curl does, and takes a whole one.
 - **Rule 148, what cannot be written as it is goes nowhere:** line breaks, a name or `#` in the address, `..` in
   its path, a port that is not 1 to 65535 in digits, a method other than `GET` and `POST`. The server sees no byte.
 - **Rule 149, curl is under control.** The config file is read back by the rules of curl's own parser. It goes
   through a pipe of its own and the body through standard input: a curl that cannot open `/dev/fd/N` then has no
   address and sends nothing (tested with a number that is not open). An answer below 400 counts only when curl says
-  it sent the whole body. Only a `curl` in a whole path of PATH is started. `SSLKEYLOGFILE` and `QLOGDIR` are taken
+  it sent the whole body. A proxy that refuses a tunnel is "no connection". Only a `curl` in a whole path of PATH is started. `SSLKEYLOGFILE` and `QLOGDIR` are taken
   out of its environment, since with them it can write the secrets of a connection to a file. The variables for a
   proxy and for certificates (`https_proxy`, `NO_PROXY`, `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR`) stay on
   purpose, as company networks need them. No `.curlrc` counts. A curl that is missing or older than 7.63 is an error
@@ -1243,11 +1244,13 @@ server or the kind of error, not a measured time.
   back from WinHTTP.
 - **Rule 151, `Retry-After` is read as seconds or not at all.** curl can give a header since 7.84; before, there is
   none. A header with TMOP's own marks in it cannot change the status.
-- **Rule 152, no other program gets an end of a pipe to curl.** All four (config with the key, body, answer, status) are
-  closed in every other program from the moment they exist: on Linux through `pipe2`, on macOS as named pipes
-  opened with `O_CLOEXEC` whose name is gone before a byte is written. Tests check the mark on both ends, that
-  no name stays, that macOS uses this kind, and that TMOP itself keeps no reading end of the config pipe. That
-  there is no moment without the mark is read in the source of `std`, not tested.
+- **Rule 152, no other program gets an end of a pipe to curl**, whichever part of TMOP or of a library starts it. All
+  four (config with the key, body, answer, status) are closed in every other program from the moment they exist: on
+  Linux through `pipe2`, on macOS as named pipes opened with `O_CLOEXEC` whose name is gone before a byte is
+  written. Tests check the mark on both ends, that no name stays, that TMOP keeps no end of the config pipe, and on
+  macOS that all four pipes curl gets are of this kind, so one made in another way is noticed. That there is no
+  moment without the mark is read in the sources of `std` and of the macOS kernel, not tested. curl in turn gets no
+  descriptor of others, and a start that hangs ends with the total time or a cancel.
 - **Rule 153, an answer without a status is not an answer.** curl before 7.66 takes any bytes for HTTP/0.9.
 
 ## Measuring coverage

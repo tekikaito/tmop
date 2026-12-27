@@ -18,6 +18,8 @@ use std::time::Duration;
 /// text and could hold any of these.
 const RETRY: &str = "tmop-retry-after=";
 const UPLOADED: &str = "tmop-uploaded=";
+/// What a proxy said to the wish for a tunnel (`000`: there was none).
+const TUNNEL: &str = "tmop-tunnel=";
 const STATUS: &str = "tmop-status=";
 
 /// Whole seconds, rounded up. Older versions of curl read a fraction by the rules of the system's
@@ -70,7 +72,7 @@ pub(super) fn config(r: &Outgoing, loopback: bool, connect: Duration, total: Dur
     // Only what the server announces, in older versions; the bytes are counted here as well.
     set("max-filesize", &max.to_string());
     // Before 7.84 there is no `%header{}`, and curl writes `%header{retry-after}`: no number, so none.
-    set("write-out", &format!("%{{stderr}}{RETRY}%header{{retry-after}}\n{UPLOADED}%{{size_upload}}\n{STATUS}%{{http_code}}"));
+    set("write-out", &format!("%{{stderr}}{RETRY}%header{{retry-after}}\n{UPLOADED}%{{size_upload}}\n{TUNNEL}%{{http_connect}}\n{STATUS}%{{http_code}}"));
     // The last line, as curl reads standard input to its end here, before the rest of its config.
     if !r.body.is_empty() {
         set("data-binary", "@-");
@@ -86,6 +88,7 @@ pub(super) fn config(r: &Outgoing, loopback: bool, connect: Duration, total: Dur
 pub(super) struct Said {
     pub status: u16,
     pub uploaded: Option<u64>,
+    pub tunnel: Option<u16>,
     pub retry_after: Option<String>,
 }
 
@@ -93,9 +96,10 @@ pub(super) struct Said {
 pub(super) fn said(stderr: &str) -> Option<Said> {
     let (before, status) = stderr.rsplit_once(STATUS)?;
     let status = Some(status.trim_end()).filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()?;
+    let (before, tunnel) = before.rsplit_once(TUNNEL).unwrap_or((before, ""));
     let (before, uploaded) = before.rsplit_once(UPLOADED).unwrap_or((before, ""));
     let retry_after = before.split_once(RETRY).map(|(_, v)| v.trim_end().to_string()).filter(|v| !v.is_empty());
-    Some(Said { status, uploaded: uploaded.trim_end().parse().ok(), retry_after })
+    Some(Said { status, uploaded: uploaded.trim_end().parse().ok(), tunnel: tunnel.trim_end().parse().ok(), retry_after })
 }
 
 /// The error for an exit code of curl (<https://curl.se/docs/manpage.html#EXIT>), `None` for a signal.
@@ -277,18 +281,41 @@ mod run {
         let fd = config_end.as_raw_fd();
         command.args(["-q", "-K"]).arg(OsString::from(format!("/dev/fd/{fd}")));
         command.stdin(input_end).stdout(output_end).stderr(messages_end).process_group(0);
-        // In this child, and only after the fork, the reading end is kept, under the number it has.
+        // SAFETY: a plain system call.
+        let numbers = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) }.clamp(256, 10_240) as libc::c_int;
+        // In this child, and only after the fork, the reading end is kept, under the number it has. Nothing else
+        // is: on macOS it could be the pipe of another program that starts now, which would wait for curl's end.
         // SAFETY: fcntl is async-signal-safe, and the pipe is open until after the spawn.
         unsafe {
-            command.pre_exec(move || if libc::fcntl(fd, libc::F_SETFD, 0) == -1 { Err(io::Error::last_os_error()) } else { Ok(()) });
+            command.pre_exec(move || {
+                for other in (3..numbers).filter(|n| *n != fd) {
+                    libc::fcntl(other, libc::F_SETFD, libc::FD_CLOEXEC);
+                }
+                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
         }
         let config = config(r, loopback, net.connect, net.total, net.max_bytes);
 
-        let mut run = Running { child: command.spawn().map_err(|_| NetError::NoCurl)?, ended: false };
-        // Only the child has its ends from here on (`command` holds three of them): so a write fails and a
-        // read ends once it is gone.
-        drop(config_end);
-        drop(command);
+        // In a thread, since a start can take as long as another program runs: `std` waits there for the end of a
+        // pipe of its own, and on macOS that one can get into a program started at the same moment. When
+        // nobody waits any more, the child finds its config empty and is killed as soon as the start is over.
+        let (tell, started) = channel();
+        #[cfg(test)]
+        let held = net.held.clone();
+        start(move || {
+            #[cfg(test)]
+            drop(held.lock());
+            let run = command.spawn().map(|child| Running { child, ended: false });
+            // Only the child has its ends from here on (`command` holds three of them): so a write fails and
+            // a read ends once it is gone.
+            drop(config_end);
+            drop(command);
+            let _ = tell.send(run);
+        })?;
+        let mut run = watch.next(&started)?.and_then(Result::ok).ok_or(NetError::NoCurl)?;
 
         let body = r.body.clone();
         start(move || {
@@ -319,11 +346,17 @@ mod run {
             take(&mut got, &part, net.max_bytes)?;
         }
         let exit = run.wait(watch)?;
-        if !exit.success() {
+        if !exit.success() && exit.code() != Some(56) {
             return Err(error(exit.code()));
         }
+        let said = said(&watch.next(&told)?.unwrap_or_default());
+        if !exit.success() {
+            // The same code for a connection that breaks off and for a proxy that refuses the tunnel.
+            let refused = said.and_then(|s| s.tunnel).is_some_and(|t| t >= 300);
+            return Err(if refused { NetError::NoConnection } else { error(exit.code()) });
+        }
         // Without a status it is an older curl, or something else with that name.
-        let said = said(&watch.next(&told)?.unwrap_or_default()).ok_or(NetError::NoCurl)?;
+        let said = said.ok_or(NetError::NoCurl)?;
         // HTTP/0.9, which curl before 7.66 takes for an answer: any bytes at all, without a status.
         if said.status < 100 {
             return Err(NetError::NotHttp);
@@ -331,7 +364,8 @@ mod run {
         // A server may refuse a request before it has read all of it. Any other answer to a part of the
         // body is an answer to a question nobody asked.
         if said.status < 400 && said.uploaded != Some(r.body.len() as u64) {
-            return Err(NetError::NoCurl);
+            // With nothing sent curl did not get the body; else the server did not wait for all of it.
+            return Err(if said.uploaded.is_some_and(|n| n > 0) { NetError::Interrupted } else { NetError::NoCurl });
         }
         Ok(Incoming { retry_after: said.retry_after.as_deref().and_then(retry_after), ..Incoming::new(said.status, got) })
     }

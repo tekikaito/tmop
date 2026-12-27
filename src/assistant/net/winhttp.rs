@@ -74,6 +74,27 @@ fn access_type(loopback: bool) -> WINHTTP_ACCESS_TYPE {
     }
 }
 
+/// A session and the proxy setting it was opened with. WinHTTP itself tells only what comes of it on this PC.
+struct Session {
+    handle: Handle,
+    #[cfg(test)]
+    access: WINHTTP_ACCESS_TYPE,
+}
+
+fn session(loopback: bool) -> Result<Session, NetError> {
+    let access = access_type(loopback);
+    // SAFETY: no string is given; a null result is checked.
+    let handle = unsafe { WinHttpOpen(PCWSTR::null(), access, PCWSTR::null(), PCWSTR::null(), WINHTTP_FLAG_ASYNC) };
+    if handle.is_null() {
+        return Err(NetError::NoConnection);
+    }
+    Ok(Session {
+        handle: Handle(handle),
+        #[cfg(test)]
+        access,
+    })
+}
+
 /// How far a request is.
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
@@ -111,10 +132,7 @@ fn millis(d: Duration) -> i32 {
 struct Handles {
     request: Handle,
     _connect: Handle,
-    _session: Handle,
-    /// What the session was opened with. WinHTTP itself tells only what comes of it on this PC.
-    #[cfg(test)]
-    access: WINHTTP_ACCESS_TYPE,
+    _session: Session,
 }
 
 /// Makes the request ready to be sent, with the callback in place.
@@ -133,13 +151,12 @@ fn open(net: &NetTransport, r: &Outgoing, loopback: bool) -> Result<(Handles, Ar
     let (connect_ms, total_ms) = (millis(net.connect), millis(net.total));
     let off = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_COOKIES;
 
-    let access = access_type(loopback);
+    let session = session(loopback)?;
     // SAFETY: every string is NUL-terminated and alive for its call; null results are checked.
     unsafe {
-        let session = handle(WinHttpOpen(PCWSTR::null(), access, PCWSTR::null(), PCWSTR::null(), WINHTTP_FLAG_ASYNC))?;
-        WinHttpSetTimeouts(session.0, connect_ms, connect_ms, total_ms, total_ms).map_err(failed)?;
-        WinHttpSetOption(Some(session.0), WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, Some(&(total_ms as u32).to_ne_bytes())).map_err(failed)?;
-        let connect = handle(WinHttpConnect(session.0, PCWSTR(host.as_ptr()), port, 0))?;
+        WinHttpSetTimeouts(session.handle.0, connect_ms, connect_ms, total_ms, total_ms).map_err(failed)?;
+        WinHttpSetOption(Some(session.handle.0), WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, Some(&(total_ms as u32).to_ne_bytes())).map_err(failed)?;
+        let connect = handle(WinHttpConnect(session.handle.0, PCWSTR(host.as_ptr()), port, 0))?;
         let request = handle(WinHttpOpenRequest(connect.0, PCWSTR(verb.as_ptr()), PCWSTR(path.as_ptr()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags))?;
         WinHttpSetOption(Some(request.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&off.to_ne_bytes())).map_err(failed)?;
         if secure {
@@ -169,14 +186,7 @@ fn open(net: &NetTransport, r: &Outgoing, loopback: bool) -> Result<(Handles, Ar
             drop(Arc::from_raw(context));
             return Err(NetError::NoConnection);
         }
-        let handles = Handles {
-            request,
-            _connect: connect,
-            _session: session,
-            #[cfg(test)]
-            access,
-        };
-        Ok((handles, shared, receiver))
+        Ok((Handles { request, _connect: connect, _session: session }, shared, receiver))
     }
 }
 
@@ -208,13 +218,15 @@ pub(super) fn send(net: &NetTransport, r: &Outgoing, loopback: bool, watch: &Wat
             Event::Headers => {
                 phase = Phase::Answering;
                 status = number(header(request, WINHTTP_QUERY_STATUS_CODE)?.as_deref()).and_then(|s| u16::try_from(s).ok()).filter(|s| *s >= 100).ok_or(NetError::NotHttp)?;
-                // With an encoding for the way the length does not count (RFC 9112, 6.3).
-                if header(request, WINHTTP_QUERY_TRANSFER_ENCODING)?.is_none() {
-                    let length = header(request, WINHTTP_QUERY_CONTENT_LENGTH)?;
-                    announced = number(length.as_deref());
-                    if length.is_some() && announced.is_none() {
-                        return Err(NetError::NotHttp);
-                    }
+                // WinHTTP checks the end of a body in chunks, but not when there is a length as well, nor with
+                // another encoding for the way: then a part looks like the whole. RFC 9112, 6.3 and 6.1,
+                // lets a client treat both as an error.
+                let chunked = header(request, WINHTTP_QUERY_TRANSFER_ENCODING)?;
+                let length = header(request, WINHTTP_QUERY_CONTENT_LENGTH)?;
+                announced = number(length.as_deref());
+                let wrong_encoding = chunked.as_deref().is_some_and(|e| length.is_some() || !e.trim().eq_ignore_ascii_case("chunked"));
+                if wrong_encoding || length.is_some() && announced.is_none() {
+                    return Err(NetError::NotHttp);
                 }
                 // Only a hint, so one that cannot be read is none.
                 again = header(request, WINHTTP_QUERY_RETRY_AFTER).ok().flatten().as_deref().and_then(retry_after);
@@ -283,7 +295,7 @@ mod tests {
         let net = NetTransport { connect: Duration::from_secs(7), ..NetTransport::new(Duration::from_secs(600)) };
         for (url, loopback, access) in [("http://127.0.0.1:9/", true, WINHTTP_ACCESS_TYPE_NO_PROXY), ("https://example.test/", false, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY)] {
             let (handles, _shared, _events) = open(&net, &request(url), loopback).unwrap();
-            assert_eq!(handles.access, access, "{url}");
+            assert_eq!(handles._session.access, access, "{url}");
             for (which, ms) in [
                 (WINHTTP_OPTION_RESOLVE_TIMEOUT, 7_000),
                 (WINHTTP_OPTION_CONNECT_TIMEOUT, 7_000),

@@ -338,6 +338,8 @@ pub fn retry_after(value: &str) -> Option<u64> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetError {
     Cancelled,
+    /// The address, the method or a header is written in a way that is not sent; nothing was tried.
+    NotSent,
     /// No connection (nothing listens there, the name is not known, the certificate is refused).
     NoConnection,
     TimedOut,
@@ -355,6 +357,7 @@ impl fmt::Display for NetError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(match self {
             NetError::Cancelled => "Cancelled",
+            NetError::NotSent => "TMOP did not send this request, as it does not accept how its address or a header is written",
             NetError::NoConnection => "No connection to the model's address",
             NetError::TimedOut => "The model did not answer in time",
             NetError::TooLarge => TOO_LARGE,
