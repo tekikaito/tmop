@@ -20,6 +20,9 @@ use serde_json::{json, Map, Value};
 
 pub struct OpenAiChat;
 
+/// The last one only with a body. The key is added by [`Endpoint`].
+const HEADERS: [(&str, &str); 3] = [("Accept", "application/json"), ("User-Agent", USER_AGENT), ("Content-Type", "application/json")];
+
 const START: &str = "<think>";
 const END: &str = "</think>";
 /// Fields of a message that hold a model's thinking.
@@ -29,7 +32,7 @@ const CALL_FIELDS: [&str; 4] = ["id", "type", "index", "function"];
 
 impl Adapter for OpenAiChat {
     fn models_request(&self, cfg: &Endpoint) -> Outgoing {
-        Outgoing { method: "GET", url: format!("{}/models", cfg.base()), headers: headers(cfg, false), body: Vec::new() }
+        cfg.request("GET", "models", &HEADERS[..2], Vec::new())
     }
 
     fn parse_models(&self, cfg: &Endpoint, status: u16, body: &[u8]) -> Result<Vec<String>, ProviderError> {
@@ -69,7 +72,7 @@ impl Adapter for OpenAiChat {
                 }
             }
         }
-        Outgoing { method: "POST", url: format!("{}/chat/completions", cfg.base()), headers: headers(cfg, true), body: Value::Object(body).to_string().into_bytes() }
+        cfg.request("POST", "chat/completions", &HEADERS, Value::Object(body).to_string().into_bytes())
     }
 
     fn parse_chat(&self, cfg: &Endpoint, turn: u32, status: u16, body: &[u8]) -> Result<ChatResponse, ProviderError> {
@@ -111,15 +114,6 @@ impl Adapter for OpenAiChat {
         let count = |name: &str| v.get("usage")?.get(name)?.as_u64();
         Ok(ChatResponse { content: cfg.scrub_answer(content), tool_calls, finish, usage: Usage { prompt: count("prompt_tokens"), completion: count("completion_tokens") }, thought, opaque })
     }
-}
-
-fn headers(cfg: &Endpoint, body: bool) -> Vec<(&'static str, HeaderValue)> {
-    let mut h = vec![("Accept", HeaderValue::Plain("application/json")), ("User-Agent", HeaderValue::Plain(USER_AGENT))];
-    if body {
-        h.push(("Content-Type", HeaderValue::Plain("application/json")));
-    }
-    h.extend(cfg.key().map(|k| ("Authorization", HeaderValue::Bearer(k.clone()))));
-    h
 }
 
 fn message(m: &Message) -> Value {

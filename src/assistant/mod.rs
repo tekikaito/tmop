@@ -3,9 +3,9 @@
 //! network is behind the trait [`provider::Transport`], and [`net`] is the only thing that sends. The key
 //! is kept by [`keystore`].
 //!
-//! Nothing here is reachable from the window or the command line yet, and nothing in TMOP calls [`net`].
-//! The measurement program `examples/assistant_eval`, which is no part of TMOP, does (rules 178 to 183 in
-//! TESTING.md).
+//! Nothing here is reachable from the window or the command line yet. The way in for a page is [`connect`].
+//! The measurement program `examples/assistant_eval`, which is no part of TMOP, has its own (rules 178 to 183
+//! in TESTING.md).
 //!
 //! - [`provider`]: the shapes every provider shares, the key ([`provider::Secret`]) and the traits.
 //! - [`openai`]: the first adapter, the chat interface that OpenAI, Ollama, LM Studio and
@@ -13,7 +13,8 @@
 //! - [`request`]: the request for one of the two tasks, from the results of [`crate::tools`].
 //! - [`answer`]: what of an answer may be shown.
 //! - [`amount`]: whether a text holds a number with a unit.
-//! - [`keystore`]: where the key is kept, with rules 170 to 177.
+//! - [`keystore`]: where the key is kept, with rules 170 to 177 and 187.
+//! - [`connect`]: from the settings, the key store and the network to one request.
 //! - [`net`]: the network, through WinHTTP or the program `curl`.
 //! - [`data`]: data as one line of JSON that no text in it can break out of.
 //! - [`address`]: which address of a model is taken, where it leads, and whether a key may go there.
@@ -24,9 +25,9 @@
 //! - **Rule 120, the key is never shown.** A [`provider::Secret`] prints as [`provider::MASK`] and
 //!   cannot be serialized. The preview has the mask in its place. In what a server says, each part of
 //!   the key is masked, and a text with the key in another spelling (letter case, URL or JSON escapes,
-//!   invisible characters) is replaced as a whole ([`provider::Endpoint::scrub`]). An address with a
-//!   name, a password or a query in it, and a key that does not fit into a header, are refused with a
-//!   fixed message.
+//!   invisible characters) is replaced as a whole ([`provider::Endpoint::scrub`]). A key that does not fit
+//!   into a header is refused with a fixed message, and so is an address with a name, a password or a query
+//!   in it (rule 162).
 //! - **Rule 121, what is previewed is what is sent.** A request is made once, as an
 //!   [`provider::Outgoing`]; the preview borrows its body, and [`provider::exchange`] sends that same
 //!   value.
@@ -103,8 +104,9 @@
 //!   nothing is added but `Host`, `Content-Length` and WinHTTP's `Connection`. The name of the program
 //!   ([`provider::USER_AGENT`]) is set by the adapter, so the preview shows it.
 //! - **Rule 141, one request, one server.** No redirect is followed, no sign-in answered, no cookie kept.
-//! - **Rule 142, a request to this PC uses no proxy** and starts no search for one. Any other way to write
-//!   an address of this PC (`127.1`, `0.0.0.0`, `localhost.`) is refused.
+//! - **Rule 142, a request to this PC or into your network uses no proxy** and starts no search for one. The
+//!   place of the checked address decides ([`provider::Outgoing::place`]). Only a request to the internet may
+//!   use the proxy of the system.
 //! - **Rule 143, the key is only in the request.** It is in no error, command line, environment or file.
 //! - **Rule 144, a cancel ends a request at any point**, and closes the connection.
 //! - **Rule 145, the total time always holds**, also when bytes keep coming. Until the connection stands
@@ -125,16 +127,32 @@
 //! - **Rule 152, no other program gets an end of a pipe to curl**, also none that TMOP starts at that moment.
 //! - **Rule 153, an answer without a status is not an answer** (HTTP/0.9).
 //!
+//! The parts together:
+//!
+//! - **Rule 185, a request exists only for a checked address.** [`provider::Endpoint`] is made from an
+//!   [`address::Address`] and nothing else, and not with a key where [`address::KeyRule`] refuses one. Only
+//!   an endpoint makes an [`provider::Outgoing`], with its own address, place and key, and nothing of it can
+//!   be changed.
+//! - **Rule 186, one way in.** [`connect::connect`] takes the settings, the key store and the network and gives
+//!   a connection to exactly the address of the settings, or the reason why there is none. From a store it has
+//!   the key of exactly that scheme, host and port. The key from the environment belongs to no address and
+//!   goes to the one in the settings, where a key may go at all. When others can read the key on the way, the
+//!   connection says so ([`connect::Connection::key_warning`]). Off, a refused address, a key that may not go there and an error of the key store all
+//!   mean that nothing is sent.
+//!
 //! The tool loop is not here yet. [`provider::Message`] and [`provider::ToolSpec`] have what it needs.
 
 pub mod address;
 pub mod amount;
 pub mod answer;
 pub mod config;
+pub mod connect;
 pub mod data;
 pub mod keystore;
 pub mod net;
 pub mod openai;
+#[cfg(unix)]
+mod program;
 pub mod provider;
 pub mod request;
 

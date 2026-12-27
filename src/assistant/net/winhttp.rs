@@ -2,7 +2,7 @@
 //! ended from outside, by closing its handle
 //! (<https://learn.microsoft.com/windows/win32/api/winhttp/nf-winhttp-winhttpclosehandle>).
 
-use super::{framing, take, NetTransport, Watch};
+use super::{direct, framing, take, NetTransport, Watch};
 use crate::assistant::provider::{retry_after, Incoming, NetError, Outgoing};
 use crate::engine::http::{crack, Handle};
 use crate::pro::winutil::wide;
@@ -65,9 +65,9 @@ unsafe extern "system" fn callback(_handle: *mut c_void, context: usize, status:
     let _ = unsafe { &*shared }.events.send(event);
 }
 
-/// Which proxy setting a request uses: for this PC none at all, so no proxy detection either.
-fn access_type(loopback: bool) -> WINHTTP_ACCESS_TYPE {
-    if loopback {
+/// Which proxy setting a request uses: a direct one none at all, so no proxy detection either.
+fn access_type(direct: bool) -> WINHTTP_ACCESS_TYPE {
+    if direct {
         WINHTTP_ACCESS_TYPE_NO_PROXY
     } else {
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
@@ -81,8 +81,8 @@ struct Session {
     access: WINHTTP_ACCESS_TYPE,
 }
 
-fn session(loopback: bool) -> Result<Session, NetError> {
-    let access = access_type(loopback);
+fn session(direct: bool) -> Result<Session, NetError> {
+    let access = access_type(direct);
     // SAFETY: no string is given; a null result is checked.
     let handle = unsafe { WinHttpOpen(PCWSTR::null(), access, PCWSTR::null(), PCWSTR::null(), WINHTTP_FLAG_ASYNC) };
     if handle.is_null() {
@@ -136,11 +136,11 @@ struct Handles {
 }
 
 /// Makes the request ready to be sent, with the callback in place.
-fn open(net: &NetTransport, r: &Outgoing, loopback: bool) -> Result<(Handles, Arc<Shared>, Receiver<Event>), NetError> {
+fn open(net: &NetTransport, r: &Outgoing) -> Result<(Handles, Arc<Shared>, Receiver<Event>), NetError> {
     let failed = |_| NetError::NoConnection;
     let handle = |h: *mut c_void| if h.is_null() { Err(NetError::NoConnection) } else { Ok(Handle(h)) };
-    let (host, port, path, secure) = crack(&r.url).map_err(|_| NetError::NoConnection)?;
-    let (host, path, verb) = (wide(&host), wide(&path), wide(r.method));
+    let (host, port, path, secure) = crack(r.url()).map_err(|_| NetError::NoConnection)?;
+    let (host, path, verb) = (wide(&host), wide(&path), wide(r.method()));
     // As written: WinHTTP would else escape characters in the address.
     let mut flags = WINHTTP_FLAG_ESCAPE_DISABLE | WINHTTP_FLAG_ESCAPE_DISABLE_QUERY;
     if secure {
@@ -151,7 +151,7 @@ fn open(net: &NetTransport, r: &Outgoing, loopback: bool) -> Result<(Handles, Ar
     let (connect_ms, total_ms) = (millis(net.connect), millis(net.total));
     let off = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_COOKIES;
 
-    let session = session(loopback)?;
+    let session = session(direct(r))?;
     // SAFETY: every string is NUL-terminated and alive for its call; null results are checked.
     unsafe {
         WinHttpSetTimeouts(session.handle.0, connect_ms, connect_ms, total_ms, total_ms).map_err(failed)?;
@@ -167,13 +167,13 @@ fn open(net: &NetTransport, r: &Outgoing, loopback: bool) -> Result<(Handles, Ar
                 WinHttpSetOption(Some(request.0), WINHTTP_OPTION_SECURITY_FLAGS, Some(&SECURITY_FLAG_IGNORE_UNKNOWN_CA.to_ne_bytes())).map_err(failed)?;
             }
         }
-        for (name, value) in &r.headers {
+        for (name, value) in r.headers() {
             let line = wide(&format!("{name}: {}", value.expose()));
             WinHttpAddRequestHeaders(request.0, &line[..line.len() - 1], WINHTTP_ADDREQ_FLAG_ADD).map_err(failed)?;
         }
 
         let (events, receiver) = channel();
-        let shared = Arc::new(Shared { events, body: r.body.clone(), buffer: UnsafeCell::new(vec![0; CHUNK]) });
+        let shared = Arc::new(Shared { events, body: r.body().to_vec(), buffer: UnsafeCell::new(vec![0; CHUNK]) });
         let notify = WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS;
         // The callback first: until the context is set it is called with none and does nothing. Once
         // the context is set, closing the handle always brings the call that gives the reference back.
@@ -190,9 +190,9 @@ fn open(net: &NetTransport, r: &Outgoing, loopback: bool) -> Result<(Handles, Ar
     }
 }
 
-pub(super) fn send(net: &NetTransport, r: &Outgoing, loopback: bool, watch: &Watch) -> Result<Incoming, NetError> {
-    let length = u32::try_from(r.body.len()).map_err(|_| NetError::NoConnection)?;
-    let (handles, shared, events) = open(net, r, loopback)?;
+pub(super) fn send(net: &NetTransport, r: &Outgoing, watch: &Watch) -> Result<Incoming, NetError> {
+    let length = u32::try_from(r.body().len()).map_err(|_| NetError::NoConnection)?;
+    let (handles, shared, events) = open(net, r)?;
     let request = handles.request.0;
 
     // Until the connection stands its own limit holds as well.
@@ -271,11 +271,13 @@ fn headers(request: *mut c_void, which: u32) -> Result<Vec<String>, NetError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assistant::address::Place;
     use crate::assistant::provider::{HeaderValue, Secret};
+    use Place::*;
     use crate::mcp::Cancel;
 
-    fn request(url: &str) -> Outgoing {
-        Outgoing { method: "POST", url: url.into(), headers: vec![("Authorization", HeaderValue::Bearer(Secret::new("made-up")))], body: vec![1; 1000] }
+    fn request(url: &str, place: Place) -> Outgoing {
+        Outgoing::unchecked("POST", url.into(), place, vec![("Authorization", HeaderValue::Bearer(Secret::new("made-up")))], vec![1; 1000])
     }
 
     fn option<T: Copy>(handle: &Handle, which: u32, mut value: T) -> T {
@@ -289,8 +291,16 @@ mod tests {
     #[test]
     fn the_handles_have_the_settings() {
         let net = NetTransport { connect: Duration::from_secs(7), ..NetTransport::new(Duration::from_secs(600)) };
-        for (url, loopback, access) in [("http://127.0.0.1:9/", true, WINHTTP_ACCESS_TYPE_NO_PROXY), ("https://example.test/", false, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY)] {
-            let (handles, _shared, _events) = open(&net, &request(url), loopback).unwrap();
+        for (url, place, access) in [
+            ("http://127.0.0.1:9/", ThisPc, WINHTTP_ACCESS_TYPE_NO_PROXY),
+            ("http://192.168.1.20:9/", YourNetwork, WINHTTP_ACCESS_TYPE_NO_PROXY),
+            ("https://[fd00::1]/", YourNetwork, WINHTTP_ACCESS_TYPE_NO_PROXY),
+            ("https://example.test/", Internet, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY),
+            // The place decides, not the host.
+            ("https://example.test/", YourNetwork, WINHTTP_ACCESS_TYPE_NO_PROXY),
+            ("http://127.0.0.1:9/", Internet, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY),
+        ] {
+            let (handles, _shared, _events) = open(&net, &request(url, place)).unwrap();
             assert_eq!(handles._session.access, access, "{url}");
             for (which, ms) in [
                 (WINHTTP_OPTION_RESOLVE_TIMEOUT, 7_000),
@@ -329,10 +339,10 @@ mod tests {
     #[test]
     fn nothing_is_kept_after_a_request() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let r = request(&format!("http://{}/", listener.local_addr().unwrap()));
+        let r = request(&format!("http://{}/", listener.local_addr().unwrap()), ThisPc);
         let net = NetTransport::new(Duration::from_secs(60));
         for sent in [false, true] {
-            let (handles, shared, events) = open(&net, &r, true).unwrap();
+            let (handles, shared, events) = open(&net, &r).unwrap();
             if sent {
                 // SAFETY: as in `send`.
                 unsafe { WinHttpSendRequest(handles.request.0, None, Some(shared.body.as_ptr().cast()), 1000, 1000, Arc::as_ptr(&shared) as usize) }.unwrap();

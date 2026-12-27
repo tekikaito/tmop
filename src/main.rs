@@ -217,6 +217,10 @@ fn engine_relay_stop() -> i32 {
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
+    // First of all (rule 187): the programs TMOP starts must not inherit the assistant's key. There is no other
+    // thread yet, so nobody reads the environment while it changes.
+    tmop::assistant::keystore::take_environment(!tmop::cli::is_command(&args));
+
     // Before anything touches the display, the settings or the single-instance hand-off (#106).
     match tmop::cli::parse(&args) {
         tmop::cli::Cli::Run => {}

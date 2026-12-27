@@ -76,6 +76,15 @@ impl UpdateUi {
         *progress.lock().unwrap_or_else(|e| e.into_inner()) = (0, 0);
         self.install.start(move || install(&release, progress));
     }
+
+    /// Once after an install has succeeded: the start of the new version. A failed one stays in the dialog,
+    /// which shows the error.
+    fn next_version(&mut self) -> Option<std::process::Command> {
+        if !self.install.poll() {
+            return None;
+        }
+        self.install.ok().map(|exe| new_version(exe))
+    }
 }
 
 #[cfg(windows)]
@@ -154,6 +163,17 @@ fn mb(bytes: u64) -> String {
     format!("{:.1}", bytes as f64 / (1024.0 * 1024.0))
 }
 
+/// The start of the updated TMOP, which takes the place of this one.
+fn new_version(exe: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new(exe);
+    // The variable, not `--replacing`: a newer version from before tray mode would reject the option and
+    // not start (see `tray::REPLACING_ENV`).
+    command.env(crate::tray::REPLACING_ENV, "1");
+    // This TMOP has taken it out of its environment, so the new one would not find it there.
+    crate::assistant::keystore::hand_on(&mut command);
+    command
+}
+
 impl App {
     /// Per-frame work: finished checks and installs.
     pub fn updates_poll(&mut self, ctx: &egui::Context) {
@@ -179,13 +199,9 @@ impl App {
                 None => {}
             }
         }
-        // A failed install stays in the dialog, which shows the error.
-        let installed = if u.install.poll() { u.install.ok().cloned() } else { None };
-        if let Some(exe) = installed {
+        if let Some(mut next) = u.next_version() {
             self.save_settings();
-            // The variable, not `--replacing`: a newer version from before tray mode would
-            // reject the option and not start (see `tray::REPLACING_ENV`).
-            match std::process::Command::new(&exe).env(crate::tray::REPLACING_ENV, "1").spawn() {
+            match next.spawn() {
                 Ok(_) => self.quit(ctx),
                 Err(e) => {
                     self.updates.offer = None;
@@ -275,6 +291,65 @@ mod tests {
     fn megabytes_have_one_decimal() {
         assert_eq!(mb(0), "0.0");
         assert_eq!(mb(15 * 1024 * 1024 + 512 * 1024), "15.5");
+    }
+
+    const START: &str = "TMOP_TEST_UPDATE_CHILD";
+
+    /// Runs in the child process of the test below, since the environment belongs to the whole process.
+    #[test]
+    fn child_starts_the_new_version() {
+        if std::env::var_os(START).is_none() {
+            return;
+        }
+        use crate::assistant::keystore::{take_environment, ENV_KEY};
+        let has = |c: &std::process::Command, name: &str| c.get_envs().find(|(n, _)| *n == name).and_then(|(_, v)| v?.to_str().map(str::to_string));
+        let exe = std::path::Path::new("made-up");
+        assert_eq!(has(&new_version(exe), ENV_KEY), None, "nothing was taken yet");
+        take_environment(true);
+        let c = new_version(exe);
+        assert_eq!((c.get_program(), has(&c, crate::tray::REPLACING_ENV).as_deref()), (exe.as_os_str(), Some("1")));
+        assert_eq!(has(&c, ENV_KEY).as_deref(), Some("made-up-key"));
+
+        // What a finished install leads to, which is all that `updates_poll` can start.
+        let finished = |result: Result<PathBuf, String>| {
+            let mut u = UpdateUi::default();
+            assert!(u.next_version().is_none(), "nothing was installed");
+            let (tell, told) = std::sync::mpsc::channel::<()>();
+            u.install.start(move || {
+                let _ = told.recv();
+                result
+            });
+            assert!(u.next_version().is_none(), "it still runs");
+            drop(tell);
+            let end = Instant::now() + Duration::from_secs(60);
+            let next = loop {
+                let next = u.next_version();
+                if !u.install.is_loading() {
+                    break next;
+                }
+                assert!(Instant::now() < end, "the install does not end");
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            assert!(u.next_version().is_none(), "it starts once");
+            next
+        };
+        let next = finished(Ok("made-up-new".into())).unwrap();
+        assert_eq!((next.get_program(), has(&next, ENV_KEY).as_deref()), (std::ffi::OsStr::new("made-up-new"), Some("made-up-key")));
+        assert_eq!(has(&next, crate::tray::REPLACING_ENV).as_deref(), Some("1"));
+        assert!(finished(Err("made up".into())).is_none());
+    }
+
+    /// Rule 187: the updated TMOP gets the key this one was started with.
+    #[test]
+    fn the_new_version_gets_the_key_from_the_environment() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["ui::updates::tests::child_starts_the_new_version", "--exact", "--test-threads=1"])
+            .env(START, "1")
+            .env(crate::assistant::keystore::ENV_KEY, "made-up-key")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
     }
 
     #[test]

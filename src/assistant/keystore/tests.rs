@@ -8,11 +8,16 @@ const KEY: &str = "sk-Zq7Kx9Wv3Jp5Rn8Td2Hm6";
 const OTHER: &str = "sk-Bc4Fg1Ls0Yt7Uk5Xe9Qa";
 
 fn id(host: &str) -> KeyId {
-    KeyId::new(host, 443).unwrap()
+    KeyId::new(true, host, 443).unwrap()
 }
 
 fn key() -> Secret {
     Secret::new(KEY)
+}
+
+/// The store with this in the environment variable, and this one of the system.
+fn opened(variable: Option<OsString>, system: Option<Box<dyn KeyStore>>) -> Box<dyn KeyStore> {
+    open_with(from_environment(variable), system)
 }
 
 fn value(found: Result<Option<Secret>, KeyError>) -> Option<String> {
@@ -43,8 +48,42 @@ fn an_id_is_the_host_and_the_port() {
         ("xn--bcher-kva.example", 443, "xn--bcher-kva.example:443"),
         ("1password.example", 443, "1password.example:443"),
     ] {
-        assert_eq!(KeyId::new(host, port).unwrap().as_str(), want);
+        assert_eq!(KeyId::new(true, host, port).unwrap().as_str(), format!("https://{want}"));
+        assert_eq!(KeyId::new(false, host, port).unwrap().as_str(), format!("http://{want}"));
     }
+}
+
+/// Rule 171: every way to write one address has one id, and the path does not count.
+#[test]
+fn an_address_has_one_id() {
+    let of = |text: &str| KeyId::for_address(&Address::parse(text).unwrap()).unwrap();
+    for (want, texts) in [
+        ("http://localhost:11434", &["http://localhost:11434", "http://LOCALHOST:11434/v1/", " HTTP://localhost:11434/other/path "][..]),
+        ("http://localhost:80", &["http://localhost", "http://localhost:80/v1"]),
+        ("https://api.example.com:443", &["https://API.example.com/v1", "https://api.example.com:443"]),
+        ("https://api.example.com:80", &["https://api.example.com:80"]),
+        ("http://127.0.0.1:1234", &["http://127.0.0.1:1234/v1"]),
+        ("http://[::1]:80", &["http://[::1]", "http://[0:0:0:0:0:0:0:1]:80/v1"]),
+        ("https://[fd00::a]:8443", &["https://[FD00::0:A]:8443/"]),
+    ] {
+        for text in texts {
+            assert_eq!(of(text).as_str(), want, "{text}");
+        }
+    }
+    // One computer, but another way to it, another port or another name.
+    let different = ["http://nas.example:8443", "https://nas.example:8443", "https://nas.example:8444", "https://nas.example", "http://nas.example", "http://nas.example:443", "https://nas.example:80", "https://nas2.example:8443", "http://localhost:8443", "http://127.0.0.1:8443", "http://[::1]:8443"];
+    let ids: std::collections::HashSet<KeyId> = different.iter().map(|t| of(t)).collect();
+    assert_eq!(ids.len(), different.len());
+}
+
+/// Rule 171: what was stored for https is not there for the same host and port over plain http.
+#[test]
+fn a_key_for_https_is_not_offered_over_plain_http() {
+    let store = MemoryStore::new();
+    let of = |text: &str| KeyId::for_address(&Address::parse(text).unwrap()).unwrap();
+    store.set(&of("https://192.168.1.20:8443/v1"), &key()).unwrap();
+    assert_eq!(value(store.get(&of("http://192.168.1.20:8443/v1"))), None);
+    assert_eq!(value(store.get(&of("https://192.168.1.20:8443"))).as_deref(), Some(KEY));
 }
 
 #[test]
@@ -98,13 +137,13 @@ fn a_host_that_is_not_written_exactly_right_is_refused() {
         &longer,
     ];
     for host in hostile {
-        assert_eq!(KeyId::new(host, 443), Err(KeyError::BadAddress), "{host:?}");
+        assert_eq!(KeyId::new(true, host, 443), Err(KeyError::BadAddress), "{host:?}");
     }
-    assert_eq!(KeyId::new("a", 0), Err(KeyError::BadAddress));
+    assert_eq!(KeyId::new(true, "a", 0), Err(KeyError::BadAddress));
     // The longest that fits.
     let most = [&"a".repeat(63), &"b".repeat(63), &"c".repeat(63), &"d".repeat(61)].map(String::as_str).join(".");
-    assert_eq!(KeyId::new(&most, 65535).unwrap().as_str().len(), MAX_ID);
-    assert!(KeyId::new(&format!("{most}d"), 1).is_err());
+    assert_eq!(KeyId::new(true, &most, 65535).unwrap().as_str().len(), MAX_ID);
+    assert!(KeyId::new(true, &format!("{most}d"), 1).is_err());
 }
 
 #[test]
@@ -112,7 +151,7 @@ fn a_key_belongs_to_one_host_and_one_port() {
     let store = MemoryStore::new();
     store.set(&id("a.example"), &key()).unwrap();
     assert_eq!(value(store.get(&id("a.example"))).as_deref(), Some(KEY));
-    for other in [id("b.example"), KeyId::new("a.example", 8443).unwrap(), id("a.example.com")] {
+    for other in [id("b.example"), KeyId::new(true, "a.example", 8443).unwrap(), id("a.example.com")] {
         assert_eq!(value(store.get(&other)), None);
     }
 }
@@ -163,13 +202,13 @@ fn system_with(fails: Option<KeyError>) -> (Arc<MemoryStore>, Option<Box<dyn Key
 #[test]
 fn a_system_store_that_works_is_used() {
     let (inside, system) = system_with(None);
-    let store = open_with(None, system);
+    let store = opened(None, system);
     assert_eq!(store.kind(), StoreKind::System);
     store.set(&id("a"), &key()).unwrap();
     assert_eq!(value(inside.get(&id("a"))).as_deref(), Some(KEY));
     // Set but empty is not set.
     for empty in ["", " ", "\n"] {
-        assert_eq!(open_with(Some(empty.into()), system_with(None).1).kind(), StoreKind::System);
+        assert_eq!(opened(Some(empty.into()), system_with(None).1).kind(), StoreKind::System);
     }
 }
 
@@ -197,7 +236,7 @@ fn a_store_that_fails_at_the_start_stays_the_store() {
     for first in [KeyError::TimedOut, KeyError::Failed(5), KeyError::Refused] {
         let inside = Arc::new(MemoryStore::new());
         inside.set(&id("a"), &key()).unwrap();
-        let store = open_with(None, Some(Box::new(SlowOnce(inside.clone(), Mutex::new(Some(first))))));
+        let store = opened(None, Some(Box::new(SlowOnce(inside.clone(), Mutex::new(Some(first))))));
         assert_eq!(store.kind(), StoreKind::System);
         assert_eq!(value(store.get(&id("a"))).as_deref(), Some(KEY));
         store.set(&id("a"), &Secret::new(OTHER)).unwrap();
@@ -206,14 +245,14 @@ fn a_store_that_fails_at_the_start_stays_the_store() {
         assert_eq!(value(inside.get(&id("a"))), None);
     }
     // One that goes on failing says so.
-    let store = open_with(None, system_with(Some(KeyError::TimedOut)).1);
+    let store = opened(None, system_with(Some(KeyError::TimedOut)).1);
     assert_eq!((store.kind(), store.get(&id("a")), store.remove(&id("a"))), (StoreKind::System, Err(KeyError::TimedOut), Err(KeyError::TimedOut)));
 }
 
 #[test]
 fn without_a_system_store_the_key_is_kept_in_memory() {
     for system in [None, system_with(Some(KeyError::NoStore)).1] {
-        let store = open_with(None, system);
+        let store = opened(None, system);
         assert_eq!(store.kind(), StoreKind::UntilClosed);
         store.set(&id("a"), &key()).unwrap();
         assert_eq!(value(store.get(&id("a"))).as_deref(), Some(KEY));
@@ -227,7 +266,7 @@ fn without_a_system_store_the_key_is_kept_in_memory() {
 fn a_key_in_the_environment_wins_and_is_not_copied_or_changed() {
     let (inside, system) = system_with(None);
     inside.set(&id("a"), &Secret::new(OTHER)).unwrap();
-    let store = open_with(Some(format!("{KEY}\n").into()), system);
+    let store = opened(Some(format!("{KEY}\n").into()), system);
     assert_eq!(store.kind(), StoreKind::Environment);
     assert_eq!(value(store.get(&id("a"))).as_deref(), Some(KEY));
     assert_eq!(store.set(&id("a"), &Secret::new(OTHER)), Err(KeyError::FromEnvironment));
@@ -240,7 +279,7 @@ fn a_key_in_the_environment_wins_and_is_not_copied_or_changed() {
 fn a_bad_key_in_the_environment_is_an_error_not_a_reason_for_another_key() {
     let (inside, system) = system_with(None);
     inside.set(&id("a"), &key()).unwrap();
-    let store = open_with(Some("two words".into()), system);
+    let store = opened(Some("two words".into()), system);
     assert_eq!((store.kind(), store.get(&id("a"))), (StoreKind::Environment, Err(KeyError::BadKey)));
     #[cfg(windows)]
     let odd = std::os::windows::ffi::OsStringExt::from_wide(&[0x61, 0xD800]);
@@ -315,16 +354,29 @@ fn every_entry_is_removed_and_one_is_added() {
     for entries in [0, 1, 2, 5] {
         let left = Cell::new(entries);
         let delete = || if left.get() == 0 { NOT_FOUND } else { left.set(left.get() - 1); 0 };
-        assert_eq!(raw::delete_all(delete), Ok(entries > 0));
+        let mut gone = false;
+        assert_eq!((raw::delete_all(delete, &mut gone), gone), (Ok(()), entries > 0));
         assert_eq!(left.get(), 0);
         left.set(entries);
         let add = || if left.get() == 0 { left.set(1); 0 } else { raw::DUPLICATE_ITEM };
         assert_eq!(raw::replace(delete, add), Ok(()));
         assert_eq!(left.get(), 1);
     }
+    // An earlier round removed the old one, somebody else added another, and that one cannot be removed.
+    let duplicate = |deletes: &[i32]| {
+        let mut deletes = deletes.iter().copied();
+        let end = raw::replace(|| deletes.next().expect("a delete too many"), || raw::DUPLICATE_ITEM);
+        assert_eq!(deletes.next(), None);
+        end
+    };
+    assert_eq!(duplicate(&[0, NOT_FOUND, -25308]), Err(KeyError::OldKeyGone));
+    assert_eq!(duplicate(&[NOT_FOUND, -25308]), Err(KeyError::Refused), "there was none before");
     // One is removed, the next one is refused.
-    let answers = Cell::new(1);
-    assert_eq!(raw::delete_all(|| if answers.replace(0) == 1 { 0 } else { -25308 }), Err(KeyError::Refused));
+    let (answers, mut gone) = (Cell::new(1), false);
+    let one = || if answers.replace(0) == 1 { 0 } else { -25308 };
+    assert_eq!((raw::delete_all(one, &mut gone), gone), (Err(KeyError::Refused), true));
+    answers.set(1);
+    assert_eq!(raw::replace(one, || panic!("added")), Err(KeyError::OldKeyGone));
     // When removing fails nothing is added.
     assert_eq!(raw::replace(|| -128, || panic!("added")), Err(KeyError::Refused));
     assert_eq!(raw::replace(|| NOT_FOUND, || -25307), Err(KeyError::NoStore));
@@ -336,7 +388,7 @@ fn every_entry_is_removed_and_one_is_added() {
     }
     assert_eq!(raw::replace(|| NOT_FOUND, || NOT_FOUND), Err(KeyError::Failed(NOT_FOUND)));
     // Neither goes on for ever.
-    assert_eq!(raw::delete_all(|| 0), Err(KeyError::Failed(0)));
+    assert_eq!(raw::delete_all(|| 0, &mut false), Err(KeyError::Failed(0)));
     assert_eq!(raw::replace(|| NOT_FOUND, || raw::DUPLICATE_ITEM), Err(KeyError::Failed(raw::DUPLICATE_ITEM)));
 }
 
@@ -416,8 +468,8 @@ fn no_type_and_no_error_shows_the_key() {
         shown += &format!("{k} {k:?} ");
     }
     // A key that is refused, typed as an address, or in the environment.
-    shown += &format!("{:?} {:?}", memory.set(&id("a"), &Secret::new(format!("{KEY} {KEY}"))), KeyId::new(KEY, 443));
-    let environment = open_with(Some(KEY.into()), None);
+    shown += &format!("{:?} {:?}", memory.set(&id("a"), &Secret::new(format!("{KEY} {KEY}"))), KeyId::new(true, KEY, 443));
+    let environment = opened(Some(KEY.into()), None);
     shown += &format!("{:?} {:?} {:?}", environment.get(&id("a")), environment.set(&id("a"), &key()), environment.remove(&id("a")));
     shown += &format!("{:?}", from_environment(Some(format!("{KEY} {KEY}").into())));
     assert!(shown.contains("(hidden)") && shown.contains("Refused"));
@@ -436,7 +488,7 @@ fn each_error_and_each_place_has_its_words() {
         (KeyError::Unreadable, "What the key store has for this address is not a key"),
         (KeyError::TimedOut, "The key store did not answer in time"),
         (KeyError::Unconfirmed, "It is not known whether the key store made the change"),
-        (KeyError::OldKeyGone, "The new key could not be stored, and the earlier one is already removed"),
+        (KeyError::OldKeyGone, "The new key could not be stored, and an earlier one is already removed"),
         (KeyError::Failed(-7), "The key store reported an error (code -7)"),
     ];
     for (e, words) in errors {
@@ -457,7 +509,7 @@ fn child_uses_every_call() {
     if std::env::var_os(CHILD).is_none() {
         return;
     }
-    let mut stores = vec![open_with(None, None), open_with(None, system_with(None).1), open_with(Some(KEY.into()), None), open_with(Some(format!("{KEY} {KEY}").into()), None)];
+    let mut stores = vec![opened(None, None), opened(None, system_with(None).1), opened(Some(KEY.into()), None), opened(Some(format!("{KEY} {KEY}").into()), None)];
     stores.extend(ERRORS.map(|e| Box::new(MemoryStore::fake(StoreKind::System, Some(e))) as Box<dyn KeyStore>));
     #[cfg(unix)]
     let fake = secret_tool::Fake::new();
@@ -479,6 +531,87 @@ fn no_call_prints_the_key() {
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success() && text.contains("1 passed"), "the child failed");
     no_key_in(&text);
+}
+
+// Rule 187.
+
+/// The names in the environment that a program started now gets.
+fn inherited(command: &mut std::process::Command) -> String {
+    let out = if cfg!(windows) { command.args(["/d", "/c", "set"]) } else { command }.output().unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn shows_the_environment() -> std::process::Command {
+    std::process::Command::new(if cfg!(windows) { "cmd" } else { "/usr/bin/env" })
+}
+
+const START: &str = "TMOP_TEST_START_CHILD";
+
+/// Runs in the child process of the test below, which stands for a TMOP that starts.
+#[test]
+fn child_starts_with_the_variable() {
+    let Ok(how) = std::env::var(START) else { return };
+    let given = std::env::var_os(ENV_KEY).expect("the parent set it");
+    // Without the call a program does get it, so the checks below mean something.
+    assert!(inherited(&mut shows_the_environment()).contains(ENV_KEY));
+    take_environment(how != "command");
+    assert_eq!(std::env::var_os(ENV_KEY), None);
+    let line = |text: String| text.lines().find(|l| l.starts_with(ENV_KEY)).map(str::to_string);
+    assert_eq!(line(inherited(&mut shows_the_environment())), None, "a child sees it");
+
+    let mut next = shows_the_environment();
+    hand_on(&mut next);
+    let handed = line(inherited(&mut next));
+    let kept = match how.as_str() {
+        "key" => {
+            assert_eq!(handed, Some(format!("{ENV_KEY}={}", given.to_str().unwrap())));
+            let store = open();
+            assert_eq!((store.kind(), value(store.get(&id("a"))).as_deref()), (StoreKind::Environment, given.to_str()));
+            Some(Ok(key()))
+        }
+        // The new TMOP must say so too, and not use a key it finds in a store.
+        "bad" => {
+            let text = handed.unwrap().split_once('=').unwrap().1.to_string();
+            assert_eq!(from_environment(Some(text.into())), Some(Err(KeyError::BadKey)));
+            assert_eq!((open().kind(), open().get(&id("a"))), (StoreKind::Environment, Err(KeyError::BadKey)));
+            Some(Err(KeyError::BadKey))
+        }
+        "empty" | "command" => {
+            assert_eq!(handed, None);
+            None
+        }
+        other => panic!("{other}"),
+    };
+    // Only that one command got it, and a second call finds nothing and changes nothing.
+    take_environment(true);
+    assert_eq!(line(inherited(&mut shows_the_environment())), None);
+    assert_eq!(GIVEN.get().cloned(), kept);
+}
+
+/// The environment belongs to the whole process, so each case has one of its own.
+#[test]
+fn the_variable_is_taken_out_of_the_environment_and_handed_on_only_to_the_next_tmop() {
+    for (how, variable) in [("key", KEY), ("bad", "two words"), ("empty", " "), ("command", KEY)] {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["assistant::keystore::tests::child_starts_with_the_variable", "--exact", "--nocapture", "--test-threads=1"])
+            .env(START, how)
+            .env(ENV_KEY, variable)
+            .output()
+            .unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && text.contains("1 passed"), "{how}: {text}");
+        no_key_in(&text);
+    }
+}
+
+/// Reads the code, as only that shows that nothing which could start a thread or a program comes before the
+/// call. That the built program does it is seen from outside in `tests/mcp.rs`, on Windows.
+#[test]
+fn main_takes_the_variable_first() {
+    let main = include_str!("../../main.rs").split("\nfn main()").nth(1).unwrap();
+    let code: Vec<&str> = main.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).take(3).collect();
+    assert_eq!(code, ["-> eframe::Result<()> {", "let args: Vec<String> = std::env::args().skip(1).collect();", "tmop::assistant::keystore::take_environment(!tmop::cli::is_command(&args));"]);
 }
 
 /// TMOP has one log ([`crate::startup::append_log`]), and a panic goes there too. The code of this module
@@ -544,9 +677,8 @@ fn a_key_is_overwritten_when_it_goes() {
 
 #[cfg(unix)]
 mod secret_tool {
-    use super::super::linux::{arguments, find, read_all, Store};
+    use super::super::linux::{arguments, read_all, Store};
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     /// Behaves as the source of `secret-tool` says (see `linux.rs`). Its folder has the entry in `item`
@@ -620,7 +752,7 @@ esac
 
         no_key_in(&fake.text("arguments"));
         no_key_in(&fake.text("environment"));
-        assert!(fake.text("arguments").contains("store --label=TMOP assistant (a.example:443) application tmop-assistant address a.example:443\n"));
+        assert!(fake.text("arguments").contains("store --label=TMOP assistant (https://a.example:443) application tmop-assistant address https://a.example:443\n"));
         assert!(fake.text("environment").lines().any(|l| l == "LC_ALL=C"));
     }
 
@@ -647,7 +779,7 @@ esac
             assert_eq!(store.get(&id("a")), Err(KeyError::NoStore));
             assert_eq!(store.set(&id("a"), &key()), Err(KeyError::NoStore));
             assert_eq!(store.remove(&id("a")), Err(KeyError::NoStore));
-            assert_eq!(open_with(None, Some(Box::new(store))).kind(), StoreKind::UntilClosed);
+            assert_eq!(opened(None, Some(Box::new(store))).kind(), StoreKind::UntilClosed);
         }
     }
 
@@ -661,7 +793,7 @@ esac
         assert_eq!(store.get(&id("a")), Err(KeyError::TimedOut));
         assert_eq!(store.remove(&id("a")), Err(KeyError::TimedOut), "nothing was removed yet");
         assert_eq!(store.set(&id("a"), &key()), Err(KeyError::Unconfirmed));
-        let opened = open_with(None, Some(Box::new(store)));
+        let opened = opened(None, Some(Box::new(store)));
         assert_eq!((opened.kind(), opened.get(&id("a"))), (StoreKind::System, Err(KeyError::TimedOut)));
     }
 
@@ -752,29 +884,6 @@ esac
         }
         assert!(arguments("lookup", &id("a")).iter().all(|a| !a.starts_with('-')));
     }
-
-    #[test]
-    fn only_a_program_in_a_whole_path_is_found() {
-        let dir = testenv::TempDir::new("keystore-path");
-        for name in ["plain", "folder", "good"] {
-            std::fs::create_dir(dir.join(name)).unwrap();
-        }
-        std::fs::write(dir.join("plain/secret-tool"), "").unwrap();
-        std::fs::set_permissions(dir.join("plain/secret-tool"), std::fs::Permissions::from_mode(0o644)).unwrap();
-        std::fs::create_dir(dir.join("folder/secret-tool")).unwrap();
-        std::fs::write(dir.join("good/secret-tool"), "").unwrap();
-        std::fs::set_permissions(dir.join("good/secret-tool"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = std::env::join_paths(["".into(), ".".into(), "bin".into(), dir.join("plain"), dir.join("folder"), dir.join("good")]).unwrap();
-        assert_eq!(find(&path), Some(dir.join("good/secret-tool")));
-
-        // The same program by a relative path, from the current folder up to the root and down again.
-        let up: PathBuf = std::env::current_dir().unwrap().components().skip(1).map(|_| "..").collect();
-        let relative = up.join(dir.join("good").strip_prefix("/").unwrap());
-        assert!(relative.join("secret-tool").exists());
-        assert_eq!(find(relative.as_os_str()), None);
-    }
-
-    use std::path::PathBuf;
 }
 
 // Rule 177: the real store of this system, only when it is allowed.
@@ -797,13 +906,13 @@ fn the_real_store_keeps_and_forgets_a_key() {
     #[cfg(target_os = "macos")]
     macos::never_ask();
     let random = std::collections::hash_map::RandomState::new().build_hasher().finish();
-    let id = KeyId::new(&format!("tmop-test-{random:016x}.invalid"), 1).unwrap();
+    let id = KeyId::new(true, &format!("tmop-test-{random:016x}.invalid"), 1).unwrap();
     let store = system().expect("this system has code for a store");
     match store.get(&id) {
         Ok(found) => assert!(found.is_none(), "a new id has a key"),
         Err(e) => {
             // What a person gets here instead.
-            let instead = open_with(None, system());
+            let instead = opened(None, system());
             assert_eq!(instead.kind(), decide(false, Err(e)));
             if e == KeyError::NoStore {
                 assert_eq!(instead.kind(), StoreKind::UntilClosed);
@@ -813,7 +922,7 @@ fn the_real_store_keeps_and_forgets_a_key() {
             return testenv::skipped(testenv::KEYSTORE, &format!("the system store is not there or does not answer: {e:?}"));
         }
     }
-    assert_eq!(open_with(None, system()).kind(), StoreKind::System);
+    assert_eq!(opened(None, system()).kind(), StoreKind::System);
 
     let entry = Entry(store, id);
     let (store, id) = (&entry.0, &entry.1);
@@ -826,7 +935,7 @@ fn the_real_store_keeps_and_forgets_a_key() {
         store.set(id, &Secret::new(next)).unwrap();
         assert!(value(store.get(id)).as_deref() == Some(next), "another key of {} bytes came back", next.len());
     }
-    let near = KeyId::new(id.as_str().strip_suffix(":1").unwrap(), 2).unwrap();
+    let near = KeyId::new(true, id.as_str().strip_prefix("https://").and_then(|h| h.strip_suffix(":1")).unwrap(), 2).unwrap();
     assert_eq!(value(store.get(&near)), None, "the port counts");
     store.remove(id).unwrap();
     assert_eq!(value(store.get(id)), None);

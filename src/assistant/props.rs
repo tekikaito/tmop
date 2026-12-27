@@ -87,8 +87,8 @@ proptest! {
             prop_assert!(privacy != Privacy::Numbers || !doc.to_string().contains("Zyxq"));
             prop_assert_eq!(sent + trimmed.left_out, trimmed.of);
             let out = OpenAiChat.chat_request(&cfg, &req);
-            prop_assert_eq!(out.preview().body, &out.body[..]);
-            let body: Value = serde_json::from_slice(&out.body).unwrap();
+            prop_assert_eq!(out.preview().body, out.body());
+            let body: Value = serde_json::from_slice(out.body()).unwrap();
             let contents: Vec<&str> = body["messages"].as_array().unwrap().iter().map(|m| m["content"].as_str().unwrap()).collect();
             prop_assert!(contents.iter().map(|c| c.chars().count()).sum::<usize>() <= max_chars);
             prop_assert!(!contents[1].contains("<|") && !contents[1].contains("[INST]"));
