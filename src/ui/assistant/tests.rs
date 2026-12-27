@@ -428,8 +428,10 @@ fn closing_ends_a_test() {
     let mut dirty = false;
     p.u.address = "http://localhost:1/v1".into();
     p.u.end(&mut p.a, Duration::from_secs(60), &mut dirty);
-    // Its thread has told its end, or is waited for in vain.
-    assert!(p.u.test.as_ref().unwrap().told.as_ref().unwrap().try_recv().is_err());
+    let test = p.u.test.as_ref().unwrap();
+    assert!(test.cancel.is_cancelled());
+    // The end was taken in, so nothing is left to come.
+    assert!(test.told.as_ref().unwrap().recv().is_err());
     assert!(dirty && p.a.base_url.address().unwrap().as_str() == "http://localhost:1/v1", "what was typed is not lost");
     // Without a test there is nothing to wait for.
     Page::simple(Mode::Off, "").u.end(&mut p.a, Duration::from_secs(60), &mut dirty);
@@ -508,7 +510,7 @@ fn the_app_calls_the_page() {
     }
     assert!(!app.contains("self.settings.save("), "it would go past rule 202");
     let header = include_str!("../chrome.rs");
-    for line in ["super::assistant::badge(&self.settings.assistant)", "super::assistant::header_badge(", "super::assistant::readouts_can_stay(left + 8.0, right, readouts_width(&p, &readouts), 20.0, SEARCH_MIN_W, want)", "super::assistant::badge_response("] {
+    for line in ["let badge = super::assistant::badge(&self.settings.assistant);", "            if let Some(badge) = badge {\n                let room = ", "super::assistant::header_badge(", "super::assistant::readouts_can_stay(left + 8.0, right, readouts_width(&p, &readouts), 20.0, SEARCH_MIN_W, want)", "super::assistant::badge_response("] {
         assert_eq!(header.matches(line).count(), 1, "{line}");
     }
     assert!(include_str!("../settings_page.rs").contains("super::assistant::rows(ui, &pal, a, u, crate::update::now_secs(), &mut changed);"));
