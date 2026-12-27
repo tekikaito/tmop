@@ -411,6 +411,7 @@ jobs:
       - name: Test (aarch64)
         env:
           TMOP_TEST_REAL_KEYSTORE: '1'
+          TMOP_TEST_REQUIRE_KEYSTORE: '1'
           TMOP_TEST_REQUIRE_LAUNCHD: '1'
           TMOP_TEST_REPORT: ${{ runner.temp }}/test-report.txt
         run: cargo test --locked --target aarch64-apple-darwin --lib --bins

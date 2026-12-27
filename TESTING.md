@@ -39,7 +39,7 @@
   | launchd | `TMOP_TEST_REQUIRE_LAUNCHD` | macOS |
   | windows-service | `TMOP_TEST_REQUIRE_WINDOWS_SERVICE` | Windows x86_64 |
   | restart-manager | `TMOP_TEST_REQUIRE_RESTART_MANAGER` | Windows x86_64 |
-  | keystore (a store for secrets, and `TMOP_TEST_REAL_KEYSTORE=1`; see [The store for the key](#the-store-for-the-key-srcassistantkeystore)) | `TMOP_TEST_REQUIRE_KEYSTORE` | Windows x86_64, Linux x86_64 (Key store step) |
+  | keystore (a store for secrets, and `TMOP_TEST_REAL_KEYSTORE=1`; see [The store for the key](#the-store-for-the-key-srcassistantkeystore)) | `TMOP_TEST_REQUIRE_KEYSTORE` | Windows x86_64, Linux x86_64 (Key store step), macOS |
   | identity (a readable user and computer name) | `TMOP_TEST_REQUIRE_IDENTITY` | nowhere; a skip shows in the log |
 
   The Docker suites skip on Windows and macOS: the Windows runner's engine runs Windows
@@ -1224,7 +1224,7 @@ are tested on every system with made-up values.
   `TMOP_TEST_REAL_KEYSTORE=1`, which CI sets. On Linux CI it runs twice: without a Secret Service, where it checks
   that the key is then kept in memory, and with a GNOME Keyring started for it, which it also locks
   (`TMOP_TEST_LOCK_KEYSTORE=1`; do not set this on your own desktop). On macOS it tells the Keychain not to show a
-  dialog, and skips with the reason if that is needed.
+  dialog; if one is needed the test skips with the reason, and on CI it fails.
 
 The properties in `src/assistant/keystore/props.rs` check rules 171 and 174 with generated hosts, bytes and codes.
 
