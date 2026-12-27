@@ -86,6 +86,8 @@ fn off_has_no_panel() {
         let mut p = tested(HERE, Net::default());
         p.a.mode = Mode::Off;
         for _ in 0..3 {
+            p.u.open_panel(&p.a, subject(kind), 1);
+            assert!(p.u.panel(kind).is_none(), "not for one frame");
             p.open(subject(kind), 1);
             p.u.send(&p.a, kind, 1);
             p.settle();
@@ -313,12 +315,26 @@ fn a_new_key_makes_a_new_question() {
         let mut p = tested(HERE, Net::default());
         p.open(candidates(), 1);
         p.type_key(KEY);
-        if in_memory { p.u.keep_in_memory(&p.a) } else { p.u.store_key(&p.a) }
+        if in_memory {
+            p.u.keep_in_memory(&p.a);
+            assert_eq!(p.why(Kind::Cleanup), &Stopped::SettingsChanged, "at once");
+        } else {
+            p.u.store_key(&p.a);
+        }
         assert!(p.u.may_send(&p.a, Kind::Cleanup, 1).is_err());
         p.a.probe = settings(HERE).probe;
         p.settle();
         assert_eq!((p.why(Kind::Cleanup), p.requests()), (&Stopped::SettingsChanged, 0));
     }
+}
+
+/// Also when the saved test stays as it is.
+#[test]
+fn a_changed_key_alone_is_enough() {
+    let mut p = tested(HERE, Net::default());
+    p.open(candidates(), 1);
+    p.u.panels.key_changed();
+    assert_eq!(p.why(Kind::Cleanup), &Stopped::SettingsChanged);
 }
 
 /// Rule 212: what the page shows and what is sent are one list.
@@ -331,9 +347,12 @@ fn an_older_list_is_not_sent() {
         p.u.send(&p.a, kind, 2);
         p.u.page_has(kind, 1);
         assert!(matches!(p.stage(kind), Stage::Ready(_)));
+        let other = if kind == Kind::Cleanup { Kind::Findings } else { Kind::Cleanup };
+        p.open(subject(other), 7);
         p.u.page_has(kind, 2);
         p.settle();
         assert_eq!((p.why(kind), p.requests()), (&Stopped::ListChanged, 0));
+        assert!(matches!(p.stage(other), Stage::Ready(_)), "the list of the other page is another one");
     }
 }
 

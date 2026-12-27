@@ -102,6 +102,7 @@ struct Trial {
     /// What the person does with what is shown.
     send: bool,
     cancel: Cancel,
+    now: i64,
 }
 
 /// What a trial gave, and how often each part was used.
@@ -116,7 +117,7 @@ struct Gave {
 
 impl Trial {
     fn new(address: &str) -> Trial {
-        Trial { settings: settings(address), key: true, store_error: None, identity: Ok(id()), answer: Err(NetError::NoConnection), send: true, cancel: Cancel::new() }
+        Trial { settings: settings(address), key: true, store_error: None, identity: Ok(id()), answer: Err(NetError::NoConnection), send: true, cancel: Cancel::new(), now: NOW }
     }
 
     fn says(address: &str, content: &str) -> Trial {
@@ -135,7 +136,7 @@ impl Trial {
             pc.set(pc.get() + 1);
             disk(|_| Look::There)
         };
-        let world = World { store: &store, net: &net, identity: &identity, disk: &look, now: NOW };
+        let world = World { store: &store, net: &net, identity: &identity, disk: &look, now: self.now };
         let mut sheet = None;
         let result = run(&self.settings, subject, &world, &self.cancel, |s| {
             assert!(net.sent.lock().unwrap().is_empty(), "nothing is sent before it is shown");
@@ -246,9 +247,10 @@ fn the_range_ends_at_the_read() {
     let subject = |read_at, span| Subject::Findings { sources: Arc::new(seeded().reports), read_at, span };
     // The made-up events are of the two hours before NOW.
     for (read_at, span, some) in [(NOW, Span::Day, true), (NOW + 86_400 * 2, Span::Day, false), (NOW + 86_400 * 2, Span::Week, true)] {
-        let g = Trial { send: false, ..Trial::new(HERE) }.run(subject(read_at, span));
+        let g = Trial { send: false, now: read_at + 86_400 * 30, ..Trial::new(HERE) }.run(subject(read_at, span));
         let About::Findings(l, _) = &g.sheet.as_ref().unwrap().about else { panic!() };
         assert_eq!(l.result.total > 0, some, "{read_at} {span:?}");
+        assert_eq!(l.read_at, read_at, "the time of the read, not of the click");
     }
 }
 
@@ -341,7 +343,7 @@ fn a_cancelled_question_has_no_answer() {
     cancel.cancel();
     for subject in [candidates(), recorded(Span::Day)] {
         let g = Trial { cancel: cancel.clone(), ..Trial::says(HERE, r#"{"items":[]}"#) }.run(subject);
-        assert_eq!((g.result.clone(), g.sent.len()), (Err(Stop::Cancelled), 0));
+        assert_eq!((g.result.clone(), g.keys, g.sent.len(), g.sheet.is_none()), (Err(Stop::Cancelled), 0, 0, true));
     }
     let sent = Sent::Candidates(vec![]);
     let r = ChatResponse { content: r#"{"summary":"","items":[]}"#.into(), tool_calls: vec![], finish: Finish::Stop, usage: Default::default(), thought: false, opaque: Default::default() };

@@ -460,7 +460,7 @@ impl App {
 
     /// Opens the assistant's panel for what the page has read, as far back as `span`.
     fn ask_about_findings(&mut self, span: Span) {
-        let Some(read) = self.pro.findings.ok() else { return };
+        let Some(read) = self.pro.findings.ok() else { return self.assistant_ui.close_panel(Kind::Findings) };
         let read_at = read.report.read_at;
         let subject = Subject::Findings { sources: read.sources.clone(), read_at, span };
         self.assistant_ui.open_panel(&self.settings.assistant, subject, read_version(read_at));

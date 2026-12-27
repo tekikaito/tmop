@@ -89,6 +89,12 @@ fn what_was_not_read_is_said() {
     let short = SourceReport { capped: true, ..readable(system, vec![], 7) };
     let lines = gaps(&findings_of(vec![short]));
     assert!(lines.len() == 2, "{lines:?}");
+    // Read to the end, but its log begins later than the range.
+    let ask = findings::Ask::from_args(&Default::default(), NOW).unwrap();
+    let l = findings::build_listed(vec![readable(system, vec![], 1)], &ask, NOW, &Gate { privacy: Privacy::Names, id: &id() });
+    assert!(l.result.sources[0].state.as_str() == "read" && !l.result.sources[0].covers_range, "{:?}", l.result.sources);
+    let lines = gaps(&About::Findings(Box::new(l), Span::Week));
+    assert!(lines.len() == 2 && lines[1].text.contains("does not cover the whole time range"), "{lines:?}");
 }
 
 /// Rule 213: with nothing to ask about TMOP says what it read, and never that all is well.

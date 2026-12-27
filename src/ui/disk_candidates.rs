@@ -668,7 +668,8 @@ impl App {
         let gen = self.pro.disk_tree.as_ref().map(|(_, g)| *g);
         let groups = c.groups.ok().filter(|(e, _)| *e == epoch && scan_gate(tree.is_some(), progress) == ScanGate::Complete);
         let scan = gen.zip(tree).and_then(|(gen, t)| Scan::of(progress, gen, &t.root));
-        let (Some((_, groups)), Some(scan)) = (groups, scan) else { return };
+        // Not worked out yet: back to the list, which says so.
+        let (Some((_, groups)), Some(scan)) = (groups, scan) else { return self.assistant_ui.close_panel(Kind::Cleanup) };
         let subject = Subject::Cleanup { scan, groups: groups.clone(), compared: c.dupes.compared() };
         self.assistant_ui.open_panel(&self.settings.assistant, subject, version);
     }

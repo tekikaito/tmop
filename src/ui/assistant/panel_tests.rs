@@ -231,6 +231,9 @@ fn a_statement_has_tmops_finding_under_it() {
     let Stage::Answered { sheet, checked, .. } = &p.u.panel(Kind::Findings).unwrap().stage else { panic!() };
     let (About::Findings(l, _), Checked::Findings(d)) = (&sheet.about, &**checked) else { panic!() };
     let f = say_what::own_finding(l, &d.statements[0].evidence[0]).unwrap().clone();
+    for s in d.statements.iter().flat_map(|s| &s.evidence) {
+        assert_eq!(Some(say_what::own_finding(l, s).unwrap().rule), s.entry["rule"].as_str(), "TMOP's finding is the one that was sent");
+    }
     let words = format!("{}: {}", f.severity.label(), f.text);
     assert_eq!(texts.iter().filter(|t| **t == words).count(), 1);
     assert_eq!(click(&w, &mut p, Kind::Findings, &words).1, Act::Finding(f.rule, f.subject));
