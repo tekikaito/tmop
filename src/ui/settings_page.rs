@@ -1008,14 +1008,7 @@ impl App {
                         });
                         section(ui, &pal, &mut sections, ASSISTANT, |ui| {
                             let (a, u) = (&mut self.settings.assistant, &mut self.assistant_ui);
-                            if super::assistant::rows(ui, &pal, a, u, crate::update::now_secs()) {
-                                self.assistant_changed = true;
-                                changed = true;
-                            }
-                            if self.assistant_test && u.may_test(a).is_ok() {
-                                self.assistant_test = false;
-                                u.start_test(a);
-                            }
+                            super::assistant::rows(ui, &pal, a, u, crate::update::now_secs(), &mut changed);
                         });
                         section(ui, &pal, &mut sections, SECTIONS[10], |ui| {
                             ui.add_space(2.0);

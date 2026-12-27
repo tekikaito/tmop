@@ -95,7 +95,8 @@ curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
 
 TMOP itself sends no data unless you switch on the assistant (*Settings → Assistant*, off by default). For now you can
 only set it up and test it there; the test sends fixed text, your key if you stored one, and nothing about your PC. If its address is not on
-this PC, the window header says so.
+this PC, the window header says so. With an address on this PC, TMOP sends nothing beyond it, but the program there can
+pass it on, for example Ollama with a cloud model.
 
 Otherwise, on Linux and macOS TMOP makes no internet requests unless you turn on the
 update check (*Settings → General*, off by default), which asks GitHub for the newest release

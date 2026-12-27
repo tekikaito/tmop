@@ -59,6 +59,8 @@ struct Net {
     sent: Mutex<Vec<Outgoing>>,
     /// Holds each request until it is cancelled.
     waits: bool,
+    /// The time limit each test was started with.
+    limits: Mutex<Vec<Duration>>,
 }
 
 struct Wire(Arc<Net>);
@@ -91,7 +93,10 @@ impl Page {
             count.fetch_add(1, SeqCst);
             Box::new(store.lock().unwrap().take().expect("the store is opened once"))
         });
-        let mut u = AssistantUi::with(open, Arc::new(move |_| Box::new(Wire(wire.clone()))));
+        let mut u = AssistantUi::with(open, Arc::new(move |total| {
+                wire.limits.lock().unwrap().push(total);
+                Box::new(Wire(wire.clone()))
+            }));
         let a = Assistant { mode, base_url: SavedAddress::from_text(address), model: "m:4b".into(), ..Default::default() };
         u.sync(&a);
         Page { a, u, calls, opened, net }
@@ -191,7 +196,7 @@ fn a_test_is_saved_and_shown() {
     assert!(p.u.busy() && p.settle(), "the settings have the result");
     assert_eq!(p.u.test.as_ref().unwrap().steps[3], StepState::Ended(Outcome::Passed(Found::Json(OutputMode::Schema))));
     let probe = p.a.known().expect("it is about what is set");
-    assert!(probe.answers && probe.tools && probe.structured == OutputMode::Schema && probe.no_thinking);
+    assert!(probe.answers && probe.tools == Some(true) && probe.structured == Some(OutputMode::Schema) && probe.no_thinking);
     assert_eq!(p.u.models(&p.a), Some(&["m:4b".to_string(), "n".to_string()][..]));
     // Another model or address: the result does not count, and is there again with the old one.
     p.u.use_model(&mut p.a, "n");
@@ -244,6 +249,15 @@ fn a_typed_key_does_not_stay() {
     assert!(!p.u.keys.draft.is_empty(), "the same service");
     p.u.leave(&mut p.a);
     assert!(p.u.keys.draft.is_empty());
+    // Switched off, and an address that does not fit the mode: the field is gone, and so is what was in it.
+    for mode in [Mode::Off, Mode::Local] {
+        p.a.mode = Mode::Remote;
+        p.u.sync(&p.a);
+        p.type_key(KEY);
+        p.a.mode = mode;
+        p.u.sync(&p.a);
+        assert!(p.u.keys.draft.is_empty(), "{mode:?}");
+    }
 }
 
 /// The key is the one of the address, and the page says so when the address goes elsewhere.
@@ -325,12 +339,203 @@ fn keeping_the_key_in_memory_is_a_choice() {
     p.look();
     p.type_key(KEY);
     p.store();
-    assert_eq!((p.u.keys.kind(), p.u.keys.chosen()), (Some(StoreKind::System), false), "not by itself");
+    assert_eq!((p.u.keys.kind(), p.u.keys.memory()), (Some(StoreKind::System), Memory::NotChosen), "not by itself");
     let calls = p.calls.load(SeqCst);
     p.u.keep_in_memory(&p.a);
     p.settle();
-    assert_eq!((p.u.keys.kind(), p.u.keys.chosen(), p.u.keys.has(), p.u.keys.draft.is_empty()), (Some(StoreKind::UntilClosed), true, Some(Ok(true)), true));
+    assert_eq!((p.u.keys.kind(), p.u.keys.memory(), p.u.keys.has(), p.u.keys.draft.is_empty()), (Some(StoreKind::UntilClosed), Memory::Chosen, Some(Ok(true)), true));
     assert_eq!(p.calls.load(SeqCst), calls, "the store of the system is left alone");
+}
+
+/// The store of the system may still have a key for the address when a new one is kept in memory instead.
+#[test]
+fn an_earlier_key_in_the_store_is_not_forgotten() {
+    for (before, answer, memory) in [
+        (false, E::Refused, Memory::Chosen),
+        (false, E::Unconfirmed, Memory::ChosenOverAnother),
+        (false, E::OldKeyGone, Memory::ChosenOverAnother),
+        (true, E::Refused, Memory::ChosenOverAnother),
+    ] {
+        let first = if before { vec![None, None, Some(answer)] } else { vec![None, Some(answer)] };
+        let mut p = Page::new(Mode::Remote, NET, StoreKind::System, first, Net::default());
+        p.look();
+        if before {
+            p.type_key(KEY);
+            p.store();
+        }
+        p.type_key(KEY);
+        p.store();
+        p.u.keep_in_memory(&p.a);
+        p.settle();
+        assert_eq!((p.u.keys.has(), p.u.keys.memory()), (Some(Ok(true)), memory), "{before} {answer:?}");
+        p.u.remove_key(&p.a);
+        p.settle();
+        assert_eq!((p.u.keys.has(), p.u.keys.memory()), (Some(Ok(false)), memory), "{before} {answer:?}");
+        // The store was never asked about another address.
+        p.set_address("https://b.example.com/v1");
+        assert_eq!(p.u.keys.memory(), Memory::ChosenOverAnother);
+        p.set_address(NET);
+        assert_eq!(p.u.keys.memory(), memory);
+    }
+}
+
+/// While a test runs its key is not changed, and a new key takes the steps of the old one from the page.
+#[test]
+fn the_key_and_the_test_do_not_mix() {
+    let mut p = Page::new(Mode::Local, HERE, StoreKind::System, vec![], Net { waits: true, ..good() });
+    p.a.timeout_seconds = 77;
+    p.look();
+    p.u.start_test(&p.a);
+    let calls = p.calls.load(SeqCst);
+    p.type_key(KEY);
+    p.u.store_key(&p.a);
+    p.u.remove_key(&p.a);
+    p.u.look_again(&p.a);
+    p.u.keep_in_memory(&p.a);
+    assert_eq!((p.u.keys.work(), p.u.keys.memory()), (None, Memory::NotChosen));
+    p.u.cancel_test();
+    p.settle();
+    // The test itself read the key, once.
+    assert!(p.calls.load(SeqCst) <= calls + 2);
+    assert_eq!(*p.net.limits.lock().unwrap(), [Duration::from_secs(77)], "the limit of the settings");
+    assert!(p.u.test.is_some());
+    p.store();
+    assert!(p.u.test.is_none(), "its steps were made without this key");
+}
+
+#[test]
+fn a_long_list_is_cut_and_says_so() {
+    let mut p = Page::new(Mode::Local, HERE, StoreKind::System, vec![], good());
+    p.look();
+    for (count, shown, left_out) in [(MAX_LIST, MAX_LIST, 0), (MAX_LIST + 1, MAX_LIST, 1), (5000, MAX_LIST, 5000 - MAX_LIST)] {
+        p.u.start_test(&p.a);
+        let list = (0..count).map(|n| format!("m{n}")).collect();
+        p.u.told(Told::Done(Ok(Report { models: Some(list), probe: None })), &mut p.a);
+        assert_eq!((p.u.models(&p.a).map(<[_]>::len), p.u.models_left_out(&p.a)), (Some(shown), left_out));
+    }
+    let w = Window::new(900.0);
+    assert!(w.frame(&mut p, vec![]).0.iter().any(|(t, _)| t.starts_with("The list has the first 300 models; 4700 more are left out.")));
+    p.set_address(NET);
+    assert_eq!(p.u.models_left_out(&p.a), 0);
+}
+
+/// TMOP closes while a request runs: it is cancelled, and the end is waited for.
+#[test]
+fn closing_ends_a_test() {
+    let mut p = Page::new(Mode::Local, HERE, StoreKind::System, vec![], Net { waits: true, ..good() });
+    p.look();
+    p.u.start_test(&p.a);
+    let mut dirty = false;
+    p.u.address = "http://localhost:1/v1".into();
+    p.u.end(&mut p.a, Duration::from_secs(60), &mut dirty);
+    // Its thread has told its end, or is waited for in vain.
+    assert!(p.u.test.as_ref().unwrap().told.as_ref().unwrap().try_recv().is_err());
+    assert!(dirty && p.a.base_url.address().unwrap().as_str() == "http://localhost:1/v1", "what was typed is not lost");
+    // Without a test there is nothing to wait for.
+    Page::simple(Mode::Off, "").u.end(&mut p.a, Duration::from_secs(60), &mut dirty);
+}
+
+/// Rule 202, with files: what [`AssistantUi::save`] writes after each kind of change.
+#[test]
+fn a_save_writes_only_what_was_changed_here() {
+    let dir = crate::testenv::TempDir::new("assistant-save");
+    let path = dir.path().join("settings.json");
+    let read = || settings::peek(&path).unwrap().unwrap().assistant;
+    let start = |net| {
+        let mut p = Page::new(Mode::Local, HERE, StoreKind::System, vec![], net);
+        p.look();
+        (Settings { assistant: p.a.clone(), ..Default::default() }, p)
+    };
+    let off = |all: &Settings| Settings { assistant: Assistant { mode: Mode::Off, ..all.assistant.clone() }, ..all.clone() }.save(&path).unwrap();
+
+    // Another TMOP switched it off, and here something else is saved.
+    let (mut all, mut p) = start(Net::default());
+    let mut dirty = false;
+    off(&all);
+    p.u.tick(&mut all.assistant, true, &mut dirty);
+    assert!(!dirty);
+    p.u.save(&mut all, &path).unwrap();
+    assert_eq!((read().mode, all.assistant.mode), (Mode::Off, Mode::Off));
+
+    // The result of a test is saved and does not switch it on again.
+    let (mut all, mut p) = start(good());
+    off(&all);
+    p.u.start_test(&all.assistant);
+    while p.u.busy() {
+        p.u.tick(&mut all.assistant, true, &mut dirty);
+        std::thread::yield_now();
+    }
+    assert!(dirty, "a result is something to save");
+    p.u.save(&mut all, &path).unwrap();
+    assert_eq!((read().mode, read().probe.tools), (Mode::Off, Some(true)));
+
+    // What the person sets here is saved, once.
+    let (mut all, mut p) = start(Net::default());
+    off(&all);
+    dirty = false;
+    p.u.edited(&mut dirty);
+    assert!(dirty);
+    let nowhere = dir.path().join("settings.json").join("below a file.json");
+    assert!(p.u.save(&mut all, &nowhere).is_err());
+    p.u.save(&mut all, &path).unwrap();
+    assert_eq!(read().mode, Mode::Local, "also after a save that failed");
+    off(&all);
+    p.u.save(&mut all, &path).unwrap();
+    assert_eq!(read().mode, Mode::Off);
+
+    // Typed, and then another page was shown.
+    let (mut all, mut p) = start(Net::default());
+    off(&all);
+    (p.u.address, dirty) = ("http://localhost:1/v1".into(), false);
+    p.u.sync(&all.assistant);
+    p.u.tick(&mut all.assistant, false, &mut dirty);
+    assert!(dirty);
+    p.u.save(&mut all, &path).unwrap();
+    assert_eq!(read().base_url.address().unwrap().as_str(), "http://localhost:1/v1");
+}
+
+/// The few lines of the App that nothing else runs without a window. Their parts are tested above.
+#[test]
+fn the_app_calls_the_page() {
+    let app = include_str!("../mod.rs");
+    for line in [
+        "assistant::AssistantUi::new(shot, launch.assistant_test)",
+        "self.assistant_ui.tick(&mut self.settings.assistant, shown, &mut self.settings_dirty);",
+        "self.assistant_ui.save(&mut self.settings, &path)",
+        "self.assistant_ui.end(&mut self.settings.assistant,",
+    ] {
+        assert_eq!(app.matches(line).count(), 1, "{line}");
+    }
+    assert!(!app.contains("self.settings.save("), "it would go past rule 202");
+    let header = include_str!("../chrome.rs");
+    for line in ["super::assistant::badge(&self.settings.assistant)", "super::assistant::header_badge(", "super::assistant::readouts_can_stay(left + 8.0, right, readouts_width(&p, &readouts), 20.0, SEARCH_MIN_W, want)", "super::assistant::badge_response("] {
+        assert_eq!(header.matches(line).count(), 1, "{line}");
+    }
+    assert!(include_str!("../settings_page.rs").contains("super::assistant::rows(ui, &pal, a, u, crate::update::now_secs(), &mut changed);"));
+}
+
+/// A `--screenshot=` run does not ask the store of the person whose PC it is, and only it takes `--assistant-test`.
+#[test]
+fn a_picture_has_its_own_store() {
+    assert_eq!((keystore_for(true), keystore_for(false)), (Keystore::Picture, Keystore::System));
+    let store = Keystore::Picture.opener()();
+    assert_eq!(store.kind(), StoreKind::System);
+    let id = KeyId::for_address(&Address::parse(NET).unwrap()).unwrap();
+    assert!(store.get(&id) == Ok(None));
+    for (picture, asked) in [(false, false), (false, true), (true, false), (true, true)] {
+        // Neither opens a store by itself.
+        assert_eq!(AssistantUi::new(picture, asked).press_test, picture && asked);
+    }
+    let mut p = Page::new(Mode::Local, HERE, StoreKind::System, vec![], good());
+    p.u.press_test = true;
+    p.u.press_when_ready(&p.a);
+    assert!(!p.u.testing(), "the key store was not asked yet");
+    p.look();
+    p.u.press_when_ready(&p.a);
+    assert!(p.u.testing());
+    p.settle();
+    p.u.press_when_ready(&p.a);
+    assert!(!p.u.testing(), "once");
 }
 
 /// Switched off or changed while it runs, a test sends nothing more and is not saved.
@@ -494,7 +699,7 @@ impl Window {
         let mut changed = false;
         self.time.set(self.time.get() + 0.4);
         let mut out = self.ctx.run_ui(egui::RawInput { time: Some(self.time.get()), events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), ..Default::default() }, |root| {
-            egui::CentralPanel::default().show(root, |ui| changed = crate::ui::assistant::rows(ui, &self.pal, &mut p.a, &mut p.u, 100));
+            egui::CentralPanel::default().show(root, |ui| crate::ui::assistant::rows(ui, &self.pal, &mut p.a, &mut p.u, 100, &mut changed));
         });
         out.textures_delta.clear();
         let mut texts = Vec::new();
@@ -578,7 +783,7 @@ fn a_key_is_typed_stored_and_gone_from_the_field() {
     w.click_on(&mut p, "Store");
     p.settle();
     assert_eq!((p.u.keys.has(), p.u.keys.draft.is_empty()), (Some(Ok(true)), true));
-    assert!(w.at(&mut p, &words::key_line(Some(StoreKind::System), Some(Ok(true)), None, false).text).is_some());
+    assert!(w.at(&mut p, &words::key_line(Some(StoreKind::System), Some(Ok(true)), None, Memory::NotChosen).text).is_some());
     w.click(&mut p, in_field);
     for _ in 0..3 {
         w.key(&mut p, Key::Z, Modifiers::COMMAND);
@@ -587,6 +792,47 @@ fn a_key_is_typed_stored_and_gone_from_the_field() {
     w.click_on(&mut p, "Remove");
     p.settle();
     assert_eq!(p.u.keys.has(), Some(Ok(false)));
+}
+
+/// Off, by a click: the key in the field is gone with the same click.
+#[test]
+fn switching_off_takes_the_typed_key_away() {
+    let w = Window::new(900.0);
+    let mut p = Page::simple(Mode::Remote, NET);
+    w.frame(&mut p, vec![]);
+    p.settle();
+    p.type_key(KEY);
+    assert!(w.click_on(&mut p, "Off"));
+    assert!(p.a.mode == Mode::Off && p.u.keys.draft.is_empty());
+}
+
+/// Without a mouse: Tab goes from the model to the key and then to *Store*, and Enter in the field stores.
+#[test]
+fn the_key_can_be_stored_with_the_keyboard() {
+    let w = Window::new(900.0);
+    let mut p = Page::simple(Mode::Remote, NET);
+    w.frame(&mut p, vec![]);
+    p.settle();
+    let model = w.at(&mut p, "m:4b").unwrap();
+    w.click(&mut p, model.center());
+    w.key(&mut p, Key::Tab, Modifiers::NONE);
+    w.frame(&mut p, vec![Input::Text(KEY.into())]);
+    assert_eq!(p.u.keys.draft.text().as_str(), KEY, "the field has the focus");
+    w.key(&mut p, Key::Tab, Modifiers::NONE);
+    w.frame(&mut p, vec![Input::Text("x".into())]);
+    assert_eq!(p.u.keys.draft.text().as_str(), KEY, "it has not any more");
+    w.key(&mut p, Key::Space, Modifiers::NONE);
+    p.settle();
+    assert_eq!(p.u.keys.has(), Some(Ok(true)), "Store was pressed");
+    p.u.remove_key(&p.a);
+    p.settle();
+
+    let row = w.at(&mut p, "Store").unwrap();
+    w.click(&mut p, pos2(row.left() - 60.0, row.center().y));
+    w.frame(&mut p, vec![Input::Text(KEY.into())]);
+    w.key(&mut p, Key::Enter, Modifiers::NONE);
+    p.settle();
+    assert_eq!((p.u.keys.has(), p.u.keys.draft.is_empty()), (Some(Ok(true)), true));
 }
 
 /// The undo that the key field must not have, in a field that has it: so the test for the key means something. The
@@ -649,8 +895,14 @@ fn a_key_from_the_environment_cannot_be_changed_here() {
 /// The narrowest column the page gets: no control reaches over its label.
 #[test]
 fn the_rows_fit_the_narrowest_window() {
-    // 900 px less the rail, the margins, the section list and those of the card.
-    let w = Window::new(500.0);
+    // 900 px less the rail, the margins, the section list and those of the card; and some wider ones.
+    for width in [500.0, 640.0, 760.0, 900.0] {
+        rows_fit(width);
+    }
+}
+
+fn rows_fit(width: f32) {
+    let w = Window::new(width);
     let mut p = Page::new(Mode::Local, HERE, StoreKind::System, vec![], good());
     w.frame(&mut p, vec![]);
     p.settle();
@@ -658,11 +910,18 @@ fn the_rows_fit_the_narrowest_window() {
     p.settle();
     let texts = w.frame(&mut p, vec![]).0;
     let find = |t: &str| texts.iter().find(|(x, _)| x == t).unwrap_or_else(|| panic!("{t}: {texts:?}")).1;
-    for (label, control) in [("Use", "Off"), ("Address", HERE), ("Model", "Pick from list"), ("What may be sent", "Numbers")] {
+    for (label, control) in [("Use", "Off"), ("Program", "Ollama"), ("Address", HERE), ("Model", "Pick from list"), ("What may be sent", "Numbers")] {
         assert!(find(label).right() + 4.0 < find(control).left(), "{label}: {:?} {:?}", find(label), find(control));
     }
     for (t, r) in &texts {
-        assert!(r.left() >= 0.0 && r.right() <= 500.0, "{t}: {r:?}");
+        assert!(r.left() >= 0.0 && r.right() <= width, "{t}: {r:?}");
+    }
+    // No text is over another one.
+    for (i, (a, ra)) in texts.iter().enumerate() {
+        for (b, rb) in &texts[..i] {
+            let both = ra.shrink(1.0).intersect(rb.shrink(1.0));
+            assert!(!both.is_positive() || a.is_empty() || b.is_empty(), "{width}: {a:?} {ra:?} is over {b:?} {rb:?}");
+        }
     }
 }
 
@@ -705,4 +964,42 @@ fn the_notice_fits_the_header_and_can_be_read() {
             }
         }
     }
+}
+
+/// Rule 199: at every width of the window, with and without TMOP's own title bar and with all readouts at 100 %, a
+/// host of a usual length is there in full. The readouts go before it is shortened.
+#[test]
+fn the_host_comes_before_the_readouts() {
+    use crate::ui::assistant::{badge_room, badge_want, header_badge, readouts_can_stay, Badge};
+    use crate::ui::chrome::{readouts_width, SEARCH_MIN_W};
+    let full = || "100%".to_string();
+    let readouts = [("CPU", full(), false), ("RAM", full(), false), ("DISK", full(), false), ("GPU", full(), false)];
+    let w = Window::new(900.0);
+    let (mut stayed, mut went) = (0, 0);
+    for width in (900..=1500).step_by(10) {
+        for buttons in [170.0, 312.0] {
+            for host in ["192.168.178.100", "api.example.com", "nas.local"] {
+                let (left, badge) = (148.0, Badge { host: host.into(), place: "in your network" });
+                let mut out = w.ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width as f32, 72.0))), ..Default::default() }, |root| {
+                    let p = root.painter();
+                    let (mut right, want, taken) = (width as f32 - buttons, badge_want(p, &badge), readouts_width(p, &readouts));
+                    assert!(taken > 200.0);
+                    if readouts_can_stay(left, right, taken, 20.0, SEARCH_MIN_W, Some(want)) {
+                        right -= taken;
+                        stayed += 1;
+                    } else {
+                        went += 1;
+                    }
+                    let rect = header_badge(p, right, 36.0, badge_room(left, right, 20.0, SEARCH_MIN_W), &badge, &w.pal);
+                    assert!(rect.left() - left - 20.0 >= SEARCH_MIN_W, "{width} {buttons} {host}");
+                });
+                out.textures_delta.clear();
+                let mut texts = Vec::new();
+                out.shapes.iter().for_each(|c| collect(&c.shape, &mut texts));
+                assert_eq!(texts[0].0, format!("{}{host}", words::BADGE), "{width} {buttons}");
+            }
+        }
+    }
+    assert!(stayed > 0 && went > 0);
+    assert!(readouts_can_stay(148.0, 500.0, 400.0, 20.0, SEARCH_MIN_W, None), "nothing changes without the notice");
 }

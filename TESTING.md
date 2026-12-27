@@ -1258,8 +1258,9 @@ sent. No page and no command uses them yet.
   range "LAN", because private overlay networks use it. There it is only a label.)
 - **Rule 164, a key goes only where it may.** Over https always; over plain http to this PC, with a warning to
   your network, never to the internet.
-- **Rule 165, data that leaves this PC has a notice** with the host in its written form and the place. For
-  this PC there is none.
+- **Rule 165, data that TMOP sends beyond this PC has a notice** with the host in its written form and the place. For
+  an address on this PC there is none. A program there can pass the data on, such as Ollama with a cloud model. TMOP
+  cannot see that, and the settings page says so.
 - **Rule 166, the mode is never trusted alone.** `remote` in the settings is needed for every address that is
   not this PC. `local` with such an address is off, with the reason, and so is any mode without an address
   that is taken. An unknown mode is off.
@@ -1458,27 +1459,34 @@ to click and type in it.
   for each address, and only when the key row is in view.
 - **Rule 197, a test is fixed text, and each step is told as it is.** The four steps are the list of models, a short
   answer, a tool that does nothing, and an answer in JSON. All texts are fixed. Each step ends as ok with what was found,
-  failed with its reason, or not run. A list that failed is "could not be read" and does not stop the test. Two addresses
+  failed with its reason, or not run. Only an answer says that the model cannot do something: no call or a wrong call
+  of the tool (one wrong call among right ones is enough), an answer that is not the JSON, or a refusal with 400 or 422.
+  After a time-out, another error or no connection it is not known (`null` and `not_known` in the settings), or stays as
+  an earlier test of the same address and model found it. When the simple question had no such answer, nothing is saved.
+  A result is green only when the model can do all of it. A list that failed is "could not be read" and does not stop the test. Two addresses
   that are taken but do not work have a note of their own: one without `/v1`, and one with `/chat/completions`. The test
   also finds out whether the service takes the switch against thinking (`noThinking`) and which name it has for the limit
-  of the answer (`tokenField`); both are saved with the result.
+  of the answer (`tokenField`); both are saved with the result. A model that thinks although the service took the switch is
+  told as that (`thinksAnyway`).
 - **Rule 198, a result belongs to what was tested.** A test that was cancelled, or whose address or model was changed
   while it ran, is not saved. A key that was stored or removed drops the saved result for its address.
 - **Rule 199, the notice in the header.** It is there exactly while the assistant is on and its address is not this PC.
-  Its text has at least 4.5:1 contrast in each built-in theme. In a window of 900 px the search keeps its smallest
+  The readouts of the machine go before the host is shortened. Its text has at least 4.5:1 contrast in each built-in theme. In a window of 900 px the search keeps its smallest
   width, and of a long host the end stays.
 - **Rule 200, a typed key does not stay.** After each action the saved settings, the debug output of the page and the
-  drawn texts are searched for a made-up key. The field is empty after storing, for another scheme, host or port, and
-  when the page is left, and undo brings nothing back. Not covered: copies in the memory of egui and of the system
+  drawn texts are searched for a made-up key. The field is empty after storing, for another scheme, host or port, when
+  the assistant is switched off or its address does not fit the mode, and when the page is left; undo brings nothing back. Not covered: copies in the memory of egui and of the system
   while the key is typed or pasted, and the clipboard.
 - **Rule 201, an answer of the key store is told as it is.** For each error the tests check what is known afterwards.
   When it is not known whether there is a key, the page says so and *Test* waits. "Keep it until TMOP closes" is
-  offered after a failure and never chosen by itself.
+  offered after a failure and never chosen by itself. After that choice the page also says when the store of the system
+  may still have an earlier key for the address.
 - **Rule 202, two windows.** A TMOP that did not change this section saves the one that is in the file, so it does not
-  bring back an address or a mode that another one has changed.
+  bring back an address or a mode that another one has changed. A test result changes only `probe`, and only when the
+  file still has the same address and model.
 
 `--assistant-test` is only for pictures: with `--screenshot=` it presses *Test* once. Such a run has an empty key store
-in memory and never asks the one of the system.
+in memory; it never asks the one of the system and does not use `TMOP_ASSISTANT_KEY`.
 
 `examples/assistant_probe` runs the same test against a model on this PC and prints each step. It has no key.
 

@@ -8,6 +8,8 @@ mod words;
 pub use state::AssistantUi;
 pub use words::{badge, Badge};
 
+use state::MAX_LIST;
+
 use super::elide::elide_start;
 use super::settings_page::{hint, row_hint};
 use super::theme::{self, Palette};
@@ -57,21 +59,30 @@ fn field(ui: &mut egui::Ui, pal: &Palette, id: &str, text: &mut String, example:
 const KEY_FIELD: &str = "assistant-key";
 
 /// The key field. egui keeps earlier texts of a field to undo a change; for a key it must not (rule 200).
-fn key_field(ui: &mut egui::Ui, pal: &Palette, u: &mut AssistantUi) {
-    field(ui, pal, KEY_FIELD, u.keys.draft.text(), "", true);
+/// Returns whether Enter was pressed in it.
+fn key_field(ui: &mut egui::Ui, pal: &Palette, u: &mut AssistantUi) -> bool {
+    let left = field(ui, pal, KEY_FIELD, u.keys.draft.text(), "", true).lost_focus();
     let id = Id::unique(KEY_FIELD);
     if let Some(mut state) = egui::widgets::text_edit::TextEditState::load(ui.ctx(), id) {
         state.clear_undoer();
         state.store(ui.ctx(), id);
     }
+    left && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
 
 fn small(ui: &mut egui::Ui, pal: &Palette, label: &str, enabled: bool) -> bool {
     ui.add_enabled_ui(enabled, |ui| Button::new(label).size(ButtonSize::Small).show(ui, pal).clicked()).inner
 }
 
-/// The rows of the section. `now` in seconds since 1970. Returns whether the settings changed.
-pub fn rows(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant, u: &mut AssistantUi, now: u64) -> bool {
+/// The rows of the section. `now` in seconds since 1970. `dirty` is set when the settings changed.
+pub fn rows(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant, u: &mut AssistantUi, now: u64, dirty: &mut bool) {
+    if draw_rows(ui, pal, a, u, now) {
+        u.edited(dirty);
+    }
+    u.press_when_ready(a);
+}
+
+fn draw_rows(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant, u: &mut AssistantUi, now: u64) -> bool {
     u.sync(a);
     let mut changed = false;
     hint(ui, pal, words::INTRO);
@@ -82,6 +93,8 @@ pub fn rows(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant, u: &mut Assista
             // What is still in a field comes first, so the new mode is for the address that can be seen.
             u.commit(a);
             a.mode = words::MODES[i].0;
+            // Off: a key that is still in its field goes at once.
+            u.sync(a);
             changed = true;
         }
     });
@@ -103,7 +116,7 @@ pub fn rows(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant, u: &mut Assista
 fn address_rows(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant, u: &mut AssistantUi) -> bool {
     let mut changed = false;
     if a.mode == Mode::Local {
-        row_hint(ui, pal, "Program", words::PRESETS_HINT, |ui| {
+        row_hint(ui, pal, "Program", "", |ui| {
             // Right to left: the last one first.
             for (i, (word, name, _)) in words::PRESETS.iter().enumerate().rev() {
                 let kind = if *word == a.preset { widgets::ButtonKind::Primary } else { widgets::ButtonKind::Secondary };
@@ -112,6 +125,8 @@ fn address_rows(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant, u: &mut Ass
                 }
             }
         });
+        // Below the buttons: beside them it has no room in a small window.
+        hint(ui, pal, words::PRESETS_HINT);
     }
     row_hint(ui, pal, "Address", "", |ui| {
         if field(ui, pal, "assistant-address", &mut u.address, words::PRESETS[0].2, false).lost_focus() {
@@ -147,6 +162,10 @@ fn model_row(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant, u: &mut Assist
     if let Some(name) = picked {
         changed |= u.use_model(a, &name);
     }
+    let left_out = u.models_left_out(a);
+    if left_out > 0 {
+        say(ui, pal, &Line { tone: Tone::Plain, text: format!("The list has the first {MAX_LIST} models; {left_out} more are left out. You can type any name.") });
+    }
     let line = match model_name(&u.model) {
         None => Line { tone: Tone::Warn, text: format!("This is no name of a model: it is longer than {MAX_MODEL} characters or has one that cannot be seen.") },
         Some("") => Line { tone: Tone::Plain, text: "The name as the service writes it. Without one, the test below reads the list of models to pick from.".into() },
@@ -165,6 +184,11 @@ fn key_rows(ui: &mut egui::Ui, pal: &Palette, a: &Assistant, u: &mut AssistantUi
     }
     let offered = words::key_controls(u.keys.kind(), u.keys.has(), rule, u.busy());
     row_hint(ui, pal, "Key", "", |ui| {
+        if offered.store {
+            // The row is laid out from the right, so its buttons come first. Tab goes in this order.
+            let layer = ui.layer_id();
+            ui.memory_mut(|m| m.interested_in_focus(Id::unique(KEY_FIELD), layer));
+        }
         if offered.read_again && small(ui, pal, "Read again", true) {
             u.look_again(a);
         }
@@ -175,10 +199,12 @@ fn key_rows(ui: &mut egui::Ui, pal: &Palette, a: &Assistant, u: &mut AssistantUi
             if small(ui, pal, "Store", !u.keys.draft.is_empty()) {
                 u.store_key(a);
             }
-            key_field(ui, pal, u);
+            if key_field(ui, pal, u) {
+                u.store_key(a);
+            }
         }
     });
-    say(ui, pal, &words::key_line(u.keys.kind(), u.keys.has(), u.keys.work(), u.keys.chosen()));
+    say(ui, pal, &words::key_line(u.keys.kind(), u.keys.has(), u.keys.work(), u.keys.memory()));
     if let Some((work, e)) = u.keys.trouble() {
         say(ui, pal, &Line { tone: Tone::Warn, text: words::key_trouble(work, e) });
         if work == Work::Set && words::offer_memory(u.keys.kind(), e) && !u.keys.draft.is_empty() {
@@ -257,7 +283,7 @@ pub fn header_badge(p: &egui::Painter, right: f32, cy: f32, room: f32, badge: &B
     let warn = theme::status(pal).warn;
     let font = theme::semibold(12.0);
     let wide = |s: &str| widgets::text_width(p, s, font.clone());
-    let (around, room) = (8.0 + 16.0 + 6.0 + 10.0, room.clamp(*BADGE_WIDTH.start(), *BADGE_WIDTH.end()));
+    let (around, room) = (AROUND, room.clamp(*BADGE_WIDTH.start(), *BADGE_WIDTH.end()));
     let head = format!("{}{}", words::BADGE, elide_start(&badge.host, room - around - wide(words::BADGE), &wide));
     let rect = Rect::from_min_max(pos2((right - wide(&head) - around).max(right - room), cy - 20.0), pos2(right, cy + 20.0));
     p.rect_filled(rect, 6.0, wash(pal));
@@ -268,6 +294,20 @@ pub fn header_badge(p: &egui::Painter, right: f32, cy: f32, room: f32, badge: &B
     p.text(pos2(x, cy + 8.0), Align2::LEFT_CENTER, badge.place, theme::ui(11.0), pal.text);
     rect
 }
+
+/// How wide the whole text of the badge is, at most the largest width.
+pub fn badge_want(p: &egui::Painter, badge: &Badge) -> f32 {
+    let text = widgets::text_width(p, &format!("{}{}", words::BADGE, badge.host), theme::semibold(12.0));
+    (text + AROUND).min(*BADGE_WIDTH.end())
+}
+
+/// Whether the readouts, `readouts` wide, can stay in the header: not when the host would be shortened for them.
+pub fn readouts_can_stay(left: f32, right: f32, readouts: f32, gap: f32, search: f32, want: Option<f32>) -> bool {
+    want.is_none_or(|want| right - readouts - left - search - gap >= want)
+}
+
+/// What of the badge is not its text: the icon and the margins.
+const AROUND: f32 = 8.0 + 16.0 + 6.0 + 10.0;
 
 /// The room for the badge between `left`, where the search may begin, and `right`, so that the search keeps
 /// `search` with `gap` around it.

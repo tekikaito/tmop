@@ -5,7 +5,7 @@
 use crate::assistant::address::{Address, BadAddress, KeyRule, Place};
 use crate::assistant::config::{Assistant, Effective, Mode, Why};
 use crate::assistant::keystore::{KeyError, StoreKind};
-use crate::assistant::probe::{Found, Outcome, Skipped, Step, Trouble};
+use crate::assistant::probe::{Found, Outcome, Skipped, Step, Thought, Trouble};
 use crate::assistant::provider::{BadEndpoint, Failure, NetError, OutputMode, ProviderError};
 use crate::snapshot::Privacy;
 use crate::ui::widgets::counted;
@@ -35,7 +35,7 @@ pub const NEVER_SENT: &str = "TMOP never sends the contents of files, command li
 /// A program that runs a model on this PC: the word in the settings, its name, the address it has unless it is
 /// told otherwise. The one of llama.cpp is in its documentation (tools/server/README.md, read on 27 Dec 2026).
 pub const PRESETS: [(&str, &str, &str); 3] = [("ollama", "Ollama", "http://localhost:11434/v1"), ("lm-studio", "LM Studio", "http://localhost:1234/v1"), ("llama-cpp", "llama.cpp server", "http://localhost:9931/v1")];
-pub const PRESETS_HINT: &str = "Fills in the usual address of the program. An older llama.cpp server uses the port 8080.";
+pub const PRESETS_HINT: &str = "Fills in the usual address of the program. Some set-ups of the llama.cpp server use the port 8080.";
 
 /// The levels in the words that the README has for `--privacy=`.
 pub fn privacy_words(level: Privacy) -> (&'static str, &'static str) {
@@ -113,6 +113,10 @@ fn looks_near(host: &str) -> bool {
     !host.contains(['.', '[']) || [".local", ".lan", ".home", ".internal", ".home.arpa", ".fritz.box"].iter().any(|e| host.ends_with(e))
 }
 
+/// All that TMOP knows of a service on this PC. Ollama runs its cloud models through the same local address
+/// (docs.ollama.com/cloud, read on 27 Dec 2026), and the documentation gives no sign that marks one there.
+pub const ON_THIS_PC: &str = "TMOP sends nothing beyond it. A program there can still pass it on, such as Ollama with a cloud model.";
+
 /// What is under the address field for the text in it. Nothing of a refused text is repeated: it could have a key
 /// in it.
 pub fn address_lines(text: &str, mode: Mode) -> Vec<Line> {
@@ -124,7 +128,7 @@ pub fn address_lines(text: &str, mode: Mode) -> Vec<Line> {
     let mut out = Vec::new();
     let place = address.place();
     out.push(match place {
-        Place::ThisPc => line(Tone::Good, format!("{} is on this PC. Nothing leaves it.", address.host())),
+        Place::ThisPc => line(Tone::Plain, format!("{} is on this PC. {ON_THIS_PC}", address.host())),
         _ => line(Tone::Plain, format!("{} is {}. What is sent there leaves this PC.", address.host(), place_words(place))),
     });
     if place == Place::Internet && looks_near(address.host()) {
@@ -204,14 +208,33 @@ pub fn offer_memory(kind: Option<StoreKind>, e: KeyError) -> bool {
     kind == Some(StoreKind::System) && matches!(e, NoStore | Refused | Unconfirmed | OldKeyGone | TimedOut | Unreadable | Failed(_))
 }
 
-/// Whether there is a key and where. `chosen`: the person chose to keep it in memory.
-pub fn key_line(kind: Option<StoreKind>, has: Has, work: Option<Work>, chosen: bool) -> Line {
+/// Where keys are kept in memory by the person's choice, and what may be behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Memory {
+    NotChosen,
+    /// The store of the system said that it has no key for this address.
+    Chosen,
+    /// It may have one. This TMOP does not ask it any more.
+    ChosenOverAnother,
+}
+
+/// Whether there is a key and where.
+pub fn key_line(kind: Option<StoreKind>, has: Has, work: Option<Work>, memory: Memory) -> Line {
+    let mut line = key_words(kind, has, work, memory != Memory::NotChosen);
+    if memory == Memory::ChosenOverAnother && work.is_none() {
+        line.tone = Tone::Warn;
+        line.text.push_str(" An earlier key for this address may still be in the key store of this system. TMOP would use it again after a restart, and it can be removed here then.");
+    }
+    line
+}
+
+fn key_words(kind: Option<StoreKind>, has: Has, work: Option<Work>, chosen: bool) -> Line {
     match (work, kind, has) {
         (Some(Work::Look), ..) => line(Tone::Plain, "Asking the key store. It may want you to unlock it."),
         (Some(Work::Set), ..) => line(Tone::Plain, "Storing the key. The key store may want you to unlock it."),
         (Some(Work::Remove), ..) => line(Tone::Plain, "Removing the key. The key store may want you to unlock it."),
         (None, None, _) | (None, _, None) => line(Tone::Plain, "The key store has not been asked yet."),
-        (None, Some(StoreKind::Environment), Some(Ok(_))) => line(Tone::Good, "The key comes from the environment variable TMOP_ASSISTANT_KEY and can only be changed there. It goes to the address above, whichever that is."),
+        (None, Some(StoreKind::Environment), Some(Ok(_))) => line(Tone::Good, "The key comes from the environment variable TMOP_ASSISTANT_KEY and can only be changed there. It belongs to no address: TMOP uses it for the one above, but never over plain http to the internet."),
         (None, Some(StoreKind::Environment), Some(Err(_))) => line(Tone::Warn, "The environment variable TMOP_ASSISTANT_KEY is set, but what is in it cannot be a key. Correct it or take it away, then start TMOP again."),
         (None, Some(StoreKind::System), Some(Ok(true))) => line(Tone::Good, "A key for this address is in the key store of this system."),
         (None, Some(StoreKind::System), Some(Ok(false))) => line(Tone::Plain, "No key is stored for this address. Many models on a PC need none."),
@@ -309,6 +332,8 @@ pub fn step_line(step: Step, state: &StepState, address: &Address, has_key: bool
     }
 }
 
+const THINKS_ANYWAY: &str = "The service accepted the request not to think, and the model still did";
+
 fn found_words(found: Found) -> (Tone, String) {
     match found {
         Found::Models { count: 0, .. } => (Tone::Warn, "the service answered and names no model".into()),
@@ -319,8 +344,10 @@ fn found_words(found: Found) -> (Tone, String) {
             if !as_asked {
                 text.push_str(", but the answer was not the word TMOP asked for");
             }
-            if thought {
-                text.push_str(". The model thinks before it answers, which takes time and a part of its answer's length");
+            match thought {
+                Thought::No => {}
+                Thought::Yes => text.push_str(". The model thinks before it answers, which takes time and a part of its answer's length"),
+                Thought::Anyway => text.push_str(&format!(". {THINKS_ANYWAY}")),
             }
             (Tone::Good, text)
         }
@@ -348,28 +375,40 @@ pub fn failure_words(f: &Failure, address: &Address, has_key: bool) -> String {
         Failure::Net(NetError::NoConnection) if address.place() == Place::ThisPc => Some("Is the program that runs the model started, and is the port right?".into()),
         _ => None,
     };
+    let what = match f {
+        // Its own words name two switches that this page does not have.
+        Failure::Provider { error: ProviderError::CutOffEmpty { thought: true }, .. } => "The model used all of the token limit for thinking and gave no answer. The limit is maxTokens in the settings file".into(),
+        f => f.to_string(),
+    };
     match hint {
-        Some(hint) => format!("{f}. {hint}"),
-        None => f.to_string(),
+        Some(hint) => format!("{what}. {hint}"),
+        None => what,
     }
 }
 
 /// What the settings know from the last test (rule 198). `now` in seconds since 1970.
 pub fn last_test(settings: &Assistant, now: u64) -> Line {
     let Some(p) = settings.known() else {
-        return line(Tone::Plain, if settings.probe.at == 0 { "Not tested yet." } else { "The last test was with another address or model. Test this one before you use it." });
+        return line(Tone::Plain, if settings.probe.at == 0 { "Nothing is known from a test yet." } else { "The last test result is for another address or model. Test this one before you use it." });
     };
     let when = when(p.at, now);
+    let thinking = if p.thinks_anyway { format!(" {THINKS_ANYWAY}.") } else { String::new() };
     if !p.answers {
-        return line(Tone::Warn, format!("Last test {when}: the model gave no answer."));
+        return line(Tone::Warn, format!("Known from tests, last result {when}: the model gave no answer.{thinking}"));
     }
-    let tools = if p.tools { "it can use tools" } else { "it cannot use tools" };
-    let json = match p.structured {
-        OutputMode::Schema => "it answers in JSON with a schema",
-        OutputMode::JsonObject => "it answers in JSON without a schema",
-        OutputMode::Described => "it does not answer in JSON reliably",
+    let tools = match p.tools {
+        Some(true) => "it can use tools",
+        Some(false) => "it cannot use tools",
+        None => "it is not known whether it can use tools",
     };
-    line(Tone::Good, format!("Last test {when}: the model answers, {tools}, and {json}."))
+    let json = match p.structured {
+        Some(OutputMode::Schema) => "it answers in JSON with a schema",
+        Some(OutputMode::JsonObject) => "it answers in JSON without a schema",
+        Some(OutputMode::Described) => "it does not answer in JSON reliably",
+        None => "it is not known whether it answers in JSON",
+    };
+    let all = p.tools == Some(true) && matches!(p.structured, Some(OutputMode::Schema | OutputMode::JsonObject));
+    line(if all { Tone::Good } else { Tone::Plain }, format!("Known from tests, last result {when}: the model answers, {tools}, and {json}.{thinking}"))
 }
 
 /// How long ago. The file can say any time, also one that has not come yet.

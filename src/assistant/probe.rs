@@ -53,10 +53,19 @@ pub enum Outcome {
 pub enum Found {
     /// `chosen`: the model of the settings is in the list; `None` when none is chosen.
     Models { count: usize, chosen: Option<bool> },
-    /// `as_asked`: the answer has the word it was asked for. `thought`: the model thought first.
-    Answer { as_asked: bool, thought: bool },
+    /// `as_asked`: the answer has the word it was asked for.
+    Answer { as_asked: bool, thought: Thought },
     Tool,
     Json(OutputMode),
+}
+
+/// Whether the model thought before it answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Thought {
+    No,
+    Yes,
+    /// The service had taken the request not to.
+    Anyway,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,7 +103,7 @@ pub enum Event {
 pub struct Report {
     /// `None`: the list could not be read.
     pub models: Option<Vec<String>>,
-    /// For the settings. `None` when the model was not asked or the test was cancelled: what was known stays.
+    /// For the settings. `None` when the model was not heard or the test was cancelled: what was known stays.
     pub probe: Option<Probe>,
 }
 
@@ -114,8 +123,11 @@ pub fn run(settings: &Assistant, store: &dyn KeyStore, transport: &dyn Transport
     tell(Event::Ready { has_key: service.has_key() });
     let mut report = Report { models: None, probe: None };
     let mut probe = Probe { base_url: SavedAddress::Checked(address(settings)?), model: settings.model.clone(), ..Default::default() };
+    let before = settings.known().cloned();
     // Why the steps from here on do not run.
     let mut skip = None;
+    // The simple question had an answer, good or bad.
+    let mut heard = false;
     for step in Step::ALL {
         if step != Step::Models && settings.model.trim().is_empty() {
             skip = skip.or(Some(Skipped::NoModel));
@@ -148,14 +160,31 @@ pub fn run(settings: &Assistant, store: &dyn KeyStore, transport: &dyn Transport
                 Outcome::Failed(trouble)
             }
         };
+        heard |= step == Step::Answer && match &outcome {
+            Outcome::Passed(_) => true,
+            Outcome::Failed(trouble) => is_a_no(trouble),
+            Outcome::NotRun(_) => false,
+        };
         tell(Event::Ended(step, outcome));
-        if step == Step::Answer && skip != Some(Skipped::NoConnection) {
-            report.probe = Some(probe.clone());
-        }
     }
     // A cancelled test may have left out what the model can do, so nothing is learned from it.
-    report.probe = report.probe.filter(|_| !cancel.is_cancelled() && skip != Some(Skipped::NoModel)).map(|_| Probe { at: now(), ..probe });
+    if heard && !cancel.is_cancelled() {
+        // What this test could not find out stays as it was known for the same address and model.
+        if let Some(before) = before {
+            (probe.tools, probe.structured) = (probe.tools.or(before.tools), probe.structured.or(before.structured));
+        }
+        report.probe = Some(Probe { at: now(), ..probe });
+    }
     Ok(report)
+}
+
+/// Whether a failed step is an answer of the model or of the service about it, and not only a request that went
+/// wrong: a time-out, an error of the server or too many requests say nothing about what the model can do.
+fn is_a_no(trouble: &Trouble) -> bool {
+    match trouble {
+        Trouble::NoCall | Trouble::WrongCall | Trouble::NotTheJson => true,
+        Trouble::Request(f) => refused(f) || matches!(f, Failure::Provider { error: ProviderError::CutOffEmpty { .. } | ProviderError::Empty | ProviderError::Refused(_), .. }),
+    }
 }
 
 fn address(settings: &Assistant) -> Result<super::address::Address, NotReady> {
@@ -203,39 +232,62 @@ impl Asker<'_, '_> {
             match self.ask(ASK_OK, Vec::new(), Output::Text, Capabilities { token_field, ..Default::default() }, effort) {
                 Ok(r) => {
                     (probe.answers, probe.token_field, probe.no_thinking) = (!r.content.is_empty(), token_field, effort.is_some());
+                    probe.thinks_anyway = r.thought && probe.no_thinking;
+                    let thought = match (r.thought, probe.no_thinking) {
+                        (false, _) => Thought::No,
+                        (true, false) => Thought::Yes,
+                        (true, true) => Thought::Anyway,
+                    };
                     // Without a word there is only a call of a tool that was never offered.
-                    return if probe.answers { Ok(Found::Answer { as_asked: r.content.to_ascii_uppercase().contains("OK"), thought: r.thought }) } else { Err(Trouble::WrongCall) };
+                    return if probe.answers { Ok(Found::Answer { as_asked: r.content.to_ascii_uppercase().contains("OK"), thought }) } else { Err(Trouble::WrongCall) };
                 }
                 Err(e) if refused(&e) => last = e,
-                Err(e) => return Err(Trouble::Request(e)),
+                Err(e) => {
+                    // The form was taken, and the thinking left no room for an answer.
+                    if matches!(e, Failure::Provider { error: ProviderError::CutOffEmpty { thought: true }, .. }) {
+                        (probe.token_field, probe.no_thinking, probe.thinks_anyway) = (token_field, effort.is_some(), effort.is_some());
+                    }
+                    return Err(Trouble::Request(e));
+                }
             }
         }
         Err(Trouble::Request(last))
     }
 
+    /// Every call has to be right: a request that has to sort out wrong ones cannot rely on the right one.
     fn tool(&self, probe: &mut Probe) -> Result<Found, Trouble> {
-        let r = self.ask(ASK_TOOL, vec![tool()], Output::Text, Capabilities { tools: true, ..probe.capabilities() }, probe.effort()).map_err(Trouble::Request)?;
+        let asked = self.ask(ASK_TOOL, vec![tool()], Output::Text, Capabilities { tools: true, ..probe.capabilities() }, probe.effort());
+        let r = asked.map_err(|e| {
+            probe.tools = refused(&e).then_some(false);
+            Trouble::Request(e)
+        })?;
+        probe.tools = Some(false);
         if r.tool_calls.is_empty() {
             return Err(Trouble::NoCall);
         }
         let good = |c: &super::provider::ToolCall| c.name == TOOL && c.arguments.as_ref().is_ok_and(|a| a.get("word").is_some_and(Value::is_string));
-        probe.tools = r.tool_calls.iter().all(good);
-        if probe.tools { Ok(Found::Tool) } else { Err(Trouble::WrongCall) }
+        let all = r.tool_calls.iter().all(good);
+        probe.tools = Some(all);
+        if all { Ok(Found::Tool) } else { Err(Trouble::WrongCall) }
     }
 
-    /// Leaves [`OutputMode::Described`] when neither format gave the JSON.
+    /// [`OutputMode::Described`] when neither format gave the JSON.
     fn json(&self, probe: &mut Probe) -> Result<Found, Trouble> {
         let with = |output| self.ask(ASK_JSON, Vec::new(), output, probe.capabilities(), probe.effort());
         let (mode, answer) = match with(Output::Schema { name: TOOL, schema: schema() }) {
             Err(e) if refused(&e) => (OutputMode::JsonObject, with(Output::JsonObject)),
             answer => (OutputMode::Schema, answer),
         };
-        let r = answer.map_err(Trouble::Request)?;
+        let r = answer.map_err(|e| {
+            probe.structured = refused(&e).then_some(OutputMode::Described);
+            Trouble::Request(e)
+        })?;
         let read = serde_json::from_str::<Map<String, Value>>(&r.content).ok();
         if !read.is_some_and(|o| o.get("ok").is_some_and(Value::is_boolean)) {
+            probe.structured = Some(OutputMode::Described);
             return Err(Trouble::NotTheJson);
         }
-        probe.structured = mode;
+        probe.structured = Some(mode);
         Ok(Found::Json(mode))
     }
 }
@@ -318,14 +370,14 @@ mod tests {
     #[test]
     fn a_good_service_passes_all_four() {
         let ran = test(vec![list(&["m:4b", "other"]), words("OK"), call(TOOL, r#"{"word":"hello"}"#), words(r#"{"ok":true}"#)]);
-        assert_eq!(ran.outcomes(), [Outcome::Passed(Found::Models { count: 2, chosen: Some(true) }), Outcome::Passed(Found::Answer { as_asked: true, thought: false }), Outcome::Passed(Found::Tool), Outcome::Passed(Found::Json(OutputMode::Schema))]);
+        assert_eq!(ran.outcomes(), [Outcome::Passed(Found::Models { count: 2, chosen: Some(true) }), Outcome::Passed(Found::Answer { as_asked: true, thought: Thought::No }), Outcome::Passed(Found::Tool), Outcome::Passed(Found::Json(OutputMode::Schema))]);
         // Each step is told as it begins, so a page can show them one by one.
         assert_eq!(ran.events[0], Event::Ready { has_key: true });
         for (at, step) in Step::ALL.into_iter().enumerate() {
             assert_eq!(ran.events[1 + at * 2], Event::Began(step));
             assert!(matches!(&ran.events[2 + at * 2], Event::Ended(s, _) if *s == step));
         }
-        let probe = Probe { base_url: SavedAddress::from_text(HERE), model: "m:4b".into(), answers: true, tools: true, structured: OutputMode::Schema, no_thinking: true, token_field: TokenField::MaxTokens, at: NOW };
+        let probe = Probe { base_url: SavedAddress::from_text(HERE), model: "m:4b".into(), answers: true, tools: Some(true), structured: Some(OutputMode::Schema), no_thinking: true, thinks_anyway: false, token_field: TokenField::MaxTokens, at: NOW };
         assert_eq!(ran.result.unwrap(), Report { models: Some(vec!["m:4b".into(), "other".into()]), probe: Some(probe) });
         let urls: Vec<_> = ran.sent.iter().map(|(u, _)| u.as_str()).collect();
         assert_eq!(urls, ["http://localhost:11434/v1/models", "http://localhost:11434/v1/chat/completions", "http://localhost:11434/v1/chat/completions", "http://localhost:11434/v1/chat/completions"]);
@@ -361,8 +413,7 @@ mod tests {
         ] {
             let ran = test(vec![list_says, answer_says]);
             assert_eq!(ran.outcomes(), [first, second, skipped.clone(), skipped.clone()]);
-            let probe = ran.probe().expect("the model was asked, and that is known now");
-            assert_eq!((probe.answers, probe.tools, probe.structured, probe.at), (false, false, OutputMode::Described, NOW));
+            assert_eq!(ran.probe(), None, "nothing was heard of the model");
         }
         // Without a connection the rest is not tried. An earlier result stays, as nothing is known of the model.
         for e in [NetError::NoConnection, NetError::NotHttp, NetError::NoCurl, NetError::NotSent] {
@@ -383,7 +434,7 @@ mod tests {
             assert!(matches!(ran.outcomes()[0], Outcome::Failed(_)));
             let report = ran.result.unwrap();
             assert_eq!(report.models, None);
-            assert!(report.probe.is_some_and(|p| p.answers && p.tools && p.structured == OutputMode::Schema));
+            assert!(report.probe.is_some_and(|p| p.answers && p.tools == Some(true) && p.structured == Some(OutputMode::Schema)));
         }
         let ran = test([vec![list(&[])], rest()].concat());
         assert_eq!(ran.outcomes()[0], Outcome::Passed(Found::Models { count: 0, chosen: Some(false) }));
@@ -398,16 +449,20 @@ mod tests {
             (call(TOOL, r#"{"word":"#), Trouble::WrongCall),
             (call(TOOL, r#"{"word":7}"#), Trouble::WrongCall),
             (call(TOOL, "{}"), Trouble::WrongCall),
+            // One right call among wrong ones is not enough.
+            (ok(json!({"choices": [{"finish_reason": "tool_calls", "message": {"content": "", "tool_calls": [
+                {"id": "a", "type": "function", "function": {"name": TOOL, "arguments": "{\"word\":\"hello\"}"}},
+                {"id": "b", "type": "function", "function": {"name": "other", "arguments": "{}"}}]}}]}).to_string()), Trouble::WrongCall),
         ] {
             let ran = test(vec![list(&[]), words("OK"), reply, words(r#"{"ok":false}"#)]);
             assert_eq!(ran.outcomes()[2], Outcome::Failed(trouble));
             let probe = ran.probe().unwrap();
-            assert_eq!((probe.answers, probe.tools, probe.structured), (true, false, OutputMode::Schema), "the last step still runs");
+            assert_eq!((probe.answers, probe.tools, probe.structured), (true, Some(false), Some(OutputMode::Schema)), "the last step still runs");
         }
         // A service that refuses tools altogether.
         let ran = test(vec![list(&[]), words("OK"), status(400, r#"{"error":"m does not support tools"}"#), words(r#"{"ok":true}"#)]);
         assert_eq!(ran.outcomes()[2], failed(400, Some("m does not support tools")));
-        assert!(!ran.probe().unwrap().tools);
+        assert_eq!(ran.probe().unwrap().tools, Some(false));
     }
 
     #[test]
@@ -415,12 +470,11 @@ mod tests {
         let until = || vec![list(&[]), words("OK"), call(TOOL, r#"{"word":"hello"}"#)];
         let ran = test([until(), vec![status(400, ""), words(r#"{"ok":true}"#)]].concat());
         assert_eq!(ran.outcomes()[3], Outcome::Passed(Found::Json(OutputMode::JsonObject)));
-        assert_eq!(ran.probe().unwrap().structured, OutputMode::JsonObject);
+        assert_eq!(ran.probe().unwrap().structured, Some(OutputMode::JsonObject));
         assert_eq!(ran.sent[4].1["response_format"], json!({"type": "json_object"}));
 
         for (replies, want) in [
             (vec![status(400, ""), status(400, "")], failed(400, None)),
-            (vec![status(500, "")], failed(500, None)),
             // The format was taken and not kept to.
             (vec![words("Sure! {\"ok\":true}")], Outcome::Failed(Trouble::NotTheJson)),
             (vec![words(r#"{"ok":"yes"}"#)], Outcome::Failed(Trouble::NotTheJson)),
@@ -430,7 +484,7 @@ mod tests {
             let ran = test([until(), replies].concat());
             assert_eq!(ran.outcomes()[3], want);
             let probe = ran.probe().unwrap();
-            assert_eq!((probe.tools, probe.structured), (true, OutputMode::Described));
+            assert_eq!((probe.tools, probe.structured), (Some(true), Some(OutputMode::Described)));
         }
     }
 
@@ -440,21 +494,32 @@ mod tests {
         let thinking = json!({"choices": [{"finish_reason": "length", "message": {"content": "", "reasoning": "Okay, the user wants"}}]}).to_string();
         let ran = test(vec![list(&["m:4b"]), ok(thinking)]);
         assert_eq!(ran.outcomes()[1], Outcome::Failed(Trouble::Request(Failure::Provider { error: ProviderError::CutOffEmpty { thought: true }, retry_after: None })));
-        assert!(!ran.probe().unwrap().answers);
+        let probe = ran.probe().unwrap();
+        assert_eq!((probe.answers, probe.no_thinking, probe.thinks_anyway, probe.tools, probe.structured), (false, true, true, None, None));
         let both = json!({"choices": [{"finish_reason": "stop", "message": {"content": "Fine", "reasoning": "Okay"}}]}).to_string();
         let ran = test(vec![list(&["m:4b"]), ok(both), words("no"), words("no")]);
-        assert_eq!(ran.outcomes()[1], Outcome::Passed(Found::Answer { as_asked: false, thought: true }));
+        assert_eq!(ran.outcomes()[1], Outcome::Passed(Found::Answer { as_asked: false, thought: Thought::Anyway }));
+        assert!(ran.probe().unwrap().thinks_anyway);
+        // Where the switch was refused, thinking is what to expect.
+        let both = json!({"choices": [{"finish_reason": "stop", "message": {"content": "OK", "reasoning": "Okay"}}]}).to_string();
+        let ran = test(vec![list(&["m:4b"]), status(400, ""), ok(both), words("no"), words("no")]);
+        assert_eq!(ran.outcomes()[1], Outcome::Passed(Found::Answer { as_asked: true, thought: Thought::Yes }));
+        assert!(!ran.probe().unwrap().thinks_anyway);
     }
 
     /// The first form a service takes is the one that is saved and used from then on.
     #[test]
     fn a_field_the_service_refuses_is_left_out_and_that_is_saved() {
         let no = || status(400, r#"{"error":{"message":"Unsupported parameter"}}"#);
+        for code in [400, 422] {
+            let ran = test(vec![list(&[]), status(code, ""), words("OK"), words("no"), status(code, ""), words(r#"{"ok":true}"#)]);
+            assert_eq!((ran.sent.len(), ran.probe().unwrap().structured), (6, Some(OutputMode::JsonObject)), "{code}");
+        }
         for (refusals, field, no_thinking) in [(0, "max_tokens", true), (1, "max_tokens", false), (2, "max_completion_tokens", true), (3, "max_completion_tokens", false)] {
             let answers = std::iter::once(list(&[])).chain((0..refusals).map(|_| no())).chain([words("OK"), call(TOOL, r#"{"word":"hello"}"#), words(r#"{"ok":true}"#)]);
             let ran = test(answers.collect());
             let probe = ran.probe().unwrap();
-            assert_eq!((probe.no_thinking, probe.answers, probe.tools), (no_thinking, true, true));
+            assert_eq!((probe.no_thinking, probe.answers, probe.tools), (no_thinking, true, Some(true)));
             for (_, body) in &ran.sent[1 + refusals..] {
                 assert_eq!((body.get(field).is_some(), body.get("reasoning_effort").is_some()), (true, no_thinking), "{body}");
                 assert!(!(body.get("max_tokens").is_some() && body.get("max_completion_tokens").is_some()));
@@ -462,8 +527,50 @@ mod tests {
         }
         let ran = test(vec![list(&[]), no(), no(), no(), no()]);
         assert_eq!((ran.sent.len(), ran.outcomes()[1].clone()), (5, failed(400, Some("Unsupported parameter"))));
+        assert!(ran.probe().is_some_and(|p| !p.answers), "the service says no to every form");
         // Any other error is no reason to ask in another form.
         assert_eq!(test(vec![list(&[]), status(429, "")]).sent.len(), 2);
+    }
+
+    /// Rule 197: only an answer can say that the model cannot do something. After anything else it is not known, or
+    /// stays as an earlier test found it.
+    #[test]
+    fn a_request_that_went_wrong_says_nothing_about_the_model() {
+        let hello = || call(TOOL, r#"{"word":"hello"}"#);
+        let json = || words(r#"{"ok":true}"#);
+        let wrong = || [status(500, ""), status(429, ""), status(401, ""), status(404, ""), ok("<html>"), ok(r#"{"choices":[{"mess"#), Err(NetError::TimedOut), Err(NetError::Interrupted), Err(NetError::NoConnection)];
+        let schema = Some(OutputMode::Schema);
+        let mut cases: Vec<(Answers, Option<bool>, Option<OutputMode>)> = Vec::new();
+        for bad in wrong() {
+            let gone = bad == Err(NetError::NoConnection);
+            cases.push((vec![bad.clone(), json()], None, if gone { None } else { schema }));
+            cases.push((vec![hello(), bad.clone()], Some(true), None));
+            cases.push((vec![words("Hello!"), bad.clone()], Some(false), None));
+            cases.push((vec![bad.clone(), bad.clone()], None, None));
+            // The schema is refused, and what comes then is not heard.
+            cases.push((vec![hello(), status(400, ""), bad], Some(true), None));
+        }
+        cases.push((vec![status(422, ""), status(400, ""), status(422, "")], Some(false), Some(OutputMode::Described)));
+        for (replies, tools, structured) in cases {
+            for earlier in [None, Some((Some(true), schema)), Some((Some(false), Some(OutputMode::Described)))] {
+                let mut s = settings(HERE, "m:4b");
+                if let Some((tools, structured)) = earlier {
+                    s.probe = Probe { base_url: s.base_url.clone(), model: s.model.clone(), answers: true, tools, structured, at: 5, ..Default::default() };
+                }
+                let ran = go(&s, &MemoryStore::new(), ScriptedTransport::of([vec![list(&[]), words("OK")], replies.clone()].concat()));
+                let p = ran.probe().expect("the model answered");
+                let (was_tools, was_structured) = earlier.unwrap_or_default();
+                assert_eq!((p.answers, p.tools, p.structured, p.at), (true, tools.or(was_tools), structured.or(was_structured), NOW), "{replies:?} {earlier:?}");
+                // One about another model is not this one's.
+                s.probe.model = "other".into();
+                let ran = go(&s, &MemoryStore::new(), ScriptedTransport::of([vec![list(&[]), words("OK")], replies.clone()].concat()));
+                assert_eq!(ran.probe().map(|p| (p.tools, p.structured)), Some((tools, structured)));
+            }
+        }
+        // The simple question itself.
+        for bad in wrong() {
+            assert_eq!(test(vec![list(&[]), bad]).probe(), None);
+        }
     }
 
     /// Without a model only the list is asked for, so that one can be chosen from it.

@@ -228,9 +228,9 @@ pub fn open() -> Box<dyn KeyStore> {
 }
 
 /// For a `--screenshot=` run, which must not ask the store of the person whose PC it is: an empty store in memory
-/// that stands for the system's. [`ENV_KEY`] wins as always.
+/// that stands for the system's. The key from [`ENV_KEY`] is left alone too.
 pub fn open_for_picture() -> Box<dyn KeyStore> {
-    open_with(GIVEN.get().cloned(), Some(Box::new(MemoryStore { kind: StoreKind::System, ..MemoryStore::new() })))
+    Box::new(MemoryStore { kind: StoreKind::System, ..MemoryStore::new() })
 }
 
 /// The key TMOP was started with, or that what was in [`ENV_KEY`] cannot be one.

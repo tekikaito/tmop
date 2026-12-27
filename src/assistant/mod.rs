@@ -85,8 +85,8 @@
 //!   `localhost`; your network is a private or link-local address; everything else is the internet.
 //! - **Rule 164, a key goes only where it may** ([`address::KeyRule`]): not over plain http to the
 //!   internet, and with a warning over plain http in your network.
-//! - **Rule 165, data that leaves this PC has a notice** with the host and the place
-//!   ([`address::Notice`]).
+//! - **Rule 165, data that TMOP sends beyond this PC has a notice** with the host and the place
+//!   ([`address::Notice`]). What a program on this PC passes on is not known to TMOP.
 //! - **Rule 166, the mode is never trusted alone.** Only `remote` in the settings lets data leave this
 //!   PC; `local` with another address is off ([`config::effective`]).
 //! - **Rule 167, a damaged field costs only itself**, as long as the parser can read the file as JSON. What
@@ -147,15 +147,17 @@
 //! - **Rule 196, off asks nobody.** While the assistant is off, or its address is refused, the page starts no
 //!   thread, opens no key store and sends nothing. A key store is first asked when the key row is in view.
 //! - **Rule 197, a test is fixed text, and each step is told as it is** ([`probe`]): ok with what was found,
-//!   failed with the reason, or not run. A test sends nothing about the PC.
+//!   failed with the reason, or not run. Only an answer can say that the model cannot do something; after
+//!   anything else that is not known, or stays as it was known before. A test sends nothing about the PC.
 //! - **Rule 198, a result belongs to what was tested.** It is saved only when the test ran to its end and the
 //!   address and the model are still the same, and a stored or removed key drops it.
-//! - **Rule 199, the notice in the header** is there exactly while data can leave this PC, with the end of the
-//!   host and the place.
+//! - **Rule 199, the notice in the header** is there exactly while TMOP can send data beyond this PC, with the
+//!   end of the host and the place. The readouts go before the host is shortened.
 //! - **Rule 200, a typed key does not stay.** Its field is masked and has no undo, and it is overwritten once
-//!   the key is stored, when the address leads elsewhere and when the page is left.
+//!   the key is stored, when the assistant is switched off or its address leads elsewhere, and when the page is left.
 //! - **Rule 201, an answer of the key store is told as it is**, and an error is never "no key".
-//! - **Rule 202, two windows.** A TMOP that did not change this section saves the one that is in the file.
+//! - **Rule 202, two windows.** A TMOP that did not change this section saves the one that is in the file. With the
+//!   result of a test it changes only that.
 
 pub mod address;
 pub mod amount;

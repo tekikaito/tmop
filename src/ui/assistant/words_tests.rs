@@ -40,7 +40,7 @@ fn the_notice_is_there_when_data_can_leave_and_only_then() {
 fn the_address_is_explained() {
     let say = |t: &str, m| address_lines(t, m);
     let l = say("http://localhost:11434/v1", Mode::Local);
-    assert_eq!((l.len(), l[0].tone, l[0].text.as_str()), (1, Tone::Good, "localhost is on this PC. Nothing leaves it."));
+    assert_eq!((l.len(), l[0].tone, l[0].text.as_str()), (1, Tone::Plain, "localhost is on this PC. TMOP sends nothing beyond it. A program there can still pass it on, such as Ollama with a cloud model."));
     let host = format!("{}.example.com", "a".repeat(60));
     assert_eq!(texts(&say(&format!("https://{host}/v1"), Mode::Remote)), [format!("{host} is on the internet. What is sent there leaves this PC.")]);
     assert_eq!(texts(&say("http://10.0.0.7/v1", Mode::Remote)), ["10.0.0.7 is in your network. What is sent there leaves this PC."]);
@@ -134,7 +134,7 @@ fn what_is_known_after_the_store_has_answered() {
 #[test]
 fn the_words_about_the_key() {
     use StoreKind::*;
-    let say = |kind, has, chosen| key_line(Some(kind), Some(has), None, chosen).text;
+    let say = |kind, has, chosen| key_line(Some(kind), Some(has), None, if chosen { Memory::Chosen } else { Memory::NotChosen }).text;
     assert!(say(System, Ok(true), false).contains("in the key store of this system"));
     assert!(say(System, Ok(false), false).contains("No key is stored"));
     for has in [Ok(true), Ok(false)] {
@@ -145,7 +145,7 @@ fn the_words_about_the_key() {
     assert!(say(Environment, Ok(true), false).contains("TMOP_ASSISTANT_KEY") && say(Environment, Err(E::BadKey), false).contains("cannot be a key"));
     for e in ERRORS {
         for kind in [System, UntilClosed] {
-            let l = key_line(Some(kind), Some(Err(e)), None, false);
+            let l = key_line(Some(kind), Some(Err(e)), None, Memory::NotChosen);
             assert!(l.tone == Tone::Warn && l.text.contains("not known") && l.text.contains(&e.to_string()) && !l.text.contains("No key is"), "{}", l.text);
         }
         for work in [Work::Set, Work::Remove] {
@@ -154,17 +154,24 @@ fn the_words_about_the_key() {
         assert_eq!(offer_memory(Some(System), e), !matches!(e, E::BadKey | E::BadAddress | E::FromEnvironment), "{e:?}");
         assert!(!offer_memory(Some(UntilClosed), e) && !offer_memory(Some(Environment), e) && !offer_memory(None, e));
     }
+    // An earlier key that may be behind the one in memory is named, also when there is none in memory.
+    for has in [Ok(true), Ok(false)] {
+        let l = key_line(Some(UntilClosed), Some(has), None, Memory::ChosenOverAnother);
+        assert!(l.tone == Tone::Warn && l.text.starts_with("As you chose") && l.text.contains("may still be in the key store of this system"), "{}", l.text);
+        assert!(!say(UntilClosed, has, true).contains("may still be"));
+    }
+    assert!(say(Environment, Ok(true), false).contains("never over plain http to the internet"));
     // These two say themselves that the change may have been made, or that a key is gone.
     assert_eq!(key_trouble(Work::Set, E::Unconfirmed), format!("{}.", E::Unconfirmed));
     assert_eq!(key_trouble(Work::Set, E::OldKeyGone), format!("{}.", E::OldKeyGone));
     assert!(key_trouble(Work::Set, E::Refused).starts_with("The key was not stored"));
     assert!(key_trouble(Work::Remove, E::Refused).starts_with("The key was not removed"));
     for work in [Work::Look, Work::Set, Work::Remove] {
-        assert_eq!(key_line(Some(System), Some(Ok(false)), Some(work), false).tone, Tone::Plain);
-        assert!(!key_line(Some(System), Some(Ok(false)), Some(work), false).text.contains("No key"));
+        assert_eq!(key_line(Some(System), Some(Ok(false)), Some(work), Memory::NotChosen).tone, Tone::Plain);
+        assert!(!key_line(Some(System), Some(Ok(false)), Some(work), Memory::NotChosen).text.contains("No key"));
     }
     for (kind, has) in [(None, None), (Some(System), None), (None, Some(Ok(false)))] {
-        assert!(key_line(kind, has, None, false).text.contains("not been asked"));
+        assert!(key_line(kind, has, None, Memory::NotChosen).text.contains("not been asked"));
     }
 }
 
@@ -213,7 +220,8 @@ fn the_steps_are_told_as_they_are() {
     }
     assert!(fail(Failure::Net(NetError::NoConnection), &here, false).contains("Is the program that runs the model started"));
     assert!(!fail(Failure::Net(NetError::NoConnection), &addr("https://a.example/v1"), false).contains("program"));
-    assert!(fail(provider(ProviderError::CutOffEmpty { thought: true }), &here, false).contains("used all of it for thinking"));
+    assert!(fail(provider(ProviderError::CutOffEmpty { thought: true }), &here, false).contains("used all of the token limit for thinking"));
+    assert!(!fail(provider(ProviderError::CutOffEmpty { thought: true }), &here, false).contains("turn thinking off"), "there is no such switch here");
 
     let list = l(Step::Models, Outcome::Failed(Trouble::Request(Failure::Net(NetError::TimedOut))), &here, false);
     assert_eq!((list.tone, list.text.as_str()), (Tone::Warn, "List of models: could not be read. The model did not answer in time"));
@@ -222,8 +230,9 @@ fn the_steps_are_told_as_they_are() {
         (Found::Models { count: 2, chosen: None }, Tone::Good, "ok, 2 models"),
         (Found::Models { count: 2, chosen: Some(false) }, Tone::Warn, "not among them"),
         (Found::Models { count: 0, chosen: Some(false) }, Tone::Warn, "names no model"),
-        (Found::Answer { as_asked: true, thought: false }, Tone::Good, "ok"),
-        (Found::Answer { as_asked: false, thought: true }, Tone::Good, "thinks before it answers"),
+        (Found::Answer { as_asked: true, thought: Thought::No }, Tone::Good, "ok"),
+        (Found::Answer { as_asked: false, thought: Thought::Yes }, Tone::Good, "thinks before it answers"),
+        (Found::Answer { as_asked: true, thought: Thought::Anyway }, Tone::Good, "accepted the request not to think, and the model still did"),
         (Found::Json(OutputMode::JsonObject), Tone::Good, "without a schema"),
     ] {
         let got = l(Step::Models, Outcome::Passed(found), &here, false);
@@ -244,15 +253,30 @@ fn the_steps_are_told_as_they_are() {
 #[test]
 fn the_last_test_is_told_with_its_age() {
     let mut a = set(Mode::Local, "http://localhost:11434/v1");
-    assert_eq!(last_test(&a, 100).text, "Not tested yet.");
-    a.probe = Probe { base_url: a.base_url.clone(), model: "m".into(), answers: true, tools: true, structured: OutputMode::Schema, at: 1000, ..Default::default() };
+    assert_eq!(last_test(&a, 100).text, "Nothing is known from a test yet.");
+    a.probe = Probe { base_url: a.base_url.clone(), model: "m".into(), answers: true, tools: Some(true), structured: Some(OutputMode::Schema), at: 1000, ..Default::default() };
     for (now, age) in [(1000, "just now"), (1059, "just now"), (1060, "1 minute ago"), (4599, "59 minutes ago"), (4600, "1 hour ago"), (87_400, "1 day ago"), (999, "at a time that is not known"), (0, "at a time that is not known")] {
-        assert_eq!(last_test(&a, now), line(Tone::Good, format!("Last test {age}: the model answers, it can use tools, and it answers in JSON with a schema.")), "{now}");
+        assert_eq!(last_test(&a, now), line(Tone::Good, format!("Known from tests, last result {age}: the model answers, it can use tools, and it answers in JSON with a schema.")), "{now}");
     }
-    (a.probe.tools, a.probe.structured) = (false, OutputMode::Described);
+    (a.probe.tools, a.probe.structured) = (Some(false), Some(OutputMode::Described));
     assert!(last_test(&a, 1000).text.ends_with("it cannot use tools, and it does not answer in JSON reliably."));
+    a.probe.thinks_anyway = true;
+    assert!(last_test(&a, 1000).text.ends_with("reliably. The service accepted the request not to think, and the model still did."));
+    a.probe.thinks_anyway = false;
+    // Good is only what is good throughout.
+    for tools in [Some(true), Some(false), None] {
+        for json in [Some(OutputMode::Schema), Some(OutputMode::JsonObject), Some(OutputMode::Described), None] {
+            (a.probe.tools, a.probe.structured) = (tools, json);
+            let l = last_test(&a, 1000);
+            let all = tools == Some(true) && matches!(json, Some(OutputMode::Schema | OutputMode::JsonObject));
+            assert_eq!(l.tone, if all { Tone::Good } else { Tone::Plain }, "{}", l.text);
+            assert_eq!(l.text.contains("cannot use tools"), tools == Some(false));
+            assert_eq!(l.text.contains("does not answer in JSON reliably"), json == Some(OutputMode::Described));
+            assert_eq!(l.text.matches("not known").count(), usize::from(tools.is_none()) + usize::from(json.is_none()), "{}", l.text);
+        }
+    }
     a.probe.answers = false;
-    assert_eq!(last_test(&a, 1000), line(Tone::Warn, "Last test just now: the model gave no answer."));
+    assert_eq!(last_test(&a, 1000), line(Tone::Warn, "Known from tests, last result just now: the model gave no answer."));
     a.model = "other".into();
     assert_eq!(last_test(&a, 1000).tone, Tone::Plain);
     assert!(last_test(&a, 1000).text.contains("another address or model"));

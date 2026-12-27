@@ -2,9 +2,9 @@
 //! network can take minutes, so each piece of work has a thread and reports back; [`AssistantUi::poll`] takes in
 //! what has come. No thread is started and no store is opened while the assistant is off (rule 196).
 
-use super::words::{self, Has, StepState, Work};
+use super::words::{self, Has, Memory, StepState, Work};
 use crate::assistant::address::Address;
-use crate::assistant::config::{self, Assistant, Effective, Probe, SavedAddress};
+use crate::assistant::config::{self, Assistant, Change, Effective, Probe, SavedAddress};
 use crate::assistant::connect::NotReady;
 use crate::assistant::keystore::{self, KeyError, KeyId, KeyStore, MemoryStore, StoreKind};
 use crate::assistant::net::NetTransport;
@@ -12,13 +12,39 @@ use crate::assistant::openai::OpenAiChat;
 use crate::assistant::probe::{self, Event, Report, Step};
 use crate::assistant::provider::{Secret, Transport, MASK};
 use crate::mcp::Cancel;
+use crate::settings::{self, Settings};
 use std::fmt;
+use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type OpenStore = Arc<dyn Fn() -> Box<dyn KeyStore> + Send + Sync>;
 type OpenNet = Arc<dyn Fn(Duration) -> Box<dyn Transport> + Send + Sync>;
+
+/// The most models in the list to pick from; any other name can still be typed.
+pub const MAX_LIST: usize = 300;
+
+/// Which key store the page uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Keystore {
+    System,
+    /// Empty and in memory, for a `--screenshot=` run.
+    Picture,
+}
+
+fn keystore_for(picture: bool) -> Keystore {
+    if picture { Keystore::Picture } else { Keystore::System }
+}
+
+impl Keystore {
+    fn opener(self) -> OpenStore {
+        match self {
+            Keystore::System => Arc::new(keystore::open),
+            Keystore::Picture => Arc::new(keystore::open_for_picture),
+        }
+    }
+}
 
 /// The key while it is typed (rule 200). It never prints, and its bytes are overwritten when it goes. The room is made at
 /// once, so that no shorter text is left behind each time it grows.
@@ -78,6 +104,8 @@ pub struct Keys {
     trouble: Option<(Work, KeyError)>,
     /// The person chose to keep keys in memory.
     chosen: bool,
+    /// The address for which the store of the system had said, before that choice, that it has no key.
+    none_behind: Option<KeyId>,
     /// The address of a stored key that is not the one that is set.
     elsewhere: Option<KeyId>,
     job: Option<(Work, Receiver<Answered>)>,
@@ -86,7 +114,7 @@ pub struct Keys {
 
 impl Keys {
     fn new(open: OpenStore) -> Self {
-        Self { open, store: None, kind: None, id: None, has: None, trouble: None, chosen: false, elsewhere: None, job: None, draft: KeyDraft::new() }
+        Self { open, store: None, kind: None, id: None, has: None, trouble: None, chosen: false, none_behind: None, elsewhere: None, job: None, draft: KeyDraft::new() }
     }
 
     pub fn has(&self) -> Has {
@@ -95,8 +123,12 @@ impl Keys {
     pub fn kind(&self) -> Option<StoreKind> {
         self.kind
     }
-    pub fn chosen(&self) -> bool {
-        self.chosen
+    pub fn memory(&self) -> Memory {
+        match self.chosen {
+            false => Memory::NotChosen,
+            true if self.none_behind.is_some() && self.none_behind == self.id => Memory::Chosen,
+            true => Memory::ChosenOverAnother,
+        }
     }
     pub fn trouble(&self) -> Option<(Work, KeyError)> {
         self.trouble
@@ -202,7 +234,7 @@ impl fmt::Debug for Keys {
             .field("id", &self.id)
             .field("has", &self.has)
             .field("trouble", &self.trouble)
-            .field("chosen", &self.chosen)
+            .field("memory", &self.memory())
             .field("elsewhere", &self.elsewhere)
             .field("work", &self.work())
             .field("draft", &self.draft)
@@ -251,21 +283,71 @@ pub struct AssistantUi {
     model_seen: String,
     pub keys: Keys,
     pub test: Option<Test>,
-    /// The last list of models, and whose it is.
-    models: Option<(Address, Vec<String>)>,
+    /// The last list of models, whose it is, and how many of it were left out.
+    models: Option<(Address, Vec<String>, usize)>,
+    /// What [`AssistantUi::save`] has to write.
+    change: Change,
+    /// `--assistant-test`: *Test* is pressed once, as soon as it can be.
+    press_test: bool,
     /// The page is not shown, and [`AssistantUi::leave`] has done its part.
     left: bool,
 }
 
 impl AssistantUi {
     /// `picture`: for a `--screenshot=` run, which has a key store of its own, empty and only in memory.
-    pub fn new(picture: bool) -> Self {
-        let open: OpenStore = if picture { Arc::new(keystore::open_for_picture) } else { Arc::new(keystore::open) };
-        Self::with(open, Arc::new(|total| Box::new(NetTransport::new(total))))
+    /// `press_test`: `--assistant-test`, which counts only in such a run.
+    pub fn new(picture: bool, press_test: bool) -> Self {
+        let u = Self::with(keystore_for(picture).opener(), Arc::new(|total| Box::new(NetTransport::new(total))));
+        Self { press_test: press_test && picture, ..u }
+    }
+
+    /// Remembers what has to be saved.
+    fn note(&mut self, change: Change, dirty: &mut bool) {
+        self.change = self.change.max(change);
+        *dirty |= change != Change::No;
+    }
+
+    /// The person changed something on the page.
+    pub fn edited(&mut self, dirty: &mut bool) {
+        self.note(Change::Section, dirty);
+    }
+
+    /// Saves all settings; of the section `assistant` only what was changed in this TMOP (rule 202).
+    pub fn save(&mut self, all: &mut Settings, path: &Path) -> std::io::Result<()> {
+        all.assistant.take_saved(self.change, settings::peek(path).ok().flatten().map(|s| s.assistant));
+        // After a failure the change is still to be saved.
+        all.save(path).inspect(|()| self.change = Change::No)
+    }
+
+    /// Once a frame, also when another page is shown: takes in what the threads have told, and ends the typing
+    /// when the page is not `shown`. `dirty` is set when there is something to save.
+    pub fn tick(&mut self, a: &mut Assistant, shown: bool, dirty: &mut bool) {
+        if self.poll(a) {
+            self.note(Change::Test, dirty);
+        }
+        if !shown && self.leave(a) {
+            self.note(Change::Section, dirty);
+        }
+    }
+
+    /// TMOP closes. A test is cancelled, and for at most `wait` this waits until its request has ended, so that no
+    /// `curl` is left behind.
+    pub fn end(&mut self, a: &mut Assistant, wait: Duration, dirty: &mut bool) {
+        self.cancel_test();
+        let until = Instant::now() + wait;
+        while let Some(told) = self.test.as_ref().and_then(|t| t.told.as_ref()) {
+            match told.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(Told::Event(_)) => {}
+                Ok(Told::Done(_)) | Err(_) => break,
+            }
+        }
+        if self.leave(a) {
+            self.note(Change::Section, dirty);
+        }
     }
 
     fn with(open: OpenStore, open_net: OpenNet) -> Self {
-        Self { open_net, address: String::new(), address_seen: None, model: String::new(), model_seen: String::new(), keys: Keys::new(open), test: None, models: None, left: true }
+        Self { open_net, address: String::new(), address_seen: None, model: String::new(), model_seen: String::new(), keys: Keys::new(open), test: None, models: None, change: Change::No, press_test: false, left: true }
     }
 
     /// Before the page is drawn: takes over what the settings say when they were changed elsewhere (loaded, or
@@ -282,6 +364,10 @@ impl AssistantUi {
             self.model_seen.clone_from(&settings.model);
         }
         self.keys.address_is(address);
+        // The field for the key is not on the page then.
+        if !matches!(settings.effective(), Effective::On(_)) && !self.keys.draft.0.is_empty() {
+            self.keys.draft.wipe();
+        }
     }
 
     /// Gives the settings what was typed. Called when a field is left, not at each letter: `https://api.exam` is an
@@ -322,7 +408,7 @@ impl AssistantUi {
     }
 
     /// In each frame without the page. The first time nothing typed is lost but a key, which does not wait in a field nobody sees.
-    pub fn leave(&mut self, settings: &mut Assistant) -> bool {
+    fn leave(&mut self, settings: &mut Assistant) -> bool {
         if std::mem::replace(&mut self.left, true) {
             return false;
         }
@@ -334,7 +420,20 @@ impl AssistantUi {
 
     /// The list of models for the address that is set. `None`: not read.
     pub fn models(&self, settings: &Assistant) -> Option<&[String]> {
-        self.models.as_ref().filter(|(a, _)| settings.base_url.address() == Some(a)).map(|(_, list)| list.as_slice())
+        self.models.as_ref().filter(|(a, ..)| settings.base_url.address() == Some(a)).map(|(_, list, _)| list.as_slice())
+    }
+
+    /// How many models of that list are left out ([`MAX_LIST`]).
+    pub fn models_left_out(&self, settings: &Assistant) -> usize {
+        self.models(settings).and(self.models.as_ref()).map_or(0, |m| m.2)
+    }
+
+    /// See [`AssistantUi::new`].
+    pub fn press_when_ready(&mut self, settings: &Assistant) {
+        if self.press_test && self.may_test(settings).is_ok() {
+            self.press_test = false;
+            self.start_test(settings);
+        }
     }
 
     pub fn testing(&self) -> bool {
@@ -376,6 +475,9 @@ impl AssistantUi {
     pub fn keep_in_memory(&mut self, settings: &Assistant) {
         if self.free(settings) {
             let keys = &mut self.keys;
+            if !keys.chosen {
+                keys.none_behind = keys.id.clone().filter(|_| keys.has == Some(Ok(false)));
+            }
             keys.store = Some(Arc::new(MemoryStore::new()));
             (keys.kind, keys.chosen, keys.has) = (Some(StoreKind::UntilClosed), true, Some(Ok(false)));
             self.store_key(settings);
@@ -410,9 +512,8 @@ impl AssistantUi {
         }
     }
 
-    /// Takes in what the threads have told, in each frame and also when another page is shown. Returns whether the
-    /// settings changed.
-    pub fn poll(&mut self, settings: &mut Assistant) -> bool {
+    /// Takes in what the threads have told. Returns whether the saved test changed.
+    fn poll(&mut self, settings: &mut Assistant) -> bool {
         let mut changed = false;
         if self.keys.poll() {
             changed |= self.key_changed(settings);
@@ -463,8 +564,10 @@ impl AssistantUi {
                 match done {
                     Err(why) => test.stopped = Some(format!("Nothing was sent. {why}.")),
                     Ok(report) => {
-                        if let Some(list) = report.models {
-                            self.models = Some((test.address.clone(), list));
+                        if let Some(mut list) = report.models {
+                            let left_out = list.len().saturating_sub(MAX_LIST);
+                            list.truncate(MAX_LIST);
+                            self.models = Some((test.address.clone(), list, left_out));
                         }
                         if let Some(probe) = report.probe.filter(|_| test.is_about(settings)) {
                             settings.probe = probe;

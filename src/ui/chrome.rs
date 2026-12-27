@@ -13,8 +13,13 @@ const HELD_READOUT: &str = "The GPU is idle and read only now and then: this is 
 
 /// Window width below which the header drops the live readouts.
 const READOUTS_MIN_W: f32 = 1100.0;
+/// How wide the readouts of the header are, with the space after each.
+pub(super) fn readouts_width(p: &egui::Painter, readouts: &[(&str, String, bool)]) -> f32 {
+    readouts.iter().map(|(label, value, _)| widgets::text_width(p, value, theme::mono_medium(12.0)) + widgets::text_width(p, label, theme::mono(12.0)) + 6.0 + 14.0).sum()
+}
+
 /// The smallest width of the search field; with less room it is left out.
-const SEARCH_MIN_W: f32 = 140.0;
+pub(super) const SEARCH_MIN_W: f32 = 140.0;
 const RAIL_ITEM: (f32, f32) = (60.0, 46.0);
 const RAIL_GAP: f32 = 2.0;
 const RAIL_MIN_STEP: f32 = 38.0;
@@ -116,7 +121,11 @@ impl App {
                 // (#243, rule 44).
                 readouts.push(("GPU", self.smooth.gpu_share().text(pct0), snap.gpu.utilization_held()));
             }
-            let show_readouts = full.width() >= READOUTS_MIN_W;
+            // While data can leave this PC the header says so (#342, rule 199). It comes before the readouts of the
+            // machine and the search, which keeps its smallest width.
+            let badge = super::assistant::badge(&self.settings.assistant);
+            let want = badge.as_ref().map(|b| super::assistant::badge_want(&p, b));
+            let show_readouts = full.width() >= READOUTS_MIN_W && super::assistant::readouts_can_stay(left + 8.0, right, readouts_width(&p, &readouts), 20.0, SEARCH_MIN_W, want);
             if show_readouts {
                 let mut x = right;
                 for (label, value, held) in readouts.iter().rev() {
@@ -133,9 +142,7 @@ impl App {
                 }
                 right = x;
             }
-            // While data can leave this PC the header says so (#342, rule 199). It comes before the readouts of the
-            // machine and the search, which keeps its smallest width.
-            if let Some(badge) = super::assistant::badge(&self.settings.assistant) {
+            if let Some(badge) = badge {
                 let room = super::assistant::badge_room(left + 8.0, right, 20.0, SEARCH_MIN_W);
                 let rect = super::assistant::header_badge(&p, right, cy, room, &badge, pal);
                 if super::assistant::badge_response(ui, rect, &badge).clicked() {
