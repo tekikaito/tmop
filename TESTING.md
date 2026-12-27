@@ -1244,8 +1244,8 @@ server or the kind of error, not a measured time.
   even connected to), no demand for a sign-in answered, no cookie kept.
 - **Rule 142, a request to this PC uses no proxy.** `127.0.0.0/8`, `::1` and `localhost`. Every other way to write
   this PC that is known here is refused with an error of its own: `127.1`, `0x7f000001`, `0.0.0.0`, `::`, `localhost.`, `a.localhost`, a percent
-  sign in the host. On Windows a test checks the value the session is opened with, not its effect: it cannot change
-  the proxy settings, and WinHTTP does not give the value back; on Linux and macOS a test gives curl a proxy of its own.
+  sign in the host. On Windows a test checks the value TMOP chooses for the session; a wrong
+  argument in the `WinHttpOpen` call itself would not be noticed, since WinHTTP does not give it back. On Linux and macOS a test gives curl a proxy of its own.
 - **Rule 143, the key is only in the request.** Not in an error, and not on a command line or in an
   environment: on Linux a test reads `/proc` while curl runs and the server holds back its answer. On macOS this
   rests on the fixed command line `curl -q -K /dev/fd/N`.

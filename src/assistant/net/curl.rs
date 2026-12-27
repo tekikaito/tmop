@@ -96,9 +96,16 @@ impl Said {
     /// All values of a header in the response, without those of a proxy or of a `100 Continue` before it.
     /// `None`: there is no response in what curl wrote.
     pub fn header(&self, name: &str) -> Option<Vec<String>> {
-        let lines: Vec<&str> = self.headers.lines().collect();
-        let first = lines.iter().rposition(|l| l.starts_with("HTTP/"))?;
-        Some(lines[first..].iter().filter_map(|l| l.split_once(':')).filter(|(n, _)| n.trim_end().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()).collect())
+        // Before the first status line there can only be a warning of curl's own.
+        let mut lines = self.headers.lines().skip_while(|l| !l.starts_with("HTTP/")).peekable();
+        let mut values = None;
+        // Another response starts only right after the empty line that ends one. A header may be named
+        // `HTTP/x`, and what comes after a body in chunks are trailers, which curl writes here as well.
+        while lines.peek().is_some_and(|l| l.starts_with("HTTP/")) {
+            let head = lines.by_ref().skip(1).take_while(|l| !l.is_empty());
+            values = Some(head.filter_map(|l| l.split_once(':')).filter(|(n, _)| n.trim_end().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()).collect());
+        }
+        values
     }
 }
 
@@ -129,7 +136,7 @@ pub(super) fn error(code: Option<i32>) -> NetError {
 #[cfg(unix)]
 pub(super) use run::send;
 #[cfg(all(unix, test))]
-pub(super) use run::{command, find, pipe, pipe_by_name};
+pub(super) use run::{command, find, folder, pipe, pipe_by_name};
 
 #[cfg(unix)]
 mod run {
@@ -201,6 +208,30 @@ mod run {
         pipe_by_name()
     }
 
+    /// A new folder for a pipe that only this user can enter, removed with the pipe in it.
+    #[cfg(any(not(target_os = "linux"), test))]
+    pub(in super::super) struct Folder(pub(in super::super) PathBuf);
+
+    #[cfg(any(not(target_os = "linux"), test))]
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.0.join("pipe"));
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
+    #[cfg(any(not(target_os = "linux"), test))]
+    pub(in super::super) fn folder() -> io::Result<Folder> {
+        use std::os::unix::ffi::OsStringExt;
+        let mut name = std::ffi::CString::new(std::env::temp_dir().join("tmop-pipe-XXXXXX").into_os_string().into_vec())?.into_bytes_with_nul();
+        // SAFETY: `name` ends with a NUL and is changed in place. The folder is made with mode 0700.
+        if unsafe { libc::mkdtemp(name.as_mut_ptr().cast()) }.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        name.pop();
+        Ok(Folder(OsString::from_vec(name).into()))
+    }
+
     /// The same as a named pipe. `open` can set the mark in the same step (`O_CLOEXEC`), and `std` opens every
     /// file so. The name is in a folder only this user can enter, and is gone before anything is written.
     /// What goes through a named pipe is not written to the disk. What this does not stop: another program
@@ -208,39 +239,33 @@ mod run {
     #[cfg(any(not(target_os = "linux"), test))]
     pub(in super::super) fn pipe_by_name() -> io::Result<(File, File)> {
         use std::ffi::CString;
-        use std::os::unix::ffi::{OsStrExt, OsStringExt};
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 
-        /// The folder, removed with the name in it.
-        struct Folder(PathBuf);
-        impl Drop for Folder {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(self.0.join("pipe"));
-                let _ = std::fs::remove_dir(&self.0);
-            }
-        }
-
-        let mut name = CString::new(std::env::temp_dir().join("tmop-pipe-XXXXXX").into_os_string().into_vec())?.into_bytes_with_nul();
-        // SAFETY: `name` ends with a NUL and is changed in place. The folder is made with mode 0700.
-        if unsafe { libc::mkdtemp(name.as_mut_ptr().cast()) }.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        name.pop();
-        let folder = Folder(OsString::from_vec(name).into());
+        let folder = folder()?;
         let path = folder.0.join("pipe");
         let c_path = CString::new(path.as_os_str().as_bytes())?;
         // SAFETY: `c_path` ends with a NUL.
         if unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) } == -1 {
             return Err(io::Error::last_os_error());
         }
-        // The reading end first and without waiting for a writer; then there is one to write to.
+        // The reading end first, then there is one to write to. Neither open waits for the other end.
         let reader = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(&path)?;
-        let writer = File::options().write(true).open(&path)?;
-        // From here on a read waits. The flag belongs to the open file, so it holds in the child too.
-        // SAFETY: plain system calls on an open descriptor.
-        let flags = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_GETFL) };
-        if flags == -1 || unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) } == -1 {
-            return Err(io::Error::last_os_error());
+        let writer = File::options().write(true).custom_flags(libc::O_NONBLOCK).open(&path)?;
+        // Where others may rename in the folder for temporary files, the name could lead elsewhere by now.
+        let (r, w) = (reader.metadata()?, writer.metadata()?);
+        // SAFETY: a plain system call.
+        let own = r.uid() == unsafe { libc::geteuid() };
+        if !own || !r.file_type().is_fifo() || (r.dev(), r.ino()) != (w.dev(), w.ino()) {
+            return Err(io::Error::other("not the pipe that was made"));
+        }
+        // From here on a read and a write wait. The flag belongs to the open file, so it holds in the child too.
+        for end in [&reader, &writer] {
+            // SAFETY: plain system calls on an open descriptor.
+            let flags = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFL) };
+            if flags == -1 || unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) } == -1 {
+                return Err(io::Error::last_os_error());
+            }
         }
         Ok((reader, writer))
     }

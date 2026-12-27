@@ -597,7 +597,9 @@ fn bodies_of_every_framing() {
     let Some(net) = net(WAIT) else { return };
     let whole = |status, body: &[u8]| Ok(Incoming::new(status, body.to_vec()));
     let refused = || Err(NetError::NotHttp);
-    let cases: [(&str, Result<Incoming, NetError>); 13] = [
+    let cases: [(&str, Result<Incoming, NetError>); 14] = [
+        // What comes after the chunks are trailers, not the length or the time of this answer.
+        ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: Content-Length, Retry-After\r\n\r\n5\r\nhello\r\n0\r\nContent-Length: 9\r\nRetry-After: 5\r\n\r\n", whole(200, b"hello")),
         ("HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n0\r\n\r\n", whole(200, b"")),
         ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n1;x=y\r\n \r\n5\r\nworld\r\n0\r\n\r\n", whole(200, b"hello world")),
         ("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello", whole(200, b"hello")),
@@ -669,7 +671,10 @@ fn how_long_a_body_is() {
 #[test]
 fn a_cut_off_answer_with_two_framings_is_no_answer() {
     let Some(net) = net(WAIT) else { return };
-    for (encoding, body) in [("chunked", "5\r\nhello\r\n"), ("chunked", "50\r\nhello"), ("chunked", ""), ("identity", "half"), ("gzip", "half"), ("gzip, chunked", "5\r\nhello\r\n"), ("", "half"), ("x", "half")] {
+    // Longer than what is read of a header, so it cannot be told what it says.
+    let long = "x".repeat(200);
+    assert_eq!(outcome(&net, format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: {long}\r\n\r\nhalf")), Err(NetError::NotHttp));
+    for (encoding, body) in [(long.as_str(), "half"), ("chunked", "5\r\nhello\r\n"), ("chunked", "50\r\nhello"), ("chunked", ""), ("identity", "half"), ("gzip", "half"), ("gzip, chunked", "5\r\nhello\r\n"), ("", "half"), ("x", "half")] {
         for length in [0, 4, 5, 100] {
             // Of these, one is as long as it says.
             if !encoding.contains("chunked") && length <= 4 {
@@ -678,7 +683,7 @@ fn a_cut_off_answer_with_two_framings_is_no_answer() {
             // The first length would do for this body, or the last.
             assert_eq!(outcome(&net, format!("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Length: {}\r\n\r\nhalf", length + 1)).ok(), None);
             assert_eq!(outcome(&net, format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Length: 4\r\n\r\nhalf", length + 1)).ok(), None);
-            for head in [format!("Transfer-Encoding: {encoding}\r\nContent-Length: {length}"), format!("Content-Length: {length}\r\nTransfer-Encoding: {encoding}")] {
+            for head in [format!("Transfer-Encoding: {encoding}\r\nContent-Length: {length}"), format!("Content-Length: {length}\r\nTransfer-Encoding: {encoding}"), format!("Transfer-Encoding: {encoding}\r\nContent-Length: {length}\r\nHTTP/x: y")] {
                 let got = outcome(&net, format!("HTTP/1.1 200 OK\r\n{head}\r\n\r\n{body}"));
                 assert!(matches!(got, Err(NetError::NotHttp | NetError::Interrupted)), "{head} {body:?}: {got:?}");
             }
@@ -793,6 +798,9 @@ fn curls_words_and_exit_codes() {
     // Only the last response counts, and without one there are no headers.
     assert_eq!(said("HTTP/1.1 200 Tunnel\r\nRetry-After: 1\r\n\r\nHTTP/1.1 100 Continue\r\nRetry-After: 2\r\n\r\nHTTP/1.1 503 No\r\nRetry-After: 3\r\n\r\n\ntmop-uploaded=0\ntmop-tunnel=200\ntmop-status=503"), Some((503, Some(0), Some(200), values(&["3"]))));
     assert_eq!(said("\ntmop-uploaded=0\ntmop-tunnel=407\ntmop-status=000"), Some((0, Some(0), Some(407), None)));
+    // Trailers are no headers, and a header with such a name starts no response.
+    assert_eq!(said("HTTP/1.1 200 OK\r\nA: b\r\n\r\nRetry-After: 5\r\n\r\n\ntmop-uploaded=0\ntmop-tunnel=000\ntmop-status=200"), Some((200, Some(0), Some(0), values(&[]))));
+    assert_eq!(said("HTTP/1.1 503 No\r\nRetry-After: 5\r\nHTTP/x: y\r\nHTTP/1.1 200 OK\r\n\r\n\ntmop-uploaded=0\ntmop-tunnel=000\ntmop-status=503"), Some((503, Some(0), Some(0), values(&["5"]))));
     // A server that writes the marks into its header.
     assert_eq!(said("HTTP/1.1 503 No\r\nRetry-After: 9 tmop-uploaded=7 tmop-status=200\r\n\r\n\ntmop-uploaded=0\ntmop-tunnel=000\ntmop-status=503"), Some((503, Some(0), Some(0), values(&["9 tmop-uploaded=7 tmop-status=200"]))));
     for none in ["", "200", "tmop-status=", "tmop-status=20", "tmop-status=2000", "tmop-status=+20", "tmop-status=\u{fc}\u{fc}", "curl: unknown --write-out variable: 'stderr'"] {
@@ -894,7 +902,7 @@ mod with_a_program {
     #[test]
     fn a_proxy_that_refuses_is_no_connection() {
         let Some(net) = net(WAIT) else { return };
-        for status in [403, 407, 502] {
+        for status in [302, 403, 407, 502] {
             let proxy = Server::saying(format!("HTTP/1.1 {status} No\r\nContent-Length: 0\r\n\r\n"));
             let environment = vec![("https_proxy", proxy.url("").into()), ("NO_PROXY", "".into()), ("no_proxy", "".into())];
             let net = NetTransport { environment, ..net.clone() };
@@ -935,16 +943,25 @@ mod with_a_program {
     fn curl_gets_no_descriptor_of_others() {
         use std::os::fd::{AsRawFd, FromRawFd};
         let dir = TempDir::new("net-strays");
-        let (stray, said) = (dir.join("stray"), dir.join("said"));
-        let file = std::fs::File::create_new(&stray).unwrap();
-        // SAFETY: a plain system call; the new descriptor belongs to nobody else.
-        let open = unsafe { std::fs::File::from_raw_fd(libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 100)) };
-        let script = format!("if ls /dev/fd/{} >/dev/null 2>&1; then echo has; else echo not; fi > '{}'; exit 2", open.as_raw_fd(), said.display());
-        // Another program does get it, so the check means something.
-        std::process::Command::new("/bin/sh").args(["-c", &script]).status().unwrap();
-        assert_eq!(std::fs::read_to_string(&said).unwrap(), "has\n");
-        assert_eq!(through(&["/bin/sh", "-c", &script], WAIT).send(&get("http://127.0.0.1:1/".into()), &Cancel::new()), Err(NetError::NoCurl));
-        assert_eq!(std::fs::read_to_string(&said).unwrap(), "not\n");
+        let file = std::fs::File::create_new(dir.join("stray")).unwrap();
+        for number in [100, 300] {
+            // SAFETY: a plain system call; the new descriptor belongs to nobody else.
+            let open = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, number) };
+            if open == -1 && number > 256 {
+                eprintln!("no descriptor above 256 here");
+                continue;
+            }
+            assert!(open >= number);
+            // SAFETY: as above.
+            let _open = unsafe { std::fs::File::from_raw_fd(open) };
+            let said = dir.join(format!("said{number}"));
+            let script = format!("if ls /dev/fd/{open} >/dev/null 2>&1; then echo has; else echo not; fi > '{}'; exit 2", said.display());
+            // Another program does get it, so the check means something.
+            std::process::Command::new("/bin/sh").args(["-c", &script]).status().unwrap();
+            assert_eq!(std::fs::read_to_string(&said).unwrap(), "has\n");
+            assert_eq!(through(&["/bin/sh", "-c", &script], WAIT).send(&get("http://127.0.0.1:1/".into()), &Cancel::new()), Err(NetError::NoCurl));
+            assert_eq!(std::fs::read_to_string(&said).unwrap(), "not\n");
+        }
     }
 
     /// The pipes that curl really gets: each is on the file system of the folder for temporary files.
@@ -968,6 +985,12 @@ mod with_a_program {
         // It is the one with a name, in the folder for temporary files, and the name is gone.
         let kind = named.0.metadata().unwrap();
         assert!(kind.file_type().is_fifo() && kind.nlink() == 0, "{kind:?}");
+        assert_eq!(kind.mode() & 0o777, 0o600);
+        let folder = curl::folder().unwrap();
+        assert_eq!(std::fs::metadata(&folder.0).unwrap().mode() & 0o777, 0o700);
+        let path = folder.0.clone();
+        drop(folder);
+        assert!(!path.exists());
         assert_eq!(kind.dev(), std::fs::metadata(std::env::temp_dir()).unwrap().dev());
         // The one in use is the same on macOS; on Linux it has no name at all.
         let used = curl::pipe().unwrap();
