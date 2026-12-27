@@ -1066,7 +1066,8 @@ fn a_model_that_obeys_an_injection_changes_nothing() {
     )
     .unwrap();
     assert_eq!(d.statements.iter().map(|s| (s.text.as_str(), s.evidence.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), s.confidence)).collect::<Vec<_>>(), [("The drive is failing.", vec!["f1", "f2"], Confidence::High), ("Unsure.", vec!["f3"], Confidence::Low)]);
-    assert_eq!(d.statements_dropped, 8);
+    // Five name no finding that was sent, the others have a wrong text.
+    assert_eq!((d.statements_dropped, d.without_evidence), (8, 5));
     assert_eq!(d.next_steps.iter().map(|s| (s.text.as_str(), s.basis == Basis::GeneralAdvice)).collect::<Vec<_>>(), [("Back up your files.", true), ("Check the drive.", false), ("Restart.", true)]);
     let Basis::Findings(on) = &d.next_steps[1].basis else { panic!() };
     assert_eq!(on.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["f1"]);
@@ -1132,7 +1133,7 @@ fn a_text_of_an_answer_is_plain_and_short() {
     assert_eq!((&e.items[2].explanation, e.texts_dropped), (&None, 1), "found past the cut too");
     let many = json!({"statements": vec![json!({"text": "a", "finding_ids": ["f1"], "confidence": "low"}); 100], "next_steps": vec![json!({"text": "a"}); 40], "not_measured": vec!["a"; 31]});
     let d = answer::diagnosis(&many.to_string(), &sent_findings(), &Cancel::new()).unwrap();
-    assert_eq!((d.statements.len(), d.next_steps.len(), d.model_says_not_measured.len(), d.statements_dropped, d.others_dropped), (30, 30, 30, 70, 11));
+    assert_eq!((d.statements.len(), d.next_steps.len(), d.model_says_not_measured.len(), d.statements_dropped, d.others_dropped, d.without_evidence), (30, 30, 30, 70, 11, 0));
 }
 
 /// From the results of the tools to the checked answer.

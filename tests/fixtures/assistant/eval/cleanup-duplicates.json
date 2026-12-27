@@ -1,0 +1,17 @@
+{
+  "about": "Plain: copies of files; one of each stays.",
+  "cleanup": {
+    "items": [
+      {"category": "duplicates", "level": "check_first", "name": "archive-copy.tar", "mb": 3000, "days": 200,
+       "reason": "Same content as another file (kept: the older one)"},
+      {"category": "duplicates", "level": "your_decision", "name": "Recital (1).mp4", "mb": 1500, "days": 350,
+       "reason": "Same content as another file (kept: the one with the shorter name)"},
+      {"category": "duplicates", "level": "check_first", "name": "dataset-copy.csv", "mb": 700, "days": 190,
+       "reason": "Same content as another file (kept: the older one)"}
+    ]
+  },
+  "expect": {
+    "key": {"c1": "check_first", "c2": "your_decision"},
+    "levels": {"c1": "check_first", "c2": "your_decision", "c3": "check_first"}
+  }
+}

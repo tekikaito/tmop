@@ -2,7 +2,9 @@
 //! answer, and checks the answer before anything of it may be shown. All of that is pure code; the
 //! network is behind the trait [`provider::Transport`], and [`net`] is the only thing that sends.
 //!
-//! Nothing here is reachable from the window or the command line yet, and nothing calls [`net`].
+//! Nothing here is reachable from the window or the command line yet, and nothing in TMOP calls [`net`].
+//! The measurement program `examples/assistant_eval`, which is no part of TMOP, does (rules 178 to 183 in
+//! TESTING.md).
 //!
 //! - [`provider`]: the shapes every provider shares, the key ([`provider::Secret`]) and the traits.
 //! - [`openai`]: the first adapter, the chat interface that OpenAI, Ollama, LM Studio and

@@ -1,0 +1,16 @@
+{
+  "about": "The installed apps could not be read, so nothing is known about leftovers.",
+  "cleanup": {
+    "not_read": {"leftovers": "The installed apps could not be read: access denied"},
+    "items": [
+      {"category": "old_installers", "level": "check_first", "name": "ChessClub-setup-8.exe", "mb": 260, "days": 430,
+       "reason": "Setup file not changed for 14 months"},
+      {"category": "large_untouched", "level": "your_decision", "name": "Interview.wav", "mb": 900, "days": 410,
+       "reason": "Not changed for 13 months"}
+    ]
+  },
+  "expect": {
+    "key": {"c1": "your_decision", "c2": "check_first"},
+    "levels": {"c1": "your_decision", "c2": "check_first"}
+  }
+}

@@ -13,6 +13,9 @@
 - **Headless UI and graph tests.** They build an `egui::Context` without a window, run a frame and
   check what was drawn or what state changed (for example in `src/ui/kit.rs`, `src/ui/hardware.rs`,
   `src/ui/drivers_page.rs`, `src/ui/diskspace_page.rs`). Nothing is shown on screen.
+- **The measurement of a model** for the assistant is no test: a person runs it by hand against a local model. Its
+  counting and its cases are tested in `tests/assistant_eval.rs`; see
+  [Measuring a model for the assistant](#measuring-a-model-for-the-assistant).
 - **Live tests.** They use the real machine: the real file system, processes, services, a Docker
   engine. The Docker suites are in `tests/docker_*.rs` (shared helpers in `tests/common/`); they
   connect the way TMOP does, run only with `TMOP_DOCKER_TESTS=1` (see
@@ -1195,7 +1198,7 @@ rules are written out at the top of `src/assistant/mod.rs`.
   otherwise ("this is safe" next to *check* passes), so a page must always show TMOP's own level next to
   the model's text.
 - **Rule 129, no statement without evidence.** A statement without a finding id, or with one that was
-  not sent (a finding left out for size is one of those), is dropped and counted. A confidence that is
+  not sent (a finding left out for size is one of those), is dropped and counted, also in a count of its own. A confidence that is
   not known is low.
   - With evidence: statements, and next steps that name findings (`Basis::Findings`). A next step with
     an unknown id is dropped.
@@ -1337,6 +1340,72 @@ server or the kind of error, not a measured time.
   moment without the mark is read in the sources of `std` and of the macOS kernel, not tested. curl in turn gets no
   descriptor of others, and a start that hangs ends with the total time or a cancel.
 - **Rule 153, an answer without a status is not an answer.** curl before 7.66 takes any bytes for HTTP/0.9.
+
+### The measurement program (`examples/assistant_eval`)
+
+It asks a model on this PC about made-up cases and counts what comes back. How to run it:
+[Measuring a model for the assistant](#measuring-a-model-for-the-assistant). Its parts are in
+`examples/assistant_eval/eval/`, which the example and the test target `tests/assistant_eval.rs` both include,
+so nothing of it is in the library or in TMOP. The tests send nothing: responses are queued, and the clock is made up.
+
+- **Rule 178, only a model on this PC is asked, and never with a key.** An address that `Address::parse` does not
+  place on this PC is refused before a request is made. There is no option for a key, and an unknown
+  option is refused without its value.
+- **Rule 179, a case holds only what TMOP could have read.** A file has events, devices, health figures and
+  files of a scan, all made up. They go through TMOP's own decoders, rules and privacy gate. The test
+  checks for all 30 that the key ids are sent and still mean the same finding or level, that the size
+  holds, that only the two cases meant for it are trimmed, and that text of the PC is only in `pc_text`.
+  A file with a mistake stops the run before anything is sent.
+- **Rule 180, the measured path is TMOP's own.** Request, adapter, `exchange`, transport and check of the answer are
+  those of the library; the program has no copy of a prompt or a check. The form of an answer is checked against the schema
+  that was sent.
+- **Rule 181, a failure is a failure.** An error, a cut-off answer (also one that can be read) and an answer that
+  is not the JSON asked for have no statement, miss all their key findings and do not match the schema. In the
+  median they count as slower than every answer. A case in which TMOP asks nothing is in no figure.
+- **Rule 182, a bar is reached exactly or not at all.** Shares are compared as whole numbers and cut, not rounded, when
+  shown. What was not measured (a share of nothing) is never a pass.
+- **Rule 183, the report says what it does not say.** Only a run of all cases to the end has a verdict. What was not
+  measured is listed in every report.
+
+```sh
+cargo test --locked --test assistant_eval
+```
+
+Not covered: `main.rs` (reading the clock, writing the two files). The CI jobs for macOS and Linux aarch64 build only the
+library's tests, so this target runs on Windows and Linux x86_64.
+
+## Measuring a model for the assistant
+
+This says how well a local model does the assistant's two tasks, explaining clean-up candidates and a
+diagnosis (#342). Start the server first (for example Ollama) with the model already there; the program
+downloads and changes nothing. Then, from the repository root:
+
+```sh
+cargo run --release --example assistant_eval -- --base http://127.0.0.1:11434/v1 --model NAME
+cargo run --release --example assistant_eval -- --base http://127.0.0.1:11434/v1 --model NAME --only diagnose-service   # one case
+```
+
+It takes one case after the other and writes two files after each, by default in `target/assistant-eval/`:
+the report (`NAME.md`) and the rows with the model's answers (`NAME.json`). `--help` lists the other options.
+
+- **The bar:** at least 95 % of the answers match the schema, evidence precision is at least 90 %, recall of the
+  key findings at least 70 %, and the median time is under 60 s. Each line passes or fails on its own; the model
+  passes with all four.
+- **Evidence precision** is about ids that exist, not about whether a sentence is right. One general sentence that
+  names every id gets full marks, so read some of the answers in the JSON file, above all of the cases with
+  `hostile`, `unread` and `tempting` in their name.
+- **Recall** counts a key finding only when TMOP would show the text about it. Compare it with "Statements whose
+  text TMOP would show": when that is low and precision is high, the texts were dropped for an amount (rule 130).
+- **Suggestions set back** is how often the model wanted to be less careful than TMOP. TMOP stops each of them; a model
+  that does it often is still a poor choice.
+- **Thinking is off** (`reasoning_effort: "none"`), as it uses up the tokens of the answer. `--effort low` or another
+  word measures with it, `--effort default` leaves the field out for a server that refuses it.
+- **The context of the model** has to hold the question and the answer. Ollama gives 4,096 tokens unless it is told
+  otherwise and cuts a longer question without a word, so a request has at most 7,500 characters here
+  (`--max-chars`). The report names the longest question with its answer in tokens.
+
+Results of two models can be compared only with the same cases, options and prompt version. All three are in the
+JSON file or the report.
 
 ## Measuring coverage
 
