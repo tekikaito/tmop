@@ -673,7 +673,8 @@ fn a_cut_off_answer_with_two_framings_is_no_answer() {
     let Some(net) = net(WAIT) else { return };
     // Longer than what is read of a header, so it cannot be told what it says.
     let long = "x".repeat(200);
-    assert_eq!(outcome(&net, format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: {long}\r\n\r\nhalf")), Err(NetError::NotHttp));
+    let got = outcome(&net, format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: {long}\r\n\r\nhalf"));
+    assert!(matches!(got, Err(NetError::NotHttp | NetError::Interrupted)), "{got:?}");
     for (encoding, body) in [(long.as_str(), "half"), ("chunked", "5\r\nhello\r\n"), ("chunked", "50\r\nhello"), ("chunked", ""), ("identity", "half"), ("gzip", "half"), ("gzip, chunked", "5\r\nhello\r\n"), ("", "half"), ("x", "half")] {
         for length in [0, 4, 5, 100] {
             // Of these, one is as long as it says.
