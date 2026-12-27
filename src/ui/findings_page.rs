@@ -497,6 +497,20 @@ mod tests {
     /// 2026-12-24 18:02:00 UTC.
     const T: i64 = 1_798_135_320;
 
+    /// Rule 213: evidence leads to its own finding, whatever its count is by now.
+    #[test]
+    fn the_marked_finding_is_the_one_of_the_answer() {
+        let f = |subject: &str| {
+            let o = Observation { rule: &RULE, subject: subject.into(), time: T, data: vec![], detail: None, severity: None, forgeable: false };
+            Report::build(vec![SourceReport { observations: vec![o], ..SourceReport::without(SRC, SourceState::Readable, 7) }], T).findings.remove(0)
+        };
+        let marked = ("F-test", "Disk 1".to_string());
+        assert!(is_marked(&f("Disk 1"), Some(&marked)));
+        assert!(!is_marked(&f("Disk 2"), Some(&marked)) && !is_marked(&f("Disk 1"), None));
+        assert!(!is_marked(&f("Disk 1"), Some(&("F-other", "Disk 1".to_string()))));
+        assert_eq!([can_diagnose(true, false).is_ok(), can_diagnose(true, true).is_ok(), can_diagnose(false, false).is_ok()], [true, false, false]);
+    }
+
     fn status(state: SourceState, examined: u32, skipped: u32, capped: bool) -> SourceStatus {
         SourceStatus { source: SRC, state, examined, skipped, capped, unjudged: 0, stopped: None, by_design: false, scope: None, days: 7, back_to: None }
     }

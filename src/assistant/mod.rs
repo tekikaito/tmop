@@ -3,8 +3,8 @@
 //! network is behind the trait [`provider::Transport`], and [`net`] is the only thing that sends. The key
 //! is kept by [`keystore`].
 //!
-//! In the window it is set up and tested in Settings, Assistant (`crate::ui::assistant`); nothing asks it about
-//! the PC yet. The way in for a page is [`connect`]. The measurement program `examples/assistant_eval`, which is no part of TMOP, has its own (rules 178 to 183
+//! In the window it is set up and tested in Settings, Assistant (`crate::ui::assistant`). Two pages ask it about the
+//! PC, Candidates and Findings, each through [`ask`], and only after the person has seen the request. The measurement program `examples/assistant_eval`, which is no part of TMOP, has its own (rules 178 to 183
 //! in TESTING.md).
 //!
 //! - [`provider`]: the shapes every provider shares, the key ([`provider::Secret`]) and the traits.

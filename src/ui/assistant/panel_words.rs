@@ -274,7 +274,7 @@ pub fn suggestion(i: &ExplainedItem) -> Line {
         Suggestion::Keep => "keep it",
     };
     if i.set_back {
-        warn(format!("The model's suggestion was not one that TMOP allows here. TMOP set it back to: {word}."))
+        warn(format!("The model's suggestion was not one that TMOP allows here. TMOP set it back, and this holds: {word}."))
     } else {
         plain(format!("The model suggests: {word}."))
     }
@@ -286,7 +286,7 @@ pub fn no_explanation(i: &ExplainedItem) -> &'static str {
 
 pub fn confidence(c: Confidence) -> &'static str {
     match c {
-        Confidence::Low => "How sure the model says it is: low",
+        Confidence::Low => "How sure the model says it is: low, or it did not say",
         Confidence::Medium => "How sure the model says it is: medium",
         Confidence::High => "How sure the model says it is: high",
     }

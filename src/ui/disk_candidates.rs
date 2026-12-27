@@ -690,6 +690,33 @@ mod tests {
         DupSet { size: 1, files: paths.iter().map(|p| DupFile { path: PathBuf::from(p), size: 1, len: 1, modified: None, web_mark: false }).collect(), keep, keep_why: String::new() }
     }
 
+    /// Rule 212: a scan, a deletion and a comparison (its start and its end) make another list; a look at the same one not.
+    #[test]
+    fn another_list_has_another_version() {
+        let all = [(1, 0, false), (2, 0, false), (1, 1, true), (1, 1, false), (0, 1, false), (1, 2, false)];
+        for (i, (a, b, c)) in all.into_iter().enumerate() {
+            for (j, (x, y, z)) in all.into_iter().enumerate() {
+                assert_eq!(list_version(a, b, c) == list_version(x, y, z), i == j);
+            }
+        }
+        assert_eq!([can_explain(false, 3).is_ok(), can_explain(true, 0).is_ok(), can_explain(true, 1).is_ok()], [false, false, true]);
+    }
+
+    /// What the assistant is told of the comparison: nothing while it runs or before there was one.
+    #[test]
+    fn only_a_comparison_that_ended_is_passed_on() {
+        let run = DupRun::default();
+        assert!(run.compared().is_none());
+        let set = |running, outcome| {
+            let mut g = run.shared.lock().unwrap();
+            (g.running, g.outcome) = (running, outcome);
+        };
+        set(true, Some(DupOutcome::Cancelled));
+        assert!(run.compared().is_none());
+        set(false, Some(DupOutcome::Cancelled));
+        assert_eq!(run.compared(), Some(Compared::Cancelled));
+    }
+
     #[test]
     fn group_lines_say_why_or_what() {
         let g = group(GroupKind::LargeUntouched, vec![cand("a", 1024, Level::CheckFirst), cand("b", 1024, Level::YourDecision)]);

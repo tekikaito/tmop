@@ -281,4 +281,4 @@ pub fn run(settings: &Assistant, subject: Subject, world: &World, cancel: &Cance
 
 #[cfg(test)]
 #[path = "ask_tests.rs"]
-mod tests;
+pub(crate) mod tests;

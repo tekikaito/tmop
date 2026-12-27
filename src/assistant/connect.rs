@@ -1,5 +1,5 @@
-//! The one way from the saved settings to a request (rule 186). In the window only the Test of Settings,
-//! Assistant uses it ([`super::probe`]).
+//! The one way from the saved settings to a request (rule 186). In the window the Test of Settings,
+//! Assistant ([`super::probe`]) and the questions of the pages ([`super::ask`]) use it.
 //!
 //! [`connect`] puts the checked parts together: the address the settings allow ([`Assistant::effective`]),
 //! the key that is stored for exactly that address ([`KeyId::for_address`]), and the network. Any of them can

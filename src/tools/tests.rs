@@ -99,7 +99,7 @@ fn local(path: &str) -> String {
 }
 
 /// Candidates of every category, with names wherever text can be.
-fn seeded_groups() -> (Vec<Group>, Group) {
+pub(crate) fn seeded_groups() -> (Vec<Group>, Group) {
     let own = |name: &str, size| Candidate { reason: format!("Same content as {} (kept: {OWN_FILE})", below(&format!("{OWN_FILE} 1.mkv"))), ..cand(&below(name), size, Level::YourDecision) };
     let left = Candidate { is_dir: true, reason: "No app of QuuxSetup points to it. The delete check warns: quuxtool".into(), warned: true, ..cand(&below("QuuxLeft"), 50, Level::CheckFirst) };
     let groups = vec![

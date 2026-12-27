@@ -538,7 +538,7 @@ impl AssistantUi {
     }
 
     /// Takes in what the threads have told. Returns whether the saved test changed.
-    fn poll(&mut self, settings: &mut Assistant) -> bool {
+    pub(super) fn poll(&mut self, settings: &mut Assistant) -> bool {
         let mut changed = false;
         if let Some(id) = self.keys.poll() {
             self.key_changed(settings, id);
@@ -640,5 +640,8 @@ impl fmt::Debug for AssistantUi {
 }
 
 #[cfg(test)]
+pub(super) use asking::tests as asking_tests;
+
+#[cfg(test)]
 #[path = "tests.rs"]
-mod tests;
+pub(super) mod tests;
