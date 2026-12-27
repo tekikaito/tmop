@@ -546,7 +546,8 @@ impl Palette {
     ///
     /// That is [`Palette::heat_wash`] where the text keeps its contrast with it. On a row that is
     /// lighter than a plain one (a nested row) it can be the way to the plain row's hottest cell
-    /// instead, and where neither does, the cell gets no heat.
+    /// instead, and where neither does, the cell gets no heat. A barely warm cell of a plain row
+    /// whose wash is too weak to bring the text to its contrast gets a slightly stronger one.
     pub fn heat_fill(&self, heat: f32, nested: Color32, mark: Color32, ink: Color32) -> Color32 {
         let heat = unit(heat);
         let row = self.table_row();
@@ -572,11 +573,18 @@ impl Palette {
             let part = |v: u8| (f32::from(v) * heat).round() as u8;
             Color32::from_rgba_premultiplied(part(hottest.r()), part(hottest.g()), part(hottest.b()), part(255))
         };
-        if fits(fill) {
-            fill
-        } else {
-            Color32::TRANSPARENT
+        if !fits(fill) {
+            return Color32::TRANSPARENT;
         }
+        // Solarized Light's faint text is short of 3:1 on a hovered row without heat, and the
+        // weakest washes do not make that up (#401).
+        let reads = |fill: Color32| inks.iter().all(|&(ink, least)| under.iter().zip([least, MUTED_CONTRAST]).all(|(under, least)| contrast(ink, over(fill, *under)) >= least));
+        let plain = nested == Color32::TRANSPARENT && mark == Color32::TRANSPARENT;
+        if !plain || fill == Color32::TRANSPARENT || reads(fill) {
+            return fill;
+        }
+        // Not beyond a twentieth of the scale: a palette that needs more keeps its heat as it is.
+        (1..=50u8).map(|i| self.heat_wash(f32::from(i) / 1000.0)).find(|w| reads(*w)).unwrap_or(fill)
     }
 
     /// The colour of text in a heat-map cell that would be `preferred` without the heat.
@@ -1322,6 +1330,17 @@ mod tests {
             assert!(steps[20] >= 15 && steps[20] > steps[5], "{}: {steps:?}", p.id);
             assert_eq!(pal.heat_wash(1.0).a(), pal.heat_cap(), "{}", p.id);
         }
+    }
+
+    /// #401: Solarized Light's faint text has 2.96:1 on a hovered row without heat, and the wash of
+    /// a barely warm cell left it at 2.98:1.
+    #[test]
+    fn a_barely_warm_solarized_light_cell_reads() {
+        let pal = SOLARIZED_LIGHT;
+        let fill = pal.heat_fill(0.003598485, Color32::TRANSPARENT, Color32::TRANSPARENT, pal.text_faint);
+        assert_ne!(fill, Color32::TRANSPARENT);
+        let c = contrast(pal.text_faint, over(fill, over(pal.hover, pal.table_row())));
+        assert!(c >= MUTED_CONTRAST, "{c:.5}:1");
     }
 
     /// The caps of the built-in palettes, so a change to one is seen.
