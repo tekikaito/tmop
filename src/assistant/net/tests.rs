@@ -650,6 +650,21 @@ fn an_answer_that_ends_too_early_is_no_answer() {
     }
 }
 
+#[test]
+fn how_long_a_body_is() {
+    let framed = |encodings: &[&str], lengths: &[&str]| framing(&encodings.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &lengths.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    for (encodings, lengths, length) in [(&[][..], &[][..], None), (&["chunked"], &[], None), (&[" Chunked "], &[], None), (&[], &["0"], Some(0)), (&[], &[" 12 ", "12"], Some(12))] {
+        assert_eq!(framed(encodings, lengths), Ok(length), "{encodings:?} {lengths:?}");
+    }
+    for encodings in [&["identity"][..], &["gzip"], &["gzip, chunked"], &["chunked, chunked"], &["chunked", "chunked"], &["chunked", "identity"], &["xchunked"], &["chunkedx"], &[""]] {
+        assert_eq!(framed(encodings, &[]), Err(NetError::NotHttp), "{encodings:?}");
+    }
+    assert_eq!(framed(&["chunked"], &["5"]), Err(NetError::NotHttp));
+    for lengths in [&[""][..], &["5x"], &["+5"], &["-5"], &["5, 5"], &["99999999999999999999"], &["5", "6"], &["5", "5", "6"]] {
+        assert_eq!(framed(&[], lengths), Err(NetError::NotHttp), "{lengths:?}");
+    }
+}
+
 /// A length beside another word on how the body is sent: the part that came must not pass for the whole.
 #[test]
 fn a_cut_off_answer_with_two_framings_is_no_answer() {
@@ -921,7 +936,7 @@ mod with_a_program {
         let file = std::fs::File::create_new(&stray).unwrap();
         // SAFETY: a plain system call; the new descriptor belongs to nobody else.
         let open = unsafe { std::fs::File::from_raw_fd(libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 100)) };
-        let script = format!("if (: <&{}) 2>/dev/null; then echo has; else echo not; fi > '{}'; exit 2", open.as_raw_fd(), said.display());
+        let script = format!("if ls /dev/fd/{} >/dev/null 2>&1; then echo has; else echo not; fi > '{}'; exit 2", open.as_raw_fd(), said.display());
         // Another program does get it, so the check means something.
         std::process::Command::new("/bin/sh").args(["-c", &script]).status().unwrap();
         assert_eq!(std::fs::read_to_string(&said).unwrap(), "has\n");
