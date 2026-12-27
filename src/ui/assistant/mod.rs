@@ -296,14 +296,14 @@ pub fn header_badge(p: &egui::Painter, right: f32, cy: f32, room: f32, badge: &B
 }
 
 /// How wide the whole text of the badge is, at most the largest width.
-pub fn badge_want(p: &egui::Painter, badge: &Badge) -> f32 {
+fn badge_want(p: &egui::Painter, badge: &Badge) -> f32 {
     let text = widgets::text_width(p, &format!("{}{}", words::BADGE, badge.host), theme::semibold(12.0));
     (text + AROUND).min(*BADGE_WIDTH.end())
 }
 
 /// Whether the readouts, `readouts` wide, can stay in the header: not when the host would be shortened for them.
-pub fn readouts_can_stay(left: f32, right: f32, readouts: f32, gap: f32, search: f32, want: Option<f32>) -> bool {
-    want.is_none_or(|want| right - readouts - left - search - gap >= want)
+pub fn readouts_can_stay(p: &egui::Painter, badge: Option<&Badge>, left: f32, right: f32, readouts: f32, gap: f32, search: f32) -> bool {
+    badge.is_none_or(|b| right - readouts - left - search - gap >= badge_want(p, b))
 }
 
 /// What of the badge is not its text: the icon and the margins.

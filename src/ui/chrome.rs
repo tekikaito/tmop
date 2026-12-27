@@ -124,8 +124,7 @@ impl App {
             // While data can leave this PC the header says so (#342, rule 199). It comes before the readouts of the
             // machine and the search, which keeps its smallest width.
             let badge = super::assistant::badge(&self.settings.assistant);
-            let want = badge.as_ref().map(|b| super::assistant::badge_want(&p, b));
-            let show_readouts = full.width() >= READOUTS_MIN_W && super::assistant::readouts_can_stay(left + 8.0, right, readouts_width(&p, &readouts), 20.0, SEARCH_MIN_W, want);
+            let show_readouts = full.width() >= READOUTS_MIN_W && super::assistant::readouts_can_stay(&p, badge.as_ref(), left + 8.0, right, readouts_width(&p, &readouts), 20.0, SEARCH_MIN_W);
             if show_readouts {
                 let mut x = right;
                 for (label, value, held) in readouts.iter().rev() {

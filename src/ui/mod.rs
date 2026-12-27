@@ -1350,8 +1350,8 @@ impl eframe::App for App {
             // Wakes a TMOP that is hidden and paused (nothing else would) for the next look.
             ctx.request_repaint_after(updates::LOOK_EVERY);
             self.updates_poll(ctx);
-            let shown = self.page == Page::Settings && !self.tray_ui.vis.hidden;
-            self.assistant_ui.tick(&mut self.settings.assistant, shown, &mut self.settings_dirty);
+            let on_page = self.page == Page::Settings;
+            self.assistant_ui.tick(&mut self.settings, on_page, self.tray_ui.vis.hidden, settings::default_path, &mut self.settings_dirty);
             if self.assistant_ui.busy() {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }

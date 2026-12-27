@@ -4,6 +4,7 @@
 //! alone: [`Assistant::effective`] says whether there is a model to talk to, and where.
 
 use super::address::{Address, BadAddress, Place};
+use super::keystore::KeyId;
 use super::provider::{Capabilities, Effort, OutputMode, TokenField};
 use super::request::DEFAULT_MAX_TOKENS;
 use crate::mcp::pctext::hidden;
@@ -131,6 +132,10 @@ pub struct Probe {
     /// `None`: not known. In the file `none`, `json_object`, `json_schema` or `not_known`.
     #[serde(serialize_with = "structured_word")]
     pub structured: Option<OutputMode>,
+    /// When `tools` was found out, if that was an earlier test than the one at `at`; else 0.
+    pub tools_at: u64,
+    /// The same for `structured`.
+    pub structured_at: u64,
     /// The service takes `reasoning_effort: "none"`, so it is sent: a model that thinks uses up the tokens of
     /// its answer with it.
     pub no_thinking: bool,
@@ -146,7 +151,7 @@ pub struct Probe {
 
 impl Default for Probe {
     fn default() -> Self {
-        Self { base_url: SavedAddress::None, model: String::new(), answers: false, tools: None, structured: None, no_thinking: false, thinks_anyway: false, token_field: TokenField::MaxTokens, at: 0 }
+        Self { base_url: SavedAddress::None, model: String::new(), answers: false, tools: None, structured: None, tools_at: 0, structured_at: 0, no_thinking: false, thinks_anyway: false, token_field: TokenField::MaxTokens, at: 0 }
     }
 }
 
@@ -224,10 +229,20 @@ impl Assistant {
     /// Before a save: what the file says stays, but for what was changed in this TMOP (rule 202). So a TMOP that
     /// was open before does not switch the assistant on again, also not with the result of a test. `None`: there
     /// is no file that can be read. One without this section says that the assistant is off.
-    pub fn take_saved(&mut self, changed: Change, file: Option<Assistant>) {
-        let Some(mut file) = file.filter(|_| changed != Change::Section) else { return };
-        if changed == Change::Test && (self.probe.at == 0 || self.probe.is_about(&file)) {
+    ///
+    /// The result of a test is always the one in the file, unless a test ended here. One in the file that was made
+    /// before a key was changed here is dropped (rule 198), whichever TMOP made it.
+    pub fn take_saved(&mut self, changed: &Changed, file: Option<Assistant>) {
+        let Some(mut file) = file else { return };
+        if changed.keys.iter().any(|id| file.probe.uses(id)) {
+            file.probe = Probe::default();
+        }
+        if changed.test && self.probe.at > 0 && self.probe.is_about(if changed.section { self } else { &file }) {
             file.probe = self.probe.clone();
+        }
+        if changed.section {
+            self.probe = file.probe;
+            return;
         }
         // A refused address is not in the file, so the file cannot say why there is none.
         if file.base_url == SavedAddress::None && matches!(self.base_url, SavedAddress::Refused(_)) {
@@ -258,14 +273,14 @@ impl Assistant {
 }
 
 /// What of the section was changed in this TMOP and is not saved yet.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Change {
-    #[default]
-    No,
-    /// Only [`Assistant::probe`]: a test has ended, or its result was dropped.
-    Test,
-    /// What the person set.
-    Section,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changed {
+    /// What the person set: all but [`Assistant::probe`].
+    pub section: bool,
+    /// A test has ended with a result.
+    pub test: bool,
+    /// The services whose key was stored or removed, or may have been.
+    pub keys: Vec<KeyId>,
 }
 
 impl Probe {
@@ -274,7 +289,13 @@ impl Probe {
         settings.base_url.address().is_some_and(|a| self.base_url.address() == Some(a)) && !settings.model.is_empty() && self.model == settings.model
     }
 
-    /// What a request may use, as this test found out. What is not known is not used.
+    /// Whether the test was made with the key of `id`, or without one where that key would go.
+    pub fn uses(&self, id: &KeyId) -> bool {
+        self.base_url.address().and_then(|a| KeyId::for_address(a).ok()).as_ref() == Some(id)
+    }
+
+    /// What a request may use, as this test found out. What is not known is not used. This does not look at
+    /// `answers`: whether the model answers at all is for the caller to check.
     pub fn capabilities(&self) -> Capabilities {
         Capabilities { tools: self.tools == Some(true), output: self.structured.unwrap_or(OutputMode::Described), token_field: self.token_field }
     }
@@ -287,6 +308,7 @@ impl Probe {
     fn from_value(v: &Value) -> Probe {
         let text = |key: &str| v.get(key).and_then(Value::as_str);
         let yes = |key: &str| v.get(key) == Some(&Value::Bool(true));
+        let time = |key: &str| v.get(key).and_then(Value::as_u64).unwrap_or(0).min(LATEST);
         Probe {
             base_url: text("baseUrl").map_or(SavedAddress::None, SavedAddress::from_text),
             model: name(text("model"), MAX_MODEL),
@@ -298,10 +320,12 @@ impl Probe {
                 Some("none") => Some(OutputMode::Described),
                 _ => None,
             },
+            tools_at: time("toolsAt"),
+            structured_at: time("structuredAt"),
             no_thinking: yes("noThinking"),
             thinks_anyway: yes("thinksAnyway"),
             token_field: if text("tokenField") == Some(COMPLETION) { TokenField::MaxCompletionTokens } else { TokenField::MaxTokens },
-            at: v.get("at").and_then(Value::as_u64).unwrap_or(0).min(LATEST),
+            at: time("at"),
         }
     }
 }
@@ -357,7 +381,7 @@ mod tests {
             timeout_seconds: 60,
             max_tokens: 4000,
             tools: Tools::Off,
-            probe: Probe { base_url: saved("https://api.example.com/v1"), model: "some/model:8b".into(), answers: true, tools: Some(true), structured: Some(OutputMode::Schema), no_thinking: true, thinks_anyway: true, token_field: TokenField::MaxCompletionTokens, at: 1_700_000_000 },
+            probe: Probe { base_url: saved("https://api.example.com/v1"), model: "some/model:8b".into(), answers: true, tools: Some(true), structured: Some(OutputMode::Schema), tools_at: 1_600_000_000, structured_at: 1_500_000_000, no_thinking: true, thinks_anyway: true, token_field: TokenField::MaxCompletionTokens, at: 1_700_000_000 },
         }
     }
 
@@ -379,7 +403,7 @@ mod tests {
         let out: Value = serde_json::from_str(&s.to_json()).unwrap();
         let section = json!({
             "mode": "off", "preset": "", "baseUrl": "", "model": "", "privacy": "names", "timeoutSeconds": 180, "maxTokens": 2000, "tools": "auto",
-            "probe": {"baseUrl": "", "model": "", "answers": false, "tools": null, "structured": "not_known", "noThinking": false, "thinksAnyway": false, "tokenField": "max_tokens", "at": 0},
+            "probe": {"baseUrl": "", "model": "", "answers": false, "tools": null, "structured": "not_known", "toolsAt": 0, "structuredAt": 0, "noThinking": false, "thinksAnyway": false, "tokenField": "max_tokens", "at": 0},
         });
         assert_eq!((&out["version"], &out["assistant"]), (&json!(1), &section));
         assert_eq!(read(section), Assistant::default());
@@ -400,43 +424,47 @@ mod tests {
     /// Rule 202: only a change made here goes over what another TMOP has written.
     #[test]
     fn a_save_keeps_what_another_tmop_has_set() {
-        use Change::*;
+        let change = |section, test, keys: &[&str]| Changed { section, test, keys: keys.iter().map(|a| KeyId::for_address(&Address::parse(a).unwrap()).unwrap()).collect() };
+        let (no, test, section) = (|| change(false, false, &[]), || change(false, true, &[]), || change(true, false, &[]));
         let old = |a: Assistant| Assistant { probe: Probe { at: 5, answers: false, ..full().probe }, ..a };
         let off = Assistant { mode: Mode::Off, timeout_seconds: 99, ..old(full()) };
         let tested = Assistant { probe: full().probe, ..off.clone() };
         // Another model was set there: a result for the old one is not wanted.
         let other = Assistant { model: "other".into(), ..off.clone() };
         for (changed, file, after) in [
-            (No, Some(off.clone()), off.clone()),
-            (Test, Some(off.clone()), tested),
-            (Test, Some(other.clone()), other),
-            (Section, Some(off), full()),
-            (No, None, full()),
-            (Test, None, full()),
-            (Section, None, full()),
+            (no(), Some(off.clone()), off.clone()),
+            (test(), Some(off.clone()), tested),
+            (test(), Some(other.clone()), other.clone()),
+            // The result stays the one of the file, unless a test ended here.
+            (section(), Some(off.clone()), old(full())),
+            (change(true, true, &[]), Some(other), full()),
+            (no(), None, full()),
+            (test(), None, full()),
+            (section(), None, full()),
+            // Rule 198: a result in the file that was made before the key was changed here.
+            (change(false, false, &["https://api.example.com/other"]), Some(off.clone()), Assistant { probe: Probe::default(), ..off.clone() }),
+            (change(true, false, &["https://api.example.com"]), Some(off.clone()), Assistant { probe: Probe::default(), ..full() }),
+            (change(false, true, &["https://api.example.com"]), Some(off.clone()), Assistant { probe: full().probe, ..off.clone() }),
+            // One about another service is still good.
+            (change(false, false, &["https://api.example.com:8443", "http://api.example.com:443"]), Some(off.clone()), off),
         ] {
             let mut a = full();
-            a.take_saved(changed, file);
+            a.take_saved(&changed, file);
             assert_eq!(a, after, "{changed:?}");
         }
-        // A result that was dropped here goes from the file too.
-        let mut a = Assistant { probe: Probe::default(), ..full() };
-        a.take_saved(Test, Some(full()));
-        assert_eq!(a.probe, Probe::default());
-        assert!(No < Test && Test < Section);
     }
 
     /// The file has no place for a refused address, and the reason is still the right one after a save.
     #[test]
     fn a_save_keeps_why_an_address_was_refused() {
-        for changed in [Change::No, Change::Test, Change::Section] {
+        for changed in [(false, false), (false, true), (true, false)].map(|(section, test)| Changed { section, test, keys: Vec::new() }) {
             let mut a = Assistant { base_url: saved("http://127.1"), ..full() };
             let file = Settings::from_json(&Settings { assistant: a.clone(), ..Default::default() }.to_json()).unwrap().settings.assistant;
             assert_eq!(file.base_url, SavedAddress::None);
-            a.take_saved(changed, Some(file));
+            a.take_saved(&changed, Some(file));
             assert_eq!(a.effective(), Effective::Off(Why::BadAddress(BadAddress::Ipv4)), "{changed:?}");
             // An address that was set elsewhere wins.
-            a.take_saved(Change::No, Some(full()));
+            a.take_saved(&Changed::default(), Some(full()));
             assert_eq!(a, full());
         }
     }
@@ -451,7 +479,7 @@ mod tests {
             (json!("yes"), json!("xml"), (None, None)),
         ] {
             let p = read(json!({"probe": {"tools": tools, "structured": structured, "at": 5}})).probe;
-            assert_eq!((p.tools, p.structured, p.thinks_anyway), (want.0, want.1, false));
+            assert_eq!((p.tools, p.structured, p.thinks_anyway, p.tools_at, p.structured_at), (want.0, want.1, false, 0, 0));
         }
     }
 
@@ -522,7 +550,7 @@ mod tests {
             // A number below the limit is held to it, anything else is the default.
             numbers.iter().for_each(|(key, default, least)| check(key, b, if b.is_number() { least } else { default }));
         }
-        let fields = [("baseUrl", json!("")), ("model", json!("")), ("answers", json!(false)), ("tools", json!(null)), ("structured", json!("not_known")), ("noThinking", json!(false)), ("thinksAnyway", json!(false)), ("tokenField", json!("max_tokens")), ("at", json!(0))];
+        let fields = [("baseUrl", json!("")), ("model", json!("")), ("answers", json!(false)), ("tools", json!(null)), ("structured", json!("not_known")), ("toolsAt", json!(0)), ("structuredAt", json!(0)), ("noThinking", json!(false)), ("thinksAnyway", json!(false)), ("tokenField", json!("max_tokens")), ("at", json!(0))];
         assert_eq!(fields.len(), good["probe"].as_object().unwrap().len());
         for (key, after) in &fields {
             // Words and numbers that could be taken for a yes; as a model's name a word is good.
@@ -619,7 +647,7 @@ mod tests {
         let section = serde_json::to_value(Settings { assistant: full(), ..Default::default() }).unwrap()["assistant"].take();
         let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
         assert_eq!(keys(&section), ["mode", "preset", "baseUrl", "model", "privacy", "timeoutSeconds", "maxTokens", "tools", "probe"]);
-        assert_eq!(keys(&section["probe"]), ["baseUrl", "model", "answers", "tools", "structured", "noThinking", "thinksAnyway", "tokenField", "at"]);
+        assert_eq!(keys(&section["probe"]), ["baseUrl", "model", "answers", "tools", "structured", "toolsAt", "structuredAt", "noThinking", "thinksAnyway", "tokenField", "at"]);
 
         const KEY: &str = "sk-made-up-0123456789";
         let l = load(&json!({"mode": "remote", "apiKey": KEY, "key": KEY, "probe": {"at": 5, "authorization": KEY}}).to_string());

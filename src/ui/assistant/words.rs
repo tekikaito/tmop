@@ -276,7 +276,7 @@ pub fn key_on_the_way(rule: KeyRule, has: Has) -> Option<(bool, String)> {
 // ---------------------------------------------------------------------------------------------
 // The test.
 
-pub const TEST_HINT: &str = "Asks the service for its models and then the model a few short made-up questions. Nothing about this PC is sent. It can take minutes when the model has to be loaded first.";
+pub const TEST_HINT: &str = "Asks the service for its models and then the model a few short made-up questions. Nothing about this PC is sent; a key, if there is one, goes with the questions. It can take minutes when the model has to be loaded first.";
 
 /// Why the test cannot be started now; `Ok` when it can.
 pub fn may_test(settings: &Assistant, has: Has, busy: bool) -> Result<(), String> {
@@ -391,6 +391,7 @@ pub fn last_test(settings: &Assistant, now: u64) -> Line {
     let Some(p) = settings.known() else {
         return line(Tone::Plain, if settings.probe.at == 0 { "Nothing is known from a test yet." } else { "The last test result is for another address or model. Test this one before you use it." });
     };
+    let part = |text: &str, at: u64| if at == 0 { text.to_string() } else { format!("{text} (from an earlier test, {})", when(at, now)) };
     let when = when(p.at, now);
     let thinking = if p.thinks_anyway { format!(" {THINKS_ANYWAY}.") } else { String::new() };
     if !p.answers {
@@ -407,7 +408,9 @@ pub fn last_test(settings: &Assistant, now: u64) -> Line {
         Some(OutputMode::Described) => "it does not answer in JSON reliably",
         None => "it is not known whether it answers in JSON",
     };
-    let all = p.tools == Some(true) && matches!(p.structured, Some(OutputMode::Schema | OutputMode::JsonObject));
+    let (tools, json) = (part(tools, p.tools_at), part(json, p.structured_at));
+    // Good is what one test found good.
+    let all = p.tools_at == 0 && p.structured_at == 0 && p.tools == Some(true) && matches!(p.structured, Some(OutputMode::Schema | OutputMode::JsonObject));
     line(if all { Tone::Good } else { Tone::Plain }, format!("Known from tests, last result {when}: the model answers, {tools}, and {json}.{thinking}"))
 }
 

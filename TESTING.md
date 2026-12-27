@@ -1462,14 +1462,18 @@ to click and type in it.
   failed with its reason, or not run. Only an answer says that the model cannot do something: no call or a wrong call
   of the tool (one wrong call among right ones is enough), an answer that is not the JSON, or a refusal with 400 or 422.
   After a time-out, another error or no connection it is not known (`null` and `not_known` in the settings), or stays as
-  an earlier test of the same address and model found it. When the simple question had no such answer, nothing is saved.
-  A result is green only when the model can do all of it. A list that failed is "could not be read" and does not stop the test. Two addresses
+  an earlier test of the same address and model found it. Then it has the time of that test (`toolsAt`, `structuredAt`),
+  and the page says that it is from an earlier one. A schema that the service refuses now is not kept from an earlier
+  test. For the simple question an empty answer, one cut off at the token limit and one the model declines count as
+  "no answer" too. After anything else nothing is saved for it.
+  A result is green only when one test found that the model can do all of it. A list that failed is "could not be read" and does not stop the test. Two addresses
   that are taken but do not work have a note of their own: one without `/v1`, and one with `/chat/completions`. The test
   also finds out whether the service takes the switch against thinking (`noThinking`) and which name it has for the limit
   of the answer (`tokenField`); both are saved with the result. A model that thinks although the service took the switch is
   told as that (`thinksAnyway`).
 - **Rule 198, a result belongs to what was tested.** A test that was cancelled, or whose address or model was changed
-  while it ran, is not saved. A key that was stored or removed drops the saved result for its address.
+  while it ran, is not saved. A key that was stored or removed, or may have been, drops the
+  saved result for its scheme, host and port, also one in the file that another TMOP made.
 - **Rule 199, the notice in the header.** It is there exactly while the assistant is on and its address is not this PC.
   The readouts of the machine go before the host is shortened. Its text has at least 4.5:1 contrast in each built-in theme. In a window of 900 px the search keeps its smallest
   width, and of a long host the end stays.
@@ -1482,8 +1486,10 @@ to click and type in it.
   offered after a failure and never chosen by itself. After that choice the page also says when the store of the system
   may still have an earlier key for the address.
 - **Rule 202, two windows.** A TMOP that did not change this section saves the one that is in the file, so it does not
-  bring back an address or a mode that another one has changed. A test result changes only `probe`, and only when the
-  file still has the same address and model.
+  bring back an address or a mode that another one has changed. The result of a test is written at once
+  into the file as it is, only `probe`, and only when the file still has the same address and model. When the file is
+  missing, damaged or from a newer TMOP, the end of a test writes nothing and the result is only on the page. A
+  later save of another setting writes the file as every save does.
 
 `--assistant-test` is only for pictures: with `--screenshot=` it presses *Test* once. Such a run has an empty key store
 in memory; it never asks the one of the system and does not use `TMOP_ASSISTANT_KEY`.

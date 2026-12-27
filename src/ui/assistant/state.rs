@@ -4,7 +4,7 @@
 
 use super::words::{self, Has, Memory, StepState, Work};
 use crate::assistant::address::Address;
-use crate::assistant::config::{self, Assistant, Change, Effective, Probe, SavedAddress};
+use crate::assistant::config::{self, Assistant, Changed, Effective, Probe, SavedAddress};
 use crate::assistant::connect::NotReady;
 use crate::assistant::keystore::{self, KeyError, KeyId, KeyStore, MemoryStore, StoreKind};
 use crate::assistant::net::NetTransport;
@@ -14,7 +14,7 @@ use crate::assistant::provider::{Secret, Transport, MASK};
 use crate::mcp::Cancel;
 use crate::settings::{self, Settings};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -178,9 +178,10 @@ impl Keys {
         self.job = Some((work, told));
     }
 
-    /// Takes in an answer. Returns whether the key of the address that is set was stored or removed.
-    fn answered(&mut self, a: Answered) -> bool {
+    /// Takes in an answer. Returns whose key was stored or removed, or may have been.
+    fn answered(&mut self, a: Answered) -> Option<KeyId> {
         self.job = None;
+        let changed = matches!((a.work, a.result), (Work::Set | Work::Remove, Ok(_) | Err(KeyError::Unconfirmed | KeyError::OldKeyGone))).then(|| a.id.clone());
         // One that was chosen meanwhile stays.
         if self.store.is_none() {
             (self.store, self.kind) = (Some(a.store), Some(a.kind));
@@ -190,37 +191,37 @@ impl Keys {
             if a.work == Work::Set && a.result == Ok(true) {
                 self.elsewhere = Some(a.id);
             }
-            return false;
+            return changed;
         }
         self.has = words::known_after(a.work, a.result, self.has);
         if a.work == Work::Look {
-            return false;
+            return None;
         }
         if a.result == Ok(true) {
             self.draft.wipe();
             self.elsewhere = None;
         }
         self.trouble = a.result.err().map(|e| (a.work, e));
-        a.result.is_ok()
+        changed
     }
 
     /// The thread ended without an answer. A change may have been made or not.
-    fn lost(&mut self, work: Work) {
+    fn lost(&mut self, work: Work) -> Option<KeyId> {
         self.job = None;
         let e = if work == Work::Look { KeyError::Failed(-1) } else { KeyError::Unconfirmed };
         self.has = words::known_after(work, Err(e), self.has);
         self.trouble = (work != Work::Look).then_some((work, e));
+        self.id.clone().filter(|_| work != Work::Look)
     }
 
-    fn poll(&mut self) -> bool {
-        let Some((work, told)) = &self.job else { return false };
+    fn poll(&mut self) -> Option<KeyId> {
+        let (work, told) = self.job.as_ref()?;
         match told.try_recv() {
             Ok(a) => self.answered(a),
-            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => {
                 let work = *work;
-                self.lost(work);
-                false
+                self.lost(work)
             }
         }
     }
@@ -286,7 +287,7 @@ pub struct AssistantUi {
     /// The last list of models, whose it is, and how many of it were left out.
     models: Option<(Address, Vec<String>, usize)>,
     /// What [`AssistantUi::save`] has to write.
-    change: Change,
+    changed: Changed,
     /// `--assistant-test`: *Test* is pressed once, as soon as it can be.
     press_test: bool,
     /// The page is not shown, and [`AssistantUi::leave`] has done its part.
@@ -301,32 +302,44 @@ impl AssistantUi {
         Self { press_test: press_test && picture, ..u }
     }
 
-    /// Remembers what has to be saved.
-    fn note(&mut self, change: Change, dirty: &mut bool) {
-        self.change = self.change.max(change);
-        *dirty |= change != Change::No;
-    }
-
     /// The person changed something on the page.
     pub fn edited(&mut self, dirty: &mut bool) {
-        self.note(Change::Section, dirty);
+        (self.changed.section, *dirty) = (true, true);
     }
 
     /// Saves all settings; of the section `assistant` only what was changed in this TMOP (rule 202).
     pub fn save(&mut self, all: &mut Settings, path: &Path) -> std::io::Result<()> {
-        all.assistant.take_saved(self.change, settings::peek(path).ok().flatten().map(|s| s.assistant));
+        all.assistant.take_saved(&self.changed, settings::peek(path).ok().flatten().map(|s| s.assistant));
         // After a failure the change is still to be saved.
-        all.save(path).inspect(|()| self.change = Change::No)
+        all.save(path).inspect(|()| self.changed = Changed::default())
+    }
+
+    /// Writes the result of a test, or that a changed key made one worth nothing, into the file as it is now, and
+    /// nothing else of this TMOP. A file that is missing, damaged or from a newer TMOP is left alone: the result is
+    /// then only on the page.
+    fn save_result(&mut self, all: &mut Settings, path: &Path) {
+        // With a change of the person all is saved soon, and the result with it.
+        if self.changed.section || all.read_only {
+            return;
+        }
+        let Ok(Some(mut file)) = settings::peek(path) else { return };
+        let before = file.assistant.clone();
+        all.assistant.take_saved(&self.changed, Some(before.clone()));
+        file.assistant = all.assistant.clone();
+        if file.assistant == before || file.save(path).is_ok() {
+            self.changed = Changed::default();
+        }
     }
 
     /// Once a frame, also when another page is shown: takes in what the threads have told, and ends the typing
-    /// when the page is not `shown`. `dirty` is set when there is something to save.
-    pub fn tick(&mut self, a: &mut Assistant, shown: bool, dirty: &mut bool) {
-        if self.poll(a) {
-            self.note(Change::Test, dirty);
+    /// when the page is not shown: another one is (`on_page`), or the window is `hidden`. A result is saved at once in
+    /// the file at `path`; `dirty` is set when the person changed something.
+    pub fn tick(&mut self, all: &mut Settings, on_page: bool, hidden: bool, path: impl FnOnce() -> PathBuf, dirty: &mut bool) {
+        if self.poll(&mut all.assistant) {
+            self.save_result(all, &path());
         }
-        if !shown && self.leave(a) {
-            self.note(Change::Section, dirty);
+        if (!on_page || hidden) && self.leave(&mut all.assistant) {
+            self.edited(dirty);
         }
     }
 
@@ -342,12 +355,12 @@ impl AssistantUi {
             }
         }
         if self.leave(a) {
-            self.note(Change::Section, dirty);
+            self.edited(dirty);
         }
     }
 
     fn with(open: OpenStore, open_net: OpenNet) -> Self {
-        Self { open_net, address: String::new(), address_seen: None, model: String::new(), model_seen: String::new(), keys: Keys::new(open), test: None, models: None, change: Change::No, press_test: false, left: true }
+        Self { open_net, address: String::new(), address_seen: None, model: String::new(), model_seen: String::new(), keys: Keys::new(open), test: None, models: None, changed: Changed::default(), press_test: false, left: true }
     }
 
     /// Before the page is drawn: takes over what the settings say when they were changed elsewhere (loaded, or
@@ -515,8 +528,9 @@ impl AssistantUi {
     /// Takes in what the threads have told. Returns whether the saved test changed.
     fn poll(&mut self, settings: &mut Assistant) -> bool {
         let mut changed = false;
-        if self.keys.poll() {
-            changed |= self.key_changed(settings);
+        if let Some(id) = self.keys.poll() {
+            self.key_changed(settings, id);
+            changed = true;
         }
         let Some(test) = &self.test else { return changed };
         // Switched off, or another address or model: the rest is not sent.
@@ -538,14 +552,15 @@ impl AssistantUi {
     }
 
     /// With another key the last test says nothing any more (rule 198).
-    fn key_changed(&mut self, settings: &mut Assistant) -> bool {
-        self.test = None;
-        let id = |a: &SavedAddress| a.address().and_then(|a| KeyId::for_address(a).ok());
-        let dropped = settings.probe != Probe::default() && id(&settings.probe.base_url) == id(&settings.base_url);
-        if dropped {
+    /// The file can have one that this TMOP does not know, so it is looked at too ([`Assistant::take_saved`]).
+    fn key_changed(&mut self, settings: &mut Assistant, id: KeyId) {
+        if self.keys.id.as_ref() == Some(&id) {
+            self.test = None;
+        }
+        if settings.probe.uses(&id) {
             settings.probe = Probe::default();
         }
-        dropped
+        self.changed.keys.push(id);
     }
 
     fn told(&mut self, told: Told, settings: &mut Assistant) -> bool {
@@ -571,6 +586,7 @@ impl AssistantUi {
                         }
                         if let Some(probe) = report.probe.filter(|_| test.is_about(settings)) {
                             settings.probe = probe;
+                            self.changed.test = true;
                             return true;
                         }
                     }

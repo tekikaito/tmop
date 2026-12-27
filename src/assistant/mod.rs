@@ -148,7 +148,7 @@
 //!   thread, opens no key store and sends nothing. A key store is first asked when the key row is in view.
 //! - **Rule 197, a test is fixed text, and each step is told as it is** ([`probe`]): ok with what was found,
 //!   failed with the reason, or not run. Only an answer can say that the model cannot do something; after
-//!   anything else that is not known, or stays as it was known before. A test sends nothing about the PC.
+//!   anything else that is not known, or stays as it was known before, with the time of that test. A test sends nothing about the PC.
 //! - **Rule 198, a result belongs to what was tested.** It is saved only when the test ran to its end and the
 //!   address and the model are still the same, and a stored or removed key drops it.
 //! - **Rule 199, the notice in the header** is there exactly while TMOP can send data beyond this PC, with the
@@ -156,8 +156,8 @@
 //! - **Rule 200, a typed key does not stay.** Its field is masked and has no undo, and it is overwritten once
 //!   the key is stored, when the assistant is switched off or its address leads elsewhere, and when the page is left.
 //! - **Rule 201, an answer of the key store is told as it is**, and an error is never "no key".
-//! - **Rule 202, two windows.** A TMOP that did not change this section saves the one that is in the file. With the
-//!   result of a test it changes only that.
+//! - **Rule 202, two windows.** A TMOP that did not change this section saves the one that is in the file. The
+//!   result of a test is written alone, into the file as it is, and not when that cannot be read.
 
 pub mod address;
 pub mod amount;

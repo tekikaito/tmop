@@ -275,6 +275,14 @@ fn the_last_test_is_told_with_its_age() {
             assert_eq!(l.text.matches("not known").count(), usize::from(tools.is_none()) + usize::from(json.is_none()), "{}", l.text);
         }
     }
+    // A part that an earlier test found has the time of that one, and the line is not green.
+    (a.probe.tools, a.probe.structured, a.probe.at) = (Some(true), Some(OutputMode::Schema), 1_000_000);
+    assert_eq!(last_test(&a, 1_000_000).tone, Tone::Good);
+    a.probe.tools_at = 1_000_000 - 3 * 86_400;
+    assert_eq!(last_test(&a, 1_000_000), line(Tone::Plain, "Known from tests, last result just now: the model answers, it can use tools (from an earlier test, 3 days ago), and it answers in JSON with a schema."));
+    (a.probe.tools_at, a.probe.structured_at) = (0, 1_000_000 - 7200);
+    assert_eq!(last_test(&a, 1_000_000), line(Tone::Plain, "Known from tests, last result just now: the model answers, it can use tools, and it answers in JSON with a schema (from an earlier test, 2 hours ago)."));
+    (a.probe.structured_at, a.probe.at) = (0, 1000);
     a.probe.answers = false;
     assert_eq!(last_test(&a, 1000), line(Tone::Warn, "Known from tests, last result just now: the model gave no answer."));
     a.model = "other".into();

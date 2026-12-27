@@ -128,6 +128,8 @@ pub fn run(settings: &Assistant, store: &dyn KeyStore, transport: &dyn Transport
     let mut skip = None;
     // The simple question had an answer, good or bad.
     let mut heard = false;
+    // An answer format that the service refused now, whatever an earlier test found.
+    let mut refused_format = None;
     for step in Step::ALL {
         if step != Step::Models && settings.model.trim().is_empty() {
             skip = skip.or(Some(Skipped::NoModel));
@@ -150,7 +152,7 @@ pub fn run(settings: &Assistant, store: &dyn KeyStore, transport: &dyn Transport
             }),
             Step::Answer => asker.answer(&mut probe),
             Step::Tool => asker.tool(&mut probe),
-            Step::Json => asker.json(&mut probe),
+            Step::Json => asker.json(&mut probe, &mut refused_format),
         };
         let outcome = match outcome {
             Ok(found) => Outcome::Passed(found),
@@ -170,8 +172,15 @@ pub fn run(settings: &Assistant, store: &dyn KeyStore, transport: &dyn Transport
     // A cancelled test may have left out what the model can do, so nothing is learned from it.
     if heard && !cancel.is_cancelled() {
         // What this test could not find out stays as it was known for the same address and model.
+        // It keeps its own time, so that it does not look newer than it is.
         if let Some(before) = before {
-            (probe.tools, probe.structured) = (probe.tools.or(before.tools), probe.structured.or(before.structured));
+            let time = |own| if own > 0 { own } else { before.at };
+            if let (None, Some(tools)) = (probe.tools, before.tools) {
+                (probe.tools, probe.tools_at) = (Some(tools), time(before.tools_at));
+            }
+            if let (None, Some(mode)) = (probe.structured, before.structured.filter(|m| Some(*m) != refused_format)) {
+                (probe.structured, probe.structured_at) = (Some(mode), time(before.structured_at));
+            }
         }
         report.probe = Some(Probe { at: now(), ..probe });
     }
@@ -243,9 +252,10 @@ impl Asker<'_, '_> {
                 }
                 Err(e) if refused(&e) => last = e,
                 Err(e) => {
-                    // The form was taken, and the thinking left no room for an answer.
-                    if matches!(e, Failure::Provider { error: ProviderError::CutOffEmpty { thought: true }, .. }) {
-                        (probe.token_field, probe.no_thinking, probe.thinks_anyway) = (token_field, effort.is_some(), effort.is_some());
+                    // The form was taken, and there is still no answer.
+                    if let Failure::Provider { error: error @ (ProviderError::CutOffEmpty { .. } | ProviderError::Empty | ProviderError::Refused(_)), .. } = &e {
+                        (probe.token_field, probe.no_thinking) = (token_field, effort.is_some());
+                        probe.thinks_anyway = probe.no_thinking && *error == ProviderError::CutOffEmpty { thought: true };
                     }
                     return Err(Trouble::Request(e));
                 }
@@ -271,11 +281,15 @@ impl Asker<'_, '_> {
         if all { Ok(Found::Tool) } else { Err(Trouble::WrongCall) }
     }
 
-    /// [`OutputMode::Described`] when neither format gave the JSON.
-    fn json(&self, probe: &mut Probe) -> Result<Found, Trouble> {
+    /// [`OutputMode::Described`] when neither format gave the JSON. `refused_format`: the schema, when the service
+    /// does not take it; whether it takes the other format may still be not known.
+    fn json(&self, probe: &mut Probe, refused_format: &mut Option<OutputMode>) -> Result<Found, Trouble> {
         let with = |output| self.ask(ASK_JSON, Vec::new(), output, probe.capabilities(), probe.effort());
         let (mode, answer) = match with(Output::Schema { name: TOOL, schema: schema() }) {
-            Err(e) if refused(&e) => (OutputMode::JsonObject, with(Output::JsonObject)),
+            Err(e) if refused(&e) => {
+                *refused_format = Some(OutputMode::Schema);
+                (OutputMode::JsonObject, with(Output::JsonObject))
+            }
             answer => (OutputMode::Schema, answer),
         };
         let r = answer.map_err(|e| {
@@ -377,7 +391,7 @@ mod tests {
             assert_eq!(ran.events[1 + at * 2], Event::Began(step));
             assert!(matches!(&ran.events[2 + at * 2], Event::Ended(s, _) if *s == step));
         }
-        let probe = Probe { base_url: SavedAddress::from_text(HERE), model: "m:4b".into(), answers: true, tools: Some(true), structured: Some(OutputMode::Schema), no_thinking: true, thinks_anyway: false, token_field: TokenField::MaxTokens, at: NOW };
+        let probe = Probe { base_url: SavedAddress::from_text(HERE), model: "m:4b".into(), answers: true, tools: Some(true), structured: Some(OutputMode::Schema), tools_at: 0, structured_at: 0, no_thinking: true, thinks_anyway: false, token_field: TokenField::MaxTokens, at: NOW };
         assert_eq!(ran.result.unwrap(), Report { models: Some(vec!["m:4b".into(), "other".into()]), probe: Some(probe) });
         let urls: Vec<_> = ran.sent.iter().map(|(u, _)| u.as_str()).collect();
         assert_eq!(urls, ["http://localhost:11434/v1/models", "http://localhost:11434/v1/chat/completions", "http://localhost:11434/v1/chat/completions", "http://localhost:11434/v1/chat/completions"]);
@@ -525,6 +539,20 @@ mod tests {
                 assert!(!(body.get("max_tokens").is_some() && body.get("max_completion_tokens").is_some()));
             }
         }
+        // The form is known also when what came in it was no answer.
+        let nothing = |finish: &str, message: Value| ok(json!({"choices": [{"finish_reason": finish, "message": message}]}).to_string());
+        for (refusals, field, no_thinking) in [(0, TokenField::MaxTokens, true), (1, TokenField::MaxTokens, false), (2, TokenField::MaxCompletionTokens, true), (3, TokenField::MaxCompletionTokens, false)] {
+            for (reply, thinks) in [
+                (nothing("stop", json!({"content": ""})), false),
+                (nothing("length", json!({"content": ""})), false),
+                (nothing("length", json!({"content": "", "reasoning": "Okay"})), no_thinking),
+                (nothing("stop", json!({"content": "", "refusal": "I cannot"})), false),
+            ] {
+                let ran = test(std::iter::once(list(&[])).chain((0..refusals).map(|_| no())).chain([reply.clone()]).collect());
+                let p = ran.probe().expect("the model was heard");
+                assert_eq!((p.answers, p.token_field, p.no_thinking, p.thinks_anyway), (false, field, no_thinking, thinks), "{reply:?}");
+            }
+        }
         let ran = test(vec![list(&[]), no(), no(), no(), no()]);
         assert_eq!((ran.sent.len(), ran.outcomes()[1].clone()), (5, failed(400, Some("Unsupported parameter"))));
         assert!(ran.probe().is_some_and(|p| !p.answers), "the service says no to every form");
@@ -541,6 +569,8 @@ mod tests {
         let wrong = || [status(500, ""), status(429, ""), status(401, ""), status(404, ""), ok("<html>"), ok(r#"{"choices":[{"mess"#), Err(NetError::TimedOut), Err(NetError::Interrupted), Err(NetError::NoConnection)];
         let schema = Some(OutputMode::Schema);
         let mut cases: Vec<(Answers, Option<bool>, Option<OutputMode>)> = Vec::new();
+        // In these the service refuses the schema, so an earlier result with it is not true any more.
+        let no_schema = |replies: &Answers| replies.len() == 3;
         for bad in wrong() {
             let gone = bad == Err(NetError::NoConnection);
             cases.push((vec![bad.clone(), json()], None, if gone { None } else { schema }));
@@ -552,7 +582,7 @@ mod tests {
         }
         cases.push((vec![status(422, ""), status(400, ""), status(422, "")], Some(false), Some(OutputMode::Described)));
         for (replies, tools, structured) in cases {
-            for earlier in [None, Some((Some(true), schema)), Some((Some(false), Some(OutputMode::Described)))] {
+            for earlier in [None, Some((Some(true), schema)), Some((Some(true), Some(OutputMode::JsonObject))), Some((Some(false), Some(OutputMode::Described)))] {
                 let mut s = settings(HERE, "m:4b");
                 if let Some((tools, structured)) = earlier {
                     s.probe = Probe { base_url: s.base_url.clone(), model: s.model.clone(), answers: true, tools, structured, at: 5, ..Default::default() };
@@ -560,7 +590,16 @@ mod tests {
                 let ran = go(&s, &MemoryStore::new(), ScriptedTransport::of([vec![list(&[]), words("OK")], replies.clone()].concat()));
                 let p = ran.probe().expect("the model answered");
                 let (was_tools, was_structured) = earlier.unwrap_or_default();
+                let was_structured = was_structured.filter(|m| !(no_schema(&replies) && *m == OutputMode::Schema));
                 assert_eq!((p.answers, p.tools, p.structured, p.at), (true, tools.or(was_tools), structured.or(was_structured), NOW), "{replies:?} {earlier:?}");
+                // What is from the earlier test has the time of that one, and only that.
+                let time = |now: bool, was: bool| if !now && was { 5 } else { 0 };
+                assert_eq!((p.tools_at, p.structured_at), (time(tools.is_some(), was_tools.is_some()), time(structured.is_some(), was_structured.is_some())), "{replies:?} {earlier:?}");
+                // The next test that finds nothing does not make it newer.
+                let again = Assistant { probe: Probe { at: 9, ..p.clone() }, ..s.clone() };
+                let later = go(&again, &MemoryStore::new(), ScriptedTransport::of(vec![list(&[]), words("OK"), status(500, ""), status(500, "")])).probe().unwrap();
+                let time = |own: u64, known: bool| if !known { 0 } else if own > 0 { own } else { 9 };
+                assert_eq!((later.tools, later.structured, later.tools_at, later.structured_at), (p.tools, p.structured, time(p.tools_at, p.tools.is_some()), time(p.structured_at, p.structured.is_some())));
                 // One about another model is not this one's.
                 s.probe.model = "other".into();
                 let ran = go(&s, &MemoryStore::new(), ScriptedTransport::of([vec![list(&[]), words("OK")], replies.clone()].concat()));

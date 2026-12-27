@@ -59,6 +59,8 @@ struct Net {
     sent: Mutex<Vec<Outgoing>>,
     /// Holds each request until it is cancelled.
     waits: bool,
+    /// Does not notice a cancel: a request goes on until this is dropped, or for a long time.
+    stuck: Mutex<Option<Receiver<()>>>,
     /// The time limit each test was started with.
     limits: Mutex<Vec<Duration>>,
 }
@@ -68,6 +70,10 @@ struct Wire(Arc<Net>);
 impl Transport for Wire {
     fn send(&self, r: &Outgoing, cancel: &Cancel) -> Result<Incoming, NetError> {
         self.0.sent.lock().unwrap().push(r.clone());
+        if let Some(stuck) = self.0.stuck.lock().unwrap().take() {
+            let _ = stuck.recv_timeout(Duration::from_secs(30));
+            self.0.limits.lock().unwrap().clear();
+        }
         while self.0.waits && !cancel.is_cancelled() {
             std::thread::yield_now();
         }
@@ -225,7 +231,7 @@ fn another_key_drops_the_last_test() {
     // The result for another service stays.
     p.a.probe = probe(HERE);
     p.type_key(KEY);
-    assert!(!p.store());
+    assert!(p.store());
     assert_eq!(p.a.probe, probe(HERE));
 }
 
@@ -322,7 +328,8 @@ fn a_thread_that_ends_without_an_answer_is_not_a_yes_or_a_no() {
     for (work, has) in [(Work::Look, E::Failed(-1)), (Work::Set, E::Unconfirmed), (Work::Remove, E::Unconfirmed)] {
         let mut p = Page::simple(Mode::Remote, NET);
         p.u.keys.job = Some((work, channel().1));
-        assert!(!p.u.poll(&mut p.a));
+        // The key may have been changed, so a result with it does not count any more.
+        assert_eq!(p.u.poll(&mut p.a), work != Work::Look);
         assert_eq!((p.u.keys.has(), p.u.keys.work()), (Some(Err(has)), None), "{work:?}");
     }
     let mut p = Page::new(Mode::Local, HERE, StoreKind::System, vec![], good());
@@ -437,6 +444,21 @@ fn closing_ends_a_test() {
     Page::simple(Mode::Off, "").u.end(&mut p.a, Duration::from_secs(60), &mut dirty);
 }
 
+/// A request that does not end is not waited for longer than was asked.
+#[test]
+fn closing_does_not_wait_for_ever() {
+    let (hold, stuck) = channel();
+    let mut p = Page::new(Mode::Local, HERE, StoreKind::System, vec![], Net { stuck: Mutex::new(Some(stuck)), ..good() });
+    p.look();
+    p.u.start_test(&p.a);
+    while p.requests() == 0 {
+        std::thread::yield_now();
+    }
+    p.u.end(&mut p.a, Duration::from_millis(20), &mut false);
+    assert_eq!(p.net.limits.lock().unwrap().len(), 1, "the request has not ended yet");
+    drop(hold);
+}
+
 /// Rule 202, with files: what [`AssistantUi::save`] writes after each kind of change.
 #[test]
 fn a_save_writes_only_what_was_changed_here() {
@@ -454,7 +476,7 @@ fn a_save_writes_only_what_was_changed_here() {
     let (mut all, mut p) = start(Net::default());
     let mut dirty = false;
     off(&all);
-    p.u.tick(&mut all.assistant, true, &mut dirty);
+    p.u.tick(&mut all, true, false, || path.clone(), &mut dirty);
     assert!(!dirty);
     p.u.save(&mut all, &path).unwrap();
     assert_eq!((read().mode, all.assistant.mode), (Mode::Off, Mode::Off));
@@ -464,11 +486,10 @@ fn a_save_writes_only_what_was_changed_here() {
     off(&all);
     p.u.start_test(&all.assistant);
     while p.u.busy() {
-        p.u.tick(&mut all.assistant, true, &mut dirty);
+        p.u.tick(&mut all, true, false, || path.clone(), &mut dirty);
         std::thread::yield_now();
     }
-    assert!(dirty, "a result is something to save");
-    p.u.save(&mut all, &path).unwrap();
+    assert!(!dirty, "it is saved already, and nothing else is to be");
     assert_eq!((read().mode, read().probe.tools), (Mode::Off, Some(true)));
 
     // What the person sets here is saved, once.
@@ -485,15 +506,103 @@ fn a_save_writes_only_what_was_changed_here() {
     p.u.save(&mut all, &path).unwrap();
     assert_eq!(read().mode, Mode::Off);
 
-    // Typed, and then another page was shown.
-    let (mut all, mut p) = start(Net::default());
-    off(&all);
-    (p.u.address, dirty) = ("http://localhost:1/v1".into(), false);
-    p.u.sync(&all.assistant);
-    p.u.tick(&mut all.assistant, false, &mut dirty);
-    assert!(dirty);
-    p.u.save(&mut all, &path).unwrap();
-    assert_eq!(read().base_url.address().unwrap().as_str(), "http://localhost:1/v1");
+    // Typed, and then another page was shown or the window was hidden.
+    for (on_page, hidden, left) in [(true, false, false), (false, false, true), (true, true, true), (false, true, true)] {
+        let (mut all, mut p) = start(Net::default());
+        off(&all);
+        (p.u.address, dirty) = ("http://localhost:1/v1".into(), false);
+        p.u.sync(&all.assistant);
+        p.u.tick(&mut all, on_page, hidden, || path.clone(), &mut dirty);
+        assert_eq!(dirty, left, "{on_page} {hidden}");
+        p.u.save(&mut all, &path).unwrap();
+        assert_eq!(read().base_url.address().unwrap().as_str(), if left { "http://localhost:1/v1" } else { HERE });
+    }
+}
+
+/// A result is written into the file that is there, and only that: never over one TMOP cannot read, and never with
+/// what else this TMOP has set.
+#[test]
+fn a_result_alone_writes_nothing_else() {
+    let dir = crate::testenv::TempDir::new("assistant-result");
+    let path = dir.path().join("settings.json");
+    let run = |all: &mut Settings| {
+        let mut p = Page::new(Mode::Local, HERE, StoreKind::System, vec![], good());
+        p.look();
+        p.u.start_test(&all.assistant);
+        let mut dirty = false;
+        while p.u.busy() {
+            p.u.tick(all, true, false, || path.clone(), &mut dirty);
+            std::thread::yield_now();
+        }
+        assert!(!dirty && all.assistant.known().is_some(), "the page has it");
+        p
+    };
+    let mine = || {
+        let mut s = Settings { assistant: Page::simple(Mode::Local, HERE).a, ..Default::default() };
+        s.appearance.theme = "light".into();
+        s
+    };
+    for text in [None, Some(r#"{"version": 99, "assistant": {"mode": "off"}}"#), Some("{ damaged"), Some("")] {
+        let _ = std::fs::remove_file(&path);
+        if let Some(text) = text {
+            std::fs::write(&path, text).unwrap();
+        }
+        run(&mut mine());
+        assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), text);
+    }
+    // One that can be read keeps all of its own.
+    let mut there = mine();
+    there.appearance.theme = "nord".into();
+    there.assistant.privacy = crate::snapshot::Privacy::Numbers;
+    there.save(&path).unwrap();
+    let mut p = run(&mut mine());
+    let now = settings::peek(&path).unwrap().unwrap();
+    assert_eq!((now.appearance.theme.as_str(), now.assistant.privacy, now.assistant.probe.tools), ("nord", crate::snapshot::Privacy::Numbers, Some(true)));
+    assert_eq!(p.u.changed, Changed::default());
+    // A file this TMOP may not write is left alone.
+    there.save(&path).unwrap();
+    let before = std::fs::read_to_string(&path).unwrap();
+    run(&mut Settings { read_only: true, ..mine() });
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    // Beside a change of the person it waits for that save.
+    let mut all = mine();
+    let mut dirty = false;
+    p.u.edited(&mut dirty);
+    p.u.changed.test = true;
+    p.u.save_result(&mut all, &path);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+/// Rule 198 with two windows: a key that is changed here takes the result of the other window from the file, which
+/// this one never saw, and only one that is about the same service.
+#[test]
+fn a_new_key_drops_a_result_of_another_window() {
+    let dir = crate::testenv::TempDir::new("assistant-key");
+    let path = dir.path().join("settings.json");
+    let probe = |url: &str| Probe { base_url: SavedAddress::from_text(url), model: "m:4b".into(), answers: true, at: 5, ..Default::default() };
+    for (about, answer, kept) in [(NET, None, false), ("https://api.example.com/v2", None, false), (HERE, None, true), (NET, Some(E::Refused), true), (NET, Some(E::Unconfirmed), false), (NET, Some(E::OldKeyGone), false)] {
+        for edited in [false, true] {
+            let mut p = Page::new(Mode::Remote, NET, StoreKind::System, vec![None, answer], Net::default());
+            let mut all = Settings { assistant: p.a.clone(), ..Default::default() };
+            Settings { assistant: Assistant { probe: probe(about), ..p.a.clone() }, ..Default::default() }.save(&path).unwrap();
+            p.look();
+            p.type_key(KEY);
+            p.u.store_key(&p.a);
+            let mut dirty = false;
+            if edited {
+                p.u.edited(&mut dirty);
+            }
+            while p.u.busy() {
+                p.u.tick(&mut all, true, false, || path.clone(), &mut dirty);
+                std::thread::yield_now();
+            }
+            if edited {
+                p.u.save(&mut all, &path).unwrap();
+            }
+            let now = settings::peek(&path).unwrap().unwrap().assistant.probe;
+            assert_eq!(now, if kept { probe(about) } else { Probe::default() }, "{about} {answer:?} {edited}");
+        }
+    }
 }
 
 /// The few lines of the App that nothing else runs without a window. Their parts are tested above.
@@ -502,7 +611,7 @@ fn the_app_calls_the_page() {
     let app = include_str!("../mod.rs");
     for line in [
         "assistant::AssistantUi::new(shot, launch.assistant_test)",
-        "self.assistant_ui.tick(&mut self.settings.assistant, shown, &mut self.settings_dirty);",
+        "let on_page = self.page == Page::Settings;\n            self.assistant_ui.tick(&mut self.settings, on_page, self.tray_ui.vis.hidden, settings::default_path, &mut self.settings_dirty);",
         "self.assistant_ui.save(&mut self.settings, &path)",
         "self.assistant_ui.end(&mut self.settings.assistant,",
     ] {
@@ -510,7 +619,7 @@ fn the_app_calls_the_page() {
     }
     assert!(!app.contains("self.settings.save("), "it would go past rule 202");
     let header = include_str!("../chrome.rs");
-    for line in ["let badge = super::assistant::badge(&self.settings.assistant);", "            if let Some(badge) = badge {\n                let room = ", "super::assistant::header_badge(", "super::assistant::readouts_can_stay(left + 8.0, right, readouts_width(&p, &readouts), 20.0, SEARCH_MIN_W, want)", "super::assistant::badge_response("] {
+    for line in ["let badge = super::assistant::badge(&self.settings.assistant);", "            if let Some(badge) = badge {\n                let room = ", "super::assistant::header_badge(", "super::assistant::readouts_can_stay(&p, badge.as_ref(), left + 8.0, right, readouts_width(&p, &readouts), 20.0, SEARCH_MIN_W)", "super::assistant::badge_response("] {
         assert_eq!(header.matches(line).count(), 1, "{line}");
     }
     assert!(include_str!("../settings_page.rs").contains("super::assistant::rows(ui, &pal, a, u, crate::update::now_secs(), &mut changed);"));
@@ -972,7 +1081,7 @@ fn the_notice_fits_the_header_and_can_be_read() {
 /// host of a usual length is there in full. The readouts go before it is shortened.
 #[test]
 fn the_host_comes_before_the_readouts() {
-    use crate::ui::assistant::{badge_room, badge_want, header_badge, readouts_can_stay, Badge};
+    use crate::ui::assistant::{badge_room, header_badge, readouts_can_stay, Badge};
     use crate::ui::chrome::{readouts_width, SEARCH_MIN_W};
     let full = || "100%".to_string();
     let readouts = [("CPU", full(), false), ("RAM", full(), false), ("DISK", full(), false), ("GPU", full(), false)];
@@ -984,9 +1093,10 @@ fn the_host_comes_before_the_readouts() {
                 let (left, badge) = (148.0, Badge { host: host.into(), place: "in your network" });
                 let mut out = w.ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width as f32, 72.0))), ..Default::default() }, |root| {
                     let p = root.painter();
-                    let (mut right, want, taken) = (width as f32 - buttons, badge_want(p, &badge), readouts_width(p, &readouts));
+                    let (mut right, taken) = (width as f32 - buttons, readouts_width(p, &readouts));
+                    assert!(readouts_can_stay(p, None, left, right, 9000.0, 20.0, SEARCH_MIN_W), "nothing changes without the notice");
                     assert!(taken > 200.0);
-                    if readouts_can_stay(left, right, taken, 20.0, SEARCH_MIN_W, Some(want)) {
+                    if readouts_can_stay(p, Some(&badge), left, right, taken, 20.0, SEARCH_MIN_W) {
                         right -= taken;
                         stayed += 1;
                     } else {
@@ -1003,5 +1113,4 @@ fn the_host_comes_before_the_readouts() {
         }
     }
     assert!(stayed > 0 && went > 0);
-    assert!(readouts_can_stay(148.0, 500.0, 400.0, 20.0, SEARCH_MIN_W, None), "nothing changes without the notice");
 }
