@@ -11,6 +11,9 @@
 //!   families come from the OpenType `name` table, the regular upright face is the one loaded;
 //! * a saved family that isn't installed (or can't be parsed) falls back to the default; the
 //!   saved value is kept (see [`resolve`]).
+//!
+//! Characters that none of TMOP's fonts has are shown in an installed font that has them:
+//! [`provider`] looks for it when one is missing, [`fallback`] says which one is taken.
 
 /// `appearance.displayFont` value of the default display font, and the settings default. It
 /// names Michroma for compatibility with settings saved before the redesign; it now means
@@ -153,6 +156,9 @@ pub fn collection_index(ttc: &[u8], name_table: &[u8]) -> Option<u32> {
     })
 }
 
+pub mod cmap;
+pub mod fallback;
+pub mod provider;
 pub mod sfnt;
 
 /// The faces in this machine's font folders, scanned once (off Windows).

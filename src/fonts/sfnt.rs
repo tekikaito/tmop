@@ -4,10 +4,15 @@
 //! `head`). Only the table directory and those tables are read, not whole files.
 //!
 //! The parsers take a reader of byte ranges, so the tests feed them built fonts.
+//!
+//! The search for a font that has a missing character ([`super::fallback`]) reads the same files on
+//! every OS, with the characters of each face ([`candidates`]).
 #![cfg_attr(windows, allow(dead_code))]
 
+use super::cmap::{self, Coverage};
 use crate::platform::xdg::Env;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Reads `len` bytes at `offset` of a font file (`None` past its end or on an I/O error).
 pub type ReadAt<'a> = &'a mut dyn FnMut(u64, usize) -> Option<Vec<u8>>;
@@ -16,6 +21,13 @@ pub type ReadAt<'a> = &'a mut dyn FnMut(u64, usize) -> Option<Vec<u8>>;
 const MAX_FACES: u32 = 256;
 const MAX_TABLES: u16 = 512;
 const MAX_NAME: usize = 1 << 20;
+/// Most faces of one collection that can be chosen for a missing character, the longest family
+/// name of one, and the most ranges of characters kept from one file (8 bytes each).
+const MAX_CANDIDATES: usize = 128;
+const MAX_FAMILY: usize = 256;
+pub const MAX_FILE_RANGES: usize = 1 << 18;
+/// The units per em OpenType allows.
+const UNITS: std::ops::RangeInclusive<u16> = 16..=16384;
 /// How deep the scan descends below a font folder.
 const MAX_DEPTH: usize = 8;
 
@@ -27,6 +39,8 @@ pub struct FaceInfo {
     /// `OS/2` `usWeightClass` (400 when there is no `OS/2` table).
     pub weight: u16,
     pub italic: bool,
+    /// `OS/2` `usWidthClass`, 1 to 9: 5 is normal, less is condensed.
+    pub width: u16,
     /// Index of the face in a collection (0 for a single font).
     pub index: u32,
 }
@@ -54,6 +68,70 @@ fn is_sfnt(version: u32) -> bool {
 /// The faces of a font file: one for a `.ttf`/`.otf`, one per member of a collection. Faces
 /// without a family name are left out; an unreadable file has none.
 pub fn faces(read: ReadAt) -> Vec<FaceInfo> {
+    let offsets = face_offsets(read);
+    let face = |(index, off)| {
+        let tables = tables_at(read, off)?;
+        face_at(read, &tables, index)
+    };
+    offsets.into_iter().filter_map(face).collect()
+}
+
+/// The faces of a font file that can draw text, each with the characters it has. Bitmap-only
+/// faces (as colour emoji fonts) are left out, and so are those without a `cmap` that can be read.
+///
+/// `left` is how many ranges may still be kept in all, and is counted down. A file that has more
+/// than that or than [`MAX_FILE_RANGES`] is read no further.
+pub fn candidates(read: ReadAt, left: &mut usize) -> Vec<(FaceInfo, Arc<Coverage>)> {
+    let mut left_here = MAX_FILE_RANGES;
+    // The faces of a collection often share one table.
+    let mut known: Vec<(Table, Option<Arc<Coverage>>)> = Vec::new();
+    let mut out = Vec::new();
+    for (i, off) in face_offsets(read).into_iter().take(MAX_CANDIDATES) {
+        let Some(tables) = tables_at(read, off) else { continue };
+        let find = |tag: &[u8; 4]| tables.iter().find(|t| t.0 == *tag).map(|t| t.1);
+        if find(b"glyf").or(find(b"CFF ")).or(find(b"CFF2")).is_none() {
+            continue;
+        }
+        let Some(at) = find(b"cmap").filter(|t| t.1 <= cmap::MAX_CMAP) else { continue };
+        let coverage = match known.iter().find(|k| k.0 == at) {
+            Some(k) => k.1.clone(),
+            None => {
+                let c = read(at.0, at.1).and_then(|t| cmap::parse(&t)).map(Arc::new);
+                let ranges = c.as_ref().map_or(0, |c| c.ranges());
+                if ranges > left_here.min(*left) {
+                    break;
+                }
+                left_here -= ranges;
+                *left -= ranges;
+                known.push((at, c.clone()));
+                c
+            }
+        };
+        if let Some((coverage, face)) = coverage.and_then(|c| Some((c, face_at(read, &tables, i)?))).filter(|f| f.1.family.len() <= MAX_FAMILY) {
+            out.push((face, coverage));
+        }
+    }
+    out
+}
+
+/// Whether face `index` of a font file says how large its units are, within what OpenType allows.
+/// With fewer units a glyph gets so large that egui asks for gigabytes to draw it, and memory
+/// that cannot be had ends the program. Every `head` table counts: which of two is used is up to the reader.
+pub fn units_ok(file: &[u8], index: u32) -> bool {
+    let mut read = |off: u64, len: usize| file.get(usize::try_from(off).ok()?..)?.get(..len).map(<[u8]>::to_vec);
+    let Some((_, off)) = face_offsets(&mut read).into_iter().find(|f| f.0 == index) else { return false };
+    if read(off + 4, 2).and_then(|b| be16(&b, 0)).is_none_or(|n| n > MAX_TABLES) {
+        return false;
+    }
+    let heads: Vec<Table> = tables_at(&mut read, off).unwrap_or_default().into_iter().filter(|t| t.0 == *b"head").map(|t| t.1).collect();
+    !heads.is_empty() && heads.iter().all(|h| read(h.0 + 18, 2).and_then(|b| be16(&b, 0)).is_some_and(|u| UNITS.contains(&u)))
+}
+
+/// Offset and length of a table.
+type Table = (u64, usize);
+
+/// Index and offset of the table directory of each face in a font file.
+fn face_offsets(read: ReadAt) -> Vec<(u32, u64)> {
     let Some(head) = read(0, 12) else { return Vec::new() };
     let offsets: Vec<u32> = if head.get(..4) == Some(b"ttcf") {
         let n = be32(&head, 8).unwrap_or(0).min(MAX_FACES);
@@ -64,23 +142,29 @@ pub fn faces(read: ReadAt) -> Vec<FaceInfo> {
     } else {
         vec![0]
     };
-    offsets.into_iter().enumerate().filter_map(|(i, off)| face_at(read, off as u64, i as u32)).collect()
+    offsets.into_iter().enumerate().map(|(i, off)| (i as u32, off as u64)).collect()
 }
 
-/// The face whose table directory is at `off`.
-fn face_at(read: ReadAt, off: u64, index: u32) -> Option<FaceInfo> {
+/// The tables in the directory at `off`; `None` when no font starts there.
+fn tables_at(read: ReadAt, off: u64) -> Option<Vec<([u8; 4], Table)>> {
     let dir = read(off, 12)?;
     if !is_sfnt(be32(&dir, 0)?) {
         return None;
     }
     let tables = be16(&dir, 4)?.min(MAX_TABLES) as usize;
     let recs = read(off + 12, 16 * tables)?;
-    let table = |tag: &[u8]| (0..tables).find(|t| recs.get(16 * t..16 * t + 4) == Some(tag)).and_then(|t| Some((be32(&recs, 16 * t + 8)? as u64, be32(&recs, 16 * t + 12)? as usize)));
+    Some(recs.as_chunks::<16>().0.iter().filter_map(|r| Some(([r[0], r[1], r[2], r[3]], (be32(r, 8)? as u64, be32(r, 12)? as usize)))).collect())
+}
+
+/// The face with these tables.
+fn face_at(read: ReadAt, tables: &[([u8; 4], Table)], index: u32) -> Option<FaceInfo> {
+    let table = |tag: &[u8; 4]| tables.iter().find(|t| t.0 == *tag).map(|t| t.1);
     let (name_off, name_len) = table(b"name")?;
     let family = family_name(&read(name_off, name_len.min(MAX_NAME))?)?;
-    let (mut weight, mut italic) = (400, false);
+    let (mut weight, mut italic, mut width) = (400, false, 5);
     if let Some(os2) = table(b"OS/2").and_then(|(o, l)| read(o, l.min(64))) {
         weight = be16(&os2, 4).filter(|w| (1..=1000).contains(w)).unwrap_or(400);
+        width = be16(&os2, 6).filter(|w| (1..=9).contains(w)).unwrap_or(5);
         // fsSelection: bit 0 ITALIC, bit 9 OBLIQUE.
         italic = be16(&os2, 62).is_some_and(|f| f & 0x0201 != 0);
     } else if let Some(head) = table(b"head").and_then(|(o, l)| read(o, l.min(54))) {
@@ -89,7 +173,7 @@ fn face_at(read: ReadAt, off: u64, index: u32) -> Option<FaceInfo> {
         italic = style & 2 != 0;
         weight = if style & 1 != 0 { 700 } else { 400 };
     }
-    Some(FaceInfo { family, weight, italic, index })
+    Some(FaceInfo { family, weight, italic, width, index })
 }
 
 /// The family of a `name` table: the typographic family (ID 16), else the family (ID 1). English
@@ -193,7 +277,8 @@ pub fn fontconfig_dirs(xml: &str, home: Option<&Path>, xdg_data: Option<&Path>) 
 }
 
 /// The font folders of `os` before fontconfig's: Linux `$XDG_DATA_HOME/fonts`, `~/.fonts` and
-/// `fonts` under each `$XDG_DATA_DIRS` entry; macOS the system, local and user `Fonts` folders.
+/// `fonts` under each `$XDG_DATA_DIRS` entry; macOS the system, local and user `Fonts` folders; Windows
+/// its own and the user's.
 pub fn base_dirs(os: crate::platform::Os, env: Env) -> Vec<PathBuf> {
     use crate::platform::Os;
     let home = env("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).filter(|h| h.has_root());
@@ -210,7 +295,10 @@ pub fn base_dirs(os: crate::platform::Os, env: Env) -> Vec<PathBuf> {
             let system = env("XDG_DATA_DIRS").filter(|v| !v.is_empty()).map(|v| v.to_string_lossy().into_owned()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
             dirs.extend(system.split(':').map(PathBuf::from).filter(|p| p.has_root()).map(|p| p.join("fonts")));
         }
-        Os::Windows => {}
+        Os::Windows => {
+            dirs.extend(env("WINDIR").filter(|v| !v.is_empty()).map(|v| PathBuf::from(v).join("Fonts")));
+            dirs.extend(env("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|v| PathBuf::from(v).join("Microsoft").join("Windows").join("Fonts")));
+        }
     }
     let mut seen = Vec::new();
     dirs.retain(|d| {
@@ -258,20 +346,33 @@ fn is_font_file(path: &Path) -> bool {
 
 /// The faces of one font file on disk.
 pub fn file_faces(path: &Path) -> Vec<FaceInfo> {
+    reader(path).map(|mut read| faces(&mut read)).unwrap_or_default()
+}
+
+/// The faces of one font file on disk that can draw text, with their characters (see [`candidates`]).
+pub fn file_candidates(path: &Path, left: &mut usize) -> Vec<(FaceInfo, Arc<Coverage>)> {
+    reader(path).map(|mut read| candidates(&mut read, left)).unwrap_or_default()
+}
+
+fn reader(path: &Path) -> Option<impl FnMut(u64, usize) -> Option<Vec<u8>>> {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut file) = std::fs::File::open(path) else { return Vec::new() };
-    let mut read = |off: u64, len: usize| -> Option<Vec<u8>> {
+    let mut file = std::fs::File::open(path).ok()?;
+    Some(move |off: u64, len: usize| -> Option<Vec<u8>> {
         file.seek(SeekFrom::Start(off)).ok()?;
         let mut buf = vec![0u8; len];
         file.read_exact(&mut buf).ok()?;
         Some(buf)
-    };
-    faces(&mut read)
+    })
 }
 
-/// Every face in the font files under `dirs` (recursively, each file once, symlinked folders
-/// followed without looping).
+/// Every face in the font files under `dirs`.
 pub fn scan(dirs: &[PathBuf]) -> Vec<ScannedFace> {
+    font_files(dirs).into_iter().flat_map(|(path, _)| file_faces(&path).into_iter().map(move |face| ScannedFace { face, path: path.clone() })).collect()
+}
+
+/// The font files under `dirs` with their sizes (recursively, each file once, symlinked folders
+/// followed without looping).
+pub fn font_files(dirs: &[PathBuf]) -> Vec<(PathBuf, u64)> {
     let mut out = Vec::new();
     let mut seen_dirs = std::collections::HashSet::new();
     let mut seen_files = std::collections::HashSet::new();
@@ -292,7 +393,7 @@ pub fn scan(dirs: &[PathBuf]) -> Vec<ScannedFace> {
                     stack.push((p, depth + 1));
                 }
             } else if meta.is_file() && is_font_file(&p) && seen_files.insert(std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone())) {
-                out.extend(file_faces(&p).into_iter().map(|face| ScannedFace { face, path: p.clone() }));
+                out.push((p, meta.len()));
             }
         }
     }
@@ -384,14 +485,14 @@ mod tests {
     fn reads_weight_and_slant() {
         let name = name_table(&[(3, 1, 0x0409, 1, "Test Sans")]);
         let f = font(0x0001_0000, &[(b"OS/2", os2(300, 0x0001)), (b"name", name.clone())]);
-        assert_eq!(faces(&mut read_slice(&f)), [FaceInfo { family: "Test Sans".into(), weight: 300, italic: true, index: 0 }]);
+        assert_eq!(faces(&mut read_slice(&f)), [FaceInfo { family: "Test Sans".into(), weight: 300, italic: true, width: 5, index: 0 }]);
         let f = font(u32::from_be_bytes(*b"OTTO"), &[(b"OS/2", os2(400, 0x0040)), (b"name", name.clone())]);
-        assert_eq!(faces(&mut read_slice(&f))[0], FaceInfo { family: "Test Sans".into(), weight: 400, italic: false, index: 0 });
+        assert_eq!(faces(&mut read_slice(&f))[0], FaceInfo { family: "Test Sans".into(), weight: 400, italic: false, width: 5, index: 0 });
         // No OS/2: the head table's macStyle (bold + italic).
         let mut head = vec![0u8; 54];
         head[44..46].copy_from_slice(&3u16.to_be_bytes());
         let f = font(0x0001_0000, &[(b"head", head), (b"name", name.clone())]);
-        assert_eq!(faces(&mut read_slice(&f))[0], FaceInfo { family: "Test Sans".into(), weight: 700, italic: true, index: 0 });
+        assert_eq!(faces(&mut read_slice(&f))[0], FaceInfo { family: "Test Sans".into(), weight: 700, italic: true, width: 5, index: 0 });
         // Neither: regular.
         let f = font(0x0001_0000, &[(b"name", name.clone())]);
         assert_eq!((faces(&mut read_slice(&f))[0].weight, faces(&mut read_slice(&f))[0].italic), (400, false));
@@ -423,8 +524,136 @@ mod tests {
         assert_eq!(super::super::collection_index(&ttc, &name_table(&[(3, 1, 0x0409, 1, "Coll")])), Some(0));
     }
 
+    fn candidates(read: ReadAt) -> Vec<(FaceInfo, Arc<Coverage>)> {
+        super::candidates(read, &mut usize::MAX.clone())
+    }
+
+    /// Rule 221: a small collection whose faces each name the same bytes with another length
+    /// keeps no more ranges than one file may.
+    #[test]
+    fn a_collection_cannot_fill_the_memory() {
+        use super::cmap::tests::{table, twelve};
+        const FACES: u32 = 256;
+        // 20,000 characters, each a range of its own; what is behind the table is not read as part of it.
+        let groups: Vec<(u32, u32, u32)> = (0..20_000).map(|i| (0x4E00 + 2 * i, 0x4E00 + 2 * i, 1)).collect();
+        let map = table(&[(3, 10, twelve(&groups))]);
+        let name = name_table(&[(3, 1, 0x0409, 1, "Bomb")]);
+        let dirs = 12 + 4 * FACES;
+        let data = dirs + FACES * (12 + 3 * 16);
+        let mut ttc = b"ttcf".to_vec();
+        ttc.extend([0x0001_0000, FACES].into_iter().flat_map(u32::to_be_bytes));
+        ttc.extend((0..FACES).flat_map(|i| (dirs + i * 60).to_be_bytes()));
+        for i in 0..FACES {
+            ttc.extend([0x0001_0000u32, 3 << 16, 0].into_iter().flat_map(u32::to_be_bytes));
+            let map_at = data + name.len() as u32;
+            for (tag, at, len) in [(b"cmap", map_at, map.len() as u32 + i), (b"glyf", data, 1), (b"name", data, name.len() as u32)] {
+                ttc.extend(tag);
+                ttc.extend([0, at, len].into_iter().flat_map(u32::to_be_bytes));
+            }
+        }
+        ttc.extend(name);
+        ttc.extend(map);
+        ttc.extend([0; FACES as usize]);
+        let kept = |left: &mut usize| {
+            let got = super::candidates(&mut read_slice(&ttc), left);
+            (got.len(), got.iter().map(|f| f.1.ranges()).sum::<usize>())
+        };
+        let mut left = 10_000_000;
+        assert_eq!(kept(&mut left), (13, 260_000));
+        assert!(260_000 <= MAX_FILE_RANGES && left == 10_000_000 - 260_000);
+        // What other files have used counts too.
+        let mut left = 45_000;
+        assert_eq!((kept(&mut left), left), ((2, 40_000), 5_000));
+        assert_eq!((kept(&mut left), left), ((0, 0), 5_000));
+    }
+
+    /// Faces that share one table cost nothing more, and are limited in number.
+    #[test]
+    fn faces_and_names_are_limited() {
+        use super::cmap::tests::{table, twelve};
+        let tables = |name: &str| [(b"cmap", table(&[(3, 10, twelve(&[(65, 65, 1)]))])), (b"glyf", vec![0]), (b"name", name_table(&[(3, 1, 0x0409, 1, name)]))];
+        let mut ttc = b"ttcf".to_vec();
+        ttc.extend([0x0001_0000u32, 200].into_iter().flat_map(u32::to_be_bytes));
+        ttc.extend([812u32; 200].into_iter().flat_map(u32::to_be_bytes));
+        ttc.extend(sfnt_at(812, 0x0001_0000, &tables("Many")));
+        let mut left = 1;
+        assert_eq!((super::candidates(&mut read_slice(&ttc), &mut left).len(), left), (MAX_CANDIDATES, 0));
+        let named = |n: usize| candidates(&mut read_slice(&font(0x0001_0000, &tables(&"n".repeat(n))))).len();
+        assert_eq!((named(MAX_FAMILY), named(MAX_FAMILY + 1)), (1, 0));
+    }
+
+    #[test]
+    fn width_of_a_face() {
+        let width = |class: u16| {
+            let mut t = os2(400, 0);
+            t[6..8].copy_from_slice(&class.to_be_bytes());
+            faces(&mut read_slice(&font(0x0001_0000, &[(b"OS/2", t), (b"name", name_table(&[(3, 1, 0x0409, 1, "W")]))])))[0].width
+        };
+        assert_eq!([0, 1, 3, 9, 10, u16::MAX].map(width), [5, 1, 3, 9, 5, 5]);
+    }
+
+    #[test]
+    fn units_per_em_within_opentype() {
+        let head = |units: u16| {
+            let mut t = vec![0u8; 54];
+            t[18..20].copy_from_slice(&units.to_be_bytes());
+            (b"head", t)
+        };
+        let ok = |tables: &[(&[u8; 4], Vec<u8>)]| units_ok(&font(0x0001_0000, tables), 0);
+        assert_eq!([0, 1, 15, 16, 1000, 16384, 16385, u16::MAX].map(|u| ok(&[head(u)])), [false, false, false, true, true, true, false, false]);
+        assert!(!ok(&[head(1000), head(1)]) && !ok(&[head(1), head(1000)]), "each of two");
+        assert!(!ok(&[]) && !ok(&[(b"head", vec![0; 10])]), "none, or cut short");
+        assert!(!units_ok(&font(0x0001_0000, &[head(1000)]), 1), "no such face");
+        assert!(!units_ok(b"", 0) && !units_ok(b"ttcf", 0));
+        let mut many = font(0x0001_0000, &vec![head(1000); MAX_TABLES as usize + 1]);
+        assert!(!units_ok(&many, 0), "tables that are not looked at");
+        many[4..6].copy_from_slice(&MAX_TABLES.to_be_bytes());
+        assert!(units_ok(&many, 0));
+    }
+
+    /// The faces that can be chosen for a missing character: with outlines and a table of
+    /// characters. Faces that share a table read it once, others keep their own.
+    #[test]
+    fn candidates_have_outlines_and_characters() {
+        use super::cmap::tests::{table, twelve};
+        let name = || (b"name", name_table(&[(3, 1, 0x0409, 1, "Test")]));
+        let cmap = |c: char| (b"cmap", table(&[(3, 10, twelve(&[(c as u32, c as u32, 1)]))]));
+        for outlines in [b"glyf", b"CFF ", b"CFF2"] {
+            let got = candidates(&mut read_slice(&font(0x0001_0000, &[cmap('中'), (outlines, vec![0]), name()])));
+            assert_eq!((got.len(), got[0].1.has('中'), got[0].0.family.as_str()), (1, true, "Test"));
+        }
+        let none = |tables: &[(&[u8; 4], Vec<u8>)]| candidates(&mut read_slice(&font(0x0001_0000, tables))).is_empty();
+        assert!(none(&[cmap('中'), (b"CBDT", vec![0]), name()]), "pictures only");
+        assert!(none(&[(b"glyf", vec![0]), name()]), "no characters");
+        assert!(none(&[cmap('中'), (b"glyf", vec![0])]), "no name");
+        assert!(none(&[(b"cmap", vec![0; 3]), (b"glyf", vec![0]), name()]), "damaged");
+
+        // A length of 4 GB and an offset beyond the end; no reader is asked for that much.
+        let good = font(0x0001_0000, &[cmap('中'), (b"glyf", vec![0]), name()]);
+        for (field, value) in [(24, u32::MAX), (24, cmap::MAX_CMAP as u32 + 1), (20, u32::MAX)] {
+            let mut bad = good.clone();
+            bad[field..field + 4].copy_from_slice(&value.to_be_bytes());
+            let mut read = |off: u64, len: usize| {
+                assert!(len <= cmap::MAX_CMAP, "{len} bytes");
+                read_slice(&bad)(off, len)
+            };
+            assert!(candidates(&mut read).is_empty());
+        }
+
+        // Three faces: the second has the table of the first, the third its own.
+        let mut ttc = b"ttcf".to_vec();
+        ttc.extend([0x0001_0000u32, 3, 24, 24, 0].into_iter().flat_map(u32::to_be_bytes));
+        ttc.extend(sfnt_at(24, 0x0001_0000, &[cmap('中'), (b"glyf", vec![0]), name()]));
+        let third = ttc.len() as u32;
+        ttc[20..24].copy_from_slice(&third.to_be_bytes());
+        ttc.extend(sfnt_at(third as usize, 0x0001_0000, &[cmap('ไ'), (b"glyf", vec![0]), name()]));
+        let got = candidates(&mut read_slice(&ttc));
+        assert_eq!(got.iter().map(|f| (f.0.index, f.1.has('中'), f.1.has('ไ'))).collect::<Vec<_>>(), [(0, true, false), (1, true, false), (2, false, true)]);
+        assert!(Arc::ptr_eq(&got[0].1, &got[1].1));
+    }
+
     fn scanned(family: &str, weight: u16, italic: bool, path: &str) -> ScannedFace {
-        ScannedFace { face: FaceInfo { family: family.into(), weight, italic, index: 0 }, path: PathBuf::from(path) }
+        ScannedFace { face: FaceInfo { family: family.into(), weight, italic, width: 5, index: 0 }, path: PathBuf::from(path) }
     }
 
     #[test]
@@ -484,6 +713,8 @@ mod tests {
         assert_eq!(base_dirs(Os::MacOs, &env_of(&[("HOME", "/Users/u")])), ["/System/Library/Fonts", "/Library/Fonts", "/Users/u/Library/Fonts"].map(PathBuf::from));
         assert_eq!(base_dirs(Os::MacOs, &env_of(&[])).len(), 2);
         assert!(base_dirs(Os::Windows, &env).is_empty());
+        let env = env_of(&[("WINDIR", "W"), ("LOCALAPPDATA", "L"), ("HOME", "/home/u")]);
+        assert_eq!(base_dirs(Os::Windows, &env), [PathBuf::from("W").join("Fonts"), PathBuf::from("L").join("Microsoft").join("Windows").join("Fonts")]);
     }
 
     /// Scans a folder tree with a nested font, a collection-less junk file, a non-font and a

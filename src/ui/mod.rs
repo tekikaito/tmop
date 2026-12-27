@@ -619,6 +619,8 @@ pub struct App {
     applied_pal: Option<Palette>,
     /// The `appearance.displayFont` last installed, and whether it fell back to Michroma.
     display_font: (String, bool),
+    /// Installed fonts for characters TMOP's own fonts do not have (#397).
+    system_fonts: crate::fonts::provider::SystemFonts,
     pub font_list: settings_page::FontList,
     last_seq: u64,
     last_sample_at: Instant,
@@ -742,6 +744,7 @@ impl App {
         let popout_only = launch.popout_only;
         let settings_maximized = settings.window.maximized;
         let display_font = install_display_font(&cc.egui_ctx, &settings.appearance.display_font);
+        let system_fonts = crate::fonts::provider::SystemFonts::install(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         csv::set_owner(&ctx, main_hwnd(cc));
         let alert_cfg = std::sync::Arc::new(std::sync::Mutex::new(crate::alerts::Config::from_settings(&settings.alerts, settings.fahrenheit())));
@@ -842,6 +845,7 @@ impl App {
             own_title_bar: !popout_only && crate::platform::desktop::own_title_bar(),
             applied_pal: None,
             display_font,
+            system_fonts,
             font_list: settings_page::FontList::default(),
             last_seq: 0,
             last_sample_at: Instant::now(),
@@ -1323,6 +1327,12 @@ impl eframe::App for App {
         } else {
             self.background_now(&self.palette()).clear
         }
+    }
+
+    /// Before the frame begins, the one moment at which no text is laid out: the popout is drawn
+    /// inside the main window's frame and would take new fonts over in the middle of it.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, _raw_input: &mut egui::RawInput) {
+        self.system_fonts.apply(ctx);
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {

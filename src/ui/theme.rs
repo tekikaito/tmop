@@ -57,7 +57,8 @@ pub fn install_fonts(ctx: &egui::Context, display: Option<crate::fonts::FontFile
 
 /// The application fonts, all embedded (SIL OFL): Inter for text, JetBrains Mono for numbers and
 /// code, and `display` (an installed font, see [`crate::fonts::resolve`]) or else Inter Light for
-/// display text. egui's bundled fonts stay behind them for symbols and emoji.
+/// display text. egui's bundled fonts stay behind them for symbols and emoji. What none of them
+/// has comes from an installed font (see [`crate::fonts::provider`]).
 pub fn font_definitions(display: Option<crate::fonts::FontFile>) -> FontDefinitions {
     let mut defs = FontDefinitions::default();
     let display = match display {
