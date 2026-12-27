@@ -1218,8 +1218,8 @@ rules are written out at the top of `src/assistant/mod.rs`.
     `SentCandidate::entry`), so what was left out for size or privacy does not count. Of a finding: `count` as "N times", and
     the figures of `text` outside curly quotes. TMOP writes every name in such quotes and none can
     close them (rule 57), so a figure in a name is not TMOP's. The data of the record is not used. Of a candidate:
-    `size_bytes`, `unchanged_days_at_scan` as days, and N of a reason that begins with "Not changed for N months" (days,
-    years). Its name, its path and other reasons are not used.
+    `size_bytes`, `unchanged_days_at_scan` as days, and N of a reason that begins with TMOP's own words up to the age ("Not changed for N months", also days or
+    years; "Nothing in it changed for" of a leftover folder). Its name, its path and other reasons are not used.
   - *The same figure*: the same number and the same unit. "1,912" is "1912" and "1.0" is "1"; "1,4" is no
     number. "%" is "percent", "15 months" is "15 mo", "24 min" is "24 minutes". Only times, per cent, bytes and
     lengths of time are compared. Nothing is converted or rounded: "480 days" is not "15 months".
@@ -1229,7 +1229,7 @@ rules are written out at the top of `src/assistant/mod.rs`.
   - *Known limits, kept though wrong*: what is said about the figure is not checked. "Windows crashed 14 times"
     passes when the statement names a finding about an app that crashed 14 times, and so does "less than 14 times".
   - *Known to be dropped though correct*: "one 3 times", "14 times the same error", "15 months" when TMOP sent
-    only the days, "2 TB" in the name of a drive.
+    only the days, "2.2 GB" as TMOP sends sizes in bytes, "over two years", "2 TB" in the name of a drive.
   - Invisible characters, full-width digits, Markdown marks, HTML and punctuation between number and unit do not
     hide an amount. No amounts are times as the document writes them ("2025-12-25T18:00:00Z"), model names
     ("i7-13700K", "5600G", "T14s"), and a number of things ("used by 2 programs"). Known limits

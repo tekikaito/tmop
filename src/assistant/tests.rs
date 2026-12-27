@@ -1234,8 +1234,8 @@ fn a_figure_that_was_left_out_for_size_was_not_sent() {
 fn a_figure_tmop_sent_for_the_candidate_may_be_repeated() {
     let old = |name: &str, reason: &str, size: u64| (GroupKind::LargeUntouched, Candidate { reason: reason.into(), ..cand(&path(name), size, Level::CheckFirst) });
     let setup = (GroupKind::OldInstallers, Candidate { reason: "Setup file for Not changed for 7 years, version 2. It frees 40 GB".into(), ..cand(&path("Not changed for 9 days.exe"), 700, Level::SafeToRemove) });
-    // The same words, but of another category, and of a form TMOP does not write.
-    let other = (GroupKind::OldInstallers, Candidate { reason: "Not changed for 7 years".into(), ..cand(&path("d.exe"), 600, Level::SafeToRemove) });
+    // The words of TMOP behind a name, and in a form TMOP does not write.
+    let other = (GroupKind::OldInstallers, Candidate { reason: "Setup file for x. Not changed for 7 years".into(), ..cand(&path("d.exe"), 600, Level::SafeToRemove) });
     let odd = old("e.bin", "Not changed for x, 7 years", 500);
     let c = cleanup_of(vec![old("frees 40 GB.txt", "Not changed for 15 months; not opened for 13 months either", 900), old("b.bin", "Not changed for 2 years", 800), setup, other, odd], Privacy::Paths);
     let p = request::explain(&c, &endpoint(OutputMode::Schema), &Limits::default()).unwrap();
@@ -1266,6 +1266,28 @@ fn a_figure_tmop_sent_for_the_candidate_may_be_repeated() {
     let p = request::explain(&cleanup_of(vec![old("a.bin", "Not changed for 15 months", 900)], Privacy::Names), &endpoint(OutputMode::Schema), &Limits::default()).unwrap();
     let e = answer::explained(&json!({"summary": "", "items": [{"candidate_id": "c1", "explanation": "Old: 15 months.", "suggest": "check"}]}).to_string(), &p.sent, &Cancel::new()).unwrap();
     assert_eq!(e.explanations_dropped, 1);
+}
+
+/// Every reason of TMOP that says an age, from the rules that write them.
+#[test]
+fn the_age_in_each_reason_may_be_repeated() {
+    use crate::pro::candidates::{installer_call, leftover_call, untouched_call, AccessClock, FolderFacts};
+    let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+    let ago = |days: u64| Some(now - std::time::Duration::from_secs(days * 86_400));
+    let facts = FolderFacts { name: "Gone Tool", norm: r"c:\programdata\gone tool", size: 1 << 32, newest: ago(480), created: ago(480), unreadable: false, keep: false };
+    let mut reasons = vec![leftover_call(&facts, &[], &[], &[], '\\', now).unwrap()];
+    reasons.extend(["a-setup.exe", "b.zip", "c.iso"].map(|n| installer_call(n, ago(480), now, None, &|_| true).unwrap().1));
+    reasons.extend([AccessClock::Kept, AccessClock::Off].map(|clock| untouched_call(1 << 32, ago(480), ago(500), clock, now).unwrap().1));
+    // With the warning of the delete check behind it.
+    reasons.push(crate::pro::candidates::with_warnings(&reasons[0], &crate::pro::diskdelete::Verdict::Warn(vec!["it is 40 GB".into()])));
+    for reason in reasons {
+        let c = cleanup_of(vec![(GroupKind::Leftovers, Candidate { reason: reason.clone(), ..cand(&path("x"), 900, Level::CheckFirst) })], Privacy::Paths);
+        let sent = request::explain(&c, &endpoint(OutputMode::Schema), &Limits::default()).unwrap().sent;
+        for (text, dropped) in [("Unchanged for 16 months.", 0), ("Unchanged for 15 months.", 1)] {
+            let e = answer::explained(&json!({"summary": "", "items": [{"candidate_id": "c1", "explanation": text, "suggest": "check"}]}).to_string(), &sent, &Cancel::new()).unwrap();
+            assert_eq!(e.explanations_dropped, dropped, "{reason}: {text}");
+        }
+    }
 }
 
 /// From the results of the tools to the checked answer.

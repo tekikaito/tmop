@@ -238,12 +238,22 @@ fn figures_of_finding(entry: &Value) -> Vec<Figure> {
     count.into_iter().chain(own.iter().flat_map(|t| amounts(t)).flatten()).collect()
 }
 
+/// How the reasons of [`crate::pro::candidates`] that say an age begin. No name stands before the age.
+const AGE_AFTER: &[&str] = &[
+    "Not changed for ",
+    "Setup file not changed for ",
+    "Archive not changed for ",
+    "Disk image not changed for ",
+    "TMOP found no installed app, service, startup entry or running program for this folder. It does not check scheduled tasks, Store apps or other users' apps. The folder may still hold an app's data (saves, mail, keys). Nothing in it changed for ",
+];
+
 /// The figures TMOP itself sent about a candidate: its size, its age in days, and the age in the words of the
-/// reason, which are TMOP's when they have exactly this form. Not those in its name, its path or any other reason.
+/// reason ([`AGE_AFTER`]). Not those in its name, its path or the rest of a reason, which can hold names.
 fn figures_of_candidate(entry: &Value) -> Vec<Figure> {
     let size = entry["size_bytes"].as_u64().map(|n| Figure::new(n, BYTES));
     let days = entry["unchanged_days_at_scan"].as_u64().map(|n| Figure::new(n, DAYS));
-    let age = entry["reason_in_full"]["pc_text"].as_str().filter(|_| entry["category"] == "large_untouched").and_then(|r| r.strip_prefix("Not changed for ")).map(|r| r.split(';').next().unwrap_or(r));
+    let reason = entry["reason_in_full"]["pc_text"].as_str().unwrap_or_default();
+    let age = AGE_AFTER.iter().find_map(|a| reason.strip_prefix(a)).map(|r| r.split([';', '.']).next().unwrap_or(r));
     let plain = |a: &&str| a.split_once(' ').is_some_and(|(n, unit)| n.bytes().all(|b| b.is_ascii_digit()) && unit.bytes().all(|b| b.is_ascii_lowercase()));
     size.into_iter().chain(days).chain(age.filter(plain).into_iter().flat_map(amounts).flatten()).collect()
 }
