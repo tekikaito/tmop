@@ -1,6 +1,7 @@
 //! TMOP (Task Manager OverPowered): a skinnable system monitor for Windows, Linux and macOS.
 
 pub mod alerts;
+pub mod assistant;
 pub mod cli;
 pub mod docker;
 pub mod dump;

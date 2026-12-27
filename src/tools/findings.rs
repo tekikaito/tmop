@@ -268,8 +268,13 @@ fn known(id: &Identity) -> Known {
 
 /// Whether the source has only the present, not a past: what it saw has the time of the read.
 fn is_now_only(s: &SourceStatus) -> bool {
+    of_now(s.source.id)
+}
+
+/// Whether the source with this id gives [`Findings::as_it_is_now`], and not what was recorded.
+pub(crate) fn of_now(id: &str) -> bool {
     use crate::findings::{devices, drives};
-    [devices::SOURCE, drives::SOURCE].contains(&s.source)
+    [devices::SOURCE, drives::SOURCE].iter().any(|s| s.id == id)
 }
 
 /// Whether the range is meant to reach up to now ([`UP_TO_NOW`]).
@@ -353,6 +358,11 @@ fn source_line(s: &SourceStatus, r: &Range, now: i64, g: &Gate) -> SourceLine {
 
 pub(super) fn severity_word(s: Severity) -> &'static str {
     SEVERITIES.iter().find(|(_, x)| *x == s).map_or("info", |(w, _)| w)
+}
+
+/// The severity behind the word of a result; the least one for any other word.
+pub(crate) fn severity_of(word: &Text) -> Severity {
+    SEVERITIES.iter().find(|(w, _)| *w == word.as_str()).map_or(Severity::Info, |(_, s)| *s)
 }
 
 /// A number of [`NUMBERS`] as evidence: its name from the table, its value a number.
