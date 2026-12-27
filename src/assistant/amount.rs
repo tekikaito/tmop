@@ -376,7 +376,7 @@ const SIZES: [&str; 4] = ["KB", "MB", "GB", "TB"];
 /// Words after a figure that make another one of it, besides the comparatives ("2 days longer").
 const CHANGES: &[&str] = &["a", "an", "per", "each", "every", "daily", "hourly", "weekly", "monthly", "yearly", "nightly", "the", "its", "as", "than", "more", "less", "worse", "point", "points", "out"];
 /// Words that end like a comparative and are none.
-const NO_COMPARATIVES: &[&str] = &["after", "over", "under", "however", "whether", "either", "neither", "together", "other", "another", "never", "ever", "rather", "per"];
+const NO_COMPARATIVES: &[&str] = &["after", "over", "under", "however", "whether", "either", "neither", "together", "other", "another", "never", "ever", "rather", "per", "folder", "installer", "driver", "container", "user"];
 /// Only these words may come after "14 times". Others can make a factor of it ("14 times hotter", "14 times its size").
 const AFTER_TIMES: &[&str] = &[
     "and", "but", "or", "so", "which", "while", "when", "because", "since", "due", "on", "in", "at", "by", "for", "from", "with", "without", "between", "before", "after", "during", "until", "over", "under", "within", "through", "throughout", "recently", "already",
@@ -798,7 +798,7 @@ mod tests {
             (&["104 \u{FE6A}", "104 \\%", "104&percnt;", "104 %", "104%", "104 percent", "it has used 104 % of its life", "the wear is at 104 %"], "104", "%"),
             (&["24 min", "24 minutes", "24min"], "24", "min"),
             (&["0.5 h", "0.50 hours"], "0.5", "h"),
-            (&["a file (2.2 GB) that is old", "2.2 GB", "2.20 GB", "2.2GB", "&#x32;.&#50; GB"], "2.2", "GB"),
+            (&["a file (2.2 GB) that is old", "a 2.2 GB folder", "a 2.2 GB installer", "2.2 GB", "2.20 GB", "2.2GB", "&#x32;.&#50; GB"], "2.2", "GB"),
             (&["8 s", "8 seconds"], "8", "s"),
         ] {
             for t in texts {
@@ -823,7 +823,7 @@ mod tests {
             // A rate, a comparison, a second part.
             "14 times a day", "14 times (a day)", "14 times per day", "14 times/day", "14 % / h", "14 %/h", "14 times as many", "14 times more", "14 % higher", "14 % points", "14 percent points", "14-day-old", "14 days\u{B2}", "14 times 3", "14 times two", "14 times+",
             "14 times hotter than normal", "14 times older", "14 times its normal size", "14 times in the last hour", "14 times in an hour", "14 times this hour", "14 times that of others", "14 times, a day", "14 times nightly", "14 times out of 20", "3 up to 14 times", "10 .. 14 times",
-            "twice 14 times", "14 times (x1000)", "14 days (x1000)", "14 % (a month)", "Today it failed 14 times", "14 times faster", "14 % worse", "14 % of it more or 14 % smaller",
+            "twice 14 times", "14 times (x1000)", "14 days (x1000)", "14 % (a month)", "Today it failed 14 times", "14 times faster", "14 % worse", "14 GB larger", "14 % of it more or 14 % smaller",
             // Marks and spellings that once hid them.
             "14.000 times", "14.000 %", "15 Mo", "14 \u{D7}", "14 x", "It ended. 14 times it hung", "14 times, the last one today", "14 giga bytes", "14 mega bytes", "<about 14 GB>", "<b 14 %>", "<b>14 times</b>",
             // The unit first, or none.
