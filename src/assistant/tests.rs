@@ -1230,6 +1230,9 @@ fn a_figure_tmop_sent_for_the_finding_may_be_repeated() {
         let odd = SentFinding { id: "f1".into(), now: false, index: 0, entry: json!({"text": {"pc_text": text}}).into() };
         assert_eq!(kept_of(&[odd], &[("It failed 14 times.", &["f1"])]), (vec![], 1), "{text}");
     }
+    // "twice" is a figure too; the numbers of an id or a rule are none of the PC.
+    let twice = SentFinding { id: "f1".into(), now: false, index: 0, entry: json!({"id": "f1", "rule": "errors-9120", "text": {"pc_text": "It crashed twice"}}).into() };
+    assert_eq!(kept_of(&[twice], &[("It crashed 2 times.", &["f1"]), ("It crashed 1 times.", &["f1"]), ("It has 9120 bad blocks.", &["f1"])]), (vec!["It crashed 2 times.".into()], 2));
     // No ids, no statement, also with a figure that was sent; it is not counted as one with a wrong figure.
     assert_eq!(kept_of(&p.sent, &[("The app crashed 14 times.", &[]), ("The app crashed 14 times.", &["f2", "f9"])]), (vec![], 0));
 

@@ -770,7 +770,7 @@ mod tests {
             // A rate, a comparison, a second part.
             "14 times a day", "14 times (a day)", "14 times per day", "14 times/day", "14 % / h", "14 %/h", "14 times as many", "14 times more", "14 % higher", "14 % points", "14 percent points", "14-day-old", "14 days\u{B2}", "14 times 3", "14 times two", "14 times+",
             "14 times hotter than normal", "14 times older", "14 times its normal size", "14 times in the last hour", "14 times in an hour", "14 times this hour", "14 times, a day", "14 times nightly", "14 times out of 20", "3 up to 14 times", "10 .. 14 times",
-            "twice 14 times", "14 times (x1000)", "Today it failed 14 times", "14 times faster", "14 % worse", "14 % of it more or 14 % smaller",
+            "twice 14 times", "14 times (x1000)", "14 days (x1000)", "14 % (a month)", "Today it failed 14 times", "14 times faster", "14 % worse", "14 % of it more or 14 % smaller",
             // Marks and spellings that once hid them.
             "14.000 times", "14.000 %", "15 Mo", "14 \u{D7}", "14 x", "It ended. 14 times it hung", "14 times, the last one today", "14 giga bytes", "14 mega bytes", "<about 14 GB>", "<b 14 %>", "<b>14 times</b>",
             // The unit first, or none.
@@ -781,6 +781,18 @@ mod tests {
         }
         assert_eq!(amounts("1 h 20 min"), [None, None]);
         assert_eq!(amounts("1 h 20 min 5 s"), [None, None, None]);
+    }
+
+    /// Only two or more marks that begin a part are those of a list.
+    #[test]
+    fn the_marks_of_a_list_are_no_numbers() {
+        let nothing = Sent::default();
+        for t in ["1) Look. 2) Wait.", "Two things: 1) a disk, 2) a fan, and 3) nothing."] {
+            assert_eq!(check(t, &[], &[&nothing]), Ok(()), "{t}");
+        }
+        for t in ["1) Look.", "It has 1) and 2) in it", "The codes (1) and (2)", "1) Look. 3) Wait.", "1) Look. 2) Wait 5."] {
+            assert_eq!(check(t, &[], &[&nothing]), Err(Unsent::Number), "{t}");
+        }
     }
 
     /// What rule 130 names as its limits. A change here is a change of that list.
