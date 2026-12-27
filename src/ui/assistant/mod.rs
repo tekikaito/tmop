@@ -2,9 +2,12 @@
 //! can leave this PC. What is said and offered is decided in [`words`], the threads are in [`state`]; here it is
 //! only drawn. Rules 196 to 202.
 
+mod panel;
+mod panel_words;
 mod state;
 mod words;
 
+pub use panel::{button, button_width, draw as panel, Act};
 pub use state::AssistantUi;
 pub use words::{badge, Badge};
 
@@ -182,7 +185,7 @@ fn key_rows(ui: &mut egui::Ui, pal: &Palette, a: &Assistant, u: &mut AssistantUi
     if ui.is_rect_visible(row) {
         u.look(a);
     }
-    let offered = words::key_controls(u.keys.kind(), u.keys.has(), rule, u.busy());
+    let offered = words::key_controls(u.keys.kind(), u.keys.has(), rule, u.occupied());
     row_hint(ui, pal, "Key", "", |ui| {
         if offered.store {
             // The row is laid out from the right, so its buttons come first. Tab goes in this order.
@@ -208,7 +211,7 @@ fn key_rows(ui: &mut egui::Ui, pal: &Palette, a: &Assistant, u: &mut AssistantUi
     if let Some((work, e)) = u.keys.trouble() {
         say(ui, pal, &Line { tone: Tone::Warn, text: words::key_trouble(work, e) });
         if work == Work::Set && words::offer_memory(u.keys.kind(), e) && !u.keys.draft.is_empty() {
-            if small(ui, pal, "Keep it until TMOP closes", !u.busy()) {
+            if small(ui, pal, "Keep it until TMOP closes", !u.occupied()) {
                 u.keep_in_memory(a);
             }
             ui.add_space(6.0);

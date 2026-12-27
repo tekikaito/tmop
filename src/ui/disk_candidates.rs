@@ -3,12 +3,15 @@
 //! removing goes through the manual delete's confirm dialog, safety check and worker
 //! ([`super::disk_delete`]), to the Recycle Bin / Trash only. Nothing is ticked for the user.
 
+use super::assistant::{self, Act};
 use super::diskspace_page::disk_list;
 use super::kit::{empty_state, section_card, stat_grid, StatTile};
 use super::pro_pages::{list_row, RowLook};
 use super::theme;
 use super::widgets::{self, Button, ButtonSize, Icon};
 use super::{App, FrameData};
+use crate::assistant::ask::{Kind, Subject};
+use crate::assistant::config::Effective;
 use crate::platform::trash_word;
 use crate::pro::candidates::dupes::{self, DupFile, DupSet, Progress, Skips};
 use crate::pro::candidates::live::{checks_for, LastLook};
@@ -65,6 +68,8 @@ pub struct DupRun {
     cancel: Arc<AtomicBool>,
     /// Scan generation the run (or its result) is for.
     pub gen: Option<u64>,
+    /// How many runs were started: with [`DupRun::running`] it tells one result from another.
+    runs: u64,
 }
 
 /// Compares the files of `groups` and builds the candidate group with the delete classifier's
@@ -110,6 +115,11 @@ impl DupRun {
         }
     }
 
+    /// How the last run ended, for the assistant; `None` when none has.
+    fn compared(&self) -> Option<Compared> {
+        self.shared.lock().ok().filter(|g| !g.running).and_then(|g| g.outcome.as_ref().map(DupOutcome::for_the_file))
+    }
+
     pub fn running(&self) -> bool {
         self.shared.lock().map(|g| g.running).unwrap_or(false)
     }
@@ -130,6 +140,7 @@ impl DupRun {
         }
         self.cancel = Arc::new(AtomicBool::new(false));
         self.gen = Some(gen);
+        self.runs += 1;
         if let Ok(mut g) = self.shared.lock() {
             *g = DupShared { running: true, ..Default::default() };
         }
@@ -385,6 +396,24 @@ pub fn footer_text(n: usize, bytes: u64, kept: usize) -> String {
     s
 }
 
+/// Which list the view shows, for what the assistant was asked about: another scan or deletion (`epoch`) and
+/// another comparison (`runs`, `running`) make another list.
+pub fn list_version(epoch: u64, runs: u64, running: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (epoch, runs, running).hash(&mut h);
+    h.finish()
+}
+
+/// Why the assistant cannot be asked about the list now.
+pub fn can_explain(worked_out: bool, items: usize) -> Result<(), &'static str> {
+    match (worked_out, items) {
+        (false, _) => Err("The candidates are still being worked out"),
+        (true, 0) => Err("There is no candidate to ask about"),
+        (true, _) => Ok(()),
+    }
+}
+
 // ---------------------------------------------------------------- page
 
 impl App {
@@ -426,6 +455,19 @@ impl App {
         let c = &self.pro.cand;
         let content = section_card(&p, rect, &pal, "Clean-up candidates", "");
         let mut want_scan = false;
+        // Off: nothing of the assistant is here, and none of its code runs (rule 208).
+        let assistant_on = matches!(self.settings.assistant.effective(), Effective::On(_));
+        let version = list_version(epoch, c.dupes.runs, c.dupes.running());
+        if assistant_on && self.assistant_ui.panel_shown(&self.settings.assistant, Kind::Cleanup) {
+            let mut act = Act::Nothing;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| act = assistant::panel(ui, &pal, &self.settings.assistant, &mut self.assistant_ui, Kind::Cleanup, version, 0));
+            match act {
+                Act::Ask(_) => self.ask_about_candidates(progress, tree, epoch, version),
+                Act::Settings => self.open_assistant_settings(),
+                Act::Nothing | Act::Finding(..) => {}
+            }
+            return false;
+        }
         if let Some(why) = gate_text(gate) {
             let r = Rect::from_min_max(pos2(content.left(), content.top() + 10.0), content.max);
             empty_state(&p, r, &pal, why);
@@ -452,6 +494,14 @@ impl App {
         let found_n: usize = shown.iter().map(|g| g.items.len()).sum();
         if c.groups.is_loading() || c.groups_for != Some(epoch) {
             p.text(pos2(rect.left() + 22.0 + 190.0, rect.top() + 24.0), Align2::LEFT_CENTER, "Working out\u{2026}", theme::ui(12.0), pal.text_dim);
+        }
+
+        let mut ask = false;
+        if assistant_on {
+            let can = can_explain(c.groups_for == Some(epoch) && !c.groups.is_loading(), found_n);
+            let w = assistant::button_width(&p, &self.assistant_ui, Kind::Cleanup);
+            let at = Rect::from_min_size(pos2(content.right() - w, rect.top() + 7.0), vec2(w, 28.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| ask = assistant::button(ui, &pal, &mut self.assistant_ui, Kind::Cleanup, can));
         }
 
         let mut sel = StatTile::new("Selected", format_bytes(sel_bytes as f64), if targets.is_empty() { "Nothing selected".into() } else { items_text(targets.len()) });
@@ -605,7 +655,22 @@ impl App {
             self.pro.del.request_recycle_only(targets, look, epoch, fd.rows);
             self.pro.del.ensure_rules(fd.rows);
         }
+        if ask {
+            self.ask_about_candidates(progress, tree, epoch, version);
+        }
         want_scan
+    }
+
+    /// Opens the assistant's panel for the list that is shown. It gets a copy, so nothing it does can reach the list, the
+    /// ticks or the levels (rule 211).
+    fn ask_about_candidates(&mut self, progress: &ScanProgress, tree: Option<&Arc<Tree>>, epoch: u64, version: u64) {
+        let c = &self.pro.cand;
+        let gen = self.pro.disk_tree.as_ref().map(|(_, g)| *g);
+        let groups = c.groups.ok().filter(|(e, _)| *e == epoch && scan_gate(tree.is_some(), progress) == ScanGate::Complete);
+        let scan = gen.zip(tree).and_then(|(gen, t)| Scan::of(progress, gen, &t.root));
+        let (Some((_, groups)), Some(scan)) = (groups, scan) else { return };
+        let subject = Subject::Cleanup { scan, groups: groups.clone(), compared: c.dupes.compared() };
+        self.assistant_ui.open_panel(&self.settings.assistant, subject, version);
     }
 }
 

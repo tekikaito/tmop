@@ -520,6 +520,8 @@ pub struct Listed {
     pub now: Vec<Finding>,
     pub recorded: Vec<Finding>,
     pub sources: Vec<SourceStatus>,
+    /// The time of the read, seconds since 1970 UTC.
+    pub read_at: i64,
 }
 
 /// As [`build`], with the findings behind the result.
@@ -586,5 +588,5 @@ pub fn build_listed(mut reports: Vec<SourceReport>, ask: &Ask, now: i64, g: &Gat
         after_range: found.after_range,
         findings: figure(lines, read(false)),
     };
-    Listed { result, now: own_now, recorded: own_recorded, sources: report.sources }
+    Listed { result, now: own_now, recorded: own_recorded, sources: report.sources, read_at: now }
 }

@@ -28,7 +28,7 @@ fn line(tone: Tone, text: impl Into<String>) -> Line {
     Line { tone, text: text.into() }
 }
 
-pub const INTRO: &str = "Asks a model of your choice. TMOP brings no model and no key, and sends nothing while this is off. For now you can set the assistant up and test it here; it is not used anywhere else in TMOP yet.";
+pub const INTRO: &str = "Asks a model of your choice. TMOP brings no model and no key, and sends nothing while this is off. When it is on and tested, two pages have a button to ask it: Disk Space, Candidates (explain the clean-up candidates) and Findings (a diagnosis). You see what is sent before it is sent, and the model can change nothing.";
 pub const MODES: [(Mode, &str); 3] = [(Mode::Off, "Off"), (Mode::Local, "A model on this PC"), (Mode::Remote, "A model at another address")];
 pub const NEVER_SENT: &str = "TMOP never sends the contents of files, command lines or window titles.";
 

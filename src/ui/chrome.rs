@@ -145,8 +145,7 @@ impl App {
                 let room = super::assistant::badge_room(left + 8.0, right, 20.0, SEARCH_MIN_W);
                 let rect = super::assistant::header_badge(&p, right, cy, room, &badge, pal);
                 if super::assistant::badge_response(ui, rect, &badge).clicked() {
-                    self.page = Page::Settings;
-                    self.pending_section = super::settings_page::section_index(super::settings_page::ASSISTANT, &self.caps);
+                    self.open_assistant_settings();
                 }
                 right = rect.left();
             }
@@ -479,6 +478,11 @@ impl App {
             super::elide::text_fit_parts(p, pos2(x + 1.0, full.top() + 44.0), Align2::LEFT_TOP, subtitle, theme::mono(12.0), pal.text_faint, (full.width() - 400.0).max(200.0));
         }
         Rect::from_min_max(pos2(full.left(), full.top() + HEADER_H), full.max)
+    }
+
+    pub(super) fn open_assistant_settings(&mut self) {
+        self.page = Page::Settings;
+        self.pending_section = super::settings_page::section_index(super::settings_page::ASSISTANT, &self.caps);
     }
 
     /// Ctrl+K focuses the header search on the next frame.

@@ -6,11 +6,14 @@
 //! What the page shows is decided by the small pure functions below (TESTING.md, "What the pages
 //! decide"); the drawing code only lays their results out.
 
+use super::assistant::{self, Act};
 use super::kit::empty_state;
 use super::pro_pages::{page_layout, toolbar};
 use super::theme::{self, with_alpha, Palette};
 use super::widgets::{self, Icon};
 use super::{App, FrameData};
+use crate::assistant::ask::{Kind, Span, Subject};
+use crate::assistant::config::Effective;
 use crate::findings::{clean, counted, not_judged, Finding, Read, Report, Severity, SourceState, SourceStatus};
 use crate::pro::Loader;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense};
@@ -338,7 +341,7 @@ pub(super) fn local_offset() -> i64 {
     local.map(|l| ((l - crate::findings::now_secs()) as f64 / 60.0).round() as i64 * 60).unwrap_or(0)
 }
 
-fn tone_color(pal: &Palette, t: Tone) -> Color32 {
+pub(super) fn tone_color(pal: &Palette, t: Tone) -> Color32 {
     let st = theme::status(pal);
     match t {
         Tone::Danger => st.danger,
@@ -368,15 +371,40 @@ impl App {
         let now = crate::findings::now_secs();
         let sub = subtitle(polled(&mut self.pro.findings, now), offset);
         let body = self.page_title(ui, &pal, "Findings", &sub);
-        let (tools, area) = page_layout(body, TOOLBAR_W);
+        // Off: nothing of the assistant is here, and none of its code runs (rule 208).
+        let assistant_on = matches!(self.settings.assistant.effective(), Effective::On(_));
+        let more = if assistant_on { 8.0 + assistant::button_width(ui.painter(), &self.assistant_ui, Kind::Findings) } else { 0.0 };
+        let (tools, area) = page_layout(body, TOOLBAR_W + more);
         let mut refresh = false;
+        let mut ask = false;
+        let can = can_diagnose(self.pro.findings.ok().is_some(), self.pro.findings.is_loading());
         toolbar(ui, tools, |ui| {
             refresh = widgets::button(ui, "Refresh", &pal, Some(Icon::Refresh)).clicked();
+            if assistant_on {
+                ask = assistant::button(ui, &pal, &mut self.assistant_ui, Kind::Findings, can);
+            }
         });
+        if ask {
+            self.ask_about_findings(Span::default());
+        }
         let load = &mut self.pro.findings;
         if wants_read(load.get().is_some(), load.is_loading(), refresh) {
             load.start(|| Ok(crate::findings::read_now()));
         }
+        if assistant_on && self.assistant_ui.panel_shown(&self.settings.assistant, Kind::Findings) {
+            let version = self.pro.findings.ok().map_or(0, |r| read_version(r.report.read_at));
+            widgets::card(ui.painter(), area, &pal);
+            let mut act = Act::Nothing;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(area.shrink2(vec2(22.0, 16.0))), |ui| act = assistant::panel(ui, &pal, &self.settings.assistant, &mut self.assistant_ui, Kind::Findings, version, offset));
+            match act {
+                Act::Ask(span) => self.ask_about_findings(span),
+                Act::Settings => self.open_assistant_settings(),
+                Act::Finding(rule, subject) => (self.pro.finding_marked, self.pro.finding_scroll) = (Some((rule, subject)), true),
+                Act::Nothing => {}
+            }
+            return;
+        }
+        let (marked, scroll) = (self.pro.finding_marked.clone(), std::mem::take(&mut self.pro.finding_scroll));
         let view = polled(&mut self.pro.findings, now);
         let report = view.report;
         let p = ui.painter().clone();
@@ -409,6 +437,12 @@ impl App {
                 y = r.bottom() + 8.0;
                 let color = tone_color(&pal, severity_tone(f.severity));
                 widgets::card(&p, r, &pal);
+                if is_marked(f, marked.as_ref()) {
+                    p.rect_stroke(r, 10.0, egui::Stroke::new(1.5_f32, pal.accent), egui::StrokeKind::Inside);
+                    if scroll {
+                        ui.scroll_to_rect(r, Some(egui::Align::Center));
+                    }
+                }
                 p.rect_filled(Rect::from_min_size(r.min, vec2(4.0, r.height())), 2.0, color);
                 let label = f.severity.label();
                 let badge = Rect::from_min_size(pos2(r.left() + 16.0, r.top() + 12.0), vec2(badge_width(&p, f.severity), 18.0));
@@ -423,6 +457,33 @@ impl App {
             ui.allocate_rect(Rect::from_min_size(top, vec2(w, y - top.y)), Sense::hover());
         });
     }
+
+    /// Opens the assistant's panel for what the page has read, as far back as `span`.
+    fn ask_about_findings(&mut self, span: Span) {
+        let Some(read) = self.pro.findings.ok() else { return };
+        let read_at = read.report.read_at;
+        let subject = Subject::Findings { sources: read.sources.clone(), read_at, span };
+        self.assistant_ui.open_panel(&self.settings.assistant, subject, read_version(read_at));
+    }
+}
+
+/// Which read the page shows, for what the assistant was asked about.
+fn read_version(read_at: i64) -> u64 {
+    read_at as u64
+}
+
+/// Why the assistant cannot be asked about the findings now.
+fn can_diagnose(read: bool, loading: bool) -> Result<(), &'static str> {
+    match (read, loading) {
+        (_, true) => Err("The sources are still being read"),
+        (false, _) => Err("The sources were not read"),
+        (true, _) => Ok(()),
+    }
+}
+
+/// Whether an answer of the assistant led to `f`: the rule and what it is about, whatever the count.
+fn is_marked(f: &Finding, marked: Option<&(&'static str, String)>) -> bool {
+    marked.is_some_and(|(rule, subject)| f.rule == *rule && f.subject == *subject)
 }
 
 #[cfg(test)]
