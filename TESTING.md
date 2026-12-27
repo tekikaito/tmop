@@ -42,6 +42,7 @@
   | launchd | `TMOP_TEST_REQUIRE_LAUNCHD` | macOS |
   | windows-service | `TMOP_TEST_REQUIRE_WINDOWS_SERVICE` | Windows x86_64 |
   | restart-manager | `TMOP_TEST_REQUIRE_RESTART_MANAGER` | Windows x86_64 |
+  | keystore (a store for secrets, and `TMOP_TEST_REAL_KEYSTORE=1`; see [The store for the key](#the-store-for-the-key-srcassistantkeystore)) | `TMOP_TEST_REQUIRE_KEYSTORE` | Windows x86_64, Linux x86_64 (Key store step), macOS |
   | curl (the program, for `src/assistant/net/`; Linux and macOS) | `TMOP_TEST_REQUIRE_CURL` | Linux x86_64 (Test), Linux aarch64, macOS |
   | openssl (the program, 1.1.1 or later, for a TLS server; on Windows the one of Git) | `TMOP_TEST_REQUIRE_OPENSSL` | Linux x86_64 (Test), Linux aarch64, macOS, Windows x86_64 |
   | ipv6 (`::1` can be listened on) | `TMOP_TEST_REQUIRE_IPV6` | nowhere; a skip shows in the log |
@@ -190,7 +191,7 @@ seed and a number of cases.
   `process::windecode::props`, `docker::props`, `ui::ground::props`, `ui::graph_map::props`, `ui::health::props`,
   `ui::processes::props`, `metrics::nvml::props`, `metrics::pawnio::props`,
   `pro::power::windecode::props`, `pro::drivers::windecode::props`, `assistant::props`,
-  `assistant::address::props`, `assistant::config::props`) plus the six property tests
+  `assistant::address::props`, `assistant::config::props`, `assistant::keystore::props`) plus the six property tests
   that sit in the `tests` module of `alerts.rs`, `docker/backend.rs`, `pro/recorder.rs` and
   `ui/mod.rs` (listed by name in the script). Put a new property test in a module named `props`
   and it is picked up; the script warns when a file with a `proptest!` block is not known to it.
@@ -1141,8 +1142,9 @@ cargo test --locked --test mcp
 ## Assistant (#342)
 
 `src/assistant/` is the base of an assistant inside TMOP: the request to a model, the reading of its
-response, the check of its answer and, in `src/assistant/net/`, the network. Nothing in the window or on the
-command line reaches it yet. The network is behind the trait `Transport`. For the pure part `ScriptedTransport` in
+response, the check of its answer, in `src/assistant/net/` the network and in `src/assistant/keystore/` the store for
+the key. Nothing in the window or on the command line reaches it yet. The network is behind the trait `Transport`. For
+the pure part `ScriptedTransport` in
 `src/assistant/tests.rs` gives queued responses and records every request, so no test uses the network. The
 rules are written out at the top of `src/assistant/mod.rs`.
 
@@ -1340,6 +1342,58 @@ server or the kind of error, not a measured time.
   moment without the mark is read in the sources of `std` and of the macOS kernel, not tested. curl in turn gets no
   descriptor of others, and a start that hangs ends with the total time or a cancel.
 - **Rule 153, an answer without a status is not an answer.** curl before 7.66 takes any bytes for HTTP/0.9.
+
+### The store for the key (`src/assistant/keystore/`)
+
+Windows uses the Credential Manager, macOS the Keychain, Linux the Secret Service through the program
+`secret-tool`. What the raw codes and outputs of all three mean is decided by pure functions (`raw.rs`), which
+are tested on every system with made-up values.
+
+- **Rule 170, the key stays in its place:** the system's store, memory, or the environment. No type, error or
+  failed call shows a part of it in `{}` or `{:?}`. A test runs every call in a process of its own and reads what
+  it printed, and another checks that the code of the module calls nothing that writes a log or a file.
+- **Rule 171, one address, one key.** The id is `host:port`, with the host in lower case and an IP address in its
+  one usual form. Anything else is refused and never changed into something that fits.
+- **Rule 172, TMOP says where the key is, and it is true.** `TMOP_ASSISTANT_KEY` wins, then the system's store.
+  Memory until TMOP closes is used only when TMOP cannot reach a store now. One that is locked, slow or failing at the
+  start stays the store in use, and its calls give the error. On Linux a store that is not started and that nothing
+  starts gives the same message as none, so an older key can still be in one while memory is used; a page has to
+  say "cannot reach a key store now".
+- **Rule 173, the environment is read only.** Its key is not copied into a store and cannot be changed or
+  removed from TMOP. One that cannot be a key is an error, and the stored key is not used in its place.
+  Open until the next part of #342: every program TMOP starts inherits the variable ("Run new task", docker, ssh, the
+  file manager and `xdg-open` or `open`, curl for updates, `wsl.exe`). Only `secret-tool` is started without it.
+- **Rule 174, "no key" is not an error, and an error is not "no key".** Errors are fixed words, at most with the
+  number the system gave. On Windows the calls run in tests against a stand-in for the four system functions, which
+  also sees that what was read is overwritten and freed once.
+- **Rule 175, `secret-tool` is under control.** Only one in a whole path of PATH is started. The key goes through
+  standard input, never on the command line or in the environment, and without a line break, which would become part
+  of it. Each run is ended after 60 seconds: `set` takes at most one minute, `get` and `open` two, `remove` three. When a
+  change was begun and its end was not seen, the error says that the result is not known. It answers in the same way for a missing
+  and for a locked key, so a second question tells them apart, and a key counts as removed only when it is gone.
+  `LC_ALL=C` makes only its own messages English; those of the service come from another process. A key in a
+  collection that was the default one earlier is not replaced (not tested). The tests use a shell script
+  that behaves as the source of `secret-tool` says (the findings are at the top of `linux.rs`).
+- **Rule 176, TMOP overwrites the copies it owns** before they are freed: each `Secret` with its spare room, the output
+  of `secret-tool`, what `CredReadW` gave, and the data made for the Keychain. Not the data the Keychain gives,
+  copies inside the libraries of the system and in the process environment, what a text left behind when it grew before
+  it became a `Secret`, and the header text for the network. A test sees that the overwriting is called and gives zeros,
+  not that the compiler kept it; for that the writes are volatile.
+- **Rule 177, tests keep away from the real store.** Two tests write to it, the second on macOS only, with made-up
+  keys under names of their own ending in `.invalid`. Both remove their entries also when they fail, but not when they
+  are killed. They run only with `TMOP_TEST_REAL_KEYSTORE=1`, which CI sets. The first makes a whole round trip.
+  On Linux CI it runs twice: without a Secret Service, where it checks that the key is then kept in memory, and with a GNOME Keyring started for it, which it also locks
+  (`TMOP_TEST_LOCK_KEYSTORE=1`; do not set this on your own desktop). On macOS it tells the Keychain not to show a
+  dialog; if one is needed the test skips with the reason, and on CI it fails. The second test
+  (`TMOP_TEST_SECOND_KEYCHAIN=1`; meant for CI, as it changes your list of keychains for a moment) puts an entry made by another
+  program into a second keychain: `set` leaves only the new one, `remove` none. TMOP does not use `SecItemUpdate`,
+  which would keep the access rights that the other program gave its entry.
+
+The properties in `src/assistant/keystore/props.rs` check rules 171 and 174 with generated hosts, bytes and codes.
+
+```sh
+cargo test --locked --lib -- assistant::keystore
+```
 
 ### The measurement program (`examples/assistant_eval`)
 

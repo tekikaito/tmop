@@ -26,7 +26,8 @@ pub(super) const REAL_KEY: usize = 16;
 /// What stands in place of a text that held the key in another spelling.
 pub const KEY_IN_TEXT: &str = "(not shown: the text had the key in it)";
 
-/// A key or token. It cannot be printed or serialized; only [`Secret::expose`] gives the value.
+/// A key or token. It cannot be printed or serialized; only [`Secret::expose`] gives the value. Its bytes
+/// are overwritten when it is dropped.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(String);
 
@@ -39,6 +40,35 @@ impl Secret {
     pub fn expose(&self) -> &str {
         &self.0
     }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        // Taking the text out and turning it into bytes copies nothing. The spare room behind the text can
+        // have a longer earlier one, so it is made part of it; it is there already, so nothing moves.
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        bytes.resize(bytes.capacity(), 0);
+        wipe(&mut bytes);
+    }
+}
+
+/// Overwrites `bytes` with zeros. The writes are volatile, as a compiler may leave out others to memory
+/// that is freed next. A test sees that this is called, for how many bytes, and that they are zero while
+/// they can still be read. It cannot see memory after it is freed, so not what a plain write would become.
+pub(super) fn wipe(bytes: &mut [u8]) {
+    #[cfg(test)]
+    WIPED.with(|w| w.set(w.get() + bytes.len()));
+    for b in bytes.iter_mut() {
+        // SAFETY: `b` is a valid reference. A volatile write is not optimized away.
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many bytes [`wipe`] got on this thread.
+    pub(super) static WIPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl fmt::Debug for Secret {

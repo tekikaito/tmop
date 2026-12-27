@@ -54,6 +54,8 @@ jobs:
         env:
           TMP: ${{ runner.temp }}\tmop-tmp
           TEMP: ${{ runner.temp }}\tmop-tmp
+          TMOP_TEST_REAL_KEYSTORE: '1'
+          TMOP_TEST_REQUIRE_KEYSTORE: '1'
           TMOP_TEST_REQUIRE_OPENSSL: '1'
           TMOP_TEST_REQUIRE_WINDOWS_SERVICE: '1'
           TMOP_TEST_REQUIRE_RESTART_MANAGER: '1'
@@ -286,6 +288,7 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}/tmop-tmp
           TMOP_DOCKER_TESTS: '1'
+          TMOP_TEST_REAL_KEYSTORE: '1'
           TMOP_TEST_REQUIRE_DOCKER: '1'
           TMOP_TEST_REQUIRE_X11: '1'
           TMOP_TEST_REQUIRE_CURL: '1'
@@ -295,6 +298,27 @@ jobs:
           TMOP_TEST_REQUIRE_SYSTEMD: '1'
           TMOP_TEST_REPORT: ${{ runner.temp }}/test-report.txt
         run: cargo test --locked
+
+      # In the step above there is no Secret Service, so the key store test shows what happens then. Here
+      # it runs with a GNOME Keyring of its own, on a session bus and in a home folder made for it (#342).
+      - name: Key store with a Secret Service
+        env:
+          TMOP_TEST_REAL_KEYSTORE: '1'
+          TMOP_TEST_REQUIRE_KEYSTORE: '1'
+          TMOP_TEST_LOCK_KEYSTORE: '1'
+          TMOP_TEST_REPORT: ${{ runner.temp }}/test-report.txt
+        run: |
+          set -o pipefail
+          sudo apt-get install -y --no-install-recommends dbus gnome-keyring libsecret-tools
+          bin=$(cargo test --locked --lib --no-run --message-format=json | jq -r 'select(.profile.test == true and .target.kind[0] == "lib") | .executable')
+          home=$(mktemp -d)
+          env -u DISPLAY HOME="$home" XDG_DATA_HOME="$home/data" XDG_RUNTIME_DIR="$home" BIN="$bin" \
+            timeout 300 dbus-run-session -- bash -c '
+              printf made-up | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+              "$BIN" --exact assistant::keystore::tests::the_real_store_keeps_and_forgets_a_key --nocapture' \
+            2>&1 | tee "$RUNNER_TEMP/keystore.log"
+          # With another name the filter would run no test and still pass.
+          grep -q "^test result: ok. 1 passed; 0 failed;" "$RUNNER_TEMP/keystore.log"
 
       # Every test removes what it creates in the temp folder (#356).
       - name: Nothing left in the temp folder
@@ -360,6 +384,7 @@ jobs:
       # The Docker suites run in the x86_64 job only.
       - name: Test
         env:
+          TMOP_TEST_REAL_KEYSTORE: '1'
           TMOP_TEST_REQUIRE_CURL: '1'
           TMOP_TEST_REQUIRE_OPENSSL: '1'
           TMOP_TEST_REQUIRE_SHM: '1'
@@ -394,6 +419,9 @@ jobs:
       # The runner has no Docker engine; the docker_* suites run in the Linux job.
       - name: Test (aarch64)
         env:
+          TMOP_TEST_REAL_KEYSTORE: '1'
+          TMOP_TEST_REQUIRE_KEYSTORE: '1'
+          TMOP_TEST_SECOND_KEYCHAIN: '1'
           TMOP_TEST_REQUIRE_CURL: '1'
           TMOP_TEST_REQUIRE_OPENSSL: '1'
           TMOP_TEST_REQUIRE_LAUNCHD: '1'

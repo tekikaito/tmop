@@ -51,6 +51,10 @@ pub const RESTART_MANAGER: Group = Group { name: "restart-manager", require: "TM
 /// A user name and a computer name that can be read (`tests/mcp.rs`).
 pub const IDENTITY: Group = Group { name: "identity", require: "TMOP_TEST_REQUIRE_IDENTITY" };
 
+/// A store for secrets this user can write to, and `TMOP_TEST_REAL_KEYSTORE=1`, which allows a test to
+/// (`src/assistant/keystore/`).
+pub const KEYSTORE: Group = Group { name: "keystore", require: "TMOP_TEST_REQUIRE_KEYSTORE" };
+
 /// The program `curl`, which sends the assistant's requests on Linux and macOS (`src/assistant/net/`).
 pub const CURL: Group = Group { name: "curl", require: "TMOP_TEST_REQUIRE_CURL" };
 /// The program `openssl` (1.1.1 or later), which is the TLS server of a test in `src/assistant/net/`.
