@@ -1241,8 +1241,10 @@ are tested on every system with made-up values.
 - **Rule 171, one address, one key.** The id is `host:port`, with the host in lower case and an IP address in its
   one usual form. Anything else is refused and never changed into something that fits.
 - **Rule 172, TMOP says where the key is, and it is true.** `TMOP_ASSISTANT_KEY` wins, then the system's store.
-  Memory until TMOP closes is used only when the system has no store. One that is locked, slow or failing at the
-  start stays the store in use, and its calls give the error, since an older key can be in it.
+  Memory until TMOP closes is used only when TMOP cannot reach a store now. One that is locked, slow or failing at the
+  start stays the store in use, and its calls give the error. On Linux a store that is not started and that nothing
+  starts gives the same message as none, so an older key can still be in one while memory is used; a page has to
+  say "cannot reach a key store now".
 - **Rule 173, the environment is read only.** Its key is not copied into a store and cannot be changed or
   removed from TMOP. One that cannot be a key is an error, and the stored key is not used in its place.
   Open until the next part of #342: every program TMOP starts inherits the variable ("Run new task", docker, ssh, the
@@ -1252,8 +1254,8 @@ are tested on every system with made-up values.
   also sees that what was read is overwritten and freed once.
 - **Rule 175, `secret-tool` is under control.** Only one in a whole path of PATH is started. The key goes through
   standard input, never on the command line or in the environment, and without a line break, which would become part
-  of it. Each run is ended after 60 seconds: `set` takes at most one minute, `get` and `open` two, `remove` three. When the
-  time is over during a change, the error says that the result is not known. It answers in the same way for a missing
+  of it. Each run is ended after 60 seconds: `set` takes at most one minute, `get` and `open` two, `remove` three. When a
+  change was begun and its end was not seen, the error says that the result is not known. It answers in the same way for a missing
   and for a locked key, so a second question tells them apart, and a key counts as removed only when it is gone.
   `LC_ALL=C` makes only its own messages English; those of the service come from another process. A key in a
   collection that was the default one earlier is not replaced (not tested). The tests use a shell script
@@ -1263,13 +1265,13 @@ are tested on every system with made-up values.
   copies inside the libraries of the system and in the process environment, what a text left behind when it grew before
   it became a `Secret`, and the header text for the network. A test sees that the overwriting is called and gives zeros,
   not that the compiler kept it; for that the writes are volatile.
-- **Rule 177, tests keep away from the real store.** One test writes to it, with a made-up key under a
-  random name ending in `.invalid`, and removes that entry also when it fails. It runs only with
-  `TMOP_TEST_REAL_KEYSTORE=1`, which CI sets. On Linux CI it runs twice: without a Secret Service, where it checks
+- **Rule 177, tests keep away from the real store.** Two tests write to it, the second on macOS only, with made-up
+  keys under names of their own ending in `.invalid`. Both remove their entries also when they fail, but not when they
+  are killed. They run only with `TMOP_TEST_REAL_KEYSTORE=1`, which CI sets. The first makes a whole round trip. On Linux CI it runs twice: without a Secret Service, where it checks
   that the key is then kept in memory, and with a GNOME Keyring started for it, which it also locks
   (`TMOP_TEST_LOCK_KEYSTORE=1`; do not set this on your own desktop). On macOS it tells the Keychain not to show a
-  dialog; if one is needed the test skips with the reason, and on CI it fails. A second test there
-  (`TMOP_TEST_SECOND_KEYCHAIN=1`; it changes your list of keychains for a moment) puts an entry made by another
+  dialog; if one is needed the test skips with the reason, and on CI it fails. The second test
+  (`TMOP_TEST_SECOND_KEYCHAIN=1`; meant for CI, as it changes your list of keychains for a moment) puts an entry made by another
   program into a second keychain: `set` leaves only the new one, `remove` none. TMOP does not use `SecItemUpdate`,
   which would keep the access rights that the other program gave its entry.
 

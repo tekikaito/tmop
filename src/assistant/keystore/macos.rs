@@ -173,7 +173,7 @@ impl KeyStore for Store {
     fn remove(&self, id: &KeyId) -> Result<(), KeyError> {
         let query = entry(id, &[])?;
         // SAFETY: only read and stays ours; there is no result.
-        raw::delete_all(|| unsafe { SecItemDelete(query.0) })
+        raw::delete_all(|| unsafe { SecItemDelete(query.0) }).map(drop)
     }
 
     fn kind(&self) -> StoreKind {
@@ -214,13 +214,17 @@ mod tests {
         (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    /// A second keychain, first in the list of this user. The list is put back when dropped.
+    /// A second keychain, first in the list of this user. The list, which is never empty here, is put back
+    /// when dropped.
     struct Second(Vec<String>, String);
 
     impl Second {
         fn new(dir: &Path) -> Second {
             let path = dir.join("second.keychain-db").to_str().unwrap().to_string();
-            let list = security(&["list-keychains", "-d", "user"]).1.lines().map(|l| l.trim().trim_matches('"').to_string()).collect();
+            let (read, list) = security(&["list-keychains", "-d", "user"]);
+            let list: Vec<String> = list.lines().map(|l| l.trim().trim_matches('"').to_string()).filter(|l| !l.is_empty()).collect();
+            // Before anything is changed: `list-keychains -s` without a name would leave an empty list.
+            assert!(read && !list.is_empty(), "the list of keychains cannot be read");
             let second = Second(list, path);
             assert!(security(&["create-keychain", "-p", "made-up", &second.1]).0);
             assert!(second.list(true));
@@ -250,10 +254,23 @@ mod tests {
         }
     }
 
+    /// Removes the entries of its id also when the test fails.
+    struct Entry(KeyId);
+
+    impl Drop for Entry {
+        fn drop(&mut self) {
+            let _ = Store.remove(&self.0);
+        }
+    }
+
     const CHILD: &str = "TMOP_TEST_KEYCHAIN_CHILD";
 
-    /// Changes the list of keychains of this user for a moment, so only where that is allowed (CI). Runs in
-    /// a process of its own: one that has used the Keychain before keeps the list it read then.
+    /// Meant for CI. On your own Mac it puts a new keychain first in your list of keychains, writes an entry to
+    /// your default keychain, and undoes both at the end, also when it fails. When it is killed, the list
+    /// keeps a keychain that no longer matters (`security list-keychains -d user -s ...` with your own ones
+    /// puts it right), and an entry with "tmop-test-second" in its name can stay.
+    ///
+    /// Runs in a process of its own: one that has used the Keychain before seems to keep the list it read then.
     #[test]
     fn an_entry_in_a_second_keychain_is_replaced_and_removed_too() {
         if ["TMOP_TEST_REAL_KEYSTORE", "TMOP_TEST_SECOND_KEYCHAIN"].iter().any(|n| std::env::var(n).as_deref() != Ok("1")) {
@@ -269,17 +286,19 @@ mod tests {
         let dir = testenv::TempDir::new("keychain");
         let second = Second::new(&dir);
         never_ask();
-        let id = KeyId::new(&format!("tmop-test-second-{}.invalid", std::process::id()), 1).unwrap();
-        let read = || Store.get(&id).unwrap().map(|k| k.expose().to_string());
-        second.add(&id);
+        // Dropped before `second`, so while both keychains are in the list.
+        let entry = Entry(KeyId::new(&format!("tmop-test-second-{}.invalid", std::process::id()), 1).unwrap());
+        let id = &entry.0;
+        let read = || Store.get(id).unwrap().map(|k| k.expose().to_string());
+        second.add(id);
         assert_eq!(read().as_deref(), Some("old-made-up"));
-        let set = Store.set(&id, &Secret::new("new-made-up"));
-        let (after_set, left) = (read(), second.has(&id));
+        let set = Store.set(id, &Secret::new("new-made-up"));
+        let (after_set, left) = (read(), second.has(id));
         if !left {
-            second.add(&id);
+            second.add(id);
         }
-        let removed = Store.remove(&id);
+        let removed = Store.remove(id);
         assert_eq!((set, after_set.as_deref(), left), (Ok(()), Some("new-made-up"), false));
-        assert_eq!((removed, read(), second.has(&id)), (Ok(()), None, false));
+        assert_eq!((removed, read(), second.has(id)), (Ok(()), None, false));
     }
 }

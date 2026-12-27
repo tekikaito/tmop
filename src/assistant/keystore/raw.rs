@@ -32,31 +32,37 @@ pub fn hresult(code: i32) -> Option<KeyError> {
 #[cfg(any(target_os = "macos", test))]
 pub const DUPLICATE_ITEM: i32 = -25299;
 
-/// Removes every entry. `delete` is one `SecItemDelete`, which removes one entry, although the person can
+/// Removes every entry, and says whether there was one. `delete` is one `SecItemDelete`, which removes one entry, although the person can
 /// have more keychains with one each. An end is set for a keychain that says "removed" for ever.
 #[cfg(any(target_os = "macos", test))]
-pub fn delete_all(mut delete: impl FnMut() -> i32) -> Result<(), KeyError> {
-    for _ in 0..50 {
+pub fn delete_all(mut delete: impl FnMut() -> i32) -> Result<bool, KeyError> {
+    for removed in 0..50 {
         match delete() {
             0 => {}
-            status => return keychain(status).map_or(Ok(()), Err),
+            status => return keychain(status).map_or(Ok(removed > 0), Err),
         }
     }
     Err(KeyError::Failed(0))
 }
 
-/// Leaves one entry, the new one. Again when somebody else added one between the two steps.
+/// Leaves one entry, the new one. Again when somebody else added one between the two steps. When the new one
+/// cannot be added, the error says whether an earlier one is lost.
 #[cfg(any(target_os = "macos", test))]
 pub fn replace(mut delete: impl FnMut() -> i32, mut add: impl FnMut() -> i32) -> Result<(), KeyError> {
+    let mut gone = false;
+    let mut error = KeyError::Failed(DUPLICATE_ITEM);
     for _ in 0..3 {
-        delete_all(&mut delete)?;
+        gone |= delete_all(&mut delete)?;
         match add() {
             0 => return Ok(()),
             DUPLICATE_ITEM => {}
-            status => return Err(keychain(status).unwrap_or(KeyError::Failed(status))),
+            status => {
+                error = keychain(status).unwrap_or(KeyError::Failed(status));
+                break;
+            }
         }
     }
-    Err(KeyError::Failed(DUPLICATE_ITEM))
+    Err(if gone { KeyError::OldKeyGone } else { error })
 }
 
 /// An OSStatus of the `SecItem` functions other than success; `None` is "there is no such entry". The
@@ -77,15 +83,18 @@ pub fn keychain(status: i32) -> Option<KeyError> {
 
 /// Why `secret-tool` ended with something other than 0 (`None`: a signal). It uses 1 for everything, so
 /// its message decides. `LC_ALL=C` makes its own messages English; a text of the service comes from
-/// another process, in its language. An unknown message is [`KeyError::Failed`], which never leads to memory
+/// another process, in its language. An unknown message is [`KeyError::Failed`], which does not lead to memory
 /// in place of the store. Neither does a service that is installed and did not start.
+///
+/// [`KeyError::NoStore`] means "not reachable now" and no more: a service that a person has to start by hand,
+/// and that is not started, gives the same message as none.
 #[cfg(any(target_os = "linux", test))]
 pub fn secret_tool(code: Option<i32>, messages: &[u8]) -> KeyError {
     let text = String::from_utf8_lossy(messages).to_ascii_lowercase();
     let says = |words: &[&str]| words.iter().any(|w| text.contains(w));
     // Of GLib, dbus-daemon and dbus-broker, when there is no session bus or nothing on it that keeps
     // secrets.
-    if says(&["was not provided by any .service files", "not activatable", "autolaunch", "dbus-launch", "could not connect: no such file"]) {
+    if says(&["was not provided by any .service files", "not activatable", "autolaunch", "without a machine-id", "dbus-launch", "could not connect: no such file"]) {
         KeyError::NoStore
     } else if says(&["locked"]) {
         KeyError::Refused

@@ -13,9 +13,10 @@
 //! - **Rule 171, one address, one key.** A [`KeyId`] is the host and the port. Both must be written in
 //!   one exact way; anything else is refused and never changed into something that fits.
 //! - **Rule 172, what [`KeyStore::kind`] says is true.** The environment variable wins, then the system's
-//!   store. Memory is used only when there is no store on this system ([`KeyError::NoStore`]), never when
-//!   the store is locked, is slow or fails: an older key can be in it ([`decide`]). Such a store stays the
-//!   one in use and its calls give the error. The choice is made once, in [`open`].
+//!   store. Memory is used only when TMOP cannot reach a store now ([`KeyError::NoStore`]). A store that is
+//!   locked, slow or failing stays the one in use and its calls give the error ([`decide`]). On Linux a
+//!   store that is not started and that nothing starts looks like none, so an older key can still be in
+//!   one while [`StoreKind::UntilClosed`] is in use. The choice is made once, in [`open`].
 //! - **Rule 173, the environment is read only.** [`ENV_KEY`] wins over a stored key, is never copied into a
 //!   store, and `set` and `remove` answer [`KeyError::FromEnvironment`]. One that cannot be a key is
 //!   an error, not a reason to use the stored key. **Open until the next part of #342:** every program TMOP
@@ -26,7 +27,7 @@
 //! - **Rule 175, `secret-tool` is under control.** It is started only from a whole path of PATH, gets
 //!   the key on standard input, and is ended after a time limit. When it gives no key, a second question
 //!   tells a missing key from one that cannot be read, and a key counts as removed only when it is gone.
-//!   When the time is over during a change, the error says that the result is not known.
+//!   When a change was begun and its end was not seen, the error says that the result is not known.
 //! - **Rule 176, TMOP overwrites the copies it owns.** These are each [`Secret`] with its spare room, the
 //!   output of `secret-tool`, what `CredReadW` gave, and the `CFData` made for the Keychain. Not
 //!   overwritten: the `CFData` the Keychain gives (it must not be written to), copies inside the system's
@@ -111,7 +112,7 @@ fn name_or_ipv4(host: &str) -> bool {
 /// Why a store did not do what it was asked (rule 174).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyError {
-    /// This system has no store TMOP can use.
+    /// TMOP cannot reach a store now. On Linux there can be one that is not started.
     NoStore,
     /// The person said no, or the store is locked and nobody could be asked.
     Refused,
@@ -119,8 +120,11 @@ pub enum KeyError {
     FromEnvironment,
     /// The host or the port cannot be used as a [`KeyId`].
     BadAddress,
-    /// The time was over during a change. The store can have done it or not.
+    /// A change was begun and TMOP did not see its end, for example because the time was over. The store can
+    /// have made it or not.
     Unconfirmed,
+    /// The new key was not stored, and the earlier one is removed (macOS).
+    OldKeyGone,
     /// Empty, longer than [`MAX_KEY_BYTES`], or with a character no key has.
     BadKey,
     /// What is stored under this id is no key.
@@ -136,14 +140,15 @@ pub enum KeyError {
 impl fmt::Display for KeyError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(match self {
-            KeyError::NoStore => "This system has no key store that TMOP can use",
+            KeyError::NoStore => "TMOP cannot reach a key store on this system now",
             KeyError::Refused => "The key store is locked or did not give TMOP access",
             KeyError::FromEnvironment => "The key comes from the environment variable TMOP_ASSISTANT_KEY and can only be changed there",
             KeyError::BadAddress => "No key can be kept for this address",
             KeyError::BadKey => "This cannot be a key: it is empty, too long, or has a character that a key cannot have",
             KeyError::Unreadable => "What the key store has for this address is not a key",
             KeyError::TimedOut => "The key store did not answer in time",
-            KeyError::Unconfirmed => "The key store did not answer in time, and it is not known whether the change was made",
+            KeyError::Unconfirmed => "It is not known whether the key store made the change",
+            KeyError::OldKeyGone => "The new key could not be stored, and the earlier one is already removed",
             KeyError::Failed(code) => return write!(f, "The key store reported an error (code {code})"),
         })
     }
@@ -156,7 +161,8 @@ impl std::error::Error for KeyError {}
 pub enum StoreKind {
     /// The system's own store. The key is still there after a restart.
     System,
-    /// Only the memory of this TMOP.
+    /// Only the memory of this TMOP. A page must say "TMOP cannot reach a key store now", not that the system
+    /// has none or that no key is stored: an older key can be in a store that is not started.
     UntilClosed,
     /// [`ENV_KEY`].
     Environment,
@@ -173,11 +179,12 @@ impl fmt::Display for StoreKind {
 }
 
 pub trait KeyStore: Send + Sync {
-    /// The key for `id`; `None` when there is none. On Linux at most two runs of 60 seconds.
+    /// The key for `id`; `None` when there is none in the store [`KeyStore::kind`] names. On Linux at most two runs of 60 seconds.
     fn get(&self, id: &KeyId) -> Result<Option<Secret>, KeyError>;
     /// Keeps `key` for `id` in place of an earlier one. Spaces around it are left out, as
     /// [`super::provider::Endpoint::new`] does. On Linux at most one run of 60 seconds. After an error the
-    /// earlier key can be there or not: macOS removes it before the new one is added.
+    /// earlier key is still there as far as the store said, except after [`KeyError::Unconfirmed`] and
+    /// [`KeyError::OldKeyGone`]. On macOS, of entries in several keychains some can be gone.
     fn set(&self, id: &KeyId, key: &Secret) -> Result<(), KeyError>;
     /// After `Ok` there is no key for `id`; no error when there was none. On Linux at most three runs of
     /// 60 seconds.
@@ -188,8 +195,8 @@ pub trait KeyStore: Send + Sync {
 /// The store to use, chosen once. Asks the system's store for a key that is never there: usually a
 /// moment, on Linux at most two runs of 60 seconds.
 ///
-/// [`StoreKind::UntilClosed`] means there is no store on this system. A store that is there and did not
-/// answer now is still [`StoreKind::System`], and its calls give the reason.
+/// [`StoreKind::UntilClosed`] means that TMOP cannot reach a store now. One that is there and failed is
+/// still [`StoreKind::System`], and its calls give the reason.
 ///
 /// With [`ENV_KEY`] set, `get` gives that key for any id. It belongs to the address that is configured,
 /// so ask only with the id of that one.
@@ -222,8 +229,8 @@ fn open_with(environment: Option<OsString>, system: Option<Box<dyn KeyStore>>) -
 }
 
 /// Rule 172: `environment` is whether [`ENV_KEY`] is set, `system` what the system's store answered to
-/// a first question. Only "there is none" leads to memory: with any other error a key can be in the store,
-/// and memory in its place would say that there is none.
+/// a first question. Only [`KeyError::NoStore`] leads to memory. With any other error there is a store, and
+/// memory in its place would say that it has no key.
 pub fn decide(environment: bool, system: Result<(), KeyError>) -> StoreKind {
     match system {
         _ if environment => StoreKind::Environment,

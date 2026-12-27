@@ -27,7 +27,7 @@ fn no_key_in(text: &str) {
     }
 }
 
-const ERRORS: [KeyError; 9] = [KeyError::Unconfirmed, KeyError::NoStore, KeyError::Refused, KeyError::FromEnvironment, KeyError::BadAddress, KeyError::BadKey, KeyError::Unreadable, KeyError::TimedOut, KeyError::Failed(-7)];
+const ERRORS: [KeyError; 10] = [KeyError::OldKeyGone, KeyError::Unconfirmed, KeyError::NoStore, KeyError::Refused, KeyError::FromEnvironment, KeyError::BadAddress, KeyError::BadKey, KeyError::Unreadable, KeyError::TimedOut, KeyError::Failed(-7)];
 
 // Rule 171.
 
@@ -315,7 +315,7 @@ fn every_entry_is_removed_and_one_is_added() {
     for entries in [0, 1, 2, 5] {
         let left = Cell::new(entries);
         let delete = || if left.get() == 0 { NOT_FOUND } else { left.set(left.get() - 1); 0 };
-        assert_eq!(raw::delete_all(delete), Ok(()));
+        assert_eq!(raw::delete_all(delete), Ok(entries > 0));
         assert_eq!(left.get(), 0);
         left.set(entries);
         let add = || if left.get() == 0 { left.set(1); 0 } else { raw::DUPLICATE_ITEM };
@@ -328,6 +328,12 @@ fn every_entry_is_removed_and_one_is_added() {
     // When removing fails nothing is added.
     assert_eq!(raw::replace(|| -128, || panic!("added")), Err(KeyError::Refused));
     assert_eq!(raw::replace(|| NOT_FOUND, || -25307), Err(KeyError::NoStore));
+    // An earlier entry was removed and the new one is not there.
+    for status in [-25307, -25308, -1, NOT_FOUND, raw::DUPLICATE_ITEM] {
+        let left = Cell::new(1);
+        let delete = || if left.replace(0) == 1 { 0 } else { NOT_FOUND };
+        assert_eq!(raw::replace(delete, || status), Err(KeyError::OldKeyGone), "{status}");
+    }
     assert_eq!(raw::replace(|| NOT_FOUND, || NOT_FOUND), Err(KeyError::Failed(NOT_FOUND)));
     // Neither goes on for ever.
     assert_eq!(raw::delete_all(|| 0), Err(KeyError::Failed(0)));
@@ -341,6 +347,7 @@ fn what_secret_tool_says_means() {
         "secret-tool: The name org.freedesktop.secrets was not provided by any .service files\n",
         "secret-tool: The name is not activatable\n",
         "secret-tool: Could not connect: No such file or directory\n",
+        "secret-tool: Cannot spawn a message bus without a machine-id: Unable to load /var/lib/dbus/machine-id or /etc/machine-id\n",
         "secret-tool: Failed to execute child process \u{201c}dbus-launch\u{201d} (No such file or directory)\n",
     ] {
         assert_eq!(raw::secret_tool(Some(1), message.as_bytes()), KeyError::NoStore, "{message}");
@@ -415,6 +422,31 @@ fn no_type_and_no_error_shows_the_key() {
     shown += &format!("{:?}", from_environment(Some(format!("{KEY} {KEY}").into())));
     assert!(shown.contains("(hidden)") && shown.contains("Refused"));
     no_key_in(&shown);
+}
+
+/// The words a person reads. No two are the same.
+#[test]
+fn each_error_and_each_place_has_its_words() {
+    let errors = [
+        (KeyError::NoStore, "TMOP cannot reach a key store on this system now"),
+        (KeyError::Refused, "The key store is locked or did not give TMOP access"),
+        (KeyError::FromEnvironment, "The key comes from the environment variable TMOP_ASSISTANT_KEY and can only be changed there"),
+        (KeyError::BadAddress, "No key can be kept for this address"),
+        (KeyError::BadKey, "This cannot be a key: it is empty, too long, or has a character that a key cannot have"),
+        (KeyError::Unreadable, "What the key store has for this address is not a key"),
+        (KeyError::TimedOut, "The key store did not answer in time"),
+        (KeyError::Unconfirmed, "It is not known whether the key store made the change"),
+        (KeyError::OldKeyGone, "The new key could not be stored, and the earlier one is already removed"),
+        (KeyError::Failed(-7), "The key store reported an error (code -7)"),
+    ];
+    for (e, words) in errors {
+        assert_eq!(e.to_string(), words);
+        assert!(ERRORS.contains(&e));
+    }
+    assert_eq!(errors.len(), ERRORS.len());
+    for (kind, words) in [(StoreKind::System, "in the key store of this system"), (StoreKind::UntilClosed, "only in memory, until TMOP closes"), (StoreKind::Environment, "in the environment variable TMOP_ASSISTANT_KEY")] {
+        assert_eq!(kind.to_string(), words);
+    }
 }
 
 const CHILD: &str = "TMOP_TEST_KEYSTORE_CHILD";
@@ -518,12 +550,15 @@ mod secret_tool {
     use std::time::Duration;
 
     /// Behaves as the source of `secret-tool` says (see `linux.rs`). Its folder has the entry in `item`
-    /// and switches: `locked`, `no-service`, `not-text`, `hang-<action>`. It notes its arguments and its environment.
+    /// and switches: `locked`, `no-service`, `not-text`, `hang-<action>`, `broken-<action>`,
+    /// `killed-<action>`. It notes its arguments and its environment.
     const SCRIPT: &str = r#"
 dir=$1; shift
 printf '%s\n' "$*" >> "$dir/arguments"
 env >> "$dir/environment"
 if [ -e "$dir/hang-$1" ]; then exec sleep 600; fi
+if [ -e "$dir/killed-$1" ]; then kill -9 $$; fi
+if [ -e "$dir/broken-$1" ]; then echo 'secret-tool: Something else' >&2; exit 1; fi
 if [ -e "$dir/no-service" ]; then echo 'secret-tool: The name org.freedesktop.secrets was not provided by any .service files' >&2; exit 1; fi
 case "$1" in
   store)
@@ -639,6 +674,20 @@ esac
             let store = Store { limit: Duration::from_secs(5), ..fake.store() };
             assert_eq!(store.remove(&id("a")), Err(KeyError::Unconfirmed), "{action}");
         }
+    }
+
+    #[test]
+    fn a_failed_last_question_leaves_a_doubt_too() {
+        let fake = Fake::new();
+        let store = fake.store();
+        store.set(&id("a"), &key()).unwrap();
+        fake.switch("broken-search", true);
+        assert_eq!(store.remove(&id("a")), Err(KeyError::Unconfirmed));
+        assert!(!fake.0.join("item").exists(), "it was removed, and nobody could say so");
+        fake.switch("broken-store", true);
+        assert_eq!(store.set(&id("a"), &key()), Err(KeyError::Failed(1)), "the program itself said that it failed");
+        fake.switch("killed-store", true);
+        assert_eq!(store.set(&id("a"), &key()), Err(KeyError::Unconfirmed));
     }
 
     /// Fails with each of `errors`, once, after the first bytes.

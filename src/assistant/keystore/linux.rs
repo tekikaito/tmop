@@ -145,7 +145,16 @@ impl Store {
             ErrorKind::NotFound | ErrorKind::PermissionDenied => KeyError::NoStore,
             _ => failed(e),
         })?;
-        let mut run = Running { child, ended: false };
+        let ran = Self::finish(Running { child, ended: false }, key, end);
+        match action {
+            // The service works on when `secret-tool` is ended or crashes, so without an exit code there is a
+            // doubt.
+            "store" | "clear" => ran.ok().filter(|r| r.code.is_some()).ok_or(KeyError::Unconfirmed),
+            _ => ran,
+        }
+    }
+
+    fn finish(mut run: Running, key: Option<&Secret>, end: Instant) -> Result<Ran, KeyError> {
         let (Some(output), Some(messages)) = (run.child.stdout.take(), run.child.stderr.take()) else {
             return Err(KeyError::Failed(-1));
         };
@@ -180,14 +189,6 @@ impl Store {
     }
 }
 
-/// An error after a change was asked for: the service works on when `secret-tool` is ended.
-fn in_doubt(e: KeyError) -> KeyError {
-    match e {
-        KeyError::TimedOut => KeyError::Unconfirmed,
-        e => e,
-    }
-}
-
 impl KeyStore for Store {
     fn get(&self, id: &KeyId) -> Result<Option<Secret>, KeyError> {
         let ran = self.run("lookup", id, None)?;
@@ -204,7 +205,7 @@ impl KeyStore for Store {
     }
 
     fn set(&self, id: &KeyId, key: &Secret) -> Result<(), KeyError> {
-        let ran = self.run("store", id, Some(&checked(key.expose())?)).map_err(in_doubt)?;
+        let ran = self.run("store", id, Some(&checked(key.expose())?))?;
         match ran.code {
             Some(0) => Ok(()),
             code => Err(raw::secret_tool(code, &ran.messages.0)),
@@ -214,8 +215,12 @@ impl KeyStore for Store {
     fn remove(&self, id: &KeyId) -> Result<(), KeyError> {
         // Asks the person to unlock the entry, as `clear` leaves a locked one where it is.
         self.run("lookup", id, None)?;
-        let ran = self.run("clear", id, None).map_err(in_doubt)?;
-        if self.is_there(id).map_err(in_doubt)? {
+        let ran = self.run("clear", id, None)?;
+        if ran.code != Some(0) && raw::secret_tool(ran.code, &ran.messages.0) == KeyError::NoStore {
+            return Err(KeyError::NoStore);
+        }
+        // Without an answer here the key can be gone or not.
+        if self.is_there(id).map_err(|_| KeyError::Unconfirmed)? {
             Err(raw::still_there(ran.code, &ran.messages.0))
         } else {
             Ok(())

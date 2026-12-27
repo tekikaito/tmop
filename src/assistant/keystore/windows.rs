@@ -6,13 +6,18 @@ use super::{checked, raw, stored, KeyError, KeyId, KeyStore, StoreKind};
 use windows::core::{Error, PCWSTR, PWSTR};
 use windows::Win32::Security::Credentials::{CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC};
 
-/// The four system calls, so that a test can stand in for them. An error is the HRESULT. A `target` ends
-/// with a zero.
+/// The four system calls, so that a test can stand in for them. An error is the HRESULT.
 pub trait Calls: Send + Sync {
-    fn read(&self, target: &[u16]) -> Result<*mut CREDENTIALW, i32>;
-    /// Every pointer in `credential` is null or valid.
-    fn write(&self, credential: &CREDENTIALW) -> Result<(), i32>;
-    fn delete(&self, target: &[u16]) -> Result<(), i32>;
+    /// # Safety
+    /// `target` ends with a zero.
+    unsafe fn read(&self, target: &[u16]) -> Result<*mut CREDENTIALW, i32>;
+    /// # Safety
+    /// Every pointer in `credential` is null or valid through the call: a name with a zero at its end, and a
+    /// blob of the length given with it.
+    unsafe fn write(&self, credential: &CREDENTIALW) -> Result<(), i32>;
+    /// # Safety
+    /// `target` ends with a zero.
+    unsafe fn delete(&self, target: &[u16]) -> Result<(), i32>;
     /// # Safety
     /// `credential` is from `read` and is not used or freed again.
     unsafe fn free(&self, credential: *mut CREDENTIALW);
@@ -26,20 +31,20 @@ fn code(e: Error) -> i32 {
 }
 
 impl Calls for Api {
-    fn read(&self, target: &[u16]) -> Result<*mut CREDENTIALW, i32> {
+    unsafe fn read(&self, target: &[u16]) -> Result<*mut CREDENTIALW, i32> {
         let mut found = std::ptr::null_mut();
-        // SAFETY: `target` ends with a zero and lives through the call; `found` takes the result.
+        // SAFETY: `target` ends with a zero, as the caller promises, and lives through the call; `found` takes the result.
         unsafe { CredReadW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None, &mut found) }.map_err(code)?;
         Ok(found)
     }
 
-    fn write(&self, credential: &CREDENTIALW) -> Result<(), i32> {
-        // SAFETY: all pointers in it are null or live through the call, which writes to none of them.
+    unsafe fn write(&self, credential: &CREDENTIALW) -> Result<(), i32> {
+        // SAFETY: the caller promises that its pointers are null or valid through the call, which writes to none of them.
         unsafe { CredWriteW(credential, 0) }.map_err(code)
     }
 
-    fn delete(&self, target: &[u16]) -> Result<(), i32> {
-        // SAFETY: `target` ends with a zero and lives through the call.
+    unsafe fn delete(&self, target: &[u16]) -> Result<(), i32> {
+        // SAFETY: `target` ends with a zero, as the caller promises, and lives through the call.
         unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None) }.map_err(code)
     }
 
@@ -51,6 +56,7 @@ impl Calls for Api {
 
 pub struct Store<C: Calls>(pub C);
 
+/// The name of the entry, with a zero at the end.
 fn target(id: &KeyId) -> Vec<u16> {
     format!("TMOP/assistant/{}\0", id.as_str()).encode_utf16().collect()
 }
@@ -95,7 +101,8 @@ impl<C: Calls> Drop for Found<'_, C> {
 
 impl<C: Calls> KeyStore for Store<C> {
     fn get(&self, id: &KeyId) -> Result<Option<Secret>, KeyError> {
-        match self.0.read(&target(id)) {
+        // SAFETY: `target` puts a zero at the end.
+        match unsafe { self.0.read(&target(id)) } {
             Ok(found) if found.is_null() => Err(KeyError::Failed(0)),
             Ok(found) => stored(Found(found, &self.0).blob()).map(Some),
             Err(code) => raw::hresult(code).map_or(Ok(None), Err),
@@ -104,11 +111,16 @@ impl<C: Calls> KeyStore for Store<C> {
 
     fn set(&self, id: &KeyId, key: &Secret) -> Result<(), KeyError> {
         let key = checked(key.expose())?;
-        self.0.write(&credential(&mut target(id), &key)).map_err(|code| raw::hresult(code).unwrap_or(KeyError::Failed(code)))
+        let mut target = target(id);
+        // SAFETY: `credential` points into `target`, which ends with a zero, and `key`. Both live through the call.
+        let written = unsafe { self.0.write(&credential(&mut target, &key)) };
+        // "Not found" makes no sense here, so it is an error like others, with its Win32 number.
+        written.map_err(|code| raw::hresult(code).unwrap_or(KeyError::Failed(code & 0xFFFF)))
     }
 
     fn remove(&self, id: &KeyId) -> Result<(), KeyError> {
-        self.0.delete(&target(id)).or_else(|code| raw::hresult(code).map_or(Ok(()), Err))
+        // SAFETY: `target` puts a zero at the end.
+        unsafe { self.0.delete(&target(id)) }.or_else(|code| raw::hresult(code).map_or(Ok(()), Err))
     }
 
     fn kind(&self) -> StoreKind {
@@ -127,14 +139,15 @@ mod tests {
     const NO_SESSION: i32 = 0x8007_0520_u32 as i32;
     const BAD_DATA: i32 = 0x8009_0005_u32 as i32;
 
-    /// Answers with `answer`, and notes each call. `read` gives an entry with the blob in it.
+    /// Answers with `answer`, and notes each call. `read` gives an entry with the blob in it, or null.
     struct Fake {
+        null: bool,
         answer: Result<Vec<u8>, i32>,
         calls: Mutex<Vec<String>>,
     }
 
     fn fake(answer: Result<&[u8], i32>) -> Store<Fake> {
-        Store(Fake { answer: answer.map(<[u8]>::to_vec), calls: Mutex::default() })
+        Store(Fake { null: false, answer: answer.map(<[u8]>::to_vec), calls: Mutex::default() })
     }
 
     impl Fake {
@@ -148,13 +161,16 @@ mod tests {
     }
 
     impl Calls for Fake {
-        fn read(&self, target: &[u16]) -> Result<*mut CREDENTIALW, i32> {
+        unsafe fn read(&self, target: &[u16]) -> Result<*mut CREDENTIALW, i32> {
             self.note(format!("read {}", Self::name(target)));
+            if self.null {
+                return Ok(std::ptr::null_mut());
+            }
             let blob = Box::leak(self.answer.clone()?.into_boxed_slice());
             Ok(Box::into_raw(Box::new(CREDENTIALW { CredentialBlobSize: blob.len() as u32, CredentialBlob: blob.as_mut_ptr(), ..Default::default() })))
         }
 
-        fn write(&self, c: &CREDENTIALW) -> Result<(), i32> {
+        unsafe fn write(&self, c: &CREDENTIALW) -> Result<(), i32> {
             // SAFETY: the name ends with a zero, the blob has the length given with it.
             let (name, blob) = unsafe { (c.TargetName.to_string().unwrap(), std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize)) };
             self.note(format!("write {name} {} {} {}", c.Type.0, c.Persist.0, blob.len()));
@@ -162,7 +178,7 @@ mod tests {
             self.answer.clone().map(drop)
         }
 
-        fn delete(&self, target: &[u16]) -> Result<(), i32> {
+        unsafe fn delete(&self, target: &[u16]) -> Result<(), i32> {
             self.note(format!("delete {}", Self::name(target)));
             self.answer.clone().map(drop)
         }
@@ -195,6 +211,14 @@ mod tests {
     }
 
     #[test]
+    fn no_entry_without_an_error_is_an_error() {
+        let mut store = fake(Ok(b"made-up"));
+        store.0.null = true;
+        assert_eq!(store.get(&id()), Err(KeyError::Failed(0)));
+        assert_eq!(calls(store), ["read TMOP/assistant/a.example:443$"], "null is not freed");
+    }
+
+    #[test]
     fn a_key_is_written_as_one_that_stays_on_this_pc() {
         let store = fake(Ok(b""));
         store.set(&id(), &Secret::new("made-up")).unwrap();
@@ -221,7 +245,7 @@ mod tests {
         }
         let store = fake(Err(NOT_FOUND));
         assert_eq!((store.get(&id()), store.remove(&id())), (Ok(None), Ok(())));
-        assert_eq!(store.set(&id(), &Secret::new("made-up")), Err(KeyError::Failed(NOT_FOUND)), "nothing was kept");
+        assert_eq!(store.set(&id(), &Secret::new("made-up")), Err(KeyError::Failed(1168)), "nothing was kept");
         assert_eq!(calls(store)[1], "delete TMOP/assistant/a.example:443$");
         assert_eq!(fake(Ok(b"")).remove(&id()), Ok(()));
     }
