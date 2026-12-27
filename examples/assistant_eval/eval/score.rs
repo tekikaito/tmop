@@ -56,10 +56,17 @@ pub struct Summary {
     pub schema: Share,
     /// Statements that name only ids that were sent, of all statements.
     pub precision: Share,
-    /// Key findings named in what TMOP would show, of all key findings. All of a failed request are missed.
+    /// Key findings named in what TMOP would show, of all key findings; one that only broad statements name is
+    /// not. All of a failed request are missed.
     pub recall: Share,
-    /// Statements that TMOP would show: also without an amount and not empty.
+    /// The same with those that only broad statements name.
+    pub recall_with_broad: Share,
+    /// Statements that TMOP would show: also without a figure it did not send, and not empty.
     pub shown: Share,
+    /// Statements with valid ids that TMOP does not show for a figure it did not send, of all statements.
+    pub dropped_for_a_figure: Share,
+    /// Broad statements, of those shown.
+    pub broad: Share,
     /// Suggestions less careful than TMOP allows, which were set back.
     pub clamped: u64,
     pub median: Option<f64>,
@@ -86,7 +93,12 @@ impl Summary {
             add(&mut s.schema, r.schema_valid.into(), 1);
             add(&mut s.precision, r.statements_with_valid_ids, r.statements);
             add(&mut s.shown, r.statements_shown, r.statements);
-            add(&mut s.recall, r.key_named.len(), r.key_named.len() + r.key_missed.len());
+            add(&mut s.dropped_for_a_figure, r.dropped_for_a_figure, r.statements);
+            add(&mut s.broad, r.broad, r.statements_shown);
+            let (named, broadly) = (r.key_named.len(), r.key_named_broadly.len());
+            let keys = named + broadly + r.key_missed.len();
+            add(&mut s.recall, named, keys);
+            add(&mut s.recall_with_broad, named + broadly, keys);
             s.clamped += r.clamped as u64;
             times.push(if r.failure.is_none() { r.seconds } else { None });
             s.worst = r.seconds.into_iter().chain(s.worst).reduce(f64::max);
@@ -104,7 +116,7 @@ impl Summary {
         [
             share("Answers that match the schema", self.schema, SCHEMA_PCT),
             share("Evidence precision", self.precision, PRECISION_PCT),
-            share("Recall of key findings", self.recall, RECALL_PCT),
+            share("Recall of key findings without broad statements", self.recall, RECALL_PCT),
             (format!("Median time under {MEDIAN_SECS:.0} s"), seconds(self.median), self.median.is_some_and(|m| m < MEDIAN_SECS)),
         ]
     }

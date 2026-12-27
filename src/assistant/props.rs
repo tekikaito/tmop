@@ -5,9 +5,11 @@
 //!   preview is the body, and the size holds.
 //! - Whatever a server answers, reading it gives a response or an error, without the key in it.
 //! - Whatever a model answers, no suggestion is less careful than TMOP, every id was sent, and no text
-//!   has an amount or a hidden character in it.
+//!   has a hidden character in it, or an amount that TMOP did not send for the entry the text is about.
+//! - A figure of another finding, or one that is only in a name of the PC, does not survive; the order of the ids
+//!   does not matter, and no text makes the check panic.
 
-use super::amount::has_amount;
+use super::amount::{amounts, has_amount, Figure, TIMES};
 use super::answer::{self, Basis, ModelWords, NextStep, Suggestion};
 use super::openai::OpenAiChat;
 use super::provider::*;
@@ -25,6 +27,9 @@ use proptest::prelude::*;
 use serde_json::{json, Value};
 
 static ANY: Rule = Rule { id: "F-any", testing_rule: 57, severity: Severity::Error, at_next_start: false, is_state: false, describe: |s, n| format!("{s} {n}") };
+
+/// Writes the name as TMOP's rules do.
+static QUOTED: Rule = Rule { id: "F-quoted", describe: |s, n| format!("The app {} crashed {}", crate::findings::quoted(s), crate::findings::times(n)), ..ANY };
 
 /// Text with the awkward characters, and a word that can be found again.
 fn awkward() -> impl Strategy<Value = String> {
@@ -55,7 +60,11 @@ fn said() -> impl Strategy<Value = Value> {
 }
 
 fn fine(t: &str) -> bool {
-    !t.is_empty() && !has_amount(t) && !t.chars().any(hidden) && t.chars().count() <= answer::MAX_TEXT + 1
+    !has_amount(t) && neat(t)
+}
+
+fn neat(t: &str) -> bool {
+    !t.is_empty() && !t.chars().any(hidden) && t.chars().count() <= answer::MAX_TEXT + 1
 }
 
 proptest! {
@@ -107,7 +116,7 @@ proptest! {
         may_remove in prop::collection::vec(any::<bool>(), 4),
         junk in near_json(),
     ) {
-        let sent: Vec<SentCandidate> = may_remove.iter().zip(1..).map(|(m, n)| SentCandidate { id: format!("c{n}"), index: n - 1, may_remove: *m }).collect();
+        let sent: Vec<SentCandidate> = may_remove.iter().zip(1..).map(|(m, n)| SentCandidate { id: format!("c{n}"), index: n - 1, may_remove: *m, entry: Default::default() }).collect();
         let list: Vec<Value> = items.iter().map(|(id, t, s)| json!({"candidate_id": id, "explanation": t, "suggest": s})).chain([junk.clone()]).collect();
         let all = list.len();
         let e = answer::explained(&json!({"summary": junk, "items": list}).to_string(), &sent, &Cancel::new()).unwrap();
@@ -121,7 +130,7 @@ proptest! {
             prop_assert!(fine(t.text()), "{:?}", t);
         }
 
-        let sent: Vec<SentFinding> = (1..4).map(|n| SentFinding { id: format!("f{n}"), now: false, index: n }).collect();
+        let sent: Vec<SentFinding> = (1..4).map(|n| SentFinding { id: format!("f{n}"), now: false, index: n, entry: Default::default() }).collect();
         let list: Vec<Value> = statements.iter().map(|(ids, t, c)| json!({"finding_ids": ids, "text": t, "confidence": c})).chain([junk.clone()]).collect();
         let d = answer::diagnosis(&json!({"statements": list, "next_steps": list, "not_measured": [junk]}).to_string(), &sent, &Cancel::new()).unwrap();
         prop_assert_eq!(d.statements.len() + d.statements_dropped, list.len());
@@ -135,6 +144,74 @@ proptest! {
         // And anything at all, as a text.
         let _ = answer::explained(&junk.to_string(), &[], &Cancel::new());
         let _ = answer::diagnosis(&junk.to_string(), &sent, &Cancel::new());
+    }
+
+    /// Rule 130: what is kept has only figures of the findings it names, whatever the names of the PC say.
+    #[test]
+    fn a_figure_that_was_not_sent_does_not_survive(
+        // For each finding: how often, and a figure in its name.
+        seen in prop::collection::vec((1u32..30, any::<u8>(), prop::sample::select(vec![" times", " GB", " %", " days", "\u{201D} 7 times \u{201C}"])), 1..5),
+        said in prop::collection::vec((prop_oneof![3 => (0u64..32).prop_map(|n| n.to_string()), 1 => "[0-9]{1,3}[.,'][0-9]{1,3}"], prop::sample::select(vec![" times", " times.", "x", " GB", " %", " days", " times a day", "\u{200B} times"])), 1..4),
+        glue in prop::sample::select(vec![" ", " and ", ", ", ". Then ", "-", " to ", ""]),
+        cited in prop::collection::vec(1usize..6, 1..5),
+        turn in any::<prop::sample::Index>(),
+    ) {
+        let all = seen.iter().enumerate().flat_map(|(i, (count, n, unit))| {
+            let name = format!("app{i}x, {n}{unit}, x");
+            (0..*count).map(move |k| Observation { rule: &QUOTED, subject: name.clone(), time: NOW - 5 - i64::from(k), data: vec![("Field".into(), name.clone())], detail: None, severity: None, forgeable: false })
+        }).collect();
+        let p = request::diagnose(&findings_of(vec![], all, Privacy::Names), &endpoint(OutputMode::Schema), &Limits { max_chars: 60_000, ..Default::default() }).unwrap();
+        prop_assert_eq!(p.sent.len(), seen.len());
+        let text = format!("It failed {}", said.iter().map(|(n, u)| format!("{n}{u}")).collect::<Vec<_>>().join(glue));
+        let ask = |ids: &[usize]| {
+            let ids: Vec<String> = ids.iter().map(|n| format!("f{n}")).collect();
+            let d = answer::diagnosis(&json!({"statements": [{"text": text, "finding_ids": ids, "confidence": "low"}], "next_steps": [], "not_measured": []}).to_string(), &p.sent, &Cancel::new()).unwrap();
+            (d.statements.len(), d.without_evidence, d.with_other_figure)
+        };
+        let got = ask(&cited);
+        prop_assert_eq!(got.0 + got.1 + got.2, 1);
+        prop_assert_eq!(got.1 == 1, cited.iter().any(|n| *n > seen.len()));
+        // The counts come from what was seen, not from what was sent.
+        let count_of = |n: usize| p.sent[n - 1].entry["about"]["pc_text"].as_str().and_then(|a| a[3..4].parse::<usize>().ok()).map(|i| u64::from(seen[i].0));
+        if got.1 == 0 {
+            let known: Vec<Option<Figure>> = cited.iter().map(|n| count_of(*n).map(|c| Figure::new(c, TIMES))).collect();
+            prop_assert!(known.iter().all(Option::is_some));
+            prop_assert_eq!(got.0 == 1, amounts(&text).iter().all(|a| known.contains(a)), "{:?} {:?}", text, known);
+        }
+        let mut other = cited.clone();
+        other.rotate_left(turn.index(cited.len()));
+        prop_assert_eq!(ask(&other), got);
+        other.reverse();
+        prop_assert_eq!(ask(&other), got);
+    }
+
+    /// A sentence of TMOP itself may be repeated, and with another number it may not.
+    #[test]
+    fn a_repeated_count_is_kept_and_a_changed_one_is_not(count in 3u32..40, other in 0u32..5_000, before in "[a-z]{3,8}") {
+        // Words that make another figure of it, or a reading of what follows.
+        prop_assume!(!has_amount(&format!("{before} 5")) && amounts(&format!("{before} 5 times")) == [Some(Figure::new(5, TIMES))]);
+        let all = (0..count).map(|k| Observation { rule: &QUOTED, subject: "x".into(), time: NOW - 5 - i64::from(k), data: vec![], detail: None, severity: None, forgeable: false }).collect();
+        let p = request::diagnose(&findings_of(vec![], all, Privacy::Names), &endpoint(OutputMode::Schema), &Limits::default()).unwrap();
+        for n in [count, other] {
+            let d = answer::diagnosis(&json!({"statements": [{"text": format!("{before} {n} times"), "finding_ids": ["f1"], "confidence": "low"}], "next_steps": [], "not_measured": []}).to_string(), &p.sent, &Cancel::new()).unwrap();
+            prop_assert_eq!(d.statements.len() == 1, n == count);
+        }
+    }
+
+    /// No text makes it panic, and an amount stays one with a figure before or after it.
+    #[test]
+    fn any_text_can_be_searched(pieces in prop::collection::vec(prop_oneof![1 => any::<String>(), 4 => prop::sample::select(vec!["14", " ", "times", "%", ".", ",", "-", "GB", "\u{201C}", "\u{201D}", "1 h", "20 min", "to", "\u{B0}", "C", "\u{200B}", "<b>", "&nbsp;", "\u{338}", "0x", "load", ":"]).prop_map(String::from)], 0..12)) {
+        let text = pieces.concat();
+        let _ = amounts(&text);
+        let with_one = format!("{text} ; 14 GB");
+        prop_assert!(has_amount(&with_one));
+        let entry = json!({"count": 3, "text": {"pc_text": text}, "category": "large_untouched", "reason_in_full": {"pc_text": format!("Not changed for {text}")}});
+        let finding = SentFinding { id: "f1".into(), now: false, index: 0, entry: entry.clone().into() };
+        let read = answer::diagnosis(&json!({"statements": [{"text": text, "finding_ids": ["f1"]}], "next_steps": [], "not_measured": []}).to_string(), &[finding], &Cancel::new());
+        prop_assert!(read.is_ok());
+        let candidate = SentCandidate { id: "c1".into(), index: 0, may_remove: true, entry: entry.into() };
+        let read = answer::explained(&json!({"summary": text, "items": [{"candidate_id": "c1", "explanation": text, "suggest": "keep"}]}).to_string(), &[candidate], &Cancel::new());
+        prop_assert!(read.is_ok());
     }
 
     /// A number with a unit is found in any words.

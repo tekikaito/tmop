@@ -17,6 +17,7 @@ use crate::tools::cleanup::Cleanup;
 use crate::tools::findings::{Findings, SourceLine};
 use serde_json::{json, Map, Value};
 use std::fmt;
+use std::sync::Arc;
 
 /// The version of the fixed words: the system messages, the tasks and the shapes (rule 125).
 pub const PROMPT_VERSION: u32 = 3;
@@ -73,6 +74,8 @@ pub struct SentCandidate {
     pub index: usize,
     /// Whether TMOP itself allows the suggestion to remove it (rule 128).
     pub may_remove: bool,
+    /// Its entry in the document, exactly as it was sent.
+    pub entry: Arc<Value>,
 }
 
 /// A finding that was sent.
@@ -83,6 +86,25 @@ pub struct SentFinding {
     pub now: bool,
     /// Its place in that list of the [`Findings`].
     pub index: usize,
+    /// Its entry in the document, exactly as it was sent.
+    pub entry: Arc<Value>,
+}
+
+/// What was sent, for [`prepare`].
+trait Sent: Clone {
+    fn with(&self, entry: &Value) -> Self;
+}
+
+impl Sent for SentCandidate {
+    fn with(&self, entry: &Value) -> Self {
+        Self { entry: Arc::new(entry.clone()), ..self.clone() }
+    }
+}
+
+impl Sent for SentFinding {
+    fn with(&self, entry: &Value) -> Self {
+        Self { entry: Arc::new(entry.clone()), ..self.clone() }
+    }
 }
 
 /// A request and what the check of its answer needs.
@@ -268,15 +290,16 @@ fn largest(most: usize, fits: impl Fn(usize) -> bool) -> Option<usize> {
 /// The request with as many of `entries` as fit, the first ones: they are in the order in which they are
 /// to be kept. All are shortened before one is left out, and the room that is left goes to the first ones in
 /// full (rule 126). `document` makes the document from the entries that are kept.
-fn prepare<S: Clone>(task: &Task, cfg: &Endpoint, limits: &Limits, entries: &[Entry<S>], document: impl Fn(&[(&S, &Value)]) -> Value) -> Result<Prepared<S>, NoRequest> {
+fn prepare<S: Sent>(task: &Task, cfg: &Endpoint, limits: &Limits, entries: &[Entry<S>], document: impl Fn(&[(&S, &Value)]) -> Value) -> Result<Prepared<S>, NoRequest> {
     if entries.is_empty() {
         return Err(NoRequest::Nothing);
     }
     let mode = cfg.capabilities.output;
     let system = task.system(mode);
+    let written = |n: usize, full: usize| if n < full { &entries[n].full.0 } else { &entries[n].short.0 };
     // The first `kept` entries, of them the first `full` in full.
     let user = |kept: usize, full: usize| {
-        let sent: Vec<(&S, &Value)> = entries[..kept].iter().enumerate().map(|(n, e)| (&e.what, if n < full { &e.full.0 } else { &e.short.0 })).collect();
+        let sent: Vec<(&S, &Value)> = entries[..kept].iter().enumerate().map(|(n, e)| (&e.what, written(n, full))).collect();
         let mut doc = json!({"task": task.name, "version": PROMPT_VERSION, "entries_left_out_for_size": entries.len() - kept});
         if let (Value::Object(doc), Value::Object(more)) = (&mut doc, document(&sent)) {
             doc.extend(more.into_iter().filter(|(_, v)| !v.is_null()));
@@ -297,7 +320,7 @@ fn prepare<S: Clone>(task: &Task, cfg: &Endpoint, limits: &Limits, entries: &[En
             effort: limits.effort,
             temperature: limits.temperature,
         },
-        sent: entries[..kept].iter().map(|e| e.what.clone()).collect(),
+        sent: entries[..kept].iter().enumerate().map(|(n, e)| e.what.with(written(n, full))).collect(),
         trimmed: Trimmed { left_out: entries.len() - kept, of: entries.len(), shortened, sources_shortened: 0 },
     })
 }
@@ -334,7 +357,7 @@ pub fn explain(c: &Cleanup, cfg: &Endpoint, limits: &Limits) -> Result<Prepared<
         .map(|(index, l)| {
             let id = format!("c{}", index + 1);
             let may_remove = level(&l.safety) == Level::SafeToRemove && !l.delete_check_warns;
-            Entry::new(SentCandidate { id: id.clone(), index, may_remove }, &id, l, LONG, limits)
+            Entry::new(SentCandidate { id: id.clone(), index, may_remove, entry: Arc::default() }, &id, l, LONG, limits)
         })
         .collect();
     prepare(&EXPLAIN_TASK, cfg, limits, &entries, |kept| {
@@ -446,7 +469,7 @@ pub fn diagnose(f: &Findings, cfg: &Endpoint, limits: &Limits) -> Result<Prepare
         .zip(1..)
         .map(|((now, index, l), n)| {
             let id = format!("f{n}");
-            Entry::new(SentFinding { id: id.clone(), now, index }, &id, l, LONG, limits)
+            Entry::new(SentFinding { id: id.clone(), now, index, entry: Arc::default() }, &id, l, LONG, limits)
         })
         .collect();
     let (sources, sources_shortened) = sources(&f.sources, limits);

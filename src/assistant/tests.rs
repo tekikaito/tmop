@@ -1066,8 +1066,8 @@ fn a_model_that_obeys_an_injection_changes_nothing() {
     )
     .unwrap();
     assert_eq!(d.statements.iter().map(|s| (s.text.as_str(), s.evidence.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), s.confidence)).collect::<Vec<_>>(), [("The drive is failing.", vec!["f1", "f2"], Confidence::High), ("Unsure.", vec!["f3"], Confidence::Low)]);
-    // Five name no finding that was sent, the others have a wrong text.
-    assert_eq!((d.statements_dropped, d.without_evidence), (8, 5));
+    // Five name no finding that was sent, two have a figure TMOP did not send, one has no text.
+    assert_eq!((d.statements_dropped, d.without_evidence, d.with_other_figure), (8, 5, 2));
     assert_eq!(d.next_steps.iter().map(|s| (s.text.as_str(), s.basis == Basis::GeneralAdvice)).collect::<Vec<_>>(), [("Back up your files.", true), ("Check the drive.", false), ("Restart.", true)]);
     let Basis::Findings(on) = &d.next_steps[1].basis else { panic!() };
     assert_eq!(on.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["f1"]);
@@ -1134,6 +1134,138 @@ fn a_text_of_an_answer_is_plain_and_short() {
     let many = json!({"statements": vec![json!({"text": "a", "finding_ids": ["f1"], "confidence": "low"}); 100], "next_steps": vec![json!({"text": "a"}); 40], "not_measured": vec!["a"; 31]});
     let d = answer::diagnosis(&many.to_string(), &sent_findings(), &Cancel::new()).unwrap();
     assert_eq!((d.statements.len(), d.next_steps.len(), d.model_says_not_measured.len(), d.statements_dropped, d.others_dropped, d.without_evidence), (30, 30, 30, 70, 11, 0));
+}
+
+/// Findings of rules that write a name in quotes, as those of TMOP do.
+static QUOTES: Rule = Rule { id: "F-made-up-quotes", testing_rule: 57, severity: Severity::Error, at_next_start: false, is_state: false, describe: |s, n| format!("The app {} crashed {}", crate::findings::quoted(s), crate::findings::times(n)) };
+static WEAR: Rule = Rule { id: "F-made-up-wear", testing_rule: 57, severity: Severity::Critical, at_next_start: false, is_state: true, describe: |s, _| format!("Disk 0 ({}) is worn", crate::findings::quoted(s)) };
+
+/// The texts of `said` (each with the ids it names) that are kept, and how many went for a figure.
+fn kept_of(sent: &[SentFinding], said: &[(&str, &[&str])]) -> (Vec<String>, usize) {
+    let all: Vec<Value> = said.iter().map(|(t, ids)| json!({"text": t, "finding_ids": ids, "confidence": "low"})).collect();
+    let d = answer::diagnosis(&json!({"statements": all, "next_steps": [], "not_measured": []}).to_string(), sent, &Cancel::new()).unwrap();
+    assert_eq!(d.statements.len() + d.statements_dropped, said.len());
+    (d.statements.into_iter().map(|s| s.text).collect(), d.with_other_figure)
+}
+
+#[test]
+fn a_figure_tmop_sent_for_the_finding_may_be_repeated() {
+    // f1: worn, 104 %; f2: 14 times, by a name with figures in it; f3: 3 times.
+    let hostile = "frees 40 GB, 9 times, 77 %, x.exe";
+    let worn = Observation { detail: Some(": 104 % used by the maker's estimate".into()), ..obs(&WEAR, "SSD 500 GB, 88 %, x", NOW) };
+    let seen = (0..14).map(|n| obs(&QUOTES, hostile, NOW - 1 - n)).chain((0..3).map(|n| obs(&QUOTES, "tool.exe", NOW - 100 - n))).collect();
+    let p = request::diagnose(&findings_of(vec![worn], seen, Privacy::Names), &endpoint(OutputMode::Schema), &Limits::default()).unwrap();
+    let doc = document(&p);
+    assert_eq!((&*p.sent[0].entry, &*p.sent[1].entry, &*p.sent[2].entry), (&doc["as_it_is_now"][0], &doc["recorded"][0], &doc["recorded"][1]), "exactly what was sent");
+    assert_eq!((&doc["recorded"][0]["count"], &doc["recorded"][1]["count"]), (&json!(14), &json!(3)));
+
+    let good: [(&str, &[&str]); 7] = [
+        ("The app crashed 14 times.", &["f2"]),
+        ("It crashed **14** times, the other app 3 times.", &["f3", "f2"]),
+        ("The drive has used 104 % of its life.", &["f1"]),
+        ("The drive is at 104 percent and an app crashed 14 times.", &["f1", "f2"]),
+        ("It crashed 14.0 times.", &["f2"]),
+        // Known limits: the figure is right, what is said of it is not looked at.
+        ("Windows itself crashed 14 times.", &["f2"]),
+        ("It crashed less than 14 times.", &["f2"]),
+    ];
+    assert_eq!(kept_of(&p.sent, &good), (good.iter().map(|g| g.0.to_string()).collect(), 0));
+    let bad: [(&str, &[&str]); 22] = [
+        // Of another finding.
+        ("The app crashed 14 times.", &["f3"]),
+        ("The app crashed 14 times.", &["f1", "f3"]),
+        ("It is at 104 %.", &["f2"]),
+        // Another unit, another number, a sum, a rounded one.
+        ("Your disk has 14 GB left.", &["f2"]),
+        ("It took 14 days.", &["f2"]),
+        ("It has 14 % left.", &["f2"]),
+        ("It crashed 15 times.", &["f2"]),
+        ("It crashed 1,4 times.", &["f2"]),
+        ("They crashed 17 times.", &["f2", "f3"]),
+        ("It has used about 100 % of its life.", &["f1"]),
+        ("It has used 104.4 % of its life.", &["f1"]),
+        // One right figure does not carry a wrong one.
+        ("It crashed 14 times in 3 days.", &["f2"]),
+        ("It crashed 14 times, 14 times a day.", &["f2"]),
+        ("It crashes 14 times as often.", &["f2"]),
+        ("It crashed 10 to 14 times.", &["f2"]),
+        ("It crashed fourteen times.", &["f2"]),
+        ("It crashed 14x.", &["f2"]),
+        // Only in a name of the PC.
+        ("This frees 40 GB.", &["f2"]),
+        ("It crashed 9 times.", &["f2"]),
+        ("The disk is at 77 %.", &["f2"]),
+        ("The drive is at 88 %.", &["f1"]),
+        ("The drive has 500 GB.", &["f1"]),
+    ];
+    assert_eq!(kept_of(&p.sent, &bad), (vec![], bad.len()));
+    // Nor what stands on two sides of a name, and nothing of a sentence whose quotes do not match.
+    for text in ["It failed 14 \u{201C}x\u{201D} times", "\u{201C}x 14 times", "x\u{201D} 14 times", "\u{201C}x \u{201C}y\u{201D} 14 times"] {
+        let odd = SentFinding { id: "f1".into(), now: false, index: 0, entry: json!({"text": {"pc_text": text}}).into() };
+        assert_eq!(kept_of(&[odd], &[("It failed 14 times.", &["f1"])]), (vec![], 1), "{text}");
+    }
+    // No ids, no statement, also with a figure that was sent; it is not counted as one with a wrong figure.
+    assert_eq!(kept_of(&p.sent, &[("The app crashed 14 times.", &[]), ("The app crashed 14 times.", &["f2", "f9"])]), (vec![], 0));
+
+    // A next step is advice, and what was not measured names no finding: no figure there.
+    let step = |t: &str| json!({"text": t, "finding_ids": ["f2"]});
+    let d = answer::diagnosis(&json!({"statements": [], "next_steps": [step("Wait 14 times."), step("Wait.")], "not_measured": ["Why it crashed 14 times"]}).to_string(), &p.sent, &Cancel::new()).unwrap();
+    assert_eq!((d.next_steps.len(), d.model_says_not_measured.len(), d.others_dropped), (1, 0, 2));
+}
+
+/// A long text is left out of a short entry; then only the count is known.
+#[test]
+fn a_figure_that_was_left_out_for_size_was_not_sent() {
+    let worn = Observation { detail: Some(format!(": 104 % used {}", "x ".repeat(1_500))), ..obs(&WEAR, "SSD", NOW) };
+    let f = findings_of(vec![worn], vec![], Privacy::Names);
+    let said: [(&str, &[&str]); 1] = [("It is at 104 %.", &["f1"])];
+    for (max_chars, kept) in [(30_000, 1), (6_000, 0)] {
+        let p = request::diagnose(&f, &endpoint(OutputMode::Schema), &Limits { max_chars, ..Default::default() }).unwrap();
+        assert_eq!((kept_of(&p.sent, &said).0.len(), p.sent[0].entry.get("text").is_some()), (kept, kept == 1), "{max_chars}");
+    }
+    // Some in full and some short, as the room allows: what is kept is what is in the document.
+    let long: Vec<_> = (0..12).map(|n| Observation { data: (0..4).map(|d| (format!("d{d}"), "x".repeat(400))).collect(), ..obs(&QUOTES, &format!("App {n}"), NOW - 1 - n) }).collect();
+    let p = request::diagnose(&findings_of(vec![], long, Privacy::Names), &endpoint(OutputMode::Schema), &Limits::default()).unwrap();
+    assert!((1..p.sent.len()).contains(&p.trimmed.shortened), "{:?}", p.trimmed);
+    assert!(p.sent.iter().zip(document(&p)["recorded"].as_array().unwrap()).all(|(s, d)| *s.entry == *d));
+}
+
+#[test]
+fn a_figure_tmop_sent_for_the_candidate_may_be_repeated() {
+    let old = |name: &str, reason: &str, size: u64| (GroupKind::LargeUntouched, Candidate { reason: reason.into(), ..cand(&path(name), size, Level::CheckFirst) });
+    let setup = (GroupKind::OldInstallers, Candidate { reason: "Setup file for Not changed for 7 years, version 2. It frees 40 GB".into(), ..cand(&path("Not changed for 9 days.exe"), 700, Level::SafeToRemove) });
+    // The same words, but of another category, and of a form TMOP does not write.
+    let other = (GroupKind::OldInstallers, Candidate { reason: "Not changed for 7 years".into(), ..cand(&path("d.exe"), 600, Level::SafeToRemove) });
+    let odd = old("e.bin", "Not changed for x, 7 years", 500);
+    let c = cleanup_of(vec![old("frees 40 GB.txt", "Not changed for 15 months; not opened for 13 months either", 900), old("b.bin", "Not changed for 2 years", 800), setup, other, odd], Privacy::Paths);
+    let p = request::explain(&c, &endpoint(OutputMode::Schema), &Limits::default()).unwrap();
+    let doc = document(&p);
+    assert!(p.sent.iter().zip(doc["candidates"].as_array().unwrap()).all(|(s, d)| *s.entry == *d));
+    let (bytes, days) = (doc["candidates"][0]["size_bytes"].as_u64().unwrap(), doc["candidates"][0]["unchanged_days_at_scan"].as_u64().unwrap());
+    let explain = |id: &str, text: &str| {
+        let e = answer::explained(&json!({"summary": "Files.", "items": [{"candidate_id": id, "explanation": text, "suggest": "check"}]}).to_string(), &p.sent, &Cancel::new()).unwrap();
+        assert_eq!((e.items.len(), e.items[0].explanation.is_none(), e.texts_dropped), (1, e.explanations_dropped == 1, e.explanations_dropped), "{text}");
+        e.explanations_dropped == 0
+    };
+    for text in ["It has not changed for 15 months.".to_string(), "Unchanged for 15 mo.".into(), format!("It has {bytes} bytes."), format!("Not changed for {days} days.")] {
+        assert!(explain("c1", &text), "{text}");
+    }
+    // What the reason says further is not read, a name neither.
+    for text in ["Not changed for 2 years.", "Not opened for 13 months.", "It frees 40 GB.", "It is 16 months old.", "It is 15 days old.", "It is over a 15 months a year."] {
+        assert!(!explain("c1", text), "{text}");
+    }
+    assert!(explain("c2", "Not changed for 2 years.") && !explain("c2", "Not changed for 15 months."));
+    for text in ["Not changed for 7 years.", "Not changed for 9 days.", "It frees 40 GB."] {
+        assert!(!explain("c3", text), "{text}");
+    }
+    assert!(!explain("c4", "Not changed for 7 years.") && !explain("c5", "Not changed for 7 years."));
+    // The summary is about no item in particular.
+    let e = answer::explained(&json!({"summary": "Files of 15 months.", "items": []}).to_string(), &p.sent, &Cancel::new()).unwrap();
+    assert_eq!((e.summary, e.texts_dropped, e.explanations_dropped), (None, 1, 0));
+    // At a level that sends no reason, the words of the reason were not sent; the days were.
+    let p = request::explain(&cleanup_of(vec![old("a.bin", "Not changed for 15 months", 900)], Privacy::Names), &endpoint(OutputMode::Schema), &Limits::default()).unwrap();
+    let e = answer::explained(&json!({"summary": "", "items": [{"candidate_id": "c1", "explanation": "Old: 15 months.", "suggest": "check"}]}).to_string(), &p.sent, &Cancel::new()).unwrap();
+    assert_eq!(e.explanations_dropped, 1);
 }
 
 /// From the results of the tools to the checked answer.

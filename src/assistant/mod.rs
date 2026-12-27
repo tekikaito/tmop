@@ -66,9 +66,10 @@
 //!   steps with [`answer::Basis::Findings`], rest on findings. A next step without ids is general
 //!   advice, and the summary, the explanations and what the model says was not measured are
 //!   [`answer::ModelWords`]: a page must show them with their label, never as findings.
-//! - **Rule 130, no amounts of the model.** A text with a number with a unit, or a number right after a
-//!   measured quantity ([`amount`], which has the known limits), is dropped, wherever in the answer it
-//!   is.
+//! - **Rule 130, no figure of the model's own.** A text with a number with a unit, or a number right after a
+//!   measured quantity ([`amount`], which has the known limits), is dropped, unless TMOP sent the same number
+//!   with the same unit for a finding the statement names, or for the candidate explained. A figure in
+//!   a name of the PC is not one TMOP sent. The summary, next steps and what was not measured may have none.
 //! - **Rule 131, an answer is plain, short text.** Invisible, control and direction characters are
 //!   taken out, lengths and counts are bounded, and so is what is read to find the JSON
 //!   ([`answer::MAX_ANSWER_BYTES`]); a cancel ends that too. An answer that is not the JSON asked for

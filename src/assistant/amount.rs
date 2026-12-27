@@ -1,15 +1,15 @@
 //! Whether a text holds an amount: a number with a unit ("40 GB", "85 °C", "forty gigabytes",
 //! "GB: 40") or a number right after a measured quantity ("a temperature of 85"). Rule 130.
 //!
-//! TMOP shows such figures itself, from what it measured; one a model writes cannot be checked. When in
-//! doubt it is an amount: a dropped sentence costs little, an invented figure looks like a reading.
+//! TMOP shows such figures itself, from what it measured. One a model writes is kept only when it is the same
+//! [`Figure`] as one TMOP sent ([`amounts`]; `super::answer` compares them). When in doubt it is an amount: a dropped sentence costs little, an invented figure looks like a reading.
 //! Invisible characters, full-width forms, Markdown marks, simple HTML and punctuation between the
 //! number and the unit do not hide it.
 //!
 //! Known limits, not found: other words between the number and its unit ("40 more GB"), an amount
 //! without a number ("several days"), counts ("1,000 errors", "92 of 100"), letters of another script
 //! that look like a unit, units in words of another language than English, some marks between the two
-//! ("40 {GB}", "40 \GB"), a single letter after a space other than `B`, `C`, `W`, `V`, `s`, `h` ("2 A", "3 T",
+//! ("40 {GB}", "40 \GB", an accent on its own), a single letter after a space other than `B`, `C`, `W`, `V`, `s`, `h` ("2 A", "3 T",
 //! "40 G"), "4K" and "8K", and a reading followed by an unknown word that ends like a plural ("load at 92 spikes").
 //!
 //! No amounts: a stop code ("0x7B"), a drive letter ("Disk 0 (C:)", "Disk 0 (C)"), an update
@@ -24,7 +24,7 @@ const WORDS: &[&str] = &[
     "kb", "mb", "gb", "tb", "pb", "kib", "mib", "gib", "tib", "pib", "kbs", "mbs", "gbs", "tbs", "gig", "gigs", "meg", "megs", "octets", "tbw", "pbw", "dwpd", "bit", "bits", "kbit", "mbit", "gbit", "tbit", "kbits", "mbits", "gbits", "kbps",
     "mbps", "gbps", "percent", "pct", "percentage", "per", "degree", "degrees", "deg", "degs", "celsius", "fahrenheit", "kelvin", "hz", "khz", "mhz", "ghz", "hertz", "megahertz", "gigahertz", "watt", "watts", "kw", "mw", "kwh", "wh", "volt", "volts",
     "mv", "amp", "amps", "mah", "ah", "mwh", "mt", "gt", "rpm", "fps", "iops", "ns", "ms", "\u{b5}s", "\u{3bc}s", "nanoseconds", "microseconds", "millisecond", "milliseconds", "sec", "secs", "second", "seconds", "min", "mins", "minute", "minutes", "hr", "hrs", "hour", "hours",
-    "day", "days", "week", "weeks", "month", "months", "yr", "yrs", "year", "years", "times",
+    "day", "days", "week", "weeks", "month", "months", "mo", "mos", "yr", "yrs", "year", "years", "times",
 ];
 /// Units that also count when they stand before the number with only a space between ("GB 40").
 const BEFORE: &[&str] = &["mb", "gb", "tb", "pb", "kib", "mib", "gib", "tib", "percent", "pct"];
@@ -285,30 +285,148 @@ fn counts(all: &[Token], lower: &[String], s: &[char], i: usize) -> bool {
 
 /// Whether `text` holds an amount.
 pub fn has_amount(text: &str) -> bool {
+    !amounts(text).is_empty()
+}
+
+/// A number with its unit, in the one form in which two are compared (rule 130).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Figure {
+    number: String,
+    unit: &'static str,
+}
+
+impl Figure {
+    pub fn new(number: u64, unit: &'static str) -> Figure {
+        Figure { number: number.to_string(), unit }
+    }
+}
+
+pub const TIMES: &str = "times";
+pub const BYTES: &str = "bytes";
+pub const DAYS: &str = "days";
+
+/// The units that are compared, each with its spellings. Any other never matches.
+const SAME: &[(&str, &[&str])] = &[
+    (TIMES, &["times"]),
+    ("%", &["%", "percent", "pct"]),
+    (BYTES, &["byte", "bytes"]),
+    ("ms", &["ms", "millisecond", "milliseconds"]),
+    ("s", &["s", "sec", "secs", "second", "seconds"]),
+    ("min", &["min", "mins", "minute", "minutes"]),
+    ("h", &["h", "hr", "hrs", "hour", "hours"]),
+    (DAYS, &["day", "days"]),
+    ("weeks", &["week", "weeks"]),
+    ("months", &["month", "months", "mo", "mos"]),
+    ("years", &["year", "years", "yr", "yrs"]),
+];
+/// Words after a figure that make another one of it: a rate ("14 times a day"), a comparison ("14 times as
+/// many", "2 days longer"), or points instead of per cent.
+const CHANGES: &[&str] = &[
+    "a", "an", "per", "each", "every", "daily", "hourly", "weekly", "monthly", "yearly", "the", "as", "than", "more", "less", "fewer", "larger", "bigger", "greater", "higher", "lower", "smaller", "slower", "faster", "longer", "shorter", "worse", "better",
+    "point", "points",
+];
+/// Words between two numbers that make one figure of both ("10 to 14 times").
+const JOINS: &[&str] = &["to", "and", "or", "by", "through", "until", "plus", "x", "times"];
+/// Words before a number that change it.
+const SIGNS: &[&str] = &["minus", "negative", "point", "dot", "comma"];
+
+/// "1,912" and "1912", "1.0" and "1" are the same number. `None` when it is not clear which one it is.
+fn number(text: &str) -> Option<String> {
+    let (whole, part) = text.split_once('.').unwrap_or((text, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let groups: Vec<&str> = whole.split(',').collect();
+    let grouped = groups.len() == 1 || (1..=3).contains(&groups[0].len()) && groups[1..].iter().all(|g| g.len() == 3);
+    let whole = groups.concat();
+    if whole.is_empty() || !digits(&whole) || !digits(part) || !grouped || whole.len() > 1 && whole.starts_with('0') {
+        return None;
+    }
+    let part = part.trim_end_matches('0');
+    Some(if part.is_empty() { whole } else { format!("{whole}.{part}") })
+}
+
+/// The figure that the number at `i` makes with the unit after it; `None` when anything around it could make
+/// another figure of it.
+fn figure(all: &[Token], lower: &[String], s: &[char], i: usize) -> Option<Figure> {
+    let (n, u) = (&all[i], &all[i + 1]);
+    let markup = |c: &char| matches!(c, ' ' | '*' | '_' | '`');
+    let is_number = |i: usize| all[i].kind == Kind::Number || NUMBER_WORDS.contains(&lower[i].as_str());
+    let spaces = |from: usize, to: usize| s[from..to].iter().all(markup);
+
+    let between: Vec<char> = s[n.end..u.start].iter().filter(|c| !markup(c)).copied().collect();
+    let written = if u.kind == Kind::Sign { u.text.as_str() } else { lower[i + 1].as_str() };
+    let unit = SAME.iter().find(|(_, spellings)| spellings.contains(&written)).map(|(unit, _)| *unit)?;
+    if !matches!(between[..], [] | ['-']) {
+        return None;
+    }
+
+    // Before: only the end of a word, or a mark that cannot belong to the number.
+    let before = &s[..n.start];
+    let near = before.iter().rposition(|c| !matches!(c, ' ' | '*' | '_' | '`' | '(' | '[' | '"' | '\'' | '\u{2018}' | '\u{201C}'));
+    if let Some(at) = near {
+        let apart = at + 1 < n.start;
+        let fine = match s[at] {
+            c if c.is_alphabetic() => apart,
+            '.' | ',' => apart && !s[..at].iter().rev().find(|c| **c != ' ').is_some_and(|c| c.is_numeric()),
+            ':' | ';' | '!' | '?' | ')' | ']' | '%' | '\u{2019}' | '\u{201D}' => true,
+            _ => false,
+        };
+        if !fine {
+            return None;
+        }
+    }
+    if let Some(p) = i.checked_sub(1) {
+        let joined = JOINS.contains(&lower[p].as_str()) && p.checked_sub(1).is_some_and(is_number);
+        // "1 h 20 min"
+        let second = p > 0 && all[p - 1].kind == Kind::Number && unit_of(&all[p - 1], &all[p], s, None, Some(n)) && spaces(all[p].end, n.start);
+        if is_number(p) || joined || second || SIGNS.contains(&lower[p].as_str()) {
+            return None;
+        }
+    }
+
+    // After: no rate, no comparison, and no second part.
+    let rest = &s[u.end..];
+    let glued = rest.first().is_some_and(|c| !(c.is_whitespace() || matches!(c, '*' | '_' | '`' | '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '"' | '\'' | '\u{2019}' | '\u{201D}')));
+    let next = rest.iter().find(|c| !markup(c));
+    if glued || next.is_some_and(|c| matches!(c, '/' | '^' | '+' | '\u{B1}')) {
+        return None;
+    }
+    // With a comma or a full stop between them the words are of another part of the sentence.
+    let same_part = |a: &Token| !s[u.end..a.start].iter().any(|c| matches!(c, ',' | ';' | ':' | '.' | '!' | '?'));
+    if all.get(i + 2).is_some_and(|a| CHANGES.contains(&lower[i + 2].as_str()) && same_part(a) || is_number(i + 2) && spaces(u.end, a.start)) {
+        return None;
+    }
+    Some(Figure { number: number(&n.text)?, unit })
+}
+
+/// Every amount in `text`: as the figure it is, or `None` when it is not clear which one.
+pub fn amounts(text: &str) -> Vec<Option<Figure>> {
     let s = plain(text);
     let all = tokens(&s);
     let lower: Vec<String> = all.iter().map(|t| if t.kind == Kind::Word { t.text.to_lowercase() } else { String::new() }).collect();
     let within = |i: usize, words: &[&str]| lower.get(i).is_some_and(|w| words.contains(&w.as_str()));
     let at = |i: usize| all.get(i);
-    (0..all.len()).any(|i| {
+    let with_unit = |i: usize| all[i].kind == Kind::Number && at(i + 1).is_some_and(|u| unit_of(&all[i], u, &s, i.checked_sub(1).and_then(at), at(i + 2)));
+    // `Some(None)` is an amount that is no clear figure.
+    let found = |i: usize| -> Option<Option<Figure>> {
         let t = &all[i];
         let w = lower[i].as_str();
+        let unclear = |is: bool| is.then_some(None);
         // The first token after `i` that is none of `words`.
         let past = |words: &[&str]| (i + 1..).find(|n| !within(*n, words)).unwrap_or(i + 1);
         if t.kind == Kind::Number {
-            return at(i + 1).is_some_and(|u| unit_of(t, u, &s, i.checked_sub(1).and_then(at), at(i + 2)));
+            return with_unit(i).then(|| figure(&all, &lower, &s, i));
         }
         if NUMBER_WORDS.contains(&w) {
             let n = past(ARTICLES);
-            return at(n).is_some_and(|u| unit_of(t, u, &s, None, at(n + 1)));
+            return unclear(at(n).is_some_and(|u| unit_of(t, u, &s, None, at(n + 1))));
         }
         // "FortyGB"
         if NUMBER_WORDS.iter().any(|n| w.strip_prefix(n).is_some_and(is_unit_word)) {
-            return true;
+            return Some(None);
         }
         if QUANTITIES.contains(&w) || THINGS.contains(&w) {
             let n = past(LINKS);
-            return at(n).is_some_and(|t| {
+            return unclear(at(n).is_some_and(|t| {
                 let told = QUANTITIES.contains(&w) || n > i + 1 || s[all[i].end..t.start].iter().any(|c| matches!(c, ':' | '='));
                 let number = match t.kind {
                     // Not the 1 of "f1", no address in memory, and not the "13th".
@@ -318,16 +436,20 @@ pub fn has_amount(text: &str) -> bool {
                 };
                 // "used by 7-Zip", "used by 32-bit apps".
                 let compound = t.kind == Kind::Number && s.get(t.end) == Some(&'-') && s.get(t.end + 1).is_some_and(|c| c.is_alphabetic());
-                told && number && !compound && !counts(&all, &lower, &s, n)
-            });
+                // One with a unit of its own is found there.
+                told && number && !compound && !with_unit(n) && !counts(&all, &lower, &s, n)
+            }));
         }
         let unit = t.kind == Kind::Sign || is_unit_word(w) && !matches!(w, "times" | "per");
-        unit && at(i + 1).is_some_and(|n| {
+        unclear(unit && at(i + 1).is_some_and(|n| {
             let between = &s[t.end..n.start];
             let told = between.iter().any(|c| matches!(c, ':' | '='));
-            n.kind == Kind::Number && (told || !between.is_empty() && (t.kind == Kind::Sign || BEFORE.contains(&w) || w.ends_with("byte") || w.ends_with("bytes")))
-        })
-    })
+            // The unit of the number before it is not that of the next one ("6 %, and" but also "55 %, 24 min").
+            let taken = i > 0 && with_unit(i - 1);
+            n.kind == Kind::Number && (told || !taken && !between.is_empty() && (t.kind == Kind::Sign || BEFORE.contains(&w) || w.ends_with("byte") || w.ends_with("bytes")))
+        }))
+    };
+    (0..all.len()).filter_map(found).collect()
 }
 
 #[cfg(test)]
@@ -348,7 +470,7 @@ mod tests {
             "temperature is eighty-five", "load at ninety", "CPU at 92", "CPU: 92", "wear level 90", "voltage 12", "fan speed 1200", "memory: 12", "the load was 92 and rose", "health 3 is low", "usage at 92 across all cores",
             "temperature 85 is too much", "the load was at 92 points", "a temperature of 85 exceeds the limits", "a load of 92 means trouble", "a load of 92 slows programs", "load at 92 with spikes", "2025-12-25GB", "used by 3", "load at 1",
             // More units.
-            "3000 mAh", "50000 mWh", "6000 MT/s", "85 deg", "40 kilowatts",
+            "15 mo", "15 mos", "3000 mAh", "50000 mWh", "6000 MT/s", "85 deg", "40 kilowatts",
             // Close to a name or a time, but amounts.
             "a 40K file", "free40G", "frees 5G", "CPU-92C", "disk is 100G", "10x faster", "2h30", "40 times", "on 2025-12-25 it took 5 s", "2025-12-25T18:00:00Z 40 GB", "zero days", "i7-13700K at 92%", "20251225T GB: 4",
         ] {
@@ -378,10 +500,56 @@ mod tests {
         }
     }
 
+    #[test]
+    fn one_figure_has_one_form() {
+        let one = |t: &str| match amounts(t).as_slice() {
+            [Some(f)] => (f.number.clone(), f.unit),
+            other => panic!("{t:?}: {other:?}"),
+        };
+        for (texts, number, unit) in [
+            (&["14 times", "It failed 14 times.", "**14** times", "14\u{A0}times", "\u{FF11}4 times", "(14 times)", "14-times", "14.0 times", "14times", "Failed: 14 times, then no more", "14 times, the last one today", "14 times: a crash", "It ended. 14 times it hung", "seen \u{201C}14 times\u{201D}"][..], "14", TIMES),
+            (&["15 months", "15 month", "15 mo", "15 mos", "15 Months", "for 15 months."], "15", "months"),
+            (&["1912 bytes", "1,912 bytes", "1,912.00 bytes"], "1912", BYTES),
+            (&["104 %", "104%", "104 percent", "it has used 104 % of its life", "the wear is at 104 %"], "104", "%"),
+            (&["24 min", "24 minutes", "24min"], "24", "min"),
+            (&["0.5 h", "0.50 hours"], "0.5", "h"),
+            (&["8 s", "8 seconds"], "8", "s"),
+        ] {
+            for t in texts {
+                assert_eq!(one(t), (number.to_string(), unit), "{t:?}");
+            }
+        }
+        assert_eq!(amounts("6 %, and the limit is 10 %"), [Some(Figure::new(6, "%")), Some(Figure::new(10, "%"))]);
+        assert_eq!(amounts("at 55 %, 24 min"), [Some(Figure::new(55, "%")), Some(Figure::new(24, "min"))]);
+        assert_eq!(amounts("used 12, failed 14 times"), [None, Some(Figure::new(14, TIMES))]);
+    }
+
+    /// Each is an amount, but no figure that could be the same as another.
+    #[test]
+    fn what_could_be_another_figure_is_none() {
+        for t in [
+            // Of another number.
+            "fourteen times", "twenty 14 times", "3 14 times", "1'014 times", "1 014 times", "1,14 times", "0.14.2 times", "014 times", ".14 times", "0. 14 times", "0.<b>14</b> times", "-14 times", "\u{2212}14 times", "\u{2013} 14 times", "minus 14 times",
+            "\u{B1}14 %", "~14 times", "<14 times", "> 14 times", "1/14 times", "10 to 14 times", "10 or 14 times", "10-14 times", "ten to 14 times", "3 x 14 times", "x14 times", "2e14 bytes", "0x14 bytes", "\u{661}\u{664} times", "14\u{B2} times",
+            "14+ times", "14 thousand bytes", "zero point 14 times", "\u{20AC}14 times",
+            // Of another unit.
+            "14x", "14 GB", "14 Gb", "14 degrees", "14 \u{B0}C", "14 C", "14m", "14d", "14 percentage", "14 per cent", "14\u{2030}", "14: times",
+            // A rate, a comparison, a second part.
+            "14 times a day", "14 times (a day)", "14 times per day", "14 times/day", "14 % / h", "14 %/h", "14 times as many", "14 times more", "14 % higher", "14 % points", "14 percent points", "14-day-old", "14 days\u{B2}", "14 times 3", "14 times two", "14 times+",
+            // The unit first, or none.
+            "%: 14", "bytes = 14", "days: 14", "load at 14", "used 14",
+        ] {
+            assert!(has_amount(t), "{t:?}");
+            assert!(amounts(t).contains(&None), "{t:?}: {:?}", amounts(t));
+        }
+        assert_eq!(amounts("1 h 20 min"), [None, None]);
+        assert_eq!(amounts("1 h 20 min 5 s"), [None, None, None]);
+    }
+
     /// What rule 130 names as its limits. A change here is a change of that list.
     #[test]
     fn the_known_limits() {
-        for t in ["40 more GB", "several days", "1,000 errors", "92 of 100", "40 G\u{412}", "40 Gigaoctet", "drei Tage", "40 {GB}", "40 \\GB", "2 A", "3 T", "40 G", "frees 4K", "load at 92 spikes"] {
+        for t in ["40 more GB", "several days", "1,000 errors", "92 of 100", "40 G\u{412}", "40 Gigaoctet", "drei Tage", "40 {GB}", "40 \\GB", "2 A", "3 T", "40 G", "frees 4K", "load at 92 spikes", "14\u{338} times"] {
             assert!(!has_amount(t), "{t:?}");
         }
     }

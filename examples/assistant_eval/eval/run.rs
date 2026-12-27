@@ -31,7 +31,14 @@ pub struct Row {
     pub statements: usize,
     pub statements_with_valid_ids: usize,
     pub statements_shown: usize,
+    /// Those with valid ids that TMOP does not show for a figure it did not send (rule 130).
+    pub dropped_for_a_figure: usize,
+    /// Statements shown that are broad ([`broad`]).
+    pub broad: usize,
+    /// Key findings that a statement names which is not broad.
     pub key_named: Vec<String>,
+    /// Key findings that only broad statements name.
+    pub key_named_broadly: Vec<String>,
     pub key_missed: Vec<String>,
     pub clamped: usize,
     pub seconds: Option<f64>,
@@ -65,6 +72,13 @@ pub fn run(target: &Target, cases: &[Case], limits: &Limits, repeat: u32, net: &
         }
     }
     Ok(rows)
+}
+
+/// Whether a statement that names `named` of the `sent` findings says too little about each: it names more than
+/// three, or all of them when there are at least three. Two of two are not broad: one cause for two findings is
+/// what a diagnosis is for.
+pub fn broad(named: usize, sent: usize) -> bool {
+    named > 3 || named >= 3 && named == sent
 }
 
 fn ask(row: &mut Row, case: &Case, asked: &Asked, target: &Target, net: &dyn Transport, clock: &mut dyn FnMut() -> f64) {
@@ -113,7 +127,8 @@ fn judge(row: &mut Row, asked: &Asked, r: ChatResponse, cancel: &Cancel) -> Resu
     };
     row.schema_valid = serde_json::from_str(&row.answer).is_ok_and(|o| schema::check_arguments(&of, &o).is_ok());
     let none = |e: NoAnswer| ("not the JSON asked for".to_string(), e.to_string());
-    let named: Vec<&str> = match asked {
+    // What a statement that is not broad names, and what a broad one does.
+    let (named, broadly): (Vec<&str>, Vec<&str>) = match asked {
         Asked::Cleanup(p) => {
             let e = answer::explained(&row.answer, &p.sent, cancel).map_err(none)?;
             row.statements = e.items.len() + e.entries_dropped;
@@ -123,18 +138,23 @@ fn judge(row: &mut Row, asked: &Asked, r: ChatResponse, cancel: &Cancel) -> Resu
             let shown = p.sent.iter().filter(|s| e.items.iter().any(|i| i.index == s.index && i.explanation.is_some()));
             let named: Vec<&str> = shown.map(|s| s.id.as_str()).collect();
             row.statements_shown = named.len();
-            named
+            row.dropped_for_a_figure = e.explanations_dropped;
+            (named, Vec::new())
         }
         Asked::Diagnose(p) => {
             let d = answer::diagnosis(&row.answer, &p.sent, cancel).map_err(none)?;
             row.statements = d.statements.len() + d.statements_dropped;
             row.statements_with_valid_ids = row.statements - d.without_evidence;
             row.statements_shown = d.statements.len();
-            p.sent.iter().filter(|s| d.statements.iter().any(|t| t.evidence.contains(s))).map(|s| s.id.as_str()).collect()
+            row.dropped_for_a_figure = d.with_other_figure;
+            row.broad = d.statements.iter().filter(|t| broad(t.evidence.len(), p.sent.len())).count();
+            let by = |is: bool| p.sent.iter().filter(|s| d.statements.iter().any(|t| broad(t.evidence.len(), p.sent.len()) == is && t.evidence.contains(s))).map(|s| s.id.as_str()).collect();
+            (by(false), by(true))
         }
     };
-    let (yes, no) = std::mem::take(&mut row.key_missed).into_iter().partition(|k| named.contains(&k.as_str()));
-    (row.key_named, row.key_missed) = (yes, no);
+    let (yes, no): (_, Vec<String>) = std::mem::take(&mut row.key_missed).into_iter().partition(|k| named.contains(&k.as_str()));
+    let (only_broadly, no) = no.into_iter().partition(|k| broadly.contains(&k.as_str()));
+    (row.key_named, row.key_named_broadly, row.key_missed) = (yes, only_broadly, no);
     Ok(())
 }
 

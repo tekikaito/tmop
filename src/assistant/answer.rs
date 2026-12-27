@@ -4,12 +4,13 @@
 //! types that hold nothing else. A suggestion here is only a word next to an item: nothing is ticked or
 //! removed by it.
 
-use super::amount::has_amount;
+use super::amount::{amounts, Figure, BYTES, DAYS, TIMES};
 use super::request::{SentCandidate, SentFinding};
 use crate::findings::shorten;
 use crate::mcp::pctext::hidden;
 use crate::mcp::Cancel;
 use serde_json::{Map, Value};
+use std::cell::Cell;
 use std::fmt;
 
 /// The most characters of one text of an answer.
@@ -82,8 +83,10 @@ pub struct Explained {
     pub items: Vec<ExplainedItem>,
     /// Entries about nothing that was sent, second entries for one item, and entries of the wrong form.
     pub entries_dropped: usize,
-    /// Texts (a summary or an explanation) with a number with a unit.
+    /// Texts (a summary or an explanation) with a figure that TMOP did not send for that item (rule 130).
     pub texts_dropped: usize,
+    /// How many of them are explanations.
+    pub explanations_dropped: usize,
     /// Candidates that were sent and that the answer says nothing about.
     pub not_explained: usize,
 }
@@ -133,8 +136,11 @@ pub struct Diagnosis {
     /// How many statements are not shown.
     pub statements_dropped: usize,
     /// How many of the answer's statements name no finding, or one that was not sent. Each of them is one of
-    /// those not shown; the others are not shown because of their text, or because there are too many.
+    /// those not shown.
     pub without_evidence: usize,
+    /// How many of those with evidence hold a figure that TMOP did not send for the findings they name
+    /// (rule 130). The rest of those not shown have no text, or there are too many.
+    pub with_other_figure: usize,
     /// How many next steps and entries of what was not measured are not shown.
     pub others_dropped: usize,
 }
@@ -206,11 +212,48 @@ enum NoText {
     Amount,
 }
 
-/// A text of the answer as it may be shown: one line, nothing hidden, not longer than [`MAX_TEXT`].
-/// The amount is looked for before the cut.
-fn text(v: Option<&Value>) -> Result<String, NoText> {
+/// A sentence of TMOP without the names in it. TMOP writes each name in curly quotes and none inside it
+/// ([`crate::findings::quoted`]). `None` when a quote has no partner: then it is not known what is a name.
+fn own_words(sentence: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = sentence;
+    while let Some(at) = rest.find(['\u{201C}', '\u{201D}']) {
+        let (before, from) = rest.split_at(at);
+        let name = from.strip_prefix('\u{201C}')?;
+        out.push_str(before);
+        // Ends what stands before it, so that no figure is made of the two sides.
+        out.push_str(" ; ");
+        let end = name.find(['\u{201C}', '\u{201D}'])?;
+        rest = name[end..].strip_prefix('\u{201D}')?;
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// The figures TMOP itself sent about a finding: how often it was seen, and those in its sentence. Not those
+/// in a name or in the data of a record, which any program can write.
+fn figures_of_finding(entry: &Value) -> Vec<Figure> {
+    let count = entry["count"].as_u64().map(|n| Figure::new(n, TIMES));
+    let own = entry["text"]["pc_text"].as_str().and_then(own_words);
+    count.into_iter().chain(own.iter().flat_map(|t| amounts(t)).flatten()).collect()
+}
+
+/// The figures TMOP itself sent about a candidate: its size, its age in days, and the age in the words of the
+/// reason, which are TMOP's when they have exactly this form. Not those in its name, its path or any other reason.
+fn figures_of_candidate(entry: &Value) -> Vec<Figure> {
+    let size = entry["size_bytes"].as_u64().map(|n| Figure::new(n, BYTES));
+    let days = entry["unchanged_days_at_scan"].as_u64().map(|n| Figure::new(n, DAYS));
+    let age = entry["reason_in_full"]["pc_text"].as_str().filter(|_| entry["category"] == "large_untouched").and_then(|r| r.strip_prefix("Not changed for ")).map(|r| r.split(';').next().unwrap_or(r));
+    let plain = |a: &&str| a.split_once(' ').is_some_and(|(n, unit)| n.bytes().all(|b| b.is_ascii_digit()) && unit.bytes().all(|b| b.is_ascii_lowercase()));
+    size.into_iter().chain(days).chain(age.filter(plain).into_iter().flat_map(amounts).flatten()).collect()
+}
+
+/// A text of the answer as it may be shown: one line, nothing hidden, not longer than [`MAX_TEXT`]. Every
+/// amount in it has to be one of the figures `sent`. They are looked for before the cut.
+fn text(v: Option<&Value>, sent: &[&[Figure]]) -> Result<String, NoText> {
     let raw = v.and_then(Value::as_str).ok_or(NoText::Missing)?;
-    if has_amount(raw) {
+    let known = |a: &Option<Figure>| a.as_ref().is_some_and(|f| sent.iter().any(|s| s.contains(f)));
+    if !amounts(raw).iter().all(known) {
         return Err(NoText::Amount);
     }
     let visible: String = raw.chars().map(|c| if c.is_whitespace() || c.is_control() { ' ' } else { c }).filter(|c| !hidden(*c)).collect();
@@ -225,15 +268,10 @@ fn text(v: Option<&Value>) -> Result<String, NoText> {
 pub fn explained(content: &str, sent: &[SentCandidate], cancel: &Cancel) -> Result<Explained, NoAnswer> {
     let o = object(content, &["summary", "items"], cancel)?;
     let mut out = Explained::default();
-    let mut keep = |v: Option<&Value>| match text(v) {
-        Ok(t) => Some(ModelWords(t)),
-        Err(NoText::Missing) => None,
-        Err(NoText::Amount) => {
-            out.texts_dropped += 1;
-            None
-        }
-    };
-    out.summary = keep(o.get("summary"));
+    // Says of nothing in particular what it says, so no figure can be checked.
+    let summary = text(o.get("summary"), &[]);
+    out.texts_dropped += usize::from(matches!(summary, Err(NoText::Amount)));
+    out.summary = summary.ok().map(ModelWords);
     let mut items: Vec<Option<ExplainedItem>> = vec![None; sent.len()];
     for v in list(&o, "items")? {
         let id = v.get("candidate_id").and_then(Value::as_str);
@@ -243,7 +281,9 @@ pub fn explained(content: &str, sent: &[SentCandidate], cancel: &Cancel) -> Resu
         };
         let (suggestion, set_back) = suggestion(v.get("suggest").and_then(Value::as_str), sent[at].may_remove);
         // With a suggestion that was set back the text argues for the one TMOP does not allow.
-        let explanation = if set_back { None } else { keep(v.get("explanation")) };
+        let explanation = if set_back { Err(NoText::Missing) } else { text(v.get("explanation"), &[&figures_of_candidate(&sent[at].entry)]) };
+        out.explanations_dropped += usize::from(matches!(explanation, Err(NoText::Amount)));
+        let explanation = explanation.ok().map(ModelWords);
         let new = ExplainedItem { index: sent[at].index, explanation, suggestion, set_back };
         items[at] = Some(match items[at].take() {
             None => new,
@@ -257,6 +297,7 @@ pub fn explained(content: &str, sent: &[SentCandidate], cancel: &Cancel) -> Resu
             }
         });
     }
+    out.texts_dropped += out.explanations_dropped;
     out.items = items.into_iter().flatten().collect();
     out.not_explained = sent.len() - out.items.len();
     Ok(out)
@@ -299,6 +340,8 @@ pub fn diagnosis(content: &str, sent: &[SentFinding], cancel: &Cancel) -> Result
     let based = |v: &Value| evidence(v.get("finding_ids"), sent).filter(|e| !e.is_empty());
     let all = list(&o, "statements")?;
     let without_evidence = all.iter().filter(|v| based(v).is_none()).count();
+    let figures: Vec<Vec<Figure>> = sent.iter().map(|s| figures_of_finding(&s.entry)).collect();
+    let with_other_figure = Cell::new(0);
     let (statements, statements_dropped) = kept(all, |v| {
         let evidence = based(v)?;
         let confidence = match v.get("confidence").and_then(Value::as_str) {
@@ -306,7 +349,10 @@ pub fn diagnosis(content: &str, sent: &[SentFinding], cancel: &Cancel) -> Result
             Some("medium") => Confidence::Medium,
             _ => Confidence::Low,
         };
-        Some(Statement { text: text(v.get("text")).ok()?, evidence, confidence })
+        let of_these: Vec<&[Figure]> = sent.iter().zip(&figures).filter(|(s, _)| evidence.contains(s)).map(|(_, f)| f.as_slice()).collect();
+        let text = text(v.get("text"), &of_these);
+        with_other_figure.set(with_other_figure.get() + usize::from(matches!(text, Err(NoText::Amount))));
+        Some(Statement { text: text.ok()?, evidence, confidence })
     });
     let (next_steps, steps_dropped) = kept(list(&o, "next_steps")?, |v| {
         // A step may come without the list of ids at all.
@@ -315,8 +361,9 @@ pub fn diagnosis(content: &str, sent: &[SentFinding], cancel: &Cancel) -> Result
             ids => evidence(ids, sent)?,
         };
         let basis = if evidence.is_empty() { Basis::GeneralAdvice } else { Basis::Findings(evidence) };
-        Some(NextStep { text: text(v.get("text")).ok()?, basis })
+        // What to do next is no reading: a figure in it ("wait 14 days") is the model's own.
+        Some(NextStep { text: text(v.get("text"), &[]).ok()?, basis })
     });
-    let (model_says_not_measured, others) = kept(list(&o, "not_measured")?, |v| text(Some(v)).ok().map(ModelWords));
-    Ok(Diagnosis { statements, next_steps, model_says_not_measured, statements_dropped, without_evidence, others_dropped: steps_dropped + others })
+    let (model_says_not_measured, others) = kept(list(&o, "not_measured")?, |v| text(Some(v), &[]).ok().map(ModelWords));
+    Ok(Diagnosis { statements, next_steps, model_says_not_measured, statements_dropped, without_evidence, with_other_figure: with_other_figure.get(), others_dropped: steps_dropped + others })
 }
