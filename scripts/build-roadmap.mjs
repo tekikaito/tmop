@@ -15,15 +15,11 @@ const REPO = 'tekikaito/tmop';
 // ---- the plans: change them here ----
 // issue, title, text; "now" also has a state, and a short text for the download page.
 const NOW = [
-  { issue: 342, title: 'Assistant in TMOP, experimental', state: 'in testing, next as 0.29.0',
-    text: 'Two questions you can ask a model of your choice: *Explain these candidates* on Disk Space and *Diagnose these findings* on Findings. It works with a model on your own computer, or with a provider you choose. It is off until you switch it on, and you see what is sent before it is sent.',
-    short: 'Ask a model of your choice to explain what TMOP found. Off until you switch it on.' },
-  { issue: 397, title: 'Names in other scripts', state: 'done, in the next release',
-    text: 'Chinese, Japanese, Korean, Thai and other names show as text instead of boxes. TMOP uses fonts your system already has; without such a font the boxes stay.',
-    short: 'Chinese, Japanese, Korean, Thai and other names as text instead of boxes, with fonts your system already has. Without such a font the boxes stay.' },
+  { issue: 398, title: 'TMOP in other languages', state: 'in preparation',
+    text: 'English and German first. After that one language at a time, starting with Simplified Chinese.',
+    short: 'English and German first, then one language at a time, starting with Simplified Chinese.' },
 ];
 const NEXT = [
-  { issue: 398, title: 'TMOP in other languages', text: 'English and German first. After that one language at a time, starting with Simplified Chinese.' },
   { issue: 395, title: 'The assistant can look things up', text: 'While it answers, the model may ask TMOP for more detail. It can only read; it changes nothing on your computer.' },
 ];
 const LATER = [

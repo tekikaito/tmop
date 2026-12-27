@@ -1,4 +1,5 @@
 [
+  {"tag":"v0.29.0","date":"2026-12-27","text":"TMOP 0.29.0 can ask a model of your choice to explain what it found on your computer, and shows names in Chinese, Japanese, Korean, Thai and other scripts as text instead of boxes. The assistant is experimental and off until you switch it on."},
   {"tag":"v0.28.1","date":"2026-12-27","text":"TMOP 0.28.1 fixes text and marks that were hard to read in the built-in themes, calms the heat map and the group row on the Processes page, and makes `list_findings` harder to flood."},
   {"tag":"v0.28.0","date":"2026-12-26","text":"TMOP 0.28.0 lets an AI assistant of your own read what TMOP knows about your computer, if you set that up. TMOP itself contains no model, talks to none, and nothing changes until you add it to your assistant yourself."},
   {"tag":"v0.27.0","date":"2026-12-26","text":"TMOP 0.27.0 tells you about problems your PC recorded, shows what you may be able to remove from your disk, and keeps a short history of readings on your computer. Nothing of this is sent anywhere."},
