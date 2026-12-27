@@ -808,6 +808,8 @@ of its file:
     sleep; forgotten after 7 days), or the CPU was never busy for 60 seconds without a break, which is
     not long enough to judge. A warning only when samples come without a reading for over 30 seconds.
   - The last 100 runs are kept.
+  - A sample whose time on the sampler's clock is not finite is ignored: it starts, extends and ends
+    nothing. A clock that went back ends the run. A run's length is so always finite and not negative.
 - Rule 96, drive health (`src/findings/drives/mod.rs`), from an NVMe drive's 512-byte health log:
   - Error: spare below the drive's own threshold, any critical warning bit, 100 % or more of the rated
     life used. Warning: more than 0 media errors over the drive's life, 90 % or more used.
