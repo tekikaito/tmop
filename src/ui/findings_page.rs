@@ -11,7 +11,7 @@ use super::pro_pages::{page_layout, toolbar};
 use super::theme::{self, with_alpha, Palette};
 use super::widgets::{self, Icon};
 use super::{App, FrameData};
-use crate::findings::{clean, counted, not_judged, Finding, Report, Severity, SourceState, SourceStatus};
+use crate::findings::{clean, counted, not_judged, Finding, Read, Report, Severity, SourceState, SourceStatus};
 use crate::pro::Loader;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense};
 
@@ -59,9 +59,9 @@ pub struct View<'a> {
 
 /// Takes a finished read in and says what the loader holds. The page and the Summary link get their
 /// view only here, so neither can show a loader it forgot to poll.
-pub fn polled(load: &mut Loader<Report>, now: i64) -> View<'_> {
+pub fn polled(load: &mut Loader<Read>, now: i64) -> View<'_> {
     load.poll();
-    View { report: load.ok(), loading: load.is_loading(), error: load.error(), available: AVAILABLE, now }
+    View { report: load.ok().map(|r| &r.report), loading: load.is_loading(), error: load.error(), available: AVAILABLE, now }
 }
 
 /// The findings link of the Summary hero: its text and its tooltip. Only [`polled_link`] makes one,
@@ -83,7 +83,7 @@ impl Link {
 }
 
 /// The Summary hero's link from the loader, polled.
-pub fn polled_link(load: &mut Loader<Report>, now: i64, offset: i64) -> Link {
+pub fn polled_link(load: &mut Loader<Read>, now: i64, offset: i64) -> Link {
     let v = polled(load, now);
     Link { text: summary_link(v), tooltip: link_tooltip(v, offset) }
 }
@@ -710,7 +710,7 @@ mod tests {
     #[test]
     fn the_view_and_the_link_poll_the_loader() {
         for link in [false, true] {
-            let mut l: Loader<Report> = Loader::default();
+            let mut l: Loader<Read> = Loader::default();
             l.start(|| Err("boom".into()));
             let mut done = false;
             for _ in 0..500 {

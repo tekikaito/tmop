@@ -508,7 +508,22 @@ fn take(reports: &mut [SourceReport], keep: impl Fn(&Observation) -> bool) -> Ve
 /// and never filtered by the range; of the recorded events only those in the range count (so a count
 /// and the first and last time are of the range too). Events dated after the clock belong to a range
 /// that reaches up to now; events after the end of any other range are counted.
-pub fn build(mut reports: Vec<SourceReport>, ask: &Ask, now: i64, g: &Gate) -> Findings {
+pub fn build(reports: Vec<SourceReport>, ask: &Ask, now: i64, g: &Gate) -> Findings {
+    build_listed(reports, ask, now, g).result
+}
+
+/// A result, and TMOP's own findings behind the lines of its two lists, in their order, with the state of each of its
+/// sources. They have what the privacy level leaves out: they are for TMOP's window (rule 211) and never for a client or
+/// a model.
+pub struct Listed {
+    pub result: Findings,
+    pub now: Vec<Finding>,
+    pub recorded: Vec<Finding>,
+    pub sources: Vec<SourceStatus>,
+}
+
+/// As [`build`], with the findings behind the result.
+pub fn build_listed(mut reports: Vec<SourceReport>, ask: &Ask, now: i64, g: &Gate) -> Listed {
     let r = &ask.range;
     let to_now = reaches_now(r, now);
     // A range up to now includes the second that is running.
@@ -527,12 +542,13 @@ pub fn build(mut reports: Vec<SourceReport>, ask: &Ask, now: i64, g: &Gate) -> F
         // have written come last, so they cannot push the others out. The sort is stable.
         picked.sort_by_key(|f| (Reverse(f.severity), f.forgeable));
         let lines = fit(picked.iter().take(ask.limit).map(|f| line(f, &known, now, g)).collect(), ask.limit, bytes);
-        (count(picked.len()), count(all.len() - picked.len()), lines)
+        let own: Vec<Finding> = picked.iter().take(lines.len()).map(|f| (*f).clone()).collect();
+        (count(picked.len()), count(all.len() - picked.len()), lines, own)
     };
     let read = |now_only: bool| report.sources.iter().any(|s| s.state == SourceState::Readable && is_now_only(s) == now_only);
     let figure = |lines: Vec<Line>, read: bool| if read || !lines.is_empty() { Figure::known(lines) } else { Figure::not_readable() };
 
-    let (now_total, now_below, lines) = list(&states.findings, LIST_BYTES / 2);
+    let (now_total, now_below, lines, own_now) = list(&states.findings, LIST_BYTES / 2);
     let shown = count(lines.len());
     let as_it_is_now = AsItIsNow {
         explanation: Text::fixed(NOW_EXPLAINED),
@@ -544,7 +560,7 @@ pub fn build(mut reports: Vec<SourceReport>, ask: &Ask, now: i64, g: &Gate) -> F
         below_min_severity: now_below,
         findings: figure(lines, read(true)),
     };
-    let (total, below, lines) = list(&report.findings, LIST_BYTES);
+    let (total, below, lines, own_recorded) = list(&report.findings, LIST_BYTES);
     let shown = count(lines.len());
     let found = Found {
         recorded: total + below,
@@ -553,7 +569,7 @@ pub fn build(mut reports: Vec<SourceReport>, ask: &Ask, now: i64, g: &Gate) -> F
         after_range: count(after.findings.len()),
         after_clock: count(report.findings.iter().filter(|f| f.last > now).count()),
     };
-    Findings {
+    let result = Findings {
         privacy: g.privacy,
         read_at_utc: Text::utc(now),
         from_utc: Text::utc(r.from),
@@ -569,5 +585,6 @@ pub fn build(mut reports: Vec<SourceReport>, ask: &Ask, now: i64, g: &Gate) -> F
         below_min_severity: below,
         after_range: found.after_range,
         findings: figure(lines, read(false)),
-    }
+    };
+    Listed { result, now: own_now, recorded: own_recorded, sources: report.sources }
 }

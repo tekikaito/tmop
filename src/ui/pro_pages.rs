@@ -75,7 +75,10 @@ pub struct ProState {
     pub inv: super::inventory_pages::InventoryState,
     pub cpu_details: Option<crate::pro::inventory::CpuDetails>,
     /// The Findings page's read (#336), shared with the Summary hero's link.
-    pub findings: Loader<crate::findings::Report>,
+    pub findings: Loader<crate::findings::Read>,
+    /// The finding an answer of the assistant led to (its rule and subject), and whether to scroll to it.
+    pub finding_marked: Option<(&'static str, String)>,
+    pub finding_scroll: bool,
 }
 
 /// (scan generation, folder, sort column, ascending) a sorted listing was built for.

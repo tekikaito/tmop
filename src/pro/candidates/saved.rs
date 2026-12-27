@@ -272,6 +272,11 @@ impl Saved {
         out
     }
 
+    /// Itself, when it is what the rules can give: the same check as when the file is read.
+    pub fn checked(self) -> Option<Saved> {
+        self.holds().then_some(self)
+    }
+
     /// Keeps the first (largest) `most` rows of each category and level.
     fn keep(&mut self, most: usize) {
         let mut kept = [[0usize; Level::ALL.len()]; GroupKind::ALL.len()];

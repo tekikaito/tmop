@@ -14,6 +14,7 @@
 //! - [`answer`]: what of an answer may be shown.
 //! - [`amount`]: whether a text holds a number with a unit.
 //! - [`keystore`]: where the key is kept, with rules 170 to 177 and 187.
+//! - [`ask`]: one question of a page, from what the page has to the checked answer.
 //! - [`connect`]: from the settings, the key store and the network to one request.
 //! - [`probe`]: the test, which finds out what a model can do.
 //! - [`net`]: the network, through WinHTTP or the program `curl`.
@@ -165,6 +166,7 @@
 pub mod address;
 pub mod amount;
 pub mod answer;
+pub mod ask;
 pub mod config;
 pub mod connect;
 pub mod data;
