@@ -280,11 +280,12 @@ fn sent_of_candidate(entry: &Value) -> Sent {
 }
 
 /// A text of the answer as it may be shown: one line, nothing hidden, not longer than [`MAX_TEXT`]. Every
-/// amount in it has to be one of `figures`, and every other number one of `numbers` (rule 130). They are looked for
+/// amount in it has to be one of `figures`, and every other number one of `numbers`, or `cited` before
+/// "problems" (rule 130). They are looked for
 /// before the cut.
-fn text(v: Option<&Value>, figures: &[&Sent], numbers: &[&Sent]) -> Result<String, NoText> {
+fn text(v: Option<&Value>, figures: &[&Sent], numbers: &[&Sent], cited: Option<usize>) -> Result<String, NoText> {
     let raw = v.and_then(Value::as_str).ok_or(NoText::Missing)?;
-    check(raw, figures, numbers).map_err(NoText::Unsent)?;
+    check(raw, figures, numbers, cited).map_err(NoText::Unsent)?;
     let visible: String = raw.chars().map(|c| if c.is_whitespace() || c.is_control() { ' ' } else { c }).filter(|c| !hidden(*c)).collect();
     let words = visible.split_whitespace().collect::<Vec<_>>().join(" ");
     if words.is_empty() {
@@ -328,7 +329,7 @@ pub fn explained(content: &str, sent: &[SentCandidate], cancel: &Cancel) -> Resu
         };
         let (suggestion, set_back) = suggestion(v.get("suggest").and_then(Value::as_str), sent[at].may_remove);
         // With a suggestion that was set back the text argues for the one TMOP does not allow.
-        let explanation = if set_back { Err(NoText::Missing) } else { text(v.get("explanation"), &[&numbers[at]], &[&numbers[at]]) };
+        let explanation = if set_back { Err(NoText::Missing) } else { text(v.get("explanation"), &[&numbers[at]], &[&numbers[at]], None) };
         let why = match explanation {
             Err(NoText::Unsent(why)) => Some(why),
             _ => None,
@@ -407,7 +408,7 @@ pub fn diagnosis(content: &str, sent: &[SentFinding], cancel: &Cancel) -> Result
             _ => Confidence::Low,
         };
         let of_these = of(&evidence);
-        let text = text(v.get("text"), &of_these, &of_these);
+        let text = text(v.get("text"), &of_these, &of_these, Some(evidence.len()));
         if let Err(NoText::Unsent(why)) = text {
             let mut n = with_other_number.get();
             n.add(why);
@@ -424,8 +425,8 @@ pub fn diagnosis(content: &str, sent: &[SentFinding], cancel: &Cancel) -> Result
         let numbers = if evidence.is_empty() { any.clone() } else { of(&evidence) };
         let basis = if evidence.is_empty() { Basis::GeneralAdvice } else { Basis::Findings(evidence) };
         // What to do next is no reading: a figure in it ("wait 14 days") is the model's own.
-        Some(NextStep { text: text(v.get("text"), &[], &numbers).ok()?, basis })
+        Some(NextStep { text: text(v.get("text"), &[], &numbers, None).ok()?, basis })
     });
-    let (model_says_not_measured, others) = kept(list(&o, "not_measured")?, |v| text(Some(v), &[], &any).ok().map(ModelWords));
+    let (model_says_not_measured, others) = kept(list(&o, "not_measured")?, |v| text(Some(v), &[], &any, None).ok().map(ModelWords));
     Ok(Diagnosis { statements, next_steps, model_says_not_measured, statements_dropped, without_evidence, with_other_number: with_other_number.get(), others_dropped: steps_dropped + others })
 }

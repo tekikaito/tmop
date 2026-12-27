@@ -1219,6 +1219,9 @@ rules are written out at the top of `src/assistant/mod.rs`.
     have any number that was sent for some finding. Not looked at: digits that are part of a word
     ("x64", "USB3", "f1", so also a wrong "KB5031234"), ordinals ("13th"), "32-bit" and "64-bit", the marks of a list ("1) ... 2) ..."), and numbers in
     words ("one", "two problems").
+  - *The one count a model may make*: a statement may say how many findings it names, as TMOP can check that. The number, in digits, has to stand
+    directly before "problem(s)", "issue(s)" or "finding(s)" and be the number of different findings named. Not "2 current
+    problems", "2 errors", "2 of 5 problems" or "2 problems a day", and not in an explanation, a next step or what was not measured.
   - *What TMOP sent* is read from the entry exactly as it was in the document (`SentFinding::entry`,
     `SentCandidate::entry`), so what was left out for size or privacy does not count. Figures of a finding are those of
     `text` outside curly quotes, "once" and "twice" too. TMOP writes every name in such quotes and none can
@@ -1232,7 +1235,8 @@ rules are written out at the top of `src/assistant/mod.rs`.
     "GB") and lengths of time are compared. Nothing is converted or rounded: "480 days" is not "16 months".
   - *What is checked is what is shown.* A text is read as it is, and once more with anything like an HTML tag taken for a
     space. Both have to pass, so "<about 40 GB>" is found and so is "40 <b>GB</b>". Characters written as numbers
-    ("&#x31;") are read as themselves.
+    ("&#x31;") are read as themselves. An escape that TMOP writes for a hidden character in a name ("\u{200B}", rule 85) is
+    read as that character, so its digits are no number. One of a visible character is left as text.
   - *In doubt it is not the same*: "14x", "14 ×", number words ("fourteen times"), a range ("3 up to 14 times"), a
     rate ("14 times a day"), a word that compares after it ("14 days longer", "14 times its size"), two parts ("1 h 20 min"), a sign or
     another number beside it. "N times" passes only before a few plain words ("and", "on", "with"), and not in a
@@ -1243,8 +1247,8 @@ rules are written out at the top of `src/assistant/mod.rs`.
     round. A sentence of TMOP with two figures can be mixed up too: of a drive with 4 % spare and a limit of 10 %, "10 % spare left"
     passes. A plain number can be any of the entry: "124 bad blocks" when 124 is a code in it.
   - *Known to be dropped though correct*: "one 3 times", "14 times the same error", "14 times in the last week", "over two
-    years", "2 TB" in the name of a drive, a name
-    with an invisible character written out ("\u{200B}" holds "200B"), and "2 problems" for two findings, as TMOP does not send how many a statement names.
+    years", "2 TB" in the name of a drive, "three times"
+    for "3 times", as a figure in words is not matched, and "2 current problems" for two findings.
   - Invisible characters, full-width digits, Markdown marks and punctuation between number and unit do not
     hide an amount. No amounts are times as the document writes them ("2025-12-25T18:00:00Z"), model names
     ("i7-13700K", "5600G", "T14s"), and a number of things ("used by 2 programs"). Known limits
@@ -1518,7 +1522,7 @@ so nothing of it is in the library or in TMOP. The tests send nothing: responses
   of them when there are at least three. No case has more than three key findings, so a statement about the key ones only is not
   broad unless there is nothing else. Recall is counted with and without the broad ones, and the bar uses the count without.
   Two of two are not broad, as one cause for two findings is what a diagnosis is for; so "two problems were recorded" still
-  counts in a case with two findings ("2 problems" does not, rule 130).
+  counts in a case with two findings (so does "2 problems", rule 130).
 - **Rule 183, the report says what it does not say.** Only a run of all cases to the end has a verdict. What was not
   measured is listed in every report.
 

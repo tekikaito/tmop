@@ -230,6 +230,26 @@ proptest! {
         prop_assert_eq!(d.statements.len() == 1, right, "{:?} {:?}", text, known);
     }
 
+    /// The count of problems passes only when it is the number of findings named, whatever is around it.
+    #[test]
+    fn a_count_of_problems_is_that_of_the_findings_named(
+        n in 0usize..12,
+        cited in prop::collection::vec(1usize..5, 1..6),
+        noun in prop::sample::select(vec!["problem", "problems", "issue", "issues", "finding", "findings", "Problems"]),
+        before in "([a-z]{1,8} ){0,3}",
+        after in "( [a-z]{1,8}){0,3}",
+    ) {
+        // Entries without any number.
+        let sent: Vec<SentFinding> = (1..5).map(|n| SentFinding { id: format!("f{n}"), now: false, index: n, entry: json!({"text": {"pc_text": "It failed"}}).into() }).collect();
+        let ids: Vec<String> = cited.iter().map(|n| format!("f{n}")).collect();
+        let count = cited.iter().collect::<std::collections::BTreeSet<_>>().len();
+        let keeps = |text: &str| answer::diagnosis(&json!({"statements": [{"text": text, "finding_ids": ids, "confidence": "low"}], "next_steps": [], "not_measured": []}).to_string(), &sent, &Cancel::new()).unwrap().statements.len() == 1;
+        let text = format!("{before}{n} {noun}{after}");
+        prop_assert!(n == count || !keeps(&text), "{:?} of {}", text, count);
+        let plain = format!("There are {n} {noun}.");
+        prop_assert_eq!(keeps(&plain), n == count, "{:?} of {}", plain, count);
+    }
+
     /// A sentence of TMOP itself may be repeated, and with another number it may not.
     #[test]
     fn a_repeated_count_is_kept_and_a_changed_one_is_not(count in 3u32..40, other in 0u32..5_000, before in "[a-z]{3,8}") {

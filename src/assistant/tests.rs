@@ -1366,6 +1366,29 @@ fn a_plain_number_has_to_be_one_that_was_sent() {
     assert_eq!((e.items[0].explanation.is_some(), e.items[1].explanation.is_some(), e.explanations_dropped, e.summary_not_shown), (true, false, Unsents { figure: 0, number: 1 }, false));
 }
 
+/// A statement may say how many findings it names. Nothing else may.
+#[test]
+fn a_statement_may_count_the_findings_it_names() {
+    let seen = ["a", "b", "c"].into_iter().zip(1..).flat_map(|(name, n)| (0..7).map(move |k| obs(&QUOTES, name, 1_766_683_800 - n * 10_000 - k))).collect();
+    let sent = request::diagnose(&findings_of(vec![], seen, Privacy::Names), &endpoint(OutputMode::Schema), &Limits::default()).unwrap().sent;
+    assert_eq!(sent.len(), 3);
+    let shown = |t: &str, ids: &[&str]| kept_of(&sent, &[(t, ids)]).0.len() == 1;
+    assert!(shown("There are 2 problems.", &["f1", "f2"]) && shown("There are 3 issues.", &["f1", "f2", "f3"]) && shown("1 finding.", &["f1"]));
+    // An id that is named twice is one finding.
+    assert!(!shown("There are 2 problems.", &["f1", "f1"]) && shown("There is 1 problem.", &["f1", "f1"]));
+    for t in ["There are 3 problems.", "There is 1 problem.", "There are 2 errors.", "There are 2 devices.", "There are 2 files.", "It failed 2 times.", "2 of 5 problems."] {
+        assert!(!shown(t, &["f1", "f2"]), "{t}");
+    }
+    let say = |t: &str| json!({"text": t, "finding_ids": ["f1", "f2"]});
+    let d = answer::diagnosis(&json!({"statements": [], "next_steps": [say("Look at the 2 problems."), say("Look.")], "not_measured": ["The cause of the 2 problems"]}).to_string(), &sent, &Cancel::new()).unwrap();
+    assert_eq!((d.next_steps.len(), d.model_says_not_measured.len(), d.others_dropped), (1, 0, 2));
+    // An explanation is about one candidate.
+    let c = cleanup_of(vec![(GroupKind::LargeUntouched, Candidate { newest: None, reason: String::new(), ..cand(&path("a.mkv"), 5 << 30, Level::CheckFirst) })], Privacy::Names);
+    let sent = request::explain(&c, &endpoint(OutputMode::Schema), &Limits::default()).unwrap().sent;
+    let e = answer::explained(&json!({"summary": "", "items": [{"candidate_id": "c1", "explanation": "It has 1 problem.", "suggest": "check"}]}).to_string(), &sent, &Cancel::new()).unwrap();
+    assert_eq!(e.explanations_dropped, Unsents { figure: 0, number: 1 }, "{:?}", sent[0].entry);
+}
+
 /// The size and the age are sent as the pages of TMOP write them, and may be repeated like that.
 #[test]
 fn the_words_for_size_and_age_are_those_of_the_pages() {

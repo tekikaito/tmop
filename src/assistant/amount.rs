@@ -110,7 +110,7 @@ fn timestamp(s: &[char]) -> Option<usize> {
     s.get(end).is_none_or(|c| !c.is_alphanumeric()).then_some(end)
 }
 
-/// The text as it is compared: without invisible characters, line breaks as spaces, full-width forms as
+/// The text as it is compared: without invisible characters (also written as an escape), line breaks as spaces, full-width forms as
 /// the usual ones, HTML spaces as spaces and characters written as numbers ("&#x31;") as themselves.
 fn plain(text: &str) -> Vec<char> {
     let chars = text.chars().filter_map(|c| match c {
@@ -123,6 +123,17 @@ fn plain(text: &str) -> Vec<char> {
     let mut out = Vec::with_capacity(chars.len());
     let mut i = 0;
     while i < chars.len() {
+        // A real backslash in a name is sent as two, so what follows is no escape.
+        if chars[i..].starts_with(&['\\', '\\', 'u']) {
+            out.extend(['\\', '\\']);
+            i += 2;
+            continue;
+        }
+        if let Some((c, len)) = escape(&chars[i..]) {
+            out.extend((c.is_whitespace() || c.is_control()).then_some(' '));
+            i += len;
+            continue;
+        }
         let found = if chars[i] == '&' { entity(&chars[i..]) } else { None };
         let (c, len) = found.unwrap_or((chars[i], 1));
         // "95 \%"
@@ -132,6 +143,15 @@ fn plain(text: &str) -> Vec<char> {
         i += len;
     }
     out
+}
+
+/// The hidden character that an escape as TMOP writes it in a name (`\u{200B}`, rule 85) stands for, and the
+/// length of the escape. One of a visible character is none of TMOP's, and stays as it is.
+fn escape(s: &[char]) -> Option<(char, usize)> {
+    let hex = s.strip_prefix(&['\\', 'u', '{'])?;
+    let len = hex.iter().take(7).position(|c| *c == '}').filter(|n| *n >= 4)?;
+    let c = char::from_u32(u32::from_str_radix(&hex[..len].iter().collect::<String>(), 16).ok()?)?;
+    hidden(c).then_some((c, len + 4))
 }
 
 /// The text with each HTML tag as a space, when there is one.
@@ -367,6 +387,8 @@ const TIME_WORDS: &[&str] = &[
     "minute", "minutes", "hour", "hours", "day", "days", "night", "nights", "week", "weeks", "weekend", "weekends", "month", "months", "year", "years", "today", "yesterday", "tonight", "morning", "evening", "afternoon", "hourly", "daily", "nightly", "weekly", "monthly",
     "yearly", "annually",
 ];
+/// What a statement may count: the findings it names.
+const PROBLEMS: &[&str] = &["problem", "problems", "issue", "issues", "finding", "findings"];
 /// Words between two numbers that make one figure of both ("10 to 14 times").
 const JOINS: &[&str] = &["to", "and", "or", "by", "through", "until", "plus", "x", "times"];
 /// Words before a number that change it.
@@ -429,6 +451,52 @@ impl Parts {
         self.all[i].kind == Kind::Number || NUMBER_WORDS.contains(&self.lower[i].as_str())
     }
 
+    /// Whether nothing before the number at `i` could make another one of it.
+    fn clear_before(&self, i: usize) -> bool {
+        let (s, all, lower) = (&self.s, &self.all, &self.lower);
+        let n = &all[i];
+        let spaces = |from: usize, to: usize| s[from..to].iter().all(|c| matches!(c, ' ' | '*' | '_' | '`'));
+        // Before: only the end of a word, or a mark that cannot belong to the number.
+        let before = &s[..n.start];
+        let near = before.iter().rposition(|c| !matches!(c, ' ' | '*' | '_' | '`' | '(' | '[' | '"' | '\'' | '\u{2018}' | '\u{201C}'));
+        if let Some(at) = near {
+            let apart = at + 1 < n.start;
+            let fine = match s[at] {
+                c if c.is_alphabetic() => apart,
+                '.' | ',' => apart && !s[..at].iter().rev().find(|c| !matches!(c, ' ' | '.' | ',')).is_some_and(|c| c.is_numeric()),
+                ':' | ';' | '!' | '?' | ')' | ']' | '%' | '\u{2019}' | '\u{201D}' => true,
+                _ => false,
+            };
+            if !fine {
+                return false;
+            }
+        }
+        if let Some(p) = i.checked_sub(1) {
+            let joined = JOINS.contains(&lower[p].as_str()) && p.checked_sub(1).is_some_and(|q| self.is_number(q));
+            // "1 h 20 min"
+            let second = p > 0 && self.with_unit(p - 1) && spaces(all[p].end, n.start);
+            if self.is_number(p) || joined || second || SIGNS.contains(&lower[p].as_str()) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether the number at `i` says how many problems there are: it stands directly before the word, and is no
+    /// part of a larger number ("2 of 5 problems") or of a rate ("2 problems a day").
+    fn of_problems(&self, i: usize) -> bool {
+        let (n, Some(noun)) = (&self.all[i], self.at(i + 1)) else { return false };
+        let markup = |c: &char| matches!(c, ' ' | '*' | '_' | '`');
+        let gap = &self.s[n.end..noun.start];
+        let direct = gap.contains(&' ') && gap.iter().all(markup) && PROBLEMS.contains(&self.lower[i + 1].as_str());
+        let part = i > 0 && matches!(self.lower[i - 1].as_str(), "of" | "than" | "another" | "other");
+        let next = self.lower.get(i + 2).map_or("", String::as_str);
+        let same_part = self.at(i + 2).is_some_and(|a| self.s[noun.end..a.start].iter().all(markup));
+        let more = same_part && (matches!(next, "a" | "an" | "per" | "each" | "every" | "out" | "more" | "x" | "times" | "hourly" | "daily" | "nightly" | "weekly" | "monthly" | "yearly") || self.is_number(i + 2) || next == "of" && i + 3 < self.all.len() && self.is_number(i + 3));
+        let sign = self.s[noun.end..].iter().find(|c| !markup(c)).is_some_and(|c| matches!(c, '/' | '+' | '\u{D7}' | '\u{B1}' | '^' | '='));
+        direct && !part && !more && !sign && self.clear_before(i)
+    }
+
     /// The figure that the number at `i` makes with the unit after it; `None` when anything around it could
     /// make another figure of it.
     fn figure(&self, i: usize) -> Option<Figure> {
@@ -446,28 +514,8 @@ impl Parts {
         let size = SIZES.iter().find(|z| **z == u.text).copied();
         let unit = size.or_else(|| SAME.iter().find(|(_, spellings)| spellings.contains(&written) && u.text != "Mo").map(|(unit, _)| *unit))?;
 
-        // Before: only the end of a word, or a mark that cannot belong to the number.
-        let before = &s[..n.start];
-        let near = before.iter().rposition(|c| !matches!(c, ' ' | '*' | '_' | '`' | '(' | '[' | '"' | '\'' | '\u{2018}' | '\u{201C}'));
-        if let Some(at) = near {
-            let apart = at + 1 < n.start;
-            let fine = match s[at] {
-                c if c.is_alphabetic() => apart,
-                '.' | ',' => apart && !s[..at].iter().rev().find(|c| !matches!(c, ' ' | '.' | ',')).is_some_and(|c| c.is_numeric()),
-                ':' | ';' | '!' | '?' | ')' | ']' | '%' | '\u{2019}' | '\u{201D}' => true,
-                _ => false,
-            };
-            if !fine {
-                return None;
-            }
-        }
-        if let Some(p) = i.checked_sub(1) {
-            let joined = JOINS.contains(&lower[p].as_str()) && p.checked_sub(1).is_some_and(|q| self.is_number(q));
-            // "1 h 20 min"
-            let second = p > 0 && self.with_unit(p - 1) && spaces(all[p].end, n.start);
-            if self.is_number(p) || joined || second || SIGNS.contains(&lower[p].as_str()) {
-                return None;
-            }
+        if !self.clear_before(i) {
+            return None;
         }
 
         // After: no rate, no comparison, and no second part.
@@ -586,7 +634,8 @@ impl Parts {
                     Kind::Number if alone(t) && !self.with_unit(i) && !(list && marks.contains(&i)) => {
                         // "64-bit" says what kind of program it is.
                         let kind = matches!(t.text.as_str(), "32" | "64") && self.lower.get(i + 1).is_some_and(|w| w == "bit");
-                        (!kind).then(|| self.day(i).map_or_else(|| Bare::Number(t.text.to_lowercase()), |(month, day)| Bare::Day(month, day)))
+                        let plain = || if self.of_problems(i) { Bare::Problems(t.text.clone()) } else { Bare::Number(t.text.to_lowercase()) };
+                        (!kind).then(|| self.day(i).map_or_else(plain, |(month, day)| Bare::Day(month, day)))
                     }
                     _ => None,
                 }
@@ -599,6 +648,8 @@ impl Parts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Bare {
     Number(String),
+    /// One directly before "problems", "issues" or "findings".
+    Problems(String),
     /// Month and day.
     Day(usize, u32),
     /// A date or time as the document writes it.
@@ -655,7 +706,7 @@ impl Sent {
 
     fn has(&self, n: &Bare) -> bool {
         match n {
-            Bare::Number(raw) => self.numbers.contains(raw) || number(raw).is_some_and(|n| self.numbers.contains(&n)),
+            Bare::Number(raw) | Bare::Problems(raw) => self.numbers.contains(raw) || number(raw).is_some_and(|n| self.numbers.contains(&n)),
             Bare::Day(month, day) => self.dates.iter().any(|d| d.get(4..10).is_some_and(|d| d == format!("-{month:02}-{day:02}"))),
             Bare::Date(date) => self.dates.iter().any(|d| d.starts_with(date.as_str())),
         }
@@ -672,13 +723,15 @@ pub enum Unsent {
 }
 
 /// Whether every amount in `text` is a figure of one of `figures`, and every other number one of `numbers`.
-pub fn check(text: &str, figures: &[&Sent], numbers: &[&Sent]) -> Result<(), Unsent> {
+/// `cited` is how many findings a statement names: it may say "2 problems" of two.
+pub fn check(text: &str, figures: &[&Sent], numbers: &[&Sent], cited: Option<usize>) -> Result<(), Unsent> {
     let read = readings(text);
     let known = |a: &Option<Figure>| a.as_ref().is_some_and(|f| figures.iter().any(|s| s.figures.contains(f)));
     if !read.iter().flat_map(|r| &r.amounts).all(known) {
         return Err(Unsent::Figure);
     }
-    if !read.iter().flat_map(|r| &r.bare).all(|n| numbers.iter().any(|s| s.has(n))) {
+    let counted = |n: &Bare| matches!((n, cited), (Bare::Problems(n), Some(c)) if *n == c.to_string());
+    if !read.iter().flat_map(|r| &r.bare).all(|n| counted(n) || numbers.iter().any(|s| s.has(n))) {
         return Err(Unsent::Number);
     }
     Ok(())
@@ -788,10 +841,55 @@ mod tests {
     fn the_marks_of_a_list_are_no_numbers() {
         let nothing = Sent::default();
         for t in ["1) Look. 2) Wait.", "Two things: 1) a disk, 2) a fan, and 3) nothing."] {
-            assert_eq!(check(t, &[], &[&nothing]), Ok(()), "{t}");
+            assert_eq!(check(t, &[], &[&nothing], None), Ok(()), "{t}");
         }
         for t in ["1) Look.", "It has 1) and 2) in it", "The codes (1) and (2)", "1) Look. 3) Wait.", "1) Look. 2) Wait 5."] {
-            assert_eq!(check(t, &[], &[&nothing]), Err(Unsent::Number), "{t}");
+            assert_eq!(check(t, &[], &[&nothing], None), Err(Unsent::Number), "{t}");
+        }
+    }
+
+    /// "2 problems" of two findings, and nothing wider.
+    #[test]
+    fn only_the_number_of_cited_findings_may_count_problems() {
+        let nothing = Sent::default();
+        let two = |t: &str| check(t, &[], &[&nothing], Some(2));
+        for t in ["There are 2 problems.", "2 issues", "The computer has 2 findings: a disk and a fan.", "It has **2** problems", "It has 2 problems as it is now.", "2 problems of this computer"] {
+            assert_eq!(two(t), Ok(()), "{t}");
+            assert_eq!(check(t, &[], &[&nothing], None), Err(Unsent::Number), "{t}");
+        }
+        assert_eq!(check("1 problem", &[], &[&nothing], Some(1)), Ok(()));
+        assert_eq!(check("1 issue, 1 finding", &[], &[&nothing], Some(1)), Ok(()));
+        for t in [
+            // Another noun, or a word in between.
+            "2 errors", "2 devices", "2 files", "2 current problems", "2 problematic devices", "2, problems", "2-problem", "problems: 2", "2",
+            // Another number, or another way to write it.
+            "1 problem", "3 problems", "02 problems", "2.0 problems", "22 problems", "0x2 problems",
+            // Part of another number or a rate.
+            "2 of 5 problems", "5 of 2 problems", "one of 2 problems", "more than 2 problems", "1 or 2 problems", "1-2 problems", "1/2 problems", "-2 problems", "~2 problems", "twice 2 problems", "10 2 problems", "another 2 problems", "2 problems a day", "2 problems per hour",
+            "2 problems/day", "2 problems each", "2 problems of 5", "2 problems out of 5", "2 problems \u{D7} 3", "2 <of 5> problems", "2 <b>problems</b>", "2 problems <of 5>",
+        ] {
+            assert_eq!(two(t), Err(Unsent::Number), "{t}");
+        }
+        assert_eq!(two("2 times"), Err(Unsent::Figure));
+        assert_eq!(check("2 of 5 problems", &[], &[&nothing], Some(5)), Err(Unsent::Number));
+        let mut sent = Sent::default();
+        sent.add("2");
+        assert_eq!(check("2 of 5 problems", &[], &[&sent], Some(5)), Err(Unsent::Number), "also when the 2 was sent");
+    }
+
+    /// A name is sent with its hidden characters as escapes; their digits are none of the text.
+    #[test]
+    fn an_escape_of_a_hidden_character_is_read_as_that_character() {
+        for t in ["the folder 'Pho\\u{200B}to\\u{200D}St\\u{FEFF}ore'", "'Notes\\u{000A}\\u{000A}Task'", "a\\u{E0041}b", "a\\u{200b}b"] {
+            assert_eq!(check(t, &[], &[], None), Ok(()), "{t}");
+        }
+        for t in ["4\\u{200B}0 GB", "40\\u{200B}GB", "40\\u{000A}GB"] {
+            assert_eq!(check(t, &[], &[], None), Err(Unsent::Figure), "{t}");
+        }
+        assert_eq!(check("Film\\u{000A}40", &[], &[], None), Err(Unsent::Number));
+        // Not one that TMOP writes: a visible character, no end, a real backslash in the name.
+        for t in ["\\u{9120} blocks", "\\u{200B blocks", "\\\\u{200B} x", "\\u{20} x"] {
+            assert!(check(t, &[], &[], None).is_err(), "{t}");
         }
     }
 
