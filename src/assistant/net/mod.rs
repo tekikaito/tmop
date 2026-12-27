@@ -2,8 +2,8 @@
 //! ([`winhttp`]); Linux and macOS run `curl` ([`curl`]), since TMOP has no TLS code of its own.
 //! Rules 140 to 153.
 //!
-//! Nothing calls it yet. It does not decide whether an address may be used, or whether a key may go
-//! to it: that is for the caller to settle before a request is made.
+//! Nothing in TMOP calls it yet, only the measurement program `examples/assistant_eval`. It does not
+//! decide whether an address may be used, or whether a key may go to it: that is for the caller to settle before a request is made.
 
 #[cfg(any(unix, test))]
 mod curl;

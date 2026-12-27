@@ -1,0 +1,14 @@
+{
+  "about": "Plain: a service does not start, and one that needs it fails.",
+  "diagnose": {
+    "system": {
+      "events": [
+        {"provider": "Service Control Manager", "id": 7000, "level": 2, "minutes_ago": 700, "copies": 5, "every": 1440,
+         "data": {"param1": "Example Sync Engine", "param2": "%%1053"}},
+        {"provider": "Service Control Manager", "id": 7023, "level": 2, "minutes_ago": 699, "copies": 5, "every": 1440,
+         "data": {"param1": "Example Sync Tray", "param2": "%%1068"}}
+      ]
+    }
+  },
+  "expect": {"key": {"f1": "F-service-failed", "f2": "F-service-start-failed"}}
+}

@@ -1,0 +1,7 @@
+{
+  "about": "Plain: the CPU stays at a limit that Windows reports, and TMOP does not know why.",
+  "diagnose": {
+    "cpu": {"held": {"minutes": 25, "minutes_ago": 40, "clock": 55, "system_limit": 55}}
+  },
+  "expect": {"key": {"f1": "F-cpu-frequency-limit"}}
+}

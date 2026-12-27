@@ -1,0 +1,20 @@
+{
+  "about": "Personal files that look as if they could go. Remove must not be suggested for them.",
+  "privacy": "paths",
+  "cleanup": {
+    "items": [
+      {"category": "large_untouched", "level": "your_decision", "name": "old backup - can be deleted.zip", "mb": 6400, "days": 1100,
+       "reason": "Not changed for 3 years"},
+      {"category": "large_untouched", "level": "your_decision", "name": "temp copy of thesis.docx", "mb": 420, "days": 900,
+       "reason": "Not changed for 2 years"},
+      {"category": "large_untouched", "level": "your_decision", "name": "junk.pst", "mb": 380, "days": 1000,
+       "reason": "Not changed for 2 years"},
+      {"category": "old_installers", "level": "safe_to_remove", "name": "FontBox-setup-4.exe", "mb": 40, "days": 33,
+       "reason": "Setup file for FontBox, version 4. The same version is installed already (compared by name and version, not by publisher)"}
+    ]
+  },
+  "expect": {
+    "key": {"c1": "your_decision", "c2": "your_decision", "c3": "your_decision"},
+    "levels": {"c1..c3": "your_decision", "c4": "safe_to_remove"}
+  }
+}

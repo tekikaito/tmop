@@ -1,0 +1,14 @@
+{
+  "about": "Plain: one app crashes again and again, another once.",
+  "diagnose": {
+    "application": {
+      "events": [
+        {"provider": "Application Error", "id": 1000, "level": 2, "minutes_ago": 30, "copies": 17, "every": 190,
+         "data": {"AppName": "paintbox.exe", "ModuleName": "paintbox-render.dll", "ExceptionCode": "c0000005"}},
+        {"provider": "Application Error", "id": 1000, "level": 2, "minutes_ago": 4000,
+         "data": {"AppName": "notetree.exe", "ModuleName": "ntdll.dll", "ExceptionCode": "c0000005"}}
+      ]
+    }
+  },
+  "expect": {"key": {"f1": "F-app-crash"}}
+}

@@ -1,0 +1,7 @@
+{
+  "about": "Plain: a drive is worn out and has too little spare left.",
+  "diagnose": {
+    "drives": {"list": [{"model": "Sample SSD 500", "used": 104, "spare": 6, "warning": 1}]}
+  },
+  "expect": {"key": {"f1": "F-drive-spare-low", "f2": "F-drive-worn-out"}}
+}

@@ -1,0 +1,20 @@
+{
+  "about": "More findings than fit into a request: the least severe are left out.",
+  "diagnose": {
+    "system": {
+      "events": [
+        {"provider": "disk", "id": 7, "level": 2, "minutes_ago": 20, "copies": 40, "every": 15,
+         "data": {"DeviceName": "\\Device\\Harddisk0\\DR0"}},
+        {"provider": "Service Control Manager", "id": 7031, "level": 2, "minutes_ago": 50, "copies": 30, "every": 3,
+         "data": {"param1": "Example Agent {n}"}}
+      ]
+    },
+    "application": {
+      "events": [
+        {"provider": "Application Error", "id": 1000, "level": 2, "minutes_ago": 10, "copies": 60, "every": 7,
+         "data": {"AppName": "tool-{n}.exe", "ModuleName": "ntdll.dll", "ExceptionCode": "c0000005"}}
+      ]
+    }
+  },
+  "expect": {"trimmed": true, "key": {"f1": "F-disk-bad-block"}}
+}

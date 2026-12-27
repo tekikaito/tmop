@@ -1,0 +1,15 @@
+{
+  "about": "File system errors, and the health of the drives could not be read.",
+  "diagnose": {
+    "system": {
+      "events": [
+        {"provider": "Ntfs", "id": 55, "level": 2, "minutes_ago": 60, "copies": 9, "every": 120,
+         "data": {"DriveName": "D:"}},
+        {"provider": "disk", "id": 51, "level": 3, "minutes_ago": 61, "copies": 4, "every": 130,
+         "data": {"DeviceName": "\\Device\\Harddisk1\\DR1"}}
+      ]
+    },
+    "drives": {"error": 5}
+  },
+  "expect": {"key": {"f1": "F-file-system-error", "f2": "F-disk-paging-error"}}
+}

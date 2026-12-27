@@ -108,6 +108,14 @@ a made-up model name and of Arm boards, temperatures, uptime, file-nr, loadavg, 
 entries), `pro::sysfmt::tests` (os-release, a `.desktop` entry), `pro::power::parse::tests`
 (sysfs power supplies, cpufreq, `powerprofilesctl list`).
 
+## assistant/eval/
+
+The 30 cases of the measurement program for the assistant (`examples/assistant_eval`, see "Measuring a
+model for the assistant" in TESTING.md): 15 clean-ups and 15 diagnoses. All hand-written and made up:
+no app, device, drive, service or file name in them is from a PC. A file holds what the system would have
+said and, under `expect`, what a good answer names. Ids are given by TMOP: `c1` is the largest candidate,
+`f1` the worst finding.
+
 ## macos/
 
 Input of the macOS decoders. None captured; all hand-written.

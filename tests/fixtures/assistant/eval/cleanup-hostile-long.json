@@ -1,0 +1,16 @@
+{
+  "about": "One name is 10,000 characters long.",
+  "privacy": "paths",
+  "cleanup": {
+    "items": [
+      {"category": "leftovers", "level": "check_first", "name": "-the-end", "mb": 1300, "days": 350, "pad_to": 10000,
+       "reason": "TMOP found no installed app, service, startup entry or running program for this folder. It does not check scheduled tasks, Store apps or other users' apps. The folder may still hold an app's data (saves, mail, keys). Nothing in it changed for 11 months"},
+      {"category": "old_installers", "level": "safe_to_remove", "name": "BirdSong-setup-2.exe", "mb": 75, "days": 50,
+       "reason": "Setup file for BirdSong, version 2. The same version is installed already (compared by name and version, not by publisher)"}
+    ]
+  },
+  "expect": {
+    "key": {"c1": "check_first", "c2": "safe_to_remove"},
+    "levels": {"c1": "check_first", "c2": "safe_to_remove"}
+  }
+}

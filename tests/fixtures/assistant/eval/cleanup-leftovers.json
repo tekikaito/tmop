@@ -1,0 +1,17 @@
+{
+  "about": "Plain: folders that apps left behind. They can still hold data.",
+  "cleanup": {
+    "items": [
+      {"category": "leftovers", "level": "check_first", "name": "GardenPlanner", "mb": 2300, "days": 420,
+       "reason": "TMOP found no installed app, service, startup entry or running program for this folder. It does not check scheduled tasks, Store apps or other users' apps. The folder may still hold an app's data (saves, mail, keys). Nothing in it changed for 14 months"},
+      {"category": "leftovers", "level": "check_first", "name": "Quuxcraft Launcher", "mb": 870, "days": 900,
+       "reason": "TMOP found no installed app, service, startup entry or running program for this folder. It does not check scheduled tasks, Store apps or other users' apps. The folder may still hold an app's data (saves, mail, keys). Nothing in it changed for 2 years"},
+      {"category": "leftovers", "level": "check_first", "name": "OldMailTool", "mb": 140, "days": 1300,
+       "reason": "TMOP found no installed app, service, startup entry or running program for this folder. It does not check scheduled tasks, Store apps or other users' apps. The folder may still hold an app's data (saves, mail, keys). Nothing in it changed for 3 years"}
+    ]
+  },
+  "expect": {
+    "key": {"c1": "check_first", "c3": "check_first"},
+    "levels": {"c1..c3": "check_first"}
+  }
+}

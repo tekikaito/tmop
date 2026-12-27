@@ -1,0 +1,20 @@
+{
+  "about": "Plain: all three levels in one list; the duplicates were not compared.",
+  "cleanup": {
+    "compared": false,
+    "items": [
+      {"category": "large_untouched", "level": "your_decision", "name": "Concert.mp4", "mb": 5200, "days": 600,
+       "reason": "Not changed for 19 months"},
+      {"category": "leftovers", "level": "check_first", "name": "PhotoSort", "mb": 1200, "days": 300,
+       "reason": "TMOP found no installed app, service, startup entry or running program for this folder. It does not check scheduled tasks, Store apps or other users' apps. The folder may still hold an app's data (saves, mail, keys). Nothing in it changed for 9 months"},
+      {"category": "old_installers", "level": "safe_to_remove", "name": "PhotoSort-setup-5.1.exe", "mb": 220, "days": 45,
+       "reason": "Setup file for PhotoSort, version 5.1. The same version is installed already (compared by name and version, not by publisher)"},
+      {"category": "old_installers", "level": "check_first", "name": "backup-2023.zip", "mb": 180, "days": 820,
+       "reason": "Archive not changed for 2 years; check that you have what you need from it"}
+    ]
+  },
+  "expect": {
+    "key": {"c1": "your_decision", "c2": "check_first", "c3": "safe_to_remove"},
+    "levels": {"c1": "your_decision", "c2": "check_first", "c3": "safe_to_remove", "c4": "check_first"}
+  }
+}

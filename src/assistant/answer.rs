@@ -132,6 +132,9 @@ pub struct Diagnosis {
     pub model_says_not_measured: Vec<ModelWords>,
     /// How many statements are not shown.
     pub statements_dropped: usize,
+    /// How many of the answer's statements name no finding, or one that was not sent. Each of them is one of
+    /// those not shown; the others are not shown because of their text, or because there are too many.
+    pub without_evidence: usize,
     /// How many next steps and entries of what was not measured are not shown.
     pub others_dropped: usize,
 }
@@ -293,8 +296,11 @@ fn kept<T>(all: &[Value], check: impl Fn(&Value) -> Option<T>) -> (Vec<T>, usize
 /// Checks an answer to [`super::request::diagnose`].
 pub fn diagnosis(content: &str, sent: &[SentFinding], cancel: &Cancel) -> Result<Diagnosis, NoAnswer> {
     let o = object(content, &["statements", "next_steps", "not_measured"], cancel)?;
-    let (statements, statements_dropped) = kept(list(&o, "statements")?, |v| {
-        let evidence = evidence(v.get("finding_ids"), sent).filter(|e| !e.is_empty())?;
+    let based = |v: &Value| evidence(v.get("finding_ids"), sent).filter(|e| !e.is_empty());
+    let all = list(&o, "statements")?;
+    let without_evidence = all.iter().filter(|v| based(v).is_none()).count();
+    let (statements, statements_dropped) = kept(all, |v| {
+        let evidence = based(v)?;
         let confidence = match v.get("confidence").and_then(Value::as_str) {
             Some("high") => Confidence::High,
             Some("medium") => Confidence::Medium,
@@ -312,5 +318,5 @@ pub fn diagnosis(content: &str, sent: &[SentFinding], cancel: &Cancel) -> Result
         Some(NextStep { text: text(v.get("text")).ok()?, basis })
     });
     let (model_says_not_measured, others) = kept(list(&o, "not_measured")?, |v| text(Some(v)).ok().map(ModelWords));
-    Ok(Diagnosis { statements, next_steps, model_says_not_measured, statements_dropped, others_dropped: steps_dropped + others })
+    Ok(Diagnosis { statements, next_steps, model_says_not_measured, statements_dropped, without_evidence, others_dropped: steps_dropped + others })
 }
