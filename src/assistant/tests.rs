@@ -6,7 +6,7 @@ use super::data::DataLine;
 use super::openai::OpenAiChat;
 use super::provider::*;
 use super::request::{self, Limits, NoRequest, Prepared, SentCandidate, SentFinding};
-use crate::findings::{drives, eventlog, Observation, Rule, Severity, SourceReport, SourceState};
+use crate::findings::{cpulimit, devices, drives, eventlog, Observation, Rule, Severity, SourceReport, SourceState};
 use crate::mcp::pctext::hidden;
 use crate::mcp::{schema, Cancel};
 use crate::pro::candidates::saved::tests::{cand, group, scan};
@@ -132,7 +132,7 @@ fn answer(content: Value, finish: &str) -> Vec<u8> {
 }
 
 fn parse(status: u16, body: &[u8]) -> Result<ChatResponse, ProviderError> {
-    OpenAiChat.parse_chat(&endpoint(OutputMode::Schema), status, body)
+    OpenAiChat.parse_chat(&endpoint(OutputMode::Schema), 1, status, body)
 }
 
 fn parse_message(message: Value, finish: &str) -> Result<ChatResponse, ProviderError> {
@@ -210,7 +210,7 @@ fn the_preview_is_what_is_sent() {
     let p = request::diagnose(&some_findings(), &cfg, &Limits::default()).unwrap();
     let out = OpenAiChat.chat_request(&cfg, &p.request);
     let net = ScriptedTransport::of(vec![Ok(Incoming::new(200, answer("hello".into(), "stop")))]);
-    let r = exchange(&OpenAiChat, &net, &cfg, &out, &Cancel::new()).unwrap();
+    let r = exchange(&OpenAiChat, &net, &cfg, 1, &out, &Cancel::new()).unwrap();
     assert_eq!(r, ChatResponse { content: "hello".into(), tool_calls: vec![], finish: Finish::Stop, usage: Usage { prompt: Some(100), completion: Some(20) }, thought: false, opaque: Opaque::default() });
     let sent = net.sent.lock().unwrap();
     assert_eq!(sent.len(), 1);
@@ -293,12 +293,12 @@ fn a_cancelled_request_gives_no_answer() {
     assert_eq!((out.method, out.url.as_str(), out.body.len()), ("GET", "http://localhost:11434/v1/models", 0));
     let cancel = Cancel::new();
     let net = ScriptedTransport { cancels: true, ..ScriptedTransport::of(vec![Ok(Incoming::new(200, answer("late".into(), "stop")))]) };
-    assert_eq!(exchange(&OpenAiChat, &net, &cfg, &out, &cancel), Err(Failure::Net(NetError::Cancelled)));
+    assert_eq!(exchange(&OpenAiChat, &net, &cfg, 1, &out, &cancel), Err(Failure::Net(NetError::Cancelled)));
     // Raised before: nothing is sent.
-    assert_eq!(exchange(&OpenAiChat, &net, &cfg, &out, &cancel), Err(Failure::Net(NetError::Cancelled)));
+    assert_eq!(exchange(&OpenAiChat, &net, &cfg, 1, &out, &cancel), Err(Failure::Net(NetError::Cancelled)));
     assert_eq!(net.sent.lock().unwrap().len(), 1);
     let net = ScriptedTransport::of(vec![Err(NetError::TimedOut)]);
-    assert_eq!(exchange(&OpenAiChat, &net, &cfg, &out, &Cancel::new()), Err(Failure::Net(NetError::TimedOut)));
+    assert_eq!(exchange(&OpenAiChat, &net, &cfg, 1, &out, &Cancel::new()), Err(Failure::Net(NetError::TimedOut)));
 }
 
 // --- responses (rules 122, 123) -----------------------------------------------------------------
@@ -367,6 +367,12 @@ fn thinking_is_never_the_answer() {
     assert_eq!(parse_message(json!({"content": "<think>only this"}), "length"), Err(ProviderError::CutOffEmpty { thought: true }));
     let r = parse_message(json!({"content": "\n<think>{\"a\":1}</think>\n\nyes"}), "stop").unwrap();
     assert_eq!((r.content.as_str(), r.thought), ("yes", true));
+    // A mark in a text of an answer that is one JSON object is part of the answer.
+    for whole in [r#"{"summary":"The event text holds </think> marks.","items":[]}"#, r#"{"summary":"It holds <think> marks.","items":[]}"#] {
+        let r = parse_message(json!({"content": format!(" {whole}\n")}), "stop").unwrap();
+        assert_eq!((r.content.as_str(), r.thought), (whole, false));
+        assert!(answer::explained(&r.content, &[], &Cancel::new()).unwrap().summary.is_some());
+    }
     let r = parse_message(json!({"content": "part of it", "reasoning": "hm"}), "length").unwrap();
     assert_eq!((r.content.as_str(), r.thought, r.finish), ("part of it", true, Finish::Length));
 }
@@ -384,11 +390,23 @@ fn a_broken_tool_call_does_not_take_the_others_with_it() {
         let c = call(bad);
         assert_eq!((c.id.as_str(), c.name.as_str(), c.raw.as_str(), c.arguments), ("call_1", "t", raw, Err(BadCall::Arguments)));
     }
-    for (bad, id) in [(json!(1), "tmop_call_1"), (json!({"id": "a"}), "a"), (json!({"id": "a", "function": {"arguments": "{}"}}), "a"), (json!({"id": 7, "function": {"name": ""}}), "tmop_call_1")] {
+    for (bad, id) in [(json!(1), "tmop_call_1_1"), (json!({"id": "a"}), "a"), (json!({"id": "a", "function": {"arguments": "{}"}}), "a"), (json!({"id": 7, "function": {"name": ""}}), "tmop_call_1_1")] {
         let r = one(bad.clone());
         assert_eq!((r.tool_calls[0].id.as_str(), &r.tool_calls[0].arguments, &r.tool_calls[1]), (id, &Err(BadCall::NoName), &good), "{bad}");
     }
-    assert_eq!(one(json!({"function": {"name": "t", "arguments": "{}"}})).tool_calls[0].id, "tmop_call_1");
+    assert_eq!(one(json!({"function": {"name": "t", "arguments": "{}"}})).tool_calls[0].id, "tmop_call_1_1");
+    // The next answer of the same chat gives another id, and one with several calls gives several.
+    let ids = |turn: u32| {
+        let two = json!({"choices": [{"message": {"tool_calls": [{"function": {"name": "a"}}, {"function": {"name": "b"}}]}}]});
+        OpenAiChat.parse_chat(&endpoint(OutputMode::Schema), turn, 200, two.to_string().as_bytes()).unwrap().tool_calls.into_iter().map(|c| c.id).collect::<Vec<_>>()
+    };
+    assert_eq!([ids(1), ids(2)].concat(), ["tmop_call_1_1", "tmop_call_1_2", "tmop_call_2_1", "tmop_call_2_2"]);
+    let net = ScriptedTransport::of(vec![Ok(Incoming::new(200, json!({"choices": [{"message": {"tool_calls": [{"function": {"name": "a"}}]}}]}).to_string().into_bytes()))]);
+    let cfg = endpoint(OutputMode::Schema);
+    assert_eq!(exchange(&OpenAiChat, &net, &cfg, 7, &OpenAiChat.models_request(&cfg), &Cancel::new()).unwrap().tool_calls[0].id, "tmop_call_7_1");
+    // What a server echoed in the arguments is not printed.
+    let echoed = one(json!({"id": KEY, "function": {"name": KEY, "arguments": format!("{{\"a\":\"{KEY}\"}}")}}));
+    assert!(!format!("{echoed:?} {:?}", Message::Assistant { content: None, tool_calls: echoed.tool_calls.clone(), opaque: Opaque::default() }).contains(&KEY[..8]), "{echoed:?}");
     // Sent back, what could not be read is something every server can read.
     let r = one(json!({"id": "a", "function": {"arguments": "{oops"}}));
     let m = sent_back(Message::Assistant { content: None, tool_calls: r.tool_calls, opaque: r.opaque });
@@ -408,6 +426,11 @@ fn what_only_the_provider_understands_goes_back_as_it_came() {
     let m = sent_back(Message::Assistant { content: Some(r.content), tool_calls: r.tool_calls, opaque: r.opaque });
     assert_eq!(m, json!({"reasoning_content": "secret thought", "role": "assistant", "content": "x", "tool_calls": [{"extra_content": {"sign": "abc"}, "id": "a", "type": "function", "function": {"name": "t", "arguments": "{}"}}]}));
     assert!(parse_message(json!({"content": "x"}), "stop").unwrap().opaque.is_empty());
+    // The form of a list, with a signature in it.
+    let details = json!([{"type": "reasoning.encrypted", "data": "c2lnbg=="}]);
+    let r = parse_message(json!({"content": "x", "reasoning_details": details}), "stop").unwrap();
+    assert!(r.thought);
+    assert_eq!(sent_back(Message::Assistant { content: Some(r.content), tool_calls: vec![], opaque: r.opaque })["reasoning_details"], details);
 }
 
 /// Forms of an error that no documentation names, but that are tolerated.
@@ -440,7 +463,7 @@ fn a_server_that_is_busy_says_for_how_long() {
     }
     let cfg = endpoint(OutputMode::Schema);
     let net = ScriptedTransport::of(vec![Ok(Incoming { retry_after: Some(20), ..Incoming::new(429, vec![]) })]);
-    let e = exchange(&OpenAiChat, &net, &cfg, &OpenAiChat.models_request(&cfg), &Cancel::new()).unwrap_err();
+    let e = exchange(&OpenAiChat, &net, &cfg, 1, &OpenAiChat.models_request(&cfg), &Cancel::new()).unwrap_err();
     assert_eq!(e, Failure::Provider { error: ProviderError::Status { status: 429, message: None }, retry_after: Some(20) });
 }
 
@@ -474,9 +497,15 @@ fn the_key_in_another_spelling_hides_the_whole_text() {
     }
     // The word a local server ignores as a key does not change an answer.
     let local = Endpoint::new("http://localhost/v1", "m", Some(Secret::new("lm-studio")), Capabilities::default()).unwrap();
-    let r = OpenAiChat.parse_chat(&local, 200, &answer("LM-Studio and lm-studio".into(), "stop")).unwrap();
+    let r = OpenAiChat.parse_chat(&local, 1, 200, &answer("LM-Studio and lm-studio".into(), "stop")).unwrap();
     assert_eq!(r.content, "LM-Studio and lm-studio");
     assert_eq!(local.scrub("bad lm-studio key"), "bad (hidden) key");
+    // From 16 characters on it is a real key.
+    let said = |key: &str| {
+        let cfg = Endpoint::new("http://localhost/v1", "m", Some(Secret::new(key)), Capabilities::default()).unwrap();
+        OpenAiChat.parse_chat(&cfg, 1, 200, &answer(format!("it is {key}.").into(), "stop")).unwrap().content
+    };
+    assert_eq!((said("abcdefghij12345"), said("abcdefghij123456")), ("it is abcdefghij12345.".into(), "it is (hidden).".into()));
 }
 
 #[test]
@@ -516,7 +545,7 @@ fn a_changed_text_needs_a_new_version() {
     all.update(request::explain_schema().to_string());
     all.update(request::diagnose_schema().to_string());
     let hash: String = all.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
-    assert_eq!((request::PROMPT_VERSION, hash.as_str()), (2, "353c795a870f5983"), "a changed prompt needs a new PROMPT_VERSION, then the new hash here");
+    assert_eq!((request::PROMPT_VERSION, hash.as_str()), (3, "d2b4ca79a84a33e5"), "a changed prompt needs a new PROMPT_VERSION, then the new hash here");
 }
 
 #[test]
@@ -527,7 +556,7 @@ fn the_request_for_candidates() {
     assert_eq!(p.sent.iter().map(|s| (s.id.as_str(), s.index, s.may_remove)).collect::<Vec<_>>(), [("c1", 0, true), ("c2", 1, false), ("c3", 2, false), ("c4", 3, false)]);
     assert!(!p.trimmed.any());
     let doc = document(&p);
-    assert_eq!((&doc["task"], &doc["version"], &doc["privacy"], &doc["entries_left_out_for_size"]), (&json!("explain_cleanup"), &json!(2), &json!("paths"), &json!(0)));
+    assert_eq!((&doc["task"], &doc["version"], &doc["privacy"], &doc["entries_left_out_for_size"]), (&json!("explain_cleanup"), &json!(3), &json!("paths"), &json!(0)));
     assert_eq!((&doc["scan_finished_utc"], &doc["scan_age_minutes"], &doc["candidates_of_the_scan"]), (&json!("2025-12-25T00:00:00Z"), &json!(720), &json!(4)));
     assert_eq!((&doc["folders_not_read"], &doc["complete"], &doc["left_out_gone"], &doc["cut"]), (&json!(3), &json!(false), &json!(0), &json!(false)));
     let c = &doc["candidates"][0];
@@ -561,6 +590,10 @@ fn a_list_that_was_cut_or_is_not_whole_says_so() {
     assert_eq!(made(0, true, gone, 3), [json!(10), json!(1), json!(0), json!(true), json!(true), json!(0)]);
     assert_eq!(made(2, true, |_| Look::There, 50)[2..4], [json!(2), json!(false)]);
     assert_eq!(made(0, false, |_| Look::There, 50)[3], json!(false), "duplicates were not compared");
+    // Everything was read and compared, but one category says that it left something out.
+    groups[1].note = "Not compared: cloud files (12)".into();
+    let c = cleanup::build(&LastScan::Scan(Saved::new(&Scan { folders_not_read: 0, ..scan(1) }, &groups, None)), &cleanup::Ask { levels: Level::ALL.to_vec(), limit: 50 }, NOW, &Gate { privacy: Privacy::Paths, id: &id() }, |_| disk(|_| Look::There), &Cancel::new()).unwrap();
+    assert_eq!(document(&request::explain(&c, &endpoint(OutputMode::Schema), &Limits::default()).unwrap())["complete"], json!(false));
 }
 
 /// The Event Log could not be read, a drive has a finding.
@@ -592,6 +625,84 @@ fn a_list_that_was_not_read_is_not_zero() {
     let d = doc(&build(vec![readable(drives::SOURCE, vec![obs(&STATE, "Drive A", NOW)], 0), part]));
     let said = d["conclusion"].as_str().unwrap();
     assert!(said.starts_with("1 of 2 sources could be read only in part.") && !said.contains("0 problems"), "{said}");
+}
+
+/// One source of a list was read, another was not: as in the running app, where the CPU's clock is watched
+/// and the Event Log can be closed to the account.
+#[test]
+fn one_source_that_was_read_does_not_speak_for_the_others() {
+    let ask = findings::Ask::from_args(&Map::new(), NOW).unwrap();
+    let without = |s| SourceReport::without(s, SourceState::NotReadable("access denied".into()), 7);
+    let log = eventlog::Channel::System.source();
+    let drive = |rule| readable(drives::SOURCE, vec![obs(rule, "Drive A", NOW)], 0);
+    let made = |reports, ask: &findings::Ask| {
+        let f = findings::build(reports, ask, NOW, &Gate { privacy: Privacy::Names, id: &id() });
+        document(&request::diagnose(&f, &endpoint(OutputMode::Schema), &Limits::default()).unwrap())
+    };
+    let recorded = |reports| {
+        let d = made(reports, &ask);
+        (d["recorded_total"].clone(), d["recorded_complete"].clone(), d["recorded"].as_array().unwrap().len())
+    };
+    let cpu = |o| readable(cpulimit::SOURCE, o, 7);
+    let slow = || vec![obs(&BAD, "The CPU", NOW - 5)];
+    // The log could not be read, the CPU's clock could, and it was fine.
+    assert_eq!(recorded(vec![drive(&STATE), without(log), cpu(vec![])]), (json!("not readable"), json!(false), 0));
+    assert_eq!(recorded(vec![drive(&STATE), without(log), cpu(slow())]), (json!("not readable"), json!(false), 1));
+    // Read, but not to the end, or not back to the start of the range.
+    assert_eq!(recorded(vec![drive(&STATE), SourceReport { capped: true, ..readable(log, vec![], 7) }, cpu(vec![])]), (json!(0), json!(false), 0));
+    assert_eq!(recorded(vec![drive(&STATE), readable(log, vec![], 1), cpu(vec![])]), (json!(0), json!(false), 0));
+    // Everything was read, and nothing was found.
+    assert_eq!(recorded(vec![drive(&STATE), readable(log, vec![], 7), cpu(vec![])]), (json!(0), json!(true), 0));
+
+    // The same for the list of now: the devices were read, the drives were not.
+    let now = |reports, ask: &findings::Ask| {
+        let d = made(reports, ask);
+        (d["as_it_is_now_total"].clone(), d["as_it_is_now_complete"].clone(), d["as_it_is_now"].as_array().unwrap().len(), d["recorded_complete"].clone())
+    };
+    let found = || readable(log, slow(), 7);
+    assert_eq!(now(vec![readable(devices::SOURCE, vec![], 0), without(drives::SOURCE), found()], &ask), (json!("not readable"), json!(false), 0, json!(true)));
+    let part = SourceReport { stopped: Some("access denied".into()), ..readable(drives::SOURCE, vec![], 0) };
+    assert_eq!(now(vec![readable(devices::SOURCE, vec![], 0), part, found()], &ask), (json!(0), json!(false), 0, json!(true)));
+    assert_eq!(now(vec![readable(devices::SOURCE, vec![], 0), readable(drives::SOURCE, vec![], 0), found()], &ask), (json!(0), json!(true), 0, json!(true)));
+    // A range in the past does not make the list of now less complete.
+    let past = findings::Ask::from_args(json!({"from": "2025-12-24T00:00:00Z", "to": "2025-12-25T00:00:00Z"}).as_object().unwrap(), NOW).unwrap();
+    assert_eq!(now(vec![drive(&STATE), readable(log, vec![], 7)], &past), (json!(1), json!(true), 1, json!(true)));
+    // What was found and left out is not "nothing".
+    let severe = findings::Ask { min_severity: Severity::Error, ..ask };
+    assert_eq!(now(vec![drive(&MILD), found()], &severe), (json!(0), json!(false), 0, json!(true)));
+    let d = made(vec![drive(&STATE), readable(log, vec![obs(&NOTE, "Thing", NOW - 5)], 7)], &severe);
+    assert_eq!((&d["recorded_total"], &d["recorded_complete"], &d["as_it_is_now_complete"]), (&json!(0), &json!(false), &json!(true)));
+}
+
+/// The sentence about the whole names every reason for which something can be missing, in one and in many.
+#[test]
+fn the_conclusion_says_what_is_missing() {
+    let log = eventlog::Channel::System.source();
+    let without = |s| SourceReport::without(s, SourceState::NotReadable("access denied".into()), 7);
+    let said = |reports, args: Value| {
+        let ask = findings::Ask::from_args(args.as_object().unwrap(), NOW).unwrap();
+        let f = findings::build(reports, &ask, NOW, &Gate { privacy: Privacy::Names, id: &id() });
+        document(&request::diagnose(&f, &endpoint(OutputMode::Schema), &Limits::default()).unwrap())["conclusion"].as_str().unwrap().to_string()
+    };
+    let drive = || readable(drives::SOURCE, vec![obs(&STATE, "Drive A", NOW)], 0);
+    let one = said(vec![drive(), readable(log, vec![], 1), without(devices::SOURCE)], json!({}));
+    assert!(one.contains("1 of 3 sources could not be read, so it is not known what it would show.") && one.contains("1 of 3 sources does not cover the whole time range."), "{one}");
+    let two = said(vec![drive(), readable(log, vec![], 1), readable(cpulimit::SOURCE, vec![], 1)], json!({}));
+    assert!(two.contains("2 of 3 sources do not cover the whole time range."), "{two}");
+
+    // A range in the past, with records after its end: those are not in it.
+    let range = json!({"from": "2025-12-24T00:00:00Z", "to": "2025-12-25T00:00:00Z"});
+    let later = |n: usize| readable(log, (0..n).map(|i| obs(&BAD, &format!("Disk {i}"), NOW - 5)).collect(), 7);
+    let one = said(vec![drive(), later(1)], range.clone());
+    assert!(one.contains("1 finding dated after the end of the time range is not listed."), "{one}");
+    let two = said(vec![drive(), later(2)], range);
+    assert!(two.contains("2 findings dated after the end of the time range are not listed."), "{two}");
+
+    let low = |n: usize| SourceReport { capped: true, ..readable(log, (0..n).map(|i| obs(&NOTE, &format!("Thing {i}"), NOW - 5)).collect(), 7) };
+    let one = said(vec![drive(), low(1)], json!({"min_severity": "error"}));
+    assert!(one.contains("1 finding of a low severity is not listed."), "{one}");
+    let two = said(vec![drive(), low(2)], json!({"min_severity": "error"}));
+    assert!(two.contains("2 findings of a low severity are not listed."), "{two}");
 }
 
 #[test]
@@ -1031,7 +1142,7 @@ fn the_whole_way() {
     let p = request::explain(&some_cleanup(), &cfg, &Limits::default()).unwrap();
     let said = r#"<think>c3 could go</think>Sure! {"summary":"An old setup file.","items":[{"candidate_id":"c1","explanation":"The app is installed.","suggest":"remove"}]}"#;
     let net = ScriptedTransport::of(vec![Ok(Incoming::new(200, answer(said.into(), "stop")))]);
-    let r = exchange(&OpenAiChat, &net, &cfg, &OpenAiChat.chat_request(&cfg, &p.request), &Cancel::new()).unwrap();
+    let r = exchange(&OpenAiChat, &net, &cfg, 1, &OpenAiChat.chat_request(&cfg, &p.request), &Cancel::new()).unwrap();
     let e = answer::explained(&r.content, &p.sent, &Cancel::new()).unwrap();
     assert_eq!((e.items.len(), e.items[0].suggestion, e.not_explained), (1, Suggestion::Remove, 3));
 }

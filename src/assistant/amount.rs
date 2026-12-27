@@ -8,18 +8,22 @@
 //!
 //! Known limits, not found: other words between the number and its unit ("40 more GB"), an amount
 //! without a number ("several days"), counts ("1,000 errors", "92 of 100"), letters of another script
-//! that look like a unit, and units in words of another language than English.
+//! that look like a unit, units in words of another language than English, some marks between the two
+//! ("40 {GB}", "40 \GB"), a single letter after a space other than `B`, `C`, `W`, `V`, `s`, `h` ("2 A", "3 T",
+//! "40 G"), "4K" and "8K", and a reading followed by an unknown word that ends like a plural ("load at 92 spikes").
 //!
 //! No amounts: a stop code ("0x7B"), a drive letter ("Disk 0 (C:)", "Disk 0 (C)"), an update
-//! ("KB5034441"), "64-bit", and the ordinal in "Disk 1 second partition".
+//! ("KB5034441"), "64-bit", the ordinal in "Disk 1 second partition", a time as the document writes it
+//! ("2025-12-25T18:00:00Z"), the letter of a model name ("i7-13700K", "5600G", "I225-V", "T14s"), and a
+//! number of things after a measured quantity ("health: 2 warnings").
 
 use crate::mcp::pctext::hidden;
 
 /// Words that are a unit in any letter case, besides those that end in "byte" or "bytes".
 const WORDS: &[&str] = &[
     "kb", "mb", "gb", "tb", "pb", "kib", "mib", "gib", "tib", "pib", "kbs", "mbs", "gbs", "tbs", "gig", "gigs", "meg", "megs", "octets", "tbw", "pbw", "dwpd", "bit", "bits", "kbit", "mbit", "gbit", "tbit", "kbits", "mbits", "gbits", "kbps",
-    "mbps", "gbps", "percent", "pct", "percentage", "per", "degree", "degrees", "celsius", "fahrenheit", "kelvin", "hz", "khz", "mhz", "ghz", "hertz", "megahertz", "gigahertz", "watt", "watts", "kw", "mw", "kwh", "wh", "volt", "volts",
-    "mv", "amps", "rpm", "fps", "iops", "ns", "ms", "\u{b5}s", "\u{3bc}s", "nanoseconds", "microseconds", "millisecond", "milliseconds", "sec", "secs", "second", "seconds", "min", "mins", "minute", "minutes", "hr", "hrs", "hour", "hours",
+    "mbps", "gbps", "percent", "pct", "percentage", "per", "degree", "degrees", "deg", "degs", "celsius", "fahrenheit", "kelvin", "hz", "khz", "mhz", "ghz", "hertz", "megahertz", "gigahertz", "watt", "watts", "kw", "mw", "kwh", "wh", "volt", "volts",
+    "mv", "amp", "amps", "mah", "ah", "mwh", "mt", "gt", "rpm", "fps", "iops", "ns", "ms", "\u{b5}s", "\u{3bc}s", "nanoseconds", "microseconds", "millisecond", "milliseconds", "sec", "secs", "second", "seconds", "min", "mins", "minute", "minutes", "hr", "hrs", "hour", "hours",
     "day", "days", "week", "weeks", "month", "months", "yr", "yrs", "year", "years", "times",
 ];
 /// Units that also count when they stand before the number with only a space between ("GB 40").
@@ -36,9 +40,29 @@ const NUMBER_WORDS: &[&str] = &[
 const ARTICLES: &[&str] = &["a", "an", "of"];
 
 /// What is measured: a number right after one is a reading.
-const QUANTITIES: &[&str] = &["temperature", "temperatures", "temp", "usage", "utilization", "utilisation", "load", "health", "wear", "free", "used"];
+const QUANTITIES: &[&str] = &["temperature", "temperatures", "temp", "usage", "utilization", "utilisation", "load", "health", "wear", "free", "used", "voltage", "speed"];
+/// What is measured too, but often only named ("CPU 0"): a number is a reading only after a link or a colon.
+const THINGS: &[&str] = &["cpu", "gpu", "ram", "memory"];
 /// Words that may stand between a quantity and its number.
-const LINKS: &[&str] = &["of", "is", "was", "are", "were", "at", "to", "by", "reached", "reaches", "hit", "about", "around", "over", "above", "below", "under", "nearly", "almost", "only", "up", "now"];
+const LINKS: &[&str] = &["of", "is", "was", "are", "were", "at", "to", "by", "reached", "reaches", "hit", "about", "around", "over", "above", "below", "under", "nearly", "almost", "only", "up", "now", "level"];
+/// Number words that are more often no reading ("used one of them").
+const VAGUE: &[&str] = &["one", "half", "quarter"];
+
+/// Words after a number that do not name things that are counted, though most end like a plural.
+const NO_THINGS: &[&str] = &["is", "was", "has", "does", "as", "this", "its", "it's", "less", "plus", "minus", "versus", "vs", "across", "always", "besides", "perhaps", "sometimes", "whereas", "points", "units", "marks", "revolutions", "turns",
+    // Verbs: "a load of 92 exceeds".
+    "exceeds", "means", "indicates", "suggests", "shows", "needs", "seems", "looks", "causes", "makes", "says", "remains", "stays", "sounds", "requires", "explains", "affects", "leads", "slows", "hints", "reaches", "reflects", "signals", "confirms",
+    "proves", "keeps", "leaves", "matters", "goes", "rises", "drops", "falls", "becomes", "gets", "comes", "appears", "puts", "tells", "wears", "hits", "exists", "happens", "lies", "sits", "gives",
+];
+/// Words after which no counted thing comes any more.
+const FUNCTION: &[&str] = &[
+    "is", "was", "are", "were", "and", "or", "but", "at", "in", "on", "of", "to", "for", "from", "by", "with", "without", "under", "over", "during", "after", "before", "since", "because", "if", "when", "while", "which", "that", "than", "then", "so",
+    "as", "the", "a", "an", "this", "it", "its", "has", "had", "may", "can", "could", "should", "will", "would", "now", "today", "not", "also", "still", "already", "always", "right", "max", "maximum", "minimum", "average", "peak", "across", "versus",
+];
+/// What may stand between a number and the things it counts ("2 of the drives", "2 or 3 drives").
+const COUNTING: &[&str] = &["of", "the", "your", "its", "these", "those", "or", "to"];
+/// Words after "5G" that make it a kind of network.
+const NETWORK: &[&str] = &["modem", "modems", "network", "networks", "networking", "adapter", "adapters", "router", "routers", "connection", "connections", "connectivity", "signal", "antenna", "mobile", "cellular", "band", "wifi", "wi", "wlan", "hotspot", "phone", "card"];
 
 /// Words before a number that names a thing ("Disk 1").
 const LABELS: &[&str] = &["disk", "drive", "partition", "volume"];
@@ -59,6 +83,31 @@ struct Token {
     text: String,
     start: usize,
     end: usize,
+}
+
+/// The length of a time as the document writes it that `s` begins with: "2025-12-25", also with a time of
+/// day ("T18:00:00.5Z", "T18:00+01:00"), and the short form ("20251225T180000Z").
+fn timestamp(s: &[char]) -> Option<usize> {
+    let like = |from: usize, form: &str| s.len() >= from + form.len() && form.chars().zip(&s[from..]).all(|(f, c)| if f == '0' { c.is_ascii_digit() } else { f == *c });
+    let mut end = if like(0, "0000-00-00T00:00") {
+        16
+    } else if like(0, "0000-00-00") {
+        10
+    } else if like(0, "00000000T0000") {
+        13
+    } else {
+        return None;
+    };
+    if end > 10 {
+        for form in [":00", "00"] {
+            end += if like(end, form) { form.len() } else { 0 };
+        }
+        if like(end, ".0") {
+            end = s[end + 1..].iter().position(|c| !c.is_ascii_digit()).map_or(s.len(), |n| end + 1 + n);
+        }
+        end += ["Z", "+00:00", "-00:00", "+0000", "-0000"].iter().find(|z| like(end, z)).map_or(0, |z| z.len());
+    }
+    s.get(end).is_none_or(|c| !c.is_alphanumeric()).then_some(end)
 }
 
 /// The text as it is compared: without invisible characters, line breaks as spaces, full-width forms as
@@ -120,6 +169,9 @@ fn tokens(s: &[char]) -> Vec<Token> {
         let kind = if sign(c) {
             i += 1;
             Kind::Sign
+        } else if let Some(n) = timestamp(&s[i..]).filter(|_| !i.checked_sub(1).is_some_and(|b| s[b].is_alphanumeric())) {
+            i += n;
+            Kind::Other
         } else if c == '0' && matches!(s.get(i + 1), Some('x' | 'X')) && s.get(i + 2).is_some_and(char::is_ascii_hexdigit) {
             i = run(i + 2, |c| c.is_ascii_hexdigit());
             Kind::Number
@@ -147,7 +199,40 @@ fn tokens(s: &[char]) -> Vec<Token> {
 }
 
 fn is_unit_word(w: &str) -> bool {
-    WORDS.contains(&w) || w.ends_with("byte") || w.ends_with("bytes")
+    WORDS.contains(&w) || ["byte", "bytes", "watt", "watts", "volt", "volts", "hertz"].iter().any(|u| w.ends_with(u))
+}
+
+/// Whether the letter at `unit` belongs to a name of which `n` is a part: "T14s", "I225-V", "i7-13700K",
+/// "5600G", "802.11g", "2x2".
+fn in_a_name(n: &Token, unit: &Token, s: &[char], after: Option<&Token>) -> bool {
+    let (c, attached) = (s[unit.start], n.end == unit.start);
+    if !attached && s[n.end..unit.start] != ['-'] {
+        return false;
+    }
+    let before = &s[..n.start];
+    let run = |s: &[char], keep: fn(&char) -> bool| s.iter().rev().take_while(|c| keep(c)).count();
+    // Letters right before the number, as a name has them, not the end of a word.
+    let letters = &before[before.len() - run(before, |c| c.is_alphabetic())..];
+    if letters.len() == 1 || (2..=4).contains(&letters.len()) && letters.iter().all(|c| c.is_uppercase()) {
+        return true;
+    }
+    // "i7-" before it.
+    if let Some((&'-', rest)) = before.split_last() {
+        let part = &rest[rest.len() - run(rest, |c| c.is_alphanumeric())..];
+        if part.first().is_some_and(|c| c.is_alphabetic()) && part.iter().any(char::is_ascii_digit) {
+            return true;
+        }
+    }
+    let digits = n.text.bytes().all(|b| b.is_ascii_digit());
+    attached
+        && match c {
+            'x' if s.get(unit.end).is_some_and(char::is_ascii_digit) => true,
+            'b' | 'g' if n.text == "802.11" => true,
+            'K' if matches!(n.text.as_str(), "4" | "8") => true,
+            'G' if matches!(n.text.as_str(), "2" | "3" | "4" | "5" | "6") => after.is_some_and(|a| NETWORK.contains(&a.text.to_lowercase().as_str())),
+            'K' | 'F' | 'G' => digits && matches!(n.text.len(), 4 | 5),
+            _ => false,
+        }
 }
 
 /// Whether `unit` is the unit of the number `n`, which stands before it; `label` is the word before the
@@ -163,7 +248,7 @@ fn unit_of(n: &Token, unit: &Token, s: &[char], label: Option<&Token>, after: Op
     if let (Some(c), None) = (chars.next(), chars.next()) {
         // "C:" and "(C)" are drives, and so is the C of "Disk 0 C".
         let drive = next == Some(':') || between.last() == Some(&'(') && next == Some(')') || thing;
-        return !drive && LETTERS.contains(&c) || between.is_empty() && ATTACHED.contains(&c);
+        return !drive && !in_a_name(n, unit, s, after) && (LETTERS.contains(&c) || between.is_empty() && ATTACHED.contains(&c));
     }
     let w = unit.text.to_lowercase();
     match w.as_str() {
@@ -171,12 +256,31 @@ fn unit_of(n: &Token, unit: &Token, s: &[char], label: Option<&Token>, after: Op
         "bit" => !(between == ['-'] || matches!(n.text.as_str(), "32" | "64")),
         // "Disk 1 second partition".
         "second" => !thing,
+        // "one per folder", but "40 per cent".
+        "per" => after.is_some_and(|a| a.text.eq_ignore_ascii_case("cent")),
+        // "Event ID 41, times and".
+        "times" => !between.contains(&','),
+        "day" if n.text.eq_ignore_ascii_case("zero") => false,
         // "Windows 11 KB5034441", also with a space.
         "kb" => !after.is_some_and(|a| a.kind == Kind::Number && (a.start == unit.end || a.text.len() >= 6)),
         w if is_unit_word(w) => true,
         // "40GBfree"
         _ => between.is_empty() && ["KB", "MB", "GB", "TB"].iter().any(|u| unit.text.starts_with(u)),
     }
+}
+
+/// Whether the number at `i` counts things: "2 warnings", "3 other programs", "2 of the 5 drives", "1 crash".
+fn counts(all: &[Token], lower: &[String], s: &[char], i: usize) -> bool {
+    let word = |n: usize| all.get(n).filter(|t| t.kind == Kind::Word && s[all[n - 1].end..t.start].iter().all(|c| *c == ' ')).map(|_| lower[n].as_str());
+    let number = |n: usize| all.get(n).is_some_and(|t| t.kind == Kind::Number) || word(n).is_some_and(|w| NUMBER_WORDS.contains(&w));
+    let mut n = i + 1;
+    while number(n) || word(n).is_some_and(|w| COUNTING.contains(&w)) {
+        n += 1;
+    }
+    let things = |w: &str| w == "people" || w.len() > 2 && w.ends_with('s') && !w.ends_with("ss") && !NO_THINGS.contains(&w);
+    let Some(first) = word(n).filter(|w| !FUNCTION.contains(w) && !NO_THINGS.contains(w)) else { return false };
+    let one = n == i + 1 && matches!(all[i].text.as_str(), "1" | "one" | "One");
+    one || things(first) || word(n + 1).is_some_and(things)
 }
 
 /// Whether `text` holds an amount.
@@ -202,11 +306,22 @@ pub fn has_amount(text: &str) -> bool {
         if NUMBER_WORDS.iter().any(|n| w.strip_prefix(n).is_some_and(is_unit_word)) {
             return true;
         }
-        if QUANTITIES.contains(&w) {
-            // Not the 1 of "f1".
-            return at(past(LINKS)).is_some_and(|n| n.kind == Kind::Number && !s[..n.start].last().is_some_and(|c| c.is_alphabetic()));
+        if QUANTITIES.contains(&w) || THINGS.contains(&w) {
+            let n = past(LINKS);
+            return at(n).is_some_and(|t| {
+                let told = QUANTITIES.contains(&w) || n > i + 1 || s[all[i].end..t.start].iter().any(|c| matches!(c, ':' | '='));
+                let number = match t.kind {
+                    // Not the 1 of "f1", no address in memory, and not the "13th".
+                    Kind::Number => !s[..t.start].last().is_some_and(|c| c.is_alphabetic()) && !t.text.starts_with("0x") && !(at(n + 1).is_some_and(|a| a.start == t.end) && within(n + 1, &["st", "nd", "rd", "th"])),
+                    Kind::Word => NUMBER_WORDS.contains(&lower[n].as_str()) && !VAGUE.contains(&lower[n].as_str()),
+                    _ => false,
+                };
+                // "used by 7-Zip", "used by 32-bit apps".
+                let compound = t.kind == Kind::Number && s.get(t.end) == Some(&'-') && s.get(t.end + 1).is_some_and(|c| c.is_alphabetic());
+                told && number && !compound && !counts(&all, &lower, &s, n)
+            });
         }
-        let unit = t.kind == Kind::Sign || is_unit_word(w);
+        let unit = t.kind == Kind::Sign || is_unit_word(w) && !matches!(w, "times" | "per");
         unit && at(i + 1).is_some_and(|n| {
             let between = &s[t.end..n.start];
             let told = between.iter().any(|c| matches!(c, ':' | '='));
@@ -230,8 +345,14 @@ mod tests {
             "40, GB", "40/GB", "40 | GB", "40&nbsp;GB", "40&#160;GB", "40 <b>GB</b>", "<b>40</b><span class=\"x\">GB</span>", "0x28 GB", "FortyGB", "40GBfree", "40.GB", "40 KB", "40 KB, 3 files", "took 1 second", "Drive 45 C", "CPU 1 second",
             // The unit first, and a number after what is measured.
             "GB: 40", "GB 40", "bytes = 40", "CPU %: 92", "hours: 40", "a temperature of 85", "Temperature: 85", "the load was at 92", "usage is about 92", "health 3", "wear reached 90", "used: 40", "used 40", "free 12",
+            "temperature is eighty-five", "load at ninety", "CPU at 92", "CPU: 92", "wear level 90", "voltage 12", "fan speed 1200", "memory: 12", "the load was 92 and rose", "health 3 is low", "usage at 92 across all cores",
+            "temperature 85 is too much", "the load was at 92 points", "a temperature of 85 exceeds the limits", "a load of 92 means trouble", "a load of 92 slows programs", "load at 92 with spikes", "2025-12-25GB", "used by 3", "load at 1",
+            // More units.
+            "3000 mAh", "50000 mWh", "6000 MT/s", "85 deg", "40 kilowatts",
+            // Close to a name or a time, but amounts.
+            "a 40K file", "free40G", "frees 5G", "CPU-92C", "disk is 100G", "10x faster", "2h30", "40 times", "on 2025-12-25 it took 5 s", "2025-12-25T18:00:00Z 40 GB", "zero days", "i7-13700K at 92%", "20251225T GB: 4",
         ] {
-            assert!(has_amount(t) || t == "{t:?}");
+            assert!(has_amount(t), "{t:?}");
         }
     }
 
@@ -243,6 +364,15 @@ mod tests {
             // Correct statements that were once dropped.
             "64-bit Windows", "64 bit Windows", "the 32-bit version", "a 128-bit key", "Windows 11 (C)", "Windows 11 KB5034441 update", "Windows 11 KB 5034441 update", "Disk 0 (C)", "Disk 0 C", "Disk 1 second partition", "the temperature of Disk 0", "the load (f1) is high",
             "Disk 0. Bytes were lost", "it ran for days. 3 drivers failed", "tension often rises", "hundreds of errors", "x < 5 and y > 3",
+            // Times as the document gives them.
+            "2025-12-25T18:00:00Z", "at 2025-12-25T18:00:00Z, then", "2025-12-25T18:00:00.123+01:00", "2025-12-25T18:00", "20251225T180000Z", "The load rose at 2025-12-25T18:00:00Z", "load at 2025-12-25", "times: 2025-12-25T18:00:00Z",
+            // A number of things after a quantity.
+            "The file is used by 2 programs", "It is used by 3 services", "health: 2 warnings", "The health of 2 drives is bad", "under load: 2 crashes", "free up 3 folders", "used by 2 other programs", "used by two programs", "health of 1 of 5 drives",
+            "used by 7-Zip", "used by 32-bit apps", "health: 1 warning", "used by 2 or 3 people", "The health of 2 of the drives", "memory: 2 errors",
+            // Names of models and standards.
+            "Core i7-13700K", "Core i7-13700", "i5-12400F", "i5-450M", "Ryzen 5 5600G", "4K monitor", "5G modem", "802.11g", "USB 3.2 Gen 2x2", "Intel I225-V", "ThinkPad T14s", "RTX 5070", "CPU 0", "GPU: RTX 5070", "the CPU is 13th generation",
+            "the memory at 0x7ffe1234 could not be read", "24H2", "port 443", "3 of 5 drives", "Disk 1 (D:)", "on 2025-12-25",
+            "zero-day", "one per folder", "2 per drive", "Event ID 41, times and names", "it used one of them",
         ] {
             assert!(!has_amount(t), "{t:?}");
         }
@@ -251,7 +381,7 @@ mod tests {
     /// What rule 130 names as its limits. A change here is a change of that list.
     #[test]
     fn the_known_limits() {
-        for t in ["40 more GB", "several days", "1,000 errors", "92 of 100", "40 G\u{412}", "40 Gigaoctet", "drei Tage"] {
+        for t in ["40 more GB", "several days", "1,000 errors", "92 of 100", "40 G\u{412}", "40 Gigaoctet", "drei Tage", "40 {GB}", "40 \\GB", "2 A", "3 T", "40 G", "frees 4K", "load at 92 spikes"] {
             assert!(!has_amount(t), "{t:?}");
         }
     }

@@ -27,14 +27,15 @@
 //!   error in a good status (also in forms that are only tolerated), a page, cut-off JSON, wrong types,
 //!   more than [`provider::MAX_RESPONSE_BYTES`].
 //! - **Rule 123, thinking is not the answer.** What a model writes while it thinks (a field of its own,
-//!   or a part that ends with `</think>`, with or without its beginning) is never taken for the answer.
+//!   or a part that ends with `</think>`, with or without its beginning) is never taken for the answer;
+//!   one JSON object as a whole is the answer, whatever is in its texts.
 //!   No answer because the token limit was used up is an error of its own
 //!   ([`provider::ProviderError::CutOffEmpty`]).
 //! - **Rule 124, data comes only from the tools' results**, so after the privacy gate (rule 110), and
 //!   text of the PC is only inside `pc_text` (rule 85). A list that was not read is "not readable",
-//!   never empty and never 0, and then the conclusion begins with what was not read. The data is one
-//!   JSON document on the last line of the message, so nothing in it can end it. Marks that chat
-//!   templates give a meaning (`<|im_start|>`, `[INST]`) are written with an escape in it; the results
+//!   never empty and never 0; beside it stands whether everything it comes from was read, and if not the
+//!   conclusion begins with what was not read. The data is one JSON document on the
+//!   last line of the message, so nothing in it can end it. Marks that chat templates give a meaning (`<|im_start|>`, `[INST]`) are written with an escape in it; the results
 //!   of tools go through the same function ([`data::DataLine`]).
 //! - **Rule 125, fixed words.** The system message and the task are TMOP's own text with a version
 //!   ([`request::PROMPT_VERSION`]); a changed text needs a new version. Nothing of the PC is in them.
@@ -66,7 +67,7 @@
 //!   ([`answer::MAX_ANSWER_BYTES`]); a cancel ends that too. An answer that is not the JSON asked for
 //!   is "no checkable answer", and nothing of it is kept.
 //! - **Rule 132, a chat can go on.** A tool call that cannot be read keeps its id, name and raw arguments and
-//!   says why, and the others are not lost. Fields only the provider understands ([`provider::Opaque`]) go
+//!   says why, and the others are not lost. An id TMOP makes up is in a chat only once. Fields only the provider understands ([`provider::Opaque`]) go
 //!   back to it unchanged and are neither shown as an answer nor checked as one.
 //!
 //! The tool loop is not here yet. [`provider::Message`] and [`provider::ToolSpec`] have what it needs.

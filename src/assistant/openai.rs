@@ -72,7 +72,7 @@ impl Adapter for OpenAiChat {
         Outgoing { method: "POST", url: format!("{}/chat/completions", cfg.base()), headers: headers(cfg, true), body: Value::Object(body).to_string().into_bytes() }
     }
 
-    fn parse_chat(&self, cfg: &Endpoint, status: u16, body: &[u8]) -> Result<ChatResponse, ProviderError> {
+    fn parse_chat(&self, cfg: &Endpoint, turn: u32, status: u16, body: &[u8]) -> Result<ChatResponse, ProviderError> {
         let v = document(cfg, status, body)?;
         let choice = v.get("choices").and_then(Value::as_array).and_then(|c| c.first()).ok_or(ProviderError::Shape("there is no answer in it"))?;
         let error = choice.get("error").filter(|e| is_error(e));
@@ -102,7 +102,7 @@ impl Adapter for OpenAiChat {
         let thought = inline || !opaque.is_empty();
         let tool_calls = match message.get("tool_calls") {
             None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(calls)) => calls.iter().zip(1..).map(|(c, n)| tool_call(c, n)).collect(),
+            Some(Value::Array(calls)) => calls.iter().zip(1..).map(|(c, n)| tool_call(c, turn, n)).collect(),
             Some(_) => return Err(ProviderError::Shape("the tool calls are not a list")),
         };
         if content.is_empty() && tool_calls.is_empty() {
@@ -196,19 +196,23 @@ fn document(cfg: &Endpoint, status: u16, body: &[u8]) -> Result<Value, ProviderE
 
 /// The answer without the thinking written into it, and whether there was any (rule 123). The answer is
 /// what follows the last end of thinking: some templates send that without its beginning. Thinking
-/// that begins after it has no end, so it goes to the end of the text.
+/// that begins after it has no end, so it goes to the end of the text. A text that is one JSON object is the
+/// answer as it is: a mark in it is in one of its texts.
 fn without_thinking(content: &str) -> (&str, bool) {
+    if serde_json::from_str::<Map<String, Value>>(content.trim()).is_ok() {
+        return (content.trim(), false);
+    }
     let (rest, ended) = content.rsplit_once(END).map_or((content, false), |(_, rest)| (rest, true));
     let (answer, begun) = rest.split_once(START).map_or((rest, false), |(answer, _)| (answer, true));
     (answer.trim(), ended || begun)
 }
 
-/// The `n`th call of an answer. A call that cannot be read keeps what there is, so that it can be
+/// The `n`th call of the answer number `turn` of a chat. A call that cannot be read keeps what there is, so that it can be
 /// answered with an error and the others carried out.
-fn tool_call(v: &Value, n: usize) -> ToolCall {
+fn tool_call(v: &Value, turn: u32, n: usize) -> ToolCall {
     let text = |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or_default().to_string();
     let function = v.get("function");
-    let id = Some(text(v.get("id"))).filter(|id| !id.is_empty()).unwrap_or_else(|| format!("tmop_call_{n}"));
+    let id = Some(text(v.get("id"))).filter(|id| !id.is_empty()).unwrap_or_else(|| format!("tmop_call_{turn}_{n}"));
     let name = text(function.and_then(|f| f.get("name")));
     let arguments = function.and_then(|f| f.get("arguments"));
     let raw = arguments.map_or_else(String::new, |a| a.as_str().map_or_else(|| a.to_string(), str::to_string));

@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 use std::fmt;
 
 /// The version of the fixed words: the system messages, the tasks and the shapes (rule 125).
-pub const PROMPT_VERSION: u32 = 2;
+pub const PROMPT_VERSION: u32 = 3;
 /// The size of the messages when the caller has no better figure. Too much for a model with a short
 /// context: JSON takes about a token for 3 characters, so this is more than the 4,096 tokens Ollama
 /// has as its default, and a server can cut a prompt without a word.
@@ -124,7 +124,8 @@ Answer in plain, short English, without Markdown. Do not write amounts, sizes, p
 const EXPLAIN: &str = "Your task: explain clean-up candidates. For every candidate write one or two sentences on what it probably is and what the person should think about before removing it, and suggest \"remove\", \"keep\" or \"check\". \
 \"safety\" is TMOP's judgment: \"safe_to_remove\" means that TMOP knows what it is and that nothing needs it, \"check_first\" that it is probably not needed but the person has to look first, \"your_decision\" that it is a personal file. You can never be less careful: suggest \"remove\" only when it is \"safe_to_remove\" and \"delete_check_warns\" is false. Use the ids of the document and no others. The summary says in two or three sentences what the list is about. When \"complete\" is false or \"cut\" is true, or entries were left out for size, there can be more candidates than the document lists.";
 
-const DIAGNOSE: &str = "Your task: a diagnosis. Say what the findings mean together and what the likely cause is. Every statement names in finding_ids the ids of the findings it rests on; one without them is not shown. Use the ids of the document and no others. \
+const DIAGNOSE: &str = "Your task: a diagnosis. Say what the findings mean together and what the likely cause is. \
+\"as_it_is_now\" lists how things are now, \"recorded\" what was recorded in the time range. \"as_it_is_now_complete\" and \"recorded_complete\" say whether everything that such a list comes from was read. Only when it is true does an empty list mean that nothing was found. When it is false something was not read, or was found and left out: then an empty or short list does not mean that all is well, do not say that nothing was recorded, and name in not_measured what was not read. A total that is \"not readable\" is not known. Every statement names in finding_ids the ids of the findings it rests on; one without them is not shown. Use the ids of the document and no others. \
 Say \"low\", \"medium\" or \"high\" for how sure you are. next_steps are what the person can do or look at next, the most useful first, each with the findings it is about. not_measured names what would be needed for a better diagnosis and is not in the document.";
 
 const EXPLAIN_ASK: &str = "Explain these clean-up candidates.";
@@ -373,6 +374,31 @@ fn sources(all: &[SourceLine], limits: &Limits) -> (Vec<Value>, usize) {
     (out, shortened)
 }
 
+const READ_IN_PART: &str = "read in part";
+
+/// Whether the source was read, at least in part.
+fn looked_at(s: &SourceLine) -> bool {
+    matches!(s.state.as_str(), "read" | READ_IN_PART)
+}
+
+/// How far one of the two lists of [`Findings`] can be relied on.
+struct Coverage {
+    /// Every source of the list was at least begun to be read, so its total is known as far as that goes.
+    counted: bool,
+    /// Everything the list comes from was read to the end, for the whole range where one applies, and
+    /// nothing found in it was left out as not severe enough.
+    complete: bool,
+}
+
+/// The coverage of the list of now, or of what was recorded. One source that was read does not speak for
+/// the others (the Event Log unreadable, the CPU's clock watched and fine).
+fn coverage(f: &Findings, now: bool) -> Coverage {
+    let from: Vec<&SourceLine> = f.sources.iter().filter(|s| crate::tools::findings::of_now(s.id.as_str()) == now).collect();
+    let below = if now { f.as_it_is_now.below_min_severity } else { f.below_min_severity };
+    let whole = |s: &SourceLine| s.state.as_str() == "read" && (now || s.covers_range);
+    Coverage { counted: !from.is_empty() && from.iter().all(|s| looked_at(s)), complete: !from.is_empty() && from.iter().all(|s| whole(s)) && below == 0 }
+}
+
 /// What can be said of the whole. The tool's own sentence begins with the number of problems found, also
 /// with "0 problems" when it could not look; so unless everything was read, this one comes in its place
 /// and begins with what was not read.
@@ -380,27 +406,29 @@ fn conclusion(f: &Findings) -> String {
     if f.complete {
         return f.conclusion.as_str().to_string();
     }
-    let of = |n: usize, what: &str| format!("{n} of {} sources {what}", f.sources.len());
-    let state = |s: &SourceLine| s.state.as_str().to_string();
-    let part = f.sources.iter().filter(|s| state(s) == "read in part").count();
-    let not_read = f.sources.iter().filter(|s| !matches!(state(s).as_str(), "read" | "read in part")).count();
-    let short = f.sources.iter().filter(|s| matches!(state(s).as_str(), "read" | "read in part") && !s.covers_range).count();
+    let of = |n: usize, one: &str, many: &str| format!("{n} of {} sources {}", f.sources.len(), if n == 1 { one } else { many });
+    let findings = |n: u64, one: &str, many: &str| if n == 1 { format!("1 finding {one}") } else { format!("{n} findings {many}") };
+    let count = |keep: &dyn Fn(&SourceLine) -> bool| f.sources.iter().filter(|s| keep(s)).count();
+    let part = count(&|s| s.state.as_str() == READ_IN_PART);
+    let not_read = count(&|s| !looked_at(s));
+    let short = count(&|s| looked_at(s) && !s.covers_range);
+    let low = f.below_min_severity + f.as_it_is_now.below_min_severity;
     let mut said = Vec::new();
     if not_read > 0 {
-        said.push(of(not_read, "could not be read, so it is not known what they would show."));
+        said.push(of(not_read, "could not be read, so it is not known what it would show.", "could not be read, so it is not known what they would show."));
     }
     if part > 0 {
-        said.push(of(part, "could be read only in part."));
+        said.push(of(part, "could be read only in part.", "could be read only in part."));
     }
     if short > 0 {
-        said.push(of(short, "do not cover the whole time range."));
+        said.push(of(short, "does not cover the whole time range.", "do not cover the whole time range."));
     }
     said.push("The findings are only those of what was read; there can be others.".into());
-    if f.below_min_severity + f.as_it_is_now.below_min_severity > 0 {
-        said.push(format!("{} findings of a low severity are not listed.", f.below_min_severity + f.as_it_is_now.below_min_severity));
+    if low > 0 {
+        said.push(findings(low, "of a low severity is not listed.", "of a low severity are not listed."));
     }
     if f.after_range > 0 {
-        said.push(format!("{} findings dated after the end of the time range are not listed.", f.after_range));
+        said.push(findings(f.after_range, "dated after the end of the time range is not listed.", "dated after the end of the time range are not listed."));
     }
     said.join(" ")
 }
@@ -424,7 +452,9 @@ pub fn diagnose(f: &Findings, cfg: &Endpoint, limits: &Limits) -> Result<Prepare
     let (sources, sources_shortened) = sources(&f.sources, limits);
     // A list that was not read is no empty list, and its total is not 0.
     let list = |kept: &[(&SentFinding, &Value)], now: bool, read: bool| if read { values(kept, |s| s.now == now) } else { "not readable".into() };
-    let total = |n: u64, read: bool| if read { json!(n) } else { "not readable".into() };
+    // Nor is a total known when one of the sources that make it was not read.
+    let total = |n: u64, c: &Coverage| if c.counted { json!(n) } else { "not readable".into() };
+    let (of_now, of_past) = (coverage(f, true), coverage(f, false));
     let (now_read, recorded_read) = (f.as_it_is_now.findings.value.is_some(), f.findings.value.is_some());
     let mut made = prepare(&DIAGNOSE_TASK, cfg, limits, &entries, |kept| {
         json!({
@@ -434,9 +464,11 @@ pub fn diagnose(f: &Findings, cfg: &Endpoint, limits: &Limits) -> Result<Prepare
             "to_utc": shown(&f.to_utc),
             "conclusion": conclusion(f),
             "sources": sources,
-            "as_it_is_now_total": total(f.as_it_is_now.total, now_read),
-            "recorded_total": total(f.total, recorded_read),
+            "as_it_is_now_total": total(f.as_it_is_now.total, &of_now),
+            "as_it_is_now_complete": of_now.complete,
             "as_it_is_now": list(kept, true, now_read),
+            "recorded_total": total(f.total, &of_past),
+            "recorded_complete": of_past.complete,
             "recorded": list(kept, false, recorded_read),
         })
     })?;

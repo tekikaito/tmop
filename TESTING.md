@@ -1102,11 +1102,16 @@ rules are written out at the top of `src/assistant/mod.rs`.
   forms of an error are tolerated, though not documented: `{"object":"error"}`, `detail`, a list with
   one error, and an answer whose `finish_reason` is `error`.
 - **Rule 123, thinking is not the answer.** `reasoning`, `reasoning_content` and everything up to the
-  last `</think>` are never taken for it, also when the beginning of the thinking is missing. No answer
+  last `</think>` are never taken for it, also when the beginning of the thinking is missing. An answer
+  that as a whole is one JSON object is kept as it is, also with such a mark in one of its texts. No answer
   with the token limit used up is an error of its own, not an empty answer.
 - **Rule 124, data comes only from the results of the tools** (`Cleanup`, `Findings`), so after the
   privacy gate (rule 110). Text of the PC is only inside `pc_text` (rule 85). A list that was not read,
-  and its total, are "not readable", never empty and never 0. Unless everything was read, the conclusion
+  and its total, are "not readable", never empty and never 0. One source that was read does not speak
+  for the others: when any source of a list was not read, the total is "not readable", and
+  `recorded_complete` and `as_it_is_now_complete` are `true` only when every source of the list was read
+  to the end (for what was recorded: over the whole range) and nothing found was left out for its
+  severity. So an empty list with `true` means that nothing was found. Unless everything was read, the conclusion
   is not the tool's sentence ("0 problems recorded ...") but one that begins with what was not read. The
   document for the clean-up task also has the folders not read, whether the list is complete, what is
   gone, and whether the tool cut the list. The data is one JSON document on the last line of the
@@ -1142,18 +1147,26 @@ rules are written out at the top of `src/assistant/mod.rs`.
     their label and never as findings. What TMOP itself could not read is in the sources of the
     findings; the two are never one list.
 - **Rule 130, no amounts of the model.** A text with a number with a unit ("40 GB", "GB: 40", "dozens of
-  gigabytes"), or with a number right after a measured quantity ("a temperature of 85"), is dropped,
+  gigabytes"), or with a number right after a measured quantity ("a temperature of 85", "load at
+  ninety"), is dropped,
   wherever in the answer it is; the suggestion or the other entries stay. Invisible characters,
   full-width digits, Markdown marks, HTML and punctuation between the two do not hide it. When in doubt
-  the text is dropped. Known limits (`src/assistant/amount.rs`), not found: other words in between ("40
-  more GB"), amounts without a number ("several days"), counts ("1,000 errors", "92 of 100"), letters of
-  another script that look like a unit, and unit words of other languages than English.
+  the text is dropped. No amounts are times as the document writes them ("2025-12-25T18:00:00Z"), model
+  names ("i7-13700K", "5600G", "T14s"), and a number of things ("used by 2 programs"). Known limits
+  (`src/assistant/amount.rs`), not found: other words in between ("40 more GB"), amounts without a number
+  ("several days"), counts ("1,000 errors", "92 of 100"), letters of another script that look like a unit,
+  unit words of other languages than English, some marks in between ("40 {GB}", "40 \GB"), most single
+  letters after a space ("2 A", "3 T", "40 G"), "4K" and "8K", and a reading before an unknown word that
+  ends like a plural ("load at 92 spikes"). Known to be dropped though correct: "it was seen 3 times", "2 TB"
+  in the name of a drive.
 - **Rule 131, an answer is plain, short text**: no invisible, control or direction characters, at most
   1,000 characters a text and 30 entries a list. An answer without the JSON asked for is "no checkable
   answer". To find it at most 1 MiB is read, of an answer of at most 256 KiB, 12 levels deep; a cancel
   ends it.
 - **Rule 132, a chat can go on.** One tool call that cannot be read (no name, arguments that are no JSON object) does
-  not take the others with it: it keeps its id, name and raw arguments and says why. Fields that only the provider
+  not take the others with it: it keeps its id, name and raw arguments and says why. A call without an id
+  gets one with the number of the answer in it, so no two of a chat are the same as long as the caller
+  counts its requests. `Debug` prints no arguments: they can hold what a server echoed. Fields that only the provider
   understands (a model's thinking, a signature) go back to it unchanged. They are never shown as an answer, but the
   preview has them, since it is the exact body.
 

@@ -90,7 +90,7 @@ proptest! {
     #[test]
     fn any_response_is_read_or_an_error(status in prop_oneof![3 => Just(200u16), 1 => any::<u16>()], bytes in prop_oneof![1 => prop::collection::vec(any::<u8>(), 0..200), 3 => near_json().prop_map(|v| v.to_string().into_bytes()), 3 => near_json().prop_map(|v| json!({"choices": [{"message": v}]}).to_string().into_bytes())]) {
         let cfg = endpoint(OutputMode::Schema);
-        if let Err(e) = OpenAiChat.parse_chat(&cfg, status, &bytes) {
+        if let Err(e) = OpenAiChat.parse_chat(&cfg, 1, status, &bytes) {
             let text = format!("{e} {e:?}");
             prop_assert!(!text.contains(&KEY[..8]));
         }

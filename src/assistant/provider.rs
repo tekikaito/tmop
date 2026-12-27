@@ -423,10 +423,12 @@ impl fmt::Display for BadCall {
     }
 }
 
-/// The model asks for a tool. Name and arguments are the model's: check them before use.
-#[derive(Clone, Debug, PartialEq)]
+/// The model asks for a tool. Name and arguments are the model's: check them before use, and never log
+/// them, since they can hold whatever the server echoed, also the key. `Debug` prints only the size of the
+/// arguments.
+#[derive(Clone, PartialEq)]
 pub struct ToolCall {
-    /// The server's id, or one TMOP gave when there was none.
+    /// The server's id, or one TMOP gave when there was none ("tmop_call_2_1": the first call of answer 2).
     pub id: String,
     /// Empty when there was none.
     pub name: String,
@@ -435,6 +437,13 @@ pub struct ToolCall {
     /// The arguments read, or why the call has to be answered with an error.
     pub arguments: Result<Map<String, Value>, BadCall>,
     pub opaque: Opaque,
+}
+
+impl fmt::Debug for ToolCall {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let arguments = self.arguments.as_ref().map(Map::len);
+        write!(f, "ToolCall({} characters of name, {} bytes of arguments, fields: {arguments:?}, {:?})", self.name.chars().count(), self.raw.len(), self.opaque)
+    }
 }
 
 /// The format of the answer in one request.
@@ -507,6 +516,8 @@ pub struct Usage {
     pub completion: Option<u64>,
 }
 
+/// What the server answered. Its `Debug` output has `content` in it, which can hold whatever a server echoed
+/// (a short key is not searched for there): never log it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatResponse {
     /// The answer without the model's thinking; empty only when there are tool calls.
@@ -575,7 +586,8 @@ pub trait Adapter: Send + Sync {
     fn models_request(&self, cfg: &Endpoint) -> Outgoing;
     fn parse_models(&self, cfg: &Endpoint, status: u16, body: &[u8]) -> Result<Vec<String>, ProviderError>;
     fn chat_request(&self, cfg: &Endpoint, req: &ChatRequest) -> Outgoing;
-    fn parse_chat(&self, cfg: &Endpoint, status: u16, body: &[u8]) -> Result<ChatResponse, ProviderError>;
+    /// `turn`: the number of this request in its chat, for the ids of tool calls that came without one.
+    fn parse_chat(&self, cfg: &Endpoint, turn: u32, status: u16, body: &[u8]) -> Result<ChatResponse, ProviderError>;
 }
 
 /// Why [`exchange`] gave no answer.
@@ -598,12 +610,13 @@ impl fmt::Display for Failure {
 impl std::error::Error for Failure {}
 
 /// Sends a request made before (the one the preview showed) and reads the answer. An answer that
-/// comes after `cancel` was raised is dropped.
-pub fn exchange(adapter: &dyn Adapter, transport: &dyn Transport, cfg: &Endpoint, request: &Outgoing, cancel: &Cancel) -> Result<ChatResponse, Failure> {
+/// comes after `cancel` was raised is dropped. `turn` is the number of this request in its chat: a caller that
+/// goes on with a chat counts it up, so that no made-up id of a tool call is in it twice.
+pub fn exchange(adapter: &dyn Adapter, transport: &dyn Transport, cfg: &Endpoint, turn: u32, request: &Outgoing, cancel: &Cancel) -> Result<ChatResponse, Failure> {
     let cancelled = || if cancel.is_cancelled() { Err(Failure::Net(NetError::Cancelled)) } else { Ok(()) };
     cancelled()?;
     let got = transport.send(request, cancel);
     cancelled()?;
     let got = got.map_err(Failure::Net)?;
-    adapter.parse_chat(cfg, got.status, &got.body).map_err(|error| Failure::Provider { error, retry_after: got.retry_after })
+    adapter.parse_chat(cfg, turn, got.status, &got.body).map_err(|error| Failure::Provider { error, retry_after: got.retry_after })
 }
