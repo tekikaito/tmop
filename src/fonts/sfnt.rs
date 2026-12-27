@@ -4,10 +4,15 @@
 //! `head`). Only the table directory and those tables are read, not whole files.
 //!
 //! The parsers take a reader of byte ranges, so the tests feed them built fonts.
+//!
+//! The search for a font that has a missing character ([`super::fallback`]) reads the same files on
+//! every OS, with the characters of each face ([`candidates`]).
 #![cfg_attr(windows, allow(dead_code))]
 
+use super::cmap::{self, Coverage};
 use crate::platform::xdg::Env;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Reads `len` bytes at `offset` of a font file (`None` past its end or on an I/O error).
 pub type ReadAt<'a> = &'a mut dyn FnMut(u64, usize) -> Option<Vec<u8>>;
@@ -54,6 +59,47 @@ fn is_sfnt(version: u32) -> bool {
 /// The faces of a font file: one for a `.ttf`/`.otf`, one per member of a collection. Faces
 /// without a family name are left out; an unreadable file has none.
 pub fn faces(read: ReadAt) -> Vec<FaceInfo> {
+    let offsets = face_offsets(read);
+    let face = |(index, off)| {
+        let tables = tables_at(read, off)?;
+        face_at(read, &tables, index)
+    };
+    offsets.into_iter().filter_map(face).collect()
+}
+
+/// The faces of a font file that can draw text, each with the characters it has. Bitmap-only
+/// faces (as colour emoji fonts) are left out, and so are those without a `cmap` that can be read.
+pub fn candidates(read: ReadAt) -> Vec<(FaceInfo, Arc<Coverage>)> {
+    // The faces of a collection often share one table.
+    let mut known: Vec<(Table, Option<Arc<Coverage>>)> = Vec::new();
+    let mut out = Vec::new();
+    for (i, off) in face_offsets(read) {
+        let Some(tables) = tables_at(read, off) else { continue };
+        let find = |tag: &[u8; 4]| tables.iter().find(|t| t.0 == *tag).map(|t| t.1);
+        if find(b"glyf").or(find(b"CFF ")).or(find(b"CFF2")).is_none() {
+            continue;
+        }
+        let Some(at) = find(b"cmap").filter(|t| t.1 <= cmap::MAX_CMAP) else { continue };
+        let coverage = match known.iter().find(|k| k.0 == at) {
+            Some(k) => k.1.clone(),
+            None => {
+                let c = read(at.0, at.1).and_then(|t| cmap::parse(&t)).map(Arc::new);
+                known.push((at, c.clone()));
+                c
+            }
+        };
+        if let Some((coverage, face)) = coverage.and_then(|c| Some((c, face_at(read, &tables, i)?))) {
+            out.push((face, coverage));
+        }
+    }
+    out
+}
+
+/// Offset and length of a table.
+type Table = (u64, usize);
+
+/// Index and offset of the table directory of each face in a font file.
+fn face_offsets(read: ReadAt) -> Vec<(u32, u64)> {
     let Some(head) = read(0, 12) else { return Vec::new() };
     let offsets: Vec<u32> = if head.get(..4) == Some(b"ttcf") {
         let n = be32(&head, 8).unwrap_or(0).min(MAX_FACES);
@@ -64,18 +110,23 @@ pub fn faces(read: ReadAt) -> Vec<FaceInfo> {
     } else {
         vec![0]
     };
-    offsets.into_iter().enumerate().filter_map(|(i, off)| face_at(read, off as u64, i as u32)).collect()
+    offsets.into_iter().enumerate().map(|(i, off)| (i as u32, off as u64)).collect()
 }
 
-/// The face whose table directory is at `off`.
-fn face_at(read: ReadAt, off: u64, index: u32) -> Option<FaceInfo> {
+/// The tables in the directory at `off`; `None` when no font starts there.
+fn tables_at(read: ReadAt, off: u64) -> Option<Vec<([u8; 4], Table)>> {
     let dir = read(off, 12)?;
     if !is_sfnt(be32(&dir, 0)?) {
         return None;
     }
     let tables = be16(&dir, 4)?.min(MAX_TABLES) as usize;
     let recs = read(off + 12, 16 * tables)?;
-    let table = |tag: &[u8]| (0..tables).find(|t| recs.get(16 * t..16 * t + 4) == Some(tag)).and_then(|t| Some((be32(&recs, 16 * t + 8)? as u64, be32(&recs, 16 * t + 12)? as usize)));
+    Some(recs.as_chunks::<16>().0.iter().filter_map(|r| Some(([r[0], r[1], r[2], r[3]], (be32(r, 8)? as u64, be32(r, 12)? as usize)))).collect())
+}
+
+/// The face with these tables.
+fn face_at(read: ReadAt, tables: &[([u8; 4], Table)], index: u32) -> Option<FaceInfo> {
+    let table = |tag: &[u8; 4]| tables.iter().find(|t| t.0 == *tag).map(|t| t.1);
     let (name_off, name_len) = table(b"name")?;
     let family = family_name(&read(name_off, name_len.min(MAX_NAME))?)?;
     let (mut weight, mut italic) = (400, false);
@@ -193,7 +244,8 @@ pub fn fontconfig_dirs(xml: &str, home: Option<&Path>, xdg_data: Option<&Path>) 
 }
 
 /// The font folders of `os` before fontconfig's: Linux `$XDG_DATA_HOME/fonts`, `~/.fonts` and
-/// `fonts` under each `$XDG_DATA_DIRS` entry; macOS the system, local and user `Fonts` folders.
+/// `fonts` under each `$XDG_DATA_DIRS` entry; macOS the system, local and user `Fonts` folders; Windows
+/// its own and the user's.
 pub fn base_dirs(os: crate::platform::Os, env: Env) -> Vec<PathBuf> {
     use crate::platform::Os;
     let home = env("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).filter(|h| h.has_root());
@@ -210,7 +262,10 @@ pub fn base_dirs(os: crate::platform::Os, env: Env) -> Vec<PathBuf> {
             let system = env("XDG_DATA_DIRS").filter(|v| !v.is_empty()).map(|v| v.to_string_lossy().into_owned()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
             dirs.extend(system.split(':').map(PathBuf::from).filter(|p| p.has_root()).map(|p| p.join("fonts")));
         }
-        Os::Windows => {}
+        Os::Windows => {
+            dirs.extend(env("WINDIR").filter(|v| !v.is_empty()).map(|v| PathBuf::from(v).join("Fonts")));
+            dirs.extend(env("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|v| PathBuf::from(v).join("Microsoft").join("Windows").join("Fonts")));
+        }
     }
     let mut seen = Vec::new();
     dirs.retain(|d| {
@@ -258,20 +313,33 @@ fn is_font_file(path: &Path) -> bool {
 
 /// The faces of one font file on disk.
 pub fn file_faces(path: &Path) -> Vec<FaceInfo> {
+    reader(path).map(|mut read| faces(&mut read)).unwrap_or_default()
+}
+
+/// The faces of one font file on disk that can draw text, with their characters.
+pub fn file_candidates(path: &Path) -> Vec<(FaceInfo, Arc<Coverage>)> {
+    reader(path).map(|mut read| candidates(&mut read)).unwrap_or_default()
+}
+
+fn reader(path: &Path) -> Option<impl FnMut(u64, usize) -> Option<Vec<u8>>> {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut file) = std::fs::File::open(path) else { return Vec::new() };
-    let mut read = |off: u64, len: usize| -> Option<Vec<u8>> {
+    let mut file = std::fs::File::open(path).ok()?;
+    Some(move |off: u64, len: usize| -> Option<Vec<u8>> {
         file.seek(SeekFrom::Start(off)).ok()?;
         let mut buf = vec![0u8; len];
         file.read_exact(&mut buf).ok()?;
         Some(buf)
-    };
-    faces(&mut read)
+    })
 }
 
-/// Every face in the font files under `dirs` (recursively, each file once, symlinked folders
-/// followed without looping).
+/// Every face in the font files under `dirs`.
 pub fn scan(dirs: &[PathBuf]) -> Vec<ScannedFace> {
+    font_files(dirs).into_iter().flat_map(|(path, _)| file_faces(&path).into_iter().map(move |face| ScannedFace { face, path: path.clone() })).collect()
+}
+
+/// The font files under `dirs` with their sizes (recursively, each file once, symlinked folders
+/// followed without looping).
+pub fn font_files(dirs: &[PathBuf]) -> Vec<(PathBuf, u64)> {
     let mut out = Vec::new();
     let mut seen_dirs = std::collections::HashSet::new();
     let mut seen_files = std::collections::HashSet::new();
@@ -292,7 +360,7 @@ pub fn scan(dirs: &[PathBuf]) -> Vec<ScannedFace> {
                     stack.push((p, depth + 1));
                 }
             } else if meta.is_file() && is_font_file(&p) && seen_files.insert(std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone())) {
-                out.extend(file_faces(&p).into_iter().map(|face| ScannedFace { face, path: p.clone() }));
+                out.push((p, meta.len()));
             }
         }
     }
@@ -484,6 +552,8 @@ mod tests {
         assert_eq!(base_dirs(Os::MacOs, &env_of(&[("HOME", "/Users/u")])), ["/System/Library/Fonts", "/Library/Fonts", "/Users/u/Library/Fonts"].map(PathBuf::from));
         assert_eq!(base_dirs(Os::MacOs, &env_of(&[])).len(), 2);
         assert!(base_dirs(Os::Windows, &env).is_empty());
+        let env = env_of(&[("WINDIR", "W"), ("LOCALAPPDATA", "L"), ("HOME", "/home/u")]);
+        assert_eq!(base_dirs(Os::Windows, &env), [PathBuf::from("W").join("Fonts"), PathBuf::from("L").join("Microsoft").join("Windows").join("Fonts")]);
     }
 
     /// Scans a folder tree with a nested font, a collection-less junk file, a non-font and a

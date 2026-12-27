@@ -658,6 +658,43 @@ covered by the pure tests only.
 cargo test --locked --lib -- platform::transparency settings:: ui::theme ui::ground shot:: startup:: cli::
 ```
 
+## Names in other scripts (#397)
+
+TMOP's own fonts have no Chinese, Japanese, Korean, Thai, Arabic, Hebrew or Devanagari characters. An installed font
+that has them is looked for when one is missing: `src/fonts/cmap.rs` reads which characters a font has,
+`src/fonts/fallback.rs` chooses, `src/fonts/provider.rs` reads the files and gives the font to egui.
+
+- **Rule 216, only a font that has the character.** What counts is the font's own table of characters. Names only
+  put the fonts that have it in order. Hidden system fonts are not taken, and nothing is looked for when the character is private,
+  a control character or one that is never drawn.
+- **Rule 217, the system's languages go first.** Chinese characters are drawn differently in China, Taiwan, Japan and
+  Korea. The languages of the user interface give the order (Windows: the preferred UI languages; macOS: the preferred
+  languages; Linux: `LANGUAGE`, then the first of `LC_ALL`, `LC_MESSAGES` and `LANG`). What they do not name follows as Simplified
+  Chinese, Japanese, Traditional Chinese, Korean. For all other scripts and for symbols these large fonts come last.
+- **Rule 218, one search for all of TMOP's fonts.** A found font serves every font family and every later character it
+  has. The font folders are read once in a run, so a font installed later is seen after a restart.
+- **Rule 219, no frame waits for a file.** Nothing is read while no character is missing. Folders and fonts are read on a thread;
+  until it is done the boxes are shown, then it asks for a frame. The new font is taken over between two frames.
+- **Rule 220, without a font the box stays.** Each character is looked for once, so the search ends.
+- **Rule 221, a font file is not trusted.** Every offset and length is checked, and the work is limited by the size of the table,
+  not by what it says. The thread draws the character with the font before egui gets it. A font that cannot be parsed or
+  that has nothing to draw for the character is passed over and the next one is tried.
+- **Rule 222, limits.** At most 4 MB of a character table, 64 MB for a file, 128 MB and 12 fonts together, and 6 files read for one
+  character. Fonts are read whole, so a font uses as much memory as its file has bytes.
+
+The fonts in the tests are made up: tables written byte by byte, and Inter with another character table. No test needs a font
+of the machine it runs on. `tests/missing_glyph_frame.rs` runs the real app without a window, with a fonts folder of its
+own (Windows). To see what a machine would choose, and how long it takes:
+
+```sh
+cargo test --locked --lib -- fonts::
+cargo test --locked --test missing_glyph_frame
+cargo test --locked --release --lib -- fonts::provider::tests::what_this_machine_chooses --ignored --nocapture
+```
+
+Known limits: text from right to left is not laid out reliably by egui. When a Korean name comes first on a system that is not
+Korean, Chinese characters that the Korean font has too are drawn by it until the font for Chinese is loaded.
+
 ## Theme contrast (#354)
 
 The targets at 100 % opacity, with the WCAG 2 formula: 4.5:1 for normal text, 3:1 for muted and

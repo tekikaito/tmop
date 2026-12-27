@@ -46,6 +46,10 @@ curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
 - **Skinnable.** Skins, palettes and fonts change how it looks. Skins use the `.tmogskin`
   format. *Settings → Appearance → "Front-facing sidebar and summary icons"* swaps the isometric
   icons for flat, front-facing ones. TMOP can also take the place of Windows Task Manager (Ctrl+Shift+Esc, Windows only).
+- **Names in other scripts.** Process names, window titles and file names in Chinese, Japanese, Korean, Thai and other
+  scripts are shown with a font that is installed on your computer. TMOP looks for one when a character is missing, and
+  the languages of your system decide which is tried first. Without such a font you see boxes: on Linux, install one (for
+  example Noto Sans CJK) and start TMOP again. Text that runs from right to left (Arabic, Hebrew) is not laid out reliably yet.
 - **No installer, no telemetry.** TMOP is one program, and it sends no data unless you switch on the assistant (see
   [Privacy](#privacy)).
 
