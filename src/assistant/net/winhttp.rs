@@ -66,7 +66,7 @@ unsafe extern "system" fn callback(_handle: *mut c_void, context: usize, status:
 }
 
 /// Which proxy setting a request uses: for this PC none at all, so no proxy detection either.
-pub(super) fn access_type(loopback: bool) -> WINHTTP_ACCESS_TYPE {
+fn access_type(loopback: bool) -> WINHTTP_ACCESS_TYPE {
     if loopback {
         WINHTTP_ACCESS_TYPE_NO_PROXY
     } else {
@@ -106,11 +106,15 @@ fn millis(d: Duration) -> i32 {
     d.as_millis().clamp(1, i32::MAX as u128) as i32
 }
 
-/// The handles of one request; the request is closed first, which also ends it.
+/// The handles of one request; the request is closed first, which also ends it. (In the other order
+/// WinHTTP was seen to keep the session until the request is gone, so no test can tell.)
 struct Handles {
     request: Handle,
     _connect: Handle,
     _session: Handle,
+    /// What the session was opened with. WinHTTP itself tells only what comes of it on this PC.
+    #[cfg(test)]
+    access: WINHTTP_ACCESS_TYPE,
 }
 
 /// Makes the request ready to be sent, with the callback in place.
@@ -129,14 +133,23 @@ fn open(net: &NetTransport, r: &Outgoing, loopback: bool) -> Result<(Handles, Ar
     let (connect_ms, total_ms) = (millis(net.connect), millis(net.total));
     let off = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_COOKIES;
 
+    let access = access_type(loopback);
     // SAFETY: every string is NUL-terminated and alive for its call; null results are checked.
     unsafe {
-        let session = handle(WinHttpOpen(PCWSTR::null(), access_type(loopback), PCWSTR::null(), PCWSTR::null(), WINHTTP_FLAG_ASYNC))?;
+        let session = handle(WinHttpOpen(PCWSTR::null(), access, PCWSTR::null(), PCWSTR::null(), WINHTTP_FLAG_ASYNC))?;
         WinHttpSetTimeouts(session.0, connect_ms, connect_ms, total_ms, total_ms).map_err(failed)?;
         WinHttpSetOption(Some(session.0), WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, Some(&(total_ms as u32).to_ne_bytes())).map_err(failed)?;
         let connect = handle(WinHttpConnect(session.0, PCWSTR(host.as_ptr()), port, 0))?;
         let request = handle(WinHttpOpenRequest(connect.0, PCWSTR(verb.as_ptr()), PCWSTR(path.as_ptr()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags))?;
         WinHttpSetOption(Some(request.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&off.to_ne_bytes())).map_err(failed)?;
+        if secure {
+            // A server may offer to read a client certificate. Without this that alone is an error.
+            WinHttpSetOption(Some(request.0), WINHTTP_OPTION_CLIENT_CERT_CONTEXT, None).map_err(failed)?;
+            #[cfg(test)]
+            if net.any_issuer {
+                WinHttpSetOption(Some(request.0), WINHTTP_OPTION_SECURITY_FLAGS, Some(&SECURITY_FLAG_IGNORE_UNKNOWN_CA.to_ne_bytes())).map_err(failed)?;
+            }
+        }
         for (name, value) in &r.headers {
             let line = wide(&format!("{name}: {}", value.expose()));
             WinHttpAddRequestHeaders(request.0, &line[..line.len() - 1], WINHTTP_ADDREQ_FLAG_ADD).map_err(failed)?;
@@ -156,7 +169,14 @@ fn open(net: &NetTransport, r: &Outgoing, loopback: bool) -> Result<(Handles, Ar
             drop(Arc::from_raw(context));
             return Err(NetError::NoConnection);
         }
-        Ok((Handles { request, _connect: connect, _session: session }, shared, receiver))
+        let handles = Handles {
+            request,
+            _connect: connect,
+            _session: session,
+            #[cfg(test)]
+            access,
+        };
+        Ok((handles, shared, receiver))
     }
 }
 
@@ -186,8 +206,15 @@ pub(super) fn send(net: &NetTransport, r: &Outgoing, loopback: bool, watch: &Wat
             }
             Event::Headers => {
                 phase = Phase::Answering;
-                status = header(request, WINHTTP_QUERY_STATUS_CODE).and_then(|s| u16::try_from(s).ok()).ok_or(NetError::NotHttp)?;
-                announced = header(request, WINHTTP_QUERY_CONTENT_LENGTH);
+                status = number(header(request, WINHTTP_QUERY_STATUS_CODE)?.as_deref()).and_then(|s| u16::try_from(s).ok()).filter(|s| *s >= 100).ok_or(NetError::NotHttp)?;
+                // With an encoding for the way the length does not count (RFC 9112, 6.3).
+                if header(request, WINHTTP_QUERY_TRANSFER_ENCODING)?.is_none() {
+                    let length = header(request, WINHTTP_QUERY_CONTENT_LENGTH)?;
+                    announced = number(length.as_deref());
+                    if length.is_some() && announced.is_none() {
+                        return Err(NetError::NotHttp);
+                    }
+                }
                 read(request, &shared)?;
             }
             Event::Read(0) => break,
@@ -201,7 +228,7 @@ pub(super) fn send(net: &NetTransport, r: &Outgoing, loopback: bool, watch: &Wat
         }
     }
     // WinHTTP reports a connection that closes too early as the end of the body.
-    let bodiless = r.method == "HEAD" || matches!(status, 204 | 304);
+    let bodiless = matches!(status, 204 | 304);
     if !bodiless && announced.is_some_and(|n| n != got.len() as u64) {
         return Err(NetError::Interrupted);
     }
@@ -214,26 +241,84 @@ fn read(request: *mut c_void, shared: &Shared) -> Result<(), NetError> {
     unsafe { WinHttpReadData(request, (*shared.buffer.get()).as_mut_ptr().cast(), CHUNK as u32, std::ptr::null_mut()) }.map_err(|e| error(code(e), Phase::Answering))
 }
 
-/// A header that is a number.
-fn header(request: *mut c_void, which: u32) -> Option<u64> {
-    let mut text = [0u16; 32];
+/// A header, `None` when the answer does not have it. One that cannot be read is an error.
+fn header(request: *mut c_void, which: u32) -> Result<Option<String>, NetError> {
+    let mut text = [0u16; 128];
     let mut bytes = std::mem::size_of_val(&text) as u32;
     // SAFETY: `bytes` is the size of `text`; a longer value is an error.
-    unsafe { WinHttpQueryHeaders(request, which, PCWSTR::null(), Some(text.as_mut_ptr().cast()), &mut bytes, std::ptr::null_mut()) }.ok()?;
-    String::from_utf16_lossy(text.get(..bytes as usize / 2)?).trim().parse().ok()
+    match unsafe { WinHttpQueryHeaders(request, which, PCWSTR::null(), Some(text.as_mut_ptr().cast()), &mut bytes, std::ptr::null_mut()) } {
+        Ok(()) => Ok(Some(String::from_utf16_lossy(text.get(..bytes as usize / 2).unwrap_or_default()))),
+        Err(e) if code(e.clone()) == ERROR_WINHTTP_HEADER_NOT_FOUND => Ok(None),
+        Err(_) => Err(NetError::NotHttp),
+    }
+}
+
+fn number(value: Option<&str>) -> Option<u64> {
+    value.map(str::trim).filter(|v| v.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assistant::provider::{HeaderValue, Secret};
     use crate::mcp::Cancel;
+
+    fn request(url: &str) -> Outgoing {
+        Outgoing { method: "POST", url: url.into(), headers: vec![("Authorization", HeaderValue::Bearer(Secret::new("made-up")))], body: vec![1; 1000] }
+    }
+
+    fn option<T: Copy>(handle: &Handle, which: u32, mut value: T) -> T {
+        let mut len = std::mem::size_of::<T>() as u32;
+        // SAFETY: `len` is the size of `value`, which is a plain number or struct.
+        unsafe { WinHttpQueryOption(handle.0, which, Some((&mut value as *mut T).cast()), &mut len) }.unwrap();
+        value
+    }
+
+    /// What WinHTTP itself says about the handles that `send` uses. Nothing is sent.
+    #[test]
+    fn the_handles_have_the_settings() {
+        let net = NetTransport { connect: Duration::from_secs(7), ..NetTransport::new(Duration::from_secs(600)) };
+        for (url, loopback, access) in [("http://127.0.0.1:9/", true, WINHTTP_ACCESS_TYPE_NO_PROXY), ("https://example.test/", false, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY)] {
+            let (handles, _shared, _events) = open(&net, &request(url), loopback).unwrap();
+            assert_eq!(handles.access, access, "{url}");
+            for (which, ms) in [
+                (WINHTTP_OPTION_RESOLVE_TIMEOUT, 7_000),
+                (WINHTTP_OPTION_CONNECT_TIMEOUT, 7_000),
+                (WINHTTP_OPTION_SEND_TIMEOUT, 600_000),
+                (WINHTTP_OPTION_RECEIVE_TIMEOUT, 600_000),
+                (WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, 600_000),
+            ] {
+                assert_eq!(option(&handles.request, which, 0u32), ms, "{url} {which}");
+            }
+            let ignored = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
+            assert_eq!(option(&handles.request, WINHTTP_OPTION_SECURITY_FLAGS, 0u32) & ignored, 0, "{url}");
+        }
+    }
+
+    #[test]
+    fn codes_and_their_errors() {
+        use Phase::*;
+        for (at, code, expected) in [
+            (Connecting, ERROR_WINHTTP_TIMEOUT, NetError::TimedOut),
+            (Asked, ERROR_WINHTTP_TIMEOUT, NetError::TimedOut),
+            (Answering, ERROR_WINHTTP_TIMEOUT, NetError::TimedOut),
+            (Connecting, ERROR_WINHTTP_SECURE_FAILURE, NetError::NoConnection),
+            (Connecting, ERROR_WINHTTP_NAME_NOT_RESOLVED, NetError::NoConnection),
+            (Asked, ERROR_WINHTTP_CONNECTION_ERROR, NetError::Interrupted),
+            (Asked, ERROR_WINHTTP_INVALID_SERVER_RESPONSE, NetError::NotHttp),
+            (Answering, ERROR_WINHTTP_INVALID_SERVER_RESPONSE, NetError::Interrupted),
+            (Asked, ERROR_WINHTTP_HEADER_SIZE_OVERFLOW, NetError::NotHttp),
+        ] {
+            assert_eq!(error(code, at), expected, "{code}");
+        }
+    }
 
     /// The callback gives its reference back with the last call, so nothing (the body, for one) stays
     /// in memory after a request, be it never sent or ended while it waits.
     #[test]
     fn nothing_is_kept_after_a_request() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let r = Outgoing { method: "POST", url: format!("http://{}/", listener.local_addr().unwrap()), headers: Vec::new(), body: vec![1; 1000] };
+        let r = request(&format!("http://{}/", listener.local_addr().unwrap()));
         let net = NetTransport::new(Duration::from_secs(60));
         for sent in [false, true] {
             let (handles, shared, events) = open(&net, &r, true).unwrap();

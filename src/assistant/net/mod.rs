@@ -15,7 +15,7 @@ mod tests;
 
 use super::provider::{Incoming, NetError, Outgoing, Transport, MAX_RESPONSE_BYTES};
 use crate::mcp::Cancel;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -34,9 +34,15 @@ pub struct NetTransport {
     total: Duration,
     connect: Duration,
     max_bytes: usize,
-    /// The program and what goes before its own arguments.
-    #[cfg(unix)]
-    curl: Vec<std::ffi::OsString>,
+    /// What a test runs in place of the `curl` in PATH: a program and its first arguments.
+    #[cfg(all(unix, test))]
+    program: Option<Vec<std::ffi::OsString>>,
+    /// What a test adds to the environment, as if TMOP had been started with it.
+    #[cfg(all(unix, test))]
+    environment: Vec<(&'static str, std::ffi::OsString)>,
+    /// A test's own certificates come from nobody Windows knows. Every other fault of one still counts.
+    #[cfg(all(windows, test))]
+    any_issuer: bool,
 }
 
 impl NetTransport {
@@ -46,8 +52,12 @@ impl NetTransport {
             total: total.min(LONGEST),
             connect: CONNECT_TIMEOUT,
             max_bytes: MAX_RESPONSE_BYTES,
-            #[cfg(unix)]
-            curl: vec!["curl".into()],
+            #[cfg(all(unix, test))]
+            program: None,
+            #[cfg(all(unix, test))]
+            environment: Vec::new(),
+            #[cfg(all(windows, test))]
+            any_issuer: false,
         }
     }
 }
@@ -109,8 +119,10 @@ fn take(body: &mut Vec<u8>, part: &[u8], max: usize) -> Result<(), NetError> {
 fn check(r: &Outgoing) -> Result<bool, NetError> {
     let token = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     let value = |s: &str| s.len() <= MAX_LINE && s.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
+    // `HEAD` has an answer without the body it announces; nothing here needs it, so it is not handled.
+    let method = matches!(r.method, "GET" | "POST");
     let url = r.url.len() <= MAX_LINE && r.url.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b'#'));
-    if !url || !token(r.method) || !r.headers.iter().all(|(n, v)| token(n) && value(&v.expose())) {
+    if !url || !method || !r.headers.iter().all(|(n, v)| token(n) && value(&v.expose())) {
         return Err(NetError::NoConnection);
     }
     let rest = ["http://", "https://"].iter().find_map(|s| r.url.get(..s.len()).filter(|p| p.eq_ignore_ascii_case(s)).map(|_| &r.url[s.len()..]));
@@ -124,23 +136,38 @@ fn check(r: &Outgoing) -> Result<bool, NetError> {
 }
 
 /// Whether `host[:port]` is this PC: `127.0.0.0/8`, `::1` or `localhost`. `None`: not a host this
-/// takes. That includes numbers that systems read as an address without them being written as one
-/// (`127.1`, `0x7f000001`): one would count as remote here and still go to this PC.
+/// takes. That includes every other way to write this PC that is known here, since it would count as
+/// remote and still go to this PC: numbers that systems read as an address (`127.1`, `0x7f000001`), a
+/// percent sign (curl decodes it, WinHTTP does not), `0.0.0.0` and `::`, and `localhost.` and
+/// `a.localhost`, which some systems look up at a name server. A name that a name server gives an
+/// address of this PC is not seen.
 fn is_loopback(authority: &str) -> Option<bool> {
-    let port = |p: &str| p.is_empty() || p.strip_prefix(':').is_some_and(|p| p.parse::<u16>().is_ok());
+    // Digits only, as `parse` takes a plus sign too; 0 would mean the default port to WinHTTP.
+    let number = |p: &str| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|p| p > 0);
+    let port = |p: &str| p.is_empty() || p.strip_prefix(':').is_some_and(number);
     if let Some(v6) = authority.strip_prefix('[') {
         let (host, rest) = v6.split_once(']')?;
         let ip: Ipv6Addr = host.parse().ok()?;
-        return port(rest).then(|| ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()));
+        let v4 = ip.to_ipv4_mapped();
+        if !port(rest) || ip.is_unspecified() || v4.is_some_and(|v4| v4.is_unspecified()) {
+            return None;
+        }
+        return Some(ip.is_loopback() || v4.is_some_and(|v4| v4.is_loopback()));
     }
     let (host, rest) = authority.split_at(authority.find(':').unwrap_or(authority.len()));
-    if host.is_empty() || host.contains('@') || !port(rest) {
+    if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_')) || !port(rest) {
         return None;
     }
     if let Ok(ip) = host.parse::<Ipv4Addr>() {
-        return Some(IpAddr::V4(ip).is_loopback());
+        return (!ip.is_unspecified()).then(|| ip.is_loopback());
+    }
+    if host.eq_ignore_ascii_case("localhost") {
+        return Some(true);
     }
     let last = host.trim_end_matches('.').rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
-    let number = !last.is_empty() && (last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x"));
-    (!number).then(|| host.eq_ignore_ascii_case("localhost"))
+    let number = match last.strip_prefix("0x") {
+        Some(hex) => hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => last.bytes().all(|b| b.is_ascii_digit()),
+    };
+    (!number && last != "localhost").then_some(false)
 }
