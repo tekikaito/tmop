@@ -985,6 +985,10 @@ at the top of `src/tools/cleanup.rs` and rule 118 at the top of `src/tools/hardw
   "not available on this system", with the reason, and whether it covers the range. Without any
   source read the list is "not readable". `conclusion` never says "no problems", and when
   every problem found is below `min_severity` it begins with that and how many there are.
+  - Both lists of findings are the worst first and, of one severity, those any program could have
+    written come last; otherwise the order is that of rule 57. This comes before the cuts to the limit
+    and to the bytes, so a flood of such records does not push out a finding of the same severity.
+    The *Findings* page keeps the order of rule 57.
   - How something is now (devices, drive health) is never filtered by the time range: it is the list
     `as_it_is_now` with the time of the read, which comes before the other list so it is not overlooked. "Nothing was found" is said only when both lists are empty.
   - Recorded events dated after the end of the range are counted (`after_range`) and the conclusion says
