@@ -835,6 +835,79 @@ mod with_a_program {
         assert_eq!(net.send(&post(server.url("/v1"), b"{}"), &Cancel::new()).expect("an answer").status, 413);
     }
 
+    /// curl before 7.66 takes bytes that are not HTTP for an answer of HTTP/0.9, which has no status.
+    #[test]
+    fn an_answer_without_a_status_is_not_http() {
+        let Some(_) = net(WAIT) else { return };
+        let r = get("http://127.0.0.1:1/".into());
+        let marks = "cat >/dev/null; printf 'tmop-retry-after=\\ntmop-uploaded=0\\ntmop-status=000' >&2; printf SSH-2.0";
+        assert_eq!(through(&["/bin/sh", "-c", marks], WAIT).send(&r, &Cancel::new()), Err(NetError::NotHttp));
+        // A curl of today that is told to do the same.
+        let server = Server::saying("SSH-2.0-OpenSSH_9.6\r\n");
+        let net = through(&["/bin/sh", "-c", "exec curl \"$@\" --http0.9", "sh"], WAIT);
+        assert_eq!(net.send(&get(server.url("/")), &Cancel::new()), Err(NetError::NotHttp));
+    }
+
+    #[test]
+    fn a_pipe_is_closed_in_other_programs_and_leaves_no_name() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let named = curl::pipe_by_name().unwrap();
+        // It is the one with a name, in the folder for temporary files, and the name is gone.
+        let kind = named.0.metadata().unwrap();
+        assert!(kind.file_type().is_fifo() && kind.nlink() == 0, "{kind:?}");
+        assert_eq!(kind.dev(), std::fs::metadata(std::env::temp_dir()).unwrap().dev());
+        // The one in use is the same on macOS; on Linux it has no name at all.
+        let used = curl::pipe().unwrap();
+        assert_eq!(used.0.metadata().unwrap().dev() == kind.dev(), !cfg!(target_os = "linux"));
+        for (mut reader, mut writer) in [named, used] {
+            for end in [&reader, &writer] {
+                // SAFETY: plain system calls on an open descriptor.
+                let (mark, flags) = unsafe { (libc::fcntl(end.as_raw_fd(), libc::F_GETFD), libc::fcntl(end.as_raw_fd(), libc::F_GETFL)) };
+                assert!(mark & libc::FD_CLOEXEC != 0 && flags & libc::O_NONBLOCK == 0, "{mark:#x} {flags:#x}");
+            }
+            // More than a pipe holds, so both ends wait for each other; then the end.
+            let sent = bytes(300_000);
+            let copy = sent.clone();
+            let writing = thread::spawn(move || writer.write_all(&copy));
+            let mut got = Vec::new();
+            reader.read_to_end(&mut got).unwrap();
+            writing.join().unwrap().unwrap();
+            assert!(got == sent);
+        }
+        // Without a reader a write fails; it does not wait.
+        let (reader, mut writer) = curl::pipe().unwrap();
+        drop(reader);
+        assert_eq!(writer.write(b"x").unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
+    /// A program that reads none of its config: TMOP must not keep an end of that pipe, since the thread that
+    /// writes would then wait for ever, with the key.
+    #[test]
+    fn no_end_of_the_config_pipe_is_kept() {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let dir = TempDir::new("net-ends");
+        let file = dir.join("inode");
+        // Its arguments are -q, -K and the path of the pipe.
+        let net = through(&["/bin/sh", "-c", &format!("ls -Li \"$3\" > '{}'; exit 2", file.display()), "sh"], WAIT);
+        // Longer than a pipe holds.
+        let long: &'static str = Box::leak("h".repeat(MAX_LINE).into_boxed_str());
+        let mut r = post("http://127.0.0.1:1/".into(), &bytes(300_000));
+        r.headers.extend((0..6).map(|_| ("X-Long", HeaderValue::Plain(long))));
+        assert_eq!(net.send(&r, &Cancel::new()), Err(NetError::NoCurl));
+        let said = std::fs::read_to_string(&file).unwrap();
+        let inode: u64 = said.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no inode: {said:?}"));
+        let open = || {
+            std::fs::read_dir("/dev/fd").unwrap().flatten().filter_map(|e| std::fs::metadata(e.path()).ok()).filter(|m| m.file_type().is_fifo() && m.ino() == inode).count()
+        };
+        // The thread that writes ends a moment later.
+        let end = Instant::now() + WAIT;
+        while open() > 0 {
+            assert!(Instant::now() < end, "an end of the pipe is still open");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn curl_is_looked_for_in_whole_paths_only() {
         use std::os::unix::fs::PermissionsExt;

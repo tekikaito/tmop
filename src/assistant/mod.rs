@@ -96,6 +96,8 @@
 //!   or expired is no connection, and there is no way to accept one.
 //! - **Rule 151, `Retry-After` is read as seconds or not at all**, and no text of a server can stand in for
 //!   the status.
+//! - **Rule 152, no other program gets an end of a pipe to curl**, also none that TMOP starts at that moment.
+//! - **Rule 153, an answer without a status is not an answer** (HTTP/0.9).
 //!
 //! The tool loop is not here yet. [`provider::Message`] and [`provider::ToolSpec`] have what it needs.
 

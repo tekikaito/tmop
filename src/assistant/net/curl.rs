@@ -116,7 +116,7 @@ pub(super) fn error(code: Option<i32>) -> NetError {
 #[cfg(unix)]
 pub(super) use run::send;
 #[cfg(all(unix, test))]
-pub(super) use run::{command, find};
+pub(super) use run::{command, find, pipe, pipe_by_name};
 
 #[cfg(unix)]
 mod run {
@@ -124,12 +124,13 @@ mod run {
     use super::*;
     use crate::assistant::provider::{retry_after, Incoming};
     use std::ffi::{OsStr, OsString};
-    use std::io::{Read, Write};
+    use std::fs::File;
+    use std::io::{self, Read, Write};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::CommandExt;
     use std::path::PathBuf;
-    use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::process::{Child, Command, ExitStatus};
     use std::sync::mpsc::{channel, sync_channel};
     use std::thread;
 
@@ -172,6 +173,65 @@ mod run {
         Some(command)
     }
 
+    /// A pipe that no other program can get, not even one that TMOP starts at this very moment: both ends
+    /// are closed in every new program from the time they exist. Linux makes such a pipe in one step
+    /// (`pipe2`, which `std` uses there).
+    #[cfg(target_os = "linux")]
+    pub(in super::super) fn pipe() -> io::Result<(File, File)> {
+        let (reader, writer) = io::pipe()?;
+        Ok((std::os::fd::OwnedFd::from(reader).into(), std::os::fd::OwnedFd::from(writer).into()))
+    }
+
+    /// macOS has no such call, and `std` makes a pipe and marks it in two steps there.
+    #[cfg(not(target_os = "linux"))]
+    pub(in super::super) fn pipe() -> io::Result<(File, File)> {
+        pipe_by_name()
+    }
+
+    /// The same as a named pipe. `open` can set the mark in the same step (`O_CLOEXEC`), and `std` opens every
+    /// file so. The name is in a folder only this user can enter, and is gone before anything is written.
+    /// What goes through a named pipe is not written to the disk. What this does not stop: another program
+    /// of the same user that finds the name in the moment it exists and opens it too.
+    #[cfg(any(not(target_os = "linux"), test))]
+    pub(in super::super) fn pipe_by_name() -> io::Result<(File, File)> {
+        use std::ffi::CString;
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        use std::os::unix::fs::OpenOptionsExt;
+
+        /// The folder, removed with the name in it.
+        struct Folder(PathBuf);
+        impl Drop for Folder {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(self.0.join("pipe"));
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+
+        let mut name = CString::new(std::env::temp_dir().join("tmop-pipe-XXXXXX").into_os_string().into_vec())?.into_bytes_with_nul();
+        // SAFETY: `name` ends with a NUL and is changed in place. The folder is made with mode 0700.
+        if unsafe { libc::mkdtemp(name.as_mut_ptr().cast()) }.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        name.pop();
+        let folder = Folder(OsString::from_vec(name).into());
+        let path = folder.0.join("pipe");
+        let c_path = CString::new(path.as_os_str().as_bytes())?;
+        // SAFETY: `c_path` ends with a NUL.
+        if unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        // The reading end first and without waiting for a writer; then there is one to write to.
+        let reader = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(&path)?;
+        let writer = File::options().write(true).open(&path)?;
+        // From here on a read waits. The flag belongs to the open file, so it holds in the child too.
+        // SAFETY: plain system calls on an open descriptor.
+        let flags = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_GETFL) };
+        if flags == -1 || unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((reader, writer))
+    }
+
     /// The child, in a process group of its own. Killed with that group and reaped when dropped before
     /// its end.
     struct Running {
@@ -210,27 +270,25 @@ mod run {
 
     pub(in super::super) fn send(net: &NetTransport, r: &Outgoing, loopback: bool, watch: &Watch) -> Result<Incoming, NetError> {
         let mut command = command(net).ok_or(NetError::NoCurl)?;
-        // On Linux the pipe is closed in other children from the start (`pipe2`). macOS has no such call:
-        // another program TMOP starts in the moment between the two steps gets both ends. Then curl waits
-        // for the end of its config, sends nothing, and the total time ends the request. The pipes that
-        // `Command` makes for every child have the same gap there.
-        let (reader, mut writer) = std::io::pipe().map_err(|_| NetError::NoCurl)?;
-        let fd = reader.as_raw_fd();
+        // Four pipes: the config with the key, the body, the answer, the status. None is left to `Stdio::piped`,
+        // which on macOS has the gap that `pipe` closes.
+        let pipe = || pipe().map_err(|_| NetError::NoCurl);
+        let ((config_end, mut writer), (input_end, mut input), (mut output, output_end), (messages, messages_end)) = (pipe()?, pipe()?, pipe()?, pipe()?);
+        let fd = config_end.as_raw_fd();
         command.args(["-q", "-K"]).arg(OsString::from(format!("/dev/fd/{fd}")));
-        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+        command.stdin(input_end).stdout(output_end).stderr(messages_end).process_group(0);
         // In this child, and only after the fork, the reading end is kept, under the number it has.
         // SAFETY: fcntl is async-signal-safe, and the pipe is open until after the spawn.
         unsafe {
-            command.pre_exec(move || if libc::fcntl(fd, libc::F_SETFD, 0) == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+            command.pre_exec(move || if libc::fcntl(fd, libc::F_SETFD, 0) == -1 { Err(io::Error::last_os_error()) } else { Ok(()) });
         }
         let config = config(r, loopback, net.connect, net.total, net.max_bytes);
 
         let mut run = Running { child: command.spawn().map_err(|_| NetError::NoCurl)?, ended: false };
-        // Only the child reads from here on, so a write fails once it is gone.
-        drop(reader);
-        let (Some(mut input), Some(mut output), Some(messages)) = (run.child.stdin.take(), run.child.stdout.take(), run.child.stderr.take()) else {
-            return Err(NetError::NoCurl);
-        };
+        // Only the child has its ends from here on (`command` holds three of them): so a write fails and a
+        // read ends once it is gone.
+        drop(config_end);
+        drop(command);
 
         let body = r.body.clone();
         start(move || {
@@ -266,6 +324,7 @@ mod run {
         }
         // Without a status it is an older curl, or something else with that name.
         let said = said(&watch.next(&told)?.unwrap_or_default()).ok_or(NetError::NoCurl)?;
+        // HTTP/0.9, which curl before 7.66 takes for an answer: any bytes at all, without a status.
         if said.status < 100 {
             return Err(NetError::NotHttp);
         }

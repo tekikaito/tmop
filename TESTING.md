@@ -1243,6 +1243,12 @@ server or the kind of error, not a measured time.
   back from WinHTTP.
 - **Rule 151, `Retry-After` is read as seconds or not at all.** curl can give a header since 7.84; before, there is
   none. A header with TMOP's own marks in it cannot change the status.
+- **Rule 152, no other program gets an end of a pipe to curl.** All four (config with the key, body, answer, status) are
+  closed in every other program from the moment they exist: on Linux through `pipe2`, on macOS as named pipes
+  opened with `O_CLOEXEC` whose name is gone before a byte is written. Tests check the mark on both ends, that
+  no name stays, that macOS uses this kind, and that TMOP itself keeps no reading end of the config pipe. That
+  there is no moment without the mark is read in the source of `std`, not tested.
+- **Rule 153, an answer without a status is not an answer.** curl before 7.66 takes any bytes for HTTP/0.9.
 
 ## Measuring coverage
 
