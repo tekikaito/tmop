@@ -1043,6 +1043,38 @@ mod with_a_program {
         assert_eq!(removed, ["QLOGDIR", "SSLKEYLOGFILE"]);
     }
 
+    #[test]
+    fn the_program_is_told_the_name_of_a_pipe_and_nothing_else() {
+        let dir = TempDir::new("net-told");
+        let (words, environment) = (dir.join("words"), dir.join("environment"));
+        let script = format!("printf '%s\\n' \"$@\" > '{}'; env > '{}'; exit 2", words.display(), environment.display());
+        let r = post("http://127.0.0.1:1/an-address".into(), b"a question of one's own");
+        assert_eq!(through(&["/bin/sh", "-c", &script, "sh"], WAIT).send(&r, &Cancel::new()), Err(NetError::NoCurl));
+        let (words, environment) = (std::fs::read_to_string(words).unwrap(), std::fs::read_to_string(environment).unwrap());
+        let number = words.strip_prefix("-q\n-K\n/dev/fd/").and_then(|n| n.strip_suffix('\n')).unwrap_or_default();
+        assert!(number.parse::<u16>().is_ok(), "{words}");
+        assert!(environment.contains("PATH="), "{environment}");
+        for secret in [KEY, "an-address", "a question of one's own"] {
+            assert!(!environment.contains(secret), "{environment}");
+        }
+    }
+
+    /// It has said all it can say, but it does not end.
+    #[test]
+    fn a_program_that_closes_its_output_and_stays_is_ended() {
+        for late in [true, false] {
+            let net = through(&["/bin/sh", "-c", "exec >&- 2>&-; sleep 600"], if late { Duration::from_secs(1) } else { LONG });
+            let (cancel, (tell, told)) = (Cancel::new(), channel());
+            let flag = cancel.clone();
+            thread::spawn(move || tell.send(net.send(&get("http://127.0.0.1:1/".into()), &flag)));
+            if !late {
+                assert!(told.recv_timeout(Duration::from_millis(500)).is_err(), "it did not wait for the end");
+                cancel.cancel();
+            }
+            assert_eq!(told.recv_timeout(WAIT), Ok(Err(if late { NetError::TimedOut } else { NetError::Cancelled })));
+        }
+    }
+
     /// The program writes its own process id and then never ends, nor does what it started.
     #[test]
     fn a_cancelled_or_late_program_is_killed_and_reaped() {
