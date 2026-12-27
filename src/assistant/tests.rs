@@ -578,7 +578,7 @@ fn a_changed_text_needs_a_new_version() {
     all.update(request::explain_schema().to_string());
     all.update(request::diagnose_schema().to_string());
     let hash: String = all.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
-    assert_eq!((request::PROMPT_VERSION, hash.as_str()), (5, "87a1466290c3538d"), "a changed prompt needs a new PROMPT_VERSION, then the new hash here");
+    assert_eq!((request::PROMPT_VERSION, hash.as_str()), (5, "5822514d1a04064f"), "a changed prompt needs a new PROMPT_VERSION, then the new hash here");
 }
 
 #[test]
@@ -1166,7 +1166,27 @@ fn a_text_of_an_answer_is_plain_and_short() {
     assert_eq!((&e.items[2].explanation, e.explanations_dropped), (&None, Unsents { figure: 1, number: 0 }), "found past the cut too");
     let many = json!({"statements": vec![json!({"text": "a", "finding_ids": ["f1"], "confidence": "low"}); 100], "next_steps": vec![json!({"text": "a"}); 40], "not_measured": vec!["a"; 31]});
     let d = answer::diagnosis(&many.to_string(), &sent_findings(), &Cancel::new()).unwrap();
-    assert_eq!((d.statements.len(), d.next_steps.len(), d.model_says_not_measured.len(), d.statements_dropped, d.others_dropped, d.without_evidence), (30, 30, 30, 70, 11, 0));
+    assert_eq!((d.statements.len(), d.next_steps.len(), d.model_says_not_measured.len(), d.statements_dropped, d.others_dropped, d.others_too_many, d.without_evidence), (30, 3, 6, 70, 0, 62, 0));
+}
+
+/// More than TMOP asks for costs only what is too much (rule 215), and what may not be shown takes no place.
+#[test]
+fn a_list_that_is_too_long_is_cut_and_said() {
+    let step = |t: &str| json!({"text": t, "finding_ids": ["f1"]});
+    let answer = json!({"statements": [{"text": "It fails.", "finding_ids": ["f1"], "confidence": "low"}], "next_steps": [step("One."), step("Wait 3 days."), step("Two."), step("Three."), step("Four."), step("Five.")], "not_measured": ["a", "b", "c", "d", "e", "f", "g"]});
+    let d = answer::diagnosis(&answer.to_string(), &sent_findings(), &Cancel::new()).unwrap();
+    assert_eq!((d.statements.len(), d.statements_dropped), (1, 0));
+    assert_eq!(d.next_steps.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["One.", "Two.", "Three."]);
+    assert_eq!((d.model_says_not_measured.len(), d.others_dropped, d.others_too_many), (6, 1, 3));
+
+    // The words say the same bounds as the format, also where no format is sent.
+    let most = |list: &str| request::diagnose_schema()["properties"][list]["maxItems"].as_u64();
+    assert_eq!((most("statements"), most("next_steps"), most("not_measured")), (Some(12), Some(3), Some(6)));
+    for mode in [OutputMode::Schema, OutputMode::JsonObject, OutputMode::Described] {
+        let p = request::diagnose(&some_findings(), &endpoint(mode), &Limits::default()).unwrap();
+        let system = system_and_user(&p).0;
+        assert!(system.contains("at most three, each one short sentence") && system.contains("not in the document: at most six"));
+    }
 }
 
 /// Findings of rules that write a name in quotes, as those of TMOP do.

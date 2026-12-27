@@ -5,7 +5,7 @@
 //! removed by it.
 
 use super::amount::{amounts, check, Figure, Sent, Unsent, BYTES, DAYS, TIMES};
-use super::request::{SentCandidate, SentFinding, AGE_WORDS, SIZE_WORDS};
+use super::request::{SentCandidate, SentFinding, AGE_WORDS, MAX_NEXT_STEPS, MAX_NOT_MEASURED, SIZE_WORDS};
 use crate::findings::shorten;
 use crate::mcp::pctext::hidden;
 use crate::mcp::Cancel;
@@ -15,7 +15,7 @@ use std::fmt;
 
 /// The most characters of one text of an answer.
 pub const MAX_TEXT: usize = 1_000;
-/// The most statements, next steps and entries of what was not measured, each.
+/// The most statements. Of next steps and what was not measured TMOP shows no more than it asks for (rule 215).
 pub const MAX_ENTRIES: usize = 30;
 /// The longest answer that is looked at, in bytes. One with every entry at its longest is far shorter.
 pub const MAX_ANSWER_BYTES: usize = 256 * 1024;
@@ -142,8 +142,10 @@ pub struct Diagnosis {
     /// How many of those with evidence hold a number that TMOP did not send for the findings they name
     /// (rule 130). The rest of those not shown have no text, or there are too many.
     pub with_other_number: Unsents,
-    /// How many next steps and entries of what was not measured are not shown.
+    /// How many next steps and entries of what was not measured are not shown because of what is in them.
     pub others_dropped: usize,
+    /// How many of them could be shown and are more than TMOP asks for (rule 215).
+    pub others_too_many: usize,
 }
 
 /// The length of the JSON object or list `s` begins with, going by its brackets and strings; `Err` with how
@@ -381,12 +383,13 @@ fn evidence(v: Option<&Value>, sent: &[SentFinding]) -> Option<Vec<SentFinding>>
     Some(out)
 }
 
-/// The entries of `all` that `check` keeps, at most [`MAX_ENTRIES`], and how many are not kept.
-fn kept<T>(all: &[Value], check: impl Fn(&Value) -> Option<T>) -> (Vec<T>, usize) {
+/// The first `most` entries of `all` that `check` lets through, how many it does not, and how many are too many.
+fn kept<T>(all: &[Value], most: usize, check: impl Fn(&Value) -> Option<T>) -> (Vec<T>, usize, usize) {
     let mut good: Vec<T> = all.iter().filter_map(check).collect();
-    good.truncate(MAX_ENTRIES);
-    let dropped = all.len() - good.len();
-    (good, dropped)
+    let bad = all.len() - good.len();
+    let too_many = good.len().saturating_sub(most);
+    good.truncate(most);
+    (good, bad, too_many)
 }
 
 /// Checks an answer to [`super::request::diagnose`].
@@ -400,7 +403,7 @@ pub fn diagnosis(content: &str, sent: &[SentFinding], cancel: &Cancel) -> Result
     // What names no finding may name any number that was sent.
     let any: Vec<&Sent> = numbers.iter().collect();
     let with_other_number = Cell::new(Unsents::default());
-    let (statements, statements_dropped) = kept(all, |v| {
+    let (statements, bad, too_many) = kept(all, MAX_ENTRIES, |v| {
         let evidence = based(v)?;
         let confidence = match v.get("confidence").and_then(Value::as_str) {
             Some("high") => Confidence::High,
@@ -416,7 +419,7 @@ pub fn diagnosis(content: &str, sent: &[SentFinding], cancel: &Cancel) -> Result
         }
         Some(Statement { text: text.ok()?, evidence, confidence })
     });
-    let (next_steps, steps_dropped) = kept(list(&o, "next_steps")?, |v| {
+    let (next_steps, bad_steps, more_steps) = kept(list(&o, "next_steps")?, MAX_NEXT_STEPS, |v| {
         // A step may come without the list of ids at all.
         let evidence = match v.get("finding_ids") {
             None | Some(Value::Null) => Vec::new(),
@@ -427,6 +430,6 @@ pub fn diagnosis(content: &str, sent: &[SentFinding], cancel: &Cancel) -> Result
         // What to do next is no reading: a figure in it ("wait 14 days") is the model's own.
         Some(NextStep { text: text(v.get("text"), &[], &numbers, None).ok()?, basis })
     });
-    let (model_says_not_measured, others) = kept(list(&o, "not_measured")?, |v| text(Some(v), &[], &any, None).ok().map(ModelWords));
-    Ok(Diagnosis { statements, next_steps, model_says_not_measured, statements_dropped, without_evidence, with_other_number: with_other_number.get(), others_dropped: steps_dropped + others })
+    let (model_says_not_measured, bad_notes, more_notes) = kept(list(&o, "not_measured")?, MAX_NOT_MEASURED, |v| text(Some(v), &[], &any, None).ok().map(ModelWords));
+    Ok(Diagnosis { statements, next_steps, model_says_not_measured, statements_dropped: bad + too_many, without_evidence, with_other_number: with_other_number.get(), others_dropped: bad_steps + bad_notes, others_too_many: more_steps + more_notes })
 }

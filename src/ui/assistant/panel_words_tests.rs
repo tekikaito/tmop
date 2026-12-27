@@ -175,13 +175,15 @@ fn texts_that_are_not_shown_are_counted() {
     assert!(not_explained(&e).unwrap().text.contains("1 candidate of"));
     assert_eq!(not_explained(&Explained::default()), None);
 
-    let none = Diagnosis { statements: vec![], next_steps: vec![], model_says_not_measured: vec![], statements_dropped: 0, without_evidence: 0, with_other_number: Unsents::default(), others_dropped: 0 };
+    let none = Diagnosis { statements: vec![], next_steps: vec![], model_says_not_measured: vec![], statements_dropped: 0, without_evidence: 0, with_other_number: Unsents::default(), others_dropped: 0, others_too_many: 0 };
     assert_eq!(not_shown(&Checked::Findings(none.clone())), None);
     let d = Diagnosis { statements_dropped: 7, without_evidence: 2, with_other_number: Unsents { figure: 1, number: 1 }, others_dropped: 4, ..none.clone() };
     let text = not_shown(&Checked::Findings(d)).unwrap().text;
     assert!(text.starts_with("11 texts of the answer are not shown: 2 without a finding that was sent as evidence; 1 with a figure") && text.contains("3 without words"), "{text}");
     let one = Diagnosis { others_dropped: 1, ..none.clone() };
     assert!(not_shown(&Checked::Findings(one)).unwrap().text.starts_with("1 text of the answer is not shown: 1 next steps"));
+    let many = Diagnosis { others_too_many: 5, ..none.clone() };
+    assert_eq!(not_shown(&Checked::Findings(many)).unwrap().text, "5 texts of the answer are not shown: 5 next steps or notes more than TMOP asks for.");
     assert!(no_statement(&none).is_some());
 }
 

@@ -1303,8 +1303,14 @@ rules are written out at the top of `src/assistant/mod.rs`.
   best without numbers, as TMOP shows the figures beside it. It is told what costs a statement: a number that is not in the
   text of the finding, a number in words, a time span, a rate and a total of problems. The test holds these words against
   the check of rule 130. The check does not rely on them: a model that ignores them loses the statement as before.
+- **Rule 215, no list without an end.** A small model can go on with its next steps until the tokens are used up, and of an
+  answer that was cut off nothing is shown. So the format of a diagnosis allows at most 12 statements, 3 next steps and 6
+  entries of what was not measured (`maxItems`), and the instructions say the last two in words, for a service that gets
+  no schema. A longer list does not cost the answer: the first 3 and 6 that may be shown are shown, and the rest is counted
+  (`others_too_many`) and said. The test of the connection has a list with `maxItems` in its schema (rule 197), so a service that
+  refuses that is asked without a schema.
 - **Rule 131, an answer is plain, short text**: no invisible, control or direction characters, at most
-  1,000 characters a text and 30 entries a list. An answer without the JSON asked for is "no checkable
+  1,000 characters a text and 30 statements. An answer without the JSON asked for is "no checkable
   answer". To find it at most 1 MiB is read, of an answer of at most 256 KiB, 12 levels deep; a cancel
   ends it.
 - **Rule 132, a chat can go on.** One tool call that cannot be read (no name, arguments that are no JSON object) does

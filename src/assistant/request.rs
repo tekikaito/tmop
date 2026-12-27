@@ -28,6 +28,12 @@ pub const PROMPT_VERSION: u32 = 5;
 pub const DEFAULT_MAX_CHARS: usize = 12_000;
 /// The token limit of an answer when the caller has no better figure.
 pub const DEFAULT_MAX_TOKENS: u32 = 2_000;
+/// The most statements, next steps and entries of what was not measured that the answer format allows (rule 215).
+/// A small model can go on with a list until its tokens are used up, and then nothing of the answer is shown.
+/// More statements than findings that fit into a request of the size the pages use.
+pub const MAX_STATEMENTS: usize = 12;
+pub const MAX_NEXT_STEPS: usize = 3;
+pub const MAX_NOT_MEASURED: usize = 6;
 
 /// What the caller decides about a request.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -148,10 +154,10 @@ const EXPLAIN: &str = "Your task: explain clean-up candidates. For every candida
 \"safety\" is TMOP's judgment: \"safe_to_remove\" means that TMOP knows what it is and that nothing needs it, \"check_first\" that it is probably not needed but the person has to look first, \"your_decision\" that it is a personal file. You can never be less careful: suggest \"remove\" only when it is \"safe_to_remove\" and \"delete_check_warns\" is false. Use the ids of the document and no others. The summary says in two or three sentences what the list is about. When \"complete\" is false or \"cut\" is true, or entries were left out for size, there can be more candidates than the document lists.";
 
 const DIAGNOSE: &str = "Your task: a diagnosis. Say what each finding means for the person and what its likely cause is.\n\
-Write one statement for each finding, the most important first. When one finding is likely the cause of another, one statement may name both, then without numbers. Every statement names in finding_ids the ids of the findings it rests on, like \"f1\"; one without them is not shown. Use the ids of the document and no others. What was not read goes in not_measured, never in a statement. Do not write a statement that only counts or sums up the findings.\n\
+Write one statement for each finding, none twice, the most important first. When one finding is likely the cause of another, one statement may name both, then without numbers. Every statement names in finding_ids the ids of the findings it rests on, like \"f1\"; one without them is not shown. Use the ids of the document and no others. What was not read goes in not_measured, never in a statement. Do not write a statement that only counts or sums up the findings.\n\
 TMOP shows the figures and times of the findings beside your statement, so a statement is best without numbers. If you write one, copy it in digits from \"text\" of the finding, as it is there, also a small one: \"10 times\", never \"ten times\". TMOP throws the whole statement away for any other number, for a number in words, and when it says in what time span something happened, how often in a time, or how many problems there are in all. Write no numbers in next_steps and not_measured.\n\
 \"as_it_is_now\" lists how things are now, \"recorded\" what was recorded in the time range. \"as_it_is_now_complete\" and \"recorded_complete\" say whether everything that such a list comes from was read. Only when it is true does an empty list mean that nothing was found. When it is false something was not read, or was found and left out: then an empty or short list does not mean that all is well, and do not say that nothing was recorded. A total that is \"not readable\" is not known.\n\
-Say \"low\", \"medium\" or \"high\" for how sure you are. next_steps are what the person can do or look at next, the most useful first, each with the findings it is about. not_measured names what would be needed for a better diagnosis and is not in the document.";
+Say \"low\", \"medium\" or \"high\" for how sure you are. next_steps are what the person can do or look at next, the most useful first, each with the findings it is about: at most three, each one short sentence, each said once. not_measured names what would be needed for a better diagnosis and is not in the document: at most six.";
 
 const EXPLAIN_ASK: &str = "Explain these clean-up candidates.";
 const DIAGNOSE_ASK: &str = "What is wrong with this computer, judging by these findings? Write one statement for each finding: what it means and its likely cause. No time spans, and numbers only in digits as in \"text\".";
@@ -176,7 +182,7 @@ pub fn diagnose_schema() -> Value {
     let ids = json!({"type": "array", "items": {"type": "string"}});
     let statement = object(json!({"text": {"type": "string"}, "finding_ids": ids, "confidence": {"type": "string", "enum": ["low", "medium", "high"]}}));
     let step = object(json!({"text": {"type": "string"}, "finding_ids": ids}));
-    object(json!({"statements": {"type": "array", "items": statement}, "next_steps": {"type": "array", "items": step}, "not_measured": {"type": "array", "items": {"type": "string"}}}))
+    object(json!({"statements": {"type": "array", "items": statement, "maxItems": MAX_STATEMENTS}, "next_steps": {"type": "array", "items": step, "maxItems": MAX_NEXT_STEPS}, "not_measured": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_NOT_MEASURED}}))
 }
 
 /// What is fixed about a task.

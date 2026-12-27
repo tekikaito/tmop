@@ -326,6 +326,7 @@ pub fn not_shown(checked: &Checked) -> Option<Line> {
             why.push((d.with_other_number.number, NUMBER));
             why.push((d.statements_dropped.saturating_sub(of_known), "without words, or more than TMOP shows"));
             why.push((d.others_dropped, "next steps or notes that name something TMOP did not send, or have no words"));
+            why.push((d.others_too_many, "next steps or notes more than TMOP asks for"));
         }
     }
     why.retain(|(n, _)| *n > 0);
