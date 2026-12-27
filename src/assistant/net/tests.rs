@@ -902,6 +902,9 @@ mod with_a_program {
             let seen = proxy.one_request();
             assert!(seen.line.starts_with("CONNECT example.test:443 ") && seen.header("Authorization").is_none(), "{seen:?}");
         }
+        // Every other end keeps its own error, whatever a proxy said before it.
+        let late = through(&["/bin/sh", "-c", "printf 'tmop-uploaded=0\\ntmop-tunnel=407\\ntmop-status=000' >&2; exit 28"], WAIT);
+        assert_eq!(late.send(&get("https://example.test/".into()), &Cancel::new()), Err(NetError::TimedOut));
     }
 
     /// On macOS `std` can wait in a start until a program that started at the same moment ends.
