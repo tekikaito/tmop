@@ -355,13 +355,10 @@ mod run {
             take(&mut got, &part, net.max_bytes)?;
         }
         let exit = run.wait(watch)?;
-        if !exit.success() && exit.code() != Some(56) {
-            return Err(error(exit.code()));
-        }
         let said = said(&watch.next(&told)?.unwrap_or_default());
         if !exit.success() {
             // The same code for a connection that breaks off and for a proxy that refuses the tunnel.
-            let refused = said.and_then(|s| s.tunnel).is_some_and(|t| t >= 300);
+            let refused = exit.code() == Some(56) && said.and_then(|s| s.tunnel).is_some_and(|t| t >= 300);
             return Err(if refused { NetError::NoConnection } else { error(exit.code()) });
         }
         // Without a status it is an older curl, or something else with that name.
