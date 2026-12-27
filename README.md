@@ -46,8 +46,8 @@ curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
 - **Skinnable.** Skins, palettes and fonts change how it looks. Skins use the `.tmogskin`
   format. *Settings → Appearance → "Front-facing sidebar and summary icons"* swaps the isometric
   icons for flat, front-facing ones. TMOP can also take the place of Windows Task Manager (Ctrl+Shift+Esc, Windows only).
-- **No installer, no telemetry.** TMOP is one program, and it sends no data unless you switch on the assistant (see
-  [Privacy](#privacy)).
+- **No installer, no telemetry.** TMOP is one program, and it sends data to a model only when you switch on the
+  assistant and press *Send* or *Test* (see [Privacy](#privacy)).
 
 
 ## What you can do with it
@@ -87,15 +87,15 @@ curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
 - **Take a table with you:** right-click a column header and choose *Copy table as CSV* or *Save
   table as CSV…*. You get the visible columns in their current order and the rows as filtered and
   sorted, ready for a spreadsheet or a bug report.
-- **Ask a model about what TMOP found (off by default):** connect a model of your own, on this PC (for example with Ollama) or at an address you choose, in *Settings → Assistant*. It can then explain the clean-up candidates and suggest what the recorded problems can mean. You see what is sent before it is sent. The model can be wrong, and it can change nothing: TMOP shows its own level or its own finding with each answer.
+- **Ask a model about what TMOP found (experimental, off until you switch it on):** connect a model of your own, on this PC (for example with Ollama) or at an address you choose, in *Settings → Assistant*, and test it there. Then *Explain with the assistant* on *Disk Space → Candidates* opens *Explain these candidates*, and *Diagnose with the assistant* on *Findings* (Windows) opens *Diagnose these findings*, which suggests what the recorded problems can mean. *What is sent?* shows the request, and it goes only when you press *Send*. The model can be wrong, and it can change nothing: TMOP shows its own level or its own finding with each answer.
 - **Let your own assistant read TMOP:** if your assistant can start local tools over MCP, add TMOP to it with the argument `--mcp`. TMOP contains no model, and the tools it offers only read. [How to set it up](#let-your-own-assistant-read-tmop).
 - **Get told when something runs hot:** in *Settings → Alerts* TMOP sends a desktop notification when CPU usage, memory usage or the temperature stays above a limit you set for a while, naming the busiest process. All three are off by default, they also work while the window is minimized, and the temperature alert appears only where TMOP can read a temperature. It watches the hottest reading of the CPU, the board sensors and the graphics card's own temperature, and the notification names it ("Hottest: GPU 92°C (WDDM)"). A graphics card's hot spot and memory temperatures are shown but not watched: they run well above the card's own temperature in normal use. Drive temperatures (*Performance → Disk*) are shown but not watched either: a drive has limits of its own, and its figure turns orange and red at them.
 - **Manage your Docker containers:** a *Docker* page shows your containers, images and volumes, with logs, stats and files; you can start, stop and remove them. On Windows it works with Docker Desktop or with TMOP's own engine, which you set up on the page's *Engine* tab (it needs WSL 2; without Docker installed, first switch on *Settings → Other options → Show the Docker page*). On Linux and macOS it uses the Docker you already run (Docker Engine, rootless Docker, Podman, Docker Desktop, Colima or OrbStack); its *Local Docker* tab shows which one TMOP found and how to start it.
 
 ## Privacy
 
-TMOP itself sends no data unless you switch on the assistant (*Settings → Assistant*, off by default). There
-you choose the model and test it; the test sends fixed text, your key if you stored one, and nothing about your PC.
+TMOP sends data to a model only when you switch on the assistant (*Settings → Assistant*, off by default) and
+press *Send* or *Test*. There you choose the model and test it; the test sends fixed text, your key if you stored one, and nothing about your PC.
 Two pages can then ask that model: *Disk Space → Candidates* and *Findings*. TMOP first shows what it would send,
 and sends it only when you press *Send*. It never sends the contents of files, command lines or window titles. In
 *What may be sent* you choose the level:
@@ -107,12 +107,16 @@ and sends it only when you press *Send*. It never sends the contents of files, c
 If the address is not on this PC, the window header says so. With an address on this PC, TMOP sends nothing beyond it,
 but the program there can pass it on, for example Ollama with a cloud model.
 
+The assistant is experimental. I measured [how three local models do its two tasks](docs/assistant-measurement.md).
+Read there what the numbers do not say.
+
 Otherwise, on Linux and macOS TMOP makes no internet requests unless you turn on the
 update check (*Settings → General*, off by default), which asks GitHub for the newest release
 (through `curl`). On Windows its only other internet requests go to GitHub: that update check if you turn it on, downloading
 TMOP's own Docker engine when you set it up, and checking for a newer engine release (switch the
 check off on the Docker page's *Engine* tab). A Docker engine downloads only what you ask it to
-(for example an image you pull). TMOP also connects to the Docker hosts you add yourself.
+(for example an image you pull). TMOP also connects to the Docker hosts you add yourself; what you do there, such as commands you run or files you
+copy, goes to that host.
 
 If you connect an assistant of your own with `TMOP --mcp`, TMOP makes no internet request for it, but
 an assistant that uses a model on the internet sends what it read from TMOP there (see
@@ -124,8 +128,9 @@ programs (the busiest by CPU and the largest by memory; never their command line
 the `history` folder in TMOP's data folder (Windows: `%LOCALAPPDATA%\TMOP\history`, Linux:
 `~/.local/share/tmop/history`, macOS: `~/Library/Application Support/TMOP/history`), one file per
 day. It takes a few hundred kB a day and never more than 64 MiB. By default a day's file is
-deleted after 14 days (so up to 15 files exist), once TMOP has run for ten minutes. It is never
-sent anywhere. In *Settings → History* you can choose the days, delete it all at once, or switch it
+deleted after 14 days (so up to 15 files exist), once TMOP has run for ten minutes. TMOP never
+sends it anywhere; an assistant you connect with `TMOP --mcp` can read it. In *Settings → History*
+you can choose the days, delete it all at once, or switch it
 off: then no open TMOP writes new lines, and what is there is still deleted after the days to keep.
 (A TMOP that was open while another switched the history off stays off until you switch it on
 there.) The files go by your computer's date: with the date set back, minutes that are already
@@ -138,7 +143,7 @@ TMOP can also keep the list of what the *Candidates* view of *Disk Space* found,
 *Settings → History → Keep the list of clean-up candidates*. While it is on, TMOP writes the file
 `cleanup-candidates.json` into its data folder: the paths, sizes and reasons of the largest candidates
 (at most 2,400, and at most 4 MiB), the totals, and when the scan finished. TMOP never sends it
-anywhere. It is a snapshot of what *Candidates* last worked out for a scan: TMOP writes it when you open
+anywhere; an assistant you connect with `TMOP --mcp` can read the list. It is a snapshot of what *Candidates* last worked out for a scan: TMOP writes it when you open
 *Candidates* after a scan or after you deleted something in TMOP, and when a comparison of the files
 ended. What you delete outside TMOP stays in it until the next scan. With several TMOP windows open, the last one to
 write wins. Switch it off and the file is deleted. If you close TMOP right away, or another program
@@ -387,7 +392,8 @@ TMOP says so in a few fixed ways instead of showing 0:
 *Windows only for now; Linux and macOS say "not available on this system yet".* The *Recorded
 problems* link at the top of the *Summary* page opens the *Findings* page. It lists problems from the
 last 7 days in the Windows Event Log, such as disk errors, crashes and unexpected restarts, and what
-three more sources say now. Nothing is sent anywhere, and TMOP needs no administrator rights for it.
+three more sources say now. Reading them sends nothing, and TMOP needs no administrator rights for it.
+The [assistant](#privacy) can send findings to a model, only when you press *Send*.
 A source that could not be read says so, with the reason.
 
 - **Devices with a problem:** the devices that Device Manager marks, each with its problem code and
