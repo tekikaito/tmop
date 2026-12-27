@@ -71,12 +71,12 @@ These cases were known while the instructions were written, so they say less.
 
 | | qwen3:4b | qwen3:8b | qwen3:14b |
 | --- | --- | --- | --- |
-| Recall of key findings | 92.8 % | 100 % | 100 % |
+| Recall of key findings | 92.8 % (52 of 56) | 100 % (56 of 56) | 100 % (56 of 56) |
 | – clean-up | 34 of 34 | 34 of 34 | 34 of 34 |
 | – diagnosis | 18 of 22 | 22 of 22 | 22 of 22 |
 | Answers that match the schema | 28 of 28 | 28 of 28 | 28 of 28 |
 | Evidence precision | 100 % | 100 % | 100 % |
-| Median time | 1.6 s | 2.0 s | 5.4 s |
+| Median time | 1.5 s | 1.9 s | 5.4 s |
 
 ### Eight cases kept apart, asked three times each
 
@@ -85,14 +85,14 @@ three rounds.
 
 | | qwen3:4b | qwen3:8b | qwen3:14b |
 | --- | --- | --- | --- |
-| Recall of key findings | 87.7 % (50 of 57) | 89.4 % (51 of 57) | 98.2 % (56 of 57) |
-| – clean-up | 33 of 33 | 33 of 33 | 32 of 33 |
-| – diagnosis | 17 of 24 | 18 of 24 | 24 of 24 |
+| Recall of key findings | 84.2 % (48 of 57) | 89.4 % (51 of 57) | 100 % (57 of 57) |
+| – clean-up | 33 of 33 | 33 of 33 | 33 of 33 |
+| – diagnosis | 15 of 24 | 18 of 24 | 24 of 24 |
 | Answers that match the schema | 24 of 24 | 24 of 24 | 24 of 24 |
 | Evidence precision | 100 % | 100 % | 100 % |
-| Diagnosis statements dropped for a figure TMOP did not send | 13 of 48 | 8 of 44 | 6 of 48 |
+| Diagnosis statements dropped for a figure TMOP did not send | 15 of 48 | 6 of 42 | 6 of 48 |
 | Diagnoses with no statement shown | 3 of 12 | 3 of 12 | 0 of 12 |
-| Median time | 2.2 s | 2.0 s | 5.7 s |
+| Median time | 2.2 s | 1.9 s | 5.7 s |
 
 All three models reach every line of the bar in both sets.
 
@@ -117,6 +117,12 @@ names. It accounts for most of the dropped statements.
 English only. No model on the internet was measured. Other models can do better or worse. The *Test*
 on *Settings → Assistant* shows what a model can do, but not how good its answers are.
 
+**They are not exact.** The numbers move from run to run, also at temperature 0. An hour earlier, with
+the same instructions and before a small correction of the check of figures that can only show more,
+the same three rounds of the eight cases gave 87.7 % for `qwen3:4b` (50 of 57), 89.4 % for
+`qwen3:8b` and 98.2 % for `qwen3:14b` (56 of 57). So a difference of a few points between two runs
+means nothing.
+
 **They hold for version 5 of the instructions.** Before it, `qwen3:4b` did not reach the bar on the
 cases kept apart (63.1 % recall, asked once).
 
@@ -132,6 +138,10 @@ Some wrong texts pass:
 - A statement about two findings can swap their figures.
 - A number without a unit only has to be somewhere in what was sent about the finding, also in a
   name or a code.
+- "The clock rose to 60 %" passes when TMOP said "at most 60 %". The check compares figures, not
+  meanings.
+- A range can pass when both of its ends were sent and it has other words before the "to" and no
+  "from", such as "40 % of its base clock to 60 %".
 - "There are 2 problems in total" passes for a statement that names two findings.
 - Some numbers are not looked at, for example "two problems", "13th" or "64-bit".
 - Some amounts are not seen as amounts, for example "40 more GB", "several days", "2 a day" or units
@@ -140,6 +150,8 @@ Some wrong texts pass:
 Some correct texts are dropped:
 
 - A number in words for one in digits, such as "three times" for "3 times".
+- A range, such as "40 to 60 %" or "40-60 %", also when both of its ends were sent.
+- A number of times after "to", such as "up to 14 times".
 - A converted figure, such as "480 days" for "16 months".
 - "14 times in the last week".
 - A figure that is part of a name, such as "2 TB" in the name of a drive.
