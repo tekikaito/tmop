@@ -35,327 +35,197 @@
 })();
 </script>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%230b0d12'/><polyline points='4,22 10,22 13,10 18,26 21,16 28,16' fill='none' stroke='%2333e07a' stroke-width='3' stroke-linejoin='round' stroke-linecap='round'/></svg>">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Michroma&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-<style>
-  :root {
-    --bg: #07080b;
-    --panel: #0f1218;
-    --panel-2: #141923;
-    --line: #232a36;
-    --text: #e7ebf2;
-    --muted: #8d97a8;
-    --green: #33e07a;
-    --green-deep: #1fae5a;
-    --cyan: #3fb6ff;
-    --magenta: #d24cff;
-    --amber: #ffad33;
-    --radius: 10px;
-    --display: "Michroma", "Segoe UI", sans-serif;
-    --body: "Inter", "Segoe UI", system-ui, sans-serif;
-    --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  }
-  * { box-sizing: border-box; }
-  html { scroll-behavior: smooth; }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--text);
-    font: 16px/1.6 var(--body);
-    -webkit-font-smoothing: antialiased;
-  }
-  a { color: var(--cyan); }
-  img { max-width: 100%; height: auto; display: block; }
-  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
-
-  /* Header */
-  header.top { border-bottom: 1px solid var(--line); }
-  header.top .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; }
-  .brand { font-family: var(--display); font-size: 18px; letter-spacing: .08em; color: var(--text); text-decoration: none; }
-  .brand span { color: var(--green); }
-  nav a { color: var(--muted); text-decoration: none; margin-left: 22px; font-size: 14px; }
-  nav a:hover { color: var(--text); }
-  nav a.star { color: var(--amber); border: 1px solid var(--amber); border-radius: var(--radius); padding: 5px 12px; white-space: nowrap; }
-  nav a.star:hover { color: var(--bg); background: var(--amber); }
-
-  /* Hero */
-  .hero { padding: 72px 0 40px; text-align: center; position: relative; overflow: hidden; }
-  .hero::before {
-    content: ""; position: absolute; inset: -40% -10% auto; height: 520px; pointer-events: none;
-    background: radial-gradient(closest-side, rgba(51,224,122,.13), transparent 70%);
-  }
-  .hero h1 {
-    font-family: var(--display); font-weight: 400; letter-spacing: .04em;
-    font-size: clamp(30px, 5.4vw, 54px); line-height: 1.15; margin: 0 0 18px; position: relative;
-  }
-  .hero h1 em { font-style: normal; color: var(--green); }
-  .hero p.lead { color: var(--muted); font-size: clamp(16px, 2vw, 19px); max-width: 640px; margin: 0 auto 36px; position: relative; }
-
-  .get { display: inline-flex; flex-direction: column; align-items: center; gap: 12px; position: relative; }
-  .btn {
-    display: inline-flex; align-items: center; gap: 12px;
-    background: var(--green); color: #04130a; text-decoration: none;
-    font-weight: 600; font-size: 18px; padding: 16px 30px; border-radius: var(--radius);
-    box-shadow: 0 0 0 1px rgba(51,224,122,.5), 0 10px 40px -10px rgba(51,224,122,.6);
-    transition: transform .12s, background .12s;
-  }
-  .btn:hover { background: #4cf08e; transform: translateY(-1px); }
-  .btn:active { transform: translateY(0); }
-  .btn svg { width: 22px; height: 22px; flex: none; }
-  .meta { color: var(--muted); font-size: 14px; }
-  .meta button {
-    background: none; border: 0; padding: 0; color: var(--cyan); font: inherit; cursor: pointer; text-decoration: underline;
-  }
-  .warn { display: none; color: var(--amber); font-size: 14px; }
-
-  /* Operating system picker under the download button */
-  .os-switch { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); }
-  .os-switch button {
-    background: none; border: 0; border-left: 1px solid var(--line); color: var(--muted);
-    font: 500 14px var(--body); padding: 7px 16px; cursor: pointer;
-  }
-  .os-switch button:first-child { border-left: 0; }
-  .os-switch button:hover { color: var(--text); }
-  .os-switch button[aria-pressed="true"] { background: var(--panel-2); color: var(--green); }
-
-  /* Content for one operating system: html[data-os] (set by the script) hides the others.
-     Without the script every block shows. */
-  html[data-os="windows"] [data-only]:not([data-only~="windows"]),
-  html[data-os="linux"] [data-only]:not([data-only~="linux"]),
-  html[data-os="macos"] [data-only]:not([data-only~="macos"]) { display: none !important; }
-  .os-tag { display: none; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--green); margin-bottom: 6px; }
-  html:not([data-os]) .os-tag { display: block; }
-  code.inline { font-family: var(--mono); font-size: 13.5px; color: var(--text); background: #05070a; padding: 2px 6px; border-radius: 4px; }
-
-  .shot {
-    margin: 56px auto 0; max-width: min(1040px, 100%); border-radius: 12px; overflow: hidden;
-    border: 1px solid var(--line); box-shadow: 0 30px 80px -30px rgba(0,0,0,.9), 0 0 60px -30px rgba(63,182,255,.35);
-  }
-
-  /* Sections */
-  section { padding: 72px 0; border-top: 1px solid var(--line); }
-  h2 { font-family: var(--display); font-weight: 400; letter-spacing: .04em; font-size: clamp(22px, 3vw, 30px); margin: 0 0 10px; }
-  .sub { color: var(--muted); margin: 0 0 36px; max-width: 680px; }
-
-  /* Steps */
-  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; counter-reset: step; }
-  .step { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; }
-  .step::before {
-    counter-increment: step; content: counter(step);
-    display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 50%;
-    border: 1px solid var(--green); color: var(--green); font-family: var(--display); font-size: 13px; margin-bottom: 14px;
-  }
-  .step h3 { margin: 0 0 6px; font-size: 17px; font-weight: 600; }
-  .step p { margin: 0; color: var(--muted); font-size: 15px; }
-  .smartscreen {
-    margin-top: 18px; display: flex; gap: 14px; align-items: flex-start;
-    background: rgba(63,182,255,.07); border: 1px solid rgba(63,182,255,.3); border-radius: var(--radius); padding: 16px 18px; font-size: 15px;
-  }
-  .smartscreen b { color: var(--text); }
-  .smartscreen .i { color: var(--cyan); font-weight: 700; font-family: var(--display); }
-  kbd {
-    font-family: var(--body); font-size: 13px; padding: 1px 7px; border-radius: 5px;
-    background: var(--panel-2); border: 1px solid var(--line); border-bottom-width: 2px; white-space: nowrap;
-  }
-
-  /* Command install */
-  .cmd-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; }
-  .cmd {
-    display: flex; align-items: stretch; margin: 14px 0; border-radius: 8px; overflow: hidden;
-    border: 1px solid var(--line); background: #05070a;
-  }
-  .cmd code {
-    flex: 1; padding: 14px 16px; font: 15px/1.4 var(--mono); color: var(--green);
-    overflow-x: auto; white-space: nowrap;
-  }
-  .cmd code .p { color: var(--muted); user-select: none; }
-  .copy {
-    flex: none; border: 0; border-left: 1px solid var(--line); background: var(--panel-2); color: var(--text);
-    font: 600 14px var(--body); padding: 0 18px; cursor: pointer; min-width: 84px;
-  }
-  .copy:hover { background: #1b2230; }
-  .copy.done { color: var(--green); }
-  .cmd-card ul { margin: 6px 0 0; padding-left: 20px; color: var(--muted); font-size: 15px; }
-  .cmd-card li { margin: 4px 0; }
-
-  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
-  /* Let grid cells shrink below their content, so the long command scrolls instead of widening the page. */
-  .two > *, .steps > *, .features > * { min-width: 0; }
-
-  /* Features */
-  .features { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
-  .feature { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column; }
-  .feature .img { background: #000; aspect-ratio: 16 / 9; display: grid; place-items: center; overflow: hidden; border-bottom: 1px solid var(--line); }
-  .feature .img img { width: 100%; height: 100%; object-fit: cover; object-position: top left; }
-  .feature .img.contain img { object-fit: contain; width: auto; max-height: 92%; }
-  .feature div.t { padding: 18px 20px 20px; }
-  .feature h3 { margin: 0 0 4px; font-size: 17px; font-weight: 600; }
-  .feature p { margin: 0; color: var(--muted); font-size: 15px; }
-  .more { margin-top: 26px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 26px; color: var(--muted); font-size: 15px; padding: 0; list-style: none; }
-  .more li::before { content: "▸ "; color: var(--green); }
-
-  /* FAQ */
-  details { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 10px; }
-  summary { cursor: pointer; padding: 16px 20px; font-weight: 600; list-style: none; display: flex; justify-content: space-between; gap: 12px; }
-  summary::-webkit-details-marker { display: none; }
-  summary::after { content: "+"; color: var(--green); font-family: var(--display); }
-  details[open] summary::after { content: "–"; }
-  details .a { padding: 0 20px 18px; color: var(--muted); font-size: 15px; }
-  details .a p { margin: 0 0 10px; }
-  details .a code { font-family: var(--mono); font-size: 13.5px; color: var(--text); background: #05070a; padding: 2px 6px; border-radius: 4px; word-break: break-all; }
-
-  footer { border-top: 1px solid var(--line); padding: 32px 0 48px; color: var(--muted); font-size: 14px; }
-  footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
-
-  @media (max-width: 820px) {
-    .steps, .two, .features { grid-template-columns: 1fr; }
-    .more { grid-template-columns: 1fr 1fr; }
-    nav a.opt { display: none; }
-    .hero { padding-top: 52px; }
-    section { padding: 56px 0; }
-  }
-  @media (max-width: 480px) {
-    .wrap { padding: 0 16px; }
-    .more { grid-template-columns: 1fr; }
-    .btn { font-size: 17px; padding: 15px 22px; }
-    nav a { margin-left: 16px; }
-  }
-</style>
+<link rel="stylesheet" href="site.css">
 </head>
 <body>
+<div class="wrap">
 
 <header class="top">
-  <div class="wrap">
-    <a class="brand" href="#">TM<span>OP</span></a>
-    <nav>
-      <a href="#install">Install</a>
-      <a class="opt" href="#features">Features</a>
-      <a class="opt" href="#faq">Help</a>
-      <a class="star" href="https://github.com/tekikaito/tmop">&#9733; Star on GitHub</a>
-    </nav>
-  </div>
+  <a class="brand" href="#top">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#56dcc4"/><stop offset=".5" stop-color="#8894f7"/><stop offset="1" stop-color="#f5a3b6"/></linearGradient></defs><circle cx="16" cy="16" r="12" fill="none" stroke="url(#lg)" stroke-width="3" stroke-dasharray="58 18" stroke-linecap="round" transform="rotate(-60 16 16)"/><circle cx="16" cy="16" r="4" fill="#f2f5f9"/></svg>
+    TMOP
+  </a>
+  <nav aria-label="Page">
+    <a href="#features">Features</a>
+    <a href="#platforms">Platforms</a>
+    <a href="#privacy">Privacy</a>
+    <a href="#faq">Help</a>
+    <a href="roadmap.html">Roadmap</a>
+    <a href="https://github.com/tekikaito/tmop">GitHub</a>
+    <a class="go" href="#install">Download</a>
+  </nav>
 </header>
 
-<main>
-  <div class="hero">
-    <div class="wrap">
-      <h1>See what your computer is <em>really</em> doing</h1>
-      <p class="lead">TMOP is a free task manager and system monitor for Windows, Linux and macOS. Processor, memory, disk, network, graphics card, running programs and much more, live. No installer needed.</p>
+<main id="top">
 
-      <div class="get">
-        <a class="btn" id="dl" href="https://github.com/tekikaito/tmop/releases/latest">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
-          <span id="dl-label">Download TMOP</span>
-        </a>
-        <div class="meta" id="dl-meta">Windows 10 and 11 · Linux · macOS 11 or newer · free and open source</div>
-        <div class="meta" id="dl-alt" hidden></div>
-        <div class="meta" id="arch-switch" hidden></div>
-        <div class="os-switch" id="os-switch" role="group" aria-label="Operating system" hidden>
-          <button type="button" data-os="windows">Windows</button>
-          <button type="button" data-os="linux">Linux</button>
-          <button type="button" data-os="macos">macOS</button>
-        </div>
-        <div class="warn" id="mobile">TMOP is a desktop app for Windows, Linux and macOS. Open this page on your computer to download it.</div>
-      </div>
+<!-- The parts between "build:" marks are written by scripts/build-roadmap.mjs. -->
+<section class="hero">
+  <a class="pill" id="pill" href="roadmap.html#shipped"><!-- build:pill --><b>0.28.1</b><span>Released 27 December. See what is new</span><!-- /build:pill --></a>
+  <h1>See what your computer is <span class="grad">really</span> doing.</h1>
+  <p class="say">TMOP is the task manager your computer should have come with. Processor, memory, disk, network, graphics card and every running program, live. Free, on Windows, Linux and macOS.</p>
+  <div class="cta">
+    <a class="btn primary" id="dl" href="https://github.com/tekikaito/tmop/releases/latest"><span id="dl-label">Download TMOP</span> <small id="dl-size" hidden></small></a>
+    <a class="btn ghost" href="https://github.com/tekikaito/tmop">View the source</a>
+  </div>
+  <p class="warn" id="mobile" hidden>TMOP is a desktop app for Windows, Linux and macOS. Open this page on your computer to download it.</p>
+  <p class="fine" id="dl-meta">Windows 10 and 11 · Linux · macOS 11 or newer · free and open source</p>
+  <p class="fine more"><span id="dl-alt" hidden></span> <span id="arch-switch" hidden></span></p>
+  <div class="os-switch" id="os-switch" role="group" aria-label="Operating system" hidden>
+    <button type="button" data-os="windows">Windows</button>
+    <button type="button" data-os="linux">Linux</button>
+    <button type="button" data-os="macos">macOS</button>
+  </div>
+  <div class="stage">
+    <canvas id="pulse" aria-hidden="true"></canvas>
+    <div class="window"><img src="screenshots/summary.png" width="1584" height="877" alt="TMOP's summary page with live CPU, memory, network, disk and GPU monitors"></div>
+  </div>
+</section>
 
-      <img class="shot" src="screenshots/summary.png" width="1584" height="877" alt="TMOP's summary page with live CPU, memory, network, disk and GPU monitors">
+<div class="stats">
+  <div><b class="grad"><!-- build:count -->51<!-- /build:count --></b><span>releases since the first one in October 2026</span></div>
+  <div><b class="grad">3</b><span>systems, one app: Windows, Linux, macOS</span></div>
+  <div><b class="grad">1</b><span>file to download. No installer</span></div>
+  <div><b class="grad">0</b><span>paid features. Everything is free and open source</span></div>
+</div>
+
+<section class="block" id="features">
+  <div class="head">
+    <h2>The basics of Task Manager. And a lot it doesn't.</h2>
+    <p>Built for the moment something is slow, hot or full, and you want to know why.</p>
+  </div>
+  <div class="bento">
+    <article class="card w4">
+      <div class="txt"><h3>Watch performance live</h3><p>Graphs for every processor core, memory, disks, network and graphics card.</p></div>
+      <div class="shot"><img src="screenshots/performance.png" width="1584" height="877" loading="lazy" alt="Performance graphs for CPU, memory, disk and network"></div>
+    </article>
+    <article class="card">
+      <div class="txt"><h3>Keep a monitor on your desktop</h3><p>The <i>Popout</i> button opens a small window that stays on top while you work or play (not on Linux with Wayland).</p></div>
+      <div class="shot fit"><img src="screenshots/popout.png" width="340" height="433" loading="lazy" alt="Small always-on-top monitor window"></div>
+    </article>
+    <article class="card w3">
+      <div class="txt"><h3>Find and close programs</h3><p>See what uses your PC, as a list or a tree of which program started which. New and exited programs are highlighted. Right-click one that hangs and choose <i>End task</i>.</p></div>
+      <div class="shot"><img src="screenshots/processes.png" width="1584" height="877" loading="lazy" alt="Processes page in tree view with exited processes highlighted in red, plus Find what's using a file and Run new task buttons"></div>
+    </article>
+    <article class="card w3">
+      <div class="txt"><h3>Start, stop or restart a service</h3><p>Select a service and press <i>Start</i>, <i>Stop</i> or <i>Restart</i>. Only what the service's state allows is offered. Without administrator rights (root on Linux and macOS) the buttons are greyed out with the reason. TMOP never asks for more rights.</p></div>
+      <div class="shot"><img src="screenshots/services.png" width="1584" height="877" loading="lazy" alt="Services page with Start, Stop and Restart buttons above the list"></div>
+    </article>
+    <article class="card">
+      <div class="txt"><h3>Test how fast your PC is</h3><p>Built-in speed tests for processor, memory and disk.</p></div>
+      <div class="shot"><img src="screenshots/benchmarks.png" width="1584" height="877" loading="lazy" alt="Benchmark results"></div>
+    </article>
+    <article class="card">
+      <div class="txt"><h3>Get told when something runs hot</h3><p>A desktop notification when CPU, memory or temperature stays above a limit you set. Off by default.</p></div>
+      <div class="shot"><img src="screenshots/settings-alerts.png" width="1584" height="877" loading="lazy" alt="Settings with the Alerts card for CPU, memory and temperature, all three alerts off"></div>
+    </article>
+    <article class="card">
+      <div class="txt"><h3>See what starts with your computer</h3><p>Turn startup apps on or off from one list.</p></div>
+      <div class="shot"><img src="screenshots/startup.png" width="1584" height="877" loading="lazy" alt="Startup apps page listing three entries, with an Enable / Disable button"></div>
+    </article>
+  </div>
+  <ul class="chips" aria-label="Also in TMOP">
+    <li>Find what fills your disk</li>
+    <li>Services, installed apps and drivers</li>
+    <li>Network connections</li>
+    <li>Flight recorder for later</li>
+    <li>Manage Docker containers</li>
+    <li>Battery health</li>
+    <li>Find what is using a file</li>
+    <li>Save any table as CSV</li>
+    <li>Graphics card temperature on Windows and Linux</li>
+    <li>Low-power mode: plainer graphs and slower sampling, by switch or on battery</li>
+    <li>Keep TMOP in the notification area, with a shortcut to open it (Windows)</li>
+    <li>Front-facing icons instead of the isometric ones (Settings, Appearance)</li>
+    <li>Skins, palettes and fonts</li>
+    <li>Replaces Windows Task Manager, if you like</li>
+  </ul>
+</section>
+
+<section class="block" id="honest">
+  <div class="split">
+    <div>
+      <h2>If TMOP can't measure it, <span class="grad">it says so.</span></h2>
+      <p class="lede">Where the system gives no value, TMOP shows "—" or "No reading" and not a zero. A missing value never looks like a good one.</p>
+    </div>
+    <div class="readout" role="img" aria-label="Example of four readings: CPU temperature 47 degrees, drive temperature 38 degrees, GPU temperature No reading, memory speed missing">
+      <div class="cap"><span>READINGS</span><span>EXAMPLE</span></div>
+      <dl>
+        <div><dt>CPU temperature</dt><dd>47<small>°C</small></dd></div>
+        <div><dt>Drive temperature</dt><dd>38<small>°C</small></dd></div>
+        <div><dt>GPU temperature</dt><dd class="none">No reading</dd></div>
+        <div><dt>Memory speed</dt><dd class="none">—</dd></div>
+      </dl>
     </div>
   </div>
+</section>
 
-  <section id="install">
-    <div class="wrap">
-      <h2>Up and running in a minute</h2>
-      <p class="sub">There's no installer to run. TMOP is a single program you start with a double-click.</p>
+<section class="block sw" id="platforms">
+  <div class="head">
+    <h2>One app. Three systems.</h2>
+    <p>The same TMOP on Windows, Linux and macOS, in a dark or a light theme.</p>
+  </div>
+  <div class="center">
+    <div class="seg" role="radiogroup" aria-label="Show TMOP on">
+      <input class="vh" type="radio" name="view" id="v-windows" checked><label for="v-windows">Windows</label>
+      <input class="vh" type="radio" name="view" id="v-linux"><label for="v-linux">Linux</label>
+      <input class="vh" type="radio" name="view" id="v-macos"><label for="v-macos">macOS</label>
+    </div>
+  </div>
+  <div class="views">
+    <div class="view frame" data-view="windows"><img src="screenshots/summary.png" width="1584" height="877" loading="lazy" alt="TMOP's Summary page on Windows"></div>
+    <div class="view frame" data-view="linux"><img src="screenshots/linux-summary-light.png" width="1584" height="877" loading="lazy" alt="TMOP's Summary page on Linux, light theme"></div>
+    <div class="view frame" data-view="macos"><img src="screenshots/macos-summary.png" width="1584" height="877" loading="lazy" alt="TMOP's Summary page on macOS"></div>
+  </div>
+  <div class="sheet spaced" role="region" aria-label="What works on which system" tabindex="0">
+    <table class="matrix">
+      <thead><tr><td></td><th scope="col">Windows</th><th scope="col">Linux</th><th scope="col">macOS</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Summary and Performance: CPU, memory, disk, network</th><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td></tr>
+        <tr><th scope="row">Processes: end task, suspend, priority, tree view</th><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td></tr>
+        <tr><th scope="row">Services: start, stop, restart</th><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td></tr>
+        <tr><th scope="row">Disk Space: scan, treemap, clean up</th><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td></tr>
+        <tr><th scope="row">Docker: containers, logs, terminal, files, stacks</th><td class="y">yes</td><td class="y">yes</td><td class="y">yes</td></tr>
+        <tr><th scope="row">Temperatures</th><td class="y">yes</td><td class="y">yes</td><td class="n">no</td></tr>
+        <tr><th scope="row">Clock speeds</th><td class="y">yes</td><td class="y">yes</td><td>Intel Macs only</td></tr>
+        <tr><th scope="row">Popout always on top</th><td class="y">yes</td><td>X11 only</td><td class="y">yes</td></tr>
+        <tr><th scope="row">Findings: problems your PC recorded</th><td class="y">yes</td><td class="n">no</td><td class="n">no</td></tr>
+        <tr><th scope="row">Open TMOP instead of Task Manager</th><td class="y">yes</td><td class="n">no</td><td class="n">no</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="under">The <a href="https://github.com/tekikaito/tmop#platforms">README lists exactly what works where</a>.</p>
+</section>
 
-      <!-- Windows -->
-      <div data-only="windows">
-        <div class="os-tag">Windows</div>
-        <div class="steps">
-          <div class="step">
-            <h3>Download</h3>
-            <p>Click <b>Download for Windows</b> above. The right version for your PC is picked for you.</p>
-          </div>
-          <div class="step">
-            <h3 id="step2-title">Open it</h3>
-            <p id="step2-text">Double-click the downloaded file in your browser's download list or your <i>Downloads</i> folder.</p>
-          </div>
-          <div class="step">
-            <h3>Keep it handy</h3>
-            <p>Move the file somewhere you like, such as your desktop, or pin TMOP to the taskbar while it runs.</p>
-          </div>
-        </div>
-
-        <div class="smartscreen">
-          <span class="i">i</span>
-          <div><b>Windows shows "Windows protected your PC"?</b> That happens with programs Windows doesn't know yet. Click <kbd>More info</kbd>, then <kbd>Run anyway</kbd>. You only have to do this once.</div>
-        </div>
+<section class="block" id="install">
+  <div class="head">
+    <h2>Running in a minute.</h2>
+    <p>There's no installer to run. TMOP is a single program you start with a double-click.</p>
+  </div>
+  <div class="install">
+    <div class="center" id="os-tabs" hidden>
+      <div class="seg" role="radiogroup" aria-label="Your system">
+        <input class="vh" type="radio" name="os" id="os-windows" value="windows"><label for="os-windows">Windows</label>
+        <input class="vh" type="radio" name="os" id="os-linux" value="linux"><label for="os-linux">Linux</label>
+        <input class="vh" type="radio" name="os" id="os-macos" value="macos"><label for="os-macos">macOS</label>
       </div>
+    </div>
 
-      <!-- Linux -->
-      <div data-only="linux">
-        <div class="os-tag">Linux</div>
-        <div class="steps">
-          <div class="step">
-            <h3>Download</h3>
-            <p>Click <b>Download for Linux</b> above to get the <b>AppImage</b>, one file that runs on most distributions (Ubuntu 22.04, Debian 12, Fedora 36 or newer).</p>
-          </div>
-          <div class="step">
-            <h3>Allow it to run</h3>
-            <p>Right-click the file, choose <i>Properties</i> and turn on <i>Allow executing file as program</i>. Or in a terminal: <code class="inline">chmod +x TMOP-linux-*.AppImage</code></p>
-          </div>
-          <div class="step">
-            <h3>Open it</h3>
-            <p>Double-click the AppImage. For a menu entry and a <code class="inline">tmop</code> command, use the install command below instead.</p>
-          </div>
-        </div>
-
-        <div class="smartscreen">
-          <span class="i">i</span>
-          <div><b>The AppImage doesn't start?</b> AppImages need FUSE, which some systems lack. The install command below needs none, or start it once with <code class="inline">./TMOP-linux-*.AppImage --appimage-extract-and-run</code>. Run TMOP as your normal user; some details (other users' processes and connections) need root.</div>
-        </div>
-      </div>
-
-      <!-- macOS -->
-      <div data-only="macos">
-        <div class="os-tag">macOS</div>
-        <div class="steps">
-          <div class="step">
-            <h3>Download</h3>
-            <p>Click <b>Download for Mac</b> above. One app runs on both Apple Silicon and Intel Macs with macOS 11 or newer.</p>
-          </div>
-          <div class="step">
-            <h3>Drag it to Applications</h3>
-            <p>Open the downloaded <i>TMOP-macos-universal.dmg</i> and drag <b>TMOP</b> onto the <i>Applications</i> folder next to it.</p>
-          </div>
-          <div class="step">
-            <h3>Open it once</h3>
-            <p>Double-click TMOP in <i>Applications</i>. macOS asks you to confirm the first start; see below.</p>
-          </div>
-        </div>
-
-        <div class="smartscreen" id="gatekeeper">
-          <span class="i">i</span>
-          <div>
-            <b>macOS says "Apple could not verify TMOP is free of malware"?</b> TMOP isn't notarized by Apple, so macOS asks before the first start. You only have to do this once:
-            <ol style="margin:8px 0 0; padding-left:20px;">
-              <li>Click <kbd>Done</kbd> in that message.</li>
-              <li>Open <i>System Settings → Privacy &amp; Security</i> and scroll down to <i>Security</i>.</li>
-              <li>Next to <i>"TMOP" was blocked to protect your Mac</i>, click <kbd>Open Anyway</kbd>, confirm with your password, then click <kbd>Open Anyway</kbd> once more.</li>
-            </ol>
-            <p style="margin:8px 0 0;">On macOS 14 Sonoma and older you can instead Control-click TMOP in <i>Applications</i>, choose <i>Open</i> and confirm with <kbd>Open</kbd>. The install command below skips this step entirely.</p>
-          </div>
-        </div>
-      </div>
-
-      <div class="two" style="margin-top: 40px;">
-        <div class="cmd-card" data-only="windows">
-          <div class="os-tag">Windows</div>
-          <h3 style="margin:0 0 4px; font-size:17px;">Or install with one command</h3>
-          <p style="margin:0; color:var(--muted); font-size:15px;">Open <b>PowerShell</b> (right-click Start → <i>Terminal</i>) and paste:</p>
-          <div class="cmd">
-            <code><span class="p">PS&gt; </span>irm https://tekikaito.github.io/tmop/install.ps1 | iex</code>
-            <button class="copy" data-copy="irm https://tekikaito.github.io/tmop/install.ps1 | iex">Copy</button>
+    <!-- Windows -->
+    <div class="panel" data-only="windows">
+      <div class="os-tag">Windows</div>
+      <ol class="steps">
+        <li><h3>Download</h3><p>Click <a class="dl-link" href="https://github.com/tekikaito/tmop/releases/latest">Download for Windows</a>, here or above. The right version for your PC is picked for you.</p></li>
+        <li><h3 id="step2-title">Open it</h3><p id="step2-text">Double-click the downloaded file in your browser's download list or your <i>Downloads</i> folder.</p></li>
+        <li><h3>Keep it handy</h3><p>Move the file somewhere you like, such as your desktop, or pin TMOP to the taskbar while it runs.</p></li>
+      </ol>
+      <div class="hint"><b>Windows shows "Windows protected your PC"?</b> That happens with programs Windows doesn't know yet. Click <kbd>More info</kbd>, then <kbd>Run anyway</kbd>. You only have to do this once.</div>
+      <div class="ways">
+        <div class="way wide">
+          <h3>Or install with one command</h3>
+          <p>Open <b>PowerShell</b> (right-click Start → <i>Terminal</i>) and paste:</p>
+          <div class="term">
+            <div class="bar"><i></i><i></i><i></i><span>PowerShell</span></div>
+            <div class="cmd"><code data-p="PS&gt;">irm https://tekikaito.github.io/tmop/install.ps1 | iex</code><button type="button" class="copy" data-copy="irm https://tekikaito.github.io/tmop/install.ps1 | iex">Copy</button></div>
           </div>
           <ul>
             <li>Adds TMOP to the Start menu and starts it</li>
@@ -364,221 +234,281 @@
             <li>Remove it in <i>Settings → Apps</i> like any other app</li>
           </ul>
         </div>
-        <div class="cmd-card" data-only="linux macos">
-          <div class="os-tag">Linux and macOS</div>
-          <h3 style="margin:0 0 4px; font-size:17px;">Or install with one command</h3>
-          <p style="margin:0; color:var(--muted); font-size:15px;">Open a <b>Terminal</b> and paste:</p>
-          <div class="cmd">
-            <code><span class="p">$ </span>curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh</code>
-            <button class="copy" data-copy="curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh">Copy</button>
+        <div class="way">
+          <h3>Or install with Scoop</h3>
+          <p>If you use <a href="https://scoop.sh">Scoop</a>, paste these into <b>PowerShell</b>:</p>
+          <div class="term">
+            <div class="cmd"><code data-p="PS&gt;">scoop bucket add tmop https://github.com/tekikaito/tmop</code><button type="button" class="copy" data-copy="scoop bucket add tmop https://github.com/tekikaito/tmop">Copy</button></div>
+            <div class="cmd"><code data-p="PS&gt;">scoop install tmop</code><button type="button" class="copy" data-copy="scoop install tmop">Copy</button></div>
           </div>
           <ul>
-            <li data-only="linux">Puts <code class="inline">tmop</code> in <i>~/.local/bin</i> and adds TMOP to your applications menu</li>
-            <li data-only="linux">Prefer the AppImage? Add <code class="inline">-s -- --appimage</code> after <code class="inline">sh</code></li>
-            <li data-only="linux">On Debian, Ubuntu, Fedora or openSUSE you can take the <code class="inline">.deb</code> or <code class="inline">.rpm</code> from the <a href="https://github.com/tekikaito/tmop/releases/latest">release page</a> instead; those do not update themselves</li>
-            <li data-only="macos">Puts TMOP.app in <i>Applications</i> in your home folder, with no "could not verify" prompt</li>
-            <li>Checks the download's SHA-256, needs no root or admin password</li>
-            <li>Run it again any time to update</li>
-            <li>Remove it with <code class="inline">curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh -s -- --uninstall</code></li>
-          </ul>
-        </div>
-        <div class="cmd-card" data-only="macos">
-          <div class="os-tag">macOS</div>
-          <h3 style="margin:0 0 4px; font-size:17px;">Or install with Homebrew</h3>
-          <p style="margin:0; color:var(--muted); font-size:15px;">If you use <a href="https://brew.sh">Homebrew</a>, paste this into a <b>Terminal</b>:</p>
-          <div class="cmd">
-            <code><span class="p">$ </span>brew install tekikaito/tmop/tmop</code>
-            <button class="copy" data-copy="brew install tekikaito/tmop/tmop">Copy</button>
-          </div>
-          <ul>
-            <li>Puts TMOP.app in <i>Applications</i>, with no "could not verify" prompt</li>
-            <li><code class="inline">brew upgrade</code> keeps it up to date with every new release</li>
-            <li>Remove it with <code class="inline">brew uninstall --cask tmop</code></li>
-            <li>Use either Homebrew or the command above, not both: each installs its own copy</li>
-          </ul>
-        </div>
-        <div class="cmd-card" data-only="linux">
-          <div class="os-tag">Linux</div>
-          <h3 style="margin:0 0 4px; font-size:17px;">Or run it with Nix</h3>
-          <p style="margin:0; color:var(--muted); font-size:15px;">If you use <a href="https://nixos.org">Nix</a> (x86_64 and ARM64), paste this into a <b>Terminal</b>:</p>
-          <div class="cmd">
-            <code><span class="p">$ </span>nix run github:tekikaito/tmop</code>
-            <button class="copy" data-copy="nix run github:tekikaito/tmop">Copy</button>
-          </div>
-          <ul>
-            <li>Builds TMOP from source, so the first run compiles for a few minutes</li>
-            <li>Update with <code class="inline">nix flake update tmop</code> or <code class="inline">nix run github:tekikaito/tmop --refresh</code>, not from the app</li>
-            <li>Tested: the build on both architectures in CI, and that the built program runs. TMOP's window has not been seen on NixOS yet</li>
-          </ul>
-        </div>
-        <div class="cmd-card" data-only="windows">
-          <div class="os-tag">Windows</div>
-          <h3 style="margin:0 0 4px; font-size:17px;">Or install with Scoop</h3>
-          <p style="margin:0; color:var(--muted); font-size:15px;">If you use <a href="https://scoop.sh">Scoop</a>, paste these into <b>PowerShell</b>:</p>
-          <div class="cmd">
-            <code><span class="p">PS&gt; </span>scoop bucket add tmop https://github.com/tekikaito/tmop</code>
-            <button class="copy" data-copy="scoop bucket add tmop https://github.com/tekikaito/tmop">Copy</button>
-          </div>
-          <div class="cmd">
-            <code><span class="p">PS&gt; </span>scoop install tmop</code>
-            <button class="copy" data-copy="scoop install tmop">Copy</button>
-          </div>
-          <ul>
-            <li><code class="inline">scoop update tmop</code> keeps it up to date</li>
+            <li><code>scoop update tmop</code> keeps it up to date</li>
             <li>Use either Scoop or the command above, not both: each installs its own copy</li>
           </ul>
         </div>
-        <div class="cmd-card" data-only="linux macos">
-          <div class="os-tag">Linux and macOS</div>
-          <h3 style="margin:0 0 4px; font-size:17px;">Good to know</h3>
-          <ul style="margin-top:10px;">
+        <div class="way">
+          <h3>Replace Windows Task Manager</h3>
+          <p>In TMOP's <i>Settings</i>, under <i>Task Manager</i>, turn on <b>Open TMOP instead of Windows Task Manager</b>.</p>
+          <p>From then on <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Esc</kbd>, <i>Task Manager</i> in the taskbar menu and <code>taskmgr</code> all open TMOP. The real Task Manager stays one click away under <i>File</i>.</p>
+          <p>Turn this off again before you move or delete TMOP.exe.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Linux -->
+    <div class="panel" data-only="linux">
+      <div class="os-tag">Linux</div>
+      <ol class="steps">
+        <li><h3>Download</h3><p>Click <a class="dl-link" href="https://github.com/tekikaito/tmop/releases/latest">Download for Linux</a>, here or above, to get the <b>AppImage</b>, one file that runs on most distributions (Ubuntu 22.04, Debian 12, Fedora 36 or newer).</p></li>
+        <li><h3>Allow it to run</h3><p>Right-click the file, choose <i>Properties</i> and turn on <i>Allow executing file as program</i>. Or in a terminal: <code>chmod +x TMOP-linux-*.AppImage</code></p></li>
+        <li><h3>Open it</h3><p>Double-click the AppImage. For a menu entry and a <code>tmop</code> command, use the install command below instead.</p></li>
+      </ol>
+      <div class="hint"><b>The AppImage doesn't start?</b> AppImages need FUSE, which some systems lack. The install command below needs none, or start it once with <code>./TMOP-linux-*.AppImage <span class="nb">--appimage-extract-and-run</span></code>. Run TMOP as your normal user; some details (other users' processes and connections) need root.</div>
+      <div class="ways">
+        <div class="way wide">
+          <h3>Or install with one command</h3>
+          <p>Open a <b>Terminal</b> and paste:</p>
+          <div class="term">
+            <div class="bar"><i></i><i></i><i></i><span>Terminal</span></div>
+            <div class="cmd"><code data-p="$">curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh</code><button type="button" class="copy" data-copy="curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh">Copy</button></div>
+          </div>
+          <ul>
+            <li>Puts <code>tmop</code> in <i>~/.local/bin</i> and adds TMOP to your applications menu</li>
+            <li>Prefer the AppImage? Add <code>-s -- <span class="nb">--appimage</span></code> after <code>sh</code></li>
+            <li>On Debian, Ubuntu, Fedora or openSUSE you can take the <code>.deb</code> or <code>.rpm</code> from the <a href="https://github.com/tekikaito/tmop/releases/latest">release page</a> instead; those do not update themselves</li>
+            <li>Checks the download's SHA-256, needs no root or admin password</li>
+            <li>Run it again any time to update</li>
+            <li>Remove it with <code>curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh -s -- <span class="nb">--uninstall</span></code></li>
+          </ul>
+        </div>
+        <div class="way">
+          <h3>Or run it with Nix</h3>
+          <p>If you use <a href="https://nixos.org">Nix</a> (x86_64 and ARM64), paste this into a <b>Terminal</b>:</p>
+          <div class="term">
+            <div class="cmd"><code data-p="$">nix run github:tekikaito/tmop</code><button type="button" class="copy" data-copy="nix run github:tekikaito/tmop">Copy</button></div>
+          </div>
+          <ul>
+            <li>Builds TMOP from source, so the first run compiles for a few minutes</li>
+            <li>Update with <code>nix flake update tmop</code> or <code>nix run github:tekikaito/tmop <span class="nb">--refresh</span></code>, not from the app</li>
+            <li>Tested: the build on both architectures in CI, and that the built program runs. TMOP's window has not been seen on NixOS yet</li>
+          </ul>
+        </div>
+        <div class="way">
+          <h3>Good to know</h3>
+          <ul>
             <li>Most pages are there: performance, processes, services, startup apps, installed apps, connections, Disk Space and Docker.</li>
             <li>Windows-only parts, such as replacing Task Manager, TMOP's own Docker engine and the Windows Disk Cleanup handlers, are hidden. The <i>Findings</i> page says it is not available on this system yet.</li>
-            <li data-only="macos">Temperatures and per-engine graphics load aren't available on macOS; Apple Silicon Macs report no clock speeds.</li>
-            <li data-only="linux macos">On <i>Processes</i>, <i>Group by app</i> shows one row per service or program.</li>
-            <li data-only="linux">Graphics: usage for AMD and NVIDIA cards, and for Intel graphics (Linux 5.19 or newer with i915, 6.11 or newer with xe). The <i>GPU</i> column on <i>Processes</i> covers Intel and AMD, for the programs TMOP may read (without root, your own), not NVIDIA. The Intel support and the per-program figures have not been tested on real hardware yet, so numbers may be off or missing.</li>
-            <li data-only="linux">Graphics card temperatures are read per card; they have been tested only with made-up files so far.</li>
-            <li data-only="linux">On Wayland, "always on top" for the popout isn't available; on X11 it is.</li>
+            <li>On <i>Processes</i>, <i>Group by app</i> shows one row per service or program.</li>
+            <li>Graphics: usage for AMD and NVIDIA cards, and for Intel graphics (Linux 5.19 or newer with i915, 6.11 or newer with xe). The <i>GPU</i> column on <i>Processes</i> covers Intel and AMD, for the programs TMOP may read (without root, your own), not NVIDIA. The Intel support and the per-program figures have not been tested on real hardware yet, so numbers may be off or missing.</li>
+            <li>Graphics card temperatures are read per card; they have been tested only with made-up files so far.</li>
+            <li>On Wayland, "always on top" for the popout isn't available; on X11 it is.</li>
             <li>The <a href="https://github.com/tekikaito/tmop#platforms">README</a> lists exactly what works where.</li>
           </ul>
         </div>
-        <div class="cmd-card" data-only="windows">
-          <div class="os-tag">Windows</div>
-          <h3 style="margin:0 0 4px; font-size:17px;">Replace Windows Task Manager</h3>
-          <p style="margin:0 0 12px; color:var(--muted); font-size:15px;">In TMOP's <i>Settings</i>, under <i>Task Manager</i>, turn on <b>Open TMOP instead of Windows Task Manager</b>.</p>
-          <p style="margin:0 0 12px; color:var(--muted); font-size:15px;">From then on <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Esc</kbd>, <i>Task Manager</i> in the taskbar menu and <code style="font-family:var(--mono); color:var(--text)">taskmgr</code> all open TMOP. The real Task Manager stays one click away under <i>File</i>.</p>
-          <p style="margin:0; color:var(--muted); font-size:15px;">Turn this off again before you move or delete TMOP.exe.</p>
+      </div>
+    </div>
+
+    <!-- macOS -->
+    <div class="panel" data-only="macos">
+      <div class="os-tag">macOS</div>
+      <ol class="steps">
+        <li><h3>Download</h3><p>Click <a class="dl-link" href="https://github.com/tekikaito/tmop/releases/latest">Download for Mac</a>, here or above. One app runs on both Apple Silicon and Intel Macs with macOS 11 or newer.</p></li>
+        <li><h3>Drag it to Applications</h3><p>Open the downloaded <i>TMOP-macos-universal.dmg</i> and drag <b>TMOP</b> onto the <i>Applications</i> folder next to it.</p></li>
+        <li><h3>Open it once</h3><p>Double-click TMOP in <i>Applications</i>. macOS asks you to confirm the first start; see below.</p></li>
+      </ol>
+      <div class="hint" id="gatekeeper">
+        <b>macOS says "Apple could not verify TMOP is free of malware"?</b> TMOP isn't notarized by Apple, so macOS asks before the first start. You only have to do this once:
+        <ol>
+          <li>Click <kbd>Done</kbd> in that message.</li>
+          <li>Open <i>System Settings → Privacy &amp; Security</i> and scroll down to <i>Security</i>.</li>
+          <li>Next to <i>"TMOP" was blocked to protect your Mac</i>, click <kbd>Open Anyway</kbd>, confirm with your password, then click <kbd>Open Anyway</kbd> once more.</li>
+        </ol>
+        <p>On macOS 14 Sonoma and older you can instead Control-click TMOP in <i>Applications</i>, choose <i>Open</i> and confirm with <kbd>Open</kbd>. The install command below skips this step entirely.</p>
+      </div>
+      <div class="ways">
+        <div class="way wide">
+          <h3>Or install with one command</h3>
+          <p>Open a <b>Terminal</b> and paste:</p>
+          <div class="term">
+            <div class="bar"><i></i><i></i><i></i><span>Terminal</span></div>
+            <div class="cmd"><code data-p="$">curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh</code><button type="button" class="copy" data-copy="curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh">Copy</button></div>
+          </div>
+          <ul>
+            <li>Puts TMOP.app in <i>Applications</i> in your home folder, with no "could not verify" prompt</li>
+            <li>Checks the download's SHA-256, needs no root or admin password</li>
+            <li>Run it again any time to update</li>
+            <li>Remove it with <code>curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh -s -- <span class="nb">--uninstall</span></code></li>
+          </ul>
+        </div>
+        <div class="way">
+          <h3>Or install with Homebrew</h3>
+          <p>If you use <a href="https://brew.sh">Homebrew</a>, paste this into a <b>Terminal</b>:</p>
+          <div class="term">
+            <div class="cmd"><code data-p="$">brew install tekikaito/tmop/tmop</code><button type="button" class="copy" data-copy="brew install tekikaito/tmop/tmop">Copy</button></div>
+          </div>
+          <ul>
+            <li>Puts TMOP.app in <i>Applications</i>, with no "could not verify" prompt</li>
+            <li><code>brew upgrade</code> keeps it up to date with every new release</li>
+            <li>Remove it with <code>brew uninstall <span class="nb">--cask</span> tmop</code></li>
+            <li>Use either Homebrew or the command above, not both: each installs its own copy</li>
+          </ul>
+        </div>
+        <div class="way">
+          <h3>Good to know</h3>
+          <ul>
+            <li>Most pages are there: performance, processes, services, startup apps, installed apps, connections, Disk Space and Docker.</li>
+            <li>Windows-only parts, such as replacing Task Manager, TMOP's own Docker engine and the Windows Disk Cleanup handlers, are hidden. The <i>Findings</i> page says it is not available on this system yet.</li>
+            <li>Temperatures and per-engine graphics load aren't available on macOS; Apple Silicon Macs report no clock speeds.</li>
+            <li>On <i>Processes</i>, <i>Group by app</i> shows one row per service or program.</li>
+            <li>The <a href="https://github.com/tekikaito/tmop#platforms">README</a> lists exactly what works where.</li>
+          </ul>
         </div>
       </div>
     </div>
-  </section>
+  </div>
+</section>
 
-  <section id="features">
-    <div class="wrap">
-      <h2>What you can do with it</h2>
-      <p class="sub">The basics of Task Manager, and a lot it doesn't.</p>
-      <div class="features">
-        <div class="feature">
-          <div class="img"><img src="screenshots/performance.png" loading="lazy" alt="Performance graphs for CPU, memory, disk and network"></div>
-          <div class="t"><h3>Watch performance live</h3><p>Graphs for every processor core, memory, disks, network and graphics card.</p></div>
-        </div>
-        <div class="feature">
-          <div class="img"><img src="screenshots/processes.png" loading="lazy" alt="Processes page in tree view with exited processes highlighted in red, plus Find what's using a file and Run new task buttons"></div>
-          <div class="t"><h3>Find and close programs</h3><p>See what uses your PC, as a list or a tree of which program started which. New and exited programs are highlighted. Right-click one that hangs and choose <i>End task</i>.</p></div>
-        </div>
-        <div class="feature">
-          <div class="img"><img src="screenshots/benchmarks.png" loading="lazy" alt="Benchmark results"></div>
-          <div class="t"><h3>Test how fast your PC is</h3><p>Built-in speed tests for processor, memory and disk.</p></div>
-        </div>
-        <div class="feature">
-          <div class="img contain"><img src="screenshots/popout.png" loading="lazy" alt="Small always-on-top monitor window"></div>
-          <div class="t"><h3>Keep a monitor on your desktop</h3><p>The <i>Popout</i> button opens a small window that stays on top while you work or play (not on Linux with Wayland).</p></div>
-        </div>
-        <div class="feature">
-          <div class="img"><img src="screenshots/startup.png" loading="lazy" alt="Startup apps page listing three entries, with an Enable / Disable button"></div>
-          <div class="t"><h3>See what starts with your computer</h3><p>Turn startup apps on or off from one list.</p></div>
-        </div>
-        <div class="feature">
-          <div class="img"><img src="screenshots/settings-alerts.png" loading="lazy" alt="Settings with the Alerts card for CPU, memory and temperature, all three alerts off"></div>
-          <div class="t"><h3>Get told when something runs hot</h3><p>A desktop notification when CPU, memory or temperature stays above a limit you set. Off by default.</p></div>
-        </div>
-        <div class="feature">
-          <div class="img"><img src="screenshots/services.png" loading="lazy" alt="Services page with Start, Stop and Restart buttons above the list"></div>
-          <div class="t"><h3>Start, stop or restart a service</h3><p>Select a service and press <i>Start</i>, <i>Stop</i> or <i>Restart</i>. Only what the service's state allows is offered. Without administrator rights (root on Linux and macOS) the buttons are greyed out with the reason. TMOP never asks for more rights.</p></div>
-        </div>
-      </div>
-      <ul class="more">
-        <li>Find what fills your disk</li>
-        <li>Services, installed apps and drivers</li>
-        <li>Network connections</li>
-        <li>Flight recorder for later</li>
-        <li>Manage Docker containers</li>
-        <li>Battery health</li>
-        <li>Keep TMOP in the notification area, with a shortcut to open it (Windows)</li>
-        <li>Front-facing icons instead of the isometric ones (Settings, Appearance)</li>
-        <li>Low-power mode: plainer graphs and slower sampling, by switch or on battery</li>
-        <li>Find what is using a file</li>
-        <li>Save any table as CSV</li>
-        <li>Graphics card temperature on Windows and Linux</li>
+<section class="block" id="privacy">
+  <div class="head">
+    <h2>No telemetry. No account. <span class="grad">No catch.</span></h2>
+    <p>These are all the internet requests TMOP makes itself.</p>
+  </div>
+  <div class="sheet" role="region" aria-label="Internet requests TMOP makes itself" tabindex="0">
+    <table>
+      <thead><tr><th scope="col">When</th><th scope="col">Where to</th><th scope="col">By default</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">You turn on the update check</th><td>GitHub, to ask for the newest release</td><td>off</td></tr>
+        <tr><th scope="row">You set up TMOP's own Docker engine (Windows)</th><td>GitHub, to download the engine</td><td>not set up</td></tr>
+        <tr><th scope="row">The check for a newer engine (Windows)</th><td>GitHub</td><td>can be switched off on the Docker page's <i>Engine</i> tab</td></tr>
+        <tr><th scope="row">You add a Docker host</th><td>that host</td><td>none added</td></tr>
+        <tr><th scope="row">You test the assistant or press <i>Send</i> (experimental, if your version has <i>Settings → Assistant</i>)</th><td>the model at the address you choose, on this computer or elsewhere</td><td>off</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="under">The assistant's test sends made-up questions, and your key if you stored one. Data about your computer goes to the model only when you press <i>Send</i>.</p>
+</section>
+
+<section class="block" id="releases">
+  <div class="head">
+    <h2>Shipping fast, in the open.</h2>
+    <p>Every release has notes written for the people who use TMOP.</p>
+  </div>
+  <div class="duo">
+    <div class="box">
+      <h3>Latest releases <a href="roadmap.html#shipped">All releases</a></h3>
+      <ul class="rel">
+<!-- build:latest -->
+<li class="patch"><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.28.1">0.28.1</a></span><span class="d">2026-12-27</span><p>Fixes text and marks that were hard to read in the built-in themes, calms the heat map and the group row on the Processes page, and makes <code>list_findings</code> harder to flood.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.28.0">0.28.0</a></span><span class="d">2026-12-26</span><p>Lets an AI assistant of your own read what TMOP knows about your computer, if you set that up.</p></li>
+<li><span class="v"><a href="https://github.com/tekikaito/tmop/releases/tag/v0.27.0">0.27.0</a></span><span class="d">2026-12-26</span><p>Tells you about problems your PC recorded, shows what you may be able to remove from your disk, and keeps a short history of readings on your computer.</p></li>
+<!-- /build:latest -->
       </ul>
     </div>
-  </section>
-
-  <section id="faq">
-    <div class="wrap">
-      <h2>Help</h2>
-      <p class="sub">Short answers to the usual questions.</p>
-
-      <details>
-        <summary>Which download do I need?</summary>
-        <div class="a">
-          <p data-only="windows"><b>Windows:</b> almost every PC needs <b>x64</b>, and that's what the button gives you. Only PCs with an ARM processor, such as Snapdragon laptops, need <b>ARM64</b>. The page tries to detect this; if you're not sure, take x64.</p>
-          <p data-only="linux"><b>Linux:</b> the <b>AppImage</b> is one file you can run right away. The <b>tar.gz</b> holds the plain <code>tmop</code> program with its menu entry and icons, for unpacking yourself; the install command uses it. On Debian, Ubuntu, Fedora and openSUSE you can also take the <b>.deb</b> or <b>.rpm</b> from the <a href="https://github.com/tekikaito/tmop/releases/latest">release page</a> (<code>sudo apt install ./file.deb</code> or <code>sudo dnf install ./file.rpm</code>). Most PCs need <b>x64</b>; Raspberry Pi and other ARM computers with a 64-bit system need <b>ARM64</b>. Both need glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or later).</p>
-          <p data-only="macos"><b>macOS:</b> there is one download for Apple Silicon and Intel Macs, as a <b>.dmg</b> or the same app in a <b>.zip</b>. It needs macOS 11 Big Sur or newer.</p>
-          <p>All files are also on the <a href="https://github.com/tekikaito/tmop/releases/latest">GitHub release page</a>.</p>
-        </div>
-      </details>
-      <details>
-        <summary>How do I update TMOP?</summary>
-        <div class="a">
-          <p data-only="windows"><b>Windows:</b> if you used the PowerShell command, run it again. Otherwise download the newest version here and replace your old TMOP.exe with it.</p>
-          <p data-only="linux macos"><b>Linux and macOS:</b> if you used the install command, run it again. Otherwise download the newest version here and replace the old <span data-only="linux">AppImage</span><span data-only="macos">TMOP in <i>Applications</i></span> with it.</p>
-          <p data-only="windows"><b>Installed with Scoop:</b> run <code>scoop update tmop</code>.</p>
-          <p data-only="linux"><b>Installed with Nix, or from a .deb or .rpm:</b> TMOP does not replace its own files. For Nix use <code>nix flake update tmop</code>; for a package, download the new one from the release page.</p>
-          <p data-only="macos"><b>Installed with Homebrew:</b> run <code>brew upgrade --cask tmop</code> (or just <code>brew upgrade</code>).</p>
-          <p>Your settings are kept either way. TMOP can also tell you about new versions: turn on <i>Check for updates when TMOP starts</i> in <i>Settings → General</i>. On Windows it then updates itself with <i>Update now</i>.</p>
-        </div>
-      </details>
-      <details>
-        <summary>How do I remove TMOP?</summary>
-        <div class="a">
-          <div data-only="windows">
-            <p><b>Windows</b>, installed with the PowerShell command: remove it in <i>Settings → Apps → Installed apps</i>. It also gives Ctrl+Shift+Esc back to Windows Task Manager.</p>
-            <p><b>Installed with Scoop:</b> run <code>scoop uninstall tmop</code>.</p>
-            <p>Downloaded by hand: if TMOP opens instead of Task Manager, turn that off in TMOP's <i>Settings</i> first. Then delete TMOP.exe.</p>
-            <p>To also remove your settings, delete the folder <code>%LOCALAPPDATA%\TMOP</code> (paste it into File Explorer's address bar).</p>
-          </div>
-          <div data-only="linux macos">
-            <p><b>Linux and macOS</b>, installed with the command: run <code>curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh -s -- --uninstall</code>. It removes exactly the files it installed.</p>
-            <p data-only="macos"><b>Installed with Homebrew:</b> run <code>brew uninstall --cask tmop</code>; <code>brew uninstall --zap --cask tmop</code> also removes your settings and recordings.</p>
-            <p>Downloaded by hand: delete the <span data-only="linux">AppImage</span><span data-only="macos">TMOP app from <i>Applications</i></span>.</p>
-            <p data-only="linux">To also remove your settings and recordings, delete <code>~/.config/tmop</code> and <code>~/.local/share/tmop</code>.</p>
-            <p data-only="macos">To also remove your settings and recordings, delete <code>~/Library/Application Support/TMOP</code>.</p>
-          </div>
-        </div>
-      </details>
-      <details data-only="windows">
-        <summary>Ctrl+Shift+Esc opens nothing after I deleted TMOP</summary>
-        <div class="a">
-          <p>Windows still points Task Manager at the deleted file. Open <i>Command Prompt</i> as administrator and run:</p>
-          <p><code>reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f</code></p>
-        </div>
-      </details>
-      <details>
-        <summary>Does TMOP send my data anywhere?</summary>
-        <div class="a">
-          <p>Not by default. Apart from the assistant described at the end: on Linux and macOS TMOP itself makes no internet requests unless you turn on the update check (<i>Settings → General</i>, off by default), which asks GitHub for the newest release. On Windows its only requests go to GitHub: that update check if you turn it on, downloading TMOP's own Docker engine when you set it up, and checking for a newer engine release (you can switch that off on the Docker page's <i>Engine</i> tab). TMOP also connects to the Docker hosts you add yourself.</p>
-          <p>If your version has <i>Settings → Assistant</i> (experimental, off until you switch it on), TMOP also talks to the model at the address you choose there, on this computer or elsewhere. Its test sends made-up questions, and your key if you stored one. Data about your computer goes there only when you press <i>Send</i>.</p>
-        </div>
-      </details>
-      <details>
-        <summary>Is the download safe?</summary>
-        <div class="a">
-          <p>TMOP is open source, and TMOP in every download is built by GitHub Actions straight from the <a href="https://github.com/tekikaito/tmop">public code</a> (the server package for Windows also carries Mesa's OpenGL, built by the mesa-dist-win project). Each file on the release page comes with a <code>.sha256</code> checksum; the install commands check it for you.</p>
-          <p data-only="macos">The Mac app isn't notarized by Apple, which is why macOS asks you to confirm the first start (see <a href="#gatekeeper">above</a>).</p>
-        </div>
-      </details>
+    <div class="box">
+      <h3>Being built now <a href="roadmap.html">Roadmap</a></h3>
+      <ul class="todo">
+<!-- build:now -->
+<li><b>Assistant in TMOP, experimental</b><span class="state">in testing, next as 0.29.0</span><p>Ask a model of your choice to explain what TMOP found. Off until you switch it on.</p></li>
+<li><b>Names in other scripts</b><span class="state">done, in the next release</span><p>Chinese, Japanese, Korean, Thai and other names as text instead of boxes, with fonts your system already has. Without such a font the boxes stay.</p></li>
+<!-- /build:now -->
+      </ul>
     </div>
-  </section>
+  </div>
+</section>
+
+<section class="block" id="faq">
+  <div class="head">
+    <h2>Questions</h2>
+    <p>Short answers to the usual questions.</p>
+  </div>
+  <div class="faq">
+    <details>
+      <summary>Which download do I need?</summary>
+      <div class="a">
+        <p data-only="windows"><b>Windows:</b> almost every PC needs <b>x64</b>, and that's what the button gives you. Only PCs with an ARM processor, such as Snapdragon laptops, need <b>ARM64</b>. The page tries to detect this; if you're not sure, take x64.</p>
+        <p data-only="linux"><b>Linux:</b> the <b>AppImage</b> is one file you can run right away. The <b>tar.gz</b> holds the plain <code>tmop</code> program with its menu entry and icons, for unpacking yourself; the install command uses it. On Debian, Ubuntu, Fedora and openSUSE you can also take the <b>.deb</b> or <b>.rpm</b> from the <a href="https://github.com/tekikaito/tmop/releases/latest">release page</a> (<code>sudo apt install ./file.deb</code> or <code>sudo dnf install ./file.rpm</code>). Most PCs need <b>x64</b>; Raspberry Pi and other ARM computers with a 64-bit system need <b>ARM64</b>. Both need glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or later).</p>
+        <p data-only="macos"><b>macOS:</b> there is one download for Apple Silicon and Intel Macs, as a <b>.dmg</b> or the same app in a <b>.zip</b>. It needs macOS 11 Big Sur or newer.</p>
+        <p>All files are also on the <a href="https://github.com/tekikaito/tmop/releases/latest">GitHub release page</a>.</p>
+      </div>
+    </details>
+    <details>
+      <summary>How do I update TMOP?</summary>
+      <div class="a">
+        <p data-only="windows"><b>Windows:</b> if you used the PowerShell command, run it again. Otherwise download the newest version here and replace your old TMOP.exe with it.</p>
+        <p data-only="linux macos"><b>Linux and macOS:</b> if you used the install command, run it again. Otherwise download the newest version here and replace the old <span data-only="linux">AppImage</span><span data-only="macos">TMOP in <i>Applications</i></span> with it.</p>
+        <p data-only="windows"><b>Installed with Scoop:</b> run <code>scoop update tmop</code>.</p>
+        <p data-only="linux"><b>Installed with Nix, or from a .deb or .rpm:</b> TMOP does not replace its own files. For Nix use <code>nix flake update tmop</code>; for a package, download the new one from the release page.</p>
+        <p data-only="macos"><b>Installed with Homebrew:</b> run <code>brew upgrade <span class="nb">--cask</span> tmop</code> (or just <code>brew upgrade</code>).</p>
+        <p>Your settings are kept either way. TMOP can also tell you about new versions: turn on <i>Check for updates when TMOP starts</i> in <i>Settings → General</i>. On Windows it then updates itself with <i>Update now</i>.</p>
+      </div>
+    </details>
+    <details>
+      <summary>How do I remove TMOP?</summary>
+      <div class="a">
+        <div data-only="windows">
+          <p><b>Windows</b>, installed with the PowerShell command: remove it in <i>Settings → Apps → Installed apps</i>. It also gives Ctrl+Shift+Esc back to Windows Task Manager.</p>
+          <p><b>Installed with Scoop:</b> run <code>scoop uninstall tmop</code>.</p>
+          <p>Downloaded by hand: if TMOP opens instead of Task Manager, turn that off in TMOP's <i>Settings</i> first. Then delete TMOP.exe.</p>
+          <p>To also remove your settings, delete the folder <code>%LOCALAPPDATA%\TMOP</code> (paste it into File Explorer's address bar).</p>
+        </div>
+        <div data-only="linux macos">
+          <p><b>Linux and macOS</b>, installed with the command: run <code>curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh -s -- <span class="nb">--uninstall</span></code>. It removes exactly the files it installed.</p>
+          <p data-only="macos"><b>Installed with Homebrew:</b> run <code>brew uninstall <span class="nb">--cask</span> tmop</code>; <code>brew uninstall <span class="nb">--zap</span> <span class="nb">--cask</span> tmop</code> also removes your settings and recordings.</p>
+          <p>Downloaded by hand: delete the <span data-only="linux">AppImage</span><span data-only="macos">TMOP app from <i>Applications</i></span>.</p>
+          <p data-only="linux">To also remove your settings and recordings, delete <code>~/.config/tmop</code> and <code>~/.local/share/tmop</code>.</p>
+          <p data-only="macos">To also remove your settings and recordings, delete <code>~/Library/Application Support/TMOP</code>.</p>
+        </div>
+      </div>
+    </details>
+    <details data-only="windows">
+      <summary>Ctrl+Shift+Esc opens nothing after I deleted TMOP</summary>
+      <div class="a">
+        <p>Windows still points Task Manager at the deleted file. Open <i>Command Prompt</i> as administrator and run:</p>
+        <p><code>reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f</code></p>
+      </div>
+    </details>
+    <details>
+      <summary>Does TMOP send my data anywhere?</summary>
+      <div class="a">
+        <p>Not by default. Apart from the assistant described at the end: on Linux and macOS TMOP itself makes no internet requests unless you turn on the update check (<i>Settings → General</i>, off by default), which asks GitHub for the newest release. On Windows its only requests go to GitHub: that update check if you turn it on, downloading TMOP's own Docker engine when you set it up, and checking for a newer engine release (you can switch that off on the Docker page's <i>Engine</i> tab). TMOP also connects to the Docker hosts you add yourself.</p>
+        <p>If your version has <i>Settings → Assistant</i> (experimental, off until you switch it on), TMOP also talks to the model at the address you choose there, on this computer or elsewhere. Its test sends made-up questions, and your key if you stored one. Data about your computer goes there only when you press <i>Send</i>.</p>
+      </div>
+    </details>
+    <details>
+      <summary>Is the download safe?</summary>
+      <div class="a">
+        <p>TMOP is open source, and TMOP in every download is built by GitHub Actions straight from the <a href="https://github.com/tekikaito/tmop">public code</a> (the server package for Windows also carries Mesa's OpenGL, built by the mesa-dist-win project). Each file on the release page comes with a <code>.sha256</code> checksum; the install commands check it for you.</p>
+        <p data-only="macos">The Mac app isn't notarized by Apple, which is why macOS asks you to confirm the first start (see <a href="#gatekeeper">above</a>).</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="final">
+  <h2>Know what your computer is doing.</h2>
+  <p>Free, open source, and running a minute from now.</p>
+  <div class="cta">
+    <a class="btn primary dl-link" href="https://github.com/tekikaito/tmop/releases/latest"><span class="dl-name">Download TMOP</span></a>
+    <a class="btn ghost" href="https://github.com/tekikaito/tmop/releases/latest">All downloads</a>
+  </div>
+</section>
+
 </main>
 
 <footer>
-  <div class="wrap">
-    <span>TMOP is free and open source under the <a href="https://github.com/tekikaito/tmop/blob/main/LICENSE">GPL-3.0</a>. If TMOP is useful to you, a <a href="https://github.com/tekikaito/tmop">star on GitHub</a> helps others find it.</span>
-    <span>Inspired by <i>Task Manager TMOG</i>, but not connected to TMOG or its makers.</span>
+  <div>
+    <p>TMOP is free and open source under the <a href="https://github.com/tekikaito/tmop/blob/main/LICENSE">GPL-3.0</a>. If TMOP is useful to you, a <a href="https://github.com/tekikaito/tmop">star on GitHub</a> helps others find it.</p>
+    <p>Inspired by <i>Task Manager TMOG</i>, but not connected to TMOG or its makers.</p>
   </div>
+  <nav aria-label="Project">
+    <a href="roadmap.html">Roadmap</a>
+    <a href="https://github.com/tekikaito/tmop">Source</a>
+    <a href="https://github.com/tekikaito/tmop/releases">Releases</a>
+    <a href="https://github.com/tekikaito/tmop/issues">Report a problem</a>
+  </nav>
 </footer>
 
+</div>
 <script>
 (function () {
   var REPO = 'tekikaito/tmop';
@@ -590,6 +520,8 @@
   var alt = document.getElementById('dl-alt');
   var archSwitch = document.getElementById('arch-switch');
   var osSwitch = document.getElementById('os-switch');
+  var osTabs = document.getElementById('os-tabs');
+  var size = document.getElementById('dl-size');
   var release = null;
   var os = root.getAttribute('data-os') || 'windows';
   var arch = 'x64';
@@ -626,7 +558,7 @@
   };
 
   var ua = navigator.userAgent || '';
-  if (/Android|iPhone|iPad|iPod/i.test(ua)) document.getElementById('mobile').style.display = 'block';
+  if (/Android|iPhone|iPad|iPod/i.test(ua)) document.getElementById('mobile').hidden = false;
   if (/aarch64|arm64|armv8/i.test(ua)) arch = 'arm64';
 
   function mb(bytes) { return (bytes / 1048576).toFixed(1) + ' MB'; }
@@ -647,7 +579,10 @@
     osSwitch.querySelectorAll('button').forEach(function (b) {
       b.setAttribute('aria-pressed', b.getAttribute('data-os') === os ? 'true' : 'false');
     });
+    osTabs.hidden = false;
+    document.getElementById('os-' + os).checked = true;
     label.textContent = o.button;
+    document.querySelectorAll('.dl-name').forEach(function (x) { x.textContent = o.button; });
     var a = o.arm ? arch : null;
     var asset = find(o.main(a), o.old && o.old(a));
     var version = release ? 'Version ' + release.tag_name.replace(/^v/, '') + ' · ' : '';
@@ -658,9 +593,11 @@
       btn.href = asset.url;
       var parts = [o.about];
       if (a) parts.push(a === 'arm64' ? 'ARM64' : 'x64');
-      if (asset.size) parts.push(mb(asset.size));
       meta.textContent = version + parts.join(' · ');
     }
+    size.hidden = !(asset && asset.size);
+    size.textContent = size.hidden ? '' : mb(asset.size);
+    document.querySelectorAll('.dl-link').forEach(function (x) { x.href = btn.href; });
 
     alt.hidden = true;
     var other = o.alt && asset && find(o.alt(a).name);
@@ -699,6 +636,22 @@
     b.addEventListener('click', function () { os = b.getAttribute('data-os'); render(); });
   });
 
+  osTabs.querySelectorAll('input').forEach(function (i) {
+    i.addEventListener('change', function () { os = i.value; render(); });
+  });
+
+  // The page names the release it was built with. When a newer one is out, say so.
+  function showNewer() {
+    var pill = document.getElementById('pill');
+    var v = pill.querySelector('b');
+    var tag = release && release.tag_name.replace(/^v/, '');
+    if (!tag || !v || v.textContent === tag) return;
+    var day = new Date(release.published_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+    v.textContent = tag;
+    pill.querySelector('span').textContent = 'Released ' + day + '. See what is new';
+    pill.href = release.html_url;
+  }
+
   function detectArch() {
     var d = navigator.userAgentData;
     if (d && d.getHighEntropyValues) {
@@ -715,7 +668,7 @@
     .catch(function () { /* keep the direct links */ });
 
   render();
-  Promise.all([detectArch(), fetched]).then(render);
+  Promise.all([detectArch(), fetched]).then(function () { render(); showNewer(); });
 
   document.querySelectorAll('.copy').forEach(function (b) {
     b.addEventListener('click', function () {
@@ -739,6 +692,71 @@
   });
 })();
 </script>
+<script>
+// Looks only: the light on the cards and the graph lines behind the hero picture.
+(function () {
+  document.querySelectorAll('.card').forEach(function (c) {
+    c.addEventListener('pointermove', function (e) {
+      var r = c.getBoundingClientRect();
+      c.style.setProperty('--mx', (e.clientX - r.left) + 'px');
+      c.style.setProperty('--my', (e.clientY - r.top) + 'px');
+    });
+  });
+
+  // Three graph lines, drawn like the app draws a monitor. Decoration, not data.
+  var cv = document.getElementById('pulse');
+  var ctx = cv.getContext && cv.getContext('2d');
+  if (!ctx) return;
+  var lines = [
+    { c: '#56dcc4', base: 0.42, amp: 0.30, sp: 1.0, seed: 3 },
+    { c: '#8894f7', base: 0.60, amp: 0.20, sp: 0.7, seed: 11 },
+    { c: '#f5a3b6', base: 0.75, amp: 0.16, sp: 1.3, seed: 23 }
+  ];
+  function noise(x, seed) {
+    return (Math.sin(x * 1.7 + seed) + Math.sin(x * 3.1 + seed * 2.3) * 0.6 + Math.sin(x * 7.3 + seed * 0.7) * 0.3 + Math.sin(x * 13.9 + seed) * 0.15) / 2.05;
+  }
+  function draw(t) {
+    var w = cv.clientWidth, h = cv.clientHeight, d = Math.min(window.devicePixelRatio || 1, 2);
+    if (cv.width !== Math.round(w * d) || cv.height !== Math.round(h * d)) { cv.width = Math.round(w * d); cv.height = Math.round(h * d); }
+    ctx.setTransform(d, 0, 0, d, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    lines.forEach(function (l) {
+      ctx.beginPath();
+      for (var x = 0; x <= w; x += 6) {
+        var y = h * (l.base - l.amp * noise(x / 90 + t * l.sp, l.seed));
+        if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = l.c; ctx.lineWidth = 1.5; ctx.globalAlpha = 0.9; ctx.stroke();
+      ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.closePath();
+      var g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, l.c); g.addColorStop(1, 'transparent');
+      ctx.fillStyle = g; ctx.globalAlpha = 0.10; ctx.fill();
+    });
+    ctx.globalAlpha = 1;
+  }
+
+  // Runs only while the lines are on screen, and not at all with "reduce motion".
+  var still = window.matchMedia('(prefers-reduced-motion: reduce)');
+  var seen = true, running = 0, last = 0, t = 0;
+  function frame(now) {
+    t += Math.min(now - last, 100) / 9000;
+    last = now;
+    draw(t);
+    running = requestAnimationFrame(frame);
+  }
+  function update() {
+    var go = seen && !still.matches;
+    if (go && !running) { last = performance.now(); running = requestAnimationFrame(frame); }
+    if (!go && running) { cancelAnimationFrame(running); running = 0; }
+  }
+  draw(0);
+  window.addEventListener('resize', function () { if (!running) draw(t); });
+  if (still.addEventListener) still.addEventListener('change', update);
+  if (window.IntersectionObserver) {
+    new IntersectionObserver(function (e) { seen = e[e.length - 1].isIntersecting; update(); }).observe(cv);
+  }
+  update();
+})();
+</script>
 </body>
 </html>
-
