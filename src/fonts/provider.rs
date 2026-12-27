@@ -16,19 +16,28 @@ use super::fallback::{self, Candidate, Han};
 use super::sfnt;
 use eframe::egui;
 use egui::epaint::text::{FallbackRequest, FontInsert, FontProvider, Fonts, TextOptions, VariationCoords};
-use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId};
+use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Vec2};
 use std::collections::HashSet;
 use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Largest font file read, and the most all found fonts may use together. The fonts are read whole.
 pub const MAX_FILE: u64 = 64 << 20;
 const MAX_TOTAL: usize = 128 << 20;
 const MAX_FONTS: usize = 12;
-/// How many fonts are read for one character before it stays a box.
+/// How many ranges of characters are kept of all fonts, 8 bytes each. A machine with some hundred
+/// fonts has about 100,000.
+const MAX_RANGES: usize = 1 << 21;
+/// How many files are read for one character before it stays a box.
 const MAX_TRIES: usize = 6;
+
+/// Pixels per em of the first drawing with a font: so small that a glyph of any size within its
+/// units takes no more than a few MB.
+const TINY: f32 = 0.25;
+/// The largest glyph taken, in em. Far more than the signs of any script need.
+const MAX_EM: f32 = 32.0;
 
 /// What the search needs from the machine; the tests have their own.
 pub trait System: Send + Sync {
@@ -41,11 +50,21 @@ pub trait System: Send + Sync {
 }
 
 /// The fonts installed on this machine.
-pub struct Installed;
+pub struct Installed {
+    dirs: Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
+    /// [`MAX_FILE`], less in a test.
+    max_file: u64,
+}
+
+impl Default for Installed {
+    fn default() -> Self {
+        Self { dirs: Box::new(sfnt::font_dirs), max_file: MAX_FILE }
+    }
+}
 
 impl System for Installed {
     fn candidates(&self) -> Vec<Candidate> {
-        scan(&sfnt::font_dirs(), MAX_FILE)
+        scan(&(self.dirs)(), self.max_file, MAX_RANGES)
     }
 
     fn languages(&self) -> Vec<String> {
@@ -53,14 +72,15 @@ impl System for Installed {
     }
 
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
-        read_file(path, MAX_FILE)
+        read_file(path, self.max_file)
     }
 }
 
-/// The faces in the font files under `dirs`, without files of more than `max` bytes.
-fn scan(dirs: &[std::path::PathBuf], max: u64) -> Vec<Candidate> {
+/// The faces in the font files under `dirs`, without files of more than `max` bytes, and with no
+/// more than `left` ranges of characters.
+fn scan(dirs: &[PathBuf], max: u64, mut left: usize) -> Vec<Candidate> {
     let files = sfnt::font_files(dirs).into_iter().filter(|f| f.1 <= max);
-    files.flat_map(|(path, _)| sfnt::file_candidates(&path).into_iter().map(move |(face, coverage)| Candidate { face, path: path.clone(), coverage })).collect()
+    files.flat_map(|(path, _)| sfnt::file_candidates(&path, &mut left).into_iter().map(move |(face, coverage)| Candidate { face, path: path.clone(), coverage })).collect()
 }
 
 /// A file of at most `max` bytes.
@@ -120,8 +140,8 @@ struct Inner {
 struct Search {
     /// The faces, and the order of the languages.
     known: Option<(Vec<Candidate>, Vec<Han>)>,
-    /// Faces that cannot be used.
-    failed: HashSet<usize>,
+    /// Files that cannot be used. One bad face is enough, so that a broken collection is read once.
+    failed: HashSet<PathBuf>,
 }
 
 impl Inner {
@@ -169,10 +189,10 @@ impl Inner {
             if count >= MAX_FONTS {
                 return false;
             }
-            let Some(i) = fallback::choose(c, faces, order, |i| search.failed.contains(&i) || without_picture.contains(&i)) else { return false };
+            let Some(i) = fallback::choose(c, faces, order, |i| search.failed.contains(&faces[i].path) || without_picture.contains(&faces[i].path)) else { return false };
             let f = &faces[i];
             let Some(bytes) = self.system.read(&f.path).filter(|b| total + b.len() <= self.max_total) else {
-                search.failed.insert(i);
+                search.failed.insert(f.path.clone());
                 continue;
             };
             let name = format!("system {i}: {}", f.face.family);
@@ -186,10 +206,10 @@ impl Inner {
                     return true;
                 }
                 Trial::NoPicture => {
-                    without_picture.insert(i);
+                    without_picture.insert(f.path.clone());
                 }
                 Trial::Unusable => {
-                    search.failed.insert(i);
+                    search.failed.insert(f.path.clone());
                 }
             }
         }
@@ -208,22 +228,43 @@ enum Trial {
 
 /// The font as egui gets it, once egui's own code has drawn `c` with it. Slow for a large font.
 fn prepare(name: &str, bytes: Vec<u8>, index: u32, c: char) -> Trial {
+    // Before any drawing: memory that cannot be had is no panic that could be caught.
+    if !sfnt::units_ok(&bytes, index) {
+        return Trial::Unusable;
+    }
     let mut data = FontData { index, ..FontData::from_owned(bytes) };
     // A variable font may start at its thinnest.
     if let Some(axis) = data.variation_axes().iter().find(|a| a.tag == egui::epaint::text::IntoTag::into_tag(b"wght")) {
         data.tweak.coords = VariationCoords::new([(b"wght", 400f32.clamp(axis.range.min, axis.range.max))]);
     }
-    let insert = FontInsert::new(name, data.clone(), Vec::new());
+    // Without hinting, which is not made for this size.
+    let mut plain = data.clone();
+    plain.tweak.hinting = Some(false);
+    let nothing_to_draw = match draw(name, plain, c, TINY) {
+        None => return Trial::Unusable,
+        Some(size) if size.max_elem() > MAX_EM * TINY => return Trial::Unusable,
+        Some(size) => size == Vec2::ZERO,
+    };
+    // Again as in the window: a font may only fail with its hinting.
+    if !nothing_to_draw && draw(name, data.clone(), c, 14.0).is_none_or(|size| size == Vec2::ZERO) {
+        return Trial::NoPicture;
+    }
+    if nothing_to_draw && !c.is_whitespace() { Trial::NoPicture } else { Trial::Draws(data) }
+}
+
+/// Draws `c` with egui's own code: the size of its picture in pixels, zero when it has none; `None`
+/// when egui cannot use the font or does not find the character in it.
+fn draw(name: &str, data: FontData, c: char, size: f32) -> Option<Vec2> {
+    let insert = FontInsert::new(name, data, Vec::new());
     // Through a provider, where a font that cannot be parsed is refused; as a configured font it would be a panic.
     let provider = Arc::new(move |_: &FallbackRequest<'_>| Some(insert.clone()));
     let mut fonts = Fonts::new(TextOptions::default(), FontDefinitions::empty()).with_font_providers(vec![provider]);
-    let font = FontId::new(14.0, FontFamily::Proportional);
+    let font = FontId::new(size, FontFamily::Proportional);
     if !fonts.has_glyph(&font, c) {
-        return Trial::Unusable;
+        return None;
     }
     let galley = fonts.with_pixels_per_point(1.0).layout_no_wrap(c.to_string(), font, Color32::WHITE);
-    let drawn = galley.rows.iter().flat_map(|r| &r.row.glyphs).any(|g| !g.uv_rect.is_nothing());
-    if drawn || c.is_whitespace() { Trial::Draws(data) } else { Trial::NoPicture }
+    Some(galley.rows.iter().flat_map(|r| &r.row.glyphs).filter(|g| !g.uv_rect.is_nothing()).fold(Vec2::ZERO, |all, g| all.max(g.uv_rect.size)))
 }
 
 /// Fonts of the system for characters TMOP's own fonts do not have.
@@ -234,7 +275,7 @@ impl SystemFonts {
     /// Adds it to `ctx`. Nothing is read before a character is missing.
     pub fn install(ctx: &egui::Context) -> Self {
         let wake = ctx.clone();
-        let fonts = Self::new(Installed, MAX_TOTAL, move || wake.request_repaint());
+        let fonts = Self::new(Installed::default(), MAX_TOTAL, move || wake.request_repaint());
         ctx.add_font_provider(Arc::new(fonts.clone()));
         fonts
     }

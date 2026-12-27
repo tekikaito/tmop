@@ -666,7 +666,8 @@ that has them is looked for when one is missing: `src/fonts/cmap.rs` reads which
 `src/fonts/fallback.rs` chooses, `src/fonts/provider.rs` reads the files and gives the font to egui.
 
 - **Rule 216, only a font that has the character.** What counts is the font's own table of characters. Names only
-  put the fonts that have it in order. Hidden system fonts are not taken, and nothing is looked for when the character is private,
+  put the fonts that have it in order. In a family the upright face comes first, then normal width, then regular weight; the order
+  in which the files are found decides nothing. Hidden system fonts are not taken, and nothing is looked for when the character is private,
   a control character or one that is never drawn.
 - **Rule 217, the system's languages go first.** Chinese characters are drawn differently in China, Taiwan, Japan and
   Korea. The languages of the user interface give the order (Windows: the preferred UI languages; macOS: the preferred
@@ -677,11 +678,16 @@ that has them is looked for when one is missing: `src/fonts/cmap.rs` reads which
 - **Rule 219, no frame waits for a file.** Nothing is read while no character is missing. Folders and fonts are read on a thread;
   until it is done the boxes are shown, then it asks for a frame. The new font is taken over between two frames.
 - **Rule 220, without a font the box stays.** Each character is looked for once, so the search ends.
-- **Rule 221, a font file is not trusted.** Every offset and length is checked, and the work is limited by the size of the table,
-  not by what it says. The thread draws the character with the font before egui gets it. A font that cannot be parsed or
-  that has nothing to draw for the character is passed over and the next one is tried.
+- **Rule 221, a font file is not trusted.** Every offset and length is checked. From one file at most 262,144 ranges of
+  characters are kept (2 MB), from all files 2,097,152 (16 MB), and 128 faces of a collection, whatever a file says. A font whose units per em are
+  outside 16 to 16,384 is refused before anything is drawn with it. Then the thread draws the character that is looked for,
+  first at a quarter of a pixel per em. A font that cannot be parsed, has nothing to draw for this character or draws it larger than
+  32 em is passed over and the next one is tried. This is checked for the character the font was looked for, not for the others
+  in it: when a font that is already in use has another character without a picture, nothing is shown for that one, and no other font is tried.
 - **Rule 222, limits.** At most 4 MB of a character table, 64 MB for a file, 128 MB and 12 fonts together, and 6 files read for one
-  character. Fonts are read whole, so a font uses as much memory as its file has bytes.
+  character (a collection is one file: when one face of it fails, the others are not tried). After 12 fonts, or when the
+  128 MB are used up, a new script stays as boxes until TMOP is started again. Fonts are read whole, so a font uses as much
+  memory as its file has bytes.
 
 The fonts in the tests are made up: tables written byte by byte, and Inter with another character table. No test needs a font
 of the machine it runs on. `tests/missing_glyph_frame.rs` runs the real app without a window, with a fonts folder of its

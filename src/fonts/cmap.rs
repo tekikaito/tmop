@@ -80,7 +80,10 @@ pub fn parse(table: &[u8]) -> Option<Coverage> {
     subtables.sort_unstable();
     // Several records may name one subtable; a damaged one is not read again for each of them.
     subtables.dedup_by_key(|s| s.1);
-    subtables.into_iter().take(4).find_map(|(_, offset)| subtable(table.get(offset as usize..)?).filter(|c| !c.is_empty()))
+    subtables.into_iter().take(4).find_map(|(_, offset)| subtable(table.get(offset as usize..)?).filter(|c| !c.is_empty())).map(|mut c| {
+        c.0.shrink_to_fit();
+        c
+    })
 }
 
 fn subtable(t: &[u8]) -> Option<Coverage> {

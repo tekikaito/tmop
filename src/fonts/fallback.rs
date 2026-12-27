@@ -148,19 +148,21 @@ fn name_rank(family: &str, asian: bool, order: &[Han]) -> usize {
 }
 
 /// The font for `c`: of the faces that have it, the one whose family comes first, then the upright
-/// one nearest to regular weight. Hidden system families and those `skip` names are not taken.
+/// one nearest to normal width and regular weight. Hidden system families and those `skip` names are not taken.
 pub fn choose(c: char, faces: &[Candidate], order: &[Han], skip: impl Fn(usize) -> bool) -> Option<usize> {
     if !searchable(c) {
         return None;
     }
     let asian = east_asian(c);
-    let rank = |f: &Candidate| {
+    fn rank<'a>(f: &'a Candidate, asian: bool, order: &[Han]) -> impl Ord + use<'a> {
+        let style = (f.face.italic, f.face.width.abs_diff(5), f.face.weight.abs_diff(400));
         // Among East Asian fonts of unknown name the one with the most characters, so that few are loaded.
         let size = if asian { f.coverage.count() } else { 0 };
-        (name_rank(&f.face.family, asian, order), Reverse(size), f.face.family.to_lowercase(), f.face.italic, (f.face.weight as i32 - 400).abs())
-    };
+        // The path and the index at the end: the order of the list decides nothing.
+        (name_rank(&f.face.family, asian, order), style, Reverse(size), f.face.family.to_lowercase(), &f.path, f.face.index)
+    }
     let has = |&(i, f): &(usize, &Candidate)| f.coverage.has(c) && sfnt::listed(&f.face.family) && !skip(i);
-    faces.iter().enumerate().filter(has).min_by_key(|(_, f)| rank(f)).map(|(i, _)| i)
+    faces.iter().enumerate().filter(has).min_by(|a, b| rank(a.1, asian, order).cmp(&rank(b.1, asian, order))).map(|(i, _)| i)
 }
 
 /// The languages of this system's user interface, the most wanted first.
@@ -204,7 +206,7 @@ mod tests {
     use std::ffi::OsString;
 
     pub fn face(family: &str, chars: &str) -> Candidate {
-        Candidate { face: FaceInfo { family: family.into(), weight: 400, italic: false, index: 0 }, path: PathBuf::from(family), coverage: Arc::new(Coverage::of(chars)) }
+        Candidate { face: FaceInfo { family: family.into(), weight: 400, italic: false, width: 5, index: 0 }, path: PathBuf::from(family), coverage: Arc::new(Coverage::of(chars)) }
     }
 
     fn chosen<'a>(c: char, faces: &'a [Candidate], tags: &[&str]) -> Option<&'a str> {
@@ -302,6 +304,36 @@ mod tests {
         }
     }
 
+    /// Regular before bold, normal before condensed, upright before italic, whatever the size, the
+    /// name or the path say.
+    #[test]
+    fn a_regular_face_beats_a_fuller_and_an_earlier_one() {
+        let styled = |family: &str, chars: &str, path: &str, style: (u16, u16, bool)| {
+            let mut f = face(family, chars);
+            (f.face.weight, f.face.width, f.face.italic, f.path) = (style.0, style.1, style.2, path.into());
+            f
+        };
+        let paths = |c: char, mut faces: Vec<Candidate>| {
+            let first = choose(c, &faces, &DEFAULT_ORDER, |_| false).map(|i| faces[i].path.clone());
+            faces.reverse();
+            assert_eq!(first, choose(c, &faces, &DEFAULT_ORDER, |_| false).map(|i| faces[i].path.clone()), "the order of the list");
+            first.unwrap().to_string_lossy().into_owned()
+        };
+        for family in ["Microsoft YaHei", "Unknown"] {
+            let bold = |style| vec![styled(family, "中文字", "a", style), styled(family, "中文", "b", (400, 5, false))];
+            for style in [(700, 5, false), (400, 5, true), (400, 3, false), (400, 7, false)] {
+                assert_eq!(paths('中', bold(style)), "b", "{family} {style:?}");
+            }
+        }
+        let thai = |a, b| vec![styled("Noto Sans Thai", "ไ", "NotoSansThai-Condensed.ttf", a), styled("Noto Sans Thai", "ไ", "NotoSansThai-Regular.ttf", b)];
+        assert_eq!(paths('ไ', thai((400, 3, false), (400, 5, false))), "NotoSansThai-Regular.ttf");
+        assert_eq!(paths('ไ', thai((400, 3, false), (700, 5, false))), "NotoSansThai-Regular.ttf", "width before weight");
+        assert_eq!(paths('ไ', thai((400, 5, false), (400, 5, false))), "NotoSansThai-Condensed.ttf", "the path when all else is the same");
+        assert_eq!(paths('ไ', vec![styled("Aaa Black", "ไ", "a", (900, 5, false)), styled("Zzz Sans", "ไ", "z", (400, 5, false))]), "z");
+        // The language still goes before the style.
+        assert_eq!(paths('中', vec![styled("Microsoft YaHei", "中", "y", (700, 5, false)), styled("Unknown", "中", "u", (400, 5, false))]), "y");
+    }
+
     #[test]
     fn no_search_for_what_has_no_picture() {
         for c in ['\n', '\u{7f}', '\u{200b}', '\u{202e}', '\u{3164}', '\u{fe0f}', '\u{e000}', '\u{f8ff}', '\u{f0000}', '\u{10ffff}', '\u{ffff}', '\u{e0041}'] {
@@ -321,9 +353,9 @@ mod tests {
         const CHARS: [char; 6] = ['中', 'の', '한', 'ไ', '😀', '\u{e000}'];
 
         fn faces() -> impl Strategy<Value = Vec<Candidate>> {
-            let one = (0..NAMES.len(), prop::collection::vec(0..CHARS.len(), 0..5), 1u16..1000, any::<bool>()).prop_map(|(n, chars, weight, italic)| {
+            let one = (0..NAMES.len(), prop::collection::vec(0..CHARS.len(), 0..5), 1u16..1000, any::<bool>(), 1u16..10).prop_map(|(n, chars, weight, italic, width)| {
                 let mut f = face(NAMES[n], &chars.iter().map(|&c| CHARS[c]).collect::<String>());
-                (f.face.weight, f.face.italic) = (weight, italic);
+                (f.face.weight, f.face.italic, f.face.width) = (weight, italic, width);
                 f
             });
             prop::collection::vec(one, 0..12)
@@ -350,6 +382,10 @@ mod tests {
                         if c == '中' {
                             prop_assert!((0..faces.len()).filter(|&j| usable(j)).all(|j| place(i) <= place(j)));
                         }
+                        // The order of the list does not change the face.
+                        let turned: Vec<Candidate> = faces.iter().rev().cloned().collect();
+                        let there = choose(c, &turned, &order, |i| failed.contains(&(faces.len() - 1 - i))).map(|i| &turned[i]);
+                        prop_assert_eq!(there.map(|f| (&f.face, &f.path)), Some((&faces[i].face, &faces[i].path)));
                         // The other fonts do not change it: it is chosen alone too.
                         prop_assert_eq!(choose(c, &faces[i..=i], &order, |_| false), Some(0));
                     }

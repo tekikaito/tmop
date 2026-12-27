@@ -49,7 +49,8 @@ curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
 - **Names in other scripts.** Process names, window titles and file names in Chinese, Japanese, Korean, Thai and other
   scripts are shown with a font that is installed on your computer. TMOP looks for one when a character is missing, and
   the languages of your system decide which is tried first. Without such a font you see boxes: on Linux, install one (for
-  example Noto Sans CJK) and start TMOP again. Text that runs from right to left (Arabic, Hebrew) is not laid out reliably yet.
+  example Noto Sans CJK) and start TMOP again. In rare cases such a font has a character without a picture; then nothing is
+  shown in its place. Text that runs from right to left (Arabic, Hebrew) is not laid out reliably yet.
 - **No installer, no telemetry.** TMOP is one program, and it sends data to a model only when you switch on the
   assistant and press *Send* or *Test* (see [Privacy](#privacy)).
 

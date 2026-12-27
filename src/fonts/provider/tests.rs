@@ -63,6 +63,8 @@ struct Fake {
 struct Log {
     scans: AtomicUsize,
     wakes: AtomicUsize,
+    /// Whether egui would have got the font, had the frame come at once.
+    ready: Mutex<Vec<bool>>,
     /// Files asked for, also those that wait at the gate.
     opened: AtomicUsize,
     reads: Mutex<Vec<String>>,
@@ -77,7 +79,7 @@ impl Log {
 impl System for Fake {
     fn candidates(&self) -> Vec<Candidate> {
         self.log.scans.fetch_add(1, SeqCst);
-        let face = |family: &str| FaceInfo { family: family.into(), weight: 400, italic: false, index: 0 };
+        let face = |family: &str| FaceInfo { family: family.into(), weight: 400, italic: false, width: 5, index: 0 };
         self.fonts.iter().map(|(family, chars, _)| Candidate { face: face(family), path: PathBuf::from(family), coverage: Arc::new(Coverage::of(chars)) }).collect()
     }
 
@@ -114,13 +116,20 @@ impl Bench {
     }
 
     fn with(fonts: Vec<(&'static str, &'static str, Vec<u8>)>, gate: Option<Mutex<mpsc::Receiver<()>>>, max_total: usize) -> Self {
+        let log = Arc::new(Log::default());
+        Self::on(Fake { fonts, log: log.clone(), gate }, log, max_total)
+    }
+
+    fn on(system: impl System + 'static, log: Arc<Log>, max_total: usize) -> Self {
         let ctx = egui::Context::default();
         theme::install_fonts(&ctx, None);
-        let log = Arc::new(Log::default());
-        let wakes = log.clone();
-        let fonts = SystemFonts::new(Fake { fonts, log: log.clone(), gate }, max_total, move || {
+        let (wakes, this) = (log.clone(), Arc::new(std::sync::OnceLock::<SystemFonts>::new()));
+        let own = this.clone();
+        let fonts = SystemFonts::new(system, max_total, move || {
             wakes.wakes.fetch_add(1, SeqCst);
+            wakes.ready.lock().unwrap().extend(own.get().map(|f| f.0.state().changed));
         });
+        let _ = this.set(fonts.clone());
         ctx.add_font_provider(Arc::new(fonts.clone()));
         Self { ctx, fonts, log }
     }
@@ -179,6 +188,7 @@ fn a_found_font_serves_every_family() {
     open.send(()).unwrap();
     b.settle();
     assert_eq!((b.shown_in('中'), b.log.wakes.load(SeqCst)), (0, 1), "a frame is asked for");
+    assert_eq!(*b.log.ready.lock().unwrap(), [true], "not before the font is ready for it");
     b.frame("中");
     assert_eq!((b.shown_in('中'), b.shown_in('文')), (families().len(), families().len()));
     b.show("中文");
@@ -278,6 +288,88 @@ fn tries_and_memory_are_limited() {
     assert_eq!(b.loaded().len(), MAX_FONTS);
 }
 
+/// Fonts in one file, as a collection.
+fn collection(fonts: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = b"ttcf\0\x01\0\0".to_vec();
+    out.extend((fonts.len() as u32).to_be_bytes());
+    let mut at = 12 + 4 * fonts.len();
+    for f in fonts {
+        out.extend((at as u32).to_be_bytes());
+        at += f.len();
+    }
+    for f in fonts {
+        let (base, mut f) = (out.len() as u32, f.clone());
+        for r in (0..f[5] as usize).map(|i| 12 + 16 * i + 8) {
+            let at = u32::from_be_bytes(f[r..r + 4].try_into().unwrap()) + base;
+            f[r..r + 4].copy_from_slice(&at.to_be_bytes());
+        }
+        out.extend(f);
+    }
+    out
+}
+
+/// Real files in a folder of the test's own: the face of a collection that has the character is
+/// the one egui gets, and a file over the limit is neither offered nor read.
+#[test]
+fn a_face_in_a_collection_and_the_limit_of_a_file() {
+    let dir = TempDir::new("fallback-ttc");
+    let file = collection(&[font("abc"), font("中")]);
+    let path = dir.join("two.ttc");
+    std::fs::write(&path, &file).unwrap();
+    let bench = |max_file: usize| {
+        let dirs = vec![dir.to_path_buf()];
+        Bench::on(Installed { dirs: Box::new(move || dirs.clone()), max_file: max_file as u64 }, Arc::default(), 1 << 30)
+    };
+    let b = bench(file.len());
+    b.show("中");
+    assert_eq!((b.shown_in('中'), b.loaded().len()), (families().len(), 1));
+    assert_eq!(b.fonts.0.state().loaded[0].data.index, 1);
+    let b = bench(file.len() - 1);
+    b.show("中");
+    assert_eq!((b.shown_in('中'), b.loaded().len()), (0, 0));
+    assert_eq!(b.fonts.0.system.read(&path), None);
+}
+
+/// Rule 222: the limits of the program itself. Nothing is read here.
+#[test]
+fn the_limits_of_the_program() {
+    let ctx = egui::Context::default();
+    assert_eq!((SystemFonts::install(&ctx).0.max_total, Installed::default().max_file), (128 << 20, 64 << 20));
+}
+
+/// A collection that is broken in every face costs one of the tries, not all of them.
+#[test]
+fn a_broken_collection_is_read_once() {
+    let mut fonts = vec![("Bad", "中", b"bad".to_vec()); 8];
+    fonts.push(("Good", "中", font("中")));
+    let b = Bench::new(fonts);
+    b.show("中");
+    assert_eq!((b.shown_in('中'), b.log.reads()), (families().len(), vec!["Bad".to_string(), "Good".to_string()]));
+}
+
+/// Rule 221: units per em that OpenType does not allow, and a glyph that is far too large, are
+/// refused before anything is drawn at the size of the window. Inter's A is about 1,500 units wide.
+#[test]
+fn oversized_glyphs_are_refused() {
+    let head = {
+        let b = theme::INTER;
+        let r = (0..b[5] as usize).map(|i| 12 + 16 * i).find(|r| &b[*r..r + 4] == b"head").unwrap();
+        let at = u32::from_be_bytes(b[r + 8..r + 12].try_into().unwrap()) as usize;
+        b[at..at + 54].to_vec()
+    };
+    let with = |units: u16| {
+        let mut head = head.clone();
+        head[18..20].copy_from_slice(&units.to_be_bytes());
+        prepare("u", rebuilt(&[(b"cmap", cmap_of("中", 'A')), (b"head", head)]), 0, '中')
+    };
+    for units in [15, 16, 32, 16385] {
+        assert_eq!(with(units), Trial::Unusable, "{units}");
+    }
+    for units in [256, 1000, 2048, 16384] {
+        assert!(matches!(with(units), Trial::Draws(_)), "{units}");
+    }
+}
+
 /// Rule 219: frames go on while a file is read.
 #[test]
 fn a_slow_disk_does_not_hold_a_frame() {
@@ -323,10 +415,10 @@ fn reads_font_files_up_to_the_limit() {
     std::fs::write(dir.join("b.ttf"), b"\0\x01\0\0junk").unwrap();
     let dirs = [dir.to_path_buf()];
     let size = bytes.len() as u64;
-    let found = scan(&dirs, size);
+    let found = scan(&dirs, size, 1000);
     assert_eq!(found.len(), 1);
     assert!(found[0].coverage.has('中') && !found[0].coverage.has('A') && !found[0].face.family.is_empty());
-    assert!(scan(&dirs, size - 1).is_empty());
+    assert!(scan(&dirs, size - 1, 1000).is_empty() && scan(&dirs, size, 0).is_empty());
     let path = &found[0].path;
     assert_eq!(read_file(path, size).map(|b| b == bytes), Some(true));
     assert_eq!(read_file(path, size - 1), None);
@@ -356,7 +448,8 @@ fn damaged_files_do_not_get_through() {
 #[ignore = "reads the fonts of this machine"]
 fn what_this_machine_chooses() {
     let start = Instant::now();
-    let faces = Installed.candidates();
+    let installed = Installed::default();
+    let faces = installed.candidates();
     let ranges: usize = faces.iter().map(|f| f.coverage.ranges()).sum();
     println!("{} faces in {:?}, {ranges} ranges", faces.len(), start.elapsed());
     let order = fallback::han_order(&fallback::system_tags());
@@ -368,7 +461,7 @@ fn what_this_machine_chooses() {
         };
         let f = &faces[i];
         let start = Instant::now();
-        let bytes = Installed.read(&f.path).unwrap();
+        let bytes = installed.read(&f.path).unwrap();
         let (len, read) = (bytes.len(), start.elapsed());
         let start = Instant::now();
         let trial = prepare("x", bytes, f.face.index, c);
