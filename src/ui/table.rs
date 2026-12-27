@@ -704,7 +704,7 @@ pub fn show_with_menu(
                                 drawn_bottom.set(drawn_bottom.get().max(r.bottom()));
                                 let content = cell(item, ci);
                                 let p = ui.painter();
-                                // Limited so the text of the cell keeps its contrast (rule 120).
+                                // Limited so the text of the cell keeps its contrast (rule 137).
                                 let quietest = if content.sub.is_some() { pal.text_faint } else { pal.text_table() };
                                 let fill = if !is_sel && content.heat > 0.01 { pal.heat_fill(content.heat, Color32::TRANSPARENT, Color32::TRANSPARENT, quietest) } else { Color32::TRANSPARENT };
                                 if is_sel {

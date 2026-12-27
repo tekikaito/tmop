@@ -535,12 +535,12 @@ impl Palette {
     }
 
     /// The wash over a heat-map cell of intensity `heat` (0..1) on a plain row: the accent, from
-    /// nothing up to [`Palette::heat_cap`] (rule 120).
+    /// nothing up to [`Palette::heat_cap`] (rule 137).
     pub fn heat_wash(&self, heat: f32) -> Color32 {
         accent_wash(self.accent, unit(heat) * f32::from(self.heat_cap()) / 255.0)
     }
 
-    /// The fill of a heat-map cell (rule 120). `nested` and `mark` are what the row is washed
+    /// The fill of a heat-map cell (rule 137). `nested` and `mark` are what the row is washed
     /// with below and above the fill (transparent for none), `ink` the colour of the cell's
     /// quietest text.
     ///
@@ -582,7 +582,7 @@ impl Palette {
     /// The colour of text in a heat-map cell that would be `preferred` without the heat.
     /// `washes` are what the cell paints over its row, the heat fill among them. The table's own
     /// text colours stay; another colour (the yellow of a hot figure) stays where it reads on the
-    /// cell, and is the table's text where it does not (rule 120).
+    /// cell, and is the table's text where it does not (rule 137).
     pub fn heat_text(&self, preferred: Color32, washes: &[Color32]) -> Color32 {
         if [self.text, self.text_table(), self.text_dim, self.text_faint].contains(&preferred) {
             return preferred;
@@ -609,7 +609,7 @@ impl Palette {
     }
 
     /// The colour of a label or icon on a [`Palette::selection`] fill: `preferred` where it
-    /// reads there, otherwise as [`Palette::readable`] picks (rule 121).
+    /// reads there, otherwise as [`Palette::readable`] picks (rule 138).
     pub fn text_on_selection(&self, preferred: Color32) -> Color32 {
         self.readable(preferred, over(self.selection, self.ground_color()), MIN_CONTRAST)
     }
@@ -825,7 +825,7 @@ pub struct Status {
 }
 
 /// The severity colours for `pal` (see [`Status`]). On a light palette each is darkened as far
-/// as it takes to read as text on the background and on a table row (rule 122).
+/// as it takes to read as text on the background and on a table row (rule 139).
 pub fn status(pal: &Palette) -> Status {
     let c = |c: Color32| if pal.dark { c } else { darken_to_read(darken_for(pal, c), &[pal.ground_color(), pal.table_row()]) };
     Status { ok: c(GREEN), warn: c(ORANGE), danger: c(RED), danger_text: c(RED_TEXT), info: c(BLUE), yellow: c(YELLOW) }
@@ -1209,7 +1209,7 @@ mod tests {
         [none, with_alpha(pal.text, 0.025)].iter().flat_map(|&n| marks.map(|m| (n, m))).collect()
     }
 
-    /// Rule 120 for one heat cell: what is short on it, if anything.
+    /// Rule 137 for one heat cell: what is short on it, if anything.
     pub(super) fn heat_short(pal: &Palette, heat: f32, nested: Color32, mark: Color32) -> Option<String> {
         let row = pal.table_row();
         let plain = nested == Color32::TRANSPARENT && mark == Color32::TRANSPARENT;
@@ -1244,7 +1244,7 @@ mod tests {
     /// A heat-map cell under the pointer, whose row changes colour, is held at 3:1.
     const EXCEPTIONS: [(&str, &str, f32); 3] = [("solarized-light", "accent", 3.0), ("solarized-light", "ok", 3.0), ("solarized-light", "warn", 3.0)];
 
-    /// Rules 120 to 122, and the targets of #354 at 100 %, for every built-in palette. Text and
+    /// Rules 137 to 139, and the targets of #354 at 100 %, for every built-in palette. Text and
     /// muted text on the background, the bars, the cards and a table row; accents and status
     /// colours as text on the same places of the light palettes.
     #[test]
@@ -1358,7 +1358,7 @@ mod tests {
     }
 }
 
-/// Rules 120 to 122 on generated input.
+/// Rules 137 to 139 on generated input.
 #[cfg(test)]
 mod props {
     use super::*;
@@ -1371,7 +1371,7 @@ mod props {
     proptest! {
         #![proptest_config(crate::metrics::props::config(512))]
 
-        /// Rule 121 for any palette: on one opaque colour the text picked always has the contrast
+        /// Rule 138 for any palette: on one opaque colour the text picked always has the contrast
         /// asked for (black or white has 4.5:1 on anything), and a colour that has it is kept.
         #[test]
         fn picked_text_reads(preferred in color(), text in color(), body in color(), behind in color(), least in 1.0f32..=MIN_CONTRAST) {
@@ -1383,7 +1383,7 @@ mod props {
             }
         }
 
-        /// Rule 120 for every built-in palette and every heat: the table's text keeps its colour
+        /// Rule 137 for every built-in palette and every heat: the table's text keeps its colour
         /// and its contrast, a dimmed row's faint text too, with and without the nested wash and
         /// the marks.
         #[test]
@@ -1394,7 +1394,7 @@ mod props {
             prop_assert!(short.is_none(), "{}: {}", p.id, short.unwrap_or_default());
         }
 
-        /// Rule 120 for any palette: the capped wash never takes the table's text below 4.5:1,
+        /// Rule 137 for any palette: the capped wash never takes the table's text below 4.5:1,
         /// or below what it has on the bare row, and no heat gives an alpha above the cap.
         #[test]
         fn any_palette_heat_stays_readable(accent in color(), text in color(), body in color(), hover in color(), heat in any::<f32>()) {
@@ -1407,7 +1407,7 @@ mod props {
             prop_assert!(has >= had.min(MIN_CONTRAST), "{has} after {had}");
         }
 
-        /// Rule 122: a darkened colour is never lighter than it was, and reads where any shade of
+        /// Rule 139: a darkened colour is never lighter than it was, and reads where any shade of
         /// it can.
         #[test]
         fn darkening_reads_or_leaves_alone(c in color(), a in color(), b in color()) {

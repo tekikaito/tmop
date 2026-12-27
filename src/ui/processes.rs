@@ -2133,7 +2133,7 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, cx: CellC
     let child = cx.depth > 0 && !cx.tree;
     let nested = if child { with_alpha(pal.text, NESTED_WASH) } else { Color32::TRANSPARENT };
     let mark = cx.mark.map_or(Color32::TRANSPARENT, |m| mark_tint(m, &cx.st));
-    // Limited so the text of the cell keeps its contrast (rule 120).
+    // Limited so the text of the cell keeps its contrast (rule 137).
     let fill = if !cx.selected && heat > HEAT_SHOWN { pal.heat_fill(heat, nested, mark, if cx.dim { pal.text_faint } else { pal.text_table() }) } else { Color32::TRANSPARENT };
     {
         let p = ui.painter();
@@ -2301,7 +2301,7 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, cx: CellC
             let text = cell_text(r, c, &cx);
             // A dash is quieter than a figure: the table reads no noisier for it.
             let color = if text == NONE_TEXT && !cx.selected { pal.text_faint } else { color };
-            // The yellow of a hot figure stays only where it reads on the cell (rule 120).
+            // The yellow of a hot figure stays only where it reads on the cell (rule 137).
             let color = if fill != Color32::TRANSPARENT { pal.heat_text(color, &[nested, fill, mark]) } else { color };
             let p = ui.painter();
             if pc.right() {
