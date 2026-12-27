@@ -153,6 +153,7 @@ pub fn collection_index(ttc: &[u8], name_table: &[u8]) -> Option<u32> {
     })
 }
 
+pub mod fallback;
 pub mod sfnt;
 
 /// The faces in this machine's font folders, scanned once (off Windows).
