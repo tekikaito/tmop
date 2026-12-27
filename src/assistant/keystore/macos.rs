@@ -1,16 +1,21 @@
 //! The macOS Keychain: one generic password for each address, with the service `TMOP assistant` and the
-//! id as the account. It goes to the login keychain and is not synchronized with iCloud.
+//! id as the account. It goes to the default keychain (usually "login") and is not synchronized with iCloud.
 //!
 //! Who releases a CF object: what a function with "Create" or "Copy" in its name gives is ours, and [`Cf`]
 //! releases it. The constants (`kSec...`) are never released. A dictionary made with the
 //! `kCFType...CallBacks` keeps a reference of its own to each key and value.
+//!
+//! `SecItemCopyMatching` and `SecItemDelete` take the first match in the person's list of keychains, and
+//! `SecItemUpdate` would change that one. So `set` removes every entry with this name and adds a new one.
+//! That also ends the access rights of an entry that another program made under the same name before; an
+//! update would keep them.
 //!
 //! macOS ties an entry to the program that made it. After an update of TMOP it can ask the person whether
 //! the new one may read the key.
 
 #![allow(non_upper_case_globals, non_snake_case)]
 
-use super::super::provider::Secret;
+use super::super::provider::{wipe, Secret};
 use super::{checked, raw, stored, KeyError, KeyId, KeyStore, StoreKind};
 use std::ffi::c_void;
 
@@ -28,7 +33,9 @@ extern "C" {
     fn CFRelease(cf: CFTypeRef);
     fn CFGetTypeID(cf: CFTypeRef) -> usize;
     fn CFDataGetTypeID() -> usize;
-    fn CFDataCreate(alloc: CFTypeRef, bytes: *const u8, length: isize) -> CFTypeRef;
+    fn CFDataCreateMutable(alloc: CFTypeRef, capacity: isize) -> CFTypeRef;
+    fn CFDataAppendBytes(data: CFTypeRef, bytes: *const u8, length: isize);
+    fn CFDataGetMutableBytePtr(data: CFTypeRef) -> *mut u8;
     fn CFDataGetLength(data: CFTypeRef) -> isize;
     fn CFDataGetBytePtr(data: CFTypeRef) -> *const u8;
     fn CFStringCreateWithBytes(alloc: CFTypeRef, bytes: *const u8, length: isize, encoding: u32, external: u8) -> CFTypeRef;
@@ -47,7 +54,6 @@ extern "C" {
     static kSecMatchLimitOne: CFTypeRef;
     fn SecItemAdd(attributes: CFTypeRef, result: *mut CFTypeRef) -> i32;
     fn SecItemCopyMatching(query: CFTypeRef, result: *mut CFTypeRef) -> i32;
-    fn SecItemUpdate(query: CFTypeRef, changes: CFTypeRef) -> i32;
     fn SecItemDelete(query: CFTypeRef) -> i32;
 }
 
@@ -69,12 +75,6 @@ impl Cf {
         Cf::new(unsafe { CFStringCreateWithBytes(std::ptr::null(), text.as_ptr(), text.len() as isize, UTF8, 0) })
     }
 
-    /// The copy in it cannot be overwritten; it is freed with the object.
-    fn data(key: &Secret) -> Result<Cf, KeyError> {
-        // SAFETY: Create: ours. The bytes are copied during the call.
-        Cf::new(unsafe { CFDataCreate(std::ptr::null(), key.expose().as_ptr(), key.expose().len() as isize) })
-    }
-
     fn dictionary(pairs: &[(CFTypeRef, CFTypeRef)]) -> Result<Cf, KeyError> {
         let (keys, values): (Vec<_>, Vec<_>) = pairs.iter().copied().unzip();
         // SAFETY: Create: ours. Both lists have `pairs.len()` valid objects and are read during the call;
@@ -92,6 +92,35 @@ impl Drop for Cf {
     }
 }
 
+/// A key as a `CFData` of our own, overwritten when dropped. It has a copy in it and does not point to the
+/// key, as nothing says that the Keychain lets go of it with the end of the call.
+struct KeyData(Cf);
+
+impl KeyData {
+    fn new(key: &Secret) -> Result<KeyData, KeyError> {
+        let (bytes, length) = (key.expose().as_ptr(), key.expose().len() as isize);
+        // SAFETY: Create: ours. The capacity is the exact length, so the bytes, copied in once, do not move.
+        unsafe {
+            let data = Cf::new(CFDataCreateMutable(std::ptr::null(), length))?;
+            CFDataAppendBytes(data.0, bytes, length);
+            Ok(KeyData(data))
+        }
+    }
+}
+
+impl Drop for KeyData {
+    fn drop(&mut self) {
+        // SAFETY: a mutable data object of our own. Its pointer is good for its length until it is released,
+        // which happens after this.
+        unsafe {
+            let (bytes, length) = (CFDataGetMutableBytePtr(self.0 .0), CFDataGetLength(self.0 .0));
+            if !bytes.is_null() && length > 0 {
+                wipe(std::slice::from_raw_parts_mut(bytes, length as usize));
+            }
+        }
+    }
+}
+
 /// What names the entry of `id`, and `more`.
 fn entry(id: &KeyId, more: &[(CFTypeRef, CFTypeRef)]) -> Result<Cf, KeyError> {
     let (service, account) = (Cf::string(SERVICE)?, Cf::string(id.as_str())?);
@@ -99,14 +128,6 @@ fn entry(id: &KeyId, more: &[(CFTypeRef, CFTypeRef)]) -> Result<Cf, KeyError> {
     let mut pairs = unsafe { vec![(kSecClass, kSecClassGenericPassword), (kSecAttrService, service.0), (kSecAttrAccount, account.0)] };
     pairs.extend_from_slice(more);
     Cf::dictionary(&pairs)
-}
-
-fn done(status: i32) -> Result<(), KeyError> {
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(raw::keychain(status).unwrap_or(KeyError::Failed(status)))
-    }
 }
 
 pub struct Store;
@@ -139,28 +160,20 @@ impl KeyStore for Store {
     }
 
     fn set(&self, id: &KeyId, key: &Secret) -> Result<(), KeyError> {
-        let data = Cf::data(&checked(key.expose())?)?;
+        let data = KeyData::new(&checked(key.expose())?)?;
+        let query = entry(id, &[])?;
+        // Dropped before `data`, which is then overwritten.
         // SAFETY: a constant, as above.
-        let value = [(unsafe { kSecValueData }, data.0)];
-        let new = entry(id, &value)?;
-        // SAFETY: the dictionary is only read and stays ours. No result is asked for, so there is nothing
+        let new = entry(id, &[(unsafe { kSecValueData }, data.0 .0)])?;
+        // SAFETY: both dictionaries are only read and stay ours. No result is asked for, so there is nothing
         // to release.
-        let status = unsafe { SecItemAdd(new.0, std::ptr::null_mut()) };
-        if status != raw::DUPLICATE_ITEM {
-            return done(status);
-        }
-        let (query, changes) = (entry(id, &[])?, Cf::dictionary(&value)?);
-        // SAFETY: both are only read and stay ours; there is no result.
-        done(unsafe { SecItemUpdate(query.0, changes.0) })
+        raw::replace(|| unsafe { SecItemDelete(query.0) }, || unsafe { SecItemAdd(new.0, std::ptr::null_mut()) })
     }
 
     fn remove(&self, id: &KeyId) -> Result<(), KeyError> {
         let query = entry(id, &[])?;
         // SAFETY: only read and stays ours; there is no result.
-        match unsafe { SecItemDelete(query.0) } {
-            0 => Ok(()),
-            status => raw::keychain(status).map_or(Ok(()), Err),
-        }
+        raw::delete_all(|| unsafe { SecItemDelete(query.0) })
     }
 
     fn kind(&self) -> StoreKind {
@@ -178,4 +191,86 @@ pub fn never_ask() {
     }
     // SAFETY: a plain call.
     unsafe { SecKeychainSetUserInteractionAllowed(0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::provider::WIPED;
+    use super::*;
+    use crate::testenv;
+    use std::path::Path;
+
+    #[test]
+    fn the_copy_for_the_keychain_is_overwritten() {
+        let key = Secret::new("made-up");
+        let data = KeyData::new(&key).unwrap();
+        let before = WIPED.with(|w| w.get());
+        drop(data);
+        assert_eq!(WIPED.with(|w| w.get()) - before, 7);
+    }
+
+    fn security(args: &[&str]) -> (bool, String) {
+        let out = std::process::Command::new("/usr/bin/security").args(args).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// A second keychain, first in the list of this user. The list is put back when dropped.
+    struct Second(Vec<String>, String);
+
+    impl Second {
+        fn new(dir: &Path) -> Second {
+            let path = dir.join("second.keychain-db").to_str().unwrap().to_string();
+            let list = security(&["list-keychains", "-d", "user"]).1.lines().map(|l| l.trim().trim_matches('"').to_string()).collect();
+            let second = Second(list, path);
+            assert!(security(&["create-keychain", "-p", "made-up", &second.1]).0);
+            assert!(second.list(true));
+            second
+        }
+
+        fn list(&self, with_second: bool) -> bool {
+            let mut args = vec!["list-keychains", "-d", "user", "-s"];
+            args.extend(with_second.then_some(self.1.as_str()));
+            args.extend(self.0.iter().map(String::as_str));
+            security(&args).0
+        }
+
+        fn add(&self, id: &KeyId) {
+            assert!(security(&["add-generic-password", "-A", "-s", SERVICE, "-a", id.as_str(), "-w", "old-made-up", &self.1]).0);
+        }
+
+        fn has(&self, id: &KeyId) -> bool {
+            security(&["find-generic-password", "-s", SERVICE, "-a", id.as_str(), &self.1]).0
+        }
+    }
+
+    impl Drop for Second {
+        fn drop(&mut self) {
+            self.list(false);
+            security(&["delete-keychain", &self.1]);
+        }
+    }
+
+    /// Changes the list of keychains of this user for a moment, so only where that is allowed (CI).
+    #[test]
+    fn an_entry_in_a_second_keychain_is_replaced_and_removed_too() {
+        if ["TMOP_TEST_REAL_KEYSTORE", "TMOP_TEST_SECOND_KEYCHAIN"].iter().any(|n| std::env::var(n).as_deref() != Ok("1")) {
+            return testenv::skipped(testenv::KEYSTORE, "TMOP_TEST_REAL_KEYSTORE and TMOP_TEST_SECOND_KEYCHAIN are not 1");
+        }
+        never_ask();
+        let dir = testenv::TempDir::new("keychain");
+        let second = Second::new(&dir);
+        let id = KeyId::new(&format!("tmop-test-second-{}.invalid", std::process::id()), 1).unwrap();
+        let read = || Store.get(&id).unwrap().map(|k| k.expose().to_string());
+        second.add(&id);
+        assert_eq!(read().as_deref(), Some("old-made-up"));
+        let set = Store.set(&id, &Secret::new("new-made-up"));
+        let (after_set, left) = (read(), second.has(&id));
+        if !left {
+            second.add(&id);
+        }
+        let removed = Store.remove(&id);
+        assert_eq!((set, after_set.as_deref(), left), (Ok(()), Some("new-made-up"), false));
+        assert_eq!((removed, read(), second.has(&id)), (Ok(()), None, false));
+        testenv::ran(testenv::KEYSTORE);
+    }
 }

@@ -10,7 +10,11 @@
 //! - `lookup` ends with 1 and no message when there is no entry, and in the same way when the entry is
 //!   locked and the person closed the dialog.
 //! - `clear` removes only entries that are not locked, and does not say when it left one.
-//! - `search` finds locked entries too, and does not ask to unlock. This tells the cases above apart.
+//! - `search` finds locked entries too, and does not ask to unlock. This tells the cases above apart. Of an
+//!   entry that is not locked it prints the secret as well (`secret = ...`), so its output is handled like
+//!   that of `lookup`.
+//! - `store` replaces an entry only in the default collection. One in a collection that was the default
+//!   earlier stays, and `lookup` can then give that one.
 //!
 //! The key goes through pipes that `std` makes. On Linux they are closed in every other program from the
 //! start (`pipe2` with `O_CLOEXEC`), so no other child of TMOP gets one. A program of the same user with
@@ -19,7 +23,7 @@
 use super::super::provider::Secret;
 use super::{checked, raw, stored, KeyError, KeyId, KeyStore, StoreKind, Wiped, ENV_KEY};
 use std::ffi::{OsStr, OsString};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -30,7 +34,7 @@ use std::time::{Duration, Instant};
 /// For one run of the program. A person can be typing the password of the store in this time.
 #[cfg(target_os = "linux")]
 const LIMIT: Duration = Duration::from_secs(60);
-/// The most that is read of each of its two outputs. What `search` says about one entry fits.
+/// The most that is read of each of its two outputs. What the three actions say about an entry of TMOP fits.
 const MAX_OUTPUT: usize = 16 * 1024;
 /// Variables with which GLib prints what it does, and D-Bus messages with it, between the output. The key
 /// of [`ENV_KEY`] is nothing this program needs.
@@ -84,20 +88,35 @@ impl Drop for Running {
     }
 }
 
-/// Reads a pipe to its end, or to [`MAX_OUTPUT`], on a thread that ends with the pipe. The buffer has its
+/// The error of a system call.
+fn failed(e: std::io::Error) -> KeyError {
+    KeyError::Failed(e.raw_os_error().unwrap_or(-1))
+}
+
+/// Reads a pipe to its end, or to [`MAX_OUTPUT`]. A part is never given as the whole. The buffer has its
 /// size from the start, so no copy of a key is left behind by one that grows.
-fn read(mut pipe: impl Read + Send + 'static) -> Result<Receiver<Wiped>, KeyError> {
+pub(super) fn read_all(mut pipe: impl Read) -> Result<Wiped, KeyError> {
+    let mut all = Wiped(vec![0; MAX_OUTPUT]);
+    let mut length = 0;
+    loop {
+        match pipe.read(&mut all.0[length..]) {
+            Ok(0) => break,
+            Ok(n) => length += n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(failed(e)),
+        }
+    }
+    all.0.truncate(length);
+    Ok(all)
+}
+
+/// [`read_all`] on a thread, which ends with the pipe.
+fn read(pipe: impl Read + Send + 'static) -> Result<Receiver<Result<Wiped, KeyError>>, KeyError> {
     let (tell, told) = sync_channel(1);
     let work = move || {
-        let mut all = Wiped(vec![0; MAX_OUTPUT]);
-        let mut length = 0;
-        while let Ok(n @ 1..) = pipe.read(&mut all.0[length..]) {
-            length += n;
-        }
-        all.0.truncate(length);
-        let _ = tell.send(all);
+        let _ = tell.send(read_all(pipe));
     };
-    std::thread::Builder::new().name("assistant-keystore".into()).spawn(work).map_err(|_| KeyError::Failed(-1))?;
+    std::thread::Builder::new().name("assistant-keystore".into()).spawn(work).map_err(failed)?;
     Ok(told)
 }
 
@@ -122,7 +141,10 @@ impl Store {
         let mut command = self.command(action, id).ok_or(KeyError::NoStore)?;
         command.stdin(if key.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         let end = Instant::now() + self.limit;
-        let child = command.spawn().map_err(|_| KeyError::NoStore)?;
+        let child = command.spawn().map_err(|e| match e.kind() {
+            ErrorKind::NotFound | ErrorKind::PermissionDenied => KeyError::NoStore,
+            _ => failed(e),
+        })?;
         let mut run = Running { child, ended: false };
         let (Some(output), Some(messages)) = (run.child.stdout.take(), run.child.stderr.take()) else {
             return Err(KeyError::Failed(-1));
@@ -134,14 +156,14 @@ impl Store {
             _ => key.is_none(),
         };
         let left = || end.saturating_duration_since(Instant::now());
-        let output = output.recv_timeout(left()).map_err(|_| KeyError::TimedOut)?;
-        let messages = messages.recv_timeout(left()).map_err(|_| KeyError::TimedOut)?;
+        let output = output.recv_timeout(left()).map_err(|_| KeyError::TimedOut)??;
+        let messages = messages.recv_timeout(left()).map_err(|_| KeyError::TimedOut)??;
         let status = loop {
             match run.child.try_wait() {
                 Ok(Some(status)) => break status,
                 Ok(None) if left().is_zero() => return Err(KeyError::TimedOut),
                 Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-                Err(_) => return Err(KeyError::Failed(-1)),
+                Err(e) => return Err(failed(e)),
             }
         };
         run.ended = true;
@@ -158,22 +180,31 @@ impl Store {
     }
 }
 
+/// An error after a change was asked for: the service works on when `secret-tool` is ended.
+fn in_doubt(e: KeyError) -> KeyError {
+    match e {
+        KeyError::TimedOut => KeyError::Unconfirmed,
+        e => e,
+    }
+}
+
 impl KeyStore for Store {
     fn get(&self, id: &KeyId) -> Result<Option<Secret>, KeyError> {
         let ran = self.run("lookup", id, None)?;
-        if ran.code == Some(0) {
+        // A full buffer is far more than a key. Nobody read the rest, so the exit code says nothing.
+        if ran.code == Some(0) || ran.output.0.len() == MAX_OUTPUT {
             return stored(&ran.output.0).map(Some);
         }
-        // Not there, locked, or no service: the exit code is the same.
+        // Not there, locked, not a text, or no service: the exit code is the same.
         if self.is_there(id)? {
-            Err(KeyError::Refused)
+            Err(raw::still_there(ran.code, &ran.messages.0))
         } else {
             Ok(None)
         }
     }
 
     fn set(&self, id: &KeyId, key: &Secret) -> Result<(), KeyError> {
-        let ran = self.run("store", id, Some(&checked(key.expose())?))?;
+        let ran = self.run("store", id, Some(&checked(key.expose())?)).map_err(in_doubt)?;
         match ran.code {
             Some(0) => Ok(()),
             code => Err(raw::secret_tool(code, &ran.messages.0)),
@@ -183,9 +214,9 @@ impl KeyStore for Store {
     fn remove(&self, id: &KeyId) -> Result<(), KeyError> {
         // Asks the person to unlock the entry, as `clear` leaves a locked one where it is.
         self.run("lookup", id, None)?;
-        self.run("clear", id, None)?;
-        if self.is_there(id)? {
-            Err(KeyError::Refused)
+        let ran = self.run("clear", id, None).map_err(in_doubt)?;
+        if self.is_there(id).map_err(in_doubt)? {
+            Err(raw::still_there(ran.code, &ran.messages.0))
         } else {
             Ok(())
         }

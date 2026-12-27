@@ -41,15 +41,20 @@ impl Secret {
 
 impl Drop for Secret {
     fn drop(&mut self) {
-        // Taking the text out and turning it into bytes copies nothing.
-        wipe(&mut std::mem::take(&mut self.0).into_bytes());
+        // Taking the text out and turning it into bytes copies nothing. The spare room behind the text can
+        // have a longer earlier one, so it is made part of it; it is there already, so nothing moves.
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        bytes.resize(bytes.capacity(), 0);
+        wipe(&mut bytes);
     }
 }
 
-/// Overwrites `bytes` with zeros, also when nothing reads them afterwards.
+/// Overwrites `bytes` with zeros. The writes are volatile, as a compiler may leave out others to memory
+/// that is freed next. A test sees that this is called, for how many bytes, and that they are zero while
+/// they can still be read. It cannot see memory after it is freed, so not what a plain write would become.
 pub(super) fn wipe(bytes: &mut [u8]) {
     #[cfg(test)]
-    WIPED.with(|w| w.set(w.get() + bytes.iter().filter(|b| **b != 0).count()));
+    WIPED.with(|w| w.set(w.get() + bytes.len()));
     for b in bytes.iter_mut() {
         // SAFETY: `b` is a valid reference. A volatile write is not optimized away.
         unsafe { std::ptr::write_volatile(b, 0) };
@@ -59,7 +64,7 @@ pub(super) fn wipe(bytes: &mut [u8]) {
 
 #[cfg(test)]
 thread_local! {
-    /// How many bytes that were not zero [`wipe`] got on this thread.
+    /// How many bytes [`wipe`] got on this thread.
     pub(super) static WIPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 

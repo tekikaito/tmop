@@ -66,6 +66,8 @@ proptest! {
         let said = format!("Zyxq{said}");
         let mut errors = vec![raw::secret_tool(code, said.as_bytes())];
         errors.extend(raw::windows(code.unwrap_or(0) as u32));
+        errors.extend(raw::hresult(code.unwrap_or(0)));
+        errors.push(raw::still_there(code, said.as_bytes()));
         errors.extend(raw::keychain(code.unwrap_or(0)));
         errors.extend(raw::found(code, &out, said.as_bytes()).err());
         for e in errors {

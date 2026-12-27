@@ -2,7 +2,7 @@
 //! memory of this TMOP, or an environment variable. Nothing in TMOP uses this yet.
 //!
 //! - `windows`: the Credential Manager (`CredReadW`, `CredWriteW`, `CredDeleteW`).
-//! - `macos`: the Keychain (`SecItemCopyMatching` and its family).
+//! - `macos`: the default keychain (`SecItemCopyMatching` and its family).
 //! - `linux`: the Secret Service (GNOME Keyring, KWallet, KeePassXC), through the program `secret-tool`.
 //! - `raw`: what the raw codes and outputs of these three mean. Pure, and tested on every system.
 //!
@@ -13,22 +13,31 @@
 //! - **Rule 171, one address, one key.** A [`KeyId`] is the host and the port. Both must be written in
 //!   one exact way; anything else is refused and never changed into something that fits.
 //! - **Rule 172, what [`KeyStore::kind`] says is true.** The environment variable wins, then the system's
-//!   store if it works, then memory ([`decide`]). The choice is made once, in [`open`]; a store that
-//!   fails later gives an error, and the key does not silently go somewhere else.
+//!   store. Memory is used only when there is no store on this system ([`KeyError::NoStore`]), never when
+//!   the store is locked, is slow or fails: an older key can be in it ([`decide`]). Such a store stays the
+//!   one in use and its calls give the error. The choice is made once, in [`open`].
 //! - **Rule 173, the environment is read only.** [`ENV_KEY`] wins over a stored key, is never copied into a
 //!   store, and `set` and `remove` answer [`KeyError::FromEnvironment`]. One that cannot be a key is
-//!   an error, not a reason to use the stored key.
+//!   an error, not a reason to use the stored key. **Open until the next part of #342:** every program TMOP
+//!   starts inherits the variable (*Run new task*, docker, ssh, the file manager and `xdg-open` or `open`,
+//!   curl for updates, wsl.exe). Only `secret-tool` is started without it.
 //! - **Rule 174, "no key" is not an error, and an error is not "no key".** Errors are fixed words, at
 //!   most with the number the system gave.
 //! - **Rule 175, `secret-tool` is under control.** It is started only from a whole path of PATH, gets
-//!   the key on standard input, and is ended after a time limit. When it finds no key, a second question
-//!   tells a missing key from a locked one, and a key counts as removed only when it is gone.
-//! - **Rule 176, copies are overwritten.** A [`Secret`] and every buffer of this module that held a key is
-//!   overwritten before it is freed. Copies inside the system's libraries are not in TMOP's hands.
+//!   the key on standard input, and is ended after a time limit. When it gives no key, a second question
+//!   tells a missing key from one that cannot be read, and a key counts as removed only when it is gone.
+//!   When the time is over during a change, the error says that the result is not known.
+//! - **Rule 176, TMOP overwrites the copies it owns.** These are each [`Secret`] with its spare room, the
+//!   output of `secret-tool`, what `CredReadW` gave, and the `CFData` made for the Keychain. Not
+//!   overwritten: the `CFData` the Keychain gives (it must not be written to), copies inside the system's
+//!   libraries and in the process environment, what a text left behind when it grew before it became a
+//!   `Secret`, and the header text made by [`super::provider::HeaderValue::expose`].
 //! - **Rule 177, tests keep away from the real store** unless `TMOP_TEST_REAL_KEYSTORE=1` is set.
 //!
 //! Every call can wait for the system, and for a person who is asked to unlock the store: never call
-//! from the thread of the window.
+//! from the thread of the window. On Linux each run of `secret-tool` may take 60 seconds, so `set` takes
+//! at most one minute, `get` and [`open`] two, and `remove` three. On Windows and macOS there is no limit
+//! from TMOP: a dialog of the Keychain waits as long as the person does.
 
 use super::provider::{wipe, Secret};
 use std::collections::HashMap;
@@ -99,7 +108,7 @@ fn name_or_ipv4(host: &str) -> bool {
     !number || host.parse::<Ipv4Addr>().is_ok_and(|a| a.to_string() == host)
 }
 
-/// Why a store did not do what it was asked (rule 174). The number is the system's own.
+/// Why a store did not do what it was asked (rule 174).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyError {
     /// This system has no store TMOP can use.
@@ -110,12 +119,17 @@ pub enum KeyError {
     FromEnvironment,
     /// The host or the port cannot be used as a [`KeyId`].
     BadAddress,
+    /// The time was over during a change. The store can have done it or not.
+    Unconfirmed,
     /// Empty, longer than [`MAX_KEY_BYTES`], or with a character no key has.
     BadKey,
     /// What is stored under this id is no key.
     Unreadable,
+    /// Nothing was changed.
     TimedOut,
-    /// Anything else.
+    /// Anything else, with the number the system gave: on Windows the Win32 error, or the whole HRESULT
+    /// of another kind; on macOS the OSStatus; on Linux the exit code of `secret-tool` or the error of a
+    /// system call. 0 and -1 are used where there was no number.
     Failed(i32),
 }
 
@@ -129,6 +143,7 @@ impl fmt::Display for KeyError {
             KeyError::BadKey => "This cannot be a key: it is empty, too long, or has a character that a key cannot have",
             KeyError::Unreadable => "What the key store has for this address is not a key",
             KeyError::TimedOut => "The key store did not answer in time",
+            KeyError::Unconfirmed => "The key store did not answer in time, and it is not known whether the change was made",
             KeyError::Failed(code) => return write!(f, "The key store reported an error (code {code})"),
         })
     }
@@ -158,18 +173,23 @@ impl fmt::Display for StoreKind {
 }
 
 pub trait KeyStore: Send + Sync {
-    /// The key for `id`; `None` when there is none.
+    /// The key for `id`; `None` when there is none. On Linux at most two runs of 60 seconds.
     fn get(&self, id: &KeyId) -> Result<Option<Secret>, KeyError>;
     /// Keeps `key` for `id` in place of an earlier one. Spaces around it are left out, as
-    /// [`super::provider::Endpoint::new`] does.
+    /// [`super::provider::Endpoint::new`] does. On Linux at most one run of 60 seconds. After an error the
+    /// earlier key can be there or not: macOS removes it before the new one is added.
     fn set(&self, id: &KeyId, key: &Secret) -> Result<(), KeyError>;
-    /// Afterwards there is no key for `id`; no error when there was none.
+    /// After `Ok` there is no key for `id`; no error when there was none. On Linux at most three runs of
+    /// 60 seconds.
     fn remove(&self, id: &KeyId) -> Result<(), KeyError>;
     fn kind(&self) -> StoreKind;
 }
 
-/// The store to use, chosen once. Asks the system's store for a key that is never there, so it can
-/// wait a moment.
+/// The store to use, chosen once. Asks the system's store for a key that is never there: usually a
+/// moment, on Linux at most two runs of 60 seconds.
+///
+/// [`StoreKind::UntilClosed`] means there is no store on this system. A store that is there and did not
+/// answer now is still [`StoreKind::System`], and its calls give the reason.
 ///
 /// With [`ENV_KEY`] set, `get` gives that key for any id. It belongs to the address that is configured,
 /// so ask only with the id of that one.
@@ -179,7 +199,7 @@ pub fn open() -> Box<dyn KeyStore> {
 
 fn system() -> Option<Box<dyn KeyStore>> {
     #[cfg(windows)]
-    return Some(Box::new(windows::Store));
+    return Some(Box::new(windows::Store(windows::Api)));
     #[cfg(target_os = "macos")]
     return Some(Box::new(macos::Store));
     #[cfg(target_os = "linux")]
@@ -202,12 +222,13 @@ fn open_with(environment: Option<OsString>, system: Option<Box<dyn KeyStore>>) -
 }
 
 /// Rule 172: `environment` is whether [`ENV_KEY`] is set, `system` what the system's store answered to
-/// a first question. A locked store works, it only has to be unlocked.
+/// a first question. Only "there is none" leads to memory: with any other error a key can be in the store,
+/// and memory in its place would say that there is none.
 pub fn decide(environment: bool, system: Result<(), KeyError>) -> StoreKind {
     match system {
         _ if environment => StoreKind::Environment,
-        Ok(()) | Err(KeyError::Refused) => StoreKind::System,
-        Err(_) => StoreKind::UntilClosed,
+        Err(KeyError::NoStore) => StoreKind::UntilClosed,
+        Ok(()) | Err(_) => StoreKind::System,
     }
 }
 

@@ -27,7 +27,7 @@ fn no_key_in(text: &str) {
     }
 }
 
-const ERRORS: [KeyError; 8] = [KeyError::NoStore, KeyError::Refused, KeyError::FromEnvironment, KeyError::BadAddress, KeyError::BadKey, KeyError::Unreadable, KeyError::TimedOut, KeyError::Failed(-7)];
+const ERRORS: [KeyError; 9] = [KeyError::Unconfirmed, KeyError::NoStore, KeyError::Refused, KeyError::FromEnvironment, KeyError::BadAddress, KeyError::BadKey, KeyError::Unreadable, KeyError::TimedOut, KeyError::Failed(-7)];
 
 // Rule 171.
 
@@ -129,8 +129,9 @@ fn which_store_is_used() {
         (false, Ok(()), System),
         (false, Err(KeyError::Refused), System),
         (false, Err(KeyError::NoStore), UntilClosed),
-        (false, Err(KeyError::TimedOut), UntilClosed),
-        (false, Err(KeyError::Failed(5)), UntilClosed),
+        (false, Err(KeyError::TimedOut), System),
+        (false, Err(KeyError::Unreadable), System),
+        (false, Err(KeyError::Failed(5)), System),
     ] {
         assert_eq!(decide(environment, system), want, "{environment} {system:?}");
     }
@@ -170,6 +171,43 @@ fn a_system_store_that_works_is_used() {
     for empty in ["", " ", "\n"] {
         assert_eq!(open_with(Some(empty.into()), system_with(None).1).kind(), StoreKind::System);
     }
+}
+
+/// Its first answer is an error, all later ones come from the store.
+struct SlowOnce(Arc<MemoryStore>, Mutex<Option<KeyError>>);
+
+impl KeyStore for SlowOnce {
+    fn get(&self, id: &KeyId) -> Result<Option<Secret>, KeyError> {
+        self.1.lock().unwrap().take().map_or_else(|| self.0.get(id), Err)
+    }
+    fn set(&self, id: &KeyId, key: &Secret) -> Result<(), KeyError> {
+        self.0.set(id, key)
+    }
+    fn remove(&self, id: &KeyId) -> Result<(), KeyError> {
+        self.0.remove(id)
+    }
+    fn kind(&self) -> StoreKind {
+        StoreKind::System
+    }
+}
+
+/// An old key must not look as if it were gone because the store was slow at the start.
+#[test]
+fn a_store_that_fails_at_the_start_stays_the_store() {
+    for first in [KeyError::TimedOut, KeyError::Failed(5), KeyError::Refused] {
+        let inside = Arc::new(MemoryStore::new());
+        inside.set(&id("a"), &key()).unwrap();
+        let store = open_with(None, Some(Box::new(SlowOnce(inside.clone(), Mutex::new(Some(first))))));
+        assert_eq!(store.kind(), StoreKind::System);
+        assert_eq!(value(store.get(&id("a"))).as_deref(), Some(KEY));
+        store.set(&id("a"), &Secret::new(OTHER)).unwrap();
+        assert_eq!(value(inside.get(&id("a"))).as_deref(), Some(OTHER), "a new key replaces the old one in the store");
+        store.remove(&id("a")).unwrap();
+        assert_eq!(value(inside.get(&id("a"))), None);
+    }
+    // One that goes on failing says so.
+    let store = open_with(None, system_with(Some(KeyError::TimedOut)).1);
+    assert_eq!((store.kind(), store.get(&id("a")), store.remove(&id("a"))), (StoreKind::System, Err(KeyError::TimedOut), Err(KeyError::TimedOut)));
 }
 
 #[test]
@@ -235,6 +273,19 @@ fn what_windows_errors_mean() {
     {
         assert_eq!(raw::windows(code), want, "{code}");
     }
+    // A Win32 error in an HRESULT, and HRESULTs whose low half looks like one (5, 11, 1168).
+    for (code, want) in [
+        (0x8007_0490_u32, None),
+        (0x8007_0520, Some(KeyError::NoStore)),
+        (0x8007_0005, Some(KeyError::Refused)),
+        (0x8007_0057, Some(KeyError::Failed(87))),
+        (0x8009_0005, Some(KeyError::Failed(0x8009_0005_u32 as i32))),
+        (0x8009_000B, Some(KeyError::Failed(0x8009_000B_u32 as i32))),
+        (0x8009_0490, Some(KeyError::Failed(0x8009_0490_u32 as i32))),
+        (1168, Some(KeyError::Failed(1168))),
+    ] {
+        assert_eq!(raw::hresult(code as i32), want, "{code:#x}");
+    }
     #[cfg(windows)]
     {
         use ::windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_CANCELLED, ERROR_NOT_FOUND, ERROR_NO_SUCH_LOGON_SESSION};
@@ -256,6 +307,33 @@ fn what_keychain_errors_mean() {
     assert_eq!(raw::keychain(-34018), Some(KeyError::Failed(-34018)));
 }
 
+/// Keychains in a list, each with an entry or not; a delete takes the first.
+#[test]
+fn every_entry_is_removed_and_one_is_added() {
+    use std::cell::Cell;
+    const NOT_FOUND: i32 = -25300;
+    for entries in [0, 1, 2, 5] {
+        let left = Cell::new(entries);
+        let delete = || if left.get() == 0 { NOT_FOUND } else { left.set(left.get() - 1); 0 };
+        assert_eq!(raw::delete_all(delete), Ok(()));
+        assert_eq!(left.get(), 0);
+        left.set(entries);
+        let add = || if left.get() == 0 { left.set(1); 0 } else { raw::DUPLICATE_ITEM };
+        assert_eq!(raw::replace(delete, add), Ok(()));
+        assert_eq!(left.get(), 1);
+    }
+    // One is removed, the next one is refused.
+    let answers = Cell::new(1);
+    assert_eq!(raw::delete_all(|| if answers.replace(0) == 1 { 0 } else { -25308 }), Err(KeyError::Refused));
+    // When removing fails nothing is added.
+    assert_eq!(raw::replace(|| -128, || panic!("added")), Err(KeyError::Refused));
+    assert_eq!(raw::replace(|| NOT_FOUND, || -25307), Err(KeyError::NoStore));
+    assert_eq!(raw::replace(|| NOT_FOUND, || NOT_FOUND), Err(KeyError::Failed(NOT_FOUND)));
+    // Neither goes on for ever.
+    assert_eq!(raw::delete_all(|| 0), Err(KeyError::Failed(0)));
+    assert_eq!(raw::replace(|| NOT_FOUND, || raw::DUPLICATE_ITEM), Err(KeyError::Failed(raw::DUPLICATE_ITEM)));
+}
+
 #[test]
 fn what_secret_tool_says_means() {
     for message in [
@@ -264,14 +342,37 @@ fn what_secret_tool_says_means() {
         "secret-tool: The name is not activatable\n",
         "secret-tool: Could not connect: No such file or directory\n",
         "secret-tool: Failed to execute child process \u{201c}dbus-launch\u{201d} (No such file or directory)\n",
-        "secret-tool: Process org.freedesktop.secrets exited with status 1\n",
     ] {
         assert_eq!(raw::secret_tool(Some(1), message.as_bytes()), KeyError::NoStore, "{message}");
+    }
+    // There is a service, and it does not work now: a key can be in it.
+    for message in ["secret-tool: Process org.freedesktop.secrets exited with status 1\n", "secret-tool: Could not activate remote peer.\n", "secret-tool: Could not connect: Connection refused\n", "secret-tool: Timeout was reached\n"] {
+        assert_eq!(raw::secret_tool(Some(1), message.as_bytes()), KeyError::Failed(1), "{message}");
     }
     assert_eq!(raw::secret_tool(Some(1), b"secret-tool: Cannot create an item in a locked collection\n"), KeyError::Refused);
     assert_eq!(raw::secret_tool(Some(1), b""), KeyError::Failed(1));
     assert_eq!(raw::secret_tool(Some(2), b"usage: secret-tool store\xFF"), KeyError::Failed(2));
     assert_eq!(raw::secret_tool(None, b""), KeyError::Failed(-1));
+
+    for (code, message, want) in [
+        (Some(1), "", KeyError::Refused),
+        (Some(0), "", KeyError::Refused),
+        (Some(1), "(process:1): Gtk-WARNING: noise\n", KeyError::Refused),
+        (Some(1), "secret-tool: secret does not contain a textual password\n", KeyError::Unreadable),
+        (Some(1), "secret-tool: Cannot get secret of a locked object\n", KeyError::Refused),
+        (Some(1), "secret-tool: Something else\n", KeyError::Failed(1)),
+        (None, "", KeyError::Failed(-1)),
+    ] {
+        assert_eq!(raw::still_there(code, message.as_bytes()), want, "{code:?} {message}");
+    }
+
+    // An entry that is not locked is printed with its secret: only "it is there" comes out.
+    let unlocked = format!("[/1]\nlabel = x\nsecret = {KEY}\ncreated = 2026-01-01 00:00:00\n");
+    for (code, messages) in [(Some(0), ""), (Some(1), ""), (None, unlocked.as_str())] {
+        let answer = raw::found(code, unlocked.as_bytes(), messages.as_bytes());
+        assert_eq!(answer.is_ok(), code == Some(0));
+        no_key_in(&format!("{answer:?} {}", answer.map_or_else(|e| e.to_string(), |a| a.to_string())));
+    }
 
     assert_eq!(raw::found(Some(0), b"", b"noise"), Ok(false));
     assert_eq!(raw::found(Some(0), b" \n", b""), Ok(false));
@@ -386,6 +487,23 @@ fn a_key_is_overwritten_when_it_goes() {
     assert_eq!(wiped(&|| store.remove(&id("a")).unwrap()), KEY.len());
     // The text of the variable and the key made from it.
     assert_eq!(wiped(&|| drop(from_environment(Some(KEY.into())))), 2 * KEY.len());
+    // One that is not Unicode, as this system stores it.
+    #[cfg(windows)]
+    let odd: OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0x61, 0xD800]);
+    #[cfg(unix)]
+    let odd: OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![b'a', 0xFF]);
+    let length = odd.as_encoded_bytes().len();
+    assert_eq!(wiped(&|| drop(from_environment(Some(odd.clone())))), length);
+    // The room behind the text, where a longer one was.
+    assert_eq!(
+        wiped(&|| {
+            let mut text = String::with_capacity(100);
+            text.push_str(KEY);
+            text.truncate(2);
+            drop(Secret::new(text));
+        }),
+        100
+    );
     #[cfg(unix)]
     assert_eq!(wiped(&|| drop(Wiped(KEY.into()))), KEY.len());
 }
@@ -394,18 +512,18 @@ fn a_key_is_overwritten_when_it_goes() {
 
 #[cfg(unix)]
 mod secret_tool {
-    use super::super::linux::{arguments, find, Store};
+    use super::super::linux::{arguments, find, read_all, Store};
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     /// Behaves as the source of `secret-tool` says (see `linux.rs`). Its folder has the entry in `item`
-    /// and switches: `locked`, `no-service`, `hang`. It notes its arguments and its environment.
+    /// and switches: `locked`, `no-service`, `not-text`, `hang-<action>`. It notes its arguments and its environment.
     const SCRIPT: &str = r#"
 dir=$1; shift
 printf '%s\n' "$*" >> "$dir/arguments"
 env >> "$dir/environment"
-if [ -e "$dir/hang" ]; then exec sleep 600; fi
+if [ -e "$dir/hang-$1" ]; then exec sleep 600; fi
 if [ -e "$dir/no-service" ]; then echo 'secret-tool: The name org.freedesktop.secrets was not provided by any .service files' >&2; exit 1; fi
 case "$1" in
   store)
@@ -413,12 +531,13 @@ case "$1" in
     cat > "$dir/item" ;;
   lookup)
     if [ -e "$dir/locked" ] || [ ! -e "$dir/item" ]; then exit 1; fi
+    if [ -e "$dir/not-text" ]; then echo 'secret-tool: secret does not contain a textual password' >&2; exit 1; fi
     cat "$dir/item" ;;
   clear)
     if [ -e "$dir/locked" ] || [ ! -e "$dir/item" ]; then exit 1; fi
     rm "$dir/item" ;;
   search)
-    if [ -e "$dir/item" ]; then echo '[/1]'; echo 'label = x'; echo 'attribute.address = x' >&2; fi ;;
+    if [ -e "$dir/item" ]; then echo '[/1]'; echo 'label = x'; [ -e "$dir/locked" ] || { printf 'secret = '; cat "$dir/item"; echo; }; echo 'attribute.address = x' >&2; fi ;;
 esac
 "#;
 
@@ -500,10 +619,68 @@ esac
     #[test]
     fn a_program_that_does_not_end_is_ended() {
         let fake = Fake::new();
-        fake.switch("hang", true);
+        for action in ["lookup", "store"] {
+            fake.switch(&format!("hang-{action}"), true);
+        }
         let store = Store { limit: Duration::from_millis(300), ..fake.store() };
         assert_eq!(store.get(&id("a")), Err(KeyError::TimedOut));
-        assert_eq!(store.set(&id("a"), &key()), Err(KeyError::TimedOut));
+        assert_eq!(store.remove(&id("a")), Err(KeyError::TimedOut), "nothing was removed yet");
+        assert_eq!(store.set(&id("a"), &key()), Err(KeyError::Unconfirmed));
+        let opened = open_with(None, Some(Box::new(store)));
+        assert_eq!((opened.kind(), opened.get(&id("a"))), (StoreKind::System, Err(KeyError::TimedOut)));
+    }
+
+    /// The first of the two runs has to end within the limit, so that is not a short one.
+    #[test]
+    fn a_time_out_while_removing_leaves_a_doubt() {
+        for action in ["clear", "search"] {
+            let fake = Fake::new();
+            fake.switch(&format!("hang-{action}"), true);
+            let store = Store { limit: Duration::from_secs(5), ..fake.store() };
+            assert_eq!(store.remove(&id("a")), Err(KeyError::Unconfirmed), "{action}");
+        }
+    }
+
+    /// Fails with each of `errors`, once, after the first bytes.
+    struct Broken(Vec<std::io::ErrorKind>, usize);
+
+    impl std::io::Read for Broken {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.1 += 1;
+            if self.1 == 1 {
+                buffer[..3].copy_from_slice(b"abc");
+                return Ok(3);
+            }
+            match self.0.pop() {
+                Some(kind) => Err(kind.into()),
+                None if self.1 < 5 => {
+                    buffer[0] = b'd';
+                    self.1 = 5;
+                    Ok(1)
+                }
+                None => Ok(0),
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_of_an_output_is_not_the_output() {
+        use std::io::ErrorKind;
+        assert_eq!(read_all(Broken(vec![], 0)).ok().unwrap().0, b"abcd");
+        assert_eq!(read_all(Broken(vec![ErrorKind::Interrupted; 2], 0)).ok().unwrap().0, b"abcd");
+        assert_eq!(read_all(Broken(vec![ErrorKind::BrokenPipe], 0)).err(), Some(KeyError::Failed(-1)));
+    }
+
+    #[test]
+    fn a_secret_that_is_not_a_text_is_not_called_locked() {
+        let fake = Fake::new();
+        let store = fake.store();
+        store.set(&id("a"), &key()).unwrap();
+        fake.switch("not-text", true);
+        let before = WIPED.with(|w| w.get());
+        assert_eq!(store.get(&id("a")), Err(KeyError::Unreadable));
+        // `search` printed the secret, and that output was overwritten.
+        assert!(WIPED.with(|w| w.get()) - before >= KEY.len());
     }
 
     #[test]
@@ -512,7 +689,7 @@ esac
         for bad in [&b""[..], b"a b", b"\xFF", &[b'x'; 100_000]] {
             std::fs::write(fake.0.join("item"), bad).unwrap();
             // `cat` of the largest ends with a signal, as nobody reads the rest.
-            assert!(matches!(fake.store().get(&id("a")), Err(KeyError::Unreadable | KeyError::Refused)), "{} bytes", bad.len());
+            assert_eq!(fake.store().get(&id("a")), Err(KeyError::Unreadable), "{} bytes", bad.len());
         }
         std::fs::write(fake.0.join("item"), "k".repeat(MAX_KEY_BYTES)).unwrap();
         assert_eq!(value(fake.store().get(&id("a"))).map(|k| k.len()), Some(MAX_KEY_BYTES));
@@ -579,11 +756,12 @@ fn the_real_store_keeps_and_forgets_a_key() {
             // What a person gets here instead.
             let instead = open_with(None, system());
             assert_eq!(instead.kind(), decide(false, Err(e)));
-            if instead.kind() == StoreKind::UntilClosed {
+            if e == KeyError::NoStore {
+                assert_eq!(instead.kind(), StoreKind::UntilClosed);
                 instead.set(&id, &key()).unwrap();
                 assert_eq!(value(instead.get(&id)).as_deref(), Some(KEY));
             }
-            return testenv::skipped(testenv::KEYSTORE, &format!("no system store here: {e:?}"));
+            return testenv::skipped(testenv::KEYSTORE, &format!("the system store is not there or does not answer: {e:?}"));
         }
     }
     assert_eq!(open_with(None, system()).kind(), StoreKind::System);

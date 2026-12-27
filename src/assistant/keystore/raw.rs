@@ -17,9 +17,47 @@ pub fn windows(code: u32) -> Option<KeyError> {
     })
 }
 
-/// `errSecDuplicateItem`: the entry is there already, so it is updated.
+/// The HRESULT the `windows` crate makes of the last error. A Win32 error is in its low half, with 0x8007
+/// in the high one. Some errors of the Credential Manager are HRESULTs from the start (0x80090005, bad
+/// data): their low half means something else, so they are kept whole.
+#[cfg(any(windows, test))]
+pub fn hresult(code: i32) -> Option<KeyError> {
+    match code as u32 {
+        win32 if win32 >> 16 == 0x8007 => windows(win32 & 0xFFFF),
+        _ => Some(KeyError::Failed(code)),
+    }
+}
+
+/// `errSecDuplicateItem`.
 #[cfg(any(target_os = "macos", test))]
 pub const DUPLICATE_ITEM: i32 = -25299;
+
+/// Removes every entry. `delete` is one `SecItemDelete`, which removes one entry, although the person can
+/// have more keychains with one each. An end is set for a keychain that says "removed" for ever.
+#[cfg(any(target_os = "macos", test))]
+pub fn delete_all(mut delete: impl FnMut() -> i32) -> Result<(), KeyError> {
+    for _ in 0..50 {
+        match delete() {
+            0 => {}
+            status => return keychain(status).map_or(Ok(()), Err),
+        }
+    }
+    Err(KeyError::Failed(0))
+}
+
+/// Leaves one entry, the new one. Again when somebody else added one between the two steps.
+#[cfg(any(target_os = "macos", test))]
+pub fn replace(mut delete: impl FnMut() -> i32, mut add: impl FnMut() -> i32) -> Result<(), KeyError> {
+    for _ in 0..3 {
+        delete_all(&mut delete)?;
+        match add() {
+            0 => return Ok(()),
+            DUPLICATE_ITEM => {}
+            status => return Err(keychain(status).unwrap_or(KeyError::Failed(status))),
+        }
+    }
+    Err(KeyError::Failed(DUPLICATE_ITEM))
+}
 
 /// An OSStatus of the `SecItem` functions other than success; `None` is "there is no such entry". The
 /// numbers are from SecBase.h.
@@ -38,14 +76,16 @@ pub fn keychain(status: i32) -> Option<KeyError> {
 }
 
 /// Why `secret-tool` ended with something other than 0 (`None`: a signal). It uses 1 for everything, so
-/// its message decides, in English because of `LC_ALL=C`. An unknown message is [`KeyError::Failed`].
+/// its message decides. `LC_ALL=C` makes its own messages English; a text of the service comes from
+/// another process, in its language. An unknown message is [`KeyError::Failed`], which never leads to memory
+/// in place of the store. Neither does a service that is installed and did not start.
 #[cfg(any(target_os = "linux", test))]
 pub fn secret_tool(code: Option<i32>, messages: &[u8]) -> KeyError {
     let text = String::from_utf8_lossy(messages).to_ascii_lowercase();
     let says = |words: &[&str]| words.iter().any(|w| text.contains(w));
     // Of GLib, dbus-daemon and dbus-broker, when there is no session bus or nothing on it that keeps
     // secrets.
-    if says(&["was not provided by any .service files", "not activatable", "autolaunch", "dbus-launch", "could not connect", "org.freedesktop.secrets exited", "could not activate remote peer"]) {
+    if says(&["was not provided by any .service files", "not activatable", "autolaunch", "dbus-launch", "could not connect: no such file"]) {
         KeyError::NoStore
     } else if says(&["locked"]) {
         KeyError::Refused
@@ -54,8 +94,23 @@ pub fn secret_tool(code: Option<i32>, messages: &[u8]) -> KeyError {
     }
 }
 
-/// Whether `secret-tool search` found an entry. It ends with 0 also when there is none, and prints the
-/// entry (`[/path]`, `label = ...`) also when it is locked.
+/// Why an entry that is there was not read, or not removed: what `lookup` or `clear` said. With no message
+/// of `secret-tool` it is locked, and the person did not unlock it.
+#[cfg(any(target_os = "linux", test))]
+pub fn still_there(code: Option<i32>, messages: &[u8]) -> KeyError {
+    let text = String::from_utf8_lossy(messages);
+    if text.contains("does not contain a textual password") {
+        KeyError::Unreadable
+    } else if matches!(code, Some(0 | 1)) && !text.contains("secret-tool: ") {
+        KeyError::Refused
+    } else {
+        secret_tool(code, messages)
+    }
+}
+
+/// Whether `secret-tool search` found an entry. It ends with 0 also when there is none. It prints the path,
+/// the label and the dates of one, also when that is locked, and `secret = ` with the key when it is not.
+/// So the output is only looked at for being empty, and nothing of it is kept.
 #[cfg(any(target_os = "linux", test))]
 pub fn found(code: Option<i32>, output: &[u8], messages: &[u8]) -> Result<bool, KeyError> {
     match code {
