@@ -250,7 +250,7 @@ pub fn xdg_set(path: &Path, user_dir: &Path, system_dirs: &[PathBuf], enable: bo
         let system = system_dirs.iter().map(|d| d.join(name)).find(|p| p.is_file());
         if let Some(Ok(copy)) = system.map(|s| read(&s).and_then(|b| desktop_disable(&b, DESKTOP_COPY_MARK))) {
             if copy == current {
-                return std::fs::remove_file(path).map_err(|e| format!("could not delete {}: {e}", path.display()));
+                return when_held_open(|| std::fs::remove_file(path)).map_err(|e| format!("could not delete {}: {e}", path.display()));
             }
         }
         return write(path, &desktop_enable(&current)?);
@@ -293,6 +293,46 @@ impl Drop for TempFile {
     }
 }
 
+/// Tries of a step that Windows refuses while another program has the file open, with a pause
+/// between two tries (160 ms of pauses in all).
+#[cfg(any(windows, test))]
+const HELD_TRIES: u32 = 5;
+#[cfg(windows)]
+const HELD_PAUSE: std::time::Duration = std::time::Duration::from_millis(40);
+
+/// Whether Windows may have refused a rename or removal only because the file is open elsewhere
+/// without delete sharing (a virus scanner or the search indexer on a file just written). A rename
+/// over such a file is "access denied" (5, `PermissionDenied`); renaming or removing the held file
+/// itself is a sharing violation (32), for which Rust has no error kind.
+#[cfg(any(windows, test))]
+fn held_open(e: &std::io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+}
+
+/// Runs `step` up to [`HELD_TRIES`] times, with `pause` between two tries, as long as it fails
+/// with [`held_open`]. Returns the result of the last try.
+#[cfg(any(windows, test))]
+fn retry_held(mut step: impl FnMut() -> std::io::Result<()>, mut pause: impl FnMut()) -> std::io::Result<()> {
+    for _ in 1..HELD_TRIES {
+        match step() {
+            Err(e) if held_open(&e) => pause(),
+            done => return done,
+        }
+    }
+    step()
+}
+
+/// A rename or removal of a file that may just have been written: retried on Windows while the file
+/// is held open, run once elsewhere.
+#[cfg_attr(windows, allow(unused_mut))]
+fn when_held_open(mut step: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    #[cfg(windows)]
+    return retry_held(step, || std::thread::sleep(HELD_PAUSE));
+    #[cfg(not(windows))]
+    step()
+}
+
 /// Replaces the contents of the existing file `path` in one step: the bytes go to a temporary
 /// file in the same folder, which gets the file's permissions and is then renamed over it, so a
 /// TMOP killed half-way leaves the old file or the new one, never a cut-off one. A symbolic link
@@ -302,7 +342,7 @@ fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let perms = std::fs::metadata(&real).map_err(|e| format!("could not read {}: {e}", real.display()))?.permissions();
     let mut tmp = TempFile::write(&real, bytes)?;
     std::fs::set_permissions(&tmp.0, perms).map_err(|e| format!("could not set the permissions of {}: {e}", tmp.0.display()))?;
-    std::fs::rename(&tmp.0, &real).map_err(|e| format!("could not replace {}: {e}", real.display()))?;
+    when_held_open(|| std::fs::rename(&tmp.0, &real)).map_err(|e| format!("could not replace {}: {e}", real.display()))?;
     tmp.1 = true;
     Ok(())
 }
@@ -562,12 +602,12 @@ mod tests {
         std::fs::create_dir_all(&sys).unwrap();
         let system_text = b"[Desktop Entry]\r\nType=Application\r\nName=Foo\r\nExec=foo".to_vec();
         std::fs::write(sys.join("foo.desktop"), &system_text).unwrap();
-        xdg_set(&sys.join("foo.desktop"), &user, std::slice::from_ref(&sys), false).unwrap();
+        xdg_set(&sys.join("foo.desktop"), &user, std::slice::from_ref(&sys), false).unwrap_or_else(|e| panic!("disable step: {e}"));
         let copy = std::fs::read(user.join("foo.desktop")).unwrap();
         assert!(parse(&copy).hidden);
         assert!(String::from_utf8_lossy(&copy).contains(DESKTOP_COPY_MARK));
         assert_eq!(std::fs::read(sys.join("foo.desktop")).unwrap(), system_text, "the all-users file is not touched");
-        xdg_set(&user.join("foo.desktop"), &user, std::slice::from_ref(&sys), true).unwrap();
+        xdg_set(&user.join("foo.desktop"), &user, std::slice::from_ref(&sys), true).unwrap_or_else(|e| panic!("enable step: {e}"));
         assert!(!user.join("foo.desktop").exists(), "TMOP's own copy is deleted");
         assert_eq!(std::fs::read(sys.join("foo.desktop")).unwrap(), system_text);
     }
@@ -578,12 +618,16 @@ mod tests {
         let (user, sys) = (root.join("user"), root.join("sys"));
         std::fs::create_dir_all(&sys).unwrap();
         std::fs::write(sys.join("foo.desktop"), "[Desktop Entry]\nName=Foo\nExec=foo\n").unwrap();
-        xdg_set(&sys.join("foo.desktop"), &user, std::slice::from_ref(&sys), false).unwrap();
+        xdg_set(&sys.join("foo.desktop"), &user, std::slice::from_ref(&sys), false).unwrap_or_else(|e| panic!("disable step: {e}"));
         // The user changes TMOP's copy: it is theirs now, Enable only takes back the switch.
         let p = user.join("foo.desktop");
         let edited = String::from_utf8(std::fs::read(&p).unwrap()).unwrap().replace("Exec=foo", "Exec=foo --quiet");
-        std::fs::write(&p, &edited).unwrap();
-        xdg_set(&p, &user, std::slice::from_ref(&sys), true).unwrap();
+        // Saved as a new file, not rewritten in place (#376): on a busy Windows machine the file
+        // `create_file` made as a hard link now and then could not be renamed over for seconds,
+        // "access denied", though it could still be opened exclusively. A short retry does not help.
+        std::fs::remove_file(&p).unwrap_or_else(|e| panic!("remove the copy step: {e}"));
+        std::fs::write(&p, &edited).unwrap_or_else(|e| panic!("edit step: {e}"));
+        xdg_set(&p, &user, std::slice::from_ref(&sys), true).unwrap_or_else(|e| panic!("enable step: {e}"));
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "[Desktop Entry]\nName=Foo\nExec=foo --quiet\n");
     }
 
@@ -598,9 +642,9 @@ mod tests {
         std::fs::write(user.join("foo.desktop"), text).unwrap();
         std::fs::write(sys.join("foo.desktop"), text).unwrap();
         let p = user.join("foo.desktop");
-        xdg_set(&p, &user, std::slice::from_ref(&sys), false).unwrap();
+        xdg_set(&p, &user, std::slice::from_ref(&sys), false).unwrap_or_else(|e| panic!("disable step: {e}"));
         assert!(parse(&std::fs::read(&p).unwrap()).hidden);
-        xdg_set(&p, &user, std::slice::from_ref(&sys), true).unwrap();
+        xdg_set(&p, &user, std::slice::from_ref(&sys), true).unwrap_or_else(|e| panic!("enable step: {e}"));
         assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
         assert!(xdg_set(&p, &user, std::slice::from_ref(&sys), true).is_err(), "already on");
     }
@@ -638,7 +682,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o640)).unwrap();
         }
-        xdg_set(&p, &root, &[], false).unwrap();
+        xdg_set(&p, &root, &[], false).unwrap_or_else(|e| panic!("disable step: {e}"));
         assert!(parse(&std::fs::read(&p).unwrap()).hidden);
         assert_eq!(names(&root), ["a.desktop"], "no temporary file is left");
         #[cfg(unix)]
@@ -652,7 +696,7 @@ mod tests {
         // Creating never replaces, and cleans up after itself.
         assert!(create_file(&p, b"other").is_err());
         assert!(parse(&std::fs::read(&p).unwrap()).hidden);
-        create_file(&root.join("b.desktop"), b"new").unwrap();
+        create_file(&root.join("b.desktop"), b"new").unwrap_or_else(|e| panic!("create step: {e}"));
         assert_eq!(names(&root), ["a.desktop", "b.desktop"]);
     }
 
@@ -686,9 +730,96 @@ mod tests {
         let stuck = first.0.clone();
         drop(first);
         assert!(stuck.exists(), "the held file could not be removed");
-        replace_file(&p, b"[Desktop Entry]\nName=B\n").unwrap();
+        replace_file(&p, b"[Desktop Entry]\nName=B\n").unwrap_or_else(|e| panic!("replace step: {e}"));
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "[Desktop Entry]\nName=B\n");
         drop(held);
+    }
+
+    fn denied() -> std::io::Error {
+        std::io::Error::from(std::io::ErrorKind::PermissionDenied)
+    }
+
+    /// A step that fails the first `fails` times with what `error` returns: (result, tries, pauses).
+    fn run_retry(fails: u32, error: fn() -> std::io::Error) -> (std::io::Result<()>, u32, u32) {
+        let (mut tries, mut pauses) = (0, 0);
+        let result = retry_held(
+            || {
+                tries += 1;
+                assert!(tries <= 100, "the retry does not stop");
+                if tries <= fails {
+                    Err(error())
+                } else {
+                    Ok(())
+                }
+            },
+            || pauses += 1,
+        );
+        (result, tries, pauses)
+    }
+
+    /// #376: a step refused while the file is held open is tried again, a bounded number of times.
+    #[test]
+    fn a_refused_step_is_retried_a_bounded_number_of_times() {
+        for fails in 0..HELD_TRIES {
+            let (result, tries, pauses) = run_retry(fails, denied);
+            assert!(result.is_ok(), "{fails} refusals: {result:?}");
+            assert_eq!((tries, pauses), (fails + 1, fails));
+        }
+        for fails in [HELD_TRIES, u32::MAX] {
+            let (result, tries, pauses) = run_retry(fails, denied);
+            assert_eq!(result.expect_err("the last refusal is returned").kind(), std::io::ErrorKind::PermissionDenied);
+            assert_eq!((tries, pauses), (HELD_TRIES, HELD_TRIES - 1));
+        }
+    }
+
+    #[test]
+    fn only_a_refusal_is_retried() {
+        assert!(held_open(&denied()));
+        assert!(held_open(&std::io::Error::from_raw_os_error(32)), "a sharing violation");
+        for kind in [std::io::ErrorKind::NotFound, std::io::ErrorKind::AlreadyExists, std::io::ErrorKind::Other] {
+            assert!(!held_open(&std::io::Error::from(kind)), "{kind:?}");
+        }
+        let (result, tries, pauses) = run_retry(u32::MAX, || std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert_eq!(result.expect_err("returned at once").kind(), std::io::ErrorKind::NotFound);
+        assert_eq!((tries, pauses), (1, 0));
+    }
+
+    /// The errors Windows really gives for a file held without delete sharing are retried, and the
+    /// step goes through once the file is let go (here: in the first pause, so nothing is timed).
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_open_is_replaced_and_removed_once_let_go() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = temp("let-go");
+        let (p, new) = (root.join("a"), root.join("b"));
+        std::fs::write(&p, "old").unwrap();
+        std::fs::write(&new, "new").unwrap();
+        let hold = || Some(std::fs::OpenOptions::new().read(true).share_mode(1).open(&p).unwrap());
+
+        let mut held = hold();
+        retry_held(|| std::fs::rename(&new, &p), || drop(held.take())).unwrap_or_else(|e| panic!("rename step: {e}"));
+        assert!(held.is_none(), "the first try was refused");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
+
+        let mut held = hold();
+        retry_held(|| std::fs::remove_file(&p), || drop(held.take())).unwrap_or_else(|e| panic!("remove step: {e}"));
+        assert!(held.is_none(), "the first try was refused");
+        assert!(!p.exists());
+    }
+
+    /// The function the file steps go through does retry on Windows, and only there.
+    #[test]
+    fn file_steps_are_retried_on_windows_only() {
+        let mut tries = 0;
+        let result = when_held_open(|| {
+            tries += 1;
+            if tries == 1 {
+                Err(denied())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!((result.is_ok(), tries), if cfg!(windows) { (true, 2) } else { (false, 1) });
     }
 
     #[cfg(unix)]
@@ -702,10 +833,10 @@ mod tests {
         std::fs::write(store.join("a.desktop"), text).unwrap();
         std::os::unix::fs::symlink(store.join("a.desktop"), user.join("a.desktop")).unwrap();
         let p = user.join("a.desktop");
-        xdg_set(&p, &user, &[], false).unwrap();
+        xdg_set(&p, &user, &[], false).unwrap_or_else(|e| panic!("disable step: {e}"));
         assert!(std::fs::symlink_metadata(&p).unwrap().file_type().is_symlink());
         assert!(parse(&std::fs::read(store.join("a.desktop")).unwrap()).hidden);
-        xdg_set(&p, &user, &[], true).unwrap();
+        xdg_set(&p, &user, &[], true).unwrap_or_else(|e| panic!("enable step: {e}"));
         assert_eq!(std::fs::read_to_string(store.join("a.desktop")).unwrap(), text);
         assert_eq!(names(&store), ["a.desktop"]);
     }
@@ -760,7 +891,7 @@ mod tests {
 
         // No value: Disable writes Task Manager's form with the time of the change.
         let before = now();
-        set_enabled(&app, false).unwrap();
+        set_enabled(&app, false).unwrap_or_else(|e| panic!("disable step: {e}"));
         let off = read().expect("Disable wrote a value");
         report(&format!("registry: disabled value {off:02x?}"));
         assert_eq!(off.len(), APPROVED_LEN);
@@ -769,26 +900,26 @@ mod tests {
         assert!(t >= before && t <= now(), "the FILETIME {t} is the time of the change ({before}..)");
         assert!(!approved_enabled(&off));
         app.enabled = false;
-        set_enabled(&app, true).unwrap();
+        set_enabled(&app, true).unwrap_or_else(|e| panic!("enable step: {e}"));
         let on = read().unwrap();
         report(&format!("registry: enabled value {on:02x?}"));
         assert_eq!(on, [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert!(approved_enabled(&on));
         // Enabling what is enabled writes nothing.
-        set_enabled(&app, true).unwrap();
+        set_enabled(&app, true).unwrap_or_else(|e| panic!("enable step: {e}"));
         assert_eq!(read().unwrap(), on);
 
         // A value in the form Settings writes keeps it.
         winutil::set_binary(HKEY_CURRENT_USER, &path, &name, &[0; 12]).unwrap();
         app.enabled = true;
-        set_enabled(&app, false).unwrap();
+        set_enabled(&app, false).unwrap_or_else(|e| panic!("disable step: {e}"));
         let off = read().unwrap();
         report(&format!("registry: Settings-style value disabled {off:02x?}"));
         assert_eq!(&off[..4], &[1, 0, 0, 0]);
         assert_ne!(&off[4..], &[0; 8]);
         assert!(!approved_enabled(&off));
         app.enabled = false;
-        set_enabled(&app, true).unwrap();
+        set_enabled(&app, true).unwrap_or_else(|e| panic!("enable step: {e}"));
         assert_eq!(read().unwrap(), [0; 12]);
     }
 
@@ -818,7 +949,7 @@ mod tests {
         report(&format!("launchctl: after disable: {off:?}"));
         assert_eq!(off, Ok(Some(true)), "print-disabled shows the label as disabled");
         app.enabled = false;
-        set_enabled(&app, true).unwrap();
+        set_enabled(&app, true).unwrap_or_else(|e| panic!("enable step: {e}"));
         let on = state();
         report(&format!("launchctl: after enable: {on:?} (Some(false) = an \"enabled\" override is left behind)"));
         assert_eq!(on.as_ref().map(|s| s.unwrap_or(false)), Ok(false), "print-disabled no longer shows it as disabled");
