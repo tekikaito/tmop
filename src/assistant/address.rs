@@ -204,8 +204,8 @@ impl Address {
         }
     }
 
-    /// What has to be shown all the time while this address is used (rule 165). `None`: nothing leaves
-    /// this PC.
+    /// What has to be shown all the time while this address is used (rule 165). `None`: the address is
+    /// on this PC. TMOP sends nothing beyond it then; what the program there does is not known.
     pub fn notice(&self) -> Option<Notice> {
         // The host has nothing hidden in it. It is cleaned anyway, like any other text that is shown.
         (self.place != Place::ThisPc).then(|| Notice { host: make_visible(&self.host), place: self.place })

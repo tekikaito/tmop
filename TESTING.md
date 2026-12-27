@@ -1143,7 +1143,7 @@ cargo test --locked --test mcp
 
 `src/assistant/` is the base of an assistant inside TMOP: the request to a model, the reading of its
 response, the check of its answer, in `src/assistant/net/` the network and in `src/assistant/keystore/` the store for
-the key. Nothing in the window or on the command line reaches it yet. The network is behind the trait `Transport`. For
+the key. *Settings → Assistant* sets it up and tests it; nothing asks it about the PC yet. The network is behind the trait `Transport`. For
 the pure part `ScriptedTransport` in
 `src/assistant/tests.rs` gives queued responses and records every request, so no test of that part uses the network. The
 rules are written out at the top of `src/assistant/mod.rs`.
@@ -1312,8 +1312,9 @@ sent. No page and no command uses them yet.
   range "LAN", because private overlay networks use it. There it is only a label.)
 - **Rule 164, a key goes only where it may.** Over https always; over plain http to this PC, with a warning to
   your network, never to the internet.
-- **Rule 165, data that leaves this PC has a notice** with the host in its written form and the place. For
-  this PC there is none.
+- **Rule 165, data that TMOP sends beyond this PC has a notice** with the host in its written form and the place. For
+  an address on this PC there is none. A program there can pass the data on, such as Ollama with a cloud model. TMOP
+  cannot see that, and the settings page says so.
 - **Rule 166, the mode is never trusted alone.** `remote` in the settings is needed for every address that is
   not this PC. `local` with such an address is off, with the reason, and so is any mode without an address
   that is taken. An unknown mode is off.
@@ -1500,6 +1501,59 @@ cargo test --locked --lib -- assistant::keystore
   `Authorization` header. Not checked by the compiler: other code in TMOP could still make an endpoint and a network by
   itself and so pass by the settings. Only the measurement program below does, which is no part of TMOP. Its addresses
   are checked too, and it has no key.
+
+### The settings page (`src/ui/assistant/`, `src/assistant/probe.rs`)
+
+What the page says and offers is decided by the functions in `words.rs`, which draw nothing. `state.rs` has the threads
+for the key store and the test. The tests use a key store and a network that count, and draw the page without a window
+to click and type in it.
+
+- **Rule 196, off asks nobody.** With the assistant off, a refused address or a mode that does not fit it, every action
+  of the page leaves both counts at zero, also while the page is drawn. After switching on, the key store is asked once
+  for each address, and only when the key row is in view.
+- **Rule 197, a test is fixed text, and each step is told as it is.** The four steps are the list of models, a short
+  answer, a tool that does nothing, and an answer in JSON. All texts are fixed. Each step ends as ok with what was found,
+  failed with its reason, or not run. Only an answer says that the model cannot do something: no call or a wrong call
+  of the tool (one wrong call among right ones is enough), an answer that is not the JSON, or a refusal with 400 or 422.
+  After a time-out, another error or no connection it is not known (`null` and `not_known` in the settings), or stays as
+  an earlier test of the same address and model found it. Then it has the time of that test (`toolsAt`, `structuredAt`),
+  and the page says that it is from an earlier one. A schema that the service refuses now is not kept from an earlier
+  test. For the simple question an empty answer, one cut off at the token limit and one the model declines count as
+  "no answer" too. After anything else nothing is saved for it.
+  A result is green only when one test found that the model can do all of it. A list that failed is "could not be read" and does not stop the test. Two addresses
+  that are taken but do not work have a note of their own: one without `/v1`, and one with `/chat/completions`. The test
+  also finds out whether the service takes the switch against thinking (`noThinking`) and which name it has for the limit
+  of the answer (`tokenField`); both are saved with the result. A model that thinks although the service took the switch is
+  told as that (`thinksAnyway`).
+- **Rule 198, a result belongs to what was tested.** A test that was cancelled, or whose address or model was changed
+  while it ran, is not saved. A key that was stored or removed, or may have been, drops the
+  saved result for its scheme, host and port, also one in the file that another TMOP made.
+- **Rule 199, the notice in the header.** It is there exactly while the assistant is on and its address is not this PC.
+  The readouts of the machine go before the host is shortened. Its text has at least 4.5:1 contrast in each built-in theme. In a window of 900 px the search keeps its smallest
+  width, and of a long host the end stays.
+- **Rule 200, a typed key does not stay.** After each action the saved settings, the debug output of the page and the
+  drawn texts are searched for a made-up key. The field is empty after storing, for another scheme, host or port, when
+  the assistant is switched off or its address does not fit the mode, and when the page is left; undo brings nothing back. Not covered: copies in the memory of egui and of the system
+  while the key is typed or pasted, and the clipboard.
+- **Rule 201, an answer of the key store is told as it is.** For each error the tests check what is known afterwards.
+  When it is not known whether there is a key, the page says so and *Test* waits. "Keep it until TMOP closes" is
+  offered after a failure and never chosen by itself. After that choice the page also says when the store of the system
+  may still have an earlier key for the address.
+- **Rule 202, two windows.** A TMOP that did not change this section saves the one that is in the file, so it does not
+  bring back an address or a mode that another one has changed. The result of a test is written at once
+  into the file as it is, only `probe`, and only when the file still has the same address and model. When the file is
+  missing, damaged or from a newer TMOP, the end of a test writes nothing and the result is only on the page. A
+  later save of another setting writes the file as every save does.
+
+`--assistant-test` is only for pictures: with `--screenshot=` it presses *Test* once. Such a run has an empty key store
+in memory; it never asks the one of the system and does not use `TMOP_ASSISTANT_KEY`.
+
+`examples/assistant_probe` runs the same test against a model on this PC and prints each step. It has no key.
+
+```sh
+cargo test --locked --lib -- ui::assistant assistant::probe
+cargo run --example assistant_probe -- http://127.0.0.1:11434/v1 <model>
+```
 
 ### The measurement program (`examples/assistant_eval`)
 
