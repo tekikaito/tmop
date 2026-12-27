@@ -4,7 +4,7 @@
 //! alone: [`Assistant::effective`] says whether there is a model to talk to, and where.
 
 use super::address::{Address, BadAddress, Place};
-use super::provider::OutputMode;
+use super::provider::{Capabilities, Effort, OutputMode, TokenField};
 use super::request::DEFAULT_MAX_TOKENS;
 use crate::mcp::pctext::hidden;
 use crate::snapshot::Privacy;
@@ -130,6 +130,12 @@ pub struct Probe {
     /// In the file `none`, `json_object` or `json_schema`.
     #[serde(serialize_with = "structured_word")]
     pub structured: OutputMode,
+    /// The service takes `reasoning_effort: "none"`, so it is sent: a model that thinks uses up the tokens of
+    /// its answer with it.
+    pub no_thinking: bool,
+    /// In the file `max_tokens` or `max_completion_tokens`.
+    #[serde(serialize_with = "token_word")]
+    pub token_field: TokenField,
     /// When, in seconds since 1970; 0: never. At most [`LATEST`] after a load. The file can say any time, so
     /// a page has to cope with one that is far in the future.
     pub at: u64,
@@ -137,7 +143,7 @@ pub struct Probe {
 
 impl Default for Probe {
     fn default() -> Self {
-        Self { base_url: SavedAddress::None, model: String::new(), answers: false, tools: false, structured: OutputMode::Described, at: 0 }
+        Self { base_url: SavedAddress::None, model: String::new(), answers: false, tools: false, structured: OutputMode::Described, no_thinking: false, token_field: TokenField::MaxTokens, at: 0 }
     }
 }
 
@@ -146,6 +152,15 @@ fn structured_word<S: Serializer>(mode: &OutputMode, s: S) -> Result<S::Ok, S::E
         OutputMode::Schema => "json_schema",
         OutputMode::JsonObject => "json_object",
         OutputMode::Described => "none",
+    })
+}
+
+const COMPLETION: &str = "max_completion_tokens";
+
+fn token_word<S: Serializer>(field: &TokenField, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(match field {
+        TokenField::MaxTokens => "max_tokens",
+        TokenField::MaxCompletionTokens => COMPLETION,
     })
 }
 
@@ -204,6 +219,14 @@ impl Assistant {
         (p.at > 0 && same).then_some(p)
     }
 
+    /// Before a save: what the file says stays, unless the section was changed in this TMOP (rule 202). So a
+    /// TMOP that was open before does not switch the assistant on again. `None`: the file says nothing.
+    pub fn take_saved(&mut self, changed_here: bool, file: Option<Assistant>) {
+        if let Some(file) = file.filter(|_| !changed_here) {
+            *self = file;
+        }
+    }
+
     /// Reads the section field by field (rule 167): what is missing or of no use is the default, and so
     /// is everything when `v` is no object.
     pub fn from_value(v: &Value) -> Assistant {
@@ -226,6 +249,16 @@ impl Assistant {
 }
 
 impl Probe {
+    /// What a request may use, as this test found out.
+    pub fn capabilities(&self) -> Capabilities {
+        Capabilities { tools: self.tools, output: self.structured, token_field: self.token_field }
+    }
+
+    /// How much the model may think: not at all, where the service takes that.
+    pub fn effort(&self) -> Option<Effort> {
+        self.no_thinking.then_some(Effort::Off)
+    }
+
     fn from_value(v: &Value) -> Probe {
         let text = |key: &str| v.get(key).and_then(Value::as_str);
         let yes = |key: &str| v.get(key) == Some(&Value::Bool(true));
@@ -239,6 +272,8 @@ impl Probe {
                 Some("json_object") => OutputMode::JsonObject,
                 _ => OutputMode::Described,
             },
+            no_thinking: yes("noThinking"),
+            token_field: if text("tokenField") == Some(COMPLETION) { TokenField::MaxCompletionTokens } else { TokenField::MaxTokens },
             at: v.get("at").and_then(Value::as_u64).unwrap_or(0).min(LATEST),
         }
     }
@@ -253,7 +288,17 @@ impl<'de> Deserialize<'de> for Assistant {
 /// A name without spaces around it. One that is too long or has a character that cannot be seen is no
 /// name: with a part taken out it would be another one.
 fn name(text: Option<&str>, max: usize) -> String {
-    text.map(str::trim).filter(|t| t.chars().nth(max).is_none() && !t.chars().any(hidden)).unwrap_or_default().to_string()
+    text.and_then(|t| plain_name(t, max)).unwrap_or_default().to_string()
+}
+
+fn plain_name(text: &str, max: usize) -> Option<&str> {
+    Some(text.trim()).filter(|t| t.chars().nth(max).is_none() && !t.chars().any(hidden))
+}
+
+/// The name of a model as a person typed it, by the same rules as one from the file. Empty: none.
+/// `None`: it is too long or has a character that cannot be seen.
+pub fn model_name(text: &str) -> Option<&str> {
+    plain_name(text, MAX_MODEL)
 }
 
 /// A number, rounded and held to `range`; anything else is `default`.
@@ -285,7 +330,7 @@ mod tests {
             timeout_seconds: 60,
             max_tokens: 4000,
             tools: Tools::Off,
-            probe: Probe { base_url: saved("https://api.example.com/v1"), model: "some/model:8b".into(), answers: true, tools: true, structured: OutputMode::Schema, at: 1_700_000_000 },
+            probe: Probe { base_url: saved("https://api.example.com/v1"), model: "some/model:8b".into(), answers: true, tools: true, structured: OutputMode::Schema, no_thinking: true, token_field: TokenField::MaxCompletionTokens, at: 1_700_000_000 },
         }
     }
 
@@ -307,7 +352,7 @@ mod tests {
         let out: Value = serde_json::from_str(&s.to_json()).unwrap();
         let section = json!({
             "mode": "off", "preset": "", "baseUrl": "", "model": "", "privacy": "names", "timeoutSeconds": 180, "maxTokens": 2000, "tools": "auto",
-            "probe": {"baseUrl": "", "model": "", "answers": false, "tools": false, "structured": "none", "at": 0},
+            "probe": {"baseUrl": "", "model": "", "answers": false, "tools": false, "structured": "none", "noThinking": false, "tokenField": "max_tokens", "at": 0},
         });
         assert_eq!((&out["version"], &out["assistant"]), (&json!(1), &section));
         assert_eq!(read(section), Assistant::default());
@@ -323,6 +368,25 @@ mod tests {
                 assert_eq!(back.settings, s);
             }
         }
+    }
+
+    /// Rule 202: only a change made here goes over what another TMOP has written.
+    #[test]
+    fn a_save_keeps_what_another_tmop_has_set() {
+        let off = Assistant { mode: Mode::Off, ..full() };
+        for (changed, file, after) in [(false, Some(off.clone()), off.clone()), (true, Some(off), full()), (false, None, full()), (true, None, full())] {
+            let mut a = full();
+            a.take_saved(changed, file);
+            assert_eq!(a, after, "{changed}");
+        }
+    }
+
+    #[test]
+    fn a_test_says_what_a_request_may_use() {
+        let p = full().probe;
+        assert_eq!((p.capabilities(), p.effort()), (Capabilities { tools: true, output: OutputMode::Schema, token_field: TokenField::MaxCompletionTokens }, Some(Effort::Off)));
+        let none = Probe::default();
+        assert_eq!((none.capabilities(), none.effort()), (Capabilities { tools: false, output: OutputMode::Described, token_field: TokenField::MaxTokens }, None));
     }
 
     /// Rule 166.
@@ -384,12 +448,12 @@ mod tests {
             // A number below the limit is held to it, anything else is the default.
             numbers.iter().for_each(|(key, default, least)| check(key, b, if b.is_number() { least } else { default }));
         }
-        let fields = [("baseUrl", json!("")), ("model", json!("")), ("answers", json!(false)), ("tools", json!(false)), ("structured", json!("none")), ("at", json!(0))];
+        let fields = [("baseUrl", json!("")), ("model", json!("")), ("answers", json!(false)), ("tools", json!(false)), ("structured", json!("none")), ("noThinking", json!(false)), ("tokenField", json!("max_tokens")), ("at", json!(0))];
         assert_eq!(fields.len(), good["probe"].as_object().unwrap().len());
         for (key, after) in &fields {
             // Words and numbers that could be taken for a yes; as a model's name a word is good.
             let yes = [json!("yes"), json!("true"), json!(1), json!(1.0)];
-            let more = if matches!(*key, "answers" | "tools") { &yes[..] } else { &[] };
+            let more = if matches!(*key, "answers" | "tools" | "noThinking") { &yes[..] } else { &[] };
             // `true` is a good value for these two.
             for b in bad.iter().chain(more).filter(|b| more.is_empty() || !b.is_boolean()) {
                 let (mut probe, mut want) = (good["probe"].clone(), good["probe"].clone());
@@ -481,7 +545,7 @@ mod tests {
         let section = serde_json::to_value(Settings { assistant: full(), ..Default::default() }).unwrap()["assistant"].take();
         let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
         assert_eq!(keys(&section), ["mode", "preset", "baseUrl", "model", "privacy", "timeoutSeconds", "maxTokens", "tools", "probe"]);
-        assert_eq!(keys(&section["probe"]), ["baseUrl", "model", "answers", "tools", "structured", "at"]);
+        assert_eq!(keys(&section["probe"]), ["baseUrl", "model", "answers", "tools", "structured", "noThinking", "tokenField", "at"]);
 
         const KEY: &str = "sk-made-up-0123456789";
         let l = load(&json!({"mode": "remote", "apiKey": KEY, "key": KEY, "probe": {"at": 5, "authorization": KEY}}).to_string());

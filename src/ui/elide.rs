@@ -25,6 +25,19 @@ pub fn elide_parts(text: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) -> Str
     text.to_string()
 }
 
+/// `text` with its beginning replaced by an ellipsis so that its end stays visible: the end of a host name says
+/// whose computer it is. Only the ellipsis when not even the last character fits.
+pub fn elide_start(text: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) -> String {
+    if measure(text) <= max_w {
+        return text.to_string();
+    }
+    let starts: Vec<usize> = text.char_indices().map(|(at, _)| at).skip(1).collect();
+    let build = |at: usize| format!("\u{2026}{}", &text[at..]);
+    // The width falls with each character that goes.
+    let first = starts.partition_point(|at| measure(&build(*at)) > max_w);
+    build(starts.get(first).copied().unwrap_or(text.len()))
+}
+
 /// `text` with its middle replaced by an ellipsis so that start and end both stay visible
 /// (paths: the drive or root and the file name). The end gets the larger share.
 pub fn elide_middle(text: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) -> String {

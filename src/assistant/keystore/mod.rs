@@ -1,6 +1,6 @@
 //! Where the key of a model service is kept (#342): the system's own store for secrets, or only the
-//! memory of this TMOP, or an environment variable. Only [`super::connect`] asks for a key, and nothing in the
-//! window or on the command line reaches that yet.
+//! memory of this TMOP, or an environment variable. [`super::connect`] asks for a key for a request, and
+//! Settings, Assistant (`crate::ui::assistant`) stores, looks for and removes one.
 //!
 //! - `windows`: the Credential Manager (`CredReadW`, `CredWriteW`, `CredDeleteW`).
 //! - `macos`: the default keychain (`SecItemCopyMatching` and its family).
@@ -225,6 +225,12 @@ pub trait KeyStore: Send + Sync {
 /// The variable itself is not looked at here: [`take_environment`] has taken it.
 pub fn open() -> Box<dyn KeyStore> {
     open_with(GIVEN.get().cloned(), system())
+}
+
+/// For a `--screenshot=` run, which must not ask the store of the person whose PC it is: an empty store in memory
+/// that stands for the system's. [`ENV_KEY`] wins as always.
+pub fn open_for_picture() -> Box<dyn KeyStore> {
+    open_with(GIVEN.get().cloned(), Some(Box::new(MemoryStore { kind: StoreKind::System, ..MemoryStore::new() })))
 }
 
 /// The key TMOP was started with, or that what was in [`ENV_KEY`] cannot be one.

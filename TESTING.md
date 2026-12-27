@@ -1143,7 +1143,7 @@ cargo test --locked --test mcp
 
 `src/assistant/` is the base of an assistant inside TMOP: the request to a model, the reading of its
 response, the check of its answer, in `src/assistant/net/` the network and in `src/assistant/keystore/` the store for
-the key. Nothing in the window or on the command line reaches it yet. The network is behind the trait `Transport`. For
+the key. *Settings → Assistant* sets it up and tests it; nothing asks it about the PC yet. The network is behind the trait `Transport`. For
 the pure part `ScriptedTransport` in
 `src/assistant/tests.rs` gives queued responses and records every request, so no test of that part uses the network. The
 rules are written out at the top of `src/assistant/mod.rs`.
@@ -1446,6 +1446,46 @@ cargo test --locked --lib -- assistant::keystore
   `Authorization` header. Not checked by the compiler: other code in TMOP could still make an endpoint and a network by
   itself and so pass by the settings. Only the measurement program below does, which is no part of TMOP. Its addresses
   are checked too, and it has no key.
+
+### The settings page (`src/ui/assistant/`, `src/assistant/probe.rs`)
+
+What the page says and offers is decided by the functions in `words.rs`, which draw nothing. `state.rs` has the threads
+for the key store and the test. The tests use a key store and a network that count, and draw the page without a window
+to click and type in it.
+
+- **Rule 196, off asks nobody.** With the assistant off, a refused address or a mode that does not fit it, every action
+  of the page leaves both counts at zero, also while the page is drawn. After switching on, the key store is asked once
+  for each address, and only when the key row is in view.
+- **Rule 197, a test is fixed text, and each step is told as it is.** The four steps are the list of models, a short
+  answer, a tool that does nothing, and an answer in JSON. All texts are fixed. Each step ends as ok with what was found,
+  failed with its reason, or not run. A list that failed is "could not be read" and does not stop the test. Two addresses
+  that are taken but do not work have a note of their own: one without `/v1`, and one with `/chat/completions`. The test
+  also finds out whether the service takes the switch against thinking (`noThinking`) and which name it has for the limit
+  of the answer (`tokenField`); both are saved with the result.
+- **Rule 198, a result belongs to what was tested.** A test that was cancelled, or whose address or model was changed
+  while it ran, is not saved. A key that was stored or removed drops the saved result for its address.
+- **Rule 199, the notice in the header.** It is there exactly while the assistant is on and its address is not this PC.
+  Its text has at least 4.5:1 contrast in each built-in theme. In a window of 900 px the search keeps its smallest
+  width, and of a long host the end stays.
+- **Rule 200, a typed key does not stay.** After each action the saved settings, the debug output of the page and the
+  drawn texts are searched for a made-up key. The field is empty after storing, for another scheme, host or port, and
+  when the page is left, and undo brings nothing back. Not covered: copies in the memory of egui and of the system
+  while the key is typed or pasted, and the clipboard.
+- **Rule 201, an answer of the key store is told as it is.** For each error the tests check what is known afterwards.
+  When it is not known whether there is a key, the page says so and *Test* waits. "Keep it until TMOP closes" is
+  offered after a failure and never chosen by itself.
+- **Rule 202, two windows.** A TMOP that did not change this section saves the one that is in the file, so it does not
+  bring back an address or a mode that another one has changed.
+
+`--assistant-test` is only for pictures: with `--screenshot=` it presses *Test* once. Such a run has an empty key store
+in memory and never asks the one of the system.
+
+`examples/assistant_probe` runs the same test against a model on this PC and prints each step. It has no key.
+
+```sh
+cargo test --locked --lib -- ui::assistant assistant::probe
+cargo run --example assistant_probe -- http://127.0.0.1:11434/v1 <model>
+```
 
 ### The measurement program (`examples/assistant_eval`)
 

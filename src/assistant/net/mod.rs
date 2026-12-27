@@ -2,7 +2,7 @@
 //! ([`winhttp`]); Linux and macOS run `curl` ([`curl`]), since TMOP has no TLS code of its own.
 //! Rules 140 to 153.
 //!
-//! Nothing in TMOP calls it yet, only the measurement program `examples/assistant_eval`. Whether an address may
+//! The Test of Settings, Assistant uses it, and the measurement program `examples/assistant_eval`. Whether an address may
 //! be used, and whether a key may go to it, is settled before: an [`Outgoing`] exists only for an address that
 //! was checked. [`super::connect`] is the way in.
 

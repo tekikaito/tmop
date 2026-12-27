@@ -26,7 +26,7 @@ pub(super) const KEY: &str = "sk-made-up-0123456789abcdefXYZ";
 
 /// Gives the queued responses and records every request.
 #[derive(Default)]
-struct ScriptedTransport {
+pub(super) struct ScriptedTransport {
     queue: Mutex<VecDeque<Result<Incoming, NetError>>>,
     sent: Mutex<Vec<Outgoing>>,
     /// Raise the flag of the request while it runs.
@@ -34,8 +34,16 @@ struct ScriptedTransport {
 }
 
 impl ScriptedTransport {
-    fn of(responses: Vec<Result<Incoming, NetError>>) -> Self {
+    pub(super) fn of(responses: Vec<Result<Incoming, NetError>>) -> Self {
         Self { queue: Mutex::new(responses.into()), ..Default::default() }
+    }
+
+    pub(super) fn cancelling(self) -> Self {
+        Self { cancels: true, ..self }
+    }
+
+    pub(super) fn sent(&self) -> Vec<Outgoing> {
+        self.sent.lock().unwrap().clone()
     }
 }
 
@@ -133,7 +141,7 @@ pub(super) fn outside(v: &Value, out: &mut Vec<String>) {
     }
 }
 
-fn answer(content: Value, finish: &str) -> Vec<u8> {
+pub(super) fn answer(content: Value, finish: &str) -> Vec<u8> {
     json!({"id": "x", "object": "chat.completion", "choices": [{"index": 0, "finish_reason": finish, "message": {"role": "assistant", "content": content}}], "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}}).to_string().into_bytes()
 }
 

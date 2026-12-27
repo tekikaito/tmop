@@ -13,6 +13,8 @@ const HELD_READOUT: &str = "The GPU is idle and read only now and then: this is 
 
 /// Window width below which the header drops the live readouts.
 const READOUTS_MIN_W: f32 = 1100.0;
+/// The smallest width of the search field; with less room it is left out.
+const SEARCH_MIN_W: f32 = 140.0;
 const RAIL_ITEM: (f32, f32) = (60.0, 46.0);
 const RAIL_GAP: f32 = 2.0;
 const RAIL_MIN_STEP: f32 = 38.0;
@@ -131,6 +133,17 @@ impl App {
                 }
                 right = x;
             }
+            // While data can leave this PC the header says so (#342, rule 199). It comes before the readouts of the
+            // machine and the search, which keeps its smallest width.
+            if let Some(badge) = super::assistant::badge(&self.settings.assistant) {
+                let room = super::assistant::badge_room(left + 8.0, right, 20.0, SEARCH_MIN_W);
+                let rect = super::assistant::header_badge(&p, right, cy, room, &badge, pal);
+                if super::assistant::badge_response(ui, rect, &badge).clicked() {
+                    self.page = Page::Settings;
+                    self.pending_section = super::settings_page::section_index(super::settings_page::ASSISTANT, &self.caps);
+                }
+                right = rect.left();
+            }
             // The machine line yields first when space gets short, then the search narrows.
             let mut avail = right - 20.0 - (left + machine_w + 20.0);
             let show_machine = machine_w > 0.0 && avail >= 260.0;
@@ -142,7 +155,7 @@ impl App {
                 avail = right - 20.0 - left;
             }
             let w = avail.clamp(0.0, 520.0);
-            if w >= 140.0 {
+            if w >= SEARCH_MIN_W {
                 let search = Rect::from_min_size(pos2(left + (avail - w) / 2.0, cy - 20.0), vec2(w, 40.0));
                 p.rect_filled(search, 6.0, pal.control);
                 p.rect_stroke(search, 6.0, Stroke::new(1.0_f32, pal.control_stroke), egui::StrokeKind::Outside);
@@ -478,9 +491,9 @@ fn process_count_text(n: Option<usize>) -> String {
 }
 
 /// The last line of the More menu (#334). It must stay true on every system and with every setting: TMOP can make
-/// internet requests (update check, Docker engine, added Docker hosts; see the README, "Privacy"), so it says what
+/// internet requests (update check, Docker engine, added Docker hosts, the assistant when it is switched on; see the README, "Privacy"), so it says what
 /// TMOP does not do, not that it has no network access.
-const ABOUT_PRIVACY_LINE: &str = "No telemetry, no licensing. TMOP sends no data.";
+const ABOUT_PRIVACY_LINE: &str = "No telemetry, no licensing. TMOP sends no data unless you use the assistant.";
 
 #[cfg(test)]
 mod tests {

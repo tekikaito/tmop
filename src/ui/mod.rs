@@ -3,6 +3,7 @@
 
 pub mod affinity_dialog;
 pub mod apps_page;
+pub mod assistant;
 pub mod bench_page;
 pub mod chrome;
 pub mod connections_page;
@@ -490,6 +491,8 @@ pub struct Launch {
     pub engine_test: Option<String>,
     /// Settings section to scroll to (`graphs`, `general`, ...), see [`settings_page::section_index`].
     pub settings_section: Option<String>,
+    /// Test-only, with `--screenshot=`: press *Test* in Settings, Assistant once it can be pressed.
+    pub assistant_test: bool,
     /// `--screenshot=`: render frames to PNG files and exit, see [`crate::shot`].
     pub shot: Option<crate::shot::Plan>,
     /// Start hidden in the notification area (`--tray`), when tray mode is on.
@@ -642,6 +645,12 @@ pub struct App {
     /// The notification area icon, the shortcut and the window hidden in the tray.
     pub tray_ui: tray::TrayUi,
     pub updates: updates::UpdateUi,
+    /// Settings, Assistant: what is typed, the key and the test (#342).
+    pub assistant_ui: assistant::AssistantUi,
+    /// The section `assistant` was changed here and not saved yet (rule 202).
+    pub assistant_changed: bool,
+    /// See [`Launch::assistant_test`].
+    pub assistant_test: bool,
     pub docker: docker::DockerState,
     /// Docker series for the Performance page, refreshed when the backend has new stats.
     pub perf_docker: performance::DockerPerfCache,
@@ -854,6 +863,9 @@ impl App {
             replace,
             tray_ui,
             updates: updates::UpdateUi::default(),
+            assistant_ui: assistant::AssistantUi::new(shot),
+            assistant_changed: false,
+            assistant_test: launch.assistant_test && shot,
             status_seen: (String::new(), Instant::now()),
             ip: (None, None),
             profile: Profile::from_env(),
@@ -1044,6 +1056,22 @@ impl App {
         }
     }
 
+    /// What the threads of Settings, Assistant have told, and the end of typing there when another page is shown.
+    fn assistant_poll(&mut self, ctx: &egui::Context) {
+        let (u, a) = (&mut self.assistant_ui, &mut self.settings.assistant);
+        let mut changed = u.poll(a);
+        if self.page != Page::Settings || self.tray_ui.vis.hidden {
+            changed |= u.leave(a);
+        }
+        if changed {
+            self.assistant_changed = true;
+            self.settings_dirty = true;
+        }
+        if self.assistant_ui.busy() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
     pub fn save_settings(&mut self) {
         if let Some(p) = &mut self.profile {
             p.saves += 1;
@@ -1054,7 +1082,11 @@ impl App {
         if !switched {
             self.settings.candidates.take_switch(stored());
         }
-        match self.settings.save(&path) {
+        self.settings.assistant.take_saved(self.assistant_changed, settings::peek(&path).ok().flatten().map(|s| s.assistant));
+        let saved = self.settings.save(&path);
+        // After a failure the change is still to be saved.
+        self.assistant_changed &= saved.is_err();
+        match saved {
             Ok(()) if switched => self.pro.cand.recorder.tidy(),
             Ok(()) => {}
             Err(e) => {
@@ -1344,6 +1376,7 @@ impl eframe::App for App {
             // Wakes a TMOP that is hidden and paused (nothing else would) for the next look.
             ctx.request_repaint_after(updates::LOOK_EVERY);
             self.updates_poll(ctx);
+            self.assistant_poll(ctx);
         }
     }
 
@@ -1389,6 +1422,11 @@ impl eframe::App for App {
         self.docker.ui.detail.terminals.close_for_exit(std::time::Duration::from_secs(1));
         crate::process::netio::set_wanted(false);
         self.save_palette_edits(true);
+        self.assistant_ui.cancel_test();
+        if self.assistant_ui.leave(&mut self.settings.assistant) {
+            self.assistant_changed = true;
+            self.settings_dirty = true;
+        }
         // The windows' last places, also when they had not yet settled (#203).
         if self.shot.is_none() {
             let (pos, size) = self.placement.latest();

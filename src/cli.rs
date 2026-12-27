@@ -64,6 +64,8 @@ const FLAG_OPTIONS: &[&str] = &[
     "--record",
     "--restore-taskmgr",
     "--manual",
+    // Test hook, only with `--screenshot=`.
+    "--assistant-test",
     // The notification area (Windows): start hidden there (the Run entry passes `--tray`), and
     // ask a running TMOP to exit.
     crate::tray::FLAG,
@@ -309,7 +311,7 @@ mod tests {
     #[test]
     fn a_command_opens_no_window() {
         let is = |a: &[&str]| is_command(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        let window = ["--page=", "--device=", "--disk-root=", "--screenshot=", "--window-size=", "--theme=", "--settings-section=", "--wait=", "--frames=", "--every=", "--shot-home=", "--popout-skin=", "--record=", "--record-seconds=", "--bench=", "--start-page=", "--start-device=", "--disk-scan=", "--docker-terminal=", "--docker-tab=", "--engine-test=", "--popout", "--maximized", "--opaque", "--record", "--manual", crate::tray::FLAG, crate::tray::FLAG_ALIAS, crate::tray::REPLACING_FLAG];
+        let window = ["--page=", "--device=", "--disk-root=", "--screenshot=", "--window-size=", "--theme=", "--settings-section=", "--wait=", "--frames=", "--every=", "--shot-home=", "--popout-skin=", "--record=", "--record-seconds=", "--bench=", "--start-page=", "--start-device=", "--disk-scan=", "--docker-terminal=", "--docker-tab=", "--engine-test=", "--popout", "--maximized", "--opaque", "--record", "--manual", "--assistant-test", crate::tray::FLAG, crate::tray::FLAG_ALIAS, crate::tray::REPLACING_FLAG];
         // Only with `--mcp`; alone they are an error.
         let level = ["--privacy", "--privacy="];
         for o in VALUE_OPTIONS.iter().chain(FLAG_OPTIONS) {

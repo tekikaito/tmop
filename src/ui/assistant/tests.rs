@@ -1,0 +1,660 @@
+//! The page's state and drawing, with a key store and a network that count (rules 196 to 202). Nothing here reaches
+//! the store of the system or a network. The words alone are tested in `words_tests.rs`.
+
+use super::super::words::{self, StepState, Work};
+use super::*;
+use crate::assistant::config::Mode;
+use crate::assistant::keystore::KeyError as E;
+use crate::assistant::probe::{Found, Outcome, Skipped};
+use crate::assistant::provider::{Incoming, NetError, OutputMode, Outgoing};
+use crate::settings::Settings;
+use crate::ui::theme;
+use eframe::egui::{self, pos2, vec2, Event as Input, Key, Modifiers, PointerButton, Pos2, Rect};
+use serde_json::json;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::Mutex;
+
+const KEY: &str = "sk-page-made-up-0123456789abcdef";
+const HERE: &str = "http://localhost:11434/v1";
+const NET: &str = "https://api.example.com/v1";
+
+/// Counts every call and gives the queued errors first.
+struct Store {
+    inner: MemoryStore,
+    calls: Arc<AtomicUsize>,
+    errors: Mutex<VecDeque<Option<E>>>,
+    kind: StoreKind,
+}
+
+impl Store {
+    fn next(&self) -> Result<(), E> {
+        self.calls.fetch_add(1, SeqCst);
+        self.errors.lock().unwrap().pop_front().flatten().map_or(Ok(()), Err)
+    }
+}
+
+impl KeyStore for Store {
+    fn get(&self, id: &KeyId) -> Result<Option<Secret>, E> {
+        self.next()?;
+        if self.kind == StoreKind::Environment { Ok(Some(Secret::new(KEY))) } else { self.inner.get(id) }
+    }
+    fn set(&self, id: &KeyId, key: &Secret) -> Result<(), E> {
+        self.next()?;
+        self.inner.set(id, key)
+    }
+    fn remove(&self, id: &KeyId) -> Result<(), E> {
+        self.next()?;
+        self.inner.remove(id)
+    }
+    fn kind(&self) -> StoreKind {
+        self.calls.fetch_add(1, SeqCst);
+        self.kind
+    }
+}
+
+#[derive(Default)]
+struct Net {
+    queue: Mutex<VecDeque<Result<Incoming, NetError>>>,
+    sent: Mutex<Vec<Outgoing>>,
+    /// Holds each request until it is cancelled.
+    waits: bool,
+}
+
+struct Wire(Arc<Net>);
+
+impl Transport for Wire {
+    fn send(&self, r: &Outgoing, cancel: &Cancel) -> Result<Incoming, NetError> {
+        self.0.sent.lock().unwrap().push(r.clone());
+        while self.0.waits && !cancel.is_cancelled() {
+            std::thread::yield_now();
+        }
+        self.0.queue.lock().unwrap().pop_front().unwrap_or(Err(NetError::NoConnection))
+    }
+}
+
+/// The page with its settings, as the App has them.
+struct Page {
+    a: Assistant,
+    u: AssistantUi,
+    calls: Arc<AtomicUsize>,
+    opened: Arc<AtomicUsize>,
+    net: Arc<Net>,
+}
+
+impl Page {
+    fn new(mode: Mode, address: &str, kind: StoreKind, errors: Vec<Option<E>>, net: Net) -> Page {
+        let (calls, opened, net) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(net));
+        let store = Mutex::new(Some(Store { inner: MemoryStore::new(), calls: calls.clone(), errors: Mutex::new(errors.into()), kind }));
+        let (count, wire) = (opened.clone(), net.clone());
+        let open: OpenStore = Arc::new(move || {
+            count.fetch_add(1, SeqCst);
+            Box::new(store.lock().unwrap().take().expect("the store is opened once"))
+        });
+        let mut u = AssistantUi::with(open, Arc::new(move |_| Box::new(Wire(wire.clone()))));
+        let a = Assistant { mode, base_url: SavedAddress::from_text(address), model: "m:4b".into(), ..Default::default() };
+        u.sync(&a);
+        Page { a, u, calls, opened, net }
+    }
+
+    fn simple(mode: Mode, address: &str) -> Page {
+        Page::new(mode, address, StoreKind::System, vec![], Net::default())
+    }
+
+    /// After each action: the key is nowhere it can be seen.
+    fn settle(&mut self) -> bool {
+        let changed = self.u.settle(&mut self.a);
+        self.check_no_key();
+        changed
+    }
+
+    fn check_no_key(&self) {
+        let saved = Settings { assistant: self.a.clone(), ..Default::default() }.to_json();
+        let shown = format!("{:?}", self.u);
+        assert!(!saved.contains(KEY) && !shown.contains(KEY), "the key can be seen: {saved} {shown}");
+    }
+
+    fn look(&mut self) {
+        self.u.look(&self.a);
+        self.settle();
+    }
+
+    fn type_key(&mut self, key: &str) {
+        self.u.keys.draft.text().push_str(key);
+        self.check_no_key();
+    }
+
+    fn store(&mut self) -> bool {
+        self.u.store_key(&self.a);
+        self.settle()
+    }
+
+    fn set_address(&mut self, text: &str) {
+        self.u.address = text.into();
+        self.u.commit(&mut self.a);
+        self.u.sync(&self.a);
+        self.check_no_key();
+    }
+
+    fn requests(&self) -> usize {
+        self.net.sent.lock().unwrap().len()
+    }
+}
+
+fn good() -> Net {
+    let say = |message| Ok(Incoming::new(200, json!({"choices": [{"finish_reason": "stop", "message": message}]}).to_string().into_bytes()));
+    let queue = vec![
+        Ok(Incoming::new(200, br#"{"data":[{"id":"m:4b"},{"id":"n"}]}"#.to_vec())),
+        say(json!({"content": "OK"})),
+        say(json!({"content": "", "tool_calls": [{"id": "1", "function": {"name": "tmop_test", "arguments": "{\"word\":\"hello\"}"}}]})),
+        say(json!({"content": "{\"ok\":true}"})),
+    ];
+    Net { queue: Mutex::new(queue.into()), ..Default::default() }
+}
+
+// --- the state --------------------------------------------------------------------------------
+
+/// Rule 196. Every action of the page, also those it does not offer then.
+#[test]
+fn off_asks_nobody() {
+    for (mode, address) in [(Mode::Off, HERE), (Mode::Off, NET), (Mode::Local, NET), (Mode::Remote, ""), (Mode::Remote, "http://127.1:11434"), (Mode::Remote, "https://a.example/v1?api-version=1")] {
+        let mut p = Page::simple(mode, address);
+        p.look();
+        p.u.look_again(&p.a);
+        p.type_key(KEY);
+        p.store();
+        p.u.remove_key(&p.a);
+        p.u.keep_in_memory(&p.a);
+        assert!(p.u.may_test(&p.a).is_err());
+        p.u.start_test(&p.a);
+        assert!(!p.u.busy() && p.u.test.is_none());
+        p.settle();
+        assert_eq!((p.opened.load(SeqCst), p.calls.load(SeqCst), p.requests()), (0, 0, 0), "{mode:?} {address}");
+    }
+    // Switched on the counts move, so they mean something.
+    let mut p = Page::new(Mode::Local, HERE, StoreKind::System, vec![], good());
+    p.look();
+    assert_eq!((p.opened.load(SeqCst), p.u.keys.has()), (1, Some(Ok(false))));
+    let calls = p.calls.load(SeqCst);
+    p.look();
+    assert_eq!(p.calls.load(SeqCst), calls, "one address is looked up once");
+    p.u.start_test(&p.a);
+    p.settle();
+    assert_eq!(p.requests(), 4);
+}
+
+#[test]
+fn a_test_is_saved_and_shown() {
+    let mut p = Page::new(Mode::Local, HERE, StoreKind::System, vec![], good());
+    p.look();
+    p.u.start_test(&p.a);
+    assert!(p.u.busy() && p.settle(), "the settings have the result");
+    assert_eq!(p.u.test.as_ref().unwrap().steps[3], StepState::Ended(Outcome::Passed(Found::Json(OutputMode::Schema))));
+    let probe = p.a.known().expect("it is about what is set");
+    assert!(probe.answers && probe.tools && probe.structured == OutputMode::Schema && probe.no_thinking);
+    assert_eq!(p.u.models(&p.a), Some(&["m:4b".to_string(), "n".to_string()][..]));
+    // Another model or address: the result does not count, and is there again with the old one.
+    p.u.use_model(&mut p.a, "n");
+    assert!(p.a.known().is_none());
+    p.u.use_model(&mut p.a, "m:4b");
+    p.set_address(NET);
+    assert!(p.a.known().is_none() && p.u.models(&p.a).is_none());
+    p.set_address(HERE);
+    assert!(p.a.known().is_some());
+}
+
+/// Rule 198: a new or a removed key makes the last test worth nothing. One that was not changed does not.
+#[test]
+fn another_key_drops_the_last_test() {
+    let probe = |url: &str| Probe { base_url: SavedAddress::from_text(url), model: "m:4b".into(), answers: true, at: 5, ..Default::default() };
+    let mut p = Page::new(Mode::Remote, NET, StoreKind::System, vec![None, Some(E::Refused), None, None], Net::default());
+    p.a.probe = probe(NET);
+    p.look();
+    p.type_key(KEY);
+    assert!(!p.store() && p.a.known().is_some(), "not stored, nothing changed");
+    assert!(p.store() && p.a.known().is_none(), "stored");
+    assert_eq!(p.a.probe, Probe::default());
+    p.a.probe = probe(NET);
+    p.u.remove_key(&p.a);
+    assert!(p.settle() && p.a.known().is_none(), "removed");
+    // The result for another service stays.
+    p.a.probe = probe(HERE);
+    p.type_key(KEY);
+    assert!(!p.store());
+    assert_eq!(p.a.probe, probe(HERE));
+}
+
+/// Rule 200: the typed key goes when the store has it, with the address it was meant for, and with the page.
+#[test]
+fn a_typed_key_does_not_stay() {
+    let mut p = Page::new(Mode::Remote, NET, StoreKind::System, vec![None, Some(E::TimedOut)], Net::default());
+    p.look();
+    p.type_key(KEY);
+    p.store();
+    assert_eq!((p.u.keys.has(), p.u.keys.trouble()), (Some(Ok(false)), Some((Work::Set, E::TimedOut))));
+    assert!(!p.u.keys.draft.is_empty(), "for another try");
+    p.store();
+    assert_eq!((p.u.keys.has(), p.u.keys.trouble(), p.u.keys.draft.is_empty()), (Some(Ok(true)), None, true));
+
+    p.type_key(KEY);
+    p.set_address("https://other.example/v1");
+    assert!(p.u.keys.draft.is_empty(), "it was meant for the other address");
+    p.type_key(KEY);
+    p.set_address("https://other.example/v2");
+    assert!(!p.u.keys.draft.is_empty(), "the same service");
+    p.u.leave(&mut p.a);
+    assert!(p.u.keys.draft.is_empty());
+}
+
+/// The key is the one of the address, and the page says so when the address goes elsewhere.
+#[test]
+fn a_stored_key_stays_with_its_address() {
+    let mut p = Page::simple(Mode::Remote, NET);
+    p.look();
+    p.type_key(KEY);
+    p.store();
+    assert_eq!(p.u.keys.elsewhere(), None);
+    p.set_address("https://api.example.com/v2");
+    assert_eq!((p.u.keys.has(), p.u.keys.elsewhere()), (Some(Ok(true)), None), "the path does not count");
+    for other in ["http://192.168.1.20:443/v1", "https://api.example.com:8443/v1", "https://b.example.com/v1"] {
+        p.set_address(other);
+        assert_eq!((p.u.keys.has(), p.u.keys.elsewhere()), (None, Some("https://api.example.com:443")), "{other}");
+        p.look();
+        assert_eq!((p.u.keys.has(), p.u.keys.elsewhere()), (Some(Ok(false)), Some("https://api.example.com:443")), "{other}");
+    }
+    p.set_address(NET);
+    assert_eq!(p.u.keys.elsewhere(), None);
+    p.look();
+    assert_eq!(p.u.keys.has(), Some(Ok(true)));
+    // The one from the environment goes to whatever address is set.
+    let mut p = Page::new(Mode::Remote, NET, StoreKind::Environment, vec![], Net::default());
+    p.look();
+    p.set_address("https://b.example.com/v1");
+    assert_eq!(p.u.keys.elsewhere(), None);
+}
+
+/// A store that was asked for one address does not speak for the next.
+#[test]
+fn an_answer_for_an_earlier_address_is_not_taken_for_this_one() {
+    let mut p = Page::simple(Mode::Remote, NET);
+    p.look();
+    p.type_key(KEY);
+    p.u.store_key(&p.a);
+    p.set_address("https://b.example.com/v1");
+    p.settle();
+    assert_eq!((p.u.keys.has(), p.u.keys.elsewhere()), (None, Some("https://api.example.com:443")));
+}
+
+/// Rule 201: what is known after each answer of the store, and never "no key" from an error.
+#[test]
+fn an_error_of_the_store_is_never_no_key() {
+    for e in [E::NoStore, E::Refused, E::TimedOut, E::Unreadable, E::Failed(5), E::Unconfirmed] {
+        let mut p = Page::new(Mode::Remote, NET, StoreKind::System, vec![Some(e)], Net::default());
+        p.look();
+        assert_eq!(p.u.keys.has(), Some(Err(e)));
+        assert!(p.u.may_test(&p.a).is_err());
+        p.u.start_test(&p.a);
+        assert_eq!((p.u.test.is_none(), p.requests()), (true, 0));
+        p.look();
+        assert_eq!(p.u.keys.has(), Some(Err(e)), "it is not asked again and again by itself");
+        p.u.look_again(&p.a);
+        p.settle();
+        assert_eq!(p.u.keys.has(), Some(Ok(false)));
+    }
+}
+
+#[test]
+fn a_thread_that_ends_without_an_answer_is_not_a_yes_or_a_no() {
+    for (work, has) in [(Work::Look, E::Failed(-1)), (Work::Set, E::Unconfirmed), (Work::Remove, E::Unconfirmed)] {
+        let mut p = Page::simple(Mode::Remote, NET);
+        p.u.keys.job = Some((work, channel().1));
+        assert!(!p.u.poll(&mut p.a));
+        assert_eq!((p.u.keys.has(), p.u.keys.work()), (Some(Err(has)), None), "{work:?}");
+    }
+    let mut p = Page::new(Mode::Local, HERE, StoreKind::System, vec![], good());
+    p.look();
+    p.u.start_test(&p.a);
+    p.u.test.as_mut().unwrap().told = Some(channel().1);
+    assert!(!p.u.poll(&mut p.a) && !p.u.testing() && p.a.known().is_none());
+    assert_eq!(p.u.test.as_ref().unwrap().stopped.as_deref(), Some("The test ended without a result."));
+}
+
+#[test]
+fn keeping_the_key_in_memory_is_a_choice() {
+    let mut p = Page::new(Mode::Remote, NET, StoreKind::System, vec![None, Some(E::Refused)], Net::default());
+    p.look();
+    p.type_key(KEY);
+    p.store();
+    assert_eq!((p.u.keys.kind(), p.u.keys.chosen()), (Some(StoreKind::System), false), "not by itself");
+    let calls = p.calls.load(SeqCst);
+    p.u.keep_in_memory(&p.a);
+    p.settle();
+    assert_eq!((p.u.keys.kind(), p.u.keys.chosen(), p.u.keys.has(), p.u.keys.draft.is_empty()), (Some(StoreKind::UntilClosed), true, Some(Ok(true)), true));
+    assert_eq!(p.calls.load(SeqCst), calls, "the store of the system is left alone");
+}
+
+/// Switched off or changed while it runs, a test sends nothing more and is not saved.
+#[test]
+fn a_test_ends_when_what_it_is_about_changes() {
+    let changes: [fn(&mut Page); 4] = [
+        |p| p.a.mode = Mode::Off,
+        |p| p.set_address("http://localhost:1234/v1"),
+        |p| {
+            p.u.use_model(&mut p.a, "other");
+        },
+        |p| p.u.cancel_test(),
+    ];
+    for (n, change) in changes.into_iter().enumerate() {
+        let mut p = Page::new(Mode::Local, HERE, StoreKind::System, vec![], Net { waits: true, ..good() });
+        p.look();
+        p.u.start_test(&p.a);
+        let first = p.net.clone();
+        while first.sent.lock().unwrap().is_empty() {
+            std::thread::yield_now();
+        }
+        change(&mut p);
+        p.u.poll(&mut p.a);
+        assert!(p.u.test.as_ref().unwrap().cancel.is_cancelled(), "{n}");
+        assert!(!p.settle());
+        assert_eq!((p.requests(), p.a.probe.clone()), (1, Probe::default()), "{n}");
+        assert!(p.u.test.as_ref().unwrap().steps.iter().all(|s| *s == StepState::Ended(Outcome::NotRun(Skipped::Cancelled))), "{n}");
+    }
+}
+
+#[test]
+fn a_key_that_may_not_go_there_stops_the_test() {
+    let mut p = Page::new(Mode::Remote, "http://api.example.com/v1", StoreKind::Environment, vec![], good());
+    p.look();
+    assert!(p.u.may_test(&p.a).unwrap_err().contains("plain http"));
+    p.u.start_test(&p.a);
+    assert_eq!((p.u.test.is_none(), p.requests()), (true, 0));
+}
+
+/// The field takes any text; the settings get it when the field is left, and only an address that is good.
+#[test]
+fn typing_is_not_fought_and_nothing_bad_is_saved() {
+    let mut p = Page::simple(Mode::Remote, NET);
+    p.u.address = "  HTTPS://Api.Example.com:443/v1/\r\n".into();
+    p.u.sync(&p.a);
+    assert_eq!(p.u.address, "  HTTPS://Api.Example.com:443/v1/\r\n", "not touched while it is typed");
+    assert!(!p.u.commit(&mut p.a), "it is the address that was there");
+    assert_eq!(p.u.address, NET, "shown as it is asked");
+    p.set_address(&format!("https://me:{KEY}@api.example.com"));
+    assert!(p.u.address.contains(KEY), "still in the field, to be corrected");
+    assert!(p.a.base_url.address().is_none() && matches!(p.a.effective(), Effective::Off(_)));
+    p.u.model = "a\u{202e}b".into();
+    p.u.commit(&mut p.a);
+    assert_eq!((p.a.model.as_str(), p.u.model.as_str()), ("", "a\u{202e}b"));
+
+    // Another page is shown before the field was left.
+    let mut p = Page::simple(Mode::Remote, NET);
+    p.u.address = "https://b.example/v1".into();
+    assert!(p.u.leave(&mut p.a));
+    assert_eq!(p.a.base_url.address().unwrap().as_str(), "https://b.example/v1");
+    // What another TMOP wrote meanwhile is not gone over, and is in the field when the page comes back.
+    p.a.base_url = SavedAddress::from_text(HERE);
+    assert!(!p.u.leave(&mut p.a));
+    p.u.sync(&p.a);
+    assert_eq!((p.u.address.as_str(), p.a.base_url.address().unwrap().as_str()), (HERE, HERE));
+}
+
+#[test]
+fn a_preset_fills_in_its_address() {
+    let mut p = Page::simple(Mode::Local, "");
+    for (i, (word, _, url)) in words::PRESETS.into_iter().enumerate() {
+        assert!(p.u.use_preset(&mut p.a, i));
+        assert_eq!((p.a.preset.as_str(), p.a.base_url.address().unwrap().as_str(), p.u.address.as_str()), (word, url, url));
+        assert!(matches!(p.a.effective(), Effective::On(_)));
+    }
+    p.set_address("http://localhost:9999/v1");
+    assert_eq!(p.a.preset, "", "it is the address of no preset any more");
+}
+
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Texts near an address or a key, and any other.
+    fn text() -> impl Strategy<Value = String> {
+        prop_oneof![any::<String>(), "(https?://)?[a-z0-9.\\[\\]:@/?#%\u{e9}\u{202e} -]{0,40}", "[ -~\r\n\t]{0,60}", Just("a".repeat(5000))]
+    }
+
+    proptest! {
+        #![proptest_config(crate::metrics::props::config(64))]
+
+        /// Any text in the fields: no panic, an address is saved only when it is good, and the key is not seen.
+        #[test]
+        fn any_text_in_the_fields_is_safe(address in text(), model in text(), key in text(), mode in 0usize..3) {
+            let mut p = Page::simple(words::MODES[mode].0, NET);
+            let lines = words::address_lines(&address, p.a.mode);
+            prop_assert!(!lines.is_empty());
+            p.u.address = address;
+            p.u.model = model;
+            p.u.commit(&mut p.a);
+            p.u.sync(&p.a);
+            p.u.look(&p.a);
+            p.u.settle(&mut p.a);
+            // Marked, so that it can be found again.
+            p.type_key(&key);
+            p.type_key(KEY);
+            p.u.store_key(&p.a);
+            p.u.settle(&mut p.a);
+            p.check_no_key();
+            let back = Settings::from_json(&Settings { assistant: p.a.clone(), ..Default::default() }.to_json()).unwrap().settings.assistant;
+            prop_assert_eq!(back.base_url.address(), p.a.base_url.address());
+            prop_assert_eq!(&back.model, &p.a.model);
+            let _ = words::may_test(&p.a, p.u.keys.has(), false);
+        }
+    }
+}
+
+// --- the page ---------------------------------------------------------------------------------
+
+struct Window {
+    ctx: egui::Context,
+    size: egui::Vec2,
+    pal: theme::Palette,
+}
+
+impl Window {
+    fn new(width: f32) -> Window {
+        Window::with(width, theme::DARK)
+    }
+
+    fn with(width: f32, pal: theme::Palette) -> Window {
+        let ctx = egui::Context::default();
+        pal.apply(&ctx);
+        theme::install_fonts(&ctx, None);
+        Window { ctx, size: vec2(width, 1400.0), pal }
+    }
+
+    /// One frame: the texts with the place of each, and whether the settings changed.
+    fn frame(&self, p: &mut Page, events: Vec<Input>) -> (Vec<(String, Rect)>, bool) {
+        let mut changed = false;
+        let mut out = self.ctx.run_ui(egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), ..Default::default() }, |root| {
+            egui::CentralPanel::default().show(root, |ui| changed = crate::ui::assistant::rows(ui, &self.pal, &mut p.a, &mut p.u, 100));
+        });
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        out.shapes.iter().for_each(|c| collect(&c.shape, &mut texts));
+        p.check_no_key();
+        assert!(!texts.iter().any(|(t, _)| t.contains(KEY)), "the key is drawn");
+        (texts, changed)
+    }
+
+    fn at(&self, p: &mut Page, text: &str) -> Option<Rect> {
+        self.frame(p, vec![]).0.into_iter().find(|(t, _)| t == text).map(|(_, r)| r)
+    }
+
+    fn click(&self, p: &mut Page, pos: Pos2) -> bool {
+        let press = |pressed| Input::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        [vec![Input::PointerMoved(pos)], vec![press(true)], vec![press(false)]].into_iter().fold(false, |c, events| c | self.frame(p, events).1)
+    }
+
+    fn click_on(&self, p: &mut Page, text: &str) -> bool {
+        let at = self.at(p, text).unwrap_or_else(|| panic!("{text} is not drawn: {:?}", self.frame(p, vec![]).0));
+        self.click(p, at.center())
+    }
+
+    fn key(&self, p: &mut Page, key: Key, modifiers: Modifiers) {
+        let press = |pressed| Input::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        self.frame(p, vec![press(true)]);
+        self.frame(p, vec![press(false)]);
+    }
+}
+
+fn collect(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+    match shape {
+        egui::Shape::Text(t) => out.push((t.galley.text().to_string(), Rect::from_min_size(t.pos, t.galley.size()))),
+        egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+        _ => {}
+    }
+}
+
+/// Rule 196, with the page open and drawn many times.
+#[test]
+fn an_open_page_asks_nobody_while_it_is_off() {
+    let w = Window::new(900.0);
+    let mut p = Page::simple(Mode::Off, NET);
+    for _ in 0..5 {
+        let (texts, changed) = w.frame(&mut p, vec![]);
+        assert!(!changed && !texts.iter().any(|(t, _)| t == "Key" || t == "Test"));
+        assert!(!p.u.poll(&mut p.a));
+    }
+    assert_eq!((p.opened.load(SeqCst), p.requests(), p.u.busy()), (0, 0, false));
+    assert!(w.click_on(&mut p, words::MODES[2].1), "switched on");
+    assert_eq!(p.a.mode, Mode::Remote);
+    w.frame(&mut p, vec![]);
+    p.settle();
+    assert_eq!((p.opened.load(SeqCst), p.requests()), (1, 0), "now the key is looked for, and still nothing is sent");
+}
+
+/// The key row is far down the page: a store is not asked, and does not ask to be unlocked, before it is seen.
+#[test]
+fn a_page_that_is_not_scrolled_to_asks_no_store() {
+    let mut p = Page::simple(Mode::Remote, NET);
+    let w = Window { size: vec2(900.0, 120.0), ..Window::new(900.0) };
+    w.frame(&mut p, vec![]);
+    w.frame(&mut p, vec![]);
+    assert_eq!((p.opened.load(SeqCst), p.u.busy()), (0, false));
+}
+
+/// Rules 200 and 201 with real clicks and keys: type, store, undo, remove.
+#[test]
+fn a_key_is_typed_stored_and_gone_from_the_field() {
+    let w = Window::new(900.0);
+    let mut p = Page::simple(Mode::Remote, NET);
+    w.frame(&mut p, vec![]);
+    p.settle();
+    let row = w.at(&mut p, "Store").expect("there is a store to use");
+    let in_field = pos2(row.left() - 60.0, row.center().y);
+    w.click(&mut p, in_field);
+    // In two parts, with time between them, so that there would be something to undo.
+    w.frame(&mut p, vec![Input::Text(KEY[..10].into())]);
+    w.frame(&mut p, vec![Input::Text(KEY[10..].into())]);
+    assert_eq!(p.u.keys.draft.text().as_str(), KEY);
+    w.click_on(&mut p, "Store");
+    p.settle();
+    assert_eq!((p.u.keys.has(), p.u.keys.draft.is_empty()), (Some(Ok(true)), true));
+    assert!(w.at(&mut p, &words::key_line(Some(StoreKind::System), Some(Ok(true)), None, false).text).is_some());
+    w.click(&mut p, in_field);
+    for _ in 0..3 {
+        w.key(&mut p, Key::Z, Modifiers::COMMAND);
+    }
+    assert!(p.u.keys.draft.is_empty(), "an undo brings nothing back");
+    w.click_on(&mut p, "Remove");
+    p.settle();
+    assert_eq!(p.u.keys.has(), Some(Ok(false)));
+}
+
+/// A click on a button takes what is still in a field first.
+#[test]
+fn a_click_elsewhere_ends_the_typing() {
+    let w = Window::new(900.0);
+    let mut p = Page::simple(Mode::Remote, NET);
+    w.frame(&mut p, vec![]);
+    p.settle();
+    let at = w.at(&mut p, NET).unwrap();
+    w.click(&mut p, at.right_center() - vec2(2.0, 0.0));
+    w.key(&mut p, Key::End, Modifiers::NONE);
+    w.frame(&mut p, vec![Input::Text("beta".into())]);
+    assert_eq!((p.u.address.as_str(), p.a.base_url.address().unwrap().as_str()), ("https://api.example.com/v1beta", NET));
+    assert!(w.click_on(&mut p, "Paths"));
+    assert_eq!((p.a.base_url.address().unwrap().as_str(), p.a.privacy), ("https://api.example.com/v1beta", crate::snapshot::Privacy::Paths));
+}
+
+/// Everything the page says for a key that comes from the environment: there is nothing to store or remove.
+#[test]
+fn a_key_from_the_environment_cannot_be_changed_here() {
+    let w = Window::new(900.0);
+    let mut p = Page::new(Mode::Remote, "http://192.168.1.20:8080/v1", StoreKind::Environment, vec![], Net::default());
+    w.frame(&mut p, vec![]);
+    p.settle();
+    let texts: Vec<_> = w.frame(&mut p, vec![]).0.into_iter().map(|(t, _)| t).collect();
+    for no in ["Store", "Remove", "Read again"] {
+        assert!(!texts.iter().any(|t| t == no), "{no}");
+    }
+    assert!(texts.iter().any(|t| t.starts_with(crate::assistant::connect::KEY_IN_THE_OPEN)), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Data leaves this PC: 192.168.1.20, in your network."), "{texts:?}");
+}
+
+/// The narrowest column the page gets: no control reaches over its label.
+#[test]
+fn the_rows_fit_the_narrowest_window() {
+    // 900 px less the rail, the margins, the section list and those of the card.
+    let w = Window::new(500.0);
+    let mut p = Page::new(Mode::Local, HERE, StoreKind::System, vec![], good());
+    w.frame(&mut p, vec![]);
+    p.settle();
+    p.u.start_test(&p.a);
+    p.settle();
+    let texts = w.frame(&mut p, vec![]).0;
+    let find = |t: &str| texts.iter().find(|(x, _)| x == t).unwrap_or_else(|| panic!("{t}: {texts:?}")).1;
+    for (label, control) in [("Use", "Off"), ("Address", HERE), ("Model", "Pick from list"), ("What may be sent", "Numbers")] {
+        assert!(find(label).right() + 4.0 < find(control).left(), "{label}: {:?} {:?}", find(label), find(control));
+    }
+    for (t, r) in &texts {
+        assert!(r.left() >= 0.0 && r.right() <= 500.0, "{t}: {r:?}");
+    }
+}
+
+// --- the notice in the header -----------------------------------------------------------------
+
+/// Rule 199: in every built-in theme the notice can be read, and in the smallest window it leaves the search its room
+/// and always shows the end of the host.
+#[test]
+fn the_notice_fits_the_header_and_can_be_read() {
+    use crate::ui::assistant::{badge_room, header_badge, wash, Badge, BADGE_WIDTH};
+    let hosts = ["192.168.178.100", "api.example.com", "generativelanguage.a-rather-long-name.example.com", &"a".repeat(253), "[2001:db8:1111:2222:3333:4444:5555:6666]"];
+    let themes = crate::palette::built_in();
+    assert_eq!(themes.len(), 7);
+    for theme in themes {
+        let pal = theme.palette;
+        let wash = wash(&pal);
+        assert_eq!(wash.a(), 255, "{}", theme.id);
+        assert!(theme::contrast(pal.text, wash) >= theme::MIN_CONTRAST, "{}: {}", theme.id, theme::contrast(pal.text, wash));
+        let w = Window::with(900.0, pal);
+        for host in hosts {
+            // `right`: where the buttons begin in a window of 900 px, with TMOP's own title bar and without.
+            for (left, right) in [(148.0, 588.0), (148.0, 730.0)] {
+                let room = badge_room(left, right, 20.0, 140.0);
+                let mut rect = Rect::NOTHING;
+                let badge = Badge { host: host.into(), place: "on the internet" };
+                let mut out = w.ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 72.0))), ..Default::default() }, |root| rect = header_badge(root.painter(), right, 36.0, room, &badge, &pal));
+                out.textures_delta.clear();
+                let mut texts = Vec::new();
+                out.shapes.iter().for_each(|c| collect(&c.shape, &mut texts));
+                assert!(rect.left() - left - 20.0 >= 140.0, "{host}: the search keeps its place ({rect:?})");
+                assert!(rect.width() <= *BADGE_WIDTH.end());
+                assert_eq!(texts.len(), 2);
+                for (t, r) in &texts {
+                    assert!(rect.contains_rect(*r), "{t}: {r:?} in {rect:?}");
+                }
+                let shown = texts[0].0.strip_prefix(words::BADGE).expect("it begins as it should");
+                let end = shown.strip_prefix('\u{2026}').unwrap_or(shown);
+                assert!(end.chars().count() >= host.chars().count().min(14) && host.ends_with(end), "{shown}");
+                assert_eq!(texts[1].0, "on the internet");
+            }
+        }
+    }
+}
