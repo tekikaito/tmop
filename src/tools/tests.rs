@@ -1331,6 +1331,79 @@ fn cut_findings_and_processes_say_so() {
     assert_eq!((f["evidence"].as_array().unwrap().len(), &f["evidence_left_out"]), (findings::MAX_DATA, &json!(64 - findings::MAX_DATA)));
 }
 
+/// Each finding of a list as what it is about, in the order of the list.
+fn abouts(list: &Value) -> Vec<String> {
+    list["findings"]["value"].as_array().unwrap().iter().map(|f| f["about"]["value"]["pc_text"].as_str().unwrap().to_string()).collect()
+}
+
+/// A made-up finding in one of the two lists: what it is about, its severity, its age in seconds and
+/// whether any program could have written it.
+type Made<'a> = (&'a str, Severity, i64, bool);
+
+/// The result of `list_findings` with `made` in both lists. (No source of today marks how something is
+/// now as forgeable; the two lists are still ordered alike.)
+fn in_both_lists(made: &[Made], args: Value) -> Value {
+    let of = |rule: &'static Rule| made.iter().map(|&(subject, severity, age, forgeable)| Observation { severity: Some(severity), forgeable, ..obs(rule, subject, NOW - age, &[]) }).collect();
+    let reports = vec![readable(eventlog::Channel::System.source(), of(&DISK), 7), readable(devices::SOURCE, of(&DEVICE), 0)];
+    call(Fake { reports, ..Fake::seeded() }, "list_findings", args)
+}
+
+#[test]
+fn of_one_severity_records_any_program_could_write_come_last() {
+    use Severity::{Critical, Error, Warning};
+    let made = [("crash", Warning, 5, false), ("f-new", Error, 10, true), ("r-new", Error, 20, false), ("f-old", Error, 30, true), ("r-old", Error, 40, false), ("worst", Critical, 90, true)];
+    let v = in_both_lists(&made, json!({}));
+    assert_eq!(abouts(&v), ["worst", "r-new", "r-old", "f-new", "f-old", "crash"]);
+    assert_eq!(abouts(&v["as_it_is_now"]), ["worst", "r-new", "r-old", "f-new", "f-old", "crash"]);
+    // Without such records the order is that of the severity, then the newest, then the name.
+    let mut plain: Vec<Made> = made.iter().map(|&(s, severity, age, _)| (s, severity, age, false)).collect();
+    plain.push(("b", Error, 25, false));
+    plain.push(("a", Error, 25, false));
+    let v = in_both_lists(&plain, json!({}));
+    for list in [&v, &v["as_it_is_now"]] {
+        assert_eq!(abouts(list), ["worst", "f-new", "r-new", "a", "b", "f-old", "r-old", "crash"]);
+    }
+}
+
+#[test]
+fn a_flood_of_records_any_program_could_write_pushes_no_finding_out() {
+    let flood: Vec<String> = (0..300).map(|n| format!("x{n:03}")).collect();
+    let mut made: Vec<Made> = flood.iter().zip(100..).map(|(s, age)| (s.as_str(), Severity::Error, age, true)).collect();
+    made.push(("real", Severity::Error, 9000, false));
+    for (args, limit) in [(json!({}), 50), (json!({"limit": 200}), 200)] {
+        let v = in_both_lists(&made, args);
+        for list in [&v, &v["as_it_is_now"]] {
+            let expect: Vec<&str> = std::iter::once("real").chain(flood.iter().map(String::as_str).take(limit - 1)).collect();
+            assert_eq!(abouts(list), expect, "limit {limit}");
+            assert_eq!((&list["total"], &list["shown"], &list["cut"]), (&json!(301), &json!(limit), &json!(true)));
+        }
+    }
+}
+
+/// Many of both kinds in turn: within each kind the order stays.
+#[test]
+fn the_order_within_one_severity_and_kind_stays() {
+    let names: Vec<String> = (0..180).map(|n| format!("x{n:03}")).collect();
+    let made: Vec<Made> = names.iter().zip(0..).map(|(s, n)| (s.as_str(), Severity::Error, 100 + n, n % 3 != 0)).collect();
+    let v = in_both_lists(&made, json!({"limit": 200}));
+    let expect: Vec<&str> = [false, true].iter().flat_map(|kind| made.iter().filter(move |m| m.3 == *kind).map(|m| m.0)).collect();
+    assert_eq!(abouts(&v), expect);
+    assert_eq!(abouts(&v["as_it_is_now"]), expect);
+}
+
+/// The cut to the bytes takes from the end of the same order.
+#[test]
+fn the_byte_cap_drops_no_finding_for_records_any_program_could_write() {
+    let data: Vec<(String, String)> = (0..findings::MAX_DATA).map(|n| (format!("Data{n}"), "x".repeat(200))).collect();
+    let o = |subject: String, age: i64, forgeable: bool| Observation { data: data.clone(), forgeable, ..obs(&DISK, &subject, NOW - age, &[]) };
+    let mut all: Vec<Observation> = (0..199).map(|n| o(format!("x{n:03}"), 100 + n, true)).collect();
+    all.push(o("real".into(), 9000, false));
+    let v = call(Fake { reports: vec![readable(eventlog::Channel::System.source(), all, 7)], ..Fake::seeded() }, "list_findings", json!({"limit": 200}));
+    let shown = abouts(&v);
+    assert!(shown.len() > 1 && shown.len() < 200, "the bytes did not cut: {}", shown.len());
+    assert_eq!((shown[0].as_str(), shown[1].as_str(), &v["total"]), ("real", "x000", &json!(200)));
+}
+
 #[test]
 fn a_result_too_large_is_an_error_not_a_shorter_document() {
     output! {

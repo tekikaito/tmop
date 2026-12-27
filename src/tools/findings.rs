@@ -7,6 +7,7 @@ use crate::findings::privacy::Known;
 use crate::findings::{Finding, Observation, Report, Severity, SourceReport, SourceState, SourceStatus};
 use crate::snapshot::{name_without_paths, output, without_paths, Figure, Gate, Identity, Privacy, Text};
 use serde_json::{Map, Value};
+use std::cmp::Reverse;
 
 /// The range without arguments: what the Event Log source reads.
 pub const DEFAULT_MINUTES: i64 = crate::findings::eventlog::DAYS as i64 * 1440;
@@ -70,7 +71,8 @@ output! {
         pub below_min_severity: u64,
         /// Recorded problems dated after the end of the range, left out.
         pub after_range: u64,
-        /// The worst first; not readable when no source that records was read.
+        /// The worst first, of one severity those any program could have written last; not readable
+        /// when no source that records was read.
         pub findings: Figure<Vec<Line>>,
     }
 
@@ -520,7 +522,10 @@ pub fn build(mut reports: Vec<SourceReport>, ask: &Ask, now: i64, g: &Gate) -> F
     let complete = report.complete() && report.sources.iter().all(|s| covers_range(s, r, now));
     let known = known(g.id);
     let list = |all: &[Finding], bytes: usize| {
-        let picked: Vec<&Finding> = all.iter().filter(|f| f.severity >= ask.min_severity).collect();
+        let mut picked: Vec<&Finding> = all.iter().filter(|f| f.severity >= ask.min_severity).collect();
+        // Before the cuts to the limit and to the bytes: of one severity, records any program could
+        // have written come last, so they cannot push the others out. The sort is stable.
+        picked.sort_by_key(|f| (Reverse(f.severity), f.forgeable));
         let lines = fit(picked.iter().take(ask.limit).map(|f| line(f, &known, now, g)).collect(), ask.limit, bytes);
         (count(picked.len()), count(all.len() - picked.len()), lines)
     };
