@@ -27,12 +27,18 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Optimised test build: the same cases, the same assertions and overflow checks (both stay on in
+  # the test profile), several times faster than the unoptimised one. Without it 50,000 cases did
+  # not fit the time limit on Windows.
+  CARGO_PROFILE_TEST_OPT_LEVEL: 2
 
 jobs:
   properties:
     name: Properties (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # Backstop for a setup step that hangs. The test step has its own, shorter limit, which ends
+    # it as a failure; a job stopped by this one ends as cancelled. `report` handles both.
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -56,6 +62,7 @@ jobs:
       # One seed for both systems would be nicer to compare, but two seeds search twice as much.
       - name: Property tests
         id: props
+        timeout-minutes: 60
         env:
           PROPTEST_SEED_INPUT: ${{ github.event.inputs.seed }}
           PROPTEST_CASES_INPUT: ${{ github.event.inputs.cases || '50000' }}
@@ -83,13 +90,15 @@ jobs:
           path: ${{ runner.temp }}/property-report.md
           if-no-files-found: warn
 
+  # `!cancelled()`: a run cancelled by hand posts nothing. A job stopped by its time limit does
+  # not cancel the run, so its `cancelled` result is still reported.
   # One issue for all nights: comment on the open one, open it only when there is none. Only
   # from the default branch and only on schedule or manual dispatch; a trial on another branch
   # prints what it would have posted and posts nothing.
   report:
     name: Open or update the issue
     needs: properties
-    if: always() && needs.properties.result == 'failure'
+    if: "!cancelled() && (needs.properties.result == 'failure' || needs.properties.result == 'cancelled')"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -171,10 +171,14 @@ make it pass.
 
 The gating runs use a fixed seed, so they try the same cases every time. To look elsewhere, the
 workflow `.github/workflows/nightly-properties.yml` runs the property tests once a night (02:47
-UTC) on Linux and on Windows with a random seed and 50,000 cases per property (about 3 minutes of
-test time on a laptop, the whole job under 15 minutes). It never gates a pull request. It can also
-be started by hand (Actions, Nightly properties, Run workflow) with a seed and a number of cases.
+UTC) on Linux and on Windows with a random seed and 50,000 cases per property. It never gates a
+pull request. It can also be started by hand (Actions, Nightly properties, Run workflow) with a
+seed and a number of cases.
 
+- **Time.** The workflow builds the tests optimised (`CARGO_PROFILE_TEST_OPT_LEVEL=2`); the cases,
+  assertions and overflow checks are those of an unoptimised build. A run with no build cache took
+  about 14 minutes on Linux and 24 on Windows (December 2026). The test step is limited to 60
+  minutes and the job to 75.
 - **Which tests.** `scripts/property-tests.sh` runs every test whose path contains `props::` (the
   `props` modules: `metrics::props`, `metrics::reading::props`, `metrics::windecode::props`,
   `process::windecode::props`, `docker::props`, `ui::ground::props`, `ui::graph_map::props`, `ui::health::props`,
@@ -191,6 +195,9 @@ be started by hand (Actions, Nightly properties, Run workflow) with a seed and a
   night. The issue step runs only on the default branch, for the schedule or a manual run, with
   only `issues: write`. The artifacts `property-failure-Linux` / `-Windows` hold the saved
   regression file and the log.
+- **When it runs out of time** the test step fails at its limit and is reported like a failure;
+  the report says the run did not finish. A job stopped by the job limit ends as cancelled and is
+  reported too. A run cancelled by hand posts nothing.
 - **Reproduce** a failure on your machine with the seed from the summary:
 
   ```sh
