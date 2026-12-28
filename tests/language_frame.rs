@@ -17,10 +17,13 @@ use tmop::pro::bench::{BenchResult, Test};
 use tmop::pro::recorder::{Event as Recorded, EventKind};
 use tmop::pro::connections::{Conn, Proto};
 use tmop::platform::outside::{self, Request};
-use tmop::process::{Action, Column, Priority, ProcessRow, Status};
+use tmop::pro::inuse::{CheckError, Holder};
+use tmop::process::{Action, ActionError, Column, Priority, ProcessRow, Status};
 use tmop::settings::Settings;
+use tmop::taskmgr::{AdminFlag, State};
 use tmop::testenv::TempDir;
 use tmop::ui::health::Lasting;
+use tmop::update::Release;
 use tmop::ui::{App, FrameData, Launch, Page, Smooth};
 
 /// The smallest window TMOP allows, the size it starts with, and larger ones; then the widths again in a window high enough for
@@ -388,6 +391,10 @@ fn the_process_dialogs(run: &mut Run) {
     let mut wrong = Vec::new();
     let mut titles = BTreeSet::new();
     let me = ProcessRow { pid: std::process::id(), create_time: 0, name: "up.made".into(), ..Default::default() };
+    // One that runs and one that has ended.
+    let holders = [(900_001, "studio.made"), (900_099, "gone.made")].map(|(pid, name)| Holder { pid, name: name.into(), start: None }).to_vec();
+    let release = Release { tag: "v99.0.0".into(), version: "99.0.0".into(), notes: "notes.made".into(), page: "https://example.invalid/up.made".into(), assets: Vec::new(), repo: "someone/up.made".into() };
+    let command = tmop::update::method(&release.repo).command(&release.repo);
     let ask = |run: &mut Run, dialog: &str| match dialog {
         "end task" => run.app.request(Action::EndTask, rows[0].clone()),
         "end tree" => run.app.request(Action::EndTree, rows[0].clone()),
@@ -395,10 +402,25 @@ fn the_process_dialogs(run: &mut Run) {
         "realtime" => run.app.request(Action::SetPriority(Priority::Realtime), rows[0].clone()),
         "run task" => run.app.open_run_task(),
         "file in use" => run.app.open_file_in_use(),
+        "file in use by" => run.app.show_holders(r"C:\made\up.made".into(), Ok(holders.clone()), &rows),
+        "file in use by none" => run.app.show_holders(r"C:\made\up.made".into(), Ok(Vec::new()), &rows),
+        "file use denied" => run.app.show_holders(r"C:\made\up.made".into(), Err(CheckError::Denied), &rows),
+        "file use failed" => run.app.show_holders(r"C:\made\up.made".into(), Err(CheckError::Code(29)), &rows),
+        "dump done" => run.app.show_dump_done("up.made".into(), r"C:\made\up.made.dmp".into()),
+        "more rights" => run.app.show_elevation(Action::EndTask, rows[0].clone(), ActionError::Denied),
+        "update" => run.app.show_offer(release.clone(), None),
+        "update without notes" => run.app.show_offer(Release { notes: String::new(), ..release.clone() }, None),
+        "update failed" => run.app.show_offer(release.clone(), Some("up.made".into())),
+        "replace" => run.app.show_replacement(State::Default, None, true),
+        "replace another program" => run.app.show_replacement(State::Foreign("other.made".into()), None, true),
+        "replace another copy" => run.app.show_replacement(State::OtherTmop { path: r"C:\made\TMOP.exe".into(), exists: true }, None, true),
+        "banner: copy gone" => run.app.show_replacement(State::OtherTmop { path: r"C:\made\TMOP.exe".into(), exists: false }, None, false),
+        "banner: as administrator" => run.app.show_replacement(State::Default, Some(AdminFlag::User), false),
         _ => run.app.open_affinity(me.clone()),
     };
-    for dialog in ["end task", "end tree", "efficiency", "realtime", "run task", "file in use", "affinity"] {
-        if (dialog == "run task" && !run.app.caps.run_task) || (dialog == "affinity" && !cfg!(windows)) {
+    for dialog in ["end task", "end tree", "efficiency", "realtime", "run task", "file in use", "affinity"].into_iter().chain(OTHER_DIALOGS) {
+        let replacing = dialog.starts_with("replace") || dialog.starts_with("banner");
+        if (dialog == "run task" && !run.app.caps.run_task) || (dialog == "affinity" && !cfg!(windows)) || (replacing && !run.app.caps.taskmgr_replace) {
             continue;
         }
         for size in [(900.0, 600.0), (1366.0, 768.0)] {
@@ -411,11 +433,14 @@ fn the_process_dialogs(run: &mut Run) {
                 for pressed in [true, false] {
                     run.window(size, vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }]);
                 }
+                if replacing {
+                    run.app.show_replacement(State::Default, None, false);
+                }
                 drawn
             };
             let (en, de, marked) = (frame(run, "en", Lang::En), frame(run, "de", Lang::En), frame(run, "system", Lang::Marked));
             assert_eq!(en.len(), de.len(), "{dialog}: {en:?} {de:?}");
-            wrong.extend(left_english(&de, &en).into_iter().filter(|t| !of_a_process(t) && t != "OK").map(|t| format!("{dialog} at {size:?}: still English: {t:?}")));
+            wrong.extend(left_english(&de, &en).into_iter().filter(|t| !of_a_process(t) && t != "OK" && Some(t.as_str()) != command.as_deref()).map(|t| format!("{dialog} at {size:?}: still English: {t:?}")));
             wrong.extend(collisions(&de, size).into_iter().map(|t| format!("{dialog} at {size:?}: {t}")));
             wrong.extend(unmarked(&marked).into_iter().filter(|t| !of_a_process(&outside(t))).map(|t| format!("{dialog} at {size:?}: not from the table: {t:?}")));
             if dialog == "end tree" {
@@ -430,10 +455,13 @@ fn the_process_dialogs(run: &mut Run) {
     }
     (run.app.settings.appearance.language, run.app.system_lang) = ("de".into(), Lang::En);
     assert_eq!(wrong, Vec::<String>::new());
-    for want in ["studio.made beenden?", "up.made und insgesamt 1 Prozess beenden?", "1 Prozess beenden", "Die Priorit\u{e4}t \u{201e}Echtzeit\u{201c} kann dazu f\u{fc}hren, dass das System nicht mehr reagiert. Fortfahren?", "Dateinutzung ermitteln"] {
+    for want in ["studio.made beenden?", "up.made beenden (1 Prozess)?", "1 Prozess beenden", "Die Priorit\u{e4}t \u{201e}Echtzeit\u{201c} kann dazu f\u{fc}hren, dass das System nicht mehr reagiert. Fortfahren?", "Dateinutzung ermitteln"] {
         assert!(titles.contains(want), "{want:?} was never drawn: {titles:#?}");
     }
 }
+
+/// The dialogs and banners that something else than a click opens.
+const OTHER_DIALOGS: [&str; 14] = ["file in use by", "file in use by none", "file use denied", "file use failed", "dump done", "more rights", "update", "update without notes", "update failed", "replace", "replace another program", "replace another copy", "banner: copy gone", "banner: as administrator"];
 
 /// The frames of a click: the pointer there, the press, the release.
 fn clicking(button: egui::PointerButton, at: egui::Pos2) -> [Vec<Event>; 3] {
@@ -803,6 +831,7 @@ fn the_first_table(run: &mut Run) {
     run.settled(size);
     let csv = run.copied.pop().expect("the table was copied");
     assert_eq!(csv.lines().next(), Some("Finished,Result,Test,Details"), "{csv}");
+    assert!(csv.lines().nth(1).is_some_and(|l| l.contains(",CPU single thread,")), "{csv}");
     run.app.settings.window.table_column_order.clear();
     run.app.page = Page::Settings;
 }

@@ -244,6 +244,19 @@ impl App {
         }
     }
 
+    /// Opens the "new version" dialog for `release`, after an attempt that `failed`; the tests draw it.
+    #[doc(hidden)]
+    pub fn show_offer(&mut self, release: Release, failed: Option<String>) {
+        self.updates.install = Loader::default();
+        if let Some(e) = failed {
+            self.updates.install.start(move || Err(e));
+            while !self.updates.install.poll() {
+                std::thread::yield_now();
+            }
+        }
+        self.updates.offer = Some(release);
+    }
+
     /// The "new version" dialog.
     pub fn updates_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(release) = self.updates.offer.clone() else { return };

@@ -209,6 +209,18 @@ impl App {
         }
     }
 
+    /// Shows the dialog of a finished dump; the tests draw it.
+    #[doc(hidden)]
+    pub fn show_dump_done(&mut self, name: String, path: std::path::PathBuf) {
+        self.dump_done = Some((name, path));
+    }
+
+    /// Offers `action` again with more rights after a refusal, as Linux does; the tests draw it.
+    #[doc(hidden)]
+    pub fn show_elevation(&mut self, action: Action, row: ProcessRow, why: ActionError) {
+        self.pending = Some(Pending { action, row, kind: Confirm::Elevate(why) });
+    }
+
     /// Picks up the dump worker's result and shows a finished dump with a button to open its folder.
     pub(super) fn dump_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
         let lang = self.lang();

@@ -143,6 +143,14 @@ impl App {
         self.file_in_use.open();
     }
 
+    /// Opens the dialog with what a search for `path` found; the tests draw it.
+    #[doc(hidden)]
+    pub fn show_holders(&mut self, path: PathBuf, result: Result<Vec<Holder>, CheckError>, procs: &[ProcessRow]) {
+        let ids = result.as_ref().map(|h| resolve(h, procs)).unwrap_or_default();
+        self.file_in_use.open();
+        self.file_in_use.found = Some(Found { path, result, ids });
+    }
+
     pub(super) fn file_in_use_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
         if !self.file_in_use.open {
             return;

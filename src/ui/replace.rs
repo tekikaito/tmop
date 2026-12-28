@@ -114,6 +114,23 @@ fn risk_text(lang: Lang, risk: Risk) -> &'static str {
     }
 }
 
+/// The text of a banner with the buttons called `names` behind it, or below it where the line has no room for them.
+fn banner_row(ui: &mut egui::Ui, pal: &Palette, text: &str, names: &[&str], buttons: impl FnOnce(&mut egui::Ui)) {
+    ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+    let buttons_w: f32 = names.iter().map(|n| widgets::text_width(ui.painter(), n, theme::semibold(13.0)) + 32.0).sum();
+    let beside = widgets::text_width(ui.painter(), text, theme::ui(13.0)) + buttons_w <= ui.available_width();
+    let label = RichText::new(text).font(theme::ui(13.0)).color(pal.text);
+    if beside {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            buttons(ui);
+        });
+    } else {
+        ui.label(label);
+        ui.horizontal(buttons);
+    }
+}
+
 impl App {
     /// Per-frame work: finished changes. Handed-over launches are read in `App::window_logic`.
     pub fn replace_poll(&mut self, ctx: &egui::Context) {
@@ -177,9 +194,7 @@ impl App {
         let busy = self.replace.job.is_loading();
         let (mut fix, mut dismiss) = (false, false);
         egui::Panel::top("taskmgr-banner").resizable(false).frame(Self::banner_frame(pal)).show_separator_line(false).show(root, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-                ui.label(RichText::new(tr!(lang, admin_flag_set)).font(theme::ui(13.0)).color(pal.text));
+            banner_row(ui, pal, tr!(lang, admin_flag_set), &[tr!(lang, fix_it), tr!(lang, dismiss)], |ui| {
                 ui.add_enabled_ui(!busy, |ui| fix = Button::new(tr!(lang, fix_it)).size(ButtonSize::Small).show(ui, pal).clicked());
                 dismiss = Button::ghost(tr!(lang, dismiss)).size(ButtonSize::Small).show(ui, pal).clicked();
             });
@@ -198,9 +213,7 @@ impl App {
         let busy = self.replace.job.is_loading();
         let (mut repoint, mut restore, mut dismiss) = (false, false, false);
         egui::Panel::top("taskmgr-banner").resizable(false).frame(frame).show_separator_line(false).show(root, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-                ui.label(RichText::new(text).font(theme::ui(13.0)).color(pal.text));
+            banner_row(ui, pal, &text, &[tr!(lang, taskmgr_use_this_copy), tr!(lang, taskmgr_restore), tr!(lang, dismiss)], |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
                     repoint = Button::new(tr!(lang, taskmgr_use_this_copy)).size(ButtonSize::Small).show(ui, pal).clicked();
                     restore = Button::new(tr!(lang, taskmgr_restore)).size(ButtonSize::Small).show(ui, pal).clicked();
@@ -285,6 +298,14 @@ impl App {
             _ => {}
         }
         t
+    }
+
+    /// Shows the replacement as `state` and `admin_flag` have it, with the question before turning it on if `ask`; the tests
+    /// draw it. Nothing of the system changes.
+    #[doc(hidden)]
+    pub fn show_replacement(&mut self, state: State, admin_flag: Option<AdminFlag>, ask: bool) {
+        (self.replace.state, self.replace.admin_flag, self.replace.read_at, self.replace.banner_dismissed) = (state, admin_flag, Instant::now(), false);
+        self.replace.confirm = ask.then(|| self.confirm_text());
     }
 
     pub fn replace_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
