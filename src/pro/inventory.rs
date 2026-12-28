@@ -40,24 +40,6 @@ pub mod keys {
     pub const GPUS: &str = "Display adapters";
 }
 
-/// The startup sources the Startup apps tiles count: (location prefix, tile title, tile sub).
-pub const STARTUP_GROUPS: [(&str, &str, &str); 2] = if cfg!(target_os = "linux") {
-    [("Autostart", "Autostart", "XDG .desktop entries"), ("systemd", "systemd", "Enabled user services")]
-} else if cfg!(target_os = "macos") {
-    [("Launch agent", "Launch agents", "Run when a user logs in"), ("Launch daemon", "Launch daemons", "Run at boot, system-wide")]
-} else {
-    [("Registry", "Registry", "Run keys"), ("Startup folder", "Startup folders", "Shortcuts in Startup")]
-};
-
-/// Where a disabled startup entry was turned off (the Disabled tile's sub line).
-pub const STARTUP_DISABLED: &str = if cfg!(target_os = "linux") {
-    "Hidden or autostart turned off"
-} else if cfg!(target_os = "macos") {
-    "Disabled in launchd"
-} else {
-    "Turned off in Windows settings"
-};
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StartupApp {
     pub name: String,

@@ -1026,7 +1026,8 @@ impl Look<'_> {
             let de = settled(run, Lang::De);
             self.wrong.extend(under_an_icon(&de, &run.icons).into_iter().map(|t| format!("{what}: {t}")));
             self.wrong.extend(left_english(&de, &en).into_iter().filter(|t| !own(t)).map(|t| format!("{what}: still English: {t:?}")));
-            let inside: Vec<Drawn> = de.iter().filter(|d| !self.table || d.ink.right() <= d.clip.right() || d.clip.right() < size.0 - 34.0).cloned().collect();
+            // Beside a panel a table ends before the window does: there its last column holds names.
+            let inside: Vec<Drawn> = de.iter().filter(|d| !self.table || d.ink.right() <= d.clip.right() || (d.clip.right() < size.0 - 34.0 && !own(&d.text))).cloned().collect();
             self.wrong.extend(collisions(&inside, size).into_iter().filter(|t| !known.contains(t)).map(|t| format!("{what}: {t}")));
             // A name gives way to the title of the column beside it.
             self.wrong.extend(shortened(&de, &en).into_iter().filter(|t| !own(t)).map(|t| format!("{what}: shortened: {t:?}")));
@@ -1220,6 +1221,11 @@ fn load<T: Send + Clone + PartialEq + 'static>(loader: &mut tmop::pro::Loader<T>
         }
     }
 }
+
+/// What a worker answered, if it has.
+type Answer<T> = Option<Result<T, String>>;
+/// Dialogs by name, and what opens each.
+type Openers = Vec<(String, Box<dyn Fn(&mut Run)>)>;
 
 /// The widths of the window for a page, high enough for all of it, and the smallest window.
 const PAGE_SIZES: [(f32, f32); 6] = [(900.0, 600.0), (900.0, 2000.0), (1000.0, 2000.0), (1200.0, 2000.0), (1366.0, 2000.0), (1920.0, 2000.0)];
@@ -1447,6 +1453,232 @@ fn the_benchmarks_page(run: &mut Run) {
     finished(wrong, all, &["Benchmarks", "Alle starten", "CPU, ein Thread", "gepuffert", "Abgebrochen", "Der Test ist fehlgeschlagen: made up"]);
 }
 
+/// System Info, App history, Startup apps, Users and Services, with what this system says and what the others do.
+fn the_inventory_pages(run: &mut Run) {
+    use tmop::pro::drivers::control::{self, Action, Control, Done};
+    use tmop::pro::drivers::Service;
+    use tmop::pro::inventory::{keys, toggle::Switch, StartupApp};
+    use tmop::ui::inventory_pages::{HistoryEntry, ServiceConfirm};
+    use tmop::ui::inventory_words::{ServiceNote, StartupNote};
+    let mut snap = full_snapshot();
+    snap.uptime = Some(Duration::from_secs(90_000));
+    let mut rows = programs();
+    (rows[0].session_id, rows[1].session_id) = (1, 1);
+    rows[5].user = Some(r"other.made\service.made".into());
+    // Before the list is read the page names this computer.
+    let host = tmop::platform::hostname().unwrap_or_default();
+    let own = |t: &str| {
+        let t = t.strip_prefix(&host).unwrap_or(t);
+        // The last column gives way in a narrow table: "Services \u{b7} no window" is cut there too.
+        t.contains(".made") || t.contains("made up") || t.ends_with("kein Fenster") || t.ends_with("Konsole") || t.split(|c: char| !c.is_alphanumeric()).all(|w| {
+            w.chars().all(|c| c.is_ascii_digit() || c == 's') || matches!(w, "CPU" | "RAM" | "GB" | "MB" | "KB" | "B" | "h" | "PID" | "UEFI" | "Ctrl" | "WINDOWS" | "LINUX" | "MACOS" | "Firmware" | "Boot" | "Name" | "NAME" | "Status" | "STATUS" | "STARTS" | "Starts" | "Start" | "systemd" | "SYSTEMD" | "launchd" | "Autostart" | "AUTOSTART" | "XDG" | "BIOS")
+                // The title of the last column, which a narrow table scrolls to.
+                || w == "PROGRAMM"
+                // Words German has too, and the types of systemd.
+                || matches!(w, "Edition" | "Version" | "Kernel" | "KERNEL" | "Hardware" | "HARDWARE" | "Desktop" | "Build" | "build" | "System" | "UNIT" | "Unit" | "TYPE" | "One" | "shot" | "D" | "Bus" | "Daemon" | "Agent" | "Job" | "x64" | "SERVICES" | "Alias")
+        })
+    };
+    // What the system says is no page: a sentence is before it.
+    let page = |t: &str| t != "made up" && own(t);
+    let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
+    let info = |rows: &[(&'static str, &[(&str, &str)])]| rows.iter().map(|(t, r)| (*t, r.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>())).collect::<Vec<_>>();
+    let windows = info(&[
+        (keys::OS, &[("Edition", "os.made"), ("Version", "25"), ("OS build", "26100.1"), ("Architecture", "x64"), ("Installed on", "2026-12-01"), ("Registered owner", "user.made"), ("Up time", "1:00"), ("Firmware", "Unknown"), ("Secure Boot", "On")]),
+        (keys::DEVICE, &[("Computer name", "pc.made"), ("Domain / workgroup", "group.made"), ("User", "user.made"), ("Time zone", "zone.made"), ("System root", r"C:\up.made")]),
+        ("Hardware", &[("Manufacturer", "maker.made"), ("Model", "model.made"), ("Motherboard", "board.made"), ("BIOS", "bios.made"), ("BIOS date", "2026-12-01")]),
+        (keys::CPU_MEM, &[("Processor", "cpu.made"), ("Identifier", "id.made"), ("Rated speed", "4.00 GHz.made"), ("Physical cores", "8"), ("Logical processors", "16"), ("Installed memory", "32 GB"), ("Memory speed", "6000.made")]),
+        (keys::GPUS, &[("gpu.made", "8.0 GB, driver 32.0")]),
+    ]);
+    let others = info(&[
+        (keys::OS, &[("Edition", "os.made"), ("Kernel", "6.8"), ("Firmware version", "1.0"), ("Secure Boot", "Unsupported")]),
+        (keys::DEVICE, &[("Computer name", "pc.made"), ("Desktop", "desk.made")]),
+        (keys::CPU_MEM, &[("Maximum speed", "5.0.made")]),
+        (keys::GPUS, &[("gpu.made", "driver 6.8"), ("chip.made", "10 GPU cores")]),
+    ]);
+    for (name, data) in [("Windows", Ok(windows)), ("others", Ok(others)), ("failed", Err("made up".to_string()))] {
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+            load(&mut run.app.pro.inv.sysinfo, &data);
+            run.app.pro.inv.sysinfo_read_at = Some((10, 11, 12));
+            plain(run, lang, size, events, &snap, &rows, |app, ui, fd| app.system_info_page(ui, fd))
+        };
+        let what = format!("system info, {name}");
+        let mut look = Look { what: &what, own: &page, table: false, wrong: &mut wrong, all: &mut all };
+        look.at_rest(run, &PAGE_SIZES, &mut frame);
+        look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+    }
+    for name in ["full", "empty"] {
+        run.app.pro.inv.history.apps.clear();
+        if name == "full" {
+            for i in 0..8u32 {
+                let of = |v: f64| tmop::metrics::reading::Total::of(Some(v));
+                let entry = HistoryEntry { name: format!("app{i}.made"), path: r"C:\made\up.made".into(), cpu_time: of(3e9 / f64::from(i + 1)), io_bytes: of(1e9), peak_memory: of(1e9), launches: 2, running: 1, last_seen: None };
+                run.app.pro.inv.history.apps.insert(entry.name.clone(), entry);
+            }
+        }
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| plain(run, lang, size, events, &snap, &rows, |app, ui, fd| app.app_history_page(ui, fd));
+        let what = format!("app history, {name}");
+        let mut look = Look { what: &what, own: &own, table: true, wrong: &mut wrong, all: &mut all };
+        look.at_rest(run, &PAGE_SIZES, &mut frame);
+        look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+    }
+    run.app.pro.inv.history.apps.clear();
+
+    let entry = |i: usize, location: &str, enabled, switch| StartupApp { name: format!("entry{i}.made"), command: "up.made --quiet".into(), location: location.into(), enabled, publisher: "maker.made".into(), switch };
+    let here: Vec<StartupApp> = ["Registry: current user", "Registry: all users", "Registry: all users (32-bit)", "Startup folder: current user", "Startup folder: all users"].iter().enumerate().map(|(i, l)| entry(i, l, i % 2 == 0, Switch::None)).collect();
+    let others: Vec<StartupApp> = ["Autostart: current user", "Autostart: all users", "systemd: current user", "Launch agent: current user", "Launch agent: all users", "Launch daemon: system"].iter().enumerate().map(|(i, l)| entry(i, l, false, if i == 1 { Switch::Desktop { path: "/up.made".into(), user: false } } else { Switch::None })).collect();
+    let is = |enabled| StartupNote::Switched { name: "entry0.made".into(), enabled };
+    let still = |enabled| StartupNote::Unchanged { name: "entry0.made".into(), enabled };
+    let gone = StartupNote::Gone { name: "entry0.made".into() };
+    for (name, data, selected, note) in [("here", Ok(here.clone()), None, Some(is(true))), ("selected", Ok(here), Some(0), Some(still(true))), ("others", Ok(others), Some(1), Some(is(false))), ("none", Ok(Vec::new()), None, Some(gone)), ("failed", Err("made up".to_string()), None, Some(still(false)))] {
+        run.app.pro.inv.startup_note = note;
+        run.app.pro.inv.startup_table.selected = selected.and_then(|i: usize| data.as_ref().ok().map(|l| format!("{}|{}", l[i].location, l[i].name)));
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+            load(&mut run.app.pro.inv.startup, &data);
+            plain(run, lang, size, events, &snap, &rows, |app, ui, fd| app.startup_page(ui, fd))
+        };
+        let what = format!("startup apps, {name}");
+        let mut look = Look { what: &what, own: &page, table: true, wrong: &mut wrong, all: &mut all };
+        look.at_rest(run, &PAGE_SIZES, &mut frame);
+        look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+    }
+    (run.app.pro.inv.startup_note, run.app.pro.inv.startup_table.selected) = (None, None);
+
+    let caps = run.app.caps.proc.session;
+    for (name, rows, sessions) in [("sessions", &rows[..], true), ("accounts", &rows[..], false), ("none", &[][..], true)] {
+        run.app.caps.proc.session = sessions;
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| plain(run, lang, size, events, &snap, rows, |app, ui, fd| app.users_page(ui, fd));
+        let what = format!("users, {name}");
+        let mut look = Look { what: &what, own: &own, table: true, wrong: &mut wrong, all: &mut all };
+        look.at_rest(run, &PAGE_SIZES, &mut frame);
+        look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+    }
+    run.app.caps.proc.session = caps;
+
+    let service = |i: usize, state: &'static str, start: &str, kind: &str, control| Service { name: format!("svc{i}.made"), display: format!("Service{i}.made"), state, running: state == "Running", start: start.into(), kind: kind.into(), pid: if state == "Running" { 900_001 } else { 0 }, path: r"C:\made\up.made".into(), control, ..Default::default() };
+    let scm = |accepted| Control::Scm { accepted };
+    let here = vec![
+        service(0, "Running", "Automatic", "Own process", scm(control::ACCEPT_STOP)),
+        service(1, "Running", "Automatic", "Shared process", scm(0)),
+        service(2, "Stopped", "Manual", "Own process", scm(0)),
+        service(3, "Stopped", "Disabled", "Other", scm(0)),
+        service(4, "Stopping", "Automatic", "Own process", scm(0)),
+    ];
+    let unit = |user| Control::Systemd { unit: "up.made".into(), user, can_start: true, can_stop: true };
+    let units = vec![
+        Service { description: "Unit file: /up.made. Documentation: man.made.".into(), ..service(0, "Exited", "Enabled", "One-shot", unit(false)) },
+        service(1, "Failed", "Static", "D-Bus", unit(true)),
+        service(2, "Reloading", "Masked", "One-shot", unit(false)),
+        service(3, "Not loaded", "On demand", "Daemon", Control::Fixed("No job file: TMOP does not know which launchd domain it is in")),
+        service(4, "Loaded", "At load", "Agent", Control::Launchd { label: "up.made".into(), daemon: false, keep_alive: true }),
+        service(5, "Maintenance", "Transient", "Job", Control::None),
+        service(6, "Continuing", "Manual", "Alias", scm(0)),
+        service(7, "Unknown", "Manual", "Own process", scm(0)),
+    ];
+    let note = |list: &[Service], note: Option<&str>| Some(ServiceNote::of(list[0].clone(), Action::Stop, Done { note: note.map(String::from) }, list));
+    let states = [
+        ("here", Ok(here.clone()), None, note(&here, None), None, None),
+        ("running", Ok(here.clone()), Some(0), note(&here, Some("made up")), None, None),
+        ("stopped", Ok(here.clone()), Some(3), None, Some((here[0].clone(), Action::Restart)), Some(900_001)),
+        ("units", Ok(units.clone()), Some(0), note(&units, None), None, None),
+        ("none", Ok(Vec::new()), None, None, None, None),
+        ("failed", Err("made up".to_string()), None, None, None, None),
+    ];
+    for (name, data, selected, note, acting, pid) in states {
+        let inv = &mut run.app.pro.inv;
+        (inv.svc_note, inv.svc_acting, inv.services_pid) = (note, acting, pid);
+        inv.services_table.selected = selected.and_then(|i: usize| data.as_ref().ok().map(|l| l[i].key()));
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+            load(&mut run.app.pro.inv.services, &data);
+            plain(run, lang, size, events, &snap, &rows, |app, ui, fd| app.services_page(ui, fd))
+        };
+        let what = format!("services, {name}");
+        let mut look = Look { what: &what, own: &page, table: true, wrong: &mut wrong, all: &mut all };
+        look.at_rest(run, &PAGE_SIZES, &mut frame);
+        look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+    }
+    let inv = &mut run.app.pro.inv;
+    (inv.svc_note, inv.svc_acting, inv.services_pid, inv.services_table.selected) = (None, None, None, None);
+
+    // The questions before a service stops and what is said when something failed. Nothing is pressed.
+    let mut dialogs = BTreeSet::new();
+    let asks: [(&str, Action, Answer<Vec<String>>); 5] = [("stop", Action::Stop, Some(Ok(Vec::new()))), ("stop with one", Action::Stop, Some(Ok(vec!["one.made".into()]))), ("restart with two", Action::Restart, Some(Ok(vec!["one.made".into(), "two.made".into()]))), ("reading", Action::Stop, None), ("unknown", Action::Restart, Some(Err("made up".into())))];
+    let failures = Action::ALL.map(Some).into_iter().chain([None]);
+    let mut ask: Openers = Vec::new();
+    for (name, action, dependents) in asks {
+        let svc = here[0].clone();
+        ask.push((name.into(), Box::new(move |run| {
+            let mut c = ServiceConfirm { svc: svc.clone(), action, dependents: Default::default() };
+            if let Some(d) = &dependents {
+                load(&mut c.dependents, d);
+            }
+            run.app.pro.inv.svc_confirm = Some(c);
+        })));
+    }
+    for action in failures {
+        let svc = here[0].clone();
+        ask.push((format!("failed {action:?}"), Box::new(move |run| run.app.pro.inv.svc_error = Some((action.map(|a| (svc.clone(), a)), "made up".into())))));
+    }
+    for enabled in [Some(true), Some(false), None] {
+        let one = enabled.map(|e| entry(0, "Registry: current user", e, Switch::None));
+        ask.push((format!("entry {enabled:?}"), Box::new(move |run| run.app.pro.inv.startup_error = Some((one.clone(), "made up".into())))));
+    }
+    run.app.page = Page::Settings;
+    for (name, open) in ask {
+        for size in [(900.0, 600.0), (1366.0, 768.0)] {
+            let frame = |run: &mut Run, language: &str, system: Lang| -> Vec<Drawn> {
+                (run.app.settings.appearance.language, run.app.system_lang) = (language.into(), system);
+                let behind: BTreeSet<String> = run.settled(size).into_iter().map(|d| d.text).collect();
+                open(run);
+                let drawn: Vec<Drawn> = run.settled(size).into_iter().filter(|d| !behind.contains(&d.text)).collect();
+                let inv = &mut run.app.pro.inv;
+                (inv.svc_confirm, inv.svc_error, inv.startup_error) = (None, None, None);
+                run.settled(size);
+                assert!(!drawn.is_empty(), "{name} did not open");
+                drawn
+            };
+            let (en, de, marked) = (frame(run, "en", Lang::En), frame(run, "de", Lang::En), frame(run, "system", Lang::Marked));
+            assert_eq!(en.len(), de.len(), "{name}: {en:?} {de:?}");
+            wrong.extend(left_english(&de, &en).into_iter().filter(|t| t != "made up").map(|t| format!("{name} at {size:?}: still English: {t:?}")));
+            wrong.extend(collisions(&de, size).into_iter().map(|t| format!("{name} at {size:?}: {t}")));
+            wrong.extend(unmarked(&marked).into_iter().filter(|t| !own(&outside(t))).map(|t| format!("{name} at {size:?}: not from the table: {t:?}")));
+            assert!(de.iter().all(|d| !d.text.contains('*')), "{name}: {de:?}");
+            dialogs.extend(de.into_iter().map(|d| d.text));
+        }
+    }
+    (run.app.settings.appearance.language, run.app.system_lang) = ("de".into(), Lang::En);
+    for want in ["Dienst beenden", "Dienst neu starten", "entry0.made konnte nicht deaktiviert werden", "Der Eintrag konnte nicht umgeschaltet werden", "svc0.made konnte nicht beendet werden"] {
+        assert!(dialogs.contains(want), "{want:?} was never drawn: {dialogs:#?}");
+    }
+    assert!(dialogs.iter().any(|t| t.starts_with("svc0.made wird beendet. Programme, die den Dienst verwenden")), "{dialogs:#?}");
+    finished(wrong, all, &["Systeminformationen", "Bericht kopieren", "Sicherer Start", "Nicht unterst\u{fc}tzt", "8.0 GB, Treiber 32.0", "App-Verlauf", "ANTEIL AN DER CPU-ZEIT", "Wird erfasst \u{2026}", "Aktiviert", "Registrierung: Benutzer", "Autostart: alle", "Aktiv \u{b7} Konsole", "Dienste \u{b7} kein Fenster", "SITZUNG 1 \u{b7} USER.MADE \u{b7} AKTIVSTE APPS", "WAS MACHT DIESER DIENST?", "Abgeschlossen", "Bei Bedarf", "Das Lesen ist fehlgeschlagen: made up"]);
+}
+
+/// The Drivers page, with the drivers of Windows and the modules and extensions of the others.
+fn the_drivers_page(run: &mut Run) {
+    use tmop::pro::drivers::Service;
+    let snap = full_snapshot();
+    let driver = |i: usize, state: &'static str, start: &str, kind: &str| Service { name: format!("drv{i}.made"), display: format!("Driver{i}.made"), state, running: matches!(state, "Running" | "Loaded"), start: start.into(), kind: kind.into(), path: r"C:\made\up.made".into(), company: "maker.made".into(), version: "1.0".into(), third_party: i == 0, ..Default::default() };
+    let here = vec![driver(0, "Running", "Boot", "Kernel"), driver(1, "Running", "System", "File system"), driver(2, "Stopped", "Disabled", "Kernel"), driver(3, "Stopped", "Manual", "Other")];
+    let others = vec![driver(0, "Loaded", "In use", "Out of tree"), driver(1, "Loaded", "Unused", "In tree"), driver(2, "Loading", "In use", "Proprietary"), driver(3, "Unloading", "Unused", "Staging"), driver(4, "Loaded", "In use", "Extension"), driver(5, "Loaded", "Unused", "Built in")];
+    let own = |t: &str| t.contains(".made") || t.contains("made up") || t.split(|c: char| !c.is_alphabetic()).all(|w| matches!(w, "" | "B" | "Name" | "NAME" | "Status" | "STATUS" | "Kernel" | "Boot" | "System" | "Version" | "VERSION" | "TYPE" | "Staging" | "BUNDLE" | "Bundle"));
+    // What the system says is no page: a sentence is before it.
+    let page = |t: &str| t != "made up" && own(t);
+    let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
+    for (name, data, selected) in [("here", Ok(here.clone()), None), ("selected", Ok(here), Some(1)), ("others", Ok(others), Some(0)), ("none", Ok(Vec::new()), None), ("failed", Err("made up".to_string()), None)] {
+        run.app.pro.drivers_table.selected = selected.and_then(|i: usize| data.as_ref().ok().map(|l: &Vec<Service>| l[i].key()));
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+            load(&mut run.app.pro.drivers, &data);
+            plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.drivers_page(ui, fd))
+        };
+        let what = format!("drivers, {name}");
+        let mut look = Look { what: &what, own: &page, table: true, wrong: &mut wrong, all: &mut all };
+        look.at_rest(run, &PAGE_SIZES, &mut frame);
+        look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+    }
+    run.app.pro.drivers_table.selected = None;
+    finished(wrong, all, &["DRITTANBIETER", "Deaktiviert", "Dateisystem", "In Verwendung", "Im Kernelbaum", "Pfad kopieren", "Das Lesen ist fehlgeschlagen: made up"]);
+}
+
 #[test]
 fn the_pages_speak_german() {
     let _home = private_env();
@@ -1473,5 +1705,7 @@ fn the_pages_speak_german() {
     the_findings_page(&mut run);
     the_apps_page(&mut run);
     the_benchmarks_page(&mut run);
+    the_inventory_pages(&mut run);
+    the_drivers_page(&mut run);
     nothing_opened(&mut run);
 }

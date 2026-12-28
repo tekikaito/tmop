@@ -26,6 +26,7 @@ pub mod hardware;
 pub mod health;
 pub mod icons;
 pub mod inventory_pages;
+pub mod inventory_words;
 pub mod kit;
 pub mod performance;
 pub mod placement;

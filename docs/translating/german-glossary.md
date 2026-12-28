@@ -349,3 +349,23 @@ Rules for the texts:
 | Bandwidth / latency | Bandbreite / Latenz |  |
 | Unbuffered / buffered | Ungepuffert / gepuffert |  |
 | Best (result) | Bestwert |  |
+| service (of the system) | Dienst | a systemd unit is „Unit“ |
+| Service Control Manager | Dienststeuerungs-Manager |  |
+| Start / Stop / Restart (a service) | Starten / Beenden / Neu starten |  |
+| Running / Stopped / Paused (state of a service) | Wird ausgeführt / Beendet / Angehalten |  |
+| Automatic / Manual / Disabled (start type) | Automatisch / Manuell / Deaktiviert | „Boot“ and „System“ stay |
+| Startup apps / startup entry | Autostart / Autostarteintrag |  |
+| Sign-in | Anmeldung |  |
+| Registry | Registrierung |  |
+| driver / kernel module / kernel extension | Treiber / Kernelmodul / Kernel-Erweiterung |  |
+| Third party | Drittanbieter |  |
+| Own process / Shared process (of a service) | Eigenständig / Gemeinsam |  |
+| Company | Firma |  |
+| Secure Boot | Sicherer Start |  |
+| Display adapters | Grafikkarten |  |
+| Registered owner | Registriert für |  |
+| Domain / workgroup | Domäne / Gruppe |  |
+| I/O | E/A |  |
+| Up time / last boot | Betriebszeit / Systemstart |  |
+| Busiest | Am aktivsten |  |
+| top apps | aktivste Apps |  |

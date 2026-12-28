@@ -10,8 +10,6 @@ mod linux;
 mod macos;
 pub(crate) mod windecode;
 
-use crate::platform::{Os, OS};
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// Kernel and file-system drivers (kernel modules on Linux, kernel extensions on macOS).
@@ -72,62 +70,6 @@ impl Service {
         } else {
             self.name.clone()
         }
-    }
-
-    /// The name as notes and dialogs say it: `dbus`, or `dbus (user)` for a user unit.
-    pub fn label(&self) -> String {
-        if self.is_user_unit() {
-            format!("{} (user)", self.name)
-        } else {
-            self.name.clone()
-        }
-    }
-}
-
-/// What the Drivers page lists here, as its title.
-pub const DRIVERS_TITLE: &str = match OS {
-    Os::Linux => "Kernel modules",
-    Os::MacOs => "Kernel extensions",
-    _ => "Drivers",
-};
-
-/// The Drivers page's name under its rail icon.
-pub const DRIVERS_RAIL: &str = match OS {
-    Os::Linux => "Modules",
-    Os::MacOs => "Kexts",
-    _ => "Drivers",
-};
-
-/// The plural of what a list holds: "drivers", "modules", "extensions", "services".
-pub const fn noun(kind: Kind) -> &'static str {
-    match (kind, OS) {
-        (Kind::Services, _) => "services",
-        (Kind::Drivers, Os::Linux) => "modules",
-        (Kind::Drivers, Os::MacOs) => "extensions",
-        (Kind::Drivers, _) => "drivers",
-    }
-}
-
-/// Where a list comes from, for the page subtitle.
-pub const fn source(kind: Kind) -> &'static str {
-    match (kind, OS) {
-        (Kind::Drivers, Os::Linux) => "loaded kernel modules from /proc/modules",
-        (Kind::Drivers, Os::MacOs) => "loaded kernel extensions from kmutil",
-        (Kind::Drivers, _) => "kernel drivers from the Service Control Manager",
-        (Kind::Services, Os::Linux) => "systemd",
-        (Kind::Services, Os::MacOs) => "launchd",
-        (Kind::Services, _) => "Service Control Manager",
-    }
-}
-
-/// What the page says while the list loads.
-pub const fn reading(kind: Kind) -> &'static str {
-    match (kind, OS) {
-        (Kind::Drivers, Os::Linux) => "Reading /proc/modules\u{2026}",
-        (Kind::Drivers, Os::MacOs) => "Asking kmutil\u{2026}",
-        (Kind::Services, Os::Linux) => "Asking systemd\u{2026}",
-        (Kind::Services, Os::MacOs) => "Asking launchd\u{2026}",
-        _ => "Reading the Service Control Manager\u{2026}",
     }
 }
 
@@ -464,11 +406,11 @@ mod tests {
         let unit = |user| Service { name: "dbus".into(), control: control::Control::Systemd { unit: "dbus.service".into(), user, can_start: true, can_stop: true }, ..Default::default() };
         let (system, user) = (unit(false), unit(true));
         assert_ne!(system.key(), user.key());
-        assert_eq!((system.key(), system.label(), system.scope()), ("dbus".to_string(), "dbus".to_string(), "System"));
-        assert_eq!((user.key(), user.label(), user.scope()), ("user/dbus".to_string(), "dbus (user)".to_string(), "User"));
+        assert_eq!((system.key(), system.scope()), ("dbus".to_string(), "System"));
+        assert_eq!((user.key(), user.scope()), ("user/dbus".to_string(), "User"));
         assert!(user.is_user_unit() && !system.is_user_unit());
         let win = Service { name: "Spooler".into(), control: control::Control::Scm { accepted: 1 }, ..Default::default() };
-        assert_eq!((win.key(), win.label(), win.scope()), ("Spooler".to_string(), "Spooler".to_string(), ""));
+        assert_eq!((win.key(), win.scope()), ("Spooler".to_string(), ""));
         let job = Service { name: "com.example.agent".into(), control: control::Control::Launchd { label: "com.example.agent".into(), daemon: false, keep_alive: false }, ..Default::default() };
         assert_eq!((job.key(), job.scope()), ("com.example.agent".to_string(), ""));
     }
@@ -482,17 +424,6 @@ mod tests {
             assert!(is_disabled(s) && !starts_at_boot(s), "{s}");
         }
         assert!(!starts_at_boot("Manual") && !starts_at_boot("Static") && !starts_at_boot("On demand") && !starts_at_boot("In use"));
-    }
-
-    #[test]
-    fn words_match_the_target() {
-        if cfg!(windows) {
-            assert_eq!((DRIVERS_TITLE, DRIVERS_RAIL, noun(Kind::Drivers), source(Kind::Services)), ("Drivers", "Drivers", "drivers", "Service Control Manager"));
-            assert_eq!(reading(Kind::Drivers), reading(Kind::Services));
-        } else if cfg!(target_os = "linux") {
-            assert_eq!((DRIVERS_TITLE, noun(Kind::Drivers), source(Kind::Services)), ("Kernel modules", "modules", "systemd"));
-        }
-        assert_eq!(noun(Kind::Services), "services");
     }
 
     #[cfg(windows)]

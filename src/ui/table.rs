@@ -100,7 +100,7 @@ impl Spark {
 pub struct Cell {
     pub text: String,
     /// What a CSV file has in place of a translated `text`: the English word (rule 226).
-    pub csv: Option<&'static str>,
+    pub csv: Option<std::borrow::Cow<'static, str>>,
     pub color: Option<Color32>,
     /// 0..1 heat-map intensity behind the cell (an accent wash).
     pub heat: f32,
@@ -125,8 +125,8 @@ impl Cell {
     pub fn new(text: impl Into<String>) -> Self {
         Self { text: text.into(), ..Default::default() }
     }
-    pub fn csv(mut self, english: &'static str) -> Self {
-        self.csv = Some(english);
+    pub fn csv(mut self, english: impl Into<std::borrow::Cow<'static, str>>) -> Self {
+        self.csv = Some(english.into());
         self
     }
     pub fn color(mut self, c: Color32) -> Self {

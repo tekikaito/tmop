@@ -1,9 +1,9 @@
 //! Inventory pages: System Info, App history, Startup apps, Users and
 //! Services.
 
-use crate::i18n::NOT_YET;
+use super::inventory_words::{self as words, ServiceNote, StartupNote};
+use crate::i18n::{label, Lang};
 use crate::tr;
-use crate::i18n::Piece;
 use super::drivers_page::{driver_like_page, InfoCache};
 use super::hardware::{self, Hardware};
 use super::kit::{self, category_color, empty_state, section_card, StatTile, STAT_GAP, STAT_TILE_H};
@@ -12,6 +12,7 @@ use super::table::{self, cmp_str, Cell, Col, TableState};
 use super::theme;
 use super::widgets::{self, Button, Icon};
 use super::{App, FrameData, Page};
+use crate::platform::OS;
 use crate::metrics::reading::{Total, NONE_TEXT};
 use crate::metrics::{History, SampleStamps, Series};
 use crate::pro::drivers::control::{self, Action, Done, Offer};
@@ -48,9 +49,9 @@ pub struct InventoryState {
     /// The service acted on last, until the list read after the action arrives.
     pub svc_verify: Option<(Service, Action, Done)>,
     /// What the list read after the last action says about the service (page subtitle).
-    pub svc_note: Option<String>,
-    /// A failed action: (dialog title, the system's message).
-    pub svc_error: Option<(Vec<Piece>, String)>,
+    pub svc_note: Option<ServiceNote>,
+    /// A failed action: (what was done to which service, the system's message).
+    pub svc_error: Option<(Option<(Service, Action)>, String)>,
     /// A Stop or Restart waiting for confirmation.
     pub svc_confirm: Option<ServiceConfirm>,
     pub startup: Loader<Vec<StartupApp>>,
@@ -61,9 +62,9 @@ pub struct InventoryState {
     /// The entry changed last, until the list read after the change arrives.
     pub startup_verify: Option<StartupApp>,
     /// What the list read after the last change says about the entry (page subtitle).
-    pub startup_note: Option<String>,
-    /// A failed change: (dialog title, the system's message).
-    pub startup_error: Option<(Vec<Piece>, String)>,
+    pub startup_note: Option<StartupNote>,
+    /// A failed change: (the entry as it was before, the system's message).
+    pub startup_error: Option<(Option<StartupApp>, String)>,
     pub users_table: TableState,
     pub history: AppHistory,
     pub history_table: TableState,
@@ -233,27 +234,11 @@ fn startup_key(a: &StartupApp) -> String {
 }
 
 /// The Enable / Disable action for the selected entry: its label and why it is greyed out.
-fn switch_action(app: Option<&StartupApp>, privileged: bool, busy: bool) -> (&'static str, Option<&'static str>) {
-    let Some(app) = app else { return ("Enable / Disable", Some("Select an entry first")) };
-    let label = if app.enabled { "Disable" } else { "Enable" };
-    let why = crate::pro::inventory::toggle::unavailable(app, privileged).or(busy.then_some("Reading the startup entries\u{2026}"));
+fn switch_action(lang: Lang, app: Option<&StartupApp>, privileged: bool, busy: bool) -> (&'static str, Option<&'static str>) {
+    let Some(app) = app else { return (tr!(lang, startup_switch), Some(tr!(lang, startup_select))) };
+    let label = if app.enabled { tr!(lang, startup_disable) } else { tr!(lang, startup_enable) };
+    let why = crate::pro::inventory::toggle::unavailable(app, privileged).map(|why| words::reason(lang, why)).or(busy.then_some(tr!(lang, startup_rereading)));
     (label, why)
-}
-
-/// What the list read after a change says about the changed entry.
-fn verify_note(before: &StartupApp, list: &[StartupApp]) -> String {
-    let want = !before.enabled;
-    let word = |on: bool| if on { "enabled" } else { "disabled" };
-    // On Linux turning off an all-users entry makes it a user entry: found by name then.
-    let now = list.iter().find(|a| a.switch == before.switch).or_else(|| list.iter().find(|a| a.name == before.name));
-    match now {
-        Some(a) if a.enabled == want => {
-            let when = if crate::platform::OS == crate::platform::Os::MacOs { "from the next login" } else { "from the next sign-in" };
-            format!("{} {}, {when}", before.name, word(want))
-        }
-        Some(a) => format!("{} still reads as {}", before.name, word(a.enabled)),
-        None => format!("{} is no longer listed", before.name),
-    }
 }
 
 /// Takes in a finished Enable / Disable (re-reading the list after a success, the error dialog
@@ -261,10 +246,9 @@ fn verify_note(before: &StartupApp, list: &[StartupApp]) -> String {
 fn poll_startup(inv: &mut InventoryState) {
     if inv.startup_switch.poll() {
         let before = inv.startup_switching.take();
-        match (inv.startup_switch.error(), before) {
-            (Some(e), Some(b)) => inv.startup_error = Some((vec![Piece::words(if b.enabled { "Could not disable " } else { "Could not enable " }), Piece::strong(b.name)], e.to_string())),
-            (Some(e), None) => inv.startup_error = Some((vec![Piece::words("Could not switch the entry")], e.to_string())),
-            (None, before) => {
+        match inv.startup_switch.error() {
+            Some(e) => inv.startup_error = Some((before, e.to_string())),
+            None => {
                 inv.startup_verify = before;
                 inv.startup.start(crate::pro::inventory::startup_apps);
             }
@@ -272,7 +256,7 @@ fn poll_startup(inv: &mut InventoryState) {
     }
     if inv.startup.poll() {
         if let (Some(before), Some(list)) = (inv.startup_verify.take(), inv.startup.ok()) {
-            inv.startup_note = Some(verify_note(&before, list));
+            inv.startup_note = Some(StartupNote::of(&before, list));
         }
     }
 }
@@ -297,8 +281,7 @@ fn poll_services(inv: &mut InventoryState) {
     if inv.svc_action.poll() {
         let acting = inv.svc_acting.take();
         match (inv.svc_action.error(), acting) {
-            (Some(e), Some((s, a))) => inv.svc_error = Some((vec![Piece::words(format!("Could not {} ", a.verb())), Piece::strong(s.label())], e.to_string())),
-            (Some(e), None) => inv.svc_error = Some((vec![Piece::words("The service action failed")], e.to_string())),
+            (Some(e), acting) => inv.svc_error = Some((acting, e.to_string())),
             (None, Some((s, a))) => {
                 inv.svc_verify = Some((s, a, inv.svc_action.ok().cloned().unwrap_or_default()));
                 inv.services.start(crate::pro::inventory::services);
@@ -308,7 +291,7 @@ fn poll_services(inv: &mut InventoryState) {
     }
     if inv.services.poll() {
         if let (Some((before, action, done)), Some(list)) = (inv.svc_verify.take(), inv.services.ok()) {
-            inv.svc_note = Some(control::after_note(&before, action, &done, list));
+            inv.svc_note = Some(ServiceNote::of(before, action, done, list));
         }
     }
     if let Some(c) = inv.svc_confirm.as_mut() {
@@ -333,23 +316,22 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 /// "Thu 09:41": the weekday and time the machine booted, from the local time now (year, month,
 /// day, hour, minute, second) and the up time.
-fn boot_label(now: (u16, u16, u16, u16, u16, u16), uptime: Duration) -> String {
+fn boot_label(lang: Lang, now: (u16, u16, u16, u16, u16, u16), uptime: Duration) -> String {
     let (y, mo, d, h, mi, s) = now;
     let secs = days_from_civil(y as i64, mo as i64, d as i64) * 86_400 + h as i64 * 3600 + mi as i64 * 60 + s as i64 - uptime.as_secs() as i64;
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // 1970-01-01 was a Thursday.
-    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    format!("{} {:02}:{:02}", DAYS[(days + 4).rem_euclid(7) as usize], rem / 3600, rem % 3600 / 60)
+    format!("{} {:02}:{:02}", words::weekday(lang, (days + 4).rem_euclid(7) as usize), rem / 3600, rem % 3600 / 60)
 }
 
 /// All sections as text: "Section", then "  key: value" per line, a blank line between sections.
-fn report_text(sections: &Sections) -> String {
+fn report_text(lang: Lang, sections: &Sections) -> String {
     sections
         .iter()
         .map(|(title, items)| {
-            let mut s = format!("{title}\n");
+            let mut s = format!("{}\n", words::section(lang, title));
             for (k, v) in items {
-                s.push_str(&format!("  {k}: {v}\n"));
+                s.push_str(&format!("  {}: {}\n", words::info_label(lang, title, k), words::info_value(lang, title, k, v)));
             }
             s
         })
@@ -392,6 +374,7 @@ fn masonry(heights: &[f32], cols: usize) -> (Vec<(usize, f32)>, f32) {
 impl App {
     pub fn system_info_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
         let pal = fd.pal;
+        let lang = fd.lang;
         let inv = &mut self.pro.inv;
         if inv.sysinfo.poll() && inv.sysinfo.ok().is_some() {
             let (_, _, _, h, m, s) = crate::platform::local_time();
@@ -402,14 +385,14 @@ impl App {
             sections.as_ref().and_then(|s| s.iter().find(|x| x.0 == sec)).and_then(|x| x.1.iter().find(|r| r.0 == k)).map(|r| r.1.clone()).unwrap_or_default()
         };
         let computer = Some(get(keys::DEVICE, keys::COMPUTER)).filter(|c| !c.is_empty()).or_else(crate::platform::hostname).unwrap_or_default();
-        let read = inv.sysinfo_read_at.map(|(h, m, s)| format!("read {h:02}:{m:02}:{s:02}")).unwrap_or_default();
-        let body = self.page_title(ui, &pal, "System Info", &subtitle(&[computer.clone(), read, Page::SystemInfo.shortcut().into()]));
+        let read = inv.sysinfo_read_at.map(|(h, m, s)| tr!(lang, info_read_at, time = format!("{h:02}:{m:02}:{s:02}"))).unwrap_or_default();
+        let body = self.page_title(ui, &pal, Page::SystemInfo.title(lang), &subtitle(&[computer.clone(), read, Page::SystemInfo.shortcut().into()]));
         let mut refresh = false;
         let mut copy = false;
-        let (tools, area) = page_layout(body, 230.0);
+        let (tools, area) = page_layout(body, words::toolbar_width(ui.painter(), words::INFO_FRAME, &[tr!(lang, refresh), tr!(lang, info_copy_report)]));
         toolbar(ui, tools, |ui| {
-            refresh = widgets::button(ui, "Refresh", &pal, Some(Icon::Refresh)).clicked();
-            copy = Button::ghost("Copy report").show(ui, &pal).clicked();
+            refresh = widgets::button(ui, tr!(lang, refresh), &pal, Some(Icon::Refresh)).clicked();
+            copy = Button::ghost(tr!(lang, info_copy_report)).show(ui, &pal).clicked();
         });
         let inv = &mut self.pro.inv;
         if refresh || (inv.sysinfo.get().is_none() && !inv.sysinfo.is_loading()) {
@@ -417,11 +400,11 @@ impl App {
         }
         let p = ui.painter().clone();
         let Some(sections) = sections.as_ref() else {
-            empty_state(&p, area, &pal, inv.sysinfo.error().unwrap_or("Reading system information\u{2026}"));
+            empty_state(&p, area, &pal, &inv.sysinfo.error().map_or(tr!(lang, info_reading).to_string(), |e| tr!(lang, read_failed, error = e)));
             return;
         };
         if copy {
-            ui.ctx().copy_text(report_text(sections));
+            ui.ctx().copy_text(report_text(lang, sections));
         }
         let s = fd.snap;
         let st = theme::status(&pal);
@@ -430,7 +413,6 @@ impl App {
         // "Windows" over "11 Pro 24H2", "macOS" over "Sequoia 15.1", "Linux" over "Ubuntu 24.04.5 LTS".
         let os = crate::platform::os_name();
         let os_full = subtitle_free(&[edition.strip_prefix(&format!("{os} ")).unwrap_or(&edition).to_string(), version.clone()]);
-        let build_word = if crate::platform::OS == crate::platform::Os::Linux { "kernel" } else { "build" };
         // The tile is as wide as the grid makes it; the OS name is cut by dropping parts, not letters.
         let tile_cols = (((area.width() + STAT_GAP) / (190.0 + STAT_GAP)).floor() as usize).clamp(1, 4);
         let tile_w = (area.width() - STAT_GAP * (tile_cols - 1) as f32) / tile_cols as f32;
@@ -443,11 +425,11 @@ impl App {
             .unwrap_or_default();
         let installed = get(keys::CPU_MEM, keys::INSTALLED_MEM);
         let tiles = [
-            StatTile::new(os, os_value, subtitle_free(&[os_moved, format!("{build_word} {}", get(keys::OS, keys::BUILD))])),
+            StatTile::new(os, os_value, subtitle_free(&[os_moved, if OS == crate::platform::Os::Linux { tr!(lang, info_kernel, release = get(keys::OS, keys::BUILD)) } else { tr!(lang, info_os_build, number = get(keys::OS, keys::BUILD)) }])),
             // The placeholder before the first sample has no counts: "—", never "0 threads" (#243, rule 51).
-            StatTile::new("Processor", if s.cpu.logical_count > 0 { threads_text(s.cpu.logical_count) } else { NONE_TEXT.to_string() }, if s.cpu.name.is_empty() { get(keys::CPU_MEM, keys::PROCESSOR) } else { s.cpu.name.clone() }).bar(fd.smooth.cpu_share().bar() / 100.0, pal.accent),
-            StatTile::new("Memory", s.memory.total_bytes().text(|b| format_bytes(b as f64)), if installed.is_empty() { String::new() } else { format!("{installed} installed") }).bar(fd.smooth.memory_share().bar() / 100.0, theme::darken_for(&pal, theme::INDIGO)),
-            StatTile::new("Up time", s.uptime.map_or_else(|| NONE_TEXT.to_string(), super::fmt_hms), subtitle(&[computer, s.uptime.map(|u| format!("last boot {}", boot_label(crate::platform::local_time(), u))).unwrap_or_default()])),
+            StatTile::new(tr!(lang, info_processor), if s.cpu.logical_count > 0 { tr!(lang, threads_count, n = s.cpu.logical_count as u64) } else { NONE_TEXT.to_string() }, if s.cpu.name.is_empty() { get(keys::CPU_MEM, keys::PROCESSOR) } else { s.cpu.name.clone() }).bar(fd.smooth.cpu_share().bar() / 100.0, pal.accent),
+            StatTile::new(tr!(lang, device_memory), s.memory.total_bytes().text(|b| format_bytes(b as f64)), if installed.is_empty() { String::new() } else { tr!(lang, memory_installed, size = installed) }).bar(fd.smooth.memory_share().bar() / 100.0, theme::darken_for(&pal, theme::INDIGO)),
+            StatTile::new(tr!(lang, up_time), s.uptime.map_or_else(|| NONE_TEXT.to_string(), super::fmt_hms), subtitle(&[computer, s.uptime.map(|u| tr!(lang, last_boot, time = boot_label(lang, crate::platform::local_time(), u))).unwrap_or_default()])),
         ];
 
         // Cards flow into as many columns as fit, each below the shortest so far.
@@ -469,17 +451,18 @@ impl App {
                 let top = rect.top() + used + BLOCK_GAP;
                 for (((title, items), (c, y)), h) in sections.iter().zip(&at).zip(&heights) {
                     let r = Rect::from_min_size(pos2(rect.left() + *c as f32 * (card_w + CARD_GAP), top + y), vec2(card_w, *h));
-                    let content = section_card(&p, r, &pal, title, "");
+                    let content = section_card(&p, r, &pal, words::section(lang, title), "");
                     let rows: Vec<(String, String, bool, Option<Color32>)> = items
                         .iter()
                         .map(|(k, v)| {
                             let good = v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("enabled");
-                            (k.clone(), v.clone(), is_mono(title, k), good.then_some(st.ok))
+                            (words::info_label(lang, title, k).to_string(), words::info_value(lang, title, k, v), is_mono(title, k), good.then_some(st.ok))
                         })
                         .collect();
                     // The label column is as wide as the card's longest label needs ("Domain /
                     // workgroup"), within bounds: adapter names are labels too.
-                    let label_w = kit::kv_label_width(&p, rows.iter().map(|row| row.0.as_str()), KV_LABEL_W, content.width() * 0.45);
+                    let most = if *title == keys::GPUS { 0.45 } else { 0.52 };
+                    let label_w = kit::kv_label_width(&p, rows.iter().map(|row| row.0.as_str()), KV_LABEL_W, content.width() * most);
                     if *title == keys::DEVICE {
                         hardware::draw(&p, Rect::from_min_size(pos2(r.right() - 22.0 - 96.0, r.top() + 14.0), vec2(96.0, 64.0)), Hardware::Mainboard, pal.text_rail());
                         // The first rows sit beside the drawing.
@@ -496,12 +479,13 @@ impl App {
 
     pub fn app_history_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
         let pal = fd.pal;
-        let body = self.page_title(ui, &pal, "App history", &subtitle(&["resource use since TMOP started".into(), Page::AppHistory.shortcut().into()]));
+        let lang = fd.lang;
+        let body = self.page_title(ui, &pal, Page::AppHistory.title(lang), &subtitle(&[tr!(lang, history_about).into(), Page::AppHistory.shortcut().into()]));
         let mut reset = false;
-        let (tools, area) = page_layout(body, 290.0);
+        let (tools, area) = page_layout(body, words::toolbar_width(ui.painter(), words::HISTORY_FRAME, &[tr!(lang, reset)]));
         toolbar(ui, tools, |ui| {
-            reset = Button::new("Reset").show(ui, &pal).clicked();
-            widgets::search_box(ui, &mut self.pro.inv.history_table.filter, "Filter by name", 200.0, &pal);
+            reset = Button::new(tr!(lang, reset)).show(ui, &pal).clicked();
+            widgets::search_box(ui, &mut self.pro.inv.history_table.filter, tr!(lang, history_filter), 200.0, &pal);
         });
         if reset {
             self.pro.inv.history.reset();
@@ -515,11 +499,11 @@ impl App {
         let time_text = |t: Total| t.text(|v| format_cpu_time(v as u64));
         let top = list.iter().filter(|e| e.cpu_time.value().is_some()).max_by(|a, b| a.cpu_time.key().total_cmp(&b.cpu_time.key()));
         let tiles = [
-            StatTile::new("Observed", super::fmt_hms(since), "since TMOP started"),
-            StatTile::new("CPU time", time_text(total_cpu), applications_text(list.len())),
-            StatTile::new("Busiest", top.map(|t| t.name.clone()).unwrap_or_default(), top.map(|t| format!("{} CPU", time_text(t.cpu_time))).unwrap_or_default())
+            StatTile::new(tr!(lang, history_observed), super::fmt_hms(since), tr!(lang, history_since)),
+            StatTile::new(tr!(lang, col_cpu_time), time_text(total_cpu), tr!(lang, history_applications, n = list.len() as u64)),
+            StatTile::new(tr!(lang, busiest), top.map(|t| t.name.clone()).unwrap_or_default(), top.map(|t| format!("{} CPU", time_text(t.cpu_time))).unwrap_or_default())
                 .bar(top.map(|t| t.cpu_time.bar() / total_cpu.bar().max(1.0)).unwrap_or(0.0), theme::status(&pal).danger),
-            StatTile::new("I/O", total_io.text(format_bytes), "read + written by apps"),
+            StatTile::new(tr!(lang, history_io), total_io.text(format_bytes), tr!(lang, history_io_about)),
         ];
         let used = kit::stat_grid(&p, area, &pal, &tiles, 190.0);
 
@@ -529,7 +513,7 @@ impl App {
         let (_, share_h) = kit::stacked_heights(area.bottom() - area.top() - used - BLOCK_GAP, BLOCK_GAP, share_h, kit::MIN_LIST_H, share_h);
         let share = Rect::from_min_size(pos2(area.left(), area.top() + used + BLOCK_GAP), vec2(area.width(), share_h));
         if share_h > 0.0 {
-            let content = section_card(&p, share, &pal, "Share of CPU time", &format!("{} total", time_text(total_cpu)));
+            let content = section_card(&p, share, &pal, tr!(lang, history_share), &tr!(lang, history_total, time = time_text(total_cpu)));
             let total_cpu = total_cpu.value().unwrap_or(0.0) as u64;
             let time = |e: &HistoryEntry| e.cpu_time.value().unwrap_or(0.0) as u64;
             let mut ranked: Vec<&HistoryEntry> = list.iter().filter(|e| time(e) > 0).collect();
@@ -545,7 +529,7 @@ impl App {
                 let pct = |t: u64| t as f64 * 100.0 / total_cpu.max(1) as f64;
                 let mut labels: Vec<(String, Color32)> = ranked.iter().take(5).enumerate().map(|(i, e)| (format!("{} {:.0}%", clip_name(&e.name), pct(time(e))), category_color(i))).collect();
                 if total_cpu > top5 {
-                    labels.push((format!("others {:.0}%", pct(total_cpu - top5)), pal.raise(0.18)));
+                    labels.push((tr!(lang, history_others, share = format!("{:.0}%", pct(total_cpu - top5))), pal.raise(0.18)));
                 }
                 let items: Vec<(&str, Color32)> = labels.iter().map(|(l, c)| (l.as_str(), *c)).collect();
                 widgets::legend(&p.with_clip_rect(content.expand2(vec2(4.0, 0.0))), pos2(content.left(), bar.bottom() + 18.0), &items, theme::ui(12.0));
@@ -565,7 +549,7 @@ impl App {
             5 => a.running.cmp(&b.running),
             _ => cmp_str(&a.path, &b.path),
         });
-        let cols = [Col::text("Name", 260.0), Col::num("CPU time", 110.0), Col::num("I/O", 110.0), Col::num("Peak memory", 120.0), Col::num("Launches", 90.0), Col::num("Running", 90.0), Col::text("Image path", 400.0)];
+        let cols = [Col::text("Name", 260.0).titled(label::col_name), Col::num("CPU time", 110.0).titled(label::col_cpu_time), Col::num("I/O", 110.0).titled(label::history_io), Col::num("Peak memory", 120.0).titled(label::history_peak), Col::num("Launches", 90.0).titled(label::history_launches), Col::num("Running", 90.0).titled(label::history_running), Col::text("Image path", 400.0).titled(label::col_path)];
         let key = |i: usize| list[i].name.to_lowercase();
         let cell = |i: usize, col: usize| -> Cell {
             let e = &list[i];
@@ -581,7 +565,7 @@ impl App {
             }
         };
         if list.is_empty() {
-            empty_state(&p, table_rect, &pal, "Collecting\u{2026}");
+            empty_state(&p, table_rect, &pal, tr!(lang, history_collecting));
         } else {
             let icons = &mut self.icons;
             table::show(ui, table_rect, "history-table", &pal, fd.lang, &cols, &order, &mut self.pro.inv.history_table, &key, &cell, icons);
@@ -590,6 +574,7 @@ impl App {
 
     pub fn startup_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
         let pal = fd.pal;
+        let lang = fd.lang;
         poll_startup(&mut self.pro.inv);
         let inv = &self.pro.inv;
         let switching = inv.startup_switch.is_loading();
@@ -597,19 +582,19 @@ impl App {
         if busy {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
-        let count = inv.startup.ok().map(|l| entries_text(l.len())).unwrap_or_default();
-        let boot = fd.snap.uptime.map(|u| format!("last boot {}", boot_label(crate::platform::local_time(), u))).unwrap_or_default();
-        let note = inv.startup_note.clone().unwrap_or_default();
+        let count = inv.startup.ok().map(|l| tr!(lang, entries_count, n = l.len() as u64)).unwrap_or_default();
+        let boot = fd.snap.uptime.map(|u| tr!(lang, last_boot, time = boot_label(lang, crate::platform::local_time(), u))).unwrap_or_default();
+        let note = inv.startup_note.as_ref().map(|n| n.text(lang, OS)).unwrap_or_default();
         let privileged = crate::platform::is_elevated();
         let selected: Option<StartupApp> = inv.startup.ok().and_then(|l| l.iter().find(|a| Some(startup_key(a)) == inv.startup_table.selected).cloned());
-        let body = self.page_title(ui, &pal, "Startup apps", &subtitle(&[count, boot, note, Page::StartupApps.shortcut().into()]));
+        let body = self.page_title(ui, &pal, Page::StartupApps.title(lang), &subtitle(&[count, boot, note, Page::StartupApps.shortcut().into()]));
         let mut refresh = false;
         let mut switch: Option<StartupApp> = None;
-        let (tools, area) = page_layout(body, 450.0);
+        let (tools, area) = page_layout(body, words::toolbar_width(ui.painter(), words::STARTUP_FRAME, &[tr!(lang, refresh), tr!(lang, startup_switch)]));
         toolbar(ui, tools, |ui| {
             // A Refresh during a change could answer for the list from before it.
-            refresh = ui.add_enabled_ui(!switching, |ui| widgets::button(ui, "Refresh", &pal, Some(Icon::Refresh))).inner.clicked();
-            let (label, why) = switch_action(selected.as_ref(), privileged, busy);
+            refresh = ui.add_enabled_ui(!switching, |ui| widgets::button(ui, tr!(lang, refresh), &pal, Some(Icon::Refresh))).inner.clicked();
+            let (label, why) = switch_action(lang, selected.as_ref(), privileged, busy);
             let r = ui.add_enabled_ui(why.is_none(), |ui| Button::new(label).show(ui, &pal)).inner;
             let r = match why {
                 Some(why) => r.on_disabled_hover_text(why),
@@ -618,7 +603,7 @@ impl App {
             if r.clicked() {
                 switch = selected.clone();
             }
-            widgets::search_box(ui, &mut self.pro.inv.startup_table.filter, "Filter by name or command", 220.0, &pal);
+            widgets::search_box(ui, &mut self.pro.inv.startup_table.filter, tr!(lang, startup_filter), 220.0, &pal);
         });
         let inv = &mut self.pro.inv;
         if refresh || (inv.startup.get().is_none() && !inv.startup.is_loading()) {
@@ -628,19 +613,19 @@ impl App {
         let st = theme::status(&pal);
         let list: &[StartupApp] = inv.startup.ok().map(|v| v.as_slice()).unwrap_or(&[]);
         let enabled = list.iter().filter(|a| a.enabled).count();
-        let [(pre_a, title_a, sub_a), (pre_b, title_b, sub_b)] = crate::pro::inventory::STARTUP_GROUPS;
+        let [(pre_a, title_a, sub_a), (pre_b, title_b, sub_b)] = words::startup_groups(lang, OS);
         let count = |prefix: &str| list.iter().filter(|a| a.location.starts_with(prefix)).count();
         let n = list.len().max(1) as f32;
         let tiles = [
-            StatTile::new("Enabled", enabled.to_string(), startup_total_text(list.len())).bar(enabled as f32 / n, st.ok),
-            StatTile::new("Disabled", (list.len() - enabled).to_string(), crate::pro::inventory::STARTUP_DISABLED).bar((list.len() - enabled) as f32 / n, st.warn),
+            StatTile::new(tr!(lang, enabled), enabled.to_string(), tr!(lang, startup_total, n = list.len() as u64)).bar(enabled as f32 / n, st.ok),
+            StatTile::new(tr!(lang, disabled), (list.len() - enabled).to_string(), words::startup_disabled(lang, OS)).bar((list.len() - enabled) as f32 / n, st.warn),
             StatTile::new(title_a, count(pre_a).to_string(), sub_a),
             StatTile::new(title_b, count(pre_b).to_string(), sub_b),
         ];
         let used = kit::stat_grid(&p, area, &pal, &tiles, 190.0);
         let table_rect = Rect::from_min_max(pos2(area.left(), area.top() + used + BLOCK_GAP), area.max);
         if list.is_empty() {
-            empty_state(&p, table_rect, &pal, inv.startup.error().unwrap_or("Reading startup entries\u{2026}"));
+            empty_state(&p, table_rect, &pal, &inv.startup.error().map_or(tr!(lang, startup_reading).to_string(), |e| tr!(lang, read_failed, error = e)));
             return;
         }
         let st_table = &inv.startup_table;
@@ -649,10 +634,10 @@ impl App {
             0 => cmp_str(&a.name, &b.name),
             1 => cmp_str(&a.publisher, &b.publisher),
             2 => a.enabled.cmp(&b.enabled),
-            3 => a.location.cmp(&b.location),
+            3 => words::location(lang, &a.location).cmp(words::location(lang, &b.location)),
             _ => cmp_str(&a.command, &b.command),
         });
-        let cols = [Col::text("Name", 240.0), Col::text("Publisher", 220.0), Col::text("Status", 110.0).rigid(), Col::text("Location", 220.0), Col::text("Command", 500.0)];
+        let cols = [Col::text("Name", 240.0).titled(label::col_name), Col::text("Publisher", 220.0).titled(label::apps_publisher), Col::text("Status", 110.0).rigid().titled(label::col_status), Col::text("Location", 220.0).titled(label::apps_location), Col::text("Command", 500.0).titled(label::col_command)];
         let windir = std::env::var("windir").unwrap_or_default().to_lowercase();
         let key = |i: usize| startup_key(&list[i]);
         let cell = |i: usize, col: usize| -> Cell {
@@ -670,16 +655,16 @@ impl App {
                 1 => Cell::new(&a.publisher).dim(&pal),
                 2 => {
                     let c = if a.enabled { st.ok } else { pal.text_faint };
-                    Cell::new(if a.enabled { "Enabled" } else { "Disabled" }).dot(c).color(c)
+                    words::word_cell(lang, if a.enabled { "Enabled" } else { "Disabled" }).dot(c).color(c)
                 }
-                3 => Cell::new(&a.location).dim(&pal),
+                3 => Cell::new(words::location(lang, &a.location)).csv(a.location.clone()).dim(&pal),
                 _ => Cell::new(&a.command).mono().color(pal.text_dim),
             }
         };
         // Only a click on the menu item (or the toolbar button) switches an entry: no key does.
         let chosen: std::cell::Cell<Option<usize>> = std::cell::Cell::new(None);
         let menu = |i: usize, ui: &mut egui::Ui| {
-            let (label, why) = switch_action(Some(&list[i]), privileged, busy);
+            let (label, why) = switch_action(lang, Some(&list[i]), privileged, busy);
             if ui.add_enabled_ui(why.is_none(), |ui| kit::menu_item(ui, label, None, false)).inner {
                 chosen.set(Some(i));
             }
@@ -703,13 +688,14 @@ impl App {
 
     /// The dialog of a failed Enable / Disable with the system's message.
     pub(super) fn startup_error_dialog(&mut self, ctx: &egui::Context, pal: &theme::Palette) {
-        let Some((title, message)) = &self.pro.inv.startup_error else { return };
+        let lang = self.lang();
+        let Some((entry, message)) = &self.pro.inv.startup_error else { return };
         let st = theme::status(pal);
         let mut answer = None;
         kit::dialog(ctx, "startup-switch-error", |ui| {
             ui.spacing_mut().item_spacing.y = 18.0;
-            kit::dialog_header(ui, pal, Some((Icon::Warning, st.danger)), title, message);
-            answer = kit::dialog_buttons(ui, pal, &[kit::DialogButton::Primary("Close")]);
+            kit::dialog_header(ui, pal, Some((Icon::Warning, st.danger)), &words::switch_failed(lang, entry.as_ref()), message);
+            answer = kit::dialog_buttons(ui, pal, &[kit::DialogButton::Primary(tr!(lang, close))]);
         });
         if answer.is_some() || super::processes::key_once(ctx, egui::Key::Escape) {
             self.pro.inv.startup_error = None;
@@ -718,20 +704,20 @@ impl App {
 
     pub fn users_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
         let pal = fd.pal;
+        let lang = fd.lang;
         let st = theme::status(&pal);
         let full = self.settings.general.show_full_account_name;
         let list = user_rows(fd.rows, full);
         // Without sign-in sessions (Linux, macOS) every row is one account.
         let sessions = self.caps.proc.session;
-        let rows_word = if sessions { "sessions" } else { "accounts" };
         // No process list yet (the placeholder before the first sample): no counts, never 0 (#243, rule 51).
         let read = fd.snap.seq > 0;
         let n = |v: usize| if read { v.to_string() } else { NONE_TEXT.to_string() };
-        let listed = if read { format!("{} {rows_word}", list.len()) } else { tr!(NOT_YET, reading_processes).to_string() };
-        let body = self.page_title(ui, &pal, "Users", &subtitle(&[listed, Page::Users.shortcut().into()]));
+        let listed = if read { if sessions { tr!(lang, users_sessions, n = list.len() as u64) } else { tr!(lang, users_accounts, n = list.len() as u64) } } else { tr!(lang, reading_processes).to_string() };
+        let body = self.page_title(ui, &pal, Page::Users.title(lang), &subtitle(&[listed, Page::Users.shortcut().into()]));
         let mut refresh = false;
-        let (tools, area) = page_layout(body, 110.0);
-        toolbar(ui, tools, |ui| refresh = widgets::button(ui, "Refresh", &pal, Some(Icon::Refresh)).clicked());
+        let (tools, area) = page_layout(body, words::toolbar_width(ui.painter(), words::USERS_FRAME, &[tr!(lang, refresh)]));
+        toolbar(ui, tools, |ui| refresh = widgets::button(ui, tr!(lang, refresh), &pal, Some(Icon::Refresh)).clicked());
         if refresh {
             self.sampler.refresh();
         }
@@ -739,10 +725,10 @@ impl App {
         let interactive = list.iter().filter(|u| u.is_active()).count();
         let top = list.iter().filter(|u| u.cpu.value().is_some()).max_by(|a, b| a.cpu.key().total_cmp(&b.cpu.key()));
         let tiles = [
-            StatTile::new("Accounts", n(list.len()), if sessions { "Distinct account / session pairs" } else { "Accounts with processes" }),
-            StatTile::new("Signed in", n(interactive), if sessions { "Sessions with app windows" } else { "Accounts with app windows" }),
-            StatTile::new("Busiest", top.map(|t| t.cpu.text(|c| format!("{c:.1}%"))).unwrap_or_default(), top.map(|t| short_account(&t.user).to_string()).unwrap_or_default()).bar(top.map(|t| t.cpu.bar() / 100.0).unwrap_or(0.0), st.danger),
-            StatTile::new("Processes", n(fd.rows.len()), if read { format!("{} with windows", fd.rows.iter().filter(|r| r.has_window).count()) } else { String::new() }),
+            StatTile::new(tr!(lang, users_accounts_title), n(list.len()), if sessions { tr!(lang, users_pairs) } else { tr!(lang, users_with_processes) }),
+            StatTile::new(tr!(lang, users_signed_in), n(interactive), if sessions { tr!(lang, users_sessions_windows) } else { tr!(lang, users_accounts_windows) }),
+            StatTile::new(tr!(lang, busiest), top.map(|t| t.cpu.text(|c| format!("{c:.1}%"))).unwrap_or_default(), top.map(|t| short_account(&t.user).to_string()).unwrap_or_default()).bar(top.map(|t| t.cpu.bar() / 100.0).unwrap_or(0.0), st.danger),
+            StatTile::new(tr!(lang, nav_processes), n(fd.rows.len()), if read { tr!(lang, users_windows, count = fd.rows.iter().filter(|r| r.has_window).count().to_string()) } else { String::new() }),
         ];
         let used = kit::stat_grid(&p, area, &pal, &tiles, 190.0);
 
@@ -774,7 +760,7 @@ impl App {
 
         // With full account names, a name that differs from its short form shows below it.
         let two_line = full && list.iter().any(|u| short_account(&u.user) != u.user);
-        let all_cols = [Col::text("User", 280.0).two_line(two_line), Col::num("Session", 80.0), Col::num("Processes", 90.0), Col::num("CPU", 80.0), Col::num("Memory", 100.0), Col::num("Disk", 100.0), Col::spark("CPU \u{b7} 60s", 120.0), Col::text("Status", 180.0)];
+        let all_cols = [Col::text("User", 280.0).two_line(two_line).titled(label::scope_user), Col::num("Session", 80.0).titled(label::col_session), Col::num("Processes", 90.0).titled(label::nav_processes), Col::num("CPU", 80.0), Col::num("Memory", 100.0).titled(label::device_memory), Col::num("Disk", 100.0).titled(label::device_disk), Col::spark("CPU \u{b7} 60s", 120.0).titled(label::users_trend), Col::text("Status", 180.0).titled(label::col_status)];
         let cols: Vec<Col> = all_cols.into_iter().enumerate().filter(|(n, _)| sessions || *n != 1).map(|(_, c)| c).collect();
         let spark_color = pal.accent;
         // The trends were taken at these times, the newest value at the newest stamp (#242).
@@ -798,9 +784,9 @@ impl App {
                 4 => Cell::new(u.mem.text(format_bytes)),
                 5 => Cell::new(u.io.text(format_rate)),
                 6 => Cell::new("").spark_timed(trends[i].clone(), spark_color, true, trend_times.clone()),
-                _ if u.is_active() => Cell::new("Active \u{b7} console").dot(st.ok).color(st.ok),
-                _ if u.session == 0 && self.caps.proc.session => Cell::new("Services \u{b7} no window").color(pal.text_dim),
-                _ => Cell::new("Background \u{b7} no window").color(pal.text_dim),
+                _ if u.is_active() => Cell::new(tr!(lang, users_active)).csv("Active \u{b7} console").dot(st.ok).color(st.ok),
+                _ if u.session == 0 && self.caps.proc.session => Cell::new(tr!(lang, users_services)).csv("Services \u{b7} no window").color(pal.text_dim),
+                _ => Cell::new(tr!(lang, users_background)).csv("Background \u{b7} no window").color(pal.text_dim),
             }
         };
         let icons = &mut self.icons;
@@ -809,13 +795,13 @@ impl App {
         if let Some(i) = shown.filter(|_| card_h > 0.0) {
             let u = &list[i];
             let card = Rect::from_min_max(pos2(area.left(), area.bottom() - card_h), area.max);
-            let title = if sessions { format!("Session {} \u{b7} {} \u{b7} top apps", u.session, short_account(&u.user)) } else { format!("{} \u{b7} top apps", short_account(&u.user)) };
+            let title = if sessions { tr!(lang, users_session_apps, session = u.session.to_string(), user = short_account(&u.user)) } else { tr!(lang, users_account_apps, user = short_account(&u.user)) };
             let content = section_card(&p, card, &pal, &title, "");
             // A card squeezed by a short window shows the apps that fit.
             let p = p.with_clip_rect(card);
             let fits = |y: f32| y + 14.0 <= card.bottom() - 4.0;
             if apps.is_empty() {
-                empty_state(&p, content, &pal, "No processes in this session.");
+                empty_state(&p, content, &pal, tr!(lang, users_no_processes));
             } else {
                 let col_w = (content.width() - 24.0 * (card_cols - 1) as f32) / card_cols as f32;
                 for (n, a) in apps.iter().enumerate() {
@@ -838,6 +824,7 @@ impl App {
 
     pub fn services_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
         let pal = fd.pal;
+        let lang = fd.lang;
         poll_services(&mut self.pro.inv);
         let inv = &self.pro.inv;
         let acting = inv.svc_action.is_loading();
@@ -846,28 +833,29 @@ impl App {
         if acting || inv.services.is_loading() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
-        let count = inv.services.ok().map(|l| services_text(l.len())).unwrap_or_default();
+        let count = inv.services.ok().map(|l| tr!(lang, svc_count, n = l.len() as u64)).unwrap_or_default();
         let note = match &inv.svc_acting {
-            Some((s, a)) => format!("{} {}\u{2026}", a.progress(), s.label()),
-            None => inv.svc_note.clone().unwrap_or_default(),
+            Some((s, a)) => words::acting(lang, *a, s),
+            None => inv.svc_note.as_ref().map(|n| n.text(lang)).unwrap_or_default(),
         };
         let privileged = crate::platform::is_elevated();
         let selected: Option<Service> = inv.services.ok().and_then(|l| l.iter().find(|s| Some(&s.key()) == inv.services_table.selected.as_ref()).cloned());
-        let body = self.page_title(ui, &pal, "Services", &subtitle(&[count, crate::pro::drivers::source(crate::pro::drivers::Kind::Services).into(), note, Page::Services.shortcut().into()]));
+        let body = self.page_title(ui, &pal, Page::Services.title(lang), &subtitle(&[count, words::source(lang, crate::pro::drivers::Kind::Services, OS).into(), note, Page::Services.shortcut().into()]));
         let mut refresh = false;
         let mut chosen: Option<(Service, Action)> = None;
-        // Refresh, Restart, Stop, Start (about 100 + 3 x 66) and the 200 px filter box, plus the PID chip.
-        let (tools, area) = page_layout(body, 530.0 + if inv.services_pid.is_some() { 110.0 } else { 0.0 });
+        // Refresh, Restart, Stop, Start and the 200 px filter box, plus the PID chip.
+        let texts = [tr!(lang, refresh), tr!(lang, svc_start), tr!(lang, svc_stop), tr!(lang, svc_restart)];
+        let (tools, area) = page_layout(body, words::toolbar_width(ui.painter(), words::SERVICES_FRAME, &texts) + if inv.services_pid.is_some() { 110.0 } else { 0.0 });
         toolbar(ui, tools, |ui| {
-            refresh = ui.add_enabled_ui(!acting, |ui| widgets::button(ui, "Refresh", &pal, Some(Icon::Refresh))).inner.clicked();
+            refresh = ui.add_enabled_ui(!acting, |ui| widgets::button(ui, tr!(lang, refresh), &pal, Some(Icon::Refresh))).inner.clicked();
             // Only a click on these buttons (or the menu items) acts on a service: no key does.
             for action in Action::ALL.into_iter().filter(|_| control::SUPPORTED) {
                 let why = match control::toolbar_offer(selected.as_ref(), action, privileged, busy) {
                     Offer::Hidden => continue,
-                    Offer::Greyed(why) => Some(why),
+                    Offer::Greyed(why) => Some(words::reason(lang, why)),
                     Offer::Offered => None,
                 };
-                let r = ui.add_enabled_ui(why.is_none(), |ui| Button::new(action.label()).show(ui, &pal)).inner;
+                let r = ui.add_enabled_ui(why.is_none(), |ui| Button::new(words::action_label(lang, action)).show(ui, &pal)).inner;
                 let r = match why {
                     Some(why) => r.on_disabled_hover_text(why),
                     None => r,
@@ -876,9 +864,9 @@ impl App {
                     chosen = selected.clone().map(|s| (s, action));
                 }
             }
-            widgets::search_box(ui, &mut self.pro.inv.services_table.filter, "Filter by name or path", 200.0, &pal);
+            widgets::search_box(ui, &mut self.pro.inv.services_table.filter, tr!(lang, svc_filter), 200.0, &pal);
             if let Some(pid) = self.pro.inv.services_pid {
-                if widgets::button(ui, &format!("PID {pid}  \u{d7}"), &pal, None).on_hover_text("Showing the services of this process; click to show all").clicked() {
+                if widgets::button(ui, &format!("PID {pid}  \u{d7}"), &pal, None).on_hover_text(tr!(lang, svc_only_pid)).clicked() {
                     self.pro.inv.services_pid = None;
                 }
             }
@@ -893,11 +881,11 @@ impl App {
             for action in Action::ALL {
                 let why = match control::offer(&list[i], action, privileged) {
                     Offer::Hidden => continue,
-                    Offer::Greyed(why) => Some(why),
-                    Offer::Offered if busy => Some("Another service action is running"),
+                    Offer::Greyed(why) => Some(words::reason(lang, why)),
+                    Offer::Offered if busy => Some(tr!(lang, why_action_running)),
                     Offer::Offered => None,
                 };
-                if ui.add_enabled_ui(why.is_none(), |ui| kit::menu_item(ui, action.label(), None, false)).inner {
+                if ui.add_enabled_ui(why.is_none(), |ui| kit::menu_item(ui, words::action_label(lang, action), None, false)).inner {
                     picked.set(Some((i, action)));
                 }
                 if let Some(why) = why {
@@ -928,13 +916,14 @@ impl App {
     /// The Stop / Restart confirmation and the dialog of a failed action with the system's message.
     pub(super) fn service_dialogs(&mut self, ctx: &egui::Context, pal: &theme::Palette) {
         let st = theme::status(pal);
+        let lang = self.lang();
         let inv = &mut self.pro.inv;
-        if let Some((title, message)) = &inv.svc_error {
+        if let Some((what, message)) = &inv.svc_error {
             let mut answer = None;
             kit::dialog(ctx, "service-action-error", |ui| {
                 ui.spacing_mut().item_spacing.y = 18.0;
-                kit::dialog_header(ui, pal, Some((Icon::Warning, st.danger)), title, message);
-                answer = kit::dialog_buttons(ui, pal, &[kit::DialogButton::Primary("Close")]);
+                kit::dialog_header(ui, pal, Some((Icon::Warning, st.danger)), &words::action_failed(lang, what.as_ref()), message);
+                answer = kit::dialog_buttons(ui, pal, &[kit::DialogButton::Primary(tr!(lang, close))]);
             });
             if answer.is_some() || super::processes::key_once(ctx, egui::Key::Escape) {
                 inv.svc_error = None;
@@ -946,16 +935,16 @@ impl App {
         kit::dialog(ctx, "service-confirm", |ui| {
             ui.spacing_mut().item_spacing.y = 18.0;
             let (deps, extra): (&[String], Option<String>) = match c.dependents.get() {
-                None => (&[], Some("Looking for the services that depend on it\u{2026}".into())),
+                None => (&[], Some(tr!(lang, svc_dependents_reading).to_string())),
                 Some(Ok(d)) => (d.as_slice(), None),
-                Some(Err(e)) => (&[], Some(format!("The system did not say which services depend on it: {e}"))),
+                Some(Err(e)) => (&[], Some(tr!(lang, svc_dependents_unknown, error = e.as_str()))),
             };
-            let (title, body, button) = control::confirm_text(c.action, &c.svc, deps, crate::platform::OS);
-            kit::dialog_header(ui, pal, Some((Icon::Warning, st.warn)), &[Piece::words(title)], &body);
+            let (title, body, button) = words::confirm_text(lang, c.action, &c.svc, deps, OS);
+            kit::dialog_header(ui, pal, Some((Icon::Warning, st.warn)), &title, &body);
             if let Some(extra) = extra {
                 ui.label(egui::RichText::new(extra).font(theme::ui(13.0)).color(pal.text_faint));
             }
-            answer = match kit::dialog_buttons(ui, pal, &[kit::DialogButton::Ghost("Cancel"), kit::DialogButton::Danger(&button)]) {
+            answer = match kit::dialog_buttons(ui, pal, &[kit::DialogButton::Ghost(tr!(lang, cancel)), kit::DialogButton::Danger(button)]) {
                 Some(0) => Some(false),
                 // Only once the dependents are known, so the dialog said what stops.
                 Some(_) if c.dependents.get().is_some() => Some(true),
@@ -1085,45 +1074,10 @@ fn os_value_options(os: &str, edition: &str, version: &str) -> Vec<(String, Stri
     out
 }
 
-/// "1 thread", "N threads" (#322).
-fn threads_text(n: usize) -> String {
-    widgets::counted(n as u64, "thread", "threads")
-}
-
-/// "1 application", "N applications" (#322): the CPU time tile's sub line.
-fn applications_text(n: usize) -> String {
-    widgets::counted(n as u64, "application", "applications")
-}
-
-/// "1 service", "N services" (#322).
-fn services_text(n: usize) -> String {
-    widgets::counted(n as u64, "service", "services")
-}
-
-/// "of 1 startup entry", "of N startup entries" (#322): under the Enabled tile.
-fn startup_total_text(n: usize) -> String {
-    format!("of {}", widgets::counted(n as u64, "startup entry", "startup entries"))
-}
-
-/// "1 entry", "N entries" (#322): the Startup list's count.
-fn entries_text(n: usize) -> String {
-    widgets::counted(n as u64, "entry", "entries")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pro::inventory::toggle::Switch;
-
-    /// The counts on the inventory pages (#322): one is singular, 0 and 2 plural.
-    #[test]
-    fn inventory_counts_words() {
-        assert_eq!([0, 1, 2].map(threads_text), ["0 threads", "1 thread", "2 threads"]);
-        assert_eq!([0, 1, 2].map(applications_text), ["0 applications", "1 application", "2 applications"]);
-        assert_eq!([0, 1, 2].map(services_text), ["0 services", "1 service", "2 services"]);
-        assert_eq!([0, 1, 2].map(startup_total_text), ["of 0 startup entries", "of 1 startup entry", "of 2 startup entries"]);
-        assert_eq!([0, 1, 2].map(entries_text), ["0 entries", "1 entry", "2 entries"]);
-    }
 
     #[test]
     fn os_values_drop_the_codename_then_the_version() {
@@ -1147,25 +1101,12 @@ mod tests {
     #[test]
     fn switch_actions() {
         let hkcu = Switch::Approved { machine: false, sub: "Run", name: "A".into() };
-        assert_eq!(switch_action(None, true, false), ("Enable / Disable", Some("Select an entry first")));
-        assert_eq!(switch_action(Some(&entry("A", true, hkcu.clone())), false, false), ("Disable", None));
-        assert_eq!(switch_action(Some(&entry("A", false, hkcu.clone())), false, false), ("Enable", None));
-        assert!(switch_action(Some(&entry("A", false, hkcu)), false, true).1.is_some(), "not while busy");
+        assert_eq!(switch_action(Lang::En, None, true, false), ("Enable / Disable", Some("Select an entry first")));
+        assert_eq!(switch_action(Lang::En, Some(&entry("A", true, hkcu.clone())), false, false), ("Disable", None));
+        assert_eq!(switch_action(Lang::En, Some(&entry("A", false, hkcu.clone())), false, false), ("Enable", None));
+        assert!(switch_action(Lang::En, Some(&entry("A", false, hkcu)), false, true).1.is_some(), "not while busy");
         let hklm = Switch::Approved { machine: true, sub: "Run32", name: "A".into() };
-        assert_eq!(switch_action(Some(&entry("A", true, hklm)), false, false).1, Some("Needs administrator"));
-    }
-
-    #[test]
-    fn verify_notes_say_what_the_list_read_after_the_change_shows() {
-        let before = entry("A", true, Switch::Approved { machine: false, sub: "Run", name: "A".into() });
-        let off = StartupApp { enabled: false, ..before.clone() };
-        assert!(verify_note(&before, std::slice::from_ref(&off)).starts_with("A disabled, from the next"));
-        assert_eq!(verify_note(&before, std::slice::from_ref(&before)), "A still reads as enabled");
-        assert_eq!(verify_note(&before, &[]), "A is no longer listed");
-        // An all-users autostart entry turned off shows up as the user's copy.
-        let sys = entry("B", true, Switch::Desktop { path: "/etc/xdg/autostart/b.desktop".into(), user: false });
-        let copy = entry("B", false, Switch::Desktop { path: "/home/u/.config/autostart/b.desktop".into(), user: true });
-        assert!(verify_note(&sys, &[copy]).starts_with("B disabled"));
+        assert_eq!(switch_action(Lang::En, Some(&entry("A", true, hklm)), false, false).1, Some("Needs administrator"));
     }
 
     fn row(pid: u32, name: &str, ct: i64, cpu_time: u64) -> ProcessRow {
@@ -1294,16 +1235,16 @@ mod tests {
     #[test]
     fn boot_time_is_a_weekday_and_clock() {
         // 2024-01-01 was a Monday.
-        assert_eq!(boot_label((2024, 1, 1, 10, 0, 0), Duration::from_secs(11 * 3600)), "Sun 23:00");
-        assert_eq!(boot_label((2024, 3, 1, 9, 41, 59), Duration::from_secs(0)), "Fri 09:41");
-        assert_eq!(boot_label((1970, 1, 1, 0, 0, 0), Duration::from_secs(0)), "Thu 00:00");
+        assert_eq!(boot_label(Lang::En, (2024, 1, 1, 10, 0, 0), Duration::from_secs(11 * 3600)), "Sun 23:00");
+        assert_eq!(boot_label(Lang::En, (2024, 3, 1, 9, 41, 59), Duration::from_secs(0)), "Fri 09:41");
+        assert_eq!(boot_label(Lang::En, (1970, 1, 1, 0, 0, 0), Duration::from_secs(0)), "Thu 00:00");
         assert_eq!(days_from_civil(2024, 1, 1), 19_723);
     }
 
     #[test]
     fn report_and_layout_helpers() {
         let sections: Sections = vec![("Device", vec![("Computer name".into(), "PC".into())]), ("Hardware", vec![("Model".into(), "X".into()), ("BIOS".into(), "1".into())])];
-        assert_eq!(report_text(&sections), "Device\n  Computer name: PC\n\nHardware\n  Model: X\n  BIOS: 1\n");
+        assert_eq!(report_text(Lang::En, &sections), "Device\n  Computer name: PC\n\nHardware\n  Model: X\n  BIOS: 1\n");
         assert!(is_mono("Operating system", "OS build") && !is_mono("Hardware", "Manufacturer"));
         assert!(is_mono("Display adapters", "NVIDIA GeForce"));
         let (at, total) = masonry(&[100.0, 50.0, 60.0, 30.0], 2);
