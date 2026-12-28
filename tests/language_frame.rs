@@ -1282,6 +1282,8 @@ fn the_power_page(run: &mut Run) {
     let own = |t: &str| [".made", "made up"].iter().any(|n| t.contains(n)) || matches!(t, "Governor" | "Power Nap");
     let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
     for (name, data) in [("laptop", Ok(laptop)), ("on battery", Ok(on_battery)), ("Linux", Ok(linux)), ("macOS", Ok(mac)), ("nothing", Ok(PowerInfo { note: Note::PlatformProfile, ..Default::default() })), ("failed", Err("made up".to_string()))] {
+        // Not every machine tells its clocks; the page is drawn both ways on each of them.
+        run.app.caps.clocks = name != "nothing";
         let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
             load(&mut run.app.pro.power, &data);
             plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.power_page(ui, fd))
