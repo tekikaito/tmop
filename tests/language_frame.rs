@@ -458,6 +458,8 @@ fn the_process_dialogs(run: &mut Run) {
     for want in ["studio.made beenden?", "up.made beenden (1 Prozess)?", "1 Prozess beenden", "Die Priorit\u{e4}t \u{201e}Echtzeit\u{201c} kann dazu f\u{fc}hren, dass das System nicht mehr reagiert. Fortfahren?", "Dateinutzung ermitteln"] {
         assert!(titles.contains(want), "{want:?} was never drawn: {titles:#?}");
     }
+    // What a dump holds is said below its path.
+    assert!(titles.iter().any(|t| t.contains("vertraulich zu behandeln")), "{titles:#?}");
 }
 
 /// The dialogs and banners that something else than a click opens.
