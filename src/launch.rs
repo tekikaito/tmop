@@ -27,7 +27,7 @@ pub fn run(line: &str, admin: bool) -> Result<Outcome, String> {
     if line.is_empty() {
         return Err("Type the program, file or address to open.".into());
     }
-    imp::run(line, admin)
+    crate::platform::outside::through(crate::platform::outside::Request::Run(line.into()), Ok(Outcome::Cancelled), || imp::run(line, admin))
 }
 
 /// A line as the Windows shell wants it: the file or address, and the parameters after it.
@@ -391,8 +391,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unix_starts_a_detached_program_and_refuses_a_missing_one() {
-        assert!(matches!(run("true", false), Ok(Outcome::Started(Some(_)))));
-        assert!(run("tmop-no-such-program-xyz", false).unwrap_err().contains("was not found"));
-        assert!(run("echo 'open", false).is_err());
+        assert!(matches!(imp::run("true", false), Ok(Outcome::Started(Some(_)))));
+        assert!(imp::run("tmop-no-such-program-xyz", false).unwrap_err().contains("was not found"));
+        assert!(imp::run("echo 'open", false).is_err());
     }
 }

@@ -220,6 +220,9 @@ fn main() -> eframe::Result<()> {
     // thread yet, so nobody reads the environment while it changes.
     tmop::assistant::keystore::take_environment(!tmop::cli::is_command(&args));
 
+    // This is the program and no test: what it opens outside its window is shown.
+    tmop::platform::outside::allow();
+
     // Before anything touches the display, the settings or the single-instance hand-off (#106).
     match tmop::cli::parse(&args) {
         tmop::cli::Cli::Run => {}
