@@ -1316,6 +1316,51 @@ fn nothing_opened(_: &mut Run) {
     assert_eq!(outside::take(), []);
 }
 
+fn the_findings_page(run: &mut Run) {
+    use tmop::findings::{devices, drives, Observation, Read, Rule, Severity, SourceId, SourceReport, SourceState};
+    static ONCE: Rule = Rule { id: "F-one.made", testing_rule: 57, severity: Severity::Critical, at_next_start: true, is_state: false, describe: |s, _| format!("{s} finding.made") };
+    static NOW: Rule = Rule { id: "F-two.made", testing_rule: 57, severity: Severity::Info, at_next_start: false, is_state: true, describe: |s, _| format!("{s} state.made") };
+    static OFTEN: Rule = Rule { id: "F-three.made", testing_rule: 57, severity: Severity::Error, at_next_start: false, is_state: false, describe: |s, _| format!("{s} often.made") };
+    let snap = full_snapshot();
+    let now = tmop::findings::now_secs();
+    let seen = |rule: &'static Rule, subject: &str, back: i64, severity| Observation { rule, subject: subject.into(), time: now - back, data: vec![("id.made".into(), "7".into())], detail: None, severity, forgeable: back == 60 };
+    let log = SourceId { id: "log", name: "Log.made" };
+    let whole = |source, examined| SourceReport { examined, ..SourceReport::without(source, SourceState::Readable, 7) };
+    let found = vec![
+        SourceReport { observations: vec![seen(&ONCE, "a.made", 60, None), seen(&ONCE, "b.made", 60, None), seen(&ONCE, "b.made", 90_000, None), seen(&NOW, "c.made", 0, None), seen(&OFTEN, "d.made", 50, None), seen(&OFTEN, "d.made", 40, Some(Severity::Warning))], skipped: 3, capped: true, unjudged: 5, ..whole(log, 900) },
+        SourceReport { skipped: 1, ..whole(devices::SOURCE, 120) },
+        whole(drives::SOURCE, 1),
+        SourceReport::without(SourceId { id: "x", name: "Other.made" }, SourceState::NotReadable("made up".into()), 7),
+        SourceReport::without(SourceId { id: "y", name: "Third.made" }, SourceState::NotAvailable, 7),
+    ];
+    let quiet = vec![whole(log, 1)];
+    let in_part = vec![SourceReport { unjudged: 1, capped: true, ..whole(log, 40) }, SourceReport::without(devices::SOURCE, SourceState::NotReadable(String::new()), 7)];
+    let unread = vec![SourceReport::without(log, SourceState::NotReadable("made up".into()), 7)];
+    // Names of sources and what a finding says are not of the page: programs and the model read them, too.
+    let own = |t: &str| t.split('\u{b7}').all(|part| [".made", "made up", "Device Manager", "Drive health"].iter().any(|n| part.contains(n)) || matches!(part.trim(), "" | "Info"));
+    let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
+    for (name, reports) in [("found", found), ("quiet", quiet), ("in part", in_part), ("unread", unread)] {
+        let read = Ok(Read::of(reports, now));
+        run.app.pro.findings = Default::default();
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+            if run.app.pro.findings.get().is_none() {
+                let read = read.clone();
+                run.app.pro.findings.start(move || read);
+                while !run.app.pro.findings.poll() {
+                    std::thread::yield_now();
+                }
+            }
+            plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.findings_page(ui, fd))
+        };
+        let what = format!("findings, {name}");
+        let mut look = Look { what: &what, own: &own, table: false, wrong: &mut wrong, all: &mut all };
+        look.at_rest(run, &PAGE_SIZES, &mut frame);
+        look.with_the_pointer(run, (1366.0, 1000.0), usize::from(name == "found"), &mut frame);
+    }
+    run.app.pro.findings = Default::default();
+    finished(wrong, all, &["Befunde", "Kritisch", "Fehler", "Devices (Device Manager): 120 Ger\u{e4}te gelesen, 1 nicht lesbar \u{b7} teilweise gelesen", "Other.made: nicht lesbar: made up"]);
+}
+
 #[test]
 fn the_pages_speak_german() {
     let _home = private_env();
@@ -1339,5 +1384,6 @@ fn the_pages_speak_german() {
     the_connections_page(&mut run);
     the_power_page(&mut run);
     the_recorder_page(&mut run);
+    the_findings_page(&mut run);
     nothing_opened(&mut run);
 }

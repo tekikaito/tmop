@@ -14,7 +14,7 @@ use super::widgets::{self, Icon};
 use super::{App, FrameData};
 use crate::assistant::ask::{Kind, Span, Subject};
 use crate::assistant::config::Assistant;
-use crate::findings::{clean, counted, not_judged, Finding, Read, Report, Severity, SourceState, SourceStatus};
+use crate::findings::{clean, Finding, Read, Report, Severity, SourceState, SourceStatus};
 use crate::i18n::Lang;
 use crate::pro::Loader;
 use crate::tr;
@@ -96,86 +96,132 @@ pub fn polled_link(lang: Lang, load: &mut Loader<Read>, now: i64, offset: i64) -
 /// Whether this system has a source TMOP can read.
 pub const AVAILABLE: bool = cfg!(windows);
 
-/// The words for a system without a source.
-const NOT_AVAILABLE: &str = "not available on this system yet";
-
 /// The subtitle: what is being done, or how many findings over how many days, the sources read in
 /// part or not at all, the records not judged, and when it was read (rule 57).
-pub fn subtitle(v: View<'_>, offset: i64) -> String {
+pub fn subtitle(lang: Lang, v: View<'_>, offset: i64) -> String {
     match v {
-        View { loading: true, .. } => "Reading the sources\u{2026}".into(),
-        View { error: Some(e), .. } => format!("Could not read: {e}"),
-        View { available: false, .. } => format!("Recorded problems are {NOT_AVAILABLE}"),
+        View { loading: true, .. } => tr!(lang, findings_reading_sources).into(),
+        View { error: Some(e), .. } => tr!(lang, findings_could_not_read, error = e),
+        View { available: false, .. } => tr!(lang, findings_unavailable).into(),
         View { report: Some(r), .. } => {
             let days = r.sources.iter().map(|s| s.days).max().unwrap_or(0);
-            format!("Last {} \u{b7} {} \u{b7} read at {}", counted(u64::from(days), "day", "days"), r.summary(), clock(r.read_at, offset))
+            tr!(lang, findings_subtitle, n = days, summary = report_summary(lang, r), time = clock(lang, r.read_at, offset))
         }
-        View { report: None, .. } => "Not read yet".into(),
+        View { report: None, .. } => tr!(lang, findings_not_read).into(),
     }
 }
 
-/// What a source counts in its line, where it has no words of its own: devices, drives, else
-/// records.
-fn noun(s: &SourceStatus) -> (&'static str, &'static str) {
+/// How the report stands, as [`Report::summary`] says it to programs.
+fn report_summary(lang: Lang, r: &Report) -> String {
+    let (partial, unread) = r.gaps();
+    if r.sources.is_empty() {
+        return tr!(lang, findings_no_sources).into();
+    }
+    if unread == r.sources.len() {
+        return tr!(lang, findings_none_readable).into();
+    }
+    let mut entries = vec![if r.findings.is_empty() && r.complete() { tr!(lang, findings_none).to_string() } else { tr!(lang, problems_found, n = r.findings.len() as u64) }];
+    if partial > 0 {
+        entries.push(tr!(lang, problems_sources_part, n = partial as u64));
+    }
+    if unread > 0 {
+        entries.push(tr!(lang, problems_sources_unread, n = unread as u64));
+    }
+    if r.unjudged() > 0 {
+        entries.push(tr!(lang, problems_not_judged, n = r.unjudged()));
+    }
+    entries.join(" \u{b7} ")
+}
+
+/// What a source looked at, in its line, where it has no words of its own: devices, drives, else records.
+fn looked_at(lang: Lang, s: &SourceStatus) -> String {
     match s.source {
-        crate::findings::devices::SOURCE => ("device", "devices"),
-        crate::findings::drives::SOURCE => ("drive", "drives"),
-        _ => ("record", "records"),
+        crate::findings::devices::SOURCE => tr!(lang, read_devices, n = s.examined),
+        crate::findings::drives::SOURCE => tr!(lang, read_drives, n = s.examined),
+        _ => tr!(lang, read_records, n = s.examined),
+    }
+}
+
+/// What a source could not make sense of.
+fn left_out(lang: Lang, s: &SourceStatus) -> String {
+    let count = s.skipped.to_string();
+    match s.source {
+        crate::findings::devices::SOURCE | crate::findings::drives::SOURCE => tr!(lang, not_read_count, count = count),
+        _ => tr!(lang, not_decoded_count, count = count),
+    }
+}
+
+/// The state of a source that was not read, as [`SourceState::text`] says it to programs. The reason is the system's.
+fn state_text(lang: Lang, state: &SourceState) -> String {
+    match state {
+        SourceState::Readable => tr!(lang, source_read).into(),
+        SourceState::NotReadable(why) if why.trim().is_empty() => tr!(lang, problems_not_readable).into(),
+        SourceState::NotReadable(why) => tr!(lang, source_not_readable, reason = why.trim()),
+        SourceState::NotAvailable => tr!(lang, problems_unavailable).into(),
+    }
+}
+
+/// The word of a severity's badge.
+fn severity_label(lang: Lang, s: Severity) -> &'static str {
+    match s {
+        Severity::Info => tr!(lang, severity_info),
+        Severity::Warning => tr!(lang, severity_warning_word),
+        Severity::Error => tr!(lang, severity_error),
+        Severity::Critical => tr!(lang, severity_critical),
     }
 }
 
 /// One line per source: its name and state, how many records it looked at, how many it could not
 /// decode and whether it stopped at its limit; and the tone of that line. What TMOP does not read by
 /// design, or could not judge yet, is muted; what failed is a warning.
-pub fn source_line(s: &SourceStatus) -> (String, Tone) {
+pub fn source_line(lang: Lang, s: &SourceStatus) -> (String, Tone) {
     match &s.state {
         SourceState::Readable => {
-            let looked = s.scope.clone().unwrap_or_else(|| format!("read {}", counted(u64::from(s.examined), noun(s).0, noun(s).1)));
+            let looked = s.scope.clone().unwrap_or_else(|| looked_at(lang, s));
             let mut t = format!("{}: {looked}", s.source.name);
             if s.skipped > 0 {
-                t.push_str(&format!(", {} could not be {}", s.skipped, if noun(s).1 == "records" { "decoded" } else { "read" }));
+                t.push_str(&format!(", {}", left_out(lang, s)));
             }
             if s.capped {
-                t.push_str(" (stopped at the limit, older records were not read)");
+                t.push_str(&format!(" ({})", tr!(lang, source_capped)));
             }
             if s.unjudged > 0 {
-                t.push_str(&format!(" \u{b7} {}", not_judged(s.unjudged)));
+                t.push_str(&format!(" \u{b7} {}", tr!(lang, source_not_judged, n = s.unjudged)));
             }
             if s.partial() {
-                t.push_str(" \u{b7} read in part");
+                t.push_str(&format!(" \u{b7} {}", tr!(lang, source_in_part)));
             }
             if let Some(why) = &s.stopped {
                 t.push_str(&format!(": {why}"));
             }
             (t, if !s.partial() { Tone::Ok } else if s.by_design { Tone::Muted } else { Tone::Warn })
         }
-        SourceState::NotReadable(_) => (format!("{}: {}", s.source.name, s.state.text()), if s.by_design { Tone::Muted } else { Tone::Warn }),
-        SourceState::NotAvailable => (format!("{}: {}", s.source.name, s.state.text()), Tone::Muted),
+        SourceState::NotReadable(_) => (format!("{}: {}", s.source.name, state_text(lang, &s.state)), if s.by_design { Tone::Muted } else { Tone::Warn }),
+        SourceState::NotAvailable => (format!("{}: {}", s.source.name, state_text(lang, &s.state)), Tone::Muted),
     }
 }
 
 /// The text in place of the list when there are no findings: what can and cannot be said.
 /// Never "no problems" (rule 57).
-pub fn empty_text(v: View<'_>) -> String {
+pub fn empty_text(lang: Lang, v: View<'_>) -> String {
     let Some(r) = v.report.filter(|_| !v.loading && v.error.is_none() && v.available) else {
         return match v {
-            View { loading: true, .. } => "Reading\u{2026}".into(),
-            View { error: Some(e), .. } => format!("The sources could not be read: {e}\nTMOP cannot say whether there were problems."),
-            View { available: false, .. } => format!("Recorded problems are {NOT_AVAILABLE}."),
-            _ => "Not read yet. Press Refresh to read the sources.".into(),
+            View { loading: true, .. } => tr!(lang, findings_reading).into(),
+            View { error: Some(e), .. } => tr!(lang, findings_failed, error = e),
+            View { available: false, .. } => tr!(lang, findings_unavailable_here).into(),
+            _ => tr!(lang, findings_press_refresh).into(),
         };
     };
     if r.sources.iter().all(|s| s.state != SourceState::Readable) {
-        return "No source could be read, so TMOP cannot say whether there were problems.".into();
+        return tr!(lang, findings_nothing_read).into();
     }
     let mut t = if r.complete() {
-        "None of the problems TMOP looks for were found.".to_string()
+        tr!(lang, findings_none_found).to_string()
     } else {
-        "None of the problems TMOP looks for were found in what could be read.\nSome sources were read only in part or not at all (see above), so there may be more.".to_string()
+        tr!(lang, findings_none_found_in_part).to_string()
     };
     if r.unjudged() > 0 {
-        let (count, verb) = (counted(u64::from(r.unjudged()), "other warning or error", "other warnings and errors"), if r.unjudged() == 1 { "was" } else { "were" });
-        t.push_str(&format!("\n{count} in the log {verb} not judged."));
+        t.push_str(&format!("\n{}", tr!(lang, findings_unjudged, n = r.unjudged())));
     }
     t
 }
@@ -232,7 +278,7 @@ pub fn summary_link(lang: Lang, v: View<'_>) -> String {
 pub fn link_tooltip(lang: Lang, v: View<'_>, offset: i64) -> String {
     let what = if v.available { tr!(lang, problems_hint) } else { tr!(lang, problems_hint_unavailable) };
     match v.report {
-        Some(r) if v.available && !v.loading => format!("{what}\n{}", tr!(lang, problems_read_at, time = clock(r.read_at, offset))),
+        Some(r) if v.available && !v.loading => format!("{what}\n{}", tr!(lang, problems_read_at, time = clock(lang, r.read_at, offset))),
         _ => what.to_string(),
     }
 }
@@ -242,24 +288,40 @@ pub fn wants_read(has_result: bool, loading: bool, refresh: bool) -> bool {
     !loading && (refresh || !has_result)
 }
 
+/// The short name of month `m` (1-12).
+fn month(lang: Lang, m: u32) -> &'static str {
+    match m {
+        1 => tr!(lang, month_1),
+        2 => tr!(lang, month_2),
+        3 => tr!(lang, month_3),
+        4 => tr!(lang, month_4),
+        5 => tr!(lang, month_5),
+        6 => tr!(lang, month_6),
+        7 => tr!(lang, month_7),
+        8 => tr!(lang, month_8),
+        9 => tr!(lang, month_9),
+        10 => tr!(lang, month_10),
+        11 => tr!(lang, month_11),
+        _ => tr!(lang, month_12),
+    }
+}
+
 /// A time as "24 Dec 18:02" in local time, `offset` seconds east of UTC.
-pub fn clock(t: i64, offset: i64) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+pub fn clock(lang: Lang, t: i64, offset: i64) -> String {
     let local = t.saturating_add(offset);
     let (_, m, d) = civil(local.div_euclid(86_400));
-    let secs = local.rem_euclid(86_400);
-    format!("{d} {} {:02}:{:02}", MONTHS[(m - 1) as usize], secs / 3600, secs % 3600 / 60)
+    tr!(lang, day_and_time, day = d.to_string(), month = month(lang, m), time = time_of_day(t, offset))
 }
 
 /// The time of day of [`clock`]: "18:02".
 fn time_of_day(t: i64, offset: i64) -> String {
-    let c = clock(t, offset);
-    c[c.len() - 5..].to_string()
+    let secs = t.saturating_add(offset).rem_euclid(86_400);
+    format!("{:02}:{:02}", secs / 3600, secs % 3600 / 60)
 }
 
 /// When a finding was seen: one time, or the first and last.
-pub fn when_text(f: &Finding, offset: i64) -> String {
-    let (a, b) = (clock(f.first, offset), clock(f.last, offset));
+pub fn when_text(lang: Lang, f: &Finding, offset: i64) -> String {
+    let (a, b) = (clock(lang, f.first, offset), clock(lang, f.last, offset));
     if f.count <= 1 || a == b {
         b
     } else {
@@ -270,21 +332,21 @@ pub fn when_text(f: &Finding, offset: i64) -> String {
 /// The line under a finding's text: how often, when, where it was recorded, and whether an ordinary
 /// program could have written the record. The time of a record Windows writes at the next start is
 /// said to be that (rule 58), and so is the time of a finding about how something is (rule 57).
-pub fn detail_line(f: &Finding, offset: i64) -> String {
+pub fn detail_line(lang: Lang, f: &Finding, offset: i64) -> String {
     if f.is_state {
         // How it is now, not when it began: the time is the read's, and nothing was "seen" before.
-        return format!("As of the read at {} \u{b7} {} \u{b7} {}", time_of_day(f.last, offset), f.source.name, f.rule);
+        return format!("{} \u{b7} {} \u{b7} {}", tr!(lang, finding_as_of, time = time_of_day(f.last, offset)), f.source.name, f.rule);
     }
-    let seen = if f.count == 1 { "Seen once".to_string() } else { format!("Seen {} times", f.count) };
-    let when = when_text(f, offset);
+    let seen = tr!(lang, finding_seen, n = f.count);
+    let when = when_text(lang, f, offset);
     let when = match (f.at_next_start, f.count) {
         (false, _) => when,
-        (true, 1) => format!("recorded at the next start, {when}"),
-        (true, _) => format!("recorded at the next start each time, {when}"),
+        (true, 1) => tr!(lang, finding_next_start, when = when),
+        (true, _) => tr!(lang, finding_next_start_each, when = when),
     };
     let mut t = format!("{seen} \u{b7} {when} \u{b7} {} \u{b7} {}", f.source.name, f.rule);
     if f.forgeable {
-        t.push_str(" \u{b7} any program can write such a record");
+        t.push_str(&format!(" \u{b7} {}", tr!(lang, finding_forgeable)));
     }
     t
 }
@@ -308,13 +370,13 @@ fn text_layout(p: &egui::Painter, text: &str, color: Color32, w: f32) -> std::sy
 }
 
 /// The width of a severity's badge.
-fn badge_width(p: &egui::Painter, s: Severity) -> f32 {
-    widgets::text_width(p, s.label(), theme::semibold(11.0)) + 14.0
+fn badge_width(p: &egui::Painter, lang: Lang, s: Severity) -> f32 {
+    widgets::text_width(p, severity_label(lang, s), theme::semibold(11.0)) + 14.0
 }
 
 /// The width a finding's text has in a row of `row` points.
-fn text_room(p: &egui::Painter, s: Severity, row: f32) -> f32 {
-    row - badge_width(p, s) - 42.0
+fn text_room(p: &egui::Painter, lang: Lang, s: Severity, row: f32) -> f32 {
+    row - badge_width(p, lang, s) - 42.0
 }
 
 /// The civil date (year, month 1-12, day) of `days` since 1970-01-01 (Howard Hinnant's algorithm).
@@ -362,19 +424,19 @@ fn draw_sources(ui: &egui::Ui, pal: &Palette, card: Rect, sources: &[(String, To
 
 impl App {
     pub fn findings_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         let offset = local_offset();
         let now = crate::findings::now_secs();
-        let sub = subtitle(polled(&mut self.pro.findings, now), offset);
-        let body = self.page_title(ui, &pal, "Findings", &sub);
+        let sub = subtitle(lang, polled(&mut self.pro.findings, now), offset);
+        let body = self.page_title(ui, &pal, tr!(lang, nav_findings), &sub);
         // While the assistant is off its button has no width and draws nothing (rule 208).
         let button_w = assistant::button_width(ui.painter(), &self.settings.assistant, &self.assistant_ui, Kind::Findings);
         let (tools, area) = page_layout(body, TOOLBAR_W + if button_w > 0.0 { 8.0 + button_w } else { 0.0 });
         let mut refresh = false;
         let mut ask = false;
-        let can = can_diagnose(self.pro.findings.ok().is_some(), self.pro.findings.is_loading());
+        let can = can_diagnose(lang, self.pro.findings.ok().is_some(), self.pro.findings.is_loading());
         toolbar(ui, tools, |ui| {
-            refresh = widgets::button(ui, "Refresh", &pal, Some(Icon::Refresh)).clicked();
+            refresh = widgets::button(ui, tr!(lang, refresh), &pal, Some(Icon::Refresh)).clicked();
             ask = assistant::button(ui, &pal, &self.settings.assistant, &mut self.assistant_ui, Kind::Findings, can);
         });
         if ask {
@@ -402,7 +464,7 @@ impl App {
 
         // The sources and their state.
         let mut y = area.top();
-        let sources: Vec<(String, Tone)> = report.map(|r| r.sources.iter().map(source_line).collect()).unwrap_or_default();
+        let sources: Vec<(String, Tone)> = report.map(|r| r.sources.iter().map(|s| source_line(lang, s)).collect()).unwrap_or_default();
         if !sources.is_empty() {
             let card = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), 16.0 + SOURCE_H * sources.len() as f32));
             widgets::card(&p, card, &pal);
@@ -413,7 +475,7 @@ impl App {
         let list = Rect::from_min_max(pos2(area.left(), y), area.max);
         let findings: &[Finding] = report.map(|r| r.findings.as_slice()).unwrap_or(&[]);
         if findings.is_empty() {
-            empty_state(&p, list, &pal, &empty_text(view));
+            empty_state(&p, list, &pal, &empty_text(lang, view));
             return;
         }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
@@ -423,7 +485,7 @@ impl App {
             let p = ui.painter().clone();
             let mut y = top.y;
             for (i, f) in findings.iter().enumerate() {
-                let text = text_layout(&p, &f.text, pal.text, text_room(&p, f.severity, w));
+                let text = text_layout(&p, &f.text, pal.text, text_room(&p, lang, f.severity, w));
                 let r = Rect::from_min_size(pos2(top.x, y), vec2(w, (ROW_PAD + text.size().y).max(ROW_H)));
                 y = r.bottom() + 8.0;
                 let color = tone_color(&pal, severity_tone(f.severity));
@@ -435,14 +497,14 @@ impl App {
                     }
                 }
                 p.rect_filled(Rect::from_min_size(r.min, vec2(4.0, r.height())), 2.0, color);
-                let label = f.severity.label();
-                let badge = Rect::from_min_size(pos2(r.left() + 16.0, r.top() + 12.0), vec2(badge_width(&p, f.severity), 18.0));
+                let label = severity_label(lang, f.severity);
+                let badge = Rect::from_min_size(pos2(r.left() + 16.0, r.top() + 12.0), vec2(badge_width(&p, lang, f.severity), 18.0));
                 p.rect_filled(badge, 9.0, with_alpha(color, 0.16));
                 p.text(badge.center(), Align2::CENTER_CENTER, label, theme::semibold(11.0), color);
                 // The first line level with the badge.
                 let line = text.rows.first().map_or(text.size().y, |l| l.rect().height());
                 p.galley(pos2(badge.right() + 10.0, badge.center().y - line / 2.0), text, pal.text);
-                widgets::text_fit(&p, pos2(r.left() + 16.0, r.bottom() - 15.0), Align2::LEFT_CENTER, &detail_line(f, offset), theme::mono(11.0), pal.text_faint, r.width() - 32.0);
+                widgets::text_fit(&p, pos2(r.left() + 16.0, r.bottom() - 15.0), Align2::LEFT_CENTER, &detail_line(lang, f, offset), theme::mono(11.0), pal.text_faint, r.width() - 32.0);
                 ui.interact(r, ui.scope_id().with(("finding", i)), Sense::hover()).on_hover_text(hover_text(f));
             }
             ui.allocate_rect(Rect::from_min_size(top, vec2(w, y - top.y)), Sense::hover());
@@ -501,10 +563,10 @@ impl Mark {
 }
 
 /// Why the assistant cannot be asked about the findings now.
-fn can_diagnose(read: bool, loading: bool) -> Result<(), &'static str> {
+fn can_diagnose(lang: Lang, read: bool, loading: bool) -> Result<(), &'static str> {
     match (read, loading) {
-        (_, true) => Err("The sources are still being read"),
-        (false, _) => Err("The sources were not read"),
+        (_, true) => Err(tr!(lang, findings_still_read)),
+        (false, _) => Err(tr!(lang, findings_were_not_read)),
         (true, _) => Ok(()),
     }
 }
@@ -520,6 +582,32 @@ mod tests {
     /// 2026-12-24 18:02:00 UTC.
     const T: i64 = 1_798_135_320;
 
+    /// The page's English is what programs read about the same report (rule 231).
+    #[test]
+    fn the_english_of_the_report() {
+        let mut reports = Vec::new();
+        for state in [SourceState::Readable, SourceState::NotReadable("made up".into()), SourceState::NotReadable(" ".into()), SourceState::NotAvailable] {
+            assert_eq!(state_text(Lang::En, &state), state.text());
+            reports.push(SourceReport::without(SRC, state, 7));
+        }
+        let seen = |n: u32| (0..n).map(|i| Observation { rule: &RULE, subject: format!("s{i}"), time: 5, data: Vec::new(), detail: None, severity: None, forgeable: false }).collect::<Vec<_>>();
+        for (found, unjudged, capped) in [(0, 0, false), (1, 0, false), (2, 1, false), (0, 2, true), (1, 0, true)] {
+            for others in [&reports[1..1], &reports[1..2], &reports[1..4]] {
+                let mut all = vec![SourceReport { observations: seen(found), unjudged, capped, ..reports[0].clone() }];
+                all.extend_from_slice(others);
+                let r = Report::build(all, 9);
+                assert_eq!(report_summary(Lang::En, &r), r.summary());
+            }
+        }
+        for none in [Vec::new(), reports[1..3].to_vec()] {
+            let r = Report::build(none, 9);
+            assert_eq!(report_summary(Lang::En, &r), r.summary());
+        }
+        for s in [Severity::Info, Severity::Warning, Severity::Error, Severity::Critical] {
+            assert_eq!(severity_label(Lang::En, s), s.label());
+        }
+    }
+
     /// Rule 213: evidence leads to its own finding, whatever its count is by now.
     #[test]
     fn the_marked_finding_is_the_one_of_the_answer() {
@@ -530,7 +618,7 @@ mod tests {
         let mark = |rule| Mark { finding: Some((rule, "Disk 1".to_string())), scroll: true };
         assert!(mark("F-test").is_on(&f("Disk 1")));
         assert!(!mark("F-test").is_on(&f("Disk 2")) && !Mark::default().is_on(&f("Disk 1")) && !mark("F-other").is_on(&f("Disk 1")));
-        assert_eq!([can_diagnose(true, false).is_ok(), can_diagnose(true, true).is_ok(), can_diagnose(false, false).is_ok()], [true, false, false]);
+        assert_eq!([can_diagnose(Lang::En, true, false).is_ok(), can_diagnose(Lang::En, true, true).is_ok(), can_diagnose(Lang::En, false, false).is_ok()], [true, false, false]);
     }
 
     /// Rule 208: nothing of an answer is left on the page when the assistant is off, after a new read or with a new panel.
@@ -615,39 +703,39 @@ mod tests {
     #[test]
     fn the_subtitle_for_each_state() {
         let ok = report(&[SourceState::Readable], 2);
-        assert_eq!(subtitle(v(None), 0), "Not read yet");
-        assert_eq!(subtitle(View { loading: true, ..v(Some(&ok)) }, 0), "Reading the sources\u{2026}");
-        assert_eq!(subtitle(View { error: Some("boom"), ..v(None) }, 0), "Could not read: boom");
-        assert_eq!(subtitle(v(Some(&ok)), 0), "Last 7 days \u{b7} 2 findings \u{b7} read at 24 Dec 18:02");
-        assert_eq!(subtitle(v(Some(&ok)), 3600), "Last 7 days \u{b7} 2 findings \u{b7} read at 24 Dec 19:02", "in local time");
+        assert_eq!(subtitle(Lang::En, v(None), 0), "Not read yet");
+        assert_eq!(subtitle(Lang::En, View { loading: true, ..v(Some(&ok)) }, 0), "Reading the sources\u{2026}");
+        assert_eq!(subtitle(Lang::En, View { error: Some("boom"), ..v(None) }, 0), "Could not read: boom");
+        assert_eq!(subtitle(Lang::En, v(Some(&ok)), 0), "Last 7 days \u{b7} 2 findings \u{b7} read at 24 Dec 18:02");
+        assert_eq!(subtitle(Lang::En, v(Some(&ok)), 3600), "Last 7 days \u{b7} 2 findings \u{b7} read at 24 Dec 19:02", "in local time");
         let half = report(&[SourceState::Readable, SourceState::NotReadable("access denied".into())], 0);
-        assert_eq!(subtitle(v(Some(&half)), 0), "Last 7 days \u{b7} 0 findings \u{b7} 1 source not read \u{b7} read at 24 Dec 18:02");
-        assert_eq!(subtitle(v(Some(&partly(true, 0, None))), 0), "Last 7 days \u{b7} 0 findings \u{b7} 1 source read in part \u{b7} read at 24 Dec 18:02");
-        assert_eq!(subtitle(View { available: false, ..v(None) }, 0), "Recorded problems are not available on this system yet");
+        assert_eq!(subtitle(Lang::En, v(Some(&half)), 0), "Last 7 days \u{b7} 0 findings \u{b7} 1 source not read \u{b7} read at 24 Dec 18:02");
+        assert_eq!(subtitle(Lang::En, v(Some(&partly(true, 0, None))), 0), "Last 7 days \u{b7} 0 findings \u{b7} 1 source read in part \u{b7} read at 24 Dec 18:02");
+        assert_eq!(subtitle(Lang::En, View { available: false, ..v(None) }, 0), "Recorded problems are not available on this system yet");
     }
 
     #[test]
     fn source_lines_say_the_state_in_records() {
-        assert_eq!(source_line(&status(SourceState::Readable, 1, 0, false)), ("Test log: read 1 record".into(), Tone::Ok));
-        assert_eq!(source_line(&status(SourceState::Readable, 120, 3, false)), ("Test log: read 120 records, 3 could not be decoded \u{b7} read in part".into(), Tone::Warn));
-        assert_eq!(source_line(&status(SourceState::Readable, 5000, 0, true)), ("Test log: read 5000 records (stopped at the limit, older records were not read) \u{b7} read in part".into(), Tone::Warn));
-        assert_eq!(source_line(&status(SourceState::NotReadable("access denied".into()), 0, 0, false)), ("Test log: not readable: access denied".into(), Tone::Warn));
-        assert_eq!(source_line(&status(SourceState::NotAvailable, 0, 0, false)), ("Test log: not available on this system yet".into(), Tone::Muted));
+        assert_eq!(source_line(Lang::En, &status(SourceState::Readable, 1, 0, false)), ("Test log: read 1 record".into(), Tone::Ok));
+        assert_eq!(source_line(Lang::En, &status(SourceState::Readable, 120, 3, false)), ("Test log: read 120 records, 3 could not be decoded \u{b7} read in part".into(), Tone::Warn));
+        assert_eq!(source_line(Lang::En, &status(SourceState::Readable, 5000, 0, true)), ("Test log: read 5000 records (stopped at the limit, older records were not read) \u{b7} read in part".into(), Tone::Warn));
+        assert_eq!(source_line(Lang::En, &status(SourceState::NotReadable("access denied".into()), 0, 0, false)), ("Test log: not readable: access denied".into(), Tone::Warn));
+        assert_eq!(source_line(Lang::En, &status(SourceState::NotAvailable, 0, 0, false)), ("Test log: not available on this system yet".into(), Tone::Muted));
     }
 
     #[test]
     fn each_source_counts_what_it_looks_at() {
         use crate::findings::{cpulimit, devices, drives};
-        let line = |source, stopped: Option<&str>, skipped| source_line(&SourceStatus { source, stopped: stopped.map(str::to_string), ..status(SourceState::Readable, 2, skipped, false) }).0;
+        let line = |source, stopped: Option<&str>, skipped| source_line(Lang::En, &SourceStatus { source, stopped: stopped.map(str::to_string), ..status(SourceState::Readable, 2, skipped, false) }).0;
         assert_eq!(line(devices::SOURCE, None, 1), "Devices (Device Manager): read 2 devices, 1 could not be read \u{b7} read in part");
         let s = SourceStatus { source: cpulimit::SOURCE, scope: Some("watched 3 h 10 min, busy 12 min".into()), ..status(SourceState::Readable, 0, 0, false) };
-        assert_eq!(source_line(&s).0, "CPU clock under load (while TMOP runs): watched 3 h 10 min, busy 12 min");
+        assert_eq!(source_line(Lang::En, &s).0, "CPU clock under load (while TMOP runs): watched 3 h 10 min, busy 12 min");
         assert_eq!(line(drives::SOURCE, Some("Disk 1: access denied"), 0), "Drive health: read 2 drives \u{b7} read in part: Disk 1: access denied");
     }
 
     #[test]
     fn what_tmop_does_not_read_by_design_is_muted() {
-        let tone = |state, by_design, stopped: Option<&str>| source_line(&SourceStatus { by_design, stopped: stopped.map(str::to_string), ..status(state, 2, 0, false) }).1;
+        let tone = |state, by_design, stopped: Option<&str>| source_line(Lang::En, &SourceStatus { by_design, stopped: stopped.map(str::to_string), ..status(state, 2, 0, false) }).1;
         assert_eq!(tone(SourceState::Readable, true, Some("Disk 1: TMOP does not read it")), Tone::Muted);
         assert_eq!(tone(SourceState::Readable, false, Some("Disk 1: access denied")), Tone::Warn);
         assert_eq!(tone(SourceState::Readable, true, None), Tone::Ok);
@@ -754,9 +842,9 @@ mod tests {
         }
         with_painter(|p| {
             for (s, t) in &texts {
-                let g = text_layout(p, t, Color32::WHITE, text_room(p, *s, row));
+                let g = text_layout(p, t, Color32::WHITE, text_room(p, Lang::En, *s, row));
                 assert!(!g.elided && g.rows.len() <= TEXT_ROWS, "cut: {t}");
-                assert!(g.size().x <= text_room(p, *s, row) + 0.5);
+                assert!(g.size().x <= text_room(p, Lang::En, *s, row) + 0.5);
             }
             let long = text_layout(p, &"many words ".repeat(200), Color32::WHITE, 600.0);
             assert!(long.elided && long.rows.len() == TEXT_ROWS);
@@ -777,29 +865,29 @@ mod tests {
     fn a_state_is_as_of_the_read() {
         for count in [1, 2] {
             let f = Finding { is_state: true, ..finding(T, T, count) };
-            assert_eq!(detail_line(&f, 3600), "As of the read at 19:02 \u{b7} Test log \u{b7} F-test");
+            assert_eq!(detail_line(Lang::En, &f, 3600), "As of the read at 19:02 \u{b7} Test log \u{b7} F-test");
         }
     }
 
     #[test]
     fn the_empty_text_never_claims_health_it_cannot_know() {
-        assert_eq!(empty_text(View { loading: true, ..v(None) }), "Reading\u{2026}");
-        assert_eq!(empty_text(v(None)), "Not read yet. Press Refresh to read the sources.");
+        assert_eq!(empty_text(Lang::En, View { loading: true, ..v(None) }), "Reading\u{2026}");
+        assert_eq!(empty_text(Lang::En, v(None)), "Not read yet. Press Refresh to read the sources.");
         let none = report(&[SourceState::NotAvailable, SourceState::NotReadable("x".into())], 0);
-        assert_eq!(empty_text(v(Some(&none))), "No source could be read, so TMOP cannot say whether there were problems.");
+        assert_eq!(empty_text(Lang::En, v(Some(&none))), "No source could be read, so TMOP cannot say whether there were problems.");
         let ok = report(&[SourceState::Readable], 0);
-        assert_eq!(empty_text(v(Some(&ok))), "None of the problems TMOP looks for were found.");
+        assert_eq!(empty_text(Lang::En, v(Some(&ok))), "None of the problems TMOP looks for were found.");
         let half = report(&[SourceState::Readable, SourceState::NotReadable("x".into())], 0);
-        assert!(empty_text(v(Some(&half))).contains("there may be more"));
+        assert!(empty_text(Lang::En, v(Some(&half))).contains("there may be more"));
         let empty = report(&[], 0);
-        assert!(empty_text(v(Some(&empty))).starts_with("No source could be read"));
+        assert!(empty_text(Lang::En, v(Some(&empty))).starts_with("No source could be read"));
     }
 
     /// Rule 57: a capped read, or one with records it could not decode, is never "no problems".
     #[test]
     fn a_partly_read_source_is_never_no_problems_on_the_page() {
         for r in [partly(true, 0, None), partly(false, 2, None), partly(true, 2, None), partly(false, 0, Some("no answer"))] {
-            let t = empty_text(v(Some(&r)));
+            let t = empty_text(Lang::En, v(Some(&r)));
             assert!(t.contains("in what could be read") && t.contains("there may be more"), "{t}");
             let link = summary_link(Lang::En, v(Some(&r)));
             assert_eq!(link, "Recorded problems: none found in what was read \u{b7} 1 source read in part \u{203a}");
@@ -816,13 +904,13 @@ mod tests {
             Report::build(vec![r], T)
         };
         let r = make(412);
-        assert_eq!(empty_text(v(Some(&r))), "None of the problems TMOP looks for were found.\n412 other warnings and errors in the log were not judged.");
-        assert_eq!(empty_text(v(Some(&make(1)))), "None of the problems TMOP looks for were found.\n1 other warning or error in the log was not judged.");
+        assert_eq!(empty_text(Lang::En, v(Some(&r))), "None of the problems TMOP looks for were found.\n412 other warnings and errors in the log were not judged.");
+        assert_eq!(empty_text(Lang::En, v(Some(&make(1)))), "None of the problems TMOP looks for were found.\n1 other warning or error in the log was not judged.");
         assert_eq!(summary_link(Lang::En, v(Some(&r))), "Recorded problems: none of those TMOP looks for \u{b7} 412 other warnings and errors not judged \u{203a}");
-        assert_eq!(subtitle(v(Some(&r)), 0), "Last 7 days \u{b7} None of the problems TMOP looks for \u{b7} 412 other warnings and errors not judged \u{b7} read at 24 Dec 18:02");
-        assert_eq!(source_line(&r.sources[0]), ("Test log: read 500 records \u{b7} 412 other warnings and errors not judged".into(), Tone::Ok));
+        assert_eq!(subtitle(Lang::En, v(Some(&r)), 0), "Last 7 days \u{b7} None of the problems TMOP looks for \u{b7} 412 other warnings and errors not judged \u{b7} read at 24 Dec 18:02");
+        assert_eq!(source_line(Lang::En, &r.sources[0]), ("Test log: read 500 records \u{b7} 412 other warnings and errors not judged".into(), Tone::Ok));
         let p = partly(false, 0, Some("no answer, after 10 records had been read"));
-        assert_eq!(source_line(&p.sources[0]), ("Test log: read 10 records \u{b7} read in part: no answer, after 10 records had been read".into(), Tone::Warn));
+        assert_eq!(source_line(Lang::En, &p.sources[0]), ("Test log: read 10 records \u{b7} read in part: no answer, after 10 records had been read".into(), Tone::Warn));
     }
 
     #[test]
@@ -863,7 +951,7 @@ mod tests {
     #[test]
     fn a_failed_read_is_an_error_not_an_empty_list() {
         let e = View { error: Some("worker stopped"), ..v(None) };
-        assert!(empty_text(e).starts_with("The sources could not be read: worker stopped"));
+        assert!(empty_text(Lang::En, e).starts_with("The sources could not be read: worker stopped"));
         assert_eq!(summary_link(Lang::En, e), "Recorded problems: could not be read \u{203a}");
     }
 
@@ -873,7 +961,7 @@ mod tests {
         for r in [None, Some(&na)] {
             let off = View { available: false, ..v(r) };
             assert_eq!(summary_link(Lang::En, off), "Recorded problems: not available on this system yet \u{203a}");
-            assert_eq!(empty_text(off), "Recorded problems are not available on this system yet.");
+            assert_eq!(empty_text(Lang::En, off), "Recorded problems are not available on this system yet.");
             assert!(!link_tooltip(Lang::En, off, 0).contains("Windows"));
         }
     }
@@ -919,33 +1007,33 @@ mod tests {
 
     #[test]
     fn times_are_local_with_the_offset() {
-        assert_eq!(clock(T, 0), "24 Dec 18:02");
-        assert_eq!(clock(T, 3600), "24 Dec 19:02");
-        assert_eq!(clock(T, 6 * 3600), "25 Dec 00:02");
-        assert_eq!(clock(T, -19 * 3600), "23 Dec 23:02");
-        assert_eq!(clock(0, 0), "1 Jan 00:00");
-        assert_eq!(clock(1_709_164_800, 0), "29 Feb 00:00");
-        let _ = clock(i64::MAX, i64::MAX);
-        let _ = clock(i64::MIN, i64::MIN);
+        assert_eq!(clock(Lang::En, T, 0), "24 Dec 18:02");
+        assert_eq!(clock(Lang::En, T, 3600), "24 Dec 19:02");
+        assert_eq!(clock(Lang::En, T, 6 * 3600), "25 Dec 00:02");
+        assert_eq!(clock(Lang::En, T, -19 * 3600), "23 Dec 23:02");
+        assert_eq!(clock(Lang::En, 0, 0), "1 Jan 00:00");
+        assert_eq!(clock(Lang::En, 1_709_164_800, 0), "29 Feb 00:00");
+        let _ = clock(Lang::En, i64::MAX, i64::MAX);
+        let _ = clock(Lang::En, i64::MIN, i64::MIN);
     }
 
     #[test]
     fn when_and_detail_lines() {
-        assert_eq!(when_text(&finding(T, T, 1), 0), "24 Dec 18:02");
-        assert_eq!(when_text(&finding(T - 3600, T, 3), 0), "24 Dec 17:02 \u{2013} 24 Dec 18:02");
-        assert_eq!(when_text(&finding(T - 10, T, 2), 0), "24 Dec 18:01 \u{2013} 24 Dec 18:02");
-        assert_eq!(when_text(&finding(T - 1, T, 2), 0), "24 Dec 18:01 \u{2013} 24 Dec 18:02");
-        assert_eq!(when_text(&finding(T + 1, T + 2, 2), 0), "24 Dec 18:02", "the same minute once");
-        assert_eq!(detail_line(&finding(T, T, 1), 0), "Seen once \u{b7} 24 Dec 18:02 \u{b7} Test log \u{b7} F-test");
-        assert_eq!(detail_line(&finding(T - 3600, T, 4), 0), "Seen 4 times \u{b7} 24 Dec 17:02 \u{2013} 24 Dec 18:02 \u{b7} Test log \u{b7} F-test");
+        assert_eq!(when_text(Lang::En, &finding(T, T, 1), 0), "24 Dec 18:02");
+        assert_eq!(when_text(Lang::En, &finding(T - 3600, T, 3), 0), "24 Dec 17:02 \u{2013} 24 Dec 18:02");
+        assert_eq!(when_text(Lang::En, &finding(T - 10, T, 2), 0), "24 Dec 18:01 \u{2013} 24 Dec 18:02");
+        assert_eq!(when_text(Lang::En, &finding(T - 1, T, 2), 0), "24 Dec 18:01 \u{2013} 24 Dec 18:02");
+        assert_eq!(when_text(Lang::En, &finding(T + 1, T + 2, 2), 0), "24 Dec 18:02", "the same minute once");
+        assert_eq!(detail_line(Lang::En, &finding(T, T, 1), 0), "Seen once \u{b7} 24 Dec 18:02 \u{b7} Test log \u{b7} F-test");
+        assert_eq!(detail_line(Lang::En, &finding(T - 3600, T, 4), 0), "Seen 4 times \u{b7} 24 Dec 17:02 \u{2013} 24 Dec 18:02 \u{b7} Test log \u{b7} F-test");
         let mut f = finding(T, T, 1);
         f.at_next_start = true;
-        assert_eq!(detail_line(&f, 0), "Seen once \u{b7} recorded at the next start, 24 Dec 18:02 \u{b7} Test log \u{b7} F-test");
+        assert_eq!(detail_line(Lang::En, &f, 0), "Seen once \u{b7} recorded at the next start, 24 Dec 18:02 \u{b7} Test log \u{b7} F-test");
         f.count = 2;
-        assert!(detail_line(&f, 0).contains("recorded at the next start each time, 24 Dec 18:02"));
+        assert!(detail_line(Lang::En, &f, 0).contains("recorded at the next start each time, 24 Dec 18:02"));
         let mut f = finding(T, T, 1);
         f.forgeable = true;
-        assert_eq!(detail_line(&f, 0), "Seen once \u{b7} 24 Dec 18:02 \u{b7} Test log \u{b7} F-test \u{b7} any program can write such a record");
+        assert_eq!(detail_line(Lang::En, &f, 0), "Seen once \u{b7} 24 Dec 18:02 \u{b7} Test log \u{b7} F-test \u{b7} any program can write such a record");
         f.data = vec![("a\u{202e}".into(), "x\ny".into())];
         assert_eq!(data_text(&f), "a: x y", "a value cannot pass for a second line");
         assert_eq!(data_text(&finding(T, T, 1)), "Provider: disk\nEventID: 7");

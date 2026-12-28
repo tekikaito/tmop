@@ -1600,4 +1600,60 @@ texts! {
     note_recording_started(path) = "Recording started: {path}";
     note_recording_saved(path, count) = "Recording saved: {path} ({count} samples)";
     file_manager = "file manager";
+
+    // ---- Findings ---------------------------------------------------------------------------------------------------------
+
+    findings_reading_sources = "Reading the sources\u{2026}";
+    findings_could_not_read(error) = "Could not read: {error}";
+    findings_unavailable = "Recorded problems are not available on this system yet";
+    findings_subtitle(summary, time)[n] = "Last {n} day \u{b7} {summary} \u{b7} read at {time}" | "Last {n} days \u{b7} {summary} \u{b7} read at {time}";
+    findings_not_read = "Not read yet";
+    findings_no_sources = "No sources to read";
+    findings_none_readable = "No source could be read";
+    findings_none = "None of the problems TMOP looks for";
+    read_devices[n] = "read {n} device" | "read {n} devices";
+    read_drives[n] = "read {n} drive" | "read {n} drives";
+    read_records[n] = "read {n} record" | "read {n} records";
+    not_read_count(count) = "{count} could not be read";
+    not_decoded_count(count) = "{count} could not be decoded";
+    source_read = "read";
+    source_not_readable(reason) = "not readable: {reason}";
+    source_capped = "stopped at the limit, older records were not read";
+    source_in_part = "read in part";
+    severity_info = "Info";
+    severity_warning_word = "Warning";
+    severity_error = "Error";
+    severity_critical = "Critical";
+    findings_reading = "Reading\u{2026}";
+    findings_failed(error) = "The sources could not be read: {error}\nTMOP cannot say whether there were problems.";
+    findings_unavailable_here = "Recorded problems are not available on this system yet.";
+    findings_press_refresh = "Not read yet. Press Refresh to read the sources.";
+    findings_nothing_read = "No source could be read, so TMOP cannot say whether there were problems.";
+    findings_none_found = "None of the problems TMOP looks for were found.";
+    findings_none_found_in_part = "None of the problems TMOP looks for were found in what could be read.\nSome sources were read only in part or not at all (see above), so there may be more.";
+    findings_unjudged[n] = "{n} other warning or error in the log was not judged." | "{n} other warnings and errors in the log were not judged.";
+    month_1 = "Jan";
+    month_2 = "Feb";
+    month_3 = "Mar";
+    month_4 = "Apr";
+    month_5 = "May";
+    month_6 = "Jun";
+    month_7 = "Jul";
+    month_8 = "Aug";
+    month_9 = "Sep";
+    month_10 = "Oct";
+    month_11 = "Nov";
+    month_12 = "Dec";
+    day_and_time(day, month, time) = "{day} {month} {time}";
+    finding_as_of(time) = "As of the read at {time}";
+    finding_seen[n] = "Seen once" | "Seen {n} times";
+    finding_next_start(when) = "recorded at the next start, {when}";
+    finding_next_start_each(when) = "recorded at the next start each time, {when}";
+    finding_forgeable = "any program can write such a record";
+    findings_still_read = "The sources are still being read";
+    findings_were_not_read = "The sources were not read";
+
+    // ---- Findings ---------------------------------------------------------------------------------------------------------
+
+    source_not_judged[n] = "{n} other warning or error not judged" | "{n} other warnings and errors not judged";
 }

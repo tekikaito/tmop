@@ -342,7 +342,7 @@ fn evidence(ui: &mut egui::Ui, pal: &Palette, l: &findings::Listed, all: &[SentF
         if r.on_hover_text("Show it in the list").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             did.act = Act::Finding(f.rule, f.subject.clone());
         }
-        text(ui, &make_visible(&detail_line(f, offset)), theme::mono(11.0), pal.text_faint);
+        text(ui, &make_visible(&detail_line(crate::i18n::NOT_YET, f, offset)), theme::mono(11.0), pal.text_faint);
     }
 }
 

@@ -193,7 +193,7 @@ fn findings_gaps(l: &findings::Listed) -> Vec<Line> {
         if s.state.as_str() == "read" && s.covers_range {
             continue;
         }
-        let (text, tone) = source_line(status);
+        let (text, tone) = source_line(crate::i18n::NOT_YET, status);
         let short = if s.covers.is_some() && !s.covers_range { " \u{b7} does not cover the whole time range" } else { "" };
         out.push(line(if tone == PageTone::Muted { Tone::Plain } else { Tone::Warn }, format!("{}{short}", make_visible(&text))));
     }
@@ -209,7 +209,7 @@ pub fn range(span: Span, read_at: i64, offset: i64) -> String {
         Span::Day => "24 hours",
         Span::Week => "7 days",
     };
-    format!("What was recorded in the {back} before the read at {}, and how devices and drives were at that read.", clock(read_at, offset))
+    format!("What was recorded in the {back} before the read at {}, and how devices and drives were at that read.", clock(crate::i18n::NOT_YET, read_at, offset))
 }
 
 /// How long it takes.

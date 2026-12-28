@@ -332,3 +332,9 @@ Rules for the texts:
 | Note (in the list of events) | Hinweis |  |
 | Folder | Ordner | not „Verzeichnis“ |
 | File manager | Dateimanager | Explorer and Finder keep their names |
+| Source (of findings) | Quelle |  |
+| Record (in a log) | Eintrag | in a log of the system; „Aufzeichnung“ is a recording of TMOP |
+| Not decoded | nicht dekodierbar |  |
+| Read in part | teilweise gelesen |  |
+| Not judged | nicht bewertet |  |
+| Severity: Info / Warning / Error / Critical | Info / Warnung / Fehler / Kritisch |  |
