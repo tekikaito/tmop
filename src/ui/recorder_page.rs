@@ -437,7 +437,6 @@ impl App {
                 g.regions = 1;
                 g.px_per_update = px;
                 g.bloom = 0.0;
-                g.markers = false;
                 g.smooth = smooth;
                 g.dense = dense;
                 g.line_width = width;

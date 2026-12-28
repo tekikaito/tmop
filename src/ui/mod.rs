@@ -1014,6 +1014,7 @@ impl App {
         g.bloom = fd.bloom;
         g.grid = Some(fd.pal.grid);
         g.background = Some(fd.pal.graph_bg());
+        g.marker = Some(fd.pal.graph_marker());
         g
     }
 
