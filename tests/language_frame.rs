@@ -1702,7 +1702,7 @@ fn the_disk_space_page(run: &mut Run, home: &Path) {
     let vols = Ok(vec![vol("Q:\\", "", "Fixed", 50 << 30), vol("R:\\", "drive.made", "Fixed", 1 << 30), vol("S:\\", "", "Removable", 50 << 30), vol("T:\\", "", "Network", 2 << 30)]);
     let own = |t: &str| {
         t.contains(".made") || t.contains("made up") || t.split(|c: char| !c.is_alphanumeric()).all(|w| {
-            w.chars().all(|c| c.is_ascii_digit() || c == 's') || matches!(w, "GB" | "MB" | "KB" | "B" | "Ctrl" | "NTFS" | "Q" | "R" | "S" | "T" | "C" | "Name" | "NAME" | "BranchCache" | "Microsoft" | "Defender" | "Antivirus" | "parallel" | "Shader" | "SHA")
+            w.chars().all(|c| c.is_ascii_digit() || c == 's') || matches!(w, "GB" | "MB" | "KB" | "B" | "Ctrl" | "MFT" | "NTFS" | "Q" | "R" | "S" | "T" | "C" | "Name" | "NAME" | "BranchCache" | "Microsoft" | "Defender" | "Antivirus" | "parallel" | "Shader" | "SHA")
         })
     };
     let page = |t: &str| t != "made up" && own(t);
