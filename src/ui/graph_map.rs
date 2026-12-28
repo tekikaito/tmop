@@ -420,15 +420,12 @@ fn smooth_into(pts: &[Pos2], y_clamp: (f32, f32), out: &mut Vec<Pos2>, merged: &
     m[n - 1] = d[n - 2];
     for i in 1..n - 1 {
         let (d0, d1) = (d[i - 1], d[i]);
-        if d0.abs() < 1e-4 || d1.abs() < 1e-4 {
-            continue; // next to a flat run: stay flat
-        }
         let catmull = (pts[i + 1].y - pts[i - 1].y) / (pts[i + 1].x - pts[i - 1].x);
-        m[i] = if d0 * d1 > 0.0 {
-            catmull.signum() * catmull.abs().min(3.0 * d0.abs().min(d1.abs()))
-        } else {
-            0.35 * catmull // local peak/dip: rounded, with only a slight lean
-        };
+        // A local peak or dip is rounded, with only a slight lean.
+        let lean = if d0 * d1 > 0.0 { catmull } else { 0.35 * catmull };
+        // The flatter side limits both, down to 0 beside a flat run. Without a step in it: a slope that
+        // rounds the other way must not bend the line (rule 29).
+        m[i] = lean.signum() * lean.abs().min(3.0 * d0.abs().min(d1.abs()));
     }
     out.push(pts[0]);
     for i in 0..n - 1 {
@@ -655,6 +652,33 @@ mod tests {
         let at = Placement { clock: h.sample_clock(), axis: TimeAxis::new(rect.right(), rect.width(), p, regions), offset: 0.0 };
         trace(&mut t, &h.cpu.values, &at, rect, YScale::new((0.0, 100.0)), smooth);
         t.iter().map(|(pts, run)| (pts.to_vec(), run.dot)).collect()
+    }
+
+    /// Regression (rule 29, #408, found by `resizing_the_rect_maps_the_points_affinely`): the slope before a
+    /// peak was within a rounding of the one that counted as flat, and the smoothing leaned the curve on one
+    /// side of that limit and not on the other. So moving the graph bent the line by half a pixel.
+    #[test]
+    fn a_nearly_flat_line_before_a_fall_does_not_bend_when_the_graph_moves() {
+        // The fall is 17 px over one update of 36 px, the rise before it just around 1e-4 px per px.
+        let line = |slope: f32, top: f32| smooth_points(&[pos2(0.0, top + 9.6 + 36.0 * slope), pos2(36.0, top + 9.6), pos2(72.0, top + 27.1)], (top, top + 27.1));
+        let still = line(1e-4, 0.0);
+        for (slope, top) in [(0.99e-4, 0.0), (1.01e-4, 0.0), (0.0, 0.0), (-1e-4, 0.0), (1e-4, 181.75932), (1e-4, 700.0)] {
+            let other = line(slope, top);
+            assert_eq!(still.len(), other.len());
+            for (a, b) in still.iter().zip(&other) {
+                assert!((a.y + top - b.y).abs() < 0.02, "slope {slope}, top {top}: {a:?} became {b:?}");
+            }
+        }
+    }
+
+    /// The curve before a steep fall keeps to the samples: it does not first go down past them.
+    #[test]
+    fn a_small_rise_before_a_steep_fall_makes_no_dip() {
+        // y grows downwards: a rise of 0.1 px, then a fall of 80 px.
+        let line = smooth_points(&[pos2(0.0, 10.1), pos2(20.0, 10.0), pos2(40.0, 90.0)], (0.0, 100.0));
+        for p in line.iter().filter(|p| p.x <= 20.0) {
+            assert!((9.95..=10.15).contains(&p.y), "{p:?}");
+        }
     }
 
     /// Regression (rule 27, found by `every_run_leaves_a_mark_inside_the_rect`): two samples whose

@@ -241,6 +241,26 @@ fn is_date(t: &Token) -> bool {
     t.kind == Kind::Other && t.text.starts_with(|c: char| c.is_ascii_digit())
 }
 
+/// A letter as names and units have them. Not one without upper and lower case, nor a letter that is an apostrophe:
+/// beside a number such a letter can be a separator or change it ("1\u{2BC}912").
+fn cased(c: char) -> bool {
+    (c.is_lowercase() || c.is_uppercase()) && !matches!(c, '\u{2B0}'..='\u{2FF}' | '\u{A78B}' | '\u{A78C}')
+}
+
+/// The number at `i` together with the one before it, when nothing says that they are two: only marks between them
+/// and no space ("1'912", "1/2", "10-14"), or only spaces ("1 912"). Which marks separate thousands differs from
+/// country to country, so none is trusted. With it comes where the first one is.
+fn joined(s: &[char], all: &[Token], i: usize) -> Option<(usize, String)> {
+    let p = (0..i).rev().find(|p| all[*p].kind == Kind::Number || is_date(&all[*p]))?;
+    let gap = &s[all[p].end..all[i].start];
+    // A sign ends the number before it: "55%;24 min".
+    let marks = gap.iter().all(|c| *c != ' ' && !c.is_numeric() && !cased(*c) && !sign(*c));
+    let spaces = !is_date(&all[p]) && gap.iter().all(|c| matches!(c, ' ' | '*' | '_' | '`'));
+    // TMOP sends a backslash in a name as two, and a model may write one.
+    let text = || s[all[p].start..all[i].end].iter().collect::<String>().to_lowercase().replace("\\\\", "\\");
+    (marks || spaces).then(|| (p, text()))
+}
+
 fn is_unit_word(w: &str) -> bool {
     WORDS.contains(&w) || ["byte", "bytes", "watt", "watts", "volt", "volts", "hertz"].iter().any(|u| w.ends_with(u))
 }
@@ -256,7 +276,9 @@ fn in_a_name(n: &Token, unit: &Token, s: &[char], after: Option<&Token>) -> bool
     let run = |s: &[char], keep: fn(&char) -> bool| s.iter().rev().take_while(|c| keep(c)).count();
     // Letters right before the number, as a name has them, not the end of a word.
     let letters = &before[before.len() - run(before, |c| c.is_alphabetic())..];
-    if letters.len() == 1 || (2..=4).contains(&letters.len()) && letters.iter().all(|c| c.is_uppercase()) {
+    // The "x" of "30x5x" and the "h" of "2h30m" belong to the number before them.
+    let of_a_number = before.iter().rev().nth(1).is_some_and(|c| c.is_numeric()) && letters.iter().all(|c| c.is_lowercase());
+    if letters.len() == 1 && !of_a_number || (2..=4).contains(&letters.len()) && letters.iter().all(|c| c.is_uppercase()) {
         return true;
     }
     // "i7-" before it.
@@ -503,6 +525,10 @@ impl Parts {
                 return false;
             }
         }
+        // "2;14 times"
+        if joined(s, all, i).is_some() {
+            return false;
+        }
         if let Some(p) = i.checked_sub(1) {
             let joined = JOINS.contains(&lower[p].as_str()) && p.checked_sub(1).is_some_and(|q| self.is_number(q));
             // "1 h 20 min"
@@ -660,7 +686,7 @@ impl Parts {
         let t = &self.all[i];
         let small = |c: &&char| c.is_lowercase();
         let (before, after) = (&self.s[..t.start], &self.s[t.end..]);
-        let touched = before.last().is_some_and(|c| c.is_alphabetic()) || after.first().is_some_and(|c| c.is_alphabetic());
+        let touched = before.last().is_some_and(|c| cased(*c)) || after.first().is_some_and(|c| cased(*c));
         let ordinary = before.iter().rev().take_while(small).count() >= 3 || after.iter().take_while(small).count() >= 3;
         let win = matches!(t.text.as_str(), "32" | "64") && i > 0 && self.lower[i - 1] == "win";
         touched && (!ordinary || win)
@@ -701,6 +727,14 @@ impl Parts {
             }
         }
         let list = marks.len() > 1;
+        // Two numbers that can be one have to be sent like that. Not "i7-13700K", "11 24H2" and "December 22 2026".
+        let pair = |i: usize| {
+            let (p, text) = Some(i).filter(|i| self.all[*i].kind == Kind::Number).and_then(|i| joined(&self.s, &self.all, i))?;
+            let year = self.all[i].text.len() == 4 && self.day(p).is_some();
+            let apart = self.in_word(p) || self.s[self.all[p].end] == ' ' && (self.in_word(i) || year);
+            (!apart).then_some(Bare::Number(text))
+        };
+        let pairs = (0..self.all.len()).filter_map(pair);
         (0..self.all.len())
             .filter_map(|i| {
                 let t = &self.all[i];
@@ -718,6 +752,7 @@ impl Parts {
                     _ => None,
                 }
             })
+            .chain(pairs)
             .collect()
     }
 }
@@ -794,6 +829,7 @@ impl Sent {
             match t.kind {
                 Kind::Number => {
                     self.numbers.push(written(&s, &all, i));
+                    self.numbers.extend(joined(&s, &all, i).map(|(_, both)| both));
                     self.numbers.extend(number(&t.text));
                     self.numbers.push(t.text.to_lowercase());
                 }
@@ -930,7 +966,7 @@ mod tests {
             // A rate, a comparison, a second part.
             "14 times a day", "14 times (a day)", "14 times per day", "14 times/day", "14 % / h", "14 %/h", "14 times as many", "14 times more", "14 % higher", "14 % points", "14 percent points", "14-day-old", "14 days\u{B2}", "14 times 3", "14 times two", "14 times+",
             "14 times hotter than normal", "14 times older", "14 times its normal size", "14 times in the last hour", "14 times in an hour", "14 times this hour", "14 times that of others", "14 times over", "14 times under load", "14 times on each start", "each app failed 14 times", "every app failed 14 times", "14 times in a second", "14 times in 1 second. It is every one", "14 times at start", "14 times since the last boot",
-            "14 times in a fortnight", "14 times on Monday", "It failed 14 times. That was in the last week", "It was last week; it failed 14 times", "hotter by 14 times", "14 times, a day", "14 times nightly", "14 times out of 20", "3 up to 14 times", "10 .. 14 times",
+            "14 times in a fortnight", "14 times on Monday", "It failed 14 times. That was in the last week", "It was last week; it failed 14 times", "hotter by 14 times", "14 times, a day", "14 times nightly", "14 times out of 20", "3 up to 14 times", "10 .. 14 times", "10;14 times", "10!14 times", "10?14 times",
             "twice 14 times", "14 times (x1000)", "14 days (x1000)", "14 % (a month)", "Today it failed 14 times", "14 times faster", "14 % worse", "14 GB larger", "14 % of it more or 14 % smaller",
             // Marks and spellings that once hid them.
             "14.000 times", "14.000 %", "15 Mo", "14 \u{D7}", "14 x", "It ended. 14 times it hung", "14 times, the last one today", "14 giga bytes", "14 mega bytes", "<about 14 GB>", "<b 14 %>", "<b>14 times</b>",
@@ -1022,7 +1058,7 @@ mod tests {
         sent.add("Disk 1");
         sent.add("2026-12-22T10:00:00Z");
         let is = |t: &str| check(t, &[], &[&sent], None);
-        for t in ["Disk 1 may be failing.", "Disk 1, may be failing", "Disk 1 may fail soon", "Disk 1 May fail", "It is Disk 1. May be a cable.", "Disk 1 mar", "Disk 1 march", "on 22 December", "on 22 december", "December 22", "Dec. 22", "22 Dec 2026", "It may fail. 1 more", "since December 22, 2026"] {
+        for t in ["Disk 1 may be failing.", "Disk 1, may be failing", "Disk 1 may fail soon", "Disk 1 May fail", "It is Disk 1. May be a cable.", "Disk 1 mar", "Disk 1 march", "on 22 December", "on 22 december", "December 22", "Dec. 22", "22 Dec 2026", "It may fail. 1 more", "since December 22, 2026", "December 22 2026"] {
             assert_eq!(is(t), Ok(()), "{t}");
         }
         // Dates that were not sent, though the 1 and the 22 were.
@@ -1050,6 +1086,62 @@ mod tests {
         // Parts of a name and ordinals are not looked at.
         for t in ["x86", "KB5031234", "13th", "32-bit", "64bit", "win32", "USB3", "T14s"] {
             assert_eq!(is(t), Ok(()), "{t}");
+        }
+    }
+
+    /// Two numbers with only a mark or a space between them can be one number, so each of them having been sent is not enough.
+    #[test]
+    fn two_sent_numbers_do_not_make_a_third() {
+        let mut sent = Sent::of(vec![Figure::new(1, TIMES), Figure::new(912, TIMES)]);
+        sent.add("1, 912");
+        let is = |t: String| check(&t, &[&sent], &[&sent], None);
+        let marks = [
+            "'", "\u{2019}", "\u{2018}", "\u{2BC}", "\u{2B9}", "\u{A78C}", "`", "\u{B4}", "\u{2032}", "_", " ", "\u{A0}", "\u{2009}", "\u{202F}", "&nbsp;", "&#39;", "\u{B7}", "\u{2E31}", "\u{66B}", "\u{66C}", "\u{640}", "\u{60C}", "\u{3001}", ".,", "..", "\u{2026}", ";", ":", "!", "?", "/", "\u{2044}", "|", "~", "^",
+            "-", "\u{2011}", "\u{2013}", "\u{2014}", "+", "\u{D7}", "*", "**", " **", "\u{338}", "\u{20E3}", "\u{20E3}\u{FE0F}", "\\", "\"", "(", ")", "</b>", "<b>", "\u{200B}'", "\u{4E07}",
+        ];
+        let wrong: Vec<String> = marks.iter().flat_map(|m| [format!("It has 1{m}912 bad blocks"), format!("It failed 1{m}912 times")]).filter(|t| is(t.clone()).is_ok()).collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        // As it was sent, a part of a longer one too, it may be repeated.
+        for m in marks.iter().filter(|m| !m.contains('<')) {
+            let mut sent = Sent::default();
+            sent.add(&format!("file 1{m}912{m}7 x"));
+            assert_eq!(check(&format!("The file 1{m}912{m}7 is old"), &[], &[&sent], None), Ok(()), "{m:?}");
+            assert_eq!(check(&format!("The file 1{m}912 is old"), &[], &[&sent], None), Ok(()), "{m:?}");
+        }
+    }
+
+    /// Where the text says that there are two numbers, each is compared on its own.
+    #[test]
+    fn numbers_that_are_clearly_apart_are_compared_one_by_one() {
+        let mut sent = Sent::of(amounts("912 times; 60 %; 24 min; 2.1 times; 1,234 MB").into_iter().flatten().collect());
+        sent.add("Disk 1, code 912, 41, C:\\\\1\\\\912, 2025-12-25T10:00:00Z, Windows 11");
+        for t in [
+            "Disk 1: 912 bad blocks", "Disk 1, 912 bad blocks", "Disk 1 has 912 bad blocks", "Disk 1. 912 bad blocks", "Disk 1 - 912 bad blocks", "Disk 1 \u{2013} 912 bad blocks", "Disk 1 (912 bad blocks)", "Disk 1; 912 bad blocks", "codes 1, 41 and 912", "codes 1 and 912", "Disk 1 failed 912 times",
+            "It failed 912 times", "It failed 2.1 times", "a file of 1,234 MB", "a file of 1234 MB", "at 60 %, 24 min", "at 60%; 24 min", "on 2025-12-25 912 bad blocks", "Windows 11 24H2", "C:\\1\\912", "C:\\\\1\\\\912", "Core i7-13700K", "USB3 912", "a 2x2 grid",
+        ] {
+            assert_eq!(check(t, &[&sent], &[&sent], None), Ok(()), "{t}");
+        }
+    }
+
+    /// Factors written without a space are no name: of "30x5x" neither was looked at (#408).
+    #[test]
+    fn units_glued_to_the_next_number_are_seen() {
+        for t in ["It failed 2'1x0x", "It failed 30x5x", "It failed 30x5x7x", "It took 3x30m", "It took 3x5s"] {
+            assert!(amounts(t).contains(&None), "{t}");
+            assert_eq!(check(t, &[], &[], None), Err(Unsent::Figure), "{t}");
+        }
+        for t in ["a 2x2 grid", "1920x1080", "ThinkPad T14s", "Ryzen 7 9800X3D", "Intel I225-V", "24H2"] {
+            assert!(!has_amount(t), "{t}");
+        }
+    }
+
+    /// A letter without upper and lower case makes no name of a number, as in "x64".
+    #[test]
+    fn a_number_beside_a_letter_of_another_script_is_looked_at() {
+        let mut sent = Sent::default();
+        sent.add("\u{6587}\u{4EF6}14\u{53F7}");
+        for (t, is) in [("\u{6587}\u{4EF6}14\u{53F7}", Ok(())), ("\u{6587}\u{4EF6}15\u{53F7}", Err(Unsent::Number)), ("15\u{2BC} errors", Err(Unsent::Number)), ("x64", Ok(()))] {
+            assert_eq!(check(t, &[], &[&sent], None), is, "{t}");
         }
     }
 

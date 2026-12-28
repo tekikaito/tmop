@@ -322,6 +322,14 @@ proptest! {
             // The edge rules work in whole pixels (a dot may touch the edge by half a pixel, the
             // newest is held to the edge when it is more than half a pixel short of it, points
             // closer than 0.05 px merge), so near those the two sizes may differ in a point.
+            // The count alone does not tell. With samples a rounding from 0.05 px apart the smoothing can keep
+            // another one of them (a peak 0.05 px wide, drawn or not), and a rounding from a multiple of 2 px one
+            // segment can get a step more and another one less: other points of the same curve.
+            let near_limit = |v: &View| {
+                let near = |dx: f32| (dx - MERGE_PX).abs() < 2e-4 || dx > 1.0 && dx < 33.0 && (dx - 2.0 * (dx / 2.0).round()).abs() < 2e-4;
+                raw_runs_of(series, &v.at(h.sample_clock(), series.len()), v.rect.left() - v.p, |x| x).iter().any(|run| near(v.rect.right() - run[0].x) || run.windows(2).any(|q| near(q[0].x - q[1].x)))
+            };
+            prop_assume!(!w.smooth || !near_limit(&v));
             prop_assume!(a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| x.0.len() == y.0.len() && x.1 == y.1));
             let tol = 2e-3 * (1.0 + sx.max(sy)) * (1.0 + v.rect.width().max(v.rect.height()) / 100.0);
             for ((pa, _, _), (pb, _, _)) in a.iter().zip(&b) {
