@@ -163,9 +163,10 @@ fn show(text: &str) {
     let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
     let (text, title) = (wide(text), wide(crate::APP_NAME));
     // SAFETY: both strings are NUL-terminated and alive for the call; no owner window.
-    unsafe {
+    let show = || unsafe {
         MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | MB_ICONERROR);
-    }
+    };
+    crate::platform::outside::through(crate::platform::outside::Request::Message, (), show);
 }
 
 #[cfg(not(windows))]

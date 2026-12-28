@@ -735,6 +735,8 @@ pub(super) mod elevated {
             _ => live.clone(),
         };
         let argv = procfs::elevated_argv(t, op, &ids).ok_or("chrt is not installed")?;
+        let request = crate::platform::outside::Request::Elevate(argv.join(" "));
+        crate::platform::outside::through(request, Err("not started".to_string()), || Ok(()))?;
         let out = std::process::Command::new(&argv[0])
             .args(&argv[1..])
             .stdin(std::process::Stdio::null())

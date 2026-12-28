@@ -950,7 +950,7 @@ fn about_links(ui: &mut egui::Ui, pal: &Palette, lang: Lang) {
         for (label, url) in links {
             let link = egui::Link::new(RichText::new(label).font(theme::ui(13.0)).color(pal.accent));
             if ui.add(link).on_hover_text(&url).clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                crate::platform::outside::browse(ui.ctx(), &url);
             }
         }
     });

@@ -823,11 +823,11 @@ pub mod actions {
             imp::sys::set_efficiency(pid, start, on)
         }
         fn open_location(&self, path: &str) -> Result<(), String> {
-            imp::sys::open_location(path)
+            crate::platform::outside::through(crate::platform::outside::Request::Reveal(path.into()), Ok(()), || imp::sys::open_location(path))
         }
         #[cfg(windows)]
         fn properties(&self, path: &str) -> Result<(), String> {
-            imp::sys::properties(path)
+            crate::platform::outside::through(crate::platform::outside::Request::Properties(path.into()), Ok(()), || imp::sys::properties(path))
         }
         #[cfg(not(windows))]
         fn properties(&self, _path: &str) -> Result<(), String> {

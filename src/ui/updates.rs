@@ -230,7 +230,8 @@ impl App {
         }
         if let Some(mut next) = u.next_version() {
             self.save_settings();
-            match next.spawn() {
+            let not_started = Err(std::io::ErrorKind::PermissionDenied.into());
+            match crate::platform::outside::through(crate::platform::outside::Request::Run(format!("{next:?}")), not_started, || next.spawn()) {
                 Ok(_) => self.quit(ctx),
                 Err(e) => {
                     self.updates.offer = None;
@@ -269,7 +270,10 @@ impl App {
                 });
             });
             ui.add_space(6.0);
-            ui.hyperlink_to(RichText::new(tr!(lang, update_page)).font(theme::ui(13.0)), &release.page);
+            let page = ui.link(RichText::new(tr!(lang, update_page)).font(theme::ui(13.0)));
+            if page.clicked() || page.clicked_with_open_in_background() {
+                crate::platform::outside::browse(ui.ctx(), &release.page);
+            }
             if let Some(cmd) = method.command(&release.repo) {
                 ui.add_space(8.0);
                 ui.label(RichText::new(instructions(lang, method, &release.repo)).font(theme::ui(13.0)).color(pal.text));

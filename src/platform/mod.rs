@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 pub mod caps;
 pub mod desktop;
 pub mod languages;
+pub mod outside;
 pub mod transparency;
 pub mod xdg;
 
@@ -37,6 +38,21 @@ mod unix;
 mod imp;
 
 pub use imp::*;
+
+/// Opens a folder (or selects a file) in the file manager.
+pub fn reveal(path: &std::path::Path) -> Result<(), String> {
+    outside::through(outside::Request::Reveal(path.into()), Ok(()), || imp::reveal(path))
+}
+
+/// Opens a file with its default application (or a folder in the file manager).
+pub fn open_path(path: &std::path::Path) -> Result<(), String> {
+    outside::through(outside::Request::Open(path.into()), Ok(()), || imp::open_path(path))
+}
+
+/// Shows a desktop notification. Blocks for a moment; call it off the UI thread.
+pub fn notify(title: &str, body: &str) -> Result<(), String> {
+    outside::through(outside::Request::Notify(title.into()), Ok(()), || imp::notify(title, body))
+}
 
 /// Every name the system has for this computer, without repeats: [`hostname`], and on Windows the
 /// DNS host name (the short one is cut to 15 characters) and the full DNS name.

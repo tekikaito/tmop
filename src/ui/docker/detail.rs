@@ -793,7 +793,7 @@ fn logs_tab(
     }
     if save {
         if let Some(s) = &state.session {
-            if let Some(path) = rfd::FileDialog::new().set_file_name(format!("{name}.log")).add_filter("Log", &["log", "txt"]).save_file() {
+            if let Some(path) = kit::ask_for_file(|| rfd::FileDialog::new().set_file_name(format!("{name}.log")).add_filter("Log", &["log", "txt"]).save_file()) {
                 let buf = lock(&s.buffer);
                 match logs::save(&buf, &path, &state.query, state.only, state.timestamps, !s.sources.is_empty()) {
                     Ok(n) => toasts.push((NoticeKind::Success, format!("Saved {n} lines to {}", path.display()))),
@@ -1265,7 +1265,7 @@ fn files_tab(
     let target = target_of(subject, running);
     if download {
         if let (Some(sel), Some(target)) = (state.table.selected.clone(), target.clone()) {
-            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+            if let Some(dir) = kit::ask_for_file(|| rfd::FileDialog::new().pick_folder()) {
                 let docker = engine.docker.clone();
                 state.transfer = Some(Task::spawn(&engine.runtime, async move {
                     files::download(&docker, &target, &sel, &dir).await.map(|p: PathBuf| format!("Downloaded to {}", p.display()))
@@ -1275,7 +1275,7 @@ fn files_tab(
     }
     if upload {
         if let Some(target) = target.clone() {
-            if let Some(local) = rfd::FileDialog::new().pick_file() {
+            if let Some(local) = kit::ask_for_file(|| rfd::FileDialog::new().pick_file()) {
                 let docker = engine.docker.clone();
                 let dest = path.clone();
                 let name = local.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

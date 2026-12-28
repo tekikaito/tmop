@@ -921,7 +921,7 @@ fn compose_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
     }
 
     if browse {
-        if let Some(p) = rfd::FileDialog::new().add_filter("Compose", &["yml", "yaml"]).pick_file() {
+        if let Some(p) = kit::ask_for_file(|| rfd::FileDialog::new().add_filter("Compose", &["yml", "yaml"]).pick_file()) {
             f.path = p.display().to_string();
             if f.project.trim().is_empty() {
                 f.project = default_project(&p);
@@ -992,7 +992,7 @@ fn export_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
     match footer(ui, pal, &[(ButtonKind::Ghost, "Close", !running), (ButtonKind::Primary, "Choose file and export...", connected && !running)]) {
         Some(0) => close = true,
         Some(_) => {
-            dest = rfd::FileDialog::new().set_file_name(format!("{}.tar", f.volume)).add_filter("Tar archive", &["tar"]).save_file();
+            dest = kit::ask_for_file(|| rfd::FileDialog::new().set_file_name(format!("{}.tar", f.volume)).add_filter("Tar archive", &["tar"]).save_file());
         }
         None => {}
     }
@@ -1066,7 +1066,7 @@ fn import_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
     }
 
     if browse {
-        if let Some(p) = rfd::FileDialog::new().add_filter("Tar archive", &["tar"]).pick_file() {
+        if let Some(p) = kit::ask_for_file(|| rfd::FileDialog::new().add_filter("Tar archive", &["tar"]).pick_file()) {
             f.file = Some(p);
         }
     }

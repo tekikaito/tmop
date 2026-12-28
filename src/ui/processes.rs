@@ -1698,7 +1698,7 @@ impl App {
             self.selected = Some((r.pid, r.create_time));
             match pick {
                 MenuPick::Do(a) => requested = Some((a, r)),
-                MenuPick::Search => ui.ctx().open_url(egui::OpenUrl::new_tab(process::search_url(&r.name))),
+                MenuPick::Search => crate::platform::outside::browse(ui.ctx(), &process::search_url(&r.name)),
                 MenuPick::Services => {
                     self.pro.inv.services_pid = Some(r.pid);
                     self.pro.inv.services_table.filter.clear();

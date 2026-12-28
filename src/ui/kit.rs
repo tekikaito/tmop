@@ -126,12 +126,17 @@ pub struct FileDialog {
     pub owner: isize,
 }
 
+/// What a file dialog of the system answers that `show` opens and waits for.
+pub fn ask_for_file(show: impl FnOnce() -> Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    crate::platform::outside::through(crate::platform::outside::Request::FileDialog, None, show)
+}
+
 /// Shows a native open/save dialog on its own thread (so the UI keeps running). The receiver
 /// gets the chosen path, or `None` if the dialog was cancelled or couldn't be shown.
 pub fn file_dialog(d: FileDialog) -> std::sync::mpsc::Receiver<Option<std::path::PathBuf>> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(run_file_dialog(&d));
+        let _ = tx.send(ask_for_file(|| run_file_dialog(&d)));
     });
     rx
 }

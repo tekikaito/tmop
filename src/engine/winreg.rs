@@ -162,6 +162,11 @@ pub fn run_key_remove(name: &str) -> Result<(), String> {
 
 /// Runs `exe` with `args` through the UAC prompt (`runas`). Returns once the process is started.
 pub fn run_elevated(exe: &str, args: &str) -> Result<(), String> {
+    let request = crate::platform::outside::Request::Elevate(format!("{exe} {args}"));
+    crate::platform::outside::through(request, Err("cancelled by the user".into()), || run_as_admin(exe, args))
+}
+
+fn run_as_admin(exe: &str, args: &str) -> Result<(), String> {
     let verb = wide("runas");
     let exe_w = wide(exe);
     let args_w = wide(args);

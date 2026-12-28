@@ -80,7 +80,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, fd: &FrameData<'_>) {
                 if !w.data_dir.trim().is_empty() {
                     dialog = dialog.set_directory(w.data_dir.trim());
                 }
-                if let Some(dir) = dialog.pick_folder() {
+                if let Some(dir) = kit::ask_for_file(|| dialog.pick_folder()) {
                     w.data_dir = dir.display().to_string();
                 }
             }
