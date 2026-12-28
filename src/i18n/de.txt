@@ -1376,8 +1376,8 @@ gpu_col_shared #6d61 = Gemeinsam
 gpu_col_load #c3e9 = Last
 gpu_col_memory #626d = VRAM
 gpu_col_temp #a4cf = Temp
-gpu_col_dedicated_short #3536 = Dediz.
-gpu_col_shared_short #6d61 = Geteilt
+gpu_col_dedicated_short #3536 = VRAM
+gpu_col_shared_short #6d61 = RAM
 gpu_no_processes #c75d = Dieses System meldet keine GPU-Auslastung einzelner Prozesse
 gpu_waiting #d17d = Warten auf GPU-Aktivität
 process_number #8395 = Prozess {pid}
@@ -1389,3 +1389,21 @@ disk_number #138c = Datenträger {number}
 gpu_memory_kind #626d = VRAM
 gpu_col_unified_wide #f714 = Gemeinsamer RAM
 held #4ee9 = zuletzt
+
+# ---- Connections
+
+conns_filter #0cf4 = Filter: Prozess, Adresse, Port, Status
+conns_listening_about #b217 = Offene TCP-Ports
+conns_udp_about #a80b = Offene UDP-Endpunkte
+conns_processes_about #114f = Mit hergestellter Verbindung
+throughput #0de1 = Durchsatz
+conns_inspect #45c5 = Prozess untersuchen →
+conns_tables #d862 = TCP- und UDP-Tabellen
+conns_read.one #ed49 = TCP- und UDP-Tabellen · {n} Endpunkt · vor {seconds} s aktualisiert
+conns_read.other #ed49 = TCP- und UDP-Tabellen · {n} Endpunkte · vor {seconds} s aktualisiert
+conns_all #518e = Alle
+conns_to_internet #36c1 = {count} ins Internet
+conns_unusual #282d = Ungewöhnlich:
+conns_unusual_what #5906 = {name} hält {connections} Verbindungen zu {endpoints} externen Endpunkten – die meisten Apps nutzen 1–3.
+conn_badge #4568 = {count} VERB.
+read_failed #e6f1 = Das Lesen ist fehlgeschlagen: {error}

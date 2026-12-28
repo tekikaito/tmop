@@ -652,12 +652,27 @@ pub fn show_with_menu(
     let saved = saved_order(ui.ctx(), id);
     let shown = column_order(&keys, &saved, PINNED);
     let logical = cols;
-    let placed: Vec<Col> = shown.iter().map(|i| logical[*i]).collect();
+    let mut placed: Vec<Col> = shown.iter().map(|i| logical[*i]).collect();
+    // The widths asked for have room for the English titles. A translated one brings its own, with the arrow of the sort.
+    let title_w = |c: &Col| {
+        let title = c.shown(lang);
+        if title == c.key { 0.0 } else { super::widgets::tracked_width(ui.painter(), &format!("{} \u{2193}", title.to_uppercase()), theme::semibold(11.0), 0.08) + 22.0 }
+    };
+    let title_widths: Vec<f32> = placed.iter().map(title_w).collect();
+    for (c, w) in placed.iter_mut().zip(&title_widths) {
+        c.width = c.width.max(*w);
+    }
     let cols = &placed[..];
     let mut reorder_ui = HeaderReorder::new(cols.len(), PINNED, !saved.is_empty()).with_csv();
     // Right after a move the columns keep the widths they had, by key.
     let relayout = take_relayout(ui.ctx(), table_id);
     let mut widths = fit_widths(cols, inner.width());
+    // Columns shrunk below their title get it back, but not at the price of a sideways scroll the table can do without.
+    let with_titles: Vec<f32> = widths.iter().zip(&title_widths).map(|(w, title)| w.max(*title)).collect();
+    let needs = |w: &[f32]| w.split_last().map_or(0.0, |(last, rest)| rest.iter().sum::<f32>() + last.min(120.0));
+    if needs(&with_titles) <= inner.width() || needs(&widths) > inner.width() {
+        widths = with_titles;
+    }
     for (w, c) in widths.iter_mut().zip(cols) {
         if let Some((_, k)) = relayout.iter().flatten().find(|(key, _)| key == c.key) {
             *w = *k;

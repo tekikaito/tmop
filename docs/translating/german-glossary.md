@@ -129,6 +129,8 @@ Rules for the texts:
 | Protocol | Protokoll | for event logs write „Ereignisprotokoll“ |
 | Local address | Lokale Adresse |  |
 | Remote address | Remoteadresse |  |
+| endpoint | Endpunkt | Connections |
+| Throughput | Durchsatz |  |
 | State | Status | „Zustand“ where State and Status are in one table |
 | Scope | Bereich | connections; for installed apps: „Gilt für“ |
 | Image | Image | Docker only; stays English |
@@ -144,7 +146,7 @@ Rules for the texts:
 | Up time | Betriebszeit |  |
 | In use | In Verwendung |  |
 | Available | Verfügbar |  |
-| Committed | Zugesichert |  |
+| Committed | Zugesichert | short in a narrow table: VRAM / RAM |
 | Cached | Im Cache |  |
 | Dedicated memory / Shared memory | Dedizierter / Gemeinsam genutzter Speicher |  |
 | Receive / Send | Empfangen / Senden |  |

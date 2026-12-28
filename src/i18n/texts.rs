@@ -1437,4 +1437,21 @@ texts! {
     gpu_memory_kind = "Memory";
     gpu_col_unified_wide = "Unified memory";
     held = "held";
+
+    // ---- Connections ------------------------------------------------------------------------------------------------------
+
+    conns_filter = "Filter by process, address, port or state";
+    conns_listening_about = "TCP ports accepting connections";
+    conns_udp_about = "Open UDP endpoints";
+    conns_processes_about = "With established connections";
+    throughput = "Throughput";
+    conns_inspect = "Inspect process \u{2192}";
+    conns_tables = "TCP + UDP tables";
+    conns_read(seconds)[n] = "TCP + UDP tables \u{b7} {n} endpoint \u{b7} refreshed {seconds} s ago" | "TCP + UDP tables \u{b7} {n} endpoints \u{b7} refreshed {seconds} s ago";
+    conns_all = "All";
+    conns_to_internet(count) = "{count} to the internet";
+    conns_unusual = "Unusual:";
+    conns_unusual_what(name, connections, endpoints) = "{name} holds {connections} connections to {endpoints} external endpoints \u{2014} most apps use 1\u{2013}3.";
+    conn_badge(count) = "{count} CONN";
+    read_failed(error) = "{error}";
 }

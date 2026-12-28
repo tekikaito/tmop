@@ -199,7 +199,7 @@ impl Run {
         let (snap, rows, lasting) = (&case.snap, &case.rows, case.lasting);
         let mut hist = History::new(60);
         (0..3).for_each(|_| hist.push(snap));
-        let smooth = Smooth { cpu: snap.cpu.total_pct, memory: snap.memory.used_pct, disk: snap.disk.active_pct, gpu: snap.gpu.utilization_pct, net: Some(3.0), ..Default::default() };
+        let smooth = Smooth { cpu: snap.cpu.total_pct, memory: snap.memory.used_pct, disk: snap.disk.active_pct, gpu: snap.gpu.utilization_pct, net: Some(3.0), per_core: snap.cpu.per_core_pct.clone(), ..Default::default() };
         self.app.summary.explain = case.explain;
         self.app.recorder.events = case.events.clone();
         let fd = FrameData { snap, hist: &hist, rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: case.separate, disks_separated: case.separate };
@@ -973,6 +973,8 @@ type Page1<'a> = dyn FnMut(&mut Run, Lang, (f32, f32), Vec<Event>) -> Vec<Drawn>
 struct Look<'a> {
     what: &'a str,
     own: &'a dyn Fn(&str) -> bool,
+    /// The page has a table that scrolls sideways where it has no room: what goes on past the right edge is reached that way.
+    table: bool,
     wrong: &'a mut Vec<String>,
     all: &'a mut BTreeSet<String>,
 }
@@ -991,7 +993,8 @@ impl Look<'_> {
             let de = settled(run, Lang::De);
             self.wrong.extend(under_an_icon(&de, &run.icons).into_iter().map(|t| format!("{what}: {t}")));
             self.wrong.extend(left_english(&de, &en).into_iter().filter(|t| !own(t)).map(|t| format!("{what}: still English: {t:?}")));
-            self.wrong.extend(collisions(&de, size).into_iter().filter(|t| !known.contains(t)).map(|t| format!("{what}: {t}")));
+            let inside: Vec<Drawn> = de.iter().filter(|d| !self.table || d.ink.right() <= d.clip.right() || d.clip.right() < size.0 - 34.0).cloned().collect();
+            self.wrong.extend(collisions(&inside, size).into_iter().filter(|t| !known.contains(t)).map(|t| format!("{what}: {t}")));
             // A name gives way to the title of the column beside it.
             self.wrong.extend(shortened(&de, &en).into_iter().filter(|t| !own(t)).map(|t| format!("{what}: shortened: {t:?}")));
             self.wrong.extend(unmarked(&marked).into_iter().filter(|t| !own(&outside(t))).map(|t| format!("{what}: not from the table: {t:?}")));
@@ -1106,7 +1109,7 @@ fn the_performance_page(run: &mut Run) {
         (0..3).for_each(|_| hist.push(snap));
         let long = Duration::from_secs(200);
         let lasting = Lasting { cpu: long, disk: long, at_level: [long; 4] };
-        let smooth = Smooth { cpu: snap.cpu.total_pct, memory: snap.memory.used_pct, disk: snap.disk.active_pct, gpu: snap.gpu.utilization_pct, net: Some(3.0), ..Default::default() };
+        let smooth = Smooth { cpu: snap.cpu.total_pct, memory: snap.memory.used_pct, disk: snap.disk.active_pct, gpu: snap.gpu.utilization_pct, net: Some(3.0), per_core: snap.cpu.per_core_pct.clone(), ..Default::default() };
         let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
             // What was clicked does not matter here: each frame shows the same.
             run.app.device = device;
@@ -1114,7 +1117,7 @@ fn the_performance_page(run: &mut Run) {
             run.page(size, events, |app, ui| app.performance_page(ui, &fd))
         };
         let what = format!("{name}, {device:?}, separate {separate}");
-        let mut look = Look { what: &what, own: &of_performance, wrong: &mut wrong, all: &mut all };
+        let mut look = Look { what: &what, own: &of_performance, table: false, wrong: &mut wrong, all: &mut all };
         look.at_rest(run, sizes, &mut frame);
         if let Some(least) = least {
             look.with_the_pointer(run, (1366.0, 2000.0), least, &mut frame);
@@ -1150,6 +1153,68 @@ fn the_performance_page(run: &mut Run) {
     }
 }
 
+/// The frame a page without a selected device is drawn in: made-up readings, calm.
+fn plain(run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>, snap: &Snapshot, rows: &[ProcessRow], draw: impl FnMut(&mut App, &mut egui::Ui, &FrameData<'_>)) -> Vec<Drawn> {
+    let mut draw = draw;
+    let mut hist = History::new(60);
+    (0..3).for_each(|_| hist.push(snap));
+    let long = Duration::from_secs(200);
+    let lasting = Lasting { cpu: long, disk: long, at_level: [long; 4] };
+    let smooth = Smooth { cpu: snap.cpu.total_pct, memory: snap.memory.used_pct, disk: snap.disk.active_pct, gpu: snap.gpu.utilization_pct, net: Some(3.0), clock: snap.cpu.current_mhz.map(|m| m as f32), per_core_mhz: snap.cpu.per_core_mhz.iter().map(|m| *m as f32).collect(), ..Default::default() };
+    let fd = FrameData { snap, hist: &hist, rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: false, disks_separated: false };
+    run.page(size, events, |app, ui| draw(app, ui, &fd))
+}
+
+/// Puts `what` into a loader of a page, unless it is there already and not old, so the page does not read this computer.
+fn load<T: Send + Clone + 'static>(loader: &mut tmop::pro::Loader<T>, what: &Result<T, String>) {
+    if loader.stale(Duration::from_secs(1)) || loader.ok().is_some() != what.is_ok() || loader.error().is_some() != what.is_err() {
+        let what = what.clone();
+        loader.start(move || what);
+        while loader.is_loading() {
+            loader.poll();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// The widths of the window for a page, high enough for all of it, and the smallest window.
+const PAGE_SIZES: [(f32, f32); 6] = [(900.0, 600.0), (900.0, 2000.0), (1000.0, 2000.0), (1200.0, 2000.0), (1366.0, 2000.0), (1920.0, 2000.0)];
+
+fn finished(wrong: Vec<String>, all: BTreeSet<String>, wanted: &[&str]) {
+    assert_eq!(wrong, Vec::<String>::new());
+    for want in wanted {
+        assert!(all.contains(*want), "{want:?} was never drawn: {all:#?}");
+    }
+}
+
+fn the_connections_page(run: &mut Run) {
+    let snap = full_snapshot();
+    let rows = programs();
+    let mut many = connections();
+    // One process with more connections than most have.
+    many.extend((0..14u8).map(|i| Conn { proto: Proto::Tcp, local: "192.168.1.2".parse().unwrap(), local_port: 6000 + u16::from(i), remote: Some([93, 184, 216, i + 1].into()), remote_port: 443, state: 5, pid: 900_002 }));
+    let own = |t: &str| of_a_process(t) || t.contains("93.184.216.") || matches!(t, "UDP" | "Internet" | "*:*" | "made up" | "System");
+    let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
+    for (name, data) in [("many", Ok(many)), ("few", Ok(connections())), ("none", Ok(Vec::new())), ("failed", Err("made up".to_string()))] {
+        for view in 0..5 {
+            run.app.pro.conns_view = view;
+            let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+                load(&mut run.app.pro.conns, &data);
+                run.app.pro.conns_view = view;
+                plain(run, lang, size, events, &snap, &rows, |app, ui, fd| app.connections_page(ui, fd))
+            };
+            let what = format!("connections, {name}, view {view}");
+            let mut look = Look { what: &what, own: &own, table: true, wrong: &mut wrong, all: &mut all };
+            look.at_rest(run, &PAGE_SIZES, &mut frame);
+            if view == 0 {
+                look.with_the_pointer(run, (1366.0, 1000.0), usize::from(name == "many"), &mut frame);
+            }
+        }
+    }
+    run.app.pro.conns_view = 0;
+    finished(wrong, all, &["Verbindungen", "HERGESTELLT", "Abh\u{f6}ren", "DURCHSATZ", "Ungew\u{f6}hnlich:", "Prozess untersuchen \u{2192}", "REMOTEADRESSE", "14 VERB.", "Das Lesen ist fehlgeschlagen: made up"]);
+}
+
 #[test]
 fn the_pages_speak_german() {
     let _home = private_env();
@@ -1158,7 +1223,6 @@ fn the_pages_speak_german() {
     assert_eq!(app.lang(), Lang::En, "the default");
     let mut run = Run { ctx, app, icons: Vec::new(), copied: Vec::new() };
     run.settled(SIZES[1]);
-    the_performance_page(&mut run);
     the_setting(&mut run);
     the_sidebar(&mut run);
     the_bars(&mut run);
@@ -1170,4 +1234,6 @@ fn the_pages_speak_german() {
     the_first_table(&mut run);
     the_processes(&mut run);
     the_process_dialogs(&mut run);
+    the_performance_page(&mut run);
+    the_connections_page(&mut run);
 }
