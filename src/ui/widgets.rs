@@ -141,7 +141,8 @@ pub fn text_width(painter: &egui::Painter, s: &str, font: FontId) -> f32 {
 
 /// Draws a polyline with a soft bloom (`bloom` 0 = none, 1 = strongest). `additive` blends the
 /// glow as light (dark backgrounds), so crossing traces brighten instead of muddying each other.
-pub fn glow_polyline(painter: &egui::Painter, pts: &[Pos2], color: Color32, width: f32, bloom: f32, dashed: bool, additive: bool) {
+/// `dashes_from`: dashed, with the pattern counted from this x ([`dashed`]).
+pub fn glow_polyline(painter: &egui::Painter, pts: &[Pos2], color: Color32, width: f32, bloom: f32, dashes_from: Option<f32>, additive: bool) {
     let pts = dedup_points(pts);
     if pts.len() < 2 {
         return;
@@ -151,16 +152,13 @@ pub fn glow_polyline(painter: &egui::Painter, pts: &[Pos2], color: Color32, widt
         let peak = if additive { 0.35 + 0.45 * bloom } else { 0.18 + 0.22 * bloom };
         painter.add(Shape::mesh(glow_splats(painter, &pts, color, radius, peak, additive)));
     }
-    if dashed {
-        // Each dash is one ribbon, like the solid line. `Shape::dashed_line` cuts a dash at every
-        // point of the curve and egui moves the ends of each level piece to pixel centres: with
-        // the samples of a sparkline about 2 px apart most pieces are a pixel long and many came
-        // out with no length at all, a different part of the line in every frame (#419).
-        let mut mesh = Mesh::default();
-        for dash in dashes(&pts, painter.clip_rect().left(), DASH, DASH_GAP) {
-            mesh.append(ribbon_of_width(&dash, color, width));
-        }
-        painter.add(Shape::mesh(mesh));
+    if let Some(left) = dashes_from {
+        // One ribbon that fades out in the gaps. `Shape::dashed_line` cuts a dash at every point
+        // of the curve and egui moves the ends of each level piece to pixel centres: with the
+        // samples of a sparkline about 2 px apart most pieces are a pixel long and many came out
+        // with no length at all, a different part of the line in every frame (#419).
+        let (pts, strengths) = dashed(&pts, left);
+        painter.add(Shape::mesh(ribbon_of_width(&pts, color, width, Some(&strengths))));
     } else {
         painter.add(Shape::mesh(line_ribbon(&pts, color, width)));
         if additive && bloom > 0.0 {
@@ -170,50 +168,103 @@ pub fn glow_polyline(painter: &egui::Painter, pts: &[Pos2], color: Color32, widt
     }
 }
 
-/// Length of the dashes of a dashed trace and of the gaps between them, along the line.
+/// Width of the dashes of a dashed trace and of the gaps between them.
 const DASH: f32 = 6.0;
 const DASH_GAP: f32 = 4.0;
+/// The most of a line a gap hides to each side of its middle, along the line: on a level line the
+/// gap is over before that, a steep one shows the rest.
+const GAP_REACH: f32 = 4.0;
+/// What always shows of both ends of a line, along the line: a run of two samples may be no wider
+/// than a gap (rule 27).
+const DASH_END: f32 = 2.0;
 
-/// The dashes of the polyline `pts` (ordered by x), each a polyline of its own that follows every
-/// bend. The pattern is counted along the line from where it enters at `left` (or from its first
-/// point, when that lies further right), not from the sample beyond the edge: that one is another
-/// one after each update, and the whole pattern jumped with it (#419).
-fn dashes(pts: &[Pos2], left: f32, on: f32, off: f32) -> Vec<Vec<Pos2>> {
-    let mut out: Vec<Vec<Pos2>> = Vec::new();
-    // How far along the pattern the last point is, and whether a dash is open there.
-    let (mut along, mut open) = (0.0_f32, false);
+/// The polyline `pts` (ordered by x) as a dashed one (rule 232): its points, with some added where
+/// a dash ends, and how strongly the line shows at each (0 inside a gap, 1 on a dash).
+///
+/// The gaps have fixed places, counted from the left edge of the graph (`left`), and the line
+/// moves through them. Counted along the line, every dash raced ahead when a spike left the graph;
+/// tied to the samples, the dashes of an idle line would never rest, and would shrink where time is
+/// compressed (#419).
+fn dashed(pts: &[Pos2], left: f32) -> (Vec<Pos2>, Vec<f32>) {
+    let n = pts.len();
+    let whole = || (pts.to_vec(), vec![1.0; n]);
+    // No screen reaches this far. Without the limit, stepping from gap to gap would not end for
+    // numbers so large that ten more is the same number; it also keeps out what is not finite.
+    let on_screen = |v: f32| v.abs() < 1e5;
+    if n < 2 || !on_screen(left) || !pts.iter().all(|p| on_screen(p.x) && on_screen(p.y)) {
+        return whole();
+    }
+    let mut arc = Vec::with_capacity(n);
+    arc.push(0.0_f32);
     for w in pts.windows(2) {
-        let (mut a, b) = (w[0], w[1]);
-        if b.x <= left {
-            continue;
+        arc.push(arc[arc.len() - 1] + w[0].distance(w[1]));
+    }
+    // The start of a line that comes in from beyond the left edge is not an end.
+    let shown = (if pts[0].x >= left { DASH_END } else { 0.0 }, arc[n - 1] - DASH_END);
+    // Where the line is at `x`, along it; asked from left to right.
+    let mut seg = 0;
+    let mut at = |x: f32| {
+        while seg + 2 < n && pts[seg + 1].x < x {
+            seg += 1;
         }
-        if a.x < left {
-            a += (b - a) * ((left - a.x) / (b.x - a.x));
+        let dx = pts[seg + 1].x - pts[seg].x;
+        let t = if dx > 0.0 { ((x - pts[seg].x) / dx).clamp(0.0, 1.0) } else { 0.0 };
+        arc[seg] + t * (arc[seg + 1] - arc[seg])
+    };
+    // The hidden stretches, along the line.
+    let mut hidden: Vec<(f32, f32)> = Vec::new();
+    let period = DASH + DASH_GAP;
+    let first = left + DASH + DASH_GAP * 0.5;
+    let mut k = ((pts[0].x - first) / period).ceil().max(0.0);
+    while first + k * period <= pts[n - 1].x {
+        let middle = first + k * period;
+        let (a, m, b) = (at(middle - DASH_GAP * 0.5), at(middle), at(middle + DASH_GAP * 0.5));
+        let (a, b) = (a.max(m - GAP_REACH).max(shown.0), b.min(m + GAP_REACH).min(shown.1));
+        if b > a {
+            hidden.push((a, b));
         }
-        let len = a.distance(b);
-        let mut at = 0.0;
-        while at < len {
-            let left_of_part = if along < on { on - along } else { on + off - along };
-            let to = (at + left_of_part).min(len);
-            if along < on {
-                let from = a + (b - a) * (at / len);
-                if !open {
-                    out.push(vec![from]);
-                    open = true;
+        k += 1.0;
+    }
+    if hidden.is_empty() {
+        return whole();
+    }
+    // The ends of a dash are flat and one pixel soft, as the line's sides are.
+    let soft = 0.5;
+    let strength = |s: f32, (a, b): (f32, f32)| (soft - (s - a)).max(soft + (s - b)).clamp(0.0, 1.0);
+    let (mut out, mut strengths) = (Vec::with_capacity(n + 4 * hidden.len()), Vec::with_capacity(n + 4 * hidden.len()));
+    let mut gap = 0;
+    let mut corner = 0;
+    for i in 0..n {
+        while gap + 1 < hidden.len() && arc[i] > hidden[gap].1 + soft {
+            (gap, corner) = (gap + 1, 0);
+        }
+        out.push(pts[i]);
+        strengths.push(strength(arc[i], hidden[gap]));
+        if i + 1 == n {
+            break;
+        }
+        loop {
+            let (a, b) = hidden[gap];
+            let mid = (a + b) * 0.5;
+            let s = [a - soft, (a + soft).min(mid), (b - soft).max(mid), b + soft][corner];
+            if s >= arc[i + 1] {
+                break;
+            }
+            if s > arc[i] {
+                out.push(pts[i] + (pts[i + 1] - pts[i]) * ((s - arc[i]) / (arc[i + 1] - arc[i])));
+                strengths.push(strength(s, (a, b)));
+            }
+            corner += 1;
+            if corner == 4 {
+                if gap + 1 == hidden.len() {
+                    corner = 3;
+                    break;
                 }
-                out.last_mut().expect("a dash is open").push(a + (b - a) * (to / len));
+                (gap, corner) = (gap + 1, 0);
             }
-            if at + left_of_part <= len {
-                // The part ends here: the next one starts exactly at its beginning.
-                along = if along < on { on } else { 0.0 };
-                open = false;
-            } else {
-                along += to - at;
-            }
-            at = to;
         }
     }
-    out
+    (out, strengths)
 }
 
 /// Drops points closer than a quarter pixel to their predecessor (degenerate normals otherwise)
@@ -308,23 +359,25 @@ fn splat_texture(ctx: &egui::Context) -> egui::TextureId {
 fn line_ribbon(pts: &[Pos2], color: Color32, width: f32) -> Mesh {
     // Lines thinner than the feather fade their core instead of shrinking below a pixel.
     let hw = (width * 0.5).max(0.5);
-    ribbon_of_width(pts, if hw < 1.0 { with_alpha(color, color.a() as f32 / 255.0 * hw) } else { color }, width)
+    ribbon_of_width(pts, if hw < 1.0 { with_alpha(color, color.a() as f32 / 255.0 * hw) } else { color }, width, None)
 }
 
 /// [`line_ribbon`] in the full `core` colour at any width, as strong as egui draws a stroke.
-fn ribbon_of_width(pts: &[Pos2], core: Color32, width: f32) -> Mesh {
+fn ribbon_of_width(pts: &[Pos2], core: Color32, width: f32, strengths: Option<&[f32]>) -> Mesh {
     let hw = (width * 0.5).max(0.5);
     let radius = hw + 0.5;
     let inner = ((hw - 0.5) / radius).max(0.0);
     let clear = Color32::TRANSPARENT;
-    ribbon(pts, radius, 1.0, &[(0.0, core), (inner.max(0.001), core), (1.0, clear)])
+    ribbon(pts, radius, 1.0, &[(0.0, core), (inner.max(0.001), core), (1.0, clear)], strengths)
 }
 
 /// Shared geometry: `rings` are (offset as a fraction of `radius`, colour) from the centre out.
-/// `window` is the arc length over which normals are averaged.
-fn ribbon(pts: &[Pos2], radius: f32, window: f32, rings: &[(f32, Color32)]) -> Mesh {
+/// `window` is the arc length over which normals are averaged. `strengths` fades the colours point
+/// by point (1 without); what lies between two points of strength 0 is left out.
+fn ribbon(pts: &[Pos2], radius: f32, window: f32, rings: &[(f32, Color32)], strengths: Option<&[f32]>) -> Mesh {
     let m = rings.len() - 1;
-    let ring_color = |k: usize| rings[k].1;
+    let strength = |i: usize| strengths.map_or(1.0, |s| s[i]);
+    let ring_color = |i: usize, k: usize| if strength(i) >= 1.0 { rings[k].1 } else { rings[k].1.gamma_multiply(strength(i)) };
     let n = pts.len();
     // Per-point tangents (central differences)...
     let tangents: Vec<Vec2> = (0..n)
@@ -366,7 +419,7 @@ fn ribbon(pts: &[Pos2], radius: f32, window: f32, rings: &[(f32, Color32)]) -> M
     // at its predecessor, which collapses would-be inverted triangles instead of drawing them.
     let mut prev: [[Option<Pos2>; 8]; 2] = [[None; 8]; 2];
     for i in 0..n {
-        mesh.colored_vertex(pts[i], ring_color(0));
+        mesh.colored_vertex(pts[i], ring_color(i, 0));
         for (s, side) in [1.0_f32, -1.0].into_iter().enumerate() {
             for (k, x) in rings.iter().map(|r| r.0).enumerate().skip(1) {
                 let mut v = pts[i] + normals[i] * (side * x * radius);
@@ -376,7 +429,7 @@ fn ribbon(pts: &[Pos2], radius: f32, window: f32, rings: &[(f32, Color32)]) -> M
                     }
                 }
                 prev[s][k] = Some(v);
-                mesh.colored_vertex(v, ring_color(k));
+                mesh.colored_vertex(v, ring_color(i, k));
             }
         }
     }
@@ -385,6 +438,9 @@ fn ribbon(pts: &[Pos2], radius: f32, window: f32, rings: &[(f32, Color32)]) -> M
         if k == 0 { base } else { base + (side * m + k) as u32 }
     };
     for i in 0..n - 1 {
+        if strength(i) <= 0.0 && strength(i + 1) <= 0.0 {
+            continue;
+        }
         for side in 0..2 {
             for k in 0..m {
                 let (a0, a1, b0, b1) = (idx(i, side, k), idx(i, side, k + 1), idx(i + 1, side, k), idx(i + 1, side, k + 1));
@@ -397,12 +453,12 @@ fn ribbon(pts: &[Pos2], radius: f32, window: f32, rings: &[(f32, Color32)]) -> M
     for (i, outward) in [(0, -tangents[0]), (n - 1, tangents[n - 1])] {
         let normal = outward.rot90();
         let center = mesh.vertices.len() as u32;
-        mesh.colored_vertex(pts[i], ring_color(0));
+        mesh.colored_vertex(pts[i], ring_color(i, 0));
         for j in 0..=CAP_STEPS {
             let a = std::f32::consts::PI * (j as f32 / CAP_STEPS as f32 - 0.5);
             let dir = outward * a.cos() + normal * a.sin();
             for (k, x) in rings.iter().map(|r| r.0).enumerate().skip(1) {
-                mesh.colored_vertex(pts[i] + dir * (x * radius), ring_color(k));
+                mesh.colored_vertex(pts[i] + dir * (x * radius), ring_color(i, k));
             }
         }
         let at = |j: usize, k: usize| -> u32 { if k == 0 { center } else { center + 1 + (j * m + k - 1) as u32 } };
@@ -571,10 +627,16 @@ pub fn draw_graph(painter: &egui::Painter, rect: Rect, g: &Graph<'_>) {
             let cell = step * axis.px_per_update_at(rect.right() - x);
             let alpha = ((cell - 0.5 * MIN_GAP) / (0.5 * MIN_GAP)).clamp(0.0, 1.0);
             if alpha > 0.0 {
-                // As a path: egui moves an upright `line_segment` to the nearest pixel centre, and
-                // the grid stepped along pixel by pixel under a trace that glides (#419).
+                // egui moves an upright `line_segment` to the nearest pixel centre: sharp where the
+                // graph stands still, but under a trace that glides the grid stepped along pixel
+                // by pixel (#419), so there it is a path, which stays where it is put.
                 let x = x + 0.5;
-                painter.add(Shape::line(vec![pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, grid.gamma_multiply(alpha))));
+                let (ends, stroke) = ([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, grid.gamma_multiply(alpha)));
+                if g.glide || g.phase > 0.0 {
+                    painter.add(Shape::line(ends.to_vec(), stroke));
+                } else {
+                    painter.line_segment(ends, stroke);
+                }
             }
         }
     }
@@ -614,7 +676,7 @@ pub fn draw_graph(painter: &egui::Painter, rect: Rect, g: &Graph<'_>) {
                     }
                     painter.add(Shape::mesh(mesh));
                 }
-                glow_polyline(&painter, drawn, line.color, g.line_width, bloom, g.dashed, additive);
+                glow_polyline(&painter, drawn, line.color, g.line_width, bloom, g.dashed.then_some(rect.left()), additive);
                 if let Some(m) = g.marker.filter(|_| run.current) {
                     let y = drawn[drawn.len() - 1].y;
                     painter.add(Shape::convex_polygon(vec![pos2(rect.right() - 6.0, y), pos2(rect.right(), y - 4.0), pos2(rect.right(), y + 4.0)], m, Stroke::NONE));

@@ -624,6 +624,8 @@ pub struct App {
     pub font_list: settings_page::FontList,
     last_seq: u64,
     last_sample_at: Instant,
+    /// When the next frame is asked for.
+    pacer: Pacer,
     /// When the sample last taken was taken, on the rates' clock (`Snapshot::rate_secs`): App
     /// history counts a sample over the time since the last one this window saw ([`app_span`]).
     last_sample_t: Option<f64>,
@@ -849,6 +851,7 @@ impl App {
             font_list: settings_page::FontList::default(),
             last_seq: 0,
             last_sample_at: Instant::now(),
+            pacer: Pacer::new(),
             sample_interval: None,
             last_sample_t: None,
             battery,
@@ -1381,6 +1384,7 @@ impl eframe::App for App {
         // The shown window is painted after this pass (#291).
         self.background_pass(crate::platform::transparency::pass_kind(self.tray_ui.vis.hidden, false, true));
         let t_update = Instant::now();
+        self.pacer.start(frame.info().cpu_usage);
         self.update_inner(ui);
         if let Some(run) = &mut self.shot {
             run.step(ui.ctx());
@@ -1839,9 +1843,8 @@ impl App {
         if self.settings_dirty {
             self.save_settings();
         }
-        // Frame pacing: at the configured appearance.frameRate only while something moves on its
-        // own (#194): a gliding graph, an eased
-        // readout still on its way, a pulse or a running clock (`widgets::note_motion`). Else the
+        // Frame pacing ([`Pacer`]): at the configured appearance.frameRate only while something
+        // moves on its own (#194): a gliding graph, an eased readout still on its way, a pulse or a running clock (`widgets::note_motion`). Else the
         // next frame comes with the next sample (the sampler asks for it), with input, with an
         // animation of egui's own, or with this heartbeat at the latest (status messages that
         // time out, clocks while sampling is paused).
@@ -1853,17 +1856,46 @@ impl App {
         self.paced = hf && (drawn_motion || smooth_moving);
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         let wait = if self.paced { Duration::from_secs_f32(1.0 / fps) } else { crate::lowpower::heartbeat(low, focused) };
-        ctx.request_repaint_after(frame_delay(wait, now.elapsed()));
+        self.pacer.request(ctx, wait);
     }
 }
 
-/// How long after now the next frame is due: `every` after this one started, `spent` ago, so the
-/// frame's own work is part of the interval and not added to it (rule 234). egui passes the delay
-/// on as it is: up to 0.29 it took its predicted frame time off, and adding that back here made
-/// every wait 1/60 s too long afterwards, under 30 frames a second at a setting of 60 (#419).
-/// Never less than a millisecond, which leaves room for input when a frame takes longer than `every`.
-fn frame_delay(every: Duration, spent: Duration) -> Duration {
-    every.saturating_sub(spent).max(Duration::from_millis(1))
+/// Asks for frames at an even rate (rule 234). A frame is due one interval after the one before
+/// started, so its own work is part of the interval and not added to it. egui passes the delay on
+/// as it is: up to 0.29 it took its predicted frame time off, and adding that back made every wait
+/// 1/60 s too long afterwards, under 30 frames a second at a setting of 60 (#419).
+struct Pacer {
+    started: Instant,
+    /// What each of the last two frames cost, drawing included and without waiting for the
+    /// monitor (`eframe::IntegrationInfo::cpu_usage`), newest first.
+    cost: [Duration; 2],
+}
+
+impl Pacer {
+    fn new() -> Self {
+        Self { started: Instant::now(), cost: [Duration::ZERO; 2] }
+    }
+
+    /// A frame starts; `last_cost`: what the one before cost, in seconds.
+    fn start(&mut self, last_cost: Option<f32>) {
+        self.started = Instant::now();
+        self.cost = [Duration::try_from_secs_f32(last_cost.unwrap_or(0.0)).unwrap_or_default(), self.cost[0]];
+    }
+
+    /// Asks for the next frame, `every` after this one started.
+    fn request(&self, ctx: &egui::Context, every: Duration) {
+        // The smaller of two costs: one slow frame (a page opened) says nothing about the next.
+        ctx.request_repaint_after(frame_delay(every, self.started.elapsed(), self.cost[0].min(self.cost[1])));
+    }
+}
+
+/// How long after now the next frame is due: `every` after this one started, `spent` ago. `cost`:
+/// what a whole frame takes, the part still to come (drawing it) included. After the frame there is
+/// always a rest of a quarter of its cost, so a computer that cannot keep up draws fewer frames
+/// instead of running flat out.
+fn frame_delay(every: Duration, spent: Duration, cost: Duration) -> Duration {
+    let cost = cost.max(spent);
+    every.max(cost + cost / 4).saturating_sub(spent).max(Duration::from_millis(1))
 }
 
 /// °C as °F.
@@ -2169,27 +2201,55 @@ mod tests {
         assert_eq!((n.take_due(Duration::from_secs(5)), n.state()), (None, "normal"));
     }
 
-    /// The next frame is due one interval after this one started (#419, rule 234), and egui hands
-    /// that delay to the window unchanged, neither shorter nor longer (0.29 took a predicted frame
-    /// time off; should a version do so again, this says it).
+    /// The next frame is due one interval after this one started (#419, rule 234), with a rest of
+    /// a quarter of what a frame costs at the least.
     #[test]
     fn frames_come_at_the_configured_rate() {
         let ms = Duration::from_millis;
-        assert_eq!(frame_delay(ms(20), ms(0)), ms(20));
-        assert_eq!(frame_delay(ms(20), ms(6)), ms(14), "the frame's own work is part of the interval");
-        assert_eq!(frame_delay(ms(20), ms(50)), ms(1), "overdue");
-
-        let ctx = egui::Context::default();
-        // A new context asks for a second frame at once, on its own.
-        for _ in 0..3 {
-            ctx.run_ui(egui::RawInput::default(), |_| ()).textures_delta.clear();
+        assert_eq!(frame_delay(ms(20), ms(0), ms(0)), ms(20));
+        assert_eq!(frame_delay(ms(20), ms(6), ms(8)), ms(14), "the frame's own work is part of the interval");
+        assert_eq!(frame_delay(ms(1), ms(0), ms(0)), ms(1));
+        // 20 ms of work at 60 a second: drawing it takes 5 more, then 5 of rest; 40 a second.
+        assert_eq!(frame_delay(ms(16), ms(15), ms(20)), ms(10));
+        for spent in [1, 5, 16, 17, 40, 300] {
+            for cost in [0, 3, 16, 20, 80, 400] {
+                let (delay, whole) = (frame_delay(ms(16), ms(spent), ms(cost)), ms(spent.max(cost)));
+                assert!(ms(spent) + delay >= whole + whole / 4, "{spent} of {cost} ms spent: no rest in {delay:?}");
+            }
         }
-        let delays = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let seen = delays.clone();
-        ctx.set_request_repaint_callback(move |info| seen.lock().unwrap().push(info.delay));
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| ui.ctx().request_repaint_after(frame_delay(ms(20), ms(6))));
-        out.textures_delta.clear();
-        assert_eq!(*delays.lock().unwrap(), [ms(14)]);
+    }
+
+    /// What egui is asked for: the delay as worked out, unchanged (0.29 took a predicted frame
+    /// time off; should a version do so again, this says it), and longer after slow frames only.
+    #[test]
+    fn a_slow_frame_is_followed_by_a_rest() {
+        let ctx = egui::Context::default();
+        let mut pacer = Pacer::new();
+        let mut frame = |cost: Option<f32>, work: Duration, every: Duration| {
+            let mut spent = Duration::ZERO;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                pacer.start(cost);
+                std::thread::sleep(work);
+                pacer.request(ui.ctx(), every);
+                spent = pacer.started.elapsed();
+            });
+            out.textures_delta.clear();
+            (out.viewport_output[&egui::ViewportId::ROOT].repaint_delay, spent)
+        };
+        let ms = Duration::from_millis;
+        // A new context asks for frames at once, on its own.
+        for _ in 0..3 {
+            frame(None, ms(0), ms(500));
+        }
+        let (delay, spent) = frame(None, ms(20), ms(200));
+        assert!(delay <= ms(180) && delay + spent >= ms(200), "{delay:?} after {spent:?}");
+        let (delay, spent) = frame(None, ms(20), ms(16));
+        assert!(delay >= ms(5) && delay <= spent / 4, "{delay:?} after {spent:?}");
+        // One frame that cost 400 ms does not hold up the next one, two do.
+        let (delay, _) = frame(Some(0.4), ms(0), ms(16));
+        assert!(delay <= ms(16), "{delay:?}");
+        let (delay, spent) = frame(Some(0.4), ms(0), ms(16));
+        assert!(delay + spent >= ms(499), "{delay:?}");
     }
 
     #[test]

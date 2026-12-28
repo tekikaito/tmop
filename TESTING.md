@@ -284,19 +284,27 @@ Rules 232-235 (#419) are about the painting and the frames, checked on pixels: `
 draws a graph without a window, tessellates it with egui and fills the triangles in on the CPU, at
 display scales of 100, 125, 150 and 200 %.
 
-- 232. A dashed line is a row of whole dashes, 6 points and gaps of 4 along the line, whatever the
-  spacing of the samples and at every moment of the glide. The pattern is counted from the left
-  edge (or the line's first point): on a level line it stands still. The only other gaps are those
-  of rule 26, each as long as the readings that are missing.
-- 233. A line at 0 % or 100 % is painted as strongly as one in the middle of the graph: neither
-  edge cuts part of it off.
-- 234. While something moves, a frame starts one interval of the configured frame rate after the
-  start of the one before (`frame_delay` in `src/ui/mod.rs`), not after its end. Tested is the
-  delay egui hands to the window, not the rate a monitor shows.
-- 235. The upright grid lines glide by parts of a pixel, as the trace does.
+- 232. A dashed line is a row of dashes of 6 points with flat ends and gaps of 4, as strong as the
+  stroke is wide, whatever the spacing of the samples. The gaps have fixed places, counted from the
+  left edge, and the line moves through them: a level line does not change at all from one picture
+  to the next, and a noisy or spiky one changes at most 1.4 times as much as the solid line does in
+  the same step, also when a sample arrives or leaves. A gap hides at most 4 points of the line to
+  each side of its middle, so a steep part shows through and a spike is never lost, and never the
+  last 2 points at an end, so a short run leaves its mark (rule 27).
+- 233. A line at 0 % or 100 % is painted as strongly as one in the middle of the graph, at every
+  width a graph is drawn with: neither edge cuts part of it off.
+- 234. While something moves, a frame is due one interval of the configured frame rate after the
+  start of the one before (`Pacer` in `src/ui/mod.rs`), not after its end. After every frame there
+  is a rest of at least a quarter of what the frame cost. `tests/frame_rate_frame.rs` reads the delay
+  the real window asks egui for at 30, 60 and 120 a second and while nothing moves; the rate a
+  monitor shows is not tested.
+- 235. In a graph that glides, the upright grid lines glide by parts of a pixel as the trace does;
+  in one that stands still they are sharp. Upright grid lines exist in the popout's graph skin and
+  in the graphs of a Docker container, and only the first glides.
 
 ```sh
-cargo test --locked --lib -- ui::widgets::pixels frames_come   # rules 232-235
+cargo test --locked --lib -- ui::widgets::pixels frames_come a_slow_frame   # rules 232-235
+cargo test --locked --test frame_rate_frame
 ```
 
 Rules 66-72 (#269, written out at the top of `src/docker/backend.rs`) say what a missing Docker value is.
