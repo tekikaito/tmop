@@ -1839,10 +1839,8 @@ impl App {
         if self.settings_dirty {
             self.save_settings();
         }
-        // Frame pacing. egui shortens every delay by its predicted frame time, which would
-        // double the rate (or pin it to the monitor's refresh), so add that back to get the
-        // configured appearance.frameRate.
-        // At that rate only while something moves on its own (#194): a gliding graph, an eased
+        // Frame pacing: at the configured appearance.frameRate only while something moves on its
+        // own (#194): a gliding graph, an eased
         // readout still on its way, a pulse or a running clock (`widgets::note_motion`). Else the
         // next frame comes with the next sample (the sampler asks for it), with input, with an
         // animation of egui's own, or with this heartbeat at the latest (status messages that
@@ -1855,9 +1853,17 @@ impl App {
         self.paced = hf && (drawn_motion || smooth_moving);
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         let wait = if self.paced { Duration::from_secs_f32(1.0 / fps) } else { crate::lowpower::heartbeat(low, focused) };
-        let predicted = ctx.input(|i| i.predicted_dt).clamp(0.0, 0.1);
-        ctx.request_repaint_after(wait + Duration::from_secs_f32(predicted));
+        ctx.request_repaint_after(frame_delay(wait, now.elapsed()));
     }
+}
+
+/// How long after now the next frame is due: `every` after this one started, `spent` ago, so the
+/// frame's own work is part of the interval and not added to it (rule 234). egui passes the delay
+/// on as it is: up to 0.29 it took its predicted frame time off, and adding that back here made
+/// every wait 1/60 s too long afterwards, under 30 frames a second at a setting of 60 (#419).
+/// Never less than a millisecond, which leaves room for input when a frame takes longer than `every`.
+fn frame_delay(every: Duration, spent: Duration) -> Duration {
+    every.saturating_sub(spent).max(Duration::from_millis(1))
 }
 
 /// °C as °F.
@@ -2161,6 +2167,29 @@ mod tests {
         assert_eq!(ProfileWindow::parse("hidden").take_due(Duration::from_secs(5)), Some(ViewportCommand::Visible(false)));
         let mut n = ProfileWindow::parse("");
         assert_eq!((n.take_due(Duration::from_secs(5)), n.state()), (None, "normal"));
+    }
+
+    /// The next frame is due one interval after this one started (#419, rule 234), and egui hands
+    /// that delay to the window unchanged, neither shorter nor longer (0.29 took a predicted frame
+    /// time off; should a version do so again, this says it).
+    #[test]
+    fn frames_come_at_the_configured_rate() {
+        let ms = Duration::from_millis;
+        assert_eq!(frame_delay(ms(20), ms(0)), ms(20));
+        assert_eq!(frame_delay(ms(20), ms(6)), ms(14), "the frame's own work is part of the interval");
+        assert_eq!(frame_delay(ms(20), ms(50)), ms(1), "overdue");
+
+        let ctx = egui::Context::default();
+        // A new context asks for a second frame at once, on its own.
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |_| ()).textures_delta.clear();
+        }
+        let delays = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = delays.clone();
+        ctx.set_request_repaint_callback(move |info| seen.lock().unwrap().push(info.delay));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| ui.ctx().request_repaint_after(frame_delay(ms(20), ms(6))));
+        out.textures_delta.clear();
+        assert_eq!(*delays.lock().unwrap(), [ms(14)]);
     }
 
     #[test]
