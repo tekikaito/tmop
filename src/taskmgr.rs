@@ -399,7 +399,7 @@ pub fn location_warning() -> Option<String> {
 
 /// Starts the real Windows Task Manager even while TMOP replaces it.
 pub fn open_real() -> Result<(), String> {
-    win::open_real()
+    crate::platform::outside::through(crate::platform::outside::Request::Run("taskmgr.exe".into()), Err("not allowed here".into()), win::open_real)
 }
 
 /// Who answers on the hand-off pipe.
@@ -668,6 +668,11 @@ mod win {
 
     /// Starts this exe elevated with `args`. With `wait`, returns its exit code.
     pub fn run_elevated(args: &str, wait: bool) -> Result<i32, String> {
+        let request = crate::platform::outside::Request::Elevate(args.into());
+        crate::platform::outside::through(request, Err("not allowed here".into()), || run_as_admin(args, wait))
+    }
+
+    fn run_as_admin(args: &str, wait: bool) -> Result<i32, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let file = wide(&super::plain(&exe));
         let params = wide(args);
@@ -914,9 +919,10 @@ mod win {
         let t = wide(text);
         let style = MB_OK | if error { MB_ICONERROR } else { MB_ICONINFORMATION };
         // SAFETY: valid NUL-terminated strings.
-        unsafe {
+        let show = || unsafe {
             MessageBoxW(None, PCWSTR(t.as_ptr()), w!("TMOP"), style);
-        }
+        };
+        crate::platform::outside::through(crate::platform::outside::Request::Message, (), show);
     }
 }
 
