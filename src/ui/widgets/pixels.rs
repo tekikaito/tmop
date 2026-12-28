@@ -205,7 +205,7 @@ fn ink_changes(value: impl Fn(usize) -> f32, plot: bool) -> Vec<(f32, f32)> {
 /// Rule 232: a dashed line is as steady as a solid one, whatever its shape: level, noisy (5 to
 /// 20 %) and in bursts (2 % with spikes to 100 %), while it glides, when a sample arrives and when
 /// one leaves on the left. In every picture at most 1.4 times the solid line's change (up to
-/// 1.3 times was measured); a level line does not change at all.
+/// 1.3 times was measured); a level line practically stands still.
 #[test]
 fn a_dashed_line_is_as_steady_as_a_solid_one() {
     let mix = |i: usize| (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(31).wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 40;

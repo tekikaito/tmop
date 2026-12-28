@@ -87,7 +87,8 @@ fn a_gliding_graph_gets_the_frame_rate_of_the_settings() {
     }
 
     // Nothing moves on its own: the app asks for no frame at the frame rate. What is left is the
-    // look of the screenshot run every 50 ms (`src/shot.rs`), sooner than the app's heartbeat.
+    // look of the screenshot run every 50 ms (`src/shot.rs`), sooner than the app's heartbeat
+    // (that one is tested in `src/ui/mod.rs`).
     app.settings.appearance.high_frequency_visuals = false;
     delays(&ctx, &mut app);
     let mut still: Vec<Duration> = delays(&ctx, &mut app).into_iter().map(|d| d.0).collect();
