@@ -627,8 +627,8 @@ changes.
 TMOP is in English. In *Settings → Appearance → Language* you can choose **Deutsch**, or **System** for the language of your
 system (English when TMOP does not have it). It changes at once.
 
-German is not complete yet: the sidebar, the header and the status bar, the popout, *Settings*, the *Summary* and the *Processes*
-page are translated, everything else is shown in English. The command line, `--dump`, `--json` and the MCP server are always English, so scripts keep working.
+German is not complete yet: the sidebar, the header and the status bar, the popout, *Settings*, the *Summary*, the *Processes*
+and the *Performance* page are translated, everything else is shown in English. The command line, `--dump`, `--json` and the MCP server are always English, so scripts keep working.
 
 ## See-through background
 

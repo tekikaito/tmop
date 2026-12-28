@@ -412,7 +412,7 @@ impl App {
                     let series = fd.hist.disk_drive(&d.id)?;
                     let color = lc(fd.metric("disk"), d.active().value().map_or(Level::Good, |a| level_of(a, DISK_LEVELS)));
                     Some(Res {
-                        label: d.name.clone(),
+                        label: disk_drives::drive_name(lang, d),
                         device: Device::Disk,
                         frac: frac(d.active().bar()),
                         color,

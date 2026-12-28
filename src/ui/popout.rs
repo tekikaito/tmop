@@ -85,7 +85,7 @@ pub fn reading(q: Quadrant, fd: &FrameData<'_>, fahrenheit: bool) -> Reading {
         Quadrant::Disk => Reading {
             quadrant: q,
             fraction: sm.disk.and_then(pct),
-            text: if fd.disks_separated { super::disk_drives::active_times(&s.disk.drives) } else { s.disk.active().text(pct0) },
+            text: if fd.disks_separated { super::disk_drives::active_times(fd.lang, &s.disk.drives) } else { s.disk.active().text(pct0) },
             aux: if s.disk_known() { tr!(fd.lang, popout_disk_rates, read = s.disk.read().text(format_rate).to_string(), write = s.disk.write().text(format_rate).to_string()) } else { String::new() },
         },
         Quadrant::Network => Reading {

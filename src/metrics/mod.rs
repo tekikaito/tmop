@@ -40,7 +40,7 @@ pub mod drm_fdinfo;
 pub mod faults;
 pub mod hwinfo;
 #[cfg(target_os = "linux")]
-mod drm_clients;
+pub(crate) mod drm_clients;
 pub mod pawnio;
 pub mod procfs;
 pub mod reading;

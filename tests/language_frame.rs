@@ -68,6 +68,8 @@ struct Drawn {
     text: String,
     ink: Rect,
     clip: Rect,
+    /// It ends in an ellipsis for want of room; `text` is whole all the same.
+    short: bool,
 }
 
 /// The icons, dots and arrows of a frame: shapes of the size of an icon, as (what of it is ink, what it may be drawn in).
@@ -107,7 +109,7 @@ fn texts(shapes: &[ClippedShape]) -> Vec<Drawn> {
     fn walk(shape: &Shape, clip: Rect, out: &mut Vec<Drawn>) {
         match shape {
             Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
-            Shape::Text(t) if !t.galley.text().trim().is_empty() => out.push(Drawn { text: t.galley.text().to_string(), ink: shape.visual_bounding_rect(), clip }),
+            Shape::Text(t) if !t.galley.text().trim().is_empty() => out.push(Drawn { text: t.galley.text().to_string(), ink: shape.visual_bounding_rect(), clip, short: t.galley.elided }),
             _ => {}
         }
     }
@@ -298,6 +300,7 @@ fn the_processes(run: &mut Run) {
         wrong.extend(left_english(&de, &en).into_iter().filter(|t| !of_a_process(t)).map(|t| format!("{what} at {size:?}: still English: {t:?}")));
         // What the figures of the English page do, those of the German one may do as well.
         wrong.extend(collisions(&inside, size).into_iter().filter(|t| !known.contains(t)).map(|t| format!("{what} at {size:?}: {t}")));
+        wrong.extend(shortened(&de, &en).into_iter().filter(|t| !of_a_process(t) && !t.contains(".made") && !(size.0 <= 1000.0 && t.contains("(max. "))).map(|t| format!("{what} at {size:?}: shortened: {t:?}")));
         wrong.extend(unmarked(&run.processes_settled(Lang::Marked, size, &rows)).into_iter().filter(|t| !of_a_process(&outside(t))).map(|t| format!("{what} at {size:?}: not from the table: {t:?}")));
         all.extend(de.into_iter().map(|d| d.text));
     };
@@ -367,12 +370,12 @@ fn the_processes(run: &mut Run) {
         run.processes_settled(Lang::De, size, &rows);
         let csv = run.copied.pop().expect("the table was copied");
         assert!(want.iter().all(|w| csv.contains(w)), "{csv}");
-        let german = ["Keine R\u{fc}ckmeldung", "Angehalten", "Zugriff", "Hergestellt", "Abh\u{f6}ren", "Verbindungslokal", "Protokoll", "Benutzername"];
+        let german = ["Keine R\u{fc}ckmeldung", "Angehalten", "Zugriff", "Hergestellt", "Abh\u{f6}ren", "Link-lokal", "Protokoll", "Benutzername"];
         assert!(!german.iter().any(|w| csv.contains(w)), "{csv}");
     }
     run.app.proc.details = false;
     assert_eq!(wrong, Vec::<String>::new());
-    for want in ["Prozesse", "HINTERGRUNDPROZESSE \u{b7} 3", "Keine R\u{fc}ckmeldung", "Angehalten", "Zugriff verweigert", "\u{dc}BERGEORDNETE PID", "Wird ausgef\u{fc}hrt", "Task beenden", "NETZWERKVERBINDUNGEN", "Hergestellt", "Abh\u{f6}ren", "Geschlossen", "Offen", "Verbindungslokal", "LOKALE ADRESSE", "\u{dc}bergeordneter Prozess", "App \u{b7} ausgef\u{fc}hrt als user.made"] {
+    for want in ["Prozesse", "HINTERGRUNDPROZESSE \u{b7} 3", "Keine R\u{fc}ckmeldung", "Angehalten", "Zugriff verweigert", "\u{dc}BERGEORDNETE PID", "Wird ausgef\u{fc}hrt", "Task beenden", "NETZWERKVERBINDUNGEN", "Hergestellt", "Abh\u{f6}ren", "Geschlossen", "Offen", "Link-lokal", "LOKALE ADRESSE", "\u{dc}bergeordneter Prozess", "App \u{b7} ausgef\u{fc}hrt als user.made"] {
         assert!(all.contains(want), "{want:?} was never drawn: {all:#?}");
     }
 }
@@ -577,6 +580,9 @@ fn the_summary(run: &mut Run) {
             wrong.extend(unmarked(&run.summary(Lang::Marked, size, &case)).into_iter().map(|t| format!("{what}: not from the table: {t:?}")));
             wrong.extend(collisions(&en, size).into_iter().map(|t| format!("{what}, English: {t}")));
             wrong.extend(collisions(&de, size).into_iter().map(|t| format!("{what}: {t}")));
+            // Names, rates and the line under a card give way in both languages, sooner or later.
+            let gives_way = |t: &String| t.contains(".made") || t.contains("B/s") || t.contains("VRAM") || (size.0 < 1000.0 && t == "Kritisch \u{b7} 1.6 GB frei");
+            wrong.extend(shortened(&de, &en).into_iter().filter(|t| !gives_way(t)).map(|t| format!("{what}: shortened: {t:?}")));
             all.extend(de.into_iter().map(|d| d.text));
         }
     }
@@ -958,6 +964,192 @@ fn the_setting(run: &mut Run) {
     assert!(has(&run.settled(size), "Darstellung"));
 }
 
+/// A page alone, drawn after `events`.
+type Page1<'a> = dyn FnMut(&mut Run, Lang, (f32, f32), Vec<Event>) -> Vec<Drawn> + 'a;
+
+/// Rules 228 and 232 on one page that `frame` draws: German at rest in each of `sizes`, and the pointer everywhere at `pointer`,
+/// where at least so many places have something to say. `own` knows the names and figures of the page. Adds what is wrong to
+/// `wrong` and what was drawn in German to `all`.
+struct Look<'a> {
+    what: &'a str,
+    own: &'a dyn Fn(&str) -> bool,
+    wrong: &'a mut Vec<String>,
+    all: &'a mut BTreeSet<String>,
+}
+
+impl Look<'_> {
+    fn at_rest(&mut self, run: &mut Run, sizes: &[(f32, f32)], frame: &mut Page1<'_>) {
+        for &size in sizes {
+            let mut settled = |run: &mut Run, lang: Lang| {
+                (0..3).for_each(|_| drop(frame(run, lang, size, Vec::new())));
+                frame(run, lang, size, Vec::new())
+            };
+            let (what, own) = (format!("{} at {size:?}", self.what), self.own);
+            let en = settled(run, Lang::En);
+            let known = collisions(&en, size);
+            let marked = settled(run, Lang::Marked);
+            let de = settled(run, Lang::De);
+            self.wrong.extend(under_an_icon(&de, &run.icons).into_iter().map(|t| format!("{what}: {t}")));
+            self.wrong.extend(left_english(&de, &en).into_iter().filter(|t| !own(t)).map(|t| format!("{what}: still English: {t:?}")));
+            self.wrong.extend(collisions(&de, size).into_iter().filter(|t| !known.contains(t)).map(|t| format!("{what}: {t}")));
+            // A name gives way to the title of the column beside it.
+            self.wrong.extend(shortened(&de, &en).into_iter().filter(|t| !own(t)).map(|t| format!("{what}: shortened: {t:?}")));
+            self.wrong.extend(unmarked(&marked).into_iter().filter(|t| !own(&outside(t))).map(|t| format!("{what}: not from the table: {t:?}")));
+            self.all.extend(de.into_iter().map(|d| d.text));
+        }
+    }
+
+    fn with_the_pointer(&mut self, run: &mut Run, size: (f32, f32), least: usize, frame: &mut Page1<'_>) {
+        let (seen, spoke) = run.everywhere(|run, events| frame(run, Lang::Marked, size, events), Rect::EVERYTHING);
+        assert!(spoke >= least, "{}: only {spoke} places had a tooltip or a menu", self.what);
+        let own = self.own;
+        self.wrong.extend(unmarked(&seen).into_iter().filter(|t| !own(&outside(t))).map(|t| format!("{}, pointer: not from the table: {t:?}", self.what)));
+    }
+}
+
+/// The German texts cut short with an ellipsis for want of room, where the English page shows a whole text in the same place.
+fn shortened(de: &[Drawn], en: &[Drawn]) -> BTreeSet<String> {
+    let short = |d: &&Drawn| d.short && d.clip.intersects(d.ink);
+    let there = |a: &Drawn, b: &Drawn| (a.ink.center().y - b.ink.center().y).abs() < 3.0 && ((a.ink.left() - b.ink.left()).abs() < 3.0 || (a.ink.right() - b.ink.right()).abs() < 3.0);
+    de.iter().filter(short).filter(|d| !en.iter().any(|e| short(&e) && there(d, e))).map(|d| d.text.clone()).collect()
+}
+
+/// A snapshot with every reading the Performance page shows.
+fn full_snapshot() -> Snapshot {
+    use tmop::metrics::{drive_temp::DriveTemp, GpuProcessUsage, GpuTemp, GpuTempKind, GpuThermal};
+    let mut s = cases().remove(2).snap;
+    s.cpu.name = "Made Up GPU maker's CPU".into();
+    (s.cpu.kernel_pct, s.cpu.current_mhz, s.cpu.boost_mhz, s.cpu.logical_count) = (Some(3.0), Some(4200), Some(5000), 8);
+    (s.cpu.per_core_pct, s.cpu.per_core_mhz) = (vec![Some(12.0); 8], vec![4200; 8]);
+    (s.memory.commit_used, s.memory.commit_limit, s.memory.swap_total, s.memory.swap_used) = (Some(20 * GB), Some(40 * GB), Some(8 * GB), Some(GB));
+    (s.memory.hard_faults, s.memory.pages_read) = (Some(12.0), Some(40.0));
+    s.memory.cached = Some(30 * GB);
+    (s.process_count, s.thread_count, s.handle_count, s.uptime) = (Some(200), Some(3000), Some(90_000), Some(Duration::from_secs(9000)));
+    let engines = || vec![("3D".to_string(), 12.0), ("Copy".to_string(), 1.0)];
+    let kinds = [GpuTempKind::Gpu, GpuTempKind::HotSpot, GpuTempKind::Memory, GpuTempKind::MemoryJunction];
+    (s.gpu.engines, s.gpu.dedicated_used, s.gpu.dedicated_total, s.gpu.shared_used, s.gpu.shared_total) = (engines(), Some(3 * GB), Some(12 * GB), Some(GB), Some(16 * GB));
+    for a in &mut s.gpu.adapters {
+        (a.engines, a.shared_used, a.shared_total, a.power_w, a.clock_mhz, a.temperature_c) = (engines(), Some(GB), Some(16 * GB), Some(120.0), Some(1800), Some(52.0));
+        a.temps = kinds.map(|kind| GpuTemp { kind, c: 52.0, source: "HWiNFO" }).to_vec();
+        s.thermal.gpu.extend(kinds.map(|kind| GpuThermal { label: format!("{} \u{b7} {} (HWiNFO)", a.name, kind.label()), kind, c: 52.0, source: "HWiNFO", held: true }));
+    }
+    s.gpu.processes = vec![GpuProcessUsage { pid: 1, gpu_id: "gpu0".into(), utilization_pct: 9.0, engines: engines(), dedicated: Some(GB), shared: Some(GB) }, GpuProcessUsage { pid: 77, gpu_id: "gpu1".into(), utilization_pct: 0.0, ..Default::default() }];
+    for d in &mut s.disk.drives {
+        d.title = format!("{} (C: D:)", d.name);
+        (d.volumes, d.model, d.firmware, d.space) = ("C: D:".into(), "Made Up GPU disk".into(), "1.0".into(), Some((GB, 4 * GB)));
+        d.temperature = Some(DriveTemp { c: 41.0, sensors: Vec::new(), warning_c: Some(80.0), critical_c: Some(90.0), source: "IOCTL" });
+    }
+    s.disk.drives[1].model.clear();
+    s.disk.space = Some((2 * GB, 8 * GB));
+    (s.network.link_bps, s.network.utilization_pct) = (Some(1e9), Some(4.4));
+    (s.thermal.zones, s.thermal.sources) = (vec![("TZ00".into(), 30.0), ("TZ01".into(), 60.0)], "ACPI: 2".into());
+    (s.thermal.cpu, s.thermal.cpu_source) = (Some(("Tctl/Tdie".into(), 44.0)), Some("PawnIO".into()));
+    s
+}
+
+/// The Performance page's own names: the engines of a GPU, the sources of a temperature, words German has too.
+fn of_performance(t: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "3D", "Copy", "PawnIO", "HWiNFO", "HWINFO", "Tctl/Tdie", "TCTL/TDIE", "TZ00", "TZ01", "ACPI", "WDDM", "Page-ins", "Temp", "TEMP", "Threads", "THREADS", "Handles", "HANDLES", "Swap", "SWAP", "Firmware", "FIRMWARE", "Container", "CONTAINER", "CONTAINERS", "Engine", "Host", "Heatmap", "heatmap", "PID", "Gb", "K", "T",
+        "WINDOWS", "SYSTEM", "Up", "hours", "local", "KERNEL", "Kernel", "Boost", "Docker", "DOCKER", "Watt", "L3", "C", "D", "max",
+    ];
+    t.split('\u{b7}').all(|part| {
+        let part = part.trim().trim_end_matches('\u{2026}');
+        let part = if part.starts_with("MADE UP GPU") || part.starts_with("OTHER GPU") { "" } else { part };
+        NAMES.contains(&part) || same_in_both(part) || part.trim_end_matches("(HWINFO)").trim().split(|c: char| !c.is_alphanumeric() && c != '/').filter(|w| w.chars().any(char::is_alphabetic)).all(|w| NAMES.contains(&w) || same_in_both(w) || matches!(w, "GB/s" | "MB/s" | "KB/s" | "B/s" | "W" | "8C" | "16T" | "Gb/s" | "/s" | "MT/s"))
+    })
+}
+
+fn the_performance_page(run: &mut Run) {
+    use tmop::docker::model::{Container, ContainerState, EngineStatus, StatsSample, Totals};
+    use tmop::metrics::GpuRead;
+    use tmop::ui::{performance::CoreView, Device};
+    let rows = programs();
+    let (full, bare) = (full_snapshot(), Snapshot::default());
+    let mut asleep = full.clone();
+    for (a, read) in asleep.gpu.adapters.iter_mut().zip([GpuRead::Asleep, GpuRead::Held]) {
+        a.read = read;
+    }
+    // No temperature, no figure of the GPU, one core, one zone.
+    let mut poor = full.clone();
+    (poor.gpu.utilization_pct, poor.thermal) = (None, Default::default());
+    poor.disk.drives.clear();
+    (poor.cpu.logical_count, poor.gpu.engines) = (1, Vec::new());
+    poor.gpu.adapters.iter_mut().for_each(|a| (a.utilization_pct, a.unified, a.temps, a.temperature_c) = (None, true, Vec::new(), None));
+    poor.gpu.processes.clear();
+    let mut partial = full.clone();
+    (partial.gpu.note, partial.gpu.adapters[0].partial) = (Some("the note".into()), true);
+    partial.thermal.zones.truncate(1);
+    partial.thermal.cpu = None;
+    run.app.caps.thermal = true;
+    let details = tmop::pro::inventory::CpuDetails { sockets: 1, cores: 8, logical: 16, virtualization: Some(true), fast_startup: Some(false), ..Default::default() };
+    run.app.pro.cpu_details = Some(details);
+    run.app.pro.power.start(|| Err("made up".to_string()));
+    while run.app.pro.power.is_loading() {
+        run.app.pro.power.poll();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    run.app.perf.thermal_peak = Some((71.0, "14:03".into()));
+    // A Docker engine with two containers.
+    run.app.docker.last_status = EngineStatus::Connected;
+    let container = |id: &str, state| Container { id: id.into(), name: format!("{id}.made"), state, status: "Up 2 hours".into(), ..Default::default() };
+    let snap = &mut run.app.docker.ui.snap;
+    snap.active = "local".into();
+    snap.totals = Totals { containers: 2, running: 1, cpu_pct: Some(4.0), mem_used: Some(GB), net_rx_bps: Some(1e6), net_tx_bps: Some(1e6), blk_read_bps: Some(1e6), blk_write_bps: Some(1e6), ..Default::default() };
+    let states = [ContainerState::Running, ContainerState::Exited, ContainerState::Paused, ContainerState::Restarting, ContainerState::Created, ContainerState::Removing, ContainerState::Dead, ContainerState::Unknown];
+    snap.containers = states.into_iter().enumerate().map(|(i, s)| container(&format!("c{i}"), s)).collect();
+    snap.stats_last = [("c0".to_string(), StatsSample { cpu_pct: Some(4.0), mem_used: Some(GB), ..Default::default() })].into_iter().collect();
+
+    let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
+    let mut one = |run: &mut Run, name: &str, snap: &Snapshot, device: Device, separate: bool, sizes: &[(f32, f32)], least: Option<usize>| {
+        let mut hist = History::new(60);
+        (0..3).for_each(|_| hist.push(snap));
+        let long = Duration::from_secs(200);
+        let lasting = Lasting { cpu: long, disk: long, at_level: [long; 4] };
+        let smooth = Smooth { cpu: snap.cpu.total_pct, memory: snap.memory.used_pct, disk: snap.disk.active_pct, gpu: snap.gpu.utilization_pct, net: Some(3.0), ..Default::default() };
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+            // What was clicked does not matter here: each frame shows the same.
+            run.app.device = device;
+            let fd = FrameData { snap, hist: &hist, rows: &rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: separate, disks_separated: separate };
+            run.page(size, events, |app, ui| app.performance_page(ui, &fd))
+        };
+        let what = format!("{name}, {device:?}, separate {separate}");
+        let mut look = Look { what: &what, own: &of_performance, wrong: &mut wrong, all: &mut all };
+        look.at_rest(run, sizes, &mut frame);
+        if let Some(least) = least {
+            look.with_the_pointer(run, (1366.0, 2000.0), least, &mut frame);
+        }
+    };
+    const HIGH: [(f32, f32); 6] = [(900.0, 600.0), (900.0, 2600.0), (1000.0, 2600.0), (1200.0, 2600.0), (1366.0, 2600.0), (1920.0, 2600.0)];
+    run.app.settings.window.performance_cpus_expanded = true;
+    run.app.perf.gpu_activity = true;
+    for device in Device::ALL {
+        run.app.perf.core_view = CoreView::Graphs;
+        one(run, "full", &full, device, false, &HIGH, Some(1));
+        run.app.perf.core_view = CoreView::Heatmap;
+        one(run, "full", &full, device, true, &HIGH, None);
+        run.app.settings.window.performance_cpus_expanded = false;
+        one(run, "poor", &poor, device, false, &HIGH, None);
+        run.app.settings.window.performance_cpus_expanded = true;
+    }
+    one(run, "poor", &poor, Device::Gpu, true, &HIGH[1..], None);
+    for separate in [false, true] {
+        one(run, "asleep", &asleep, Device::Gpu, separate, &HIGH, None);
+        one(run, "partial", &partial, Device::Gpu, separate, &HIGH, None);
+        one(run, "partial", &partial, Device::Thermal, separate, &HIGH, None);
+    }
+    for device in [Device::Cpu, Device::Memory, Device::Disk, Device::Network] {
+        one(run, "before the first sample", &bare, device, false, &HIGH, None);
+    }
+    run.app.docker.last_status = EngineStatus::Unknown;
+    run.app.docker.ui.snap = Default::default();
+    run.app.perf.gpu_activity = false;
+    assert_eq!(wrong, Vec::<String>::new());
+    for want in ["Arbeitsspeicher", "Datentr\u{e4}ger", "Temperaturen", "8 Kerne \u{b7} 16 Threads \u{b7} Basis 3.40 GHz", "LOGISCHE PROZESSOREN \u{b7} GESAMT", "CPU-DETAILS", "Basisgeschwindigkeit", "In Verwendung", "Dedizierter Speicher", "GPU-AKTIVIT\u{c4}T", "Prozess 77", "Aktive Zeit", "Datentr\u{e4}ger 0 (C: D:)", "Verbindungsgeschwindigkeit", "2 Temperaturzonen", "1 / 2 aktiv", "wird neu gestartet", "AUSLASTUNG"] {
+        assert!(all.contains(want), "{want:?} was never drawn: {all:#?}");
+    }
+}
+
 #[test]
 fn the_pages_speak_german() {
     let _home = private_env();
@@ -966,6 +1158,7 @@ fn the_pages_speak_german() {
     assert_eq!(app.lang(), Lang::En, "the default");
     let mut run = Run { ctx, app, icons: Vec::new(), copied: Vec::new() };
     run.settled(SIZES[1]);
+    the_performance_page(&mut run);
     the_setting(&mut run);
     the_sidebar(&mut run);
     the_bars(&mut run);

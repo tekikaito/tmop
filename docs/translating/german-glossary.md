@@ -49,7 +49,7 @@ Rules for the texts:
 | Native providers healthy | Datenquellen OK | short, for a window 900 points wide |
 | Generation | Messung | the number of the sample |
 | Up (status bar) | Betriebszeit |  |
-| held | letzter Wert | a reading that is kept from before |
+| held | letzter Wert | a reading that is kept from before; „zuletzt“ behind a figure in a small tile |
 | DISK | DISK | header and popout only, where "Datenträger" has no room |
 | NET / MEM / POWER | NETZ / RAM / ENERGIE | tiles of the popout |
 | Skin | Skin | stays English |
@@ -152,11 +152,32 @@ Rules for the texts:
 | Mem / Memory (small tiles, trend) | RAM | where „Arbeitsspeicher“ has no room |
 | last {} (time shown) | Zeitraum {} |  |
 | now (end of a graph) | jetzt |  |
+| Speed (memory) | Geschwindigkeit |  |
+| Boost speed / Fastest core | Boost-Geschwindigkeit / Schnellster Kern | „Boost“ stays |
+| Physical cores | Physische Kerne |  |
+| socket (of a CPU) | Sockel |  |
+| Kernel time | Kernelzeit |  |
+| Virtual machine / Virtualization | Virtueller Computer / Virtualisierung |  |
+| Page file / Swap | Auslagerungsdatei / Swap | Windows / Linux, macOS |
+| Hard faults / Page-ins | Harte Seitenfehler / Page-ins | Windows, Linux / macOS |
+| Pages read | Gelesene Seiten |  |
+| Unified memory | Gemeinsamer Arbeitsspeicher | one memory for CPU and GPU; „Gemeinsamer RAM“ in a column |
+| Engine (of a GPU) | Modul | the names of the engines stay; a Docker engine is „Engine“ |
+| Power (of a GPU) | Leistungsaufnahme | „Watt“ in a column |
+| Hot spot / Memory junction | Hotspot / VRAM-Sperrschicht | temperatures of a GPU |
+| Read / Write (a rate) | Lesen / Schreiben | „Lesegeschwindigkeit“, „Schreibgeschwindigkeit“ |
+| Link speed / of link | Verbindungsgeschwindigkeit / der Verbindung |  |
+| Thermal zone | Temperaturzone |  |
+| Storage used | Belegter Speicherplatz |  |
+| Power plan / Power profile / Energy mode | Energiesparplan / Energieprofil / Energiemodus | Windows / Linux / macOS |
+| Disk 0 | Datenträger 0 |  |
+| 2 / 5 running (a count of containers) | 2 / 5 aktiv | one container „wird ausgeführt“ |
+| N/A | k. A. |  |
 | solid / dashed (line of a graph) | Linie / Striche |  |
 | sample | Messwert |  |
-| peak | Höchstwert |  |
+| peak | Höchstwert | „max.“ in brackets behind a figure |
 | idle level | Leerlaufwert | of the CPU power |
-| scope: Local / Link-local | Lokal / Verbindungslokal | LAN, Loopback, Multicast and Internet stay |
+| scope: Local / Link-local | Lokal / Link-lokal | LAN, Loopback, Multicast and Internet stay |
 
 ## Buttons and actions
 

@@ -691,7 +691,7 @@ mod wording {
     const ALLOWED: [(&str, &str, usize, &str); 12] = [
         ("src/metrics/reading.rs", "\"\\u{2014}\"", 1, "the definition of NONE_TEXT"),
         ("src/metrics/reading.rs", "n/a", 1, "the definition of NONE_PLAIN"),
-        ("src/ui/performance.rs", "n/a", 3, "the Docker panel's host and engine, reworded with #269"),
+        ("src/i18n/texts.rs", "n/a", 1, "the Docker panel's host and engine, reworded with #269"),
         ("src/pro/drivers.rs", "\"Unknown\"", 3, "a service state or start type Windows reports that has no name"),
         ("src/pro/drivers/linux.rs", "\"Unknown\"", 2, "a unit state systemd reports that has no name"),
         ("src/pro/drivers/macos.rs", "\"Unknown\"", 1, "launchd does not show the state: the state shown, and the key control.rs matches"),

@@ -708,7 +708,7 @@ The English texts stand in the code, in the table of `src/i18n/texts.rs`. Every 
 into the program: `src/i18n/de.txt`. `src/i18n/file.rs` reads such a file. The German words are in
 `docs/translating/german-glossary.md`. German so far: the sidebar, the header and the status bar, the popout, the menu of the icon in the
 notification area, the menu of a table's header, all sections of the *Settings*, the notifications of the alerts, the *Summary* page, the
-*Processes* page with its details, menus and dialogs, and the column titles of the *Benchmarks* results.
+*Processes* page with its details, menus and dialogs, the *Performance* page with *GPU activity*, and the column titles of the *Benchmarks* results.
 
 - **Rule 223, a text is a whole sentence.** Every language has its own sentence with its own order of the arguments and its
   own plural forms; nothing is glued from parts. Entries that each stand for themselves may be listed side by side, divided by a dot
@@ -744,7 +744,9 @@ notification area, the menu of a table's header, all sections of the *Settings*,
   header use, and a title for the page. Settings sections, colour roles, Docker actions and the button of the duplicates row
   are enums, and what a click does is decided by the enum. What is outside `src/ui/` returns such data, and the page turns it into
   a text with a `match` that names every case (`disk_cleanup::category_title` is the example), so a forgotten case does not
-  compile and a key is never shown. What programs read too, like the text of a finding, keeps its English there.
+  compile and a key is never shown. What programs read too, like the text of a finding, keeps its English there. So does the
+  text of the MCP server: when it tells how to allow something, it names the switch in *Settings* by its English label, whatever
+  language the window is in.
 - **Rule 232, everything a translated page says comes from the table.** In a language only the tests have, each text is put
   between «». The test points at every text and icon of the page and right-clicks it: what has no marks in the page, a tooltip or a
   menu is a figure or a name. The items of an open drop-down list are not looked at.

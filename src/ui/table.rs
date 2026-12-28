@@ -626,6 +626,11 @@ pub fn show_with_menu(
     let row_h = if cols.first().is_some_and(|c| c.two_line) { TALL_ROW_H } else { ROW_H };
     // The selection keys, for the table that was clicked last.
     let table_id = egui::Id::unique(("tmop-table", id));
+    // Titles of another language have other widths: the columns are laid out anew, once, as if the table was new.
+    let of_lang = table_id.with("tmop-titles");
+    if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(of_lang, lang), lang)) != lang {
+        request_relayout(ui.ctx(), table_id, Vec::new());
+    }
     let mut scroll_to = None;
     if ui.data(|d| d.get_temp::<egui::Id>(active_table())) == Some(table_id) {
         if let Some(nav) = nav_key(ui.ctx()) {
@@ -979,6 +984,38 @@ mod tests {
             }
         }
         assert_eq!((state.sort, state.desc), (1, true));
+    }
+
+    /// Another language lays the columns out anew: the widths of the titles before are not kept.
+    #[test]
+    fn a_table_starts_over_with_the_titles_of_another_language() {
+        let ctx = egui::Context::default();
+        let pal = theme::DARK;
+        pal.apply(&ctx);
+        theme::install_fonts(&ctx, None);
+        let mut icons = super::super::icons::IconCache::new(&ctx);
+        let mut state = TableState::default();
+        let mut second_at = |lang: Lang| {
+            let cols = [Col::text("Name", 100.0), Col::text("Path", 200.0)];
+            let mut at = None;
+            for _ in 0..3 {
+                let out = ctx.run_ui(egui::RawInput::default(), |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(700.0, 300.0));
+                        show(ui, rect, "over", &pal, lang, &cols, &[0], &mut state, &|i| i.to_string(), &|_, c| Cell::new(["first", "second"][c]), &mut icons);
+                    });
+                });
+                at = out.shapes.iter().find_map(|s| if let egui::Shape::Text(t) = &s.shape { (t.galley.text() == "second").then_some(t.pos.x) } else { None });
+                out.drop_without_applying_deltas();
+            }
+            at.expect("the second column is drawn")
+        };
+        let first = second_at(Lang::En);
+        request_relayout(&ctx, egui::Id::unique(("tmop-table", "over")), vec![("Name".into(), 300.0)]);
+        let wide = second_at(Lang::En);
+        assert!((wide - first - 200.0).abs() < 1.0, "{first} {wide}");
+        assert_eq!(second_at(Lang::En), wide, "the same language keeps them");
+        assert_eq!(second_at(Lang::De), first);
     }
 
     /// A table with fewer rows than its box has room for keeps the lines between its columns down

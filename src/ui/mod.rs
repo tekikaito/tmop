@@ -303,14 +303,14 @@ impl Device {
             Device::Docker => "docker",
         }
     }
-    pub fn title(self) -> &'static str {
+    pub fn title(self, lang: Lang) -> &'static str {
         match self {
             Device::Cpu => "CPU",
-            Device::Memory => "Memory",
-            Device::Disk => "Disk",
-            Device::Network => "Network",
+            Device::Memory => tr!(lang, device_memory),
+            Device::Disk => tr!(lang, device_disk),
+            Device::Network => tr!(lang, device_network),
             Device::Gpu => "GPU",
-            Device::Thermal => "Thermals",
+            Device::Thermal => tr!(lang, metric_thermals),
             Device::Docker => "Docker",
         }
     }
