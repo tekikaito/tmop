@@ -390,7 +390,9 @@ pub struct Graph<'a> {
     pub grid: Option<Color32>,
     pub border: Option<Color32>,
     pub background: Option<Color32>,
-    pub markers: bool,
+    /// The colour of the triangle at the right edge that marks each line's current value
+    /// ([`Palette::graph_marker`]); `None` draws none.
+    pub marker: Option<Color32>,
     /// Alpha of the area fill under each line (0 = none).
     pub fill: f32,
     pub line_width: f32,
@@ -416,7 +418,7 @@ impl<'a> Graph<'a> {
             grid: None,
             border: None,
             background: None,
-            markers: true,
+            marker: None,
             fill: 0.0,
             line_width: 2.0,
             clock: None,
@@ -551,9 +553,8 @@ pub fn draw_graph(painter: &egui::Painter, rect: Rect, g: &Graph<'_>) {
                     painter.add(Shape::mesh(mesh));
                 }
                 glow_polyline(&painter, drawn, line.color, g.line_width, bloom, g.dashed, additive);
-                if g.markers && run.current {
+                if let Some(m) = g.marker.filter(|_| run.current) {
                     let y = drawn[drawn.len() - 1].y;
-                    let m = theme::rgba_unmultiplied(0xF0, 0xF0, 0xF0, 230);
                     painter.add(Shape::convex_polygon(vec![pos2(rect.right() - 6.0, y), pos2(rect.right(), y - 4.0), pos2(rect.right(), y + 4.0)], m, Stroke::NONE));
                 }
             }
@@ -1337,7 +1338,7 @@ pub fn spark_color(i: usize, color: Color32) -> Color32 {
 }
 
 /// A line chart without chrome: every series fitted across the whole width (oldest left, newest
-/// right) at 1.4 px with an area fill of alpha `fill` (0 for none) and no markers, bloom or grid.
+/// right) at 1.4 px with an area fill of alpha `fill` (0 for none) and no marker, bloom or grid.
 /// Each line is `(series, colour, (low, high))`. With `dashed_second` the second series is dashed
 /// and unfilled (network down solid, up dashed).
 pub fn sparkline(p: &egui::Painter, rect: Rect, lines: &[(&Series, Color32, (f32, f32))], fill: f32, dashed_second: bool) {
@@ -1416,7 +1417,6 @@ fn spark_lines(p: &egui::Painter, rect: Rect, lines: &[(&Series, Color32, (f32, 
         g.regions = 1;
         g.px_per_update = px;
         g.bloom = 0.0;
-        g.markers = false;
         g.smooth = smooth;
         g.line_width = 1.4;
         g.dashed = dashed;
@@ -2233,7 +2233,7 @@ mod tests {
             let mut out = ctx.run_ui(egui::RawInput::default(), |root| {
                 let p = egui::Painter::new(root.ctx().clone(), egui::LayerId::background(), rect.expand(4.0));
                 let mut g = Graph::new(vec![GraphLine { series: &ring, color: Color32::WHITE, range: (0.0, 80.0) }]);
-                (g.px_per_update, g.bloom, g.markers, g.line_width, g.fill, g.phase, g.glide, g.clock) = (84.0 / 59.0, 0.0, false, 1.4, 0.16, phase, glide, clock);
+                (g.px_per_update, g.bloom, g.line_width, g.fill, g.phase, g.glide, g.clock) = (84.0 / 59.0, 0.0, 1.4, 0.16, phase, glide, clock);
                 draw_graph(&p, rect, &g);
             });
             out.textures_delta.clear();
@@ -2448,6 +2448,40 @@ mod tests {
         let still = shapes(0.0, false);
         for (phase, glide) in [(0.4, true), (0.9, true), (0.5, false)] {
             assert!(shapes(phase, glide) == still, "phase {phase}, glide {glide}");
+        }
+    }
+
+    /// Rule 230 (#413): the triangle that marks a graph's current value is drawn in the
+    /// palette's marker colour and has 3:1 on the graph's background, on every built-in palette
+    /// and on one whose text cannot be seen there.
+    #[test]
+    fn the_current_value_marker_is_seen_on_every_palette() {
+        let mut s = Series::new(16);
+        for v in [10.0, 30.0, 20.0] {
+            s.push(v);
+        }
+        let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(200.0, 60.0));
+        let built_in = crate::palette::built_in().into_iter().map(|p| (p.id, p.palette));
+        let odd = Palette { text: theme::LIGHT.graph_bg(), ..theme::LIGHT };
+        for (id, pal) in built_in.chain([("text like the graph".to_string(), odd)]) {
+            let ctx = egui::Context::default();
+            let mut out = ctx.run_ui(egui::RawInput::default(), |root| {
+                let p = egui::Painter::new(root.ctx().clone(), egui::LayerId::background(), rect.expand(4.0));
+                let mut g = Graph::new(vec![GraphLine { series: &s, color: pal.accent, range: (0.0, 100.0) }]);
+                (g.background, g.marker, g.bloom) = (Some(pal.graph_bg()), Some(pal.graph_marker()), 0.0);
+                draw_graph(&p, rect, &g);
+            });
+            out.textures_delta.clear();
+            let triangles: Vec<Color32> = out.shapes.iter().filter_map(|c| match &c.shape {
+                Shape::Path(path) if path.closed && path.points.len() == 3 => Some(path.fill),
+                _ => None,
+            }).collect();
+            assert_eq!(triangles.len(), 1, "{id}");
+            let c = theme::contrast(triangles[0], pal.graph_bg());
+            assert!(c >= theme::MUTED_CONTRAST, "{id}: the marker is {c:.2}:1 on the graph");
+            if crate::palette::built_in().iter().any(|p| p.id == id) {
+                assert_eq!(triangles[0], pal.text, "{id}: the text colour");
+            }
         }
     }
 

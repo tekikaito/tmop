@@ -159,7 +159,6 @@ mod scr {
                         g.bloom = 1.0;
                         g.line_width = 3.0;
                         g.fill = 0.10;
-                        g.markers = false;
                         // Placed by the time of each sample, as the app's own graphs (#201).
                         g.clock = h.sample_clock();
                         draw_graph(ui.painter(), rr, &g);

@@ -731,6 +731,15 @@ dark palettes.
 Palette files are read as before; rules 137 to 139 apply to them too. Property tests in
 `ui::theme::props`.
 
+- 230. The triangle at the right edge of a graph, which marks the current value, has 3:1 on the
+  graph's background (`Palette::graph_bg`), the figure for muted and faint text, in every palette
+  (#413). It is the palette's text colour (`Palette::graph_marker`); where a palette file's text
+  has less there, the colour is picked as in `Palette::readable`. Tested on the drawn shape for
+  every built-in palette, and as a property for any palette.
+  `tests/graph_marker_frame.rs` draws the real window without a window, with a made-up Docker
+  engine: the graphs of a container's Stats tab have the marker in that colour, dark and light,
+  and the Performance page's graphs have none.
+
 ## Reader fixtures
 
 A reader is split in two (#244): the system call, which stays in the OS-specific file, and a pure

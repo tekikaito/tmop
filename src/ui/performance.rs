@@ -1289,7 +1289,6 @@ fn plot(ui: &mut egui::Ui, cx: &PlotCtx<'_>, id: &str, x: f32, y: f32, w: f32, h
         g.regions = regions;
         g.px_per_update = ppu;
         g.bloom = cx.bloom;
-        g.markers = false;
         g.smooth = cx.smooth;
         g.line_width = l.width;
         g.fill = l.fill;
@@ -1420,7 +1419,6 @@ fn spark_fixed(p: &egui::Painter, rect: Rect, s: &Series, color: Color32, range:
     g.regions = 1;
     g.px_per_update = rect.width() / cap.saturating_sub(1).max(1) as f32;
     g.bloom = 0.0;
-    g.markers = false;
     g.smooth = smooth;
     g.line_width = 1.4;
     g.fill = fill;
