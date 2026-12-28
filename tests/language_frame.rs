@@ -1383,6 +1383,32 @@ fn the_apps_page(run: &mut Run) {
     finished(wrong, all, &["Installierte Apps", "PC (64 Bit)", "HERAUSGEBER", "Keine installierten Apps gefunden", "Das Lesen ist fehlgeschlagen: made up"]);
 }
 
+fn the_benchmarks_page(run: &mut Run) {
+    use tmop::pro::bench::{Message, Progress};
+    let snap = full_snapshot();
+    run.app.bench.ensure_loaded();
+    run.app.bench_ui.folder = "folder.made".into();
+    let result = |test, value, buffered| BenchResult { test, value, when: "2026-12-28 10:00:00".into(), detail: "detail.made".into(), buffered };
+    let history: Vec<BenchResult> = Test::ALL.iter().flat_map(|t| [result(*t, 100.0, false), result(*t, 110.0, *t == Test::DiskRead)]).collect();
+    let at = |test, message| Progress { running: Some(test), queue: Test::ALL.iter().skip_while(|t| **t != test).skip(1).copied().collect(), fraction: 0.4, live: vec![90.0, 100.0, 95.0], message, cancelled: false };
+    let over = |message| Progress { message, ..Default::default() };
+    let own = |t: &str| t.contains(".made") || t.contains("made up") || t.split(|c: char| !c.is_alphabetic()).all(|w| matches!(w, "" | "THREAD" | "Benchmarks" | "BENCHMARKS" | "CPU" | "cpu" | "RAM" | "Test" | "TEST" | "Details" | "DETAILS" | "MB" | "GB" | "s" | "ns" | "IOPS" | "Mops" | "M" | "ops" | "K" | "C"));
+    let states = [("empty", None), ("history", None), ("first", Some(at(Test::CpuSingle, Message::Starting))), ("memory", Some(at(Test::MemLatency, Message::Test))), ("last", Some(at(Test::DiskRandom, Message::Test))), ("failed", Some(over(Message::Failed(Some(Test::DiskWrite), "made up".into())))), ("no file", Some(over(Message::Failed(None, "made up".into())))), ("cancelled", Some(over(Message::Cancelled))), ("finished", Some(over(Message::Finished)))];
+    let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
+    for (name, progress) in states {
+        run.app.bench.history = if name == "empty" { Vec::new() } else { history.clone() };
+        run.app.bench.show(progress);
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.benchmarks_page(ui, fd));
+        let what = format!("benchmarks, {name}");
+        let mut look = Look { what: &what, own: &own, table: true, wrong: &mut wrong, all: &mut all };
+        look.at_rest(run, &PAGE_SIZES, &mut frame);
+        look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+    }
+    run.app.bench.show(None);
+    run.app.bench.history = Vec::new();
+    finished(wrong, all, &["Benchmarks", "Alle starten", "CPU, ein Thread", "gepuffert", "Abgebrochen", "Der Test ist fehlgeschlagen: made up"]);
+}
+
 #[test]
 fn the_pages_speak_german() {
     let _home = private_env();
@@ -1408,5 +1434,6 @@ fn the_pages_speak_german() {
     the_recorder_page(&mut run);
     the_findings_page(&mut run);
     the_apps_page(&mut run);
+    the_benchmarks_page(&mut run);
     nothing_opened(&mut run);
 }

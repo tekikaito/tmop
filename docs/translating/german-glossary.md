@@ -343,3 +343,9 @@ Rules for the texts:
 | Machine (64-bit) / (32-bit) | PC (64 Bit) / (32 Bit) | where an app is registered |
 | Desktop entry | Desktop-Eintrag | Linux |
 | Uninstall registry keys | Uninstall-Schlüssel der Registrierung |  |
+| Run (a test) / Run all | Starten / Alle starten |  |
+| Queue | Warteschlange |  |
+| Sequential / random read | Sequenziell / zufällig lesen |  |
+| Bandwidth / latency | Bandbreite / Latenz |  |
+| Unbuffered / buffered | Ungepuffert / gepuffert |  |
+| Best (result) | Bestwert |  |

@@ -123,6 +123,20 @@ pub struct BenchResult {
     pub buffered: bool,
 }
 
+/// What a run has to say.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Message {
+    #[default]
+    None,
+    Starting,
+    /// The test in progress, which its description explains.
+    Test,
+    /// What failed, and in which test where it was one of them.
+    Failed(Option<Test>, String),
+    Cancelled,
+    Finished,
+}
+
 /// Live state of a run, shared with the UI.
 #[derive(Clone, Debug, Default)]
 pub struct Progress {
@@ -132,7 +146,7 @@ pub struct Progress {
     pub fraction: f32,
     /// Throughput samples of the current test (unit of the test), about every 100 ms.
     pub live: Vec<f32>,
-    pub message: String,
+    pub message: Message,
     pub cancelled: bool,
 }
 
@@ -174,6 +188,15 @@ impl Bench {
         self.shared.lock().map(|g| g.progress.clone()).unwrap_or_default()
     }
 
+    /// Shows `progress` as if a run were there, `None` for none; the tests draw it. No test runs.
+    #[doc(hidden)]
+    pub fn show(&mut self, progress: Option<Progress>) {
+        self.running.store(progress.as_ref().is_some_and(|p| p.running.is_some()), Ordering::Relaxed);
+        if let Ok(mut g) = self.shared.lock() {
+            g.progress = progress.unwrap_or_default();
+        }
+    }
+
     /// Starts the given tests in order on a worker thread. `disk_dir` hosts the temp file.
     pub fn start(&mut self, tests: Vec<Test>, disk_dir: PathBuf) {
         if self.is_running() || tests.is_empty() {
@@ -183,7 +206,7 @@ impl Bench {
         self.cancel.store(false, Ordering::Relaxed);
         self.running.store(true, Ordering::Relaxed);
         if let Ok(mut g) = self.shared.lock() {
-            g.progress = Progress { queue: tests.clone(), message: "Starting".into(), ..Default::default() };
+            g.progress = Progress { queue: tests.clone(), message: Message::Starting, ..Default::default() };
         }
         let shared = self.shared.clone();
         let cancel = self.cancel.clone();
@@ -254,7 +277,7 @@ fn run_all(tests: &[Test], disk_dir: &Path, shared: &Mutex<Shared>, cancel: &Ato
             p.queue = tests[i + 1..].to_vec();
             p.fraction = 0.0;
             p.live.clear();
-            p.message = t.description().into();
+            p.message = Message::Test;
         });
         let live = |frac: f32, sample: Option<f32>| {
             set_progress(shared, |p| {
@@ -278,7 +301,7 @@ fn run_all(tests: &[Test], disk_dir: &Path, shared: &Mutex<Shared>, cancel: &Ato
                     match TempFile::create(disk_dir) {
                         Ok(f) => disk_file = Some(f),
                         Err(e) => {
-                            set_progress(shared, |p| p.message = e.clone());
+                            set_progress(shared, |p| p.message = Message::Failed(None, e.clone()));
                             continue;
                         }
                     }
@@ -301,7 +324,7 @@ fn run_all(tests: &[Test], disk_dir: &Path, shared: &Mutex<Shared>, cancel: &Ato
                 }
             }
             Ok(_) => {}
-            Err(e) => set_progress(shared, |p| p.message = format!("{}: {e}", t.title())),
+            Err(e) => set_progress(shared, |p| p.message = Message::Failed(Some(*t), e)),
         }
     }
     drop(disk_file); // deletes the temp file
@@ -311,7 +334,7 @@ fn run_all(tests: &[Test], disk_dir: &Path, shared: &Mutex<Shared>, cancel: &Ato
         p.queue.clear();
         p.fraction = 1.0;
         p.cancelled = cancelled;
-        p.message = if cancelled { "Cancelled".into() } else { "Finished".into() };
+        p.message = if cancelled { Message::Cancelled } else { Message::Finished };
     });
 }
 
