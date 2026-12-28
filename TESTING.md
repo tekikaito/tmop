@@ -285,7 +285,7 @@ painting itself (line width, glow, fill, the easing of an auto-scaled top); for 
 compare headless renders before and after (run a frame, tessellate, rasterise on the CPU) or look
 at the running program.
 
-Rules 232-235 (#419) are about the painting and the frames, checked on pixels: `src/ui/widgets/pixels.rs`
+Rules 232-238 (#419) are about the painting and the frames, checked on pixels: `src/ui/widgets/pixels.rs`
 draws a graph without a window, tessellates it with egui and fills the triangles in on the CPU, at
 display scales of 100, 125, 150 and 200 %.
 
@@ -313,9 +313,22 @@ display scales of 100, 125, 150 and 200 %.
 - 235. In a graph that glides, the upright grid lines glide by parts of a pixel as the trace does;
   in one that stands still they are sharp. Upright grid lines exist in the popout's graph skin and
   in the graphs of a Docker container, and only the first glides.
+- 236. A graph that glides moves by the time samples are taken at, not by when a frame sees them.
+  Its right edge shows the time one update and a tenth of a second before now (a quarter of an
+  update at rates above 2.5 a second), so every point moves left at one speed all the time, also
+  when a sample comes late, early or right after another one, after a stall of any length, and back
+  from sleep once the first sample is there. Another update rate changes the scale, as before.
+- 237. While the next sample is late, the line is held level at the newest value up to the right
+  edge. At one a second a sample is ordinarily there before that begins. The hold ends where a
+  sample would come after a gap (twice the interval and 0.25 s after the newest one: at one a second
+  it shows for 1.15 s at most); from then on the edge is empty and the marker of the current value
+  is gone.
+- 238. In a graph that glides, the upright grid lines stand at whole updates of the sample clock, so
+  they keep their distance and speed when a sample comes late.
 
 ```sh
 cargo test --locked --lib -- ui::widgets::pixels frames_come a_slow_frame the_app_rests   # rules 232-235
+cargo test --locked --lib -- ui::graph_map::glide a_gliding   # rules 236-238
 cargo test --locked --test frame_rate_frame
 ```
 

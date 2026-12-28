@@ -1712,7 +1712,7 @@ impl App {
         widgets::set_plain(!crate::lowpower::fills(low));
         let hf = crate::lowpower::glide(high_frequency(self.settings.appearance.high_frequency_visuals, self.software_gl), low);
         let phase = match interval {
-            Some(iv) if hf => (now.duration_since(self.last_sample_at).as_secs_f32() / iv.as_secs_f32()).clamp(0.0, 1.0),
+            Some(iv) if hf => graph_map::phase_at(&hist, iv, self.last_sample_at, now),
             _ => 0.0,
         };
         let smooth_moving = self.smooth.step(&snap, dt, hf);
@@ -2333,6 +2333,20 @@ mod tests {
         // Quick frames again: the smaller of the last two costs counts, so at once.
         let (delay, whole) = frame(&mut app, None);
         assert!(delay <= ms(17).max(whole / 4), "after a quick frame: {delay:?}");
+
+        // The graphs are placed by when the newest sample was taken (rule 236): between the frame's
+        // start and its end, as the frame reads the clock itself. Checked where no sample came in.
+        let phase = |app: &App, hist: &History| graph_map::phase_at(hist, Duration::from_secs(1), app.last_sample_at, Instant::now());
+        for _ in 0..200 {
+            let hist = app.snapshot().1;
+            let from = phase(&app, &hist);
+            frame(&mut app, None);
+            let (to, drawn) = (phase(&app, &hist), widgets::spark_glide());
+            if app.snapshot().0.seq == app.last_seq && app.snapshot().1.taken == hist.taken {
+                assert!(hist.taken.is_some_and(|t| t <= app.last_sample_at), "the sampler says when");
+                assert!(drawn.1 && from <= drawn.0 && drawn.0 <= to, "{from} <= {drawn:?} <= {to}");
+            }
+        }
 
         // Nothing moves on its own: the heartbeat, less the frame's own work.
         app.settings.appearance.high_frequency_visuals = false;

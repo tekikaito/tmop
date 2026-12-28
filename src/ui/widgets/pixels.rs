@@ -174,13 +174,14 @@ fn ink_changes(value: impl Fn(usize) -> f32, plot: bool) -> Vec<(f32, f32)> {
     let mut out = Vec::new();
     for frame in 0..100 {
         let now = 159.0 * every + frame as f64 / 30.0;
-        while taken as f64 * every <= now {
+        // In the history 15 ms after it was taken.
+        while taken as f64 * every + 0.015 <= now {
             let mut snap = Snapshot::default();
             snap.cpu.total_pct = Some(value(taken));
             h.push_at(&snap, taken as f64 * every, Some(Duration::from_secs(1)));
             taken += 1;
         }
-        let phase = ((now - (taken - 1) as f64 * every) as f32).clamp(0.0, 1.0);
+        let phase = graph_map::glide_phase(now - (taken - 1) as f64 * every, 1.0, false);
         let pictures = [false, true].map(|dashed| {
             if plot {
                 // As the graphs of the Performance page: 16 points per update, compressed time.
@@ -344,6 +345,42 @@ fn a_standing_grid_is_sharp() {
                 assert!(sharp, "scale {ppp}, {shift} further right: {l:?}");
             }
         }
+    }
+}
+
+/// Rule 238: the upright grid lines of a graph that glides move with time alone, also when a late
+/// sample comes, and stand one update apart.
+#[test]
+fn a_gliding_grid_moves_with_time() {
+    const P: f32 = 20.0;
+    let taken = [0.0, 1.006, 2.012, 3.3, 4.31, 5.9, 6.906, 7.0, 8.02];
+    let mut before: Option<f32> = None;
+    for frame in 0..160 {
+        let now = 1.05 + frame as f64 / 20.0;
+        let mut h = History::new(960);
+        for t in taken.iter().filter(|t| **t + 0.015 <= now) {
+            h.push_at(&Snapshot::default(), 700.0 + t, Some(Duration::from_secs(1)));
+        }
+        let newest = h.times.back().unwrap().t - 700.0;
+        let phase = graph_map::glide_phase(now - newest, 1.0, false);
+        let px = plain_graph(&h, CARD, 1.0, |g| {
+            (g.grid, g.px_per_update, g.phase, g.glide) = (Some(Color32::WHITE), P, phase, true);
+        });
+        // The middle of each line, from the paint of one row between two level ones.
+        let row = &px.cover[85 * px.w..86 * px.w];
+        let lines: Vec<f32> = (0..px.w).collect::<Vec<_>>().chunk_by(|a, b| (row[*a] > 0.01) == (row[*b] > 0.01)).filter(|c| row[c[0]] > 0.01).map(|c| {
+            let ink: f32 = c.iter().map(|x| row[*x]).sum();
+            c.iter().map(|x| (*x as f32 + 0.5) * row[*x]).sum::<f32>() / ink
+        }).collect();
+        // Without the outermost ones, which the edges cut.
+        let inner = &lines[1..lines.len() - 1];
+        assert!(inner.len() >= 9 && inner.windows(2).all(|w| (w[1] - w[0] - P).abs() < 0.1), "at {now}: {lines:?}");
+        let place = inner[0].rem_euclid(P);
+        if let Some(b) = before {
+            let moved = (b - place).rem_euclid(P);
+            assert!((moved - P / 20.0).abs() < 0.1, "at {now}: {moved} px instead of {}", P / 20.0);
+        }
+        before = Some(place);
     }
 }
 

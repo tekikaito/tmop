@@ -71,8 +71,10 @@ fn view() -> impl Strategy<Value = View> {
     let rect = (-300.0..300.0f32, -300.0..300.0f32, 4.0..900.0f32, 4.0..300.0f32).prop_map(|(x, y, w, h)| Rect::from_min_size(pos2(x, y), egui::vec2(w, h)));
     let p = prop_oneof![2 => Just(MIN_PX_PER_UPDATE), 6 => 0.02..40.0f32];
     let scale = prop_oneof![6 => Just((0.0, 100.0)), 2 => (-100.0..100.0f32, 0.0..400.0f32).prop_map(|(lo, span)| (lo, lo + span)), 1 => Just((5.0, 5.0)), 1 => Just((10.0, 0.0))];
-    (rect, p, 1..5u32, prop_oneof![Just(0.0f32), 0.0..1.0f32], any::<bool>(), any::<bool>(), scale)
-        .prop_map(|(rect, p, regions, phase, glide, smooth, scale)| View { rect, p, regions, phase, glide, smooth, scale: YScale::new(scale) })
+    // A graph that glides starts below 0 and goes past 1 while a sample is late (rules 236, 237).
+    let phase = prop_oneof![1 => Just((0.0f32, false)), 2 => (0.0..1.0f32).prop_map(|p| (p, false)), 3 => (-0.25..3.0f32).prop_map(|p| (p, true))];
+    (rect, p, 1..5u32, phase, any::<bool>(), scale)
+        .prop_map(|(rect, p, regions, (phase, glide), smooth, scale)| View { rect, p, regions, phase, glide, smooth, scale: YScale::new(scale) })
 }
 
 use eframe::egui;
@@ -182,6 +184,41 @@ proptest! {
                 let want_x = v.rect.right() - (secs as f32 / h.step + at.offset) * v.p;
                 prop_assert!(close(pt.x, want_x, 1e-4), "rule 24: proportional to time");
             }
+        }
+    }
+
+    /// Rule 236 for any samples: between two moments every point moves left by the time between
+    /// them, whatever came in the meantime (`later`: how long after they were taken and `seen`).
+    #[test]
+    fn a_gliding_graph_moves_with_time_alone(gaps in prop::collection::vec(1..4000u64, 3..40), split in 1..39usize, ms in prop_oneof![Just(250u64), Just(500), Just(1000), Just(5000)], wait in 0..3000u64, later in 0..3000u64, p in 0.1..40.0f32) {
+        let interval = Duration::from_millis(ms);
+        let split = split.min(gaps.len() - 1).max(2);
+        let start = std::time::Instant::now();
+        let taken: Vec<u64> = gaps.iter().scan(0, |t, g| { *t += g; Some(*t) }).collect();
+        let axis = TimeAxis::new(320.0, 1e6, p, 1);
+        // The x of the first samples as a frame at `now` draws them with `n` samples taken.
+        let place = |n: usize, now: u64| {
+            let mut h = History::new(64);
+            for (i, t) in taken[..n].iter().enumerate() {
+                let mut snap = Snapshot::default();
+                snap.cpu.total_pct = Some(i as f32);
+                h.push_at(&snap, *t as f64 / 1000.0, Some(interval));
+                h.taken = Some(start + Duration::from_millis(*t));
+            }
+            let since = (now - taken[n - 1]) as f64 / 1000.0;
+            let phase = phase_at(&h, interval, start, start + Duration::from_millis(now));
+            // Held longer than an update is late only when the rate changes, which it does not here.
+            assert!(h.overdue(since, Some(interval)) == (since > 2.0 * ms as f64 / 1000.0 + 0.25));
+            let at = Placement { clock: h.sample_clock(), axis, offset: glide_offset(phase, true, n) };
+            let xs: Vec<f32> = raw_runs_of(&h.cpu.values, &at, f32::NEG_INFINITY, |v| v).into_iter().flatten().filter(|q| q.y < split as f32).map(|q| q.x).collect();
+            xs
+        };
+        let (a, b) = (taken[split - 1] + wait, taken[taken.len() - 1].max(taken[split - 1] + wait) + later);
+        let (before, after) = (place(split, a), place(taken.len(), b));
+        let want = (b - a) as f32 / ms as f32 * p;
+        prop_assert_eq!(before.len(), split);
+        for (x, y) in before.iter().zip(&after) {
+            prop_assert!((x - y - want).abs() < 0.01 + 1e-5 * want, "rule 236: {} to {} is {} and not {}", x, y, x - y, want);
         }
     }
 

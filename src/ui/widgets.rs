@@ -490,7 +490,7 @@ pub struct Graph<'a> {
     pub lines: Vec<GraphLine<'a>>,
     /// Pixels the graph advances per data update (`graphPixelsPerUpdate`).
     pub px_per_update: f32,
-    /// 0..1 progress since the newest sample arrived.
+    /// How far the graph has moved since the newest sample, in updates ([`graph_map::glide_phase`]).
     pub phase: f32,
     /// Let the newest sample scroll in over the update interval (needs a running `phase`).
     pub glide: bool,
@@ -588,8 +588,6 @@ pub fn draw_graph(painter: &egui::Painter, rect: Rect, g: &Graph<'_>) {
         note_motion();
     }
     let axis = TimeAxis::new(rect.right(), rect.width(), p, g.regions);
-    // Sub-pixel motion between updates: anti-aliased traces glide instead of stepping.
-    let shift = g.phase.clamp(0.0, 1.0);
     // Additive glow only reads well on dark graph backgrounds.
     let additive = g.background.is_none_or(|bg| {
         let [r, gg, b, _] = theme::srgba_unmultiplied(bg);
@@ -609,8 +607,15 @@ pub fn draw_graph(painter: &egui::Painter, rect: Rect, g: &Graph<'_>) {
         // the finer lines fade out gradually and the visible spacing stays between about
         // MIN_GAP and 2 * MIN_GAP everywhere.
         const MIN_GAP: f32 = 8.0;
-        let grid_offset = if g.glide { shift - 1.0 } else { shift };
-        let newest = g.lines.first().map_or(0, |l| l.series.pushed as i64) - 1;
+        // In a graph that glides by a clock they stand at whole updates of it (rule 238).
+        let first = g.lines.first();
+        let (grid_offset, newest) = match g.clock.filter(|c| g.glide && first.is_some_and(|l| c.covers(l.series.values.len()))) {
+            Some(c) => {
+                let edge = c.newest_update() + graph_map::glide_offset(g.phase, true, 2) as f64;
+                ((edge - edge.floor()) as f32, edge.floor() as i64)
+            }
+            None => (graph_map::glide_offset(g.phase, g.glide, 2), first.map_or(0, |l| l.series.pushed as i64) - 1),
+        };
         let mut age = 0u32;
         loop {
             let x = axis.x_of(age as f32 + grid_offset);
@@ -1227,7 +1232,7 @@ pub fn set_spark_smooth(on: bool) {
     SPARK_SMOOTH.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// How far the newest sample has scrolled in (0..1 of an update interval, as `f32` bits) and whether
+/// How far the newest sample has scrolled in ([`graph_map::glide_phase`], as `f32` bits) and whether
 /// live sparklines glide it in; set once per frame from the update clock.
 static SPARK_PHASE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static SPARK_GLIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
