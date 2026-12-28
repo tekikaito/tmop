@@ -706,26 +706,47 @@ Korean, Chinese characters that the Korean font has too are drawn by it until th
 
 The English texts stand in the code, in the table of `src/i18n/texts.rs`. Every other language is one text file next to it, built
 into the program: `src/i18n/de.txt`. `src/i18n/file.rs` reads such a file. The German words are in
-`docs/translating/german-glossary.md`. German so far: the sidebar, *Settings → Appearance* and the *Summary* page.
+`docs/translating/german-glossary.md`. German so far: the sidebar, *Settings → Appearance*, the *Summary* page and the column
+titles of the *Benchmarks* results.
 
 - **Rule 223, a text is a whole sentence.** Every language has its own sentence with its own order of the arguments and its
-  own plural forms; nothing is glued from parts. The code names a text and gives its arguments with `tr!`: a key or an argument that does
-  not exist, or one that is missing, does not compile. What the code compares is never a text that is shown.
+  own plural forms; nothing is glued from parts. Entries that each stand for themselves may be listed side by side, divided by a dot
+  ("Recorded problems: 2 findings · 1 source not read"), as may a heading and what it heads. The code names a text and gives its arguments with `tr!`: a key or an argument that does
+  not exist, or one that is missing, does not compile. What the code compares is never a text that is shown. The text for a
+  count of 1 can do without the number ("this item").
 - **Rule 224, a mistake in a language file fails a test, and never shows.** Found are: bad syntax, an unknown key, a key
   that is there twice, an empty text, a missing or additional placeholder, wrong braces, escapes or marks, and a plural form the
   language does not have. In the program such a text, like a missing one, is the English one: never a key, never an empty field.
-- **Rule 225, a warning is not shown outdated.** The translation of a warning carries the English text it was made from. When
-  the English text has changed since, the English one is shown.
+- **Rule 225, a translation is not outdated unseen.** Each translation carries a fingerprint of the English text it was made
+  from. When the English text changes, a test names the text and the new fingerprint, until somebody has looked at the
+  translation; the program goes on showing it. A warning, or a question before something is lost, carries the whole English text
+  instead, and when that has changed the program shows the English one. Such a text has a name that ends in `_question` or
+  `_warning` and the mark `@warning`; a test requires both, also of a text that by its words is one.
 - **Rule 226, what programs read stays English.** The command line, `--dump`, `--json`, the MCP server, the keys of files, CSV
-  headers, log lines and what a model is told. Only `src/ui/` may use the texts, which a test of the source files checks. The
-  language is a value that is passed on, not a global.
+  headers, log lines and what a model is told. Only `src/ui/` may use the texts, and there not `csv.rs`, which a test of the
+  source files checks. The language is a value that is passed on, not a global. A page names English by the reason for it:
+  `i18n::PROGRAMS` for what programs read, `i18n::NOT_YET` for what is still to be translated.
 - **Rule 227, the language is a choice.** `appearance.language` is `en`, `de`, `zh-CN` or `system`. Without it TMOP is
-  English, so an update changes nothing. An unknown value is English and stays in the file, and so does `zh-CN`, which has no
-  texts yet.
+  English, so an update changes nothing. `system` takes the first language of the system that TMOP has. Chinese in traditional
+  characters (`zh-TW`, `zh-Hant-HK`) is not `zh-CN`. On Linux `LANGUAGE` counts only together with a locale, as for other
+  programs: `LANGUAGE=de` without `LANG` is English. An unknown value is English and stays in the file, and so does
+  `zh-CN`, which has no texts yet.
 - **Rule 228, a translated page shows no English and keeps its layout.** At each window size tested, the German page is compared with
-  the English one: a text in both is a figure, a name or a word both languages have. No text is drawn over another one or cut off.
+  the English one: a text in both is a figure, a name or a word both languages have. No text is drawn over another one or cut
+  off, and no icon is drawn over a text.
 - **Rule 229, the sidebar has room for 60 points.** The short name of every page in every language fits, also in the heavier
   type of the page shown.
+- **Rule 230, a highlighted part is marked in the text.** `*…*` in the table and in the language file, and one part at most.
+  `tr_pieces!` gives the pieces with the mark as a property of each, and a dialog title is made of such pieces. An argument is
+  never searched for marks or braces: a file named `*a*{b}` is shown as it is.
+- **Rule 231, a title is not an identifier.** A column has a key, its English title, which the saved column order and the CSV
+  header use, and a title for the page. Settings sections, colour roles, Docker actions and the button of the duplicates row
+  are enums, and what a click does is decided by the enum. What is outside `src/ui/` returns such data, and the page turns it into
+  a text with a `match` that names every case (`disk_cleanup::category_title` is the example), so a forgotten case does not
+  compile and a key is never shown. What programs read too, like the text of a finding, keeps its English there.
+- **Rule 232, everything a translated page says comes from the table.** In a language only the tests have, each text is put
+  between «». The test points at every text and icon of the page and right-clicks it: what has no marks in the page, a tooltip or a
+  menu is a figure or a name. The items of an open drop-down list are not looked at.
 
 `tests/language_frame.rs` runs the real app without a window, with made-up readings and folders of its own.
 `tests/language_output.rs` runs the built program with German settings.
@@ -736,8 +757,8 @@ cargo test --locked --doc -- i18n
 cargo test --locked --test language_frame --test language_output
 ```
 
-Not covered: menus and tooltips, which are drawn only when opened, and whether the system's language is read right on a real macOS or Linux
-desktop (the tests give the values). A program's name that is longer than the ones in the test can still be shortened.
+Not covered: the lists of the drop-down fields except the one for the language, whether a tooltip or menu in German fits, and whether the
+system's language is read right on a real macOS or Linux desktop (the tests give the values). A program's name that is longer than the ones in the test can still be shortened.
 
 ## Theme contrast (#354)
 

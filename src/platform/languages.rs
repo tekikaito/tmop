@@ -9,8 +9,32 @@ use super::xdg::Env;
 fn env_tags(env: Env) -> Vec<String> {
     let get = |k: &str| env(k).map(|v| v.to_string_lossy().into_owned()).filter(|v| !v.is_empty());
     let mut out: Vec<String> = get("LANGUAGE").map(|l| l.split(':').filter(|t| !t.is_empty()).map(str::to_string).collect()).unwrap_or_default();
-    out.extend(["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(get));
+    // Without a locale it is `C`, and then programs do not look at `LANGUAGE` either.
+    out.push(["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(get).unwrap_or_else(|| "C".to_string()));
     out
+}
+
+/// The two ways of writing Chinese.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chinese {
+    Simplified,
+    Traditional,
+}
+
+/// How the Chinese of a language tag (`zh-Hant-TW`, `zh_CN.UTF-8`, `yue`) is written; `None` for another language. The
+/// script counts before the region, and without either it is simplified.
+pub fn chinese(tag: &str) -> Option<Chinese> {
+    let tag = tag.split(['.', '@']).next().unwrap_or_default().to_lowercase().replace('_', "-");
+    let mut parts = tag.split('-');
+    match parts.next()? {
+        "yue" => Some(Chinese::Traditional),
+        "zh" => {
+            let rest: Vec<&str> = parts.collect();
+            let traditional = !rest.contains(&"hans") && rest.iter().any(|p| ["hant", "tw", "hk", "mo"].contains(p));
+            Some(if traditional { Chinese::Traditional } else { Chinese::Simplified })
+        }
+        _ => None,
+    }
 }
 
 /// The languages of this system's user interface, the most wanted first.
@@ -60,6 +84,6 @@ mod tests {
         assert_eq!(tags(&[("LC_ALL", "ko_KR.UTF-8"), ("LC_MESSAGES", "ja_JP"), ("LANG", "zh_CN")]), ["ko_KR.UTF-8"]);
         assert_eq!(tags(&[("LC_ALL", ""), ("LC_MESSAGES", "ja_JP"), ("LANG", "zh_CN")]), ["ja_JP"]);
         assert_eq!(tags(&[("LANG", "zh_CN.UTF-8")]), ["zh_CN.UTF-8"]);
-        assert!(tags(&[]).is_empty());
+        assert_eq!((tags(&[]), tags(&[("LANGUAGE", "de")])), (vec!["C".to_string()], vec!["de".to_string(), "C".to_string()]));
     }
 }

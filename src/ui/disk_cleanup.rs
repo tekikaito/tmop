@@ -2,6 +2,8 @@
 //! categories and their measuring live in [`crate::pro::cleanup`]; deletion goes through the same
 //! classifier, worker, log and skipped list as the manual delete in [`super::disk_delete`].
 
+use crate::i18n::{Lang, NOT_YET};
+use crate::{tr, tr_pieces};
 use super::disk_delete::{apply_report, verdict_lists, JobOut};
 use super::diskspace_page::{disk_list, disk_row};
 use super::kit::{self, section_card, stat_grid, StatTile};
@@ -14,7 +16,7 @@ use crate::pro::diskdelete::{self, Assessed, Mode, Report, SystemPaths, Target, 
 use crate::pro::diskspace::Tree;
 use crate::pro::volcache::{self, Handler};
 use crate::pro::{trash, Loader};
-use crate::platform::{elevation_word, os_name, trash_word};
+use crate::platform::{elevation_word, os_name, trash_word, Os, OS};
 use crate::process::{format_bytes, ProcessRow};
 use eframe::egui::{self, pos2, vec2, Align2, Rect, RichText, Sense, Stroke};
 use super::widgets::ScrollArea029 as _;
@@ -22,6 +24,59 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+
+/// The name of a category of Clean up on `os`. The category itself (`pro::cleanup`) knows no text: a new one does not compile until it
+/// has one here.
+fn category_title(lang: Lang, cat: Category, os: Os) -> &'static str {
+    match cat {
+        Category::UserCache => tr!(lang, clean_user_cache),
+        Category::UserLogs => tr!(lang, clean_user_logs),
+        Category::XcodeDerivedData => tr!(lang, clean_xcode_derived_data),
+        Category::SystemJournal => tr!(lang, clean_system_journal),
+        Category::PackageCache => tr!(lang, clean_package_cache),
+        Category::SystemCaches => tr!(lang, clean_system_caches),
+        Category::UserTemp => tr!(lang, clean_user_temp),
+        Category::WindowsTemp => tr!(lang, clean_windows_temp),
+        Category::BrowserCaches => tr!(lang, clean_browser_caches),
+        Category::CrashDumps => tr!(lang, clean_crash_dumps),
+        Category::WerReports => tr!(lang, clean_wer_reports),
+        Category::ThumbnailCache => tr!(lang, clean_thumbnail_cache),
+        Category::UpdateDownloads => tr!(lang, clean_update_downloads),
+        Category::DeliveryOptimization => tr!(lang, clean_delivery_optimization),
+        Category::RecycleBin if os == Os::Windows => tr!(lang, clean_recycle_bin_windows),
+        Category::RecycleBin => tr!(lang, clean_recycle_bin),
+        Category::OldDownloads => tr!(lang, clean_old_downloads),
+        Category::DevArtifacts => tr!(lang, clean_dev_artifacts),
+    }
+}
+
+/// The line under [`category_title`].
+fn category_detail(lang: Lang, cat: Category, os: Os) -> &'static str {
+    match cat {
+        Category::UserCache if os == Os::MacOs => tr!(lang, clean_user_cache_macos_detail),
+        Category::UserCache => tr!(lang, clean_user_cache_detail),
+        Category::UserLogs => tr!(lang, clean_user_logs_detail),
+        Category::XcodeDerivedData => tr!(lang, clean_xcode_derived_data_detail),
+        Category::SystemJournal => tr!(lang, clean_system_journal_detail),
+        Category::PackageCache => tr!(lang, clean_package_cache_detail),
+        Category::SystemCaches => tr!(lang, clean_system_caches_detail),
+        Category::ThumbnailCache if os != Os::Windows => tr!(lang, clean_thumbnail_cache_unix_detail),
+        Category::UserTemp => tr!(lang, clean_user_temp_detail),
+        Category::WindowsTemp => tr!(lang, clean_windows_temp_detail),
+        Category::BrowserCaches => tr!(lang, clean_browser_caches_detail),
+        Category::CrashDumps => tr!(lang, clean_crash_dumps_detail),
+        Category::WerReports => tr!(lang, clean_wer_reports_detail),
+        Category::ThumbnailCache => tr!(lang, clean_thumbnail_cache_detail),
+        Category::UpdateDownloads => tr!(lang, clean_update_downloads_detail),
+        Category::DeliveryOptimization => tr!(lang, clean_delivery_optimization_detail),
+        Category::RecycleBin if os == Os::Windows => tr!(lang, clean_recycle_bin_windows_warning),
+        Category::RecycleBin => tr!(lang, clean_recycle_bin_warning),
+        Category::OldDownloads if os == Os::Windows => tr!(lang, clean_old_downloads_windows_detail),
+        Category::OldDownloads => tr!(lang, clean_old_downloads_detail),
+        Category::DevArtifacts if os == Os::Windows => tr!(lang, clean_dev_artifacts_windows_detail),
+        Category::DevArtifacts => tr!(lang, clean_dev_artifacts_detail),
+    }
+}
 
 const ROW_H: f32 = 56.0;
 const LIST_ROW_H: f32 = 22.0;
@@ -447,8 +502,8 @@ impl App {
                     let left = r.left() + 46.0;
                     let right_w = 190.0;
                     let text_w = (r.width() - 46.0 - right_w - 34.0).max(60.0);
-                    widgets::text_fit(p, pos2(left, r.top() + 18.0), Align2::LEFT_CENTER, cat.title(), theme::semibold(13.0), dim, text_w);
-                    widgets::text_fit(p, pos2(left, r.top() + 38.0), Align2::LEFT_CENTER, cat.detail(), theme::ui(12.0), pal.text_dim, text_w);
+                    widgets::text_fit(p, pos2(left, r.top() + 18.0), Align2::LEFT_CENTER, category_title(NOT_YET, cat, OS), theme::semibold(13.0), dim, text_w);
+                    widgets::text_fit(p, pos2(left, r.top() + 38.0), Align2::LEFT_CENTER, category_detail(NOT_YET, cat, OS), theme::ui(12.0), pal.text_dim, text_w);
                     // Right block: size and item count, or why there is none.
                     let rx = r.right() - 34.0;
                     let no_scan = cat.needs_scan() && tree.is_none();
@@ -663,7 +718,7 @@ impl App {
         let mut ack = p.ack;
         let ok_to_go = a.is_some() && deletable && (warns.is_empty() || ack);
         let mut answer = None;
-        let title = format!("Clean up **{}** in {count} categor{}?", format_bytes(total as f64), if count == 1 { "y" } else { "ies" });
+        let title = tr_pieces!(NOT_YET, clean_up_question, size = format_bytes(total as f64), n = count as u64);
         kit::dialog(ctx, "disk-cleanup", |ui| {
             kit::dialog_header(ui, pal, Some((Icon::Disk, st.warn)), &title, "These locations are checked against the same safety rules as manual deletes.");
             ui.add_space(10.0);
@@ -679,7 +734,7 @@ impl App {
             for (cat, n, bytes) in &lines {
                 let (dest, permanent) = dest_text(*cat, capped);
                 let count = if *cat == Category::RecycleBin { String::new() } else { format!("{n} item{} \u{2022} ", if *n == 1 { "" } else { "s" }) };
-                line(ui, cat.title(), format!("{count}{}", format_bytes(*bytes as f64)), &dest, permanent);
+                line(ui, category_title(NOT_YET, *cat, OS), format!("{count}{}", format_bytes(*bytes as f64)), &dest, permanent);
             }
             for h in &vols {
                 line(ui, h.name.as_str(), format_bytes(h.size as f64), VOL_DEST, true);
@@ -848,6 +903,24 @@ pub(super) fn in_use_skipped_text(skipped: u64, cap: impl std::fmt::Display) -> 
 mod tests {
     use super::*;
     use crate::pro::cleanup::CleanItem;
+
+    /// Each category says what it is, on each system and in each language, and the trash has the name the system gives it.
+    #[test]
+    fn categories_have_titles() {
+        for lang in Lang::ALL {
+            for os in [Os::Windows, Os::Linux, Os::MacOs] {
+                let titles: std::collections::BTreeSet<&str> = Category::all().iter().map(|c| category_title(lang, *c, os)).collect();
+                assert_eq!(titles.len(), Category::all().len(), "{lang:?} {os:?}: {titles:?}");
+                assert!(Category::all().iter().all(|c| !category_detail(lang, *c, os).is_empty()));
+            }
+        }
+        let bin = |lang, os| (category_title(lang, Category::RecycleBin, os), category_detail(lang, Category::DevArtifacts, os));
+        for (lang, os, word) in [(Lang::En, Os::Windows, "Recycle Bin"), (Lang::En, Os::Linux, "Trash"), (Lang::De, Os::Windows, "Papierkorb")] {
+            let (title, detail) = bin(lang, os);
+            assert!(title.contains(word) && detail.contains(word), "{lang:?} {os:?}: {title}, {detail}");
+        }
+        assert!(bin(Lang::En, OS).0.ends_with(trash_word()));
+    }
 
     /// Counts on the cleanup page (#322).
     #[test]

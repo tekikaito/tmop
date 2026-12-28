@@ -492,6 +492,7 @@ impl Column {
         }
     }
 
+    /// Its English name, which is also its header in a CSV file.
     pub fn title(self) -> &'static str {
         match self {
             Column::Name => "Name",

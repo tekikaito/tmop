@@ -1,6 +1,7 @@
 //! The pages in German (#398), drawn by the real app without a window: the sidebar, Settings, Appearance and the Summary say
-//! German and nothing English, and no text runs into another one or out of its card (rules 228 and 229). The readings and the
-//! programs are made up.
+//! German and nothing English, and no text runs into another one, into an icon or out of its card (rules 228 and 229). A made-up
+//! language that puts marks around each text finds what the pages say without the table, in menus and tooltips too (rule 232).
+//! The readings and the programs are made up.
 //!
 //! One test in a file of its own: it points this process at a scratch folder, a Docker host nobody listens on and a pipe name
 //! of its own, before the app reads any of them.
@@ -10,6 +11,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 use tmop::i18n::Lang;
 use tmop::metrics::{DiskDrive, GpuAdapter, History, Snapshot};
+use tmop::pro::bench::{BenchResult, Test};
 use tmop::pro::recorder::{Event as Recorded, EventKind};
 use tmop::process::ProcessRow;
 use tmop::settings::Settings;
@@ -20,6 +22,10 @@ use tmop::ui::{App, FrameData, Launch, Page, Smooth};
 /// The smallest window TMOP allows, the size it starts with, and larger ones; then the widths again in a window high enough for
 /// the whole page, as what is scrolled out of view cannot be judged.
 const SIZES: [(f32, f32); 9] = [(900.0, 600.0), (1200.0, 800.0), (1366.0, 768.0), (1920.0, 1080.0), (900.0, 2000.0), (1000.0, 2000.0), (1200.0, 2000.0), (1366.0, 2000.0), (1920.0, 2000.0)];
+/// The widths of [`SIZES`] and the ones between them where a row of *Settings* has just no room, high enough for the whole section.
+const SETTINGS_SIZES: [(f32, f32); 7] = [(900.0, 2600.0), (1000.0, 2600.0), (1060.0, 2600.0), (1130.0, 2600.0), (1200.0, 2600.0), (1366.0, 2600.0), (1920.0, 2600.0)];
+/// At least so many places of the Summary and of *Settings, Appearance* answer the pointer with a tooltip or a menu.
+const SPOKEN: (usize, usize) = (8, 2);
 const GB: u64 = 1 << 30;
 
 /// Private folders for everything the app reads or writes.
@@ -57,6 +63,39 @@ struct Drawn {
     clip: Rect,
 }
 
+/// The icons, dots and arrows of a frame: shapes of the size of an icon, as (what of it is ink, what it may be drawn in).
+fn icons(shapes: &[ClippedShape]) -> Vec<(Rect, Rect)> {
+    fn walk(shape: &Shape, clip: Rect, out: &mut Vec<(Rect, Rect)>) {
+        match shape {
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+            Shape::Text(_) | Shape::Noop => {}
+            _ => {
+                let r = shape.visual_bounding_rect();
+                if r.is_finite() && r.width() <= 24.0 && r.height() <= 24.0 && r.width() >= 3.0 && r.height() >= 3.0 {
+                    out.push((r, clip));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|s| walk(&s.shape, s.clip_rect, &mut out));
+    out
+}
+
+/// The texts of `drawn` with an icon over them. A letter on a round ground is not one: the ground holds the whole letter.
+fn under_an_icon(drawn: &[Drawn], icons: &[(Rect, Rect)]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for d in drawn {
+        for (icon, clip) in icons {
+            let both = icon.intersect(*clip).shrink(1.0).intersect(d.ink.intersect(d.clip).shrink(1.0));
+            if both.is_positive() && !icon.expand(2.0).contains_rect(d.ink) {
+                out.insert(format!("an icon over: {:?} at {:?}, {icon:?}", d.text, d.ink));
+            }
+        }
+    }
+    out
+}
+
 fn texts(shapes: &[ClippedShape]) -> Vec<Drawn> {
     fn walk(shape: &Shape, clip: Rect, out: &mut Vec<Drawn>) {
         match shape {
@@ -73,6 +112,10 @@ fn texts(shapes: &[ClippedShape]) -> Vec<Drawn> {
 struct Run {
     ctx: egui::Context,
     app: App,
+    /// The icons of the last frame.
+    icons: Vec<(Rect, Rect)>,
+    /// What was copied since the last look.
+    copied: Vec<String>,
 }
 
 impl Run {
@@ -88,6 +131,12 @@ impl Run {
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest()));
         out.textures_delta.clear();
+        self.take(out)
+    }
+
+    fn take(&mut self, out: egui::FullOutput) -> Vec<Drawn> {
+        self.icons = icons(&out.shapes);
+        self.copied.extend(out.platform_output.commands.into_iter().filter_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t) } else { None }));
         texts(&out.shapes)
     }
 
@@ -98,36 +147,91 @@ impl Run {
     }
 
     fn click(&mut self, size: (f32, f32), at: egui::Pos2) {
-        let press = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        for events in [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]] {
+        for events in clicking(egui::PointerButton::Primary, at) {
             self.window(size, events);
         }
     }
 
+    /// All that `frame` draws with the pointer on each of its texts and icons, long enough for a tooltip, and after a right click
+    /// there. Also how many of the places had something to say.
+    fn everywhere(&mut self, mut frame: impl FnMut(&mut Run, Vec<Event>) -> Vec<Drawn>, only: Rect) -> (Vec<Drawn>, usize) {
+        (0..3).for_each(|_| drop(frame(self, Vec::new())));
+        let first = frame(self, Vec::new());
+        let mut at: Vec<egui::Pos2> = first.iter().map(|d| d.ink.intersect(d.clip)).chain(self.icons.iter().map(|(r, clip)| r.intersect(*clip))).filter(|r| r.is_positive()).map(|r| r.center()).filter(|p| only.contains(*p)).collect();
+        // Texts of one row or tile lead to the same tooltip; one place per 12 points is enough.
+        at.sort_by_key(|p| ((p.y / 12.0) as i32, (p.x / 12.0) as i32));
+        at.dedup_by_key(|p| ((p.y / 12.0) as i32, (p.x / 12.0) as i32));
+        let still: BTreeSet<String> = first.iter().map(|d| d.text.clone()).collect();
+        let (mut all, mut spoke) = (first, 0);
+        for p in at {
+            let mut new = Vec::new();
+            frame(self, vec![Event::PointerMoved(p)]);
+            (0..2).for_each(|_| new.extend(frame(self, Vec::new())));
+            for events in clicking(egui::PointerButton::Secondary, p) {
+                frame(self, events);
+            }
+            (0..2).for_each(|_| new.extend(frame(self, Vec::new())));
+            spoke += usize::from(new.iter().any(|d| !still.contains(&d.text)));
+            all.extend(new);
+            egui::Popup::close_all(&self.ctx);
+            frame(self, vec![Event::PointerGone]);
+        }
+        (all, spoke)
+    }
+
     /// The Summary page alone, where the window has it, with made-up readings.
     fn summary(&mut self, lang: Lang, size: (f32, f32), case: &Case) -> Vec<Drawn> {
+        self.app.summary = Default::default();
+        self.summary_frame(lang, size, case, Vec::new());
+        self.summary_frame(lang, size, case, Vec::new())
+    }
+
+    fn summary_frame(&mut self, lang: Lang, size: (f32, f32), case: &Case, events: Vec<Event>) -> Vec<Drawn> {
         let (snap, rows, lasting) = (&case.snap, &case.rows, case.lasting);
         let mut hist = History::new(60);
         (0..3).for_each(|_| hist.push(snap));
         let smooth = Smooth { cpu: snap.cpu.total_pct, memory: snap.memory.used_pct, disk: snap.disk.active_pct, gpu: snap.gpu.utilization_pct, net: Some(3.0), ..Default::default() };
-        self.app.summary = Default::default();
         self.app.summary.explain = case.explain;
         self.app.recorder.events = case.events.clone();
-        let mut out = Vec::new();
-        for _ in 0..2 {
-            let fd = FrameData { snap, hist: &hist, rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: case.separate, disks_separated: case.separate };
-            let input = self.input(size, Vec::new());
-            let app = &mut self.app;
-            let mut frame = self.ctx.run_ui(input, |root| {
-                // The sidebar, the header, the status bar and the margins of the window.
-                let margin = egui::Margin { left: 84 + 8, right: 32, top: 64 + 12, bottom: 30 + 36 };
-                egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(margin)).show(root, |ui| app.summary_page(ui, &fd));
-            });
-            frame.textures_delta.clear();
-            out = texts(&frame.shapes);
-        }
-        out
+        let fd = FrameData { snap, hist: &hist, rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: case.separate, disks_separated: case.separate };
+        let input = self.input(size, events);
+        let app = &mut self.app;
+        let mut frame = self.ctx.run_ui(input, |root| {
+            // The sidebar, the header, the status bar and the margins of the window.
+            let margin = egui::Margin { left: 84 + 8, right: 32, top: 64 + 12, bottom: 30 + 36 };
+            egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(margin)).show(root, |ui| app.summary_page(ui, &fd));
+        });
+        frame.textures_delta.clear();
+        self.take(frame)
     }
+}
+
+/// The frames of a click: the pointer there, the press, the release.
+fn clicking(button: egui::PointerButton, at: egui::Pos2) -> [Vec<Event>; 3] {
+    let press = |pressed| Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE };
+    [vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)]]
+}
+
+/// The texts of a frame in [`Lang::Marked`] that are not, or not wholly, from the table. Marks go around each text, so what is
+/// left without them has to be a figure or a name.
+fn unmarked(drawn: &[Drawn]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for d in drawn {
+        // What is outside the outermost marks. A text cut off at the end has lost its closing one.
+        let (mut depth, mut rest) = (0, String::new());
+        for c in d.text.chars() {
+            match c {
+                '\u{ab}' => depth += 1,
+                '\u{bb}' => depth -= 1,
+                c if depth <= 0 => rest.push(c),
+                _ => {}
+            }
+        }
+        if rest.split(['\n', '\u{b7}']).any(|part| !same_in_both(part.trim())) {
+            out.insert(d.text.clone());
+        }
+    }
+    out
 }
 
 /// One state of the Summary page.
@@ -244,6 +348,8 @@ fn the_summary(run: &mut Run) {
             let de = run.summary(Lang::De, size, &case);
             let what = format!("{} at {size:?}", case.name);
             wrong.extend(left_english(&de, &en).into_iter().map(|t| format!("{what}: still English: {t:?}")));
+            wrong.extend(under_an_icon(&de, &run.icons).into_iter().map(|t| format!("{what}: {t}")));
+            wrong.extend(unmarked(&run.summary(Lang::Marked, size, &case)).into_iter().map(|t| format!("{what}: not from the table: {t:?}")));
             wrong.extend(collisions(&en, size).into_iter().map(|t| format!("{what}, English: {t}")));
             wrong.extend(collisions(&de, size).into_iter().map(|t| format!("{what}: {t}")));
             all.extend(de.into_iter().map(|d| d.text));
@@ -255,39 +361,96 @@ fn the_summary(run: &mut Run) {
     }
 }
 
+/// Rule 232 on the Summary: the tooltips and the menus of a right click, in the states that differ in what they offer.
+fn the_summary_everywhere(run: &mut Run) {
+    let size = (1366.0, 2000.0);
+    let mut wrong = BTreeSet::new();
+    for case in cases().iter().filter(|c| ["calm", "calm, separate", "elevated", "memory"].contains(&c.name)) {
+        run.app.summary = Default::default();
+        let (all, spoke) = run.everywhere(|run, events| run.summary_frame(Lang::Marked, size, case, events), Rect::EVERYTHING);
+        assert!(spoke >= SPOKEN.0, "{}: only {spoke} places had a tooltip or a menu", case.name);
+        wrong.extend(unmarked(&all));
+    }
+    assert_eq!(wrong, BTreeSet::new(), "not from the table");
+}
+
 /// Rule 228 on Settings, Appearance: everything between its heading and the next one.
 fn the_appearance_section(run: &mut Run) {
-    // High enough for the whole section.
-    let size = (1200.0, 2400.0);
     run.app.page = Page::Settings;
     let mut custom = None;
+    let mut wrong = Vec::new();
     for editor in [false, true] {
         if editor {
             let id = run.app.palettes.duplicate("nord").expect("a copy in the scratch folder");
             run.app.settings.appearance.theme = id.clone();
             custom = Some(id);
         }
-        let section = |run: &mut Run, language: &str, heading: &str, next: &str| -> Vec<Drawn> {
-            run.app.settings.appearance.language = language.into();
-            let drawn = run.settled(size);
-            let (top, bottom) = (find(&drawn, heading).ink.top(), find(&drawn, next).ink.top());
-            let left = find(&drawn, heading).ink.left() - 1.0;
-            assert_eq!(collisions(&drawn, size), BTreeSet::new(), "{language}, custom palette: {editor}");
-            drawn.into_iter().filter(|d| d.ink.left() >= left && d.ink.top() >= top && d.ink.top() < bottom).collect()
-        };
-        let en = section(run, "en", "APPEARANCE", "GRAPHS");
-        let de = section(run, "de", "DARSTELLUNG", "DIAGRAMME");
-        assert!(de.len() > 20 && de.len() == en.len(), "{} and {} texts", de.len(), en.len());
-        let mut left = left_english(&de, &en);
-        // The palette, the font and the skin are names; the clock face of the popout is one too.
-        left.retain(|t| !["Dark", "Light", "Nord", "Nord copy", "Classic"].contains(&t.as_str()) && !run.app.catalog.skins.iter().any(|s| s.name == *t) && !run.app.palettes.palettes.iter().any(|p| p.name == *t));
-        assert_eq!(left, BTreeSet::new(), "still English, custom palette: {editor}");
-        assert!(has(&de, "Sprache") && has(&de, "Deutsch") && has(&de, "Farbpalette"));
-        assert_eq!(has(&de, "Umbenennen"), editor);
+        for size in SETTINGS_SIZES {
+            let what = format!("{size:?}, custom palette: {editor}");
+            let mut section = |run: &mut Run, language: &str, heading: &str, next: &str| -> Vec<Drawn> {
+                run.app.settings.appearance.language = language.into();
+                let drawn = run.settled(size);
+                let (top, bottom) = (find(&drawn, heading).ink.top(), find(&drawn, next).ink.top());
+                let left = find(&drawn, heading).ink.left() - 1.0;
+                wrong.extend(collisions(&drawn, size).into_iter().map(|t| format!("{language}, {what}: {t}")));
+                let of: Vec<Drawn> = drawn.into_iter().filter(|d| d.ink.left() >= left && d.ink.top() >= top && d.ink.top() < bottom).collect();
+                wrong.extend(under_an_icon(&of, &run.icons).into_iter().map(|t| format!("{language}, {what}: {t}")));
+                of
+            };
+            let en = section(run, "en", "APPEARANCE", "GRAPHS");
+            let de = section(run, "de", "DARSTELLUNG", "DIAGRAMME");
+            assert!(de.len() > 20 && de.len() == en.len(), "{what}: {} and {} texts", de.len(), en.len());
+            wrong.extend(left_english(&de, &en).into_iter().filter(|t| !a_name(run, t)).map(|t| format!("{what}: still English: {t:?}")));
+            assert!(has(&de, "Sprache") && has(&de, "Deutsch") && has(&de, "Farbpalette"));
+            assert_eq!(has(&de, "Umbenennen"), editor);
+        }
+        // Rule 232, with the tooltips and menus.
+        let size = SETTINGS_SIZES[4];
+        run.app.settings.appearance.language = "system".into();
+        run.app.system_lang = Lang::Marked;
+        let drawn = run.settled(size);
+        let (top, bottom) = (find(&drawn, "\u{ab}APPEARANCE\u{bb}").ink, find(&drawn, "\u{ab}GRAPHS\u{bb}").ink);
+        let section = Rect::from_min_max(pos2(top.left() - 1.0, top.top()), pos2(size.0, bottom.top()));
+        let outside: BTreeSet<String> = drawn.iter().filter(|d| !section.contains(d.ink.center())).map(|d| d.text.clone()).collect();
+        let (all, spoke) = run.everywhere(|run, events| run.window(size, events), section);
+        assert!(spoke >= SPOKEN.1, "only {spoke} places had a tooltip or a menu");
+        wrong.extend(unmarked(&all).into_iter().filter(|t| !outside.contains(t) && !a_name(run, t)).map(|t| format!("custom palette: {editor}: not from the table: {t:?}")));
+        run.app.system_lang = Lang::En;
     }
     let id = custom.unwrap();
     run.app.palettes.delete(&id).unwrap();
     run.app.settings.appearance.theme = "dark".into();
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// The palette, the font and the skin are names; the clock face of the popout is one too.
+fn a_name(run: &Run, t: &str) -> bool {
+    ["Dark", "Light", "Nord", "Nord copy", "Classic", "Deutsch", "English"].contains(&t) || run.app.catalog.skins.iter().any(|s| s.name == t) || run.app.palettes.palettes.iter().any(|p| p.name == t)
+}
+
+/// Rules 226 and 231: a table with German titles writes its CSV file with the English names, and a column order saved before
+/// there were languages is still followed.
+fn the_first_table(run: &mut Run) {
+    let size = (1366.0, 1200.0);
+    run.app.page = Page::Benchmarks;
+    run.app.settings.appearance.language = "de".into();
+    run.app.settings.window.table_column_order.insert("bench-table".into(), ["Finished", "Details", "Test", "Result"].map(String::from).to_vec());
+    run.settled(size);
+    run.app.bench.history = vec![BenchResult { test: Test::ALL[0], value: 12.5, when: "2025-12-25 14:03:09".into(), detail: "made up".into(), buffered: false }];
+    let drawn = run.settled(size);
+    let x = ["BEENDET \u{2193}", "DETAILS", "TEST", "ERGEBNIS"].map(|t| find(&drawn, t).ink.left());
+    assert!(x.is_sorted(), "{x:?}");
+    for events in clicking(egui::PointerButton::Secondary, find(&drawn, "TEST").ink.center()) {
+        run.window(size, events);
+    }
+    let menu = run.settled(size);
+    run.copied.clear();
+    run.click(size, find(&menu, "Copy table as CSV").ink.center());
+    run.settled(size);
+    let csv = run.copied.pop().expect("the table was copied");
+    assert_eq!(csv.lines().next(), Some("Finished,Details,Test,Result"), "{csv}");
+    run.app.settings.window.table_column_order.clear();
+    run.app.page = Page::Settings;
 }
 
 /// Rule 229: the sidebar in German, and every label within its entry.
@@ -304,7 +467,7 @@ fn the_sidebar(run: &mut Run) {
                 assert!(d.ink.left() >= 11.0 && d.ink.right() <= 72.0, "{:?} leaves its entry: {:?}", d.text, d.ink);
             }
             if size.1 > 1000.0 {
-                let labels: Vec<String> = rail.iter().map(|d| d.text.clone()).collect();
+                let labels: Vec<&str> = rail.iter().map(|d| d.text.as_str()).collect();
                 for p in Page::NAV.iter().filter(|p| p.supported(&run.app.caps)).chain([&Page::Settings]) {
                     assert!(labels.contains(&p.rail_label(lang)), "{p:?} in {language}: {labels:?}");
                 }
@@ -346,10 +509,12 @@ fn the_pages_speak_german() {
     let ctx = egui::Context::default();
     let app = new_app(&ctx);
     assert_eq!(app.lang(), Lang::En, "the default");
-    let mut run = Run { ctx, app };
+    let mut run = Run { ctx, app, icons: Vec::new(), copied: Vec::new() };
     run.settled(SIZES[1]);
     the_setting(&mut run);
     the_sidebar(&mut run);
     the_appearance_section(&mut run);
     the_summary(&mut run);
+    the_summary_everywhere(&mut run);
+    the_first_table(&mut run);
 }

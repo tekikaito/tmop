@@ -1,6 +1,6 @@
 //! The mechanism on made-up tables and files, and the real language files.
 
-use super::file::{split, Part};
+use super::file::{arguments, marks, split, Part};
 use super::*;
 use crate::{tr, tr_pieces};
 use std::collections::BTreeSet;
@@ -15,10 +15,27 @@ const T: &[Entry] = &[
     Entry { key: "things", args: &["app", "n"], english: &["{app}: {n} thing", "{app}: {n} things"], warning: false },
     Entry { key: "ask", args: &["name"], english: &["Delete {name}?"], warning: true },
     Entry { key: "verdict", args: &[], english: &["All *good*."], warning: false },
+    Entry { key: "move", args: &["bin", "n"], english: &["Move *this item* to {bin}?", "Move *{n} items* to {bin}?"], warning: false },
 ];
 
+/// `file` with the fingerprints of the texts in `T`, where a name has none. A question has its English text instead.
+fn stamped(file: &str) -> String {
+    stamp(file, T)
+}
+
+/// Writes the missing fingerprints into a language file; one that is there stays, so an outdated one is still found.
+fn stamp(file: &str, table: &[Entry]) -> String {
+    let line = |l: &str| {
+        let (name, text) = l.split_once('=')?;
+        let key = name.trim().trim_start_matches('\u{feff}').split('.').next()?;
+        let e = table.iter().find(|e| e.key == key && !e.warning && !name.contains('#'))?;
+        Some(format!("{} #{} ={text}", name.trim_end(), fingerprint(e.english)))
+    };
+    file.split_inclusive('\n').map(|l| line(l).unwrap_or_else(|| l.to_string())).collect()
+}
+
 fn read(file: &str) -> Catalog {
-    Catalog::read(file, T, ONE_OTHER)
+    Catalog::read(&stamped(file), T, ONE_OTHER)
 }
 
 fn at(key: &str) -> usize {
@@ -32,16 +49,20 @@ fn mistakes(file: &str) -> Vec<(usize, String, Mistake)> {
 
 /// `key` with `args` and `count` from `file`.
 fn show(file: &str, forms: &[Form], key: &str, args: Vec<(&'static str, String)>, count: Option<u64>) -> String {
-    let c = Catalog::read(file, T, forms);
-    fill(template(Lang::De, Some(&c), &T[at(key)], at(key), count), args).into_iter().map(|p| p.text).collect()
+    joined(pieces(file, forms, key, args, count))
 }
 
-const WHOLE: &str = "\u{feff}# A comment\r\n\r\nplain = Einfach\r\n  named =   {size} bei {app}  \r\nthings.one = {app}: {n} Ding\nthings.other = {app}: {n} Dinge\nask.en = Delete {name}?\nask = {name} l\u{f6}schen?\nverdict = Alles *gut*.\n";
+fn pieces(file: &str, forms: &[Form], key: &str, args: Vec<(&'static str, String)>, count: Option<u64>) -> Vec<Piece> {
+    let c = Catalog::read(&stamped(file), T, forms);
+    fill(Lang::De, template(Lang::De, Some(&c), &T[at(key)], at(key), count), args)
+}
+
+const WHOLE: &str = "\u{feff}# A comment\r\n\r\nplain = Einfach\r\n  named =   {size} bei {app}  \r\nthings.one = {app}: {n} Ding\nthings.other = {app}: {n} Dinge\nask.en = Delete {name}?\nask = {name} l\u{f6}schen?\nverdict = Alles *gut*.\nmove.one = *Dieses* in {bin}?\nmove.other = *{n}* in {bin}?\n";
 
 #[test]
 fn a_whole_file_is_read() {
     let c = read(WHOLE);
-    assert_eq!((&c.problems, &c.missing, &c.outdated), (&vec![], &vec![], &vec![]));
+    assert_eq!((&c.problems, &c.missing, &c.outdated, &c.changed), (&vec![], &vec![], &vec![], &vec![]));
     assert_eq!(c.forms_of(at("plain")).unwrap(), ["Einfach"]);
     assert_eq!(c.forms_of(at("named")).unwrap(), ["{size} bei {app}"]);
     assert_eq!(c.forms_of(at("things")).unwrap(), ["{app}: {n} Ding", "{app}: {n} Dinge"]);
@@ -69,10 +90,14 @@ fn every_mistake_is_found_and_shown_in_english() {
         ("named = {app} {size} {rate}", vec![(1, "named", Placeholders)]),
         ("named = {app} {sise}", vec![(1, "named", Placeholders)]),
         ("plain = {app}", vec![(1, "plain", Placeholders)]),
-        ("things.one = {app}: ein Ding\nthings.other = {app}: {n}", vec![(1, "things", Placeholders)]),
+        ("things.one = {n}: ein Ding\nthings.other = {app}: {n}", vec![(1, "things", Placeholders)]),
+        ("things.one = {app}: ein Ding\nthings.other = {app}: Dinge", vec![(2, "things", Placeholders)]),
+        ("plain = a} b", vec![(1, "plain", Braces)]),
         ("verdict = Alles gut.", vec![(1, "verdict", Mark)]),
         ("verdict = Alles *gut.", vec![(1, "verdict", Mark)]),
         ("plain = *a*", vec![(1, "plain", Mark)]),
+        ("verdict = Alles **gut**.", vec![(1, "verdict", Mark)]),
+        ("verdict = *a* *b*", vec![(1, "verdict", Mark)]),
         ("plain.one = a", vec![(1, "plain", WrongForm)]),
         ("plain.many = a", vec![(1, "plain.many", WrongForm)]),
         ("things = {app} {n}", vec![(1, "things", WrongForm)]),
@@ -89,6 +114,11 @@ fn every_mistake_is_found_and_shown_in_english() {
             assert!((0..T.len()).all(|i| c.forms_of(i).is_none()), "{file:?}");
         }
     }
+    // The fingerprint: missing, and on a question.
+    for (file, key) in [("plain = a", "plain"), ("ask.en = Delete {name}?\nask #1234 = {name}?", "ask")] {
+        let c = Catalog::read(file, T, ONE_OTHER);
+        assert_eq!((c.problems.len(), c.problems[0].mistake, c.forms_of(at(key))), (1, Fingerprint, None), "{file:?}");
+    }
     // One wrong text does not take the others with it.
     let c = read("plain = {x}\nnamed = {app} {size}");
     assert_eq!((c.forms_of(at("plain")), c.forms_of(at("named")).is_some()), (None, true));
@@ -103,8 +133,8 @@ fn a_missing_text_is_english() {
     assert_eq!(show("things.one = {app} {n}", ONE_OTHER, "things", args(1), Some(1)), "Mail: 1 thing", "half a text is none");
     // Also in a language whose forms are not the English ones.
     assert_eq!(show("", &[Form::Other], "things", args(2), Some(2)), "Mail: 2 things");
-    assert_eq!(read("plain = a").missing, ["named", "things", "ask", "verdict"]);
-    assert_eq!(read("plain =").missing, ["named", "things", "ask", "verdict"], "an empty one is a mistake, not a gap");
+    assert_eq!(read("plain = a").missing, ["named", "things", "ask", "verdict", "move"]);
+    assert_eq!(read("plain =").missing, ["named", "things", "ask", "verdict", "move"], "an empty one is a mistake, not a gap");
 }
 
 /// Rule 225: a question before deleting whose English text changed is shown in the new English.
@@ -118,9 +148,9 @@ fn an_outdated_question_is_not_shown() {
 
 #[test]
 fn a_language_can_have_one_form() {
-    let c = Catalog::read("things.other = {n} {app}", T, &[Form::Other]);
+    let c = Catalog::read(&stamped("things.other = {n} {app}"), T, &[Form::Other]);
     assert_eq!((c.problems.len(), c.forms_of(at("things")).unwrap()), (0, &["{n} {app}".to_string()][..]));
-    let c = Catalog::read("things.one = {n} {app}\nthings.other = {n} {app}", T, &[Form::Other]);
+    let c = Catalog::read(&stamped("things.one = {n} {app}\nthings.other = {n} {app}"), T, &[Form::Other]);
     assert_eq!(c.problems[0].mistake, WrongForm, "a form the language does not have");
 }
 
@@ -133,20 +163,59 @@ fn arguments_go_in_as_they_are() {
     assert_eq!((split(""), split("{a}")), (Some(vec![]), Some(vec![Part::Arg("a")])));
 }
 
+/// Rule 230: the mark is read from the text, so a name with asterisks (or braces) in it changes nothing.
 #[test]
 fn a_marked_part() {
-    assert_eq!(marked("Memory is *almost full*."), ("Memory is almost full.".into(), "almost full".into()));
-    assert_eq!(marked("Nothing."), ("Nothing.".into(), String::new()));
-    assert_eq!(marked("2 * 3"), ("2 * 3".into(), String::new()));
+    let args = |n: u64| vec![("bin", "*Papier*{n}".to_string()), ("n", n.to_string())];
+    let shown = |n| with_mark(pieces(WHOLE, ONE_OTHER, "move", args(n), Some(n)));
+    assert_eq!(shown(1), ("Dieses in *Papier*{n}?".into(), "Dieses".into()), "the text for 1 can do without the number");
+    assert_eq!(shown(7), ("7 in *Papier*{n}?".into(), "7".into()));
+    assert_eq!(with_mark(pieces("", ONE_OTHER, "move", args(7), Some(7))), ("Move 7 items to *Papier*{n}?".into(), "7 items".into()), "in English too");
+    assert_eq!(with_mark(tr_pieces!(Lang::De, health_memory_full)), ("Der Arbeitsspeicher ist fast voll.".into(), "fast voll".into()));
+    assert_eq!((tr!(Lang::De, health_memory_full), tr!(Lang::En, health_memory_full)), ("Der Arbeitsspeicher ist fast voll.", "Memory is almost full."), "no asterisks in a plain text");
+    let (text, part) = with_mark(tr_pieces!(Lang::En, clean_up_question, size = "*1* GB", n = 2u64));
+    assert_eq!((text.as_str(), part.as_str()), ("Clean up *1* GB in 2 categories?", "*1* GB"));
+}
+
+#[test]
+fn a_brace_can_be_written() {
+    assert_eq!(show("plain = a {{b}} c", ONE_OTHER, "plain", vec![], None), "a {b} c");
+    assert_eq!(pieces("plain = a {{b}} c", ONE_OTHER, "plain", vec![], None).len(), 1, "still one piece");
+    assert_eq!(arguments(&split("{{app}} {app}").unwrap()), BTreeSet::from(["app"]));
+    assert!(split("{{app}").is_none());
+}
+
+/// Rule 225: the fingerprint tells when the English text of an ordinary text has changed. The translation still shows.
+#[test]
+fn a_changed_english_text_is_reported() {
+    let was = fingerprint(&["Old"]);
+    let c = Catalog::read(&stamped(&format!("plain #{was} = Einfach\nverdict = Alles *gut*.")), T, ONE_OTHER);
+    assert_eq!((c.changed.as_slice(), c.problems.len(), c.forms_of(at("plain")).unwrap()), (&["plain"][..], 0, &["Einfach".to_string()][..]));
+    // One of two forms is enough, and the forms are told apart.
+    let c = Catalog::read(&stamped(&format!("things.one #{was} = {{app}} {{n}}\nthings.other = {{app}} {{n}}")), T, ONE_OTHER);
+    assert_eq!(c.changed, ["things"]);
+    assert_eq!(fingerprint(&["Old"]).len(), 4);
+    assert_ne!(fingerprint(&["ab", "c"]), fingerprint(&["a", "bc"]));
+}
+
+/// A text without arguments is not put together anew for each frame.
+#[test]
+fn a_plain_text_is_made_once() {
+    for lang in [Lang::En, Lang::De, Lang::Marked] {
+        assert!(std::ptr::eq(tr!(lang, cancel), label::cancel.show(lang)), "{lang:?}");
+    }
+    assert_eq!(label::cancel.show(Lang::Marked), "\u{ab}Cancel\u{bb}");
+    assert_eq!(tr!(Lang::Marked, doing_end, app = "Mail"), "\u{ab}End Mail\u{2026}\u{bb}");
+    assert!(!Lang::ALL.contains(&Lang::Marked) && Lang::of_setting("", Lang::De) == Lang::En);
 }
 
 #[test]
 fn texts_of_both_languages() {
-    assert_eq!((tr!(Lang::En, cancel), tr!(Lang::De, cancel)), ("Cancel".into(), "Abbrechen".into()));
+    assert_eq!((tr!(Lang::En, cancel), tr!(Lang::De, cancel)), ("Cancel", "Abbrechen"));
     assert_eq!([0u64, 1, 2, 1000].map(|n| tr!(Lang::En, processes, n = n)), ["0 processes", "1 process", "2 processes", "1000 processes"]);
     assert_eq!([0u64, 1, 2].map(|n| tr!(Lang::De, processes, n = n)), ["0 Prozesse", "1 Prozess", "2 Prozesse"]);
     // The order of the sentence is the language's own; an argument is still known by its name.
-    let piece = |text: &str, arg| Piece { text: text.into(), arg };
+    let piece = |text: &str, arg| Piece { text: text.into(), arg, mark: false };
     assert_eq!(tr_pieces!(Lang::De, doing_see, app = "Mail"), [piece("Prozesse von ", None), piece("Mail", Some("app")), piece(" anzeigen", None)]);
     assert_eq!(tr_pieces!(Lang::En, doing_see, app = "Mail"), [piece("See ", None), piece("Mail", Some("app")), piece("'s processes", None)]);
 }
@@ -161,40 +230,103 @@ fn the_language_files_have_no_mistakes() {
         assert!(keys.insert(e.key), "{} is there twice", e.key);
         let args: BTreeSet<&str> = e.args.iter().copied().collect();
         for text in e.english {
-            let names: BTreeSet<&str> = split(text).unwrap_or_else(|| panic!("{}: {text}", e.key)).into_iter().filter_map(|p| if let Part::Arg(a) = p { Some(a) } else { None }).collect();
-            assert_eq!(names, args, "{}: {text}", e.key);
+            let parts = split(text).unwrap_or_else(|| panic!("{}: {text}", e.key));
+            // The compiler checked the names; here that the reader of the files sees the same.
+            assert!(arguments(&parts).is_subset(&args), "{}: {text}", e.key);
             assert!(!text.trim().is_empty() && text.trim() == *text, "{}: {text:?}", e.key);
-            assert_eq!(text.matches('*').count(), e.english[0].matches('*').count(), "{}", e.key);
-            assert!(matches!(text.matches('*').count(), 0 | 2), "{}", e.key);
+            assert!(marks(&parts).is_some() && marks(&parts) == marks(&split(e.english[0]).unwrap()), "{}: one part is highlighted, or none", e.key);
         }
-        assert_eq!(e.english.len() == 2, e.args.contains(&"n"), "{}: a count is named n", e.key);
+        assert_eq!(e.english.len() == 2, e.args.last() == Some(&"n"), "{}: a count is named n", e.key);
+        // Rule 225: a question or warning is one by its name, and what asks or warns before something is lost has such a name.
+        let named = e.key.ends_with("_question") || e.key.ends_with("_warning");
+        assert_eq!(e.warning, named, "{}: @warning belongs to the names that end in _question or _warning", e.key);
+        let deletes = |t: &str| {
+            let t = t.to_lowercase();
+            let verb = ["delete", "remove", "move", "clean up", "end", "stop", "prune", "discard"].iter().any(|v| t.split(|c: char| !c.is_alphabetic()).any(|w| *v == w) || (v.contains(' ') && t.contains(v)));
+            (t.ends_with('?') && verb) || ["permanently", "for good", "cannot be undone", "is lost"].iter().any(|w| t.contains(w))
+        };
+        assert!(named || !e.english.iter().any(|t| deletes(t)), "{} asks or warns before something is lost: name it _question or _warning and mark it", e.key);
     }
     for lang in Lang::ALL {
         let Some(file) = lang.file() else { continue };
         let c = Catalog::read(file, TABLE, lang.forms());
+        let expected = stamp(file, TABLE);
+        let unstamped: Vec<&str> = expected.lines().filter(|l| !file.contains(l)).collect();
+        assert!(unstamped.is_empty(), "{lang:?}: new texts without a fingerprint; cargo test --lib write_fingerprints -- --ignored writes them:\n{}", unstamped.join("\n"));
         assert_eq!(c.problems, [], "{lang:?}");
+        let changed: Vec<String> = c.changed.iter().map(|k| TABLE.iter().find(|e| e.key == *k).unwrap()).map(|e| format!("{} #{}: {:?}", e.key, fingerprint(e.english), e.english)).collect();
+        assert!(changed.is_empty(), "{lang:?}: the English text changed. Does the translation still fit? Then write the new fingerprint:\n{}", changed.join("\n"));
         let gaps: Vec<&str> = c.missing.iter().chain(&c.outdated).copied().collect();
         match lang {
             Lang::De => assert_eq!(gaps, GERMAN_GAPS, "write the German text, or the gap into this test"),
-            Lang::En => unreachable!("English has no file"),
+            Lang::En | Lang::Marked => unreachable!("no file"),
         }
+    }
+}
+
+/// Not a test: writes the fingerprints of new texts into the language files. An outdated one stays as it is.
+#[test]
+#[ignore = "writes the language files"]
+fn write_fingerprints() {
+    for lang in Lang::ALL {
+        let Some(file) = lang.file() else { continue };
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/i18n").join(format!("{}.txt", lang.id()));
+        std::fs::write(path, stamp(file, TABLE)).unwrap();
     }
 }
 
 /// The words agreed on in docs/translating/german-glossary.md that are easy to get wrong.
 #[test]
 fn german_keeps_to_its_glossary() {
+    // "du" and "Sie" in all their forms. Not "ihr", "ihre", "ihnen" and "sie" in small letters: "the app and its memory".
+    const ADDRESS: &[&str] = &["Sie", "Ihnen", "Ihr", "Ihre", "Ihrem", "Ihren", "Ihrer", "Ihres", "du", "dir", "dich", "dein", "deine", "deinem", "deinen", "deiner", "deines", "euch", "euer", "eure", "eurem", "euren", "eurer", "eures"];
+    // "Speicher" alone may be memory or disk.
+    const WORDS: &[&str] = &["Speicher", "Platte", "Festplatte", "Bitte", "bitte", "Task-Leiste", "Flugschreiber"];
+    let wrong = |text: &str| -> Option<String> {
+        let mut start = true;
+        for w in text.split_inclusive(|c: char| !c.is_alphanumeric() && c != '-') {
+            let word = w.trim_end_matches(|c: char| !c.is_alphanumeric());
+            if word.is_empty() {
+                continue;
+            }
+            // At the start of a sentence "Sie" and "Ihr" can be "she", "they" and "her".
+            let other = start && matches!(word, "Sie" | "Ihr" | "Ihre" | "Ihrem" | "Ihren" | "Ihrer" | "Ihres" | "Ihnen");
+            let small = word.to_lowercase();
+            if WORDS.contains(&word) || (!other && ADDRESS.contains(&word)) || (start && ADDRESS.contains(&small.as_str())) && !other {
+                return Some(word.to_string());
+            }
+            start = w.ends_with(['.', '!', '?', ':', '\n']) || (start && w.ends_with('\u{201e}'));
+        }
+        None
+    };
+    for (text, want) in [("Das hilft Ihnen", Some("Ihnen")), ("Mit Ihrem PC", Some("Ihrem")), ("Ist dir das recht?", Some("dir")), ("Dein PC", Some("Dein")), ("Wer sucht, findet deinen Ordner", Some("deinen")), ("Apps und ihre Daten", None), ("Dateien. Sie werden neu erstellt", None)] {
+        assert_eq!(wrong(text).as_deref(), want, "{text}");
+    }
     let c = Catalog::read(Lang::De.file().unwrap(), TABLE, Lang::De.forms());
     for (i, e) in TABLE.iter().enumerate() {
         for text in c.forms_of(i).unwrap_or_default() {
-            let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric() && c != '-').collect();
-            // "Speicher" alone may be memory or disk; "du" and "Sie" address the reader.
-            for no in ["Speicher", "Platte", "Festplatte", "Sie", "Ihr", "Ihre", "du", "dein", "deine", "Bitte", "bitte", "Task-Leiste", "Flugschreiber"] {
-                assert!(!words.contains(&no), "{}: {text}", e.key);
-            }
+            assert_eq!(wrong(text), None, "{}: {text}", e.key);
         }
     }
     assert_eq!(tr!(Lang::De, nav_flight_recorder), "Flight Recorder");
+}
+
+/// Two arguments that changed places read well and say something wrong ("L {write} \u{b7} S {read}"), which only somebody who knows
+/// both languages sees. So a German text with its arguments in another order than the English one is written down here.
+#[test]
+fn arguments_in_another_order_are_meant() {
+    // "belegt mit 3 Prozessen 2 GB Arbeitsspeicher": the number of processes comes first.
+    const MEANT: &[&str] = &["doing_memory_across", "doing_cpu_across", "doing_disk_across"];
+    let order = |t: &str| split(t).unwrap().into_iter().filter_map(|p| if let Part::Arg(a) = p { Some(a.to_string()) } else { None }).collect::<Vec<_>>();
+    let c = Catalog::read(Lang::De.file().unwrap(), TABLE, Lang::De.forms());
+    let mut found = Vec::new();
+    for (i, e) in TABLE.iter().enumerate() {
+        let forms = c.forms_of(i).unwrap_or_default();
+        if forms.iter().zip(e.english).any(|(de, en)| order(de) != order(en)) {
+            found.push(e.key);
+        }
+    }
+    assert_eq!(found, MEANT);
 }
 
 #[test]
@@ -222,10 +354,24 @@ fn the_language_of_the_system() {
         (&["de", "C.UTF-8"], Lang::En),
         (&["de", "POSIX"], Lang::En),
         (&["den"], Lang::En),
+        // Chinese has no texts yet, so the next language counts.
+        (&["zh-Hans-CN", "de-DE"], Lang::De),
         (&[], Lang::En),
     ] {
         assert_eq!(Lang::of_tags(tags), want, "{tags:?}");
     }
+}
+
+/// The Chinese of the setting `zh-CN` is the one in simplified characters.
+#[test]
+fn the_setting_for_a_language_of_the_system() {
+    for tag in ["zh-Hans-CN", "zh-Hans-HK", "zh-CN", "zh-SG", "zh_CN.UTF-8", "zh_SG", "ZH-cn", "zh"] {
+        assert_eq!(id_of_tag(tag), Some("zh-CN"), "{tag}");
+    }
+    for tag in ["zh-TW", "zh-Hant-HK", "zh-HK", "zh_TW.UTF-8", "zh-Hant-CN", "zh-MO", "yue", "fr", "", "C"] {
+        assert_eq!(id_of_tag(tag), None, "{tag}");
+    }
+    assert_eq!((id_of_tag("de_AT.UTF-8"), id_of_tag("en-GB")), (Some("de"), Some("en")));
 }
 
 /// Rule 226: what is always English does not use this module, so no translation can reach it. Only the pages may.
@@ -251,7 +397,13 @@ fn only_the_pages_use_the_texts() {
         let used = ["i18n::", "tr!(", "tr_pieces!("].into_iter().any(word);
         seen += 1;
         uses += usize::from(used);
-        assert!(!used || name.starts_with("ui/") || name.starts_with("i18n/"), "{name} is not a page: its texts stay English");
+        let page = name.starts_with("ui/") && name != "ui/csv.rs";
+        assert!(!used || page || name.starts_with("i18n/"), "{name} is not a page: its texts stay English");
+        // On a page English is chosen by the reason for it, so that what is left to translate can be found.
+        if page && !name.ends_with("tests.rs") {
+            let code = text.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+            assert!(!code.contains("Lang::En"), "{name}: write i18n::NOT_YET or i18n::PROGRAMS");
+        }
     }
     assert!(seen > 100 && uses > 3, "{seen} files, {uses} with texts");
 }

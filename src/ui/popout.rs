@@ -53,7 +53,7 @@ pub fn reading(q: Quadrant, fd: &FrameData<'_>, fahrenheit: bool) -> Reading {
     let sm = fd.smooth;
     let pct = |v: f32| Some((v / 100.0).clamp(0.0, 1.0));
     match q {
-        Quadrant::Cpu => Reading { quadrant: q, fraction: sm.cpu.and_then(pct), text: s.cpu.total().text(pct0), aux: super::speed_text(crate::i18n::Lang::En, s.cpu.clock(), s.cpu.base_mhz).unwrap_or_default() },
+        Quadrant::Cpu => Reading { quadrant: q, fraction: sm.cpu.and_then(pct), text: s.cpu.total().text(pct0), aux: super::speed_text(crate::i18n::NOT_YET, s.cpu.clock(), s.cpu.base_mhz).unwrap_or_default() },
         Quadrant::Memory => Reading {
             quadrant: q,
             // No memory reading (the placeholder, a failed read): "\u{2014}" and no line under it,

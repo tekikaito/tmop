@@ -4,6 +4,7 @@
 //! Engine work runs as [`Task`]s on the worker runtime and log follows as [`LogSession`]s.
 //! Both are stopped or cancelled when the selection changes or the engine goes away.
 
+use crate::i18n::NOT_YET;
 use super::terminal_tab::{body_rect, terminal_tab, TerminalSessions};
 use super::tables::{self, Act, Intent};
 use super::{now_unix, DockerUi, Snap, Tab};
@@ -289,12 +290,12 @@ fn aside_buttons(d: &DockerUi, subject: &Subject) -> Vec<Btn> {
     for a in tables::current_acts(d) {
         match a {
             Act::Sep => gap = true,
-            Act::Item { label, reason, intent } => {
+            Act::Item { verb, reason, intent } => {
                 if *subject == Subject::None && reason.is_some() {
                     continue;
                 }
-                out.push(Btn { label, reason, danger: tables::is_danger(label), gap: std::mem::take(&mut gap), action: intent.map(BtnAction::Intent) });
-                if matches!(subject, Subject::Container(_)) && (label == "Pause" || label == "Unpause") {
+                out.push(Btn { label: verb.label(), reason, danger: verb.is_danger(), gap: std::mem::take(&mut gap), action: intent.map(BtnAction::Intent) });
+                if matches!(subject, Subject::Container(_)) && matches!(verb, tables::Verb::Pause | tables::Verb::Unpause) {
                     let exec = if !running {
                         Some("Container is not running")
                     } else if snap.read_only {
@@ -1313,7 +1314,7 @@ fn files_tab(
         let text = if state.task.is_some() || state.opening.is_some() { "Loading..." } else { "Empty directory" };
         kit::empty_state(ui.painter(), split[2], pal, text);
     } else {
-        let activated = table::show(ui, split[2], "docker-detail-files", pal, &FILES_COLS, &order, &mut state.table, &key_of, &cell_of, icons);
+        let activated = table::show(ui, split[2], "docker-detail-files", pal, NOT_YET, &FILES_COLS, &order, &mut state.table, &key_of, &cell_of, icons);
         if let Some(i) = activated {
             let e = &entries[i];
             if e.is_dir {

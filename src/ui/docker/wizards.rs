@@ -5,6 +5,7 @@
 //! [`WizardState::open`]; [`show`] draws the open wizard each frame. Engine work runs as
 //! [`Task`]s on the worker runtime and is collected by [`step`] once per frame.
 
+use crate::i18n::Piece;
 use super::{DockerState, DockerUi};
 use crate::docker::backend::{Command, Engine, NoticeKind, Task};
 use crate::docker::context::{default_contexts, Context, Endpoint};
@@ -151,7 +152,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, fd: &FrameData<'_>) {
         Wizard::ImportVolume { .. } => ("Import volume", "Unpack a .tar archive into a volume."),
     };
     kit::dialog(ctx, "docker-wizard", |ui| {
-        kit::dialog_header(ui, &pal, Some((Icon::Container, pal.accent)), title, lead);
+        kit::dialog_header(ui, &pal, Some((Icon::Container, pal.accent)), &[Piece::words(title)], lead);
         ui.add_space(14.0);
         match &open {
             Wizard::PullImage => pull_body(app, ui, &pal),

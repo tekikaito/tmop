@@ -1,6 +1,8 @@
 //! Disk Space deletion UI: row selection, context menu, the confirm dialog, the worker results
 //! and the "Restart as administrator" panel. The rules live in [`crate::pro::diskdelete`].
 
+use crate::i18n::{Piece, NOT_YET};
+use crate::tr_pieces;
 use super::pro_pages::confirm_row;
 use super::theme::{self, Palette};
 use super::widgets::{self, draw_icon, Button, ButtonKind, ButtonSize, Icon};
@@ -241,7 +243,7 @@ pub fn offers_permanent(mode: Mode, has_bin: bool, assessed: bool, recycle_only:
 /// The words of the confirm dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ConfirmText {
-    title: String,
+    title: Vec<Piece>,
     dest: String,
     goes_to: &'static str,
     button: String,
@@ -261,13 +263,12 @@ fn confirm_text(n: usize, size: u64, mode: Mode, has_bin: bool, capped: bool, as
             (true, false) => format!("Items the {} may not keep are skipped and left where they are.", trash_word()),
         };
     }
-    let items = format!("{n} item{}", if n == 1 { "" } else { "s" });
     let title = if permanent {
-        format!("Delete **{items}** permanently?")
+        tr_pieces!(NOT_YET, delete_permanently_question, n = n as u64)
     } else if assessed && mode == Mode::Recycle && !has_bin && n == 0 {
-        format!("Can't move these items to the {}", trash_word())
+        tr_pieces!(NOT_YET, move_to_bin_impossible, bin = trash_word())
     } else {
-        format!("Move **{items}** to the {}?", trash_word())
+        tr_pieces!(NOT_YET, move_to_bin_question, bin = trash_word(), n = n as u64)
     };
     let button = if permanent { "Delete permanently".to_string() } else { format!("Move to {}", trash_word()) };
     ConfirmText { title, dest, goes_to: if permanent { "Deleted for good" } else { trash_word() }, button, permanent }
@@ -728,7 +729,7 @@ impl App {
     fn disk_progress_and_result_windows(&mut self, ctx: &egui::Context, pal: &Palette) {
         let st = theme::status(pal);
         if self.pro.del.job.is_loading() {
-            let title = if self.pro.del.moving { format!("**Moving** to the {}\u{2026}", trash_word()) } else { "**Deleting**\u{2026}".to_string() };
+            let title = if self.pro.del.moving { tr_pieces!(NOT_YET, moving_to_bin, bin = trash_word()) } else { tr_pieces!(NOT_YET, deleting) };
             kit::dialog(ctx, "disk-deleting", |ui| {
                 kit::dialog_header(ui, pal, None, &title, "");
                 ui.add_space(6.0);
@@ -739,7 +740,7 @@ impl App {
         let Some((head, rep)) = &self.pro.del.result else { return };
         let mut close = false;
         kit::dialog(ctx, "disk-skipped", |ui| {
-            kit::dialog_header(ui, pal, Some((Icon::Alert, st.warn)), "Some items were **skipped**", head);
+            kit::dialog_header(ui, pal, Some((Icon::Alert, st.warn)), &[Piece::words("Some items were "), Piece::strong("skipped")], head);
             ui.add_space(10.0);
             egui::ScrollArea::vertical().max_height(300.0).auto_shrink([true, true]).show_029(ui, [false, true], |ui| {
                 for (t, why) in &rep.skipped {

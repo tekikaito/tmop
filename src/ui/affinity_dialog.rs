@@ -2,6 +2,7 @@
 //! menu. Like "Set priority", it acts on that process only (a group's other processes keep
 //! their own mask); on Linux every thread of the process gets the mask.
 
+use crate::i18n::Piece;
 use super::processes::key_once;
 use super::theme::{self, Palette};
 use super::widgets::Icon;
@@ -49,7 +50,7 @@ impl App {
             format!("Choose the logical processors {name} (PID {pid}) may run on. All its threads get the choice; programs it starts later inherit it.")
         };
         kit::dialog(ctx, "affinity", |ui| {
-            kit::dialog_header(ui, pal, Some((Icon::Cpu, pal.accent)), "Set affinity", &lead);
+            kit::dialog_header(ui, pal, Some((Icon::Cpu, pal.accent)), &[Piece::words("Set affinity")], &lead);
             ui.add_space(12.0);
             let mut all = d.sel.all();
             if ui.checkbox(&mut all, theme::button_text("All processors")).clicked() {

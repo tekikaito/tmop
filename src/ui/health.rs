@@ -5,9 +5,9 @@
 use crate::metrics::reading::{pct0, Total};
 use crate::alerts::{MAX_GAP, MAX_MISSING};
 use crate::metrics::{History, Snapshot};
-use crate::i18n::{marked, Lang};
+use crate::i18n::{with_mark, Lang, PROGRAMS};
 use crate::process::ProcessRow;
-use crate::tr;
+use crate::{tr, tr_pieces};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -465,18 +465,18 @@ pub fn good_verdict(lang: Lang, memory: bool, cpu: bool, disk: bool, first: bool
         (false, false, false, true) => tr!(lang, note_next_all),
     };
     let headline = match (memory, cpu, disk) {
-        (true, true, true) => tr!(lang, health_good),
-        _ if first => tr!(lang, health_first),
-        (true, false, false) => tr!(lang, health_good_memory),
-        (false, true, false) => tr!(lang, health_good_cpu),
-        (false, false, true) => tr!(lang, health_good_disk),
-        (true, true, false) => tr!(lang, health_good_memory_cpu),
-        (true, false, true) => tr!(lang, health_good_memory_disk),
-        (false, true, true) => tr!(lang, health_good_cpu_disk),
-        (false, false, false) => tr!(lang, health_nothing_read),
+        (true, true, true) => tr_pieces!(lang, health_good),
+        _ if first => tr_pieces!(lang, health_first),
+        (true, false, false) => tr_pieces!(lang, health_good_memory),
+        (false, true, false) => tr_pieces!(lang, health_good_cpu),
+        (false, false, true) => tr_pieces!(lang, health_good_disk),
+        (true, true, false) => tr_pieces!(lang, health_good_memory_cpu),
+        (true, false, true) => tr_pieces!(lang, health_good_memory_disk),
+        (false, true, true) => tr_pieces!(lang, health_good_cpu_disk),
+        (false, false, false) => tr_pieces!(lang, health_nothing_read),
     };
-    let (headline, emphasis) = marked(&headline);
-    (headline, emphasis, note)
+    let (headline, emphasis) = with_mark(headline);
+    (headline, emphasis, note.to_string())
 }
 
 /// "This has lasted 3 min." for a level that has held for `held` (rule 52); nothing under 10 s.
@@ -506,7 +506,7 @@ pub fn health(snap: &Snapshot, rows: &[ProcessRow], lasting: Lasting) -> Health 
 /// [`health`] with the busiest app (name, CPU %) given by the caller, e.g. smoothed over several samples. English: what
 /// programs read (`--json`, the MCP server) comes from here (rule 226).
 pub fn health_with(snap: &Snapshot, busiest: Option<(String, Total)>, lasting: Lasting) -> Health {
-    health_in(Lang::En, snap, busiest, lasting)
+    health_in(PROGRAMS, snap, busiest, lasting)
 }
 
 /// [`health_with`] in the language of the page.
@@ -532,15 +532,15 @@ pub fn health_in(lang: Lang, snap: &Snapshot, busiest: Option<(String, Total)>, 
             let (headline, emphasis, note) = good_verdict(lang, mem.is_some(), snap.cpu.total().value().is_some(), snap.disk.active().value().is_some(), snap.seq <= 1);
             ((headline, emphasis), [busy, Some(note), None])
         }
-        (Level::Elevated, 0) => (marked(&tr!(lang, health_memory_filling)), [Some(tr!(lang, detail_memory, share = memory)), busy, None]),
+        (Level::Elevated, 0) => (with_mark(tr_pieces!(lang, health_memory_filling)), [Some(tr!(lang, detail_memory, share = memory)), busy, None]),
         (Level::Critical, 0) => {
             let detail = if windows { tr!(lang, detail_memory_full_windows, share = memory) } else { tr!(lang, detail_memory_full, share = memory) };
-            (marked(&tr!(lang, health_memory_full)), [Some(detail), lasted(lang, lasting.at_level[1]), None])
+            (with_mark(tr_pieces!(lang, health_memory_full)), [Some(detail), lasted(lang, lasting.at_level[1]), None])
         }
-        (Level::Elevated, 1) => (marked(&tr!(lang, health_cpu_busy)), [Some(tr!(lang, detail_cpu, share = cpu)), busy, None]),
-        (Level::Critical, 1) => (marked(&tr!(lang, health_cpu_loaded)), [Some(tr!(lang, detail_cpu, share = cpu)), busy, lasted(lang, lasting.at_level[0])]),
-        (Level::Elevated, _) => (marked(&tr!(lang, health_disk_busy)), [Some(tr!(lang, detail_disk, share = disk)), busy, None]),
-        (Level::Critical, _) => (marked(&tr!(lang, health_disk_loaded)), [Some(tr!(lang, detail_disk_loaded, share = disk)), lasted(lang, lasting.at_level[2]), None]),
+        (Level::Elevated, 1) => (with_mark(tr_pieces!(lang, health_cpu_busy)), [Some(tr!(lang, detail_cpu, share = cpu)), busy, None]),
+        (Level::Critical, 1) => (with_mark(tr_pieces!(lang, health_cpu_loaded)), [Some(tr!(lang, detail_cpu, share = cpu)), busy, lasted(lang, lasting.at_level[0])]),
+        (Level::Elevated, _) => (with_mark(tr_pieces!(lang, health_disk_busy)), [Some(tr!(lang, detail_disk, share = disk)), busy, None]),
+        (Level::Critical, _) => (with_mark(tr_pieces!(lang, health_disk_loaded)), [Some(tr!(lang, detail_disk_loaded, share = disk)), lasted(lang, lasting.at_level[2]), None]),
     };
     let (headline, emphasis) = headline;
     let detail = sentences.into_iter().flatten().collect::<Vec<_>>().join(" ");

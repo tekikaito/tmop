@@ -1,6 +1,7 @@
 //! "Run new task": a small dialog that starts a program through [`crate::launch`]. Nothing runs
 //! until the user presses OK (or Enter).
 
+use crate::i18n::Piece;
 use super::pro_pages::mono_input;
 use super::processes::key_once;
 use super::theme::{self, Palette};
@@ -121,7 +122,7 @@ impl App {
         let mut answer = None;
         let mut browse = false;
         kit::dialog(ctx, "run-task", |ui| {
-            kit::dialog_header(ui, pal, Some((Icon::Play, pal.accent)), "Run new task", lead);
+            kit::dialog_header(ui, pal, Some((Icon::Play, pal.accent)), &[Piece::words("Run new task")], lead);
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;

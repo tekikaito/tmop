@@ -199,7 +199,7 @@ impl App {
             }
         };
         let icons = &mut self.icons;
-        table::show(ui, table_rect, "conn-table", &pal, &cols, &order, &mut self.pro.conns_table, &key, &cell, icons);
+        table::show(ui, table_rect, "conn-table", &pal, fd.lang, &cols, &order, &mut self.pro.conns_table, &key, &cell, icons);
     }
 }
 

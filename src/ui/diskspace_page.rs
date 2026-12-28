@@ -1,5 +1,6 @@
 //! Disk Space page: scan, folder map and listings.
 
+use crate::i18n::Piece;
 use super::hardware::{self, Hardware};
 use super::kit::{self, empty_state, hsplit, section_card};
 use super::pro_pages::{confirm_row, mono_input, page_layout, toolbar, FileCol, SubKey};
@@ -169,7 +170,7 @@ impl App {
             let mut answer = None;
             let mut dont_ask = false;
             kit::dialog(ui.ctx(), "stop-scan", |ui| {
-                kit::dialog_header(ui, &pal, Some((Icon::Stop, st.danger)), "Stop the **Disk Space scan**?", "The results found so far are kept.");
+                kit::dialog_header(ui, &pal, Some((Icon::Stop, st.danger)), &[Piece::words("Stop the "), Piece::strong("Disk Space scan"), Piece::words("?")], "The results found so far are kept.");
                 ui.add_space(8.0);
                 ui.checkbox(&mut dont_ask, theme::button_text("Don't ask again"));
                 ui.add_space(8.0);

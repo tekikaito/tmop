@@ -1,6 +1,7 @@
 //! Layout pieces shared by the pages: section cards, stat tiles, key/value grids, code boxes,
 //! dialogs and menus, and simple row/column splitting.
 
+use crate::i18n::Piece;
 use super::hardware::{self, Hardware};
 use super::theme::{self, with_alpha, Palette};
 use super::widgets::{self, card, tracked_text, Button, ButtonKind, ButtonSize, Icon};
@@ -429,9 +430,9 @@ pub fn dialog_open(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<u64>(dialog_frame_id())).is_some_and(|shown| ctx.cumulative_frame_nr() <= shown + 1)
 }
 
-/// Dialog heading: an optional 48 px tinted icon box, the title in Light 22 (text between `**`
-/// pairs is Medium) and a 14 px paragraph below it.
-pub fn dialog_header(ui: &mut egui::Ui, pal: &Palette, icon: Option<(Icon, Color32)>, title: &str, body: &str) {
+/// Dialog heading: an optional 48 px tinted icon box, the title in Light 22 (its highlighted pieces
+/// Medium) and a 14 px paragraph below it. Pieces, so that no name in the title can change what is highlighted.
+pub fn dialog_header(ui: &mut egui::Ui, pal: &Palette, icon: Option<(Icon, Color32)>, title: &[Piece], body: &str) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 16.0;
         if let Some((icon, color)) = icon {
@@ -442,9 +443,9 @@ pub fn dialog_header(ui: &mut egui::Ui, pal: &Palette, icon: Option<(Icon, Color
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             let mut job = egui::text::LayoutJob::default();
-            for (i, part) in title.split("**").enumerate() {
-                let font = if i % 2 == 1 { theme::semibold(22.0) } else { theme::light(22.0) };
-                job.append(part, 0.0, egui::TextFormat { font_id: font, color: pal.text, ..Default::default() });
+            for part in title {
+                let font = if part.mark { theme::semibold(22.0) } else { theme::light(22.0) };
+                job.append(&part.text, 0.0, egui::TextFormat { font_id: font, color: pal.text, ..Default::default() });
             }
             job.wrap.max_width = ui.available_width();
             ui.label(job);
@@ -707,7 +708,7 @@ mod tests {
         frame(|ctx, _| {
             let pal = theme::DARK;
             let shown = dialog(ctx, "t", |ui| {
-                dialog_header(ui, &pal, Some((Icon::Octagon, theme::RED)), "End **chrome** and all **24 processes**?", "Unsaved data is lost.");
+                dialog_header(ui, &pal, Some((Icon::Octagon, theme::RED)), &[Piece::words("End "), Piece::strong("chrome"), Piece::words(" and all "), Piece::strong("24 processes"), Piece::words("?")], "Unsaved data is lost.");
                 fact_box(ui, &pal, &[("Frees about", "3.4 GB", Some(pal.ok)), ("Open windows", "3", None), ("System", "None affected", None)]);
                 dialog_buttons(ui, &pal, &[DialogButton::Ghost("Cancel"), DialogButton::Secondary("End one"), DialogButton::Primary("Keep"), DialogButton::Danger("End all")])
             });

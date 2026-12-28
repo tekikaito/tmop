@@ -2,7 +2,10 @@
 //!
 //! `name = "text";` is a text. `name(app, size) = "…{app}…{size}…";` has arguments, which are text. `name[n] = "{n} thing" |
 //! "{n} things";` depends on a count: the first text is for 1, the second for any other count. `@warning` in front marks a
-//! question before something is deleted, or a warning.
+//! question before something is deleted, or a warning; its name ends in `_question` or `_warning`.
+//!
+//! `*…*` highlights a part, at most one per text; an asterisk to be shown goes in as an argument. `{{` and `}}` are a brace.
+//! The text for 1 can leave `{n}` out ("Move this item?").
 //!
 //! A text is a whole sentence or a whole label, never a piece to be put together with others: other languages order their
 //! words differently. Where a word means two things, each has its own text. The same words for the same thing are one text.
@@ -16,7 +19,7 @@ macro_rules! check {
         format_args!($text, $($arg = "",)*)
     };
     ([$($arg:ident)*] [$n:ident] $one:literal $other:literal) => {
-        (format_args!($one, $($arg = "",)* $n = 0u64), format_args!($other, $($arg = "",)* $n = 0u64))
+        (format_args!(concat!($one, "{", stringify!($n), "}"), $($arg = "",)* $n = 0u64), format_args!($other, $($arg = "",)* $n = 0u64))
     };
 }
 
@@ -27,6 +30,33 @@ macro_rules! mark {
     (warning) => {
         true
     };
+}
+
+/// What `tr!` gives for a text: with arguments a new `String`, without the text itself.
+macro_rules! shown {
+    ([] [] $key:ident) => {
+        type Shown = &'static str;
+
+        fn show(self, lang: $crate::i18n::Lang) -> &'static str {
+            super::label::$key.show(lang)
+        }
+    };
+    ([$($arg:ident)*] [$($n:ident)?] $key:ident) => {
+        type Shown = String;
+
+        fn show(self, lang: $crate::i18n::Lang) -> String {
+            $crate::i18n::joined(self.pieces(lang))
+        }
+    };
+}
+
+/// The constant of a text without arguments, and nothing for the others.
+macro_rules! label {
+    ([] [] $key:ident $text:literal) => {
+        #[doc = $text]
+        pub const $key: $crate::i18n::Label = $crate::i18n::Label(super::Id::$key);
+    };
+    ([$($arg:ident)*] [$($n:ident)?] $key:ident $text:literal) => {};
 }
 
 macro_rules! texts {
@@ -51,6 +81,8 @@ macro_rules! texts {
                 impl $crate::i18n::Text for $key {
                     const ID: super::Id = super::Id::$key;
 
+                    shown!([$($($arg)+)?] [$($n)?] $key);
+
                     fn args(self) -> Vec<(&'static str, String)> {
                         vec![$($((stringify!($arg), self.$arg),)+)? $((stringify!($n), self.$n.to_string()),)?]
                     }
@@ -60,6 +92,12 @@ macro_rules! texts {
                     }
                 }
             )*
+        }
+
+        /// The texts without arguments as constants.
+        #[allow(non_upper_case_globals)]
+        pub mod label {
+            $(label!([$($($arg)+)?] [$($n)?] $key $text);)*
         }
 
         /// Every text, in the order of [`Id`].
@@ -327,7 +365,8 @@ texts! {
 
     // ---- Summary: the link to the recorded problems --------------------------------------------------------------------
 
-    problems_link(state) = "Recorded problems: {state} \u{203a}";
+    // A heading and entries that each stand for themselves, divided by dots.
+    problems_heading = "Recorded problems:";
     problems_reading = "reading\u{2026}";
     problems_failed = "could not be read";
     problems_unavailable = "not available on this system yet";
@@ -398,4 +437,62 @@ texts! {
     tile_normal = "Normal";
     tile_elevated(time) = "Elevated \u{b7} {time}";
     tile_critical(state) = "Critical \u{b7} {state}";
+
+    // ---- Benchmarks: the columns of the results ------------------------------------------------------------------------
+
+    bench_finished = "Finished";
+    bench_test = "Test";
+    bench_result = "Result";
+    bench_details = "Details";
+
+    // ---- Disk Space: the questions before something is deleted. The page itself is not translated yet --------------------
+
+    @warning delete_permanently_question[n] = "Delete *{n} item* permanently?" | "Delete *{n} items* permanently?";
+    @warning move_to_bin_question(bin)[n] = "Move *{n} item* to the {bin}?" | "Move *{n} items* to the {bin}?";
+    move_to_bin_impossible(bin) = "Can't move these items to the {bin}";
+    moving_to_bin(bin) = "*Moving* to the {bin}\u{2026}";
+    deleting = "*Deleting*\u{2026}";
+    @warning clean_up_question(size)[n] = "Clean up *{size}* in {n} category?" | "Clean up *{size}* in {n} categories?";
+
+    // The categories of Clean up: a title and a line of detail.
+    clean_user_cache = "User caches";
+    clean_user_logs = "User logs";
+    clean_xcode_derived_data = "Xcode DerivedData";
+    clean_system_journal = "System journal";
+    clean_package_cache = "Package manager cache";
+    clean_system_caches = "System caches";
+    clean_user_temp = "User temp files older than 24 h";
+    clean_windows_temp = "Windows temp";
+    clean_browser_caches = "Browser caches";
+    clean_crash_dumps = "Crash dumps";
+    clean_wer_reports = "Windows Error Reporting";
+    clean_thumbnail_cache = "Thumbnail cache";
+    clean_update_downloads = "Windows Update downloads";
+    clean_delivery_optimization = "Delivery Optimization cache";
+    clean_recycle_bin_windows = "Empty Recycle Bin";
+    clean_recycle_bin = "Empty Trash";
+    clean_old_downloads = "Downloads older than 90 days";
+    clean_dev_artifacts = "Developer artifacts";
+    clean_user_cache_macos_detail = "Everything in ~/Library/Caches; apps fill it again as needed";
+    clean_user_cache_detail = "Everything in ~/.cache, browser caches included; apps fill it again as needed";
+    clean_user_logs_detail = "Everything in ~/Library/Logs, crash and diagnostic reports included";
+    clean_xcode_derived_data_detail = "Build products and indexes; Xcode makes them again on the next build";
+    clean_system_journal_detail = "Logs in /var/log/journal; shrink them with journalctl --vacuum-time as root";
+    clean_package_cache_detail = "Downloaded apt, dnf or pacman packages; clear them with apt clean, dnf clean packages or paccache -r";
+    clean_system_caches_detail = "/Library/Caches, shared by every user of this Mac";
+    clean_thumbnail_cache_unix_detail = "Thumbnails file managers and image viewers made; they are made again when needed";
+    clean_user_temp_detail = "Files and folders in your temp folder that were not touched for a day";
+    clean_windows_temp_detail = "The system temp folder";
+    clean_browser_caches_detail = "Edge, Chrome and Firefox cache folders only; never profiles, passwords or history";
+    clean_crash_dumps_detail = "Crash dumps, minidumps and MEMORY.DMP";
+    clean_wer_reports_detail = "Archived and queued error reports";
+    clean_thumbnail_cache_detail = "Explorer thumbnail and icon caches; files Explorer is using are skipped";
+    clean_update_downloads_detail = "Downloaded update files Windows can fetch again; locked files are skipped";
+    clean_delivery_optimization_detail = "Update files cached for sharing with other PCs; Windows fetches them again";
+    @warning clean_recycle_bin_windows_warning = "Permanently removes everything in the Recycle Bin (handled by Windows)";
+    @warning clean_recycle_bin_warning = "Permanently removes everything in your Trash; Trash folders on other drives are left alone";
+    clean_old_downloads_windows_detail = "Goes to the Recycle Bin; needs a scan that covers your Downloads folder";
+    clean_old_downloads_detail = "Goes to the Trash; needs a scan that covers your Downloads folder";
+    clean_dev_artifacts_windows_detail = "node_modules, Rust target, Gradle/npm/pip/Yarn caches; goes to the Recycle Bin; needs a scan";
+    clean_dev_artifacts_detail = "node_modules, Rust target, __pycache__, Gradle/npm/pip/Yarn caches; goes to the Trash; needs a scan";
 }

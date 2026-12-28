@@ -5,6 +5,7 @@
 
 use super::cmap::Coverage;
 use super::sfnt::{self, FaceInfo};
+use crate::platform::languages::{self, Chinese};
 use std::cmp::Reverse;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -47,18 +48,13 @@ impl Han {
     /// The way of a language tag as `zh-Hant-TW`, `zh_CN.UTF-8` or `ja`; `None` for the languages
     /// without Chinese characters.
     fn of_tag(tag: &str) -> Option<Han> {
-        let tag = tag.split(['.', '@']).next().unwrap_or_default().to_lowercase().replace('_', "-");
-        let mut parts = tag.split('-');
-        match parts.next()? {
+        match tag.split(['-', '_', '.', '@']).next()?.to_lowercase().as_str() {
             "ja" => Some(Han::Japanese),
             "ko" => Some(Han::Korean),
-            "yue" => Some(Han::Traditional),
-            "zh" => {
-                let rest: Vec<&str> = parts.collect();
-                let traditional = !rest.contains(&"hans") && rest.iter().any(|p| ["hant", "tw", "hk", "mo"].contains(p));
-                Some(if traditional { Han::Traditional } else { Han::Simplified })
-            }
-            _ => None,
+            _ => languages::chinese(tag).map(|c| match c {
+                Chinese::Simplified => Han::Simplified,
+                Chinese::Traditional => Han::Traditional,
+            }),
         }
     }
 }

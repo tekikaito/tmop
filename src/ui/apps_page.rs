@@ -94,7 +94,7 @@ impl App {
             }
         };
         let icons = &mut self.icons;
-        if let Some(i) = table::show(ui, table_rect, "apps-table", &pal, &cols, &order, &mut self.pro.apps_table, &key, &cell, icons) {
+        if let Some(i) = table::show(ui, table_rect, "apps-table", &pal, fd.lang, &cols, &order, &mut self.pro.apps_table, &key, &cell, icons) {
             let loc = PathBuf::from(&apps[i].location);
             if loc.exists() {
                 kit::reveal_or_report(ui.ctx(), &loc);

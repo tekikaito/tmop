@@ -316,7 +316,7 @@ impl App {
         if s.unified() {
             cols[2] = Col::num(if narrow { "Memory" } else { "Unified memory" }, cols[2].width);
         }
-        table::show(ui, overview, id, &pal, &cols, &order,&mut self.perf.gpu_overview_table, &|i| i.to_string(), &cell, &mut self.icons);
+        table::show(ui, overview, id, &pal, fd.lang, &cols, &order, &mut self.perf.gpu_overview_table, &|i| i.to_string(), &cell, &mut self.icons);
 
         let below = Rect::from_min_size(pos2(c.left(), overview.bottom() + 14.0), vec2(c.width(), body_h - overview_h - 14.0));
         if !supported {
@@ -355,7 +355,7 @@ impl App {
         };
         let key = |i: usize| format!("{}:{}", lines[i].usage.pid, lines[i].usage.gpu_id);
         let (cols, id) = if narrow { (&PROCESS_NARROW, "gpu-processes-narrow") } else { (&PROCESS_COLS, "gpu-processes") };
-        let opened = table::show(ui, below, id, &pal, cols, &order, state,&key, &cell, &mut self.icons);
+        let opened = table::show(ui, below, id, &pal, fd.lang, cols, &order, state, &key, &cell, &mut self.icons);
         if lines.is_empty() {
             kit::empty_state(&p, below, &pal, "Waiting for GPU activity");
         }

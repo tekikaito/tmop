@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+/// What it is called is `ui::disk_cleanup::category_title`: this module has no texts of the interface (#398).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Category {
     UserTemp,
@@ -85,56 +86,6 @@ impl Category {
     /// The categories of this OS, in display order.
     pub fn all() -> &'static [Category] {
         Self::for_os(OS)
-    }
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Category::UserCache => "User caches",
-            Category::UserLogs => "User logs",
-            Category::XcodeDerivedData => "Xcode DerivedData",
-            Category::SystemJournal => "System journal",
-            Category::PackageCache => "Package manager cache",
-            Category::SystemCaches => "System caches",
-            Category::UserTemp => "User temp files older than 24 h",
-            Category::WindowsTemp => "Windows temp",
-            Category::BrowserCaches => "Browser caches",
-            Category::CrashDumps => "Crash dumps",
-            Category::WerReports => "Windows Error Reporting",
-            Category::ThumbnailCache => "Thumbnail cache",
-            Category::UpdateDownloads => "Windows Update downloads",
-            Category::DeliveryOptimization => "Delivery Optimization cache",
-            Category::RecycleBin if cfg!(windows) => "Empty Recycle Bin",
-            Category::RecycleBin => "Empty Trash",
-            Category::OldDownloads => "Downloads older than 90 days",
-            Category::DevArtifacts => "Developer artifacts",
-        }
-    }
-
-    pub fn detail(self) -> &'static str {
-        match self {
-            Category::UserCache if OS == Os::MacOs => "Everything in ~/Library/Caches; apps fill it again as needed",
-            Category::UserCache => "Everything in ~/.cache, browser caches included; apps fill it again as needed",
-            Category::UserLogs => "Everything in ~/Library/Logs, crash and diagnostic reports included",
-            Category::XcodeDerivedData => "Build products and indexes; Xcode makes them again on the next build",
-            Category::SystemJournal => "Logs in /var/log/journal; shrink them with journalctl --vacuum-time as root",
-            Category::PackageCache => "Downloaded apt, dnf or pacman packages; clear them with apt clean, dnf clean packages or paccache -r",
-            Category::SystemCaches => "/Library/Caches, shared by every user of this Mac",
-            Category::ThumbnailCache if OS != Os::Windows => "Thumbnails file managers and image viewers made; they are made again when needed",
-            Category::UserTemp => "Files and folders in your temp folder that were not touched for a day",
-            Category::WindowsTemp => "The system temp folder",
-            Category::BrowserCaches => "Edge, Chrome and Firefox cache folders only; never profiles, passwords or history",
-            Category::CrashDumps => "Crash dumps, minidumps and MEMORY.DMP",
-            Category::WerReports => "Archived and queued error reports",
-            Category::ThumbnailCache => "Explorer thumbnail and icon caches; files Explorer is using are skipped",
-            Category::UpdateDownloads => "Downloaded update files Windows can fetch again; locked files are skipped",
-            Category::DeliveryOptimization => "Update files cached for sharing with other PCs; Windows fetches them again",
-            Category::RecycleBin if cfg!(windows) => "Permanently removes everything in the Recycle Bin (handled by Windows)",
-            Category::RecycleBin => "Permanently removes everything in your Trash; Trash folders on other drives are left alone",
-            Category::OldDownloads if cfg!(windows) => "Goes to the Recycle Bin; needs a scan that covers your Downloads folder",
-            Category::OldDownloads => "Goes to the Trash; needs a scan that covers your Downloads folder",
-            Category::DevArtifacts if cfg!(windows) => "node_modules, Rust target, Gradle/npm/pip/Yarn caches; goes to the Recycle Bin; needs a scan",
-            Category::DevArtifacts => "node_modules, Rust target, __pycache__, Gradle/npm/pip/Yarn caches; goes to the Trash; needs a scan",
-        }
     }
 
     /// Offered on this OS. Emptying the bin is not on macOS (see [`super::trash::can_empty`]).
@@ -929,7 +880,5 @@ mod tests {
         assert_eq!(Category::RecycleBin.supported(), cfg!(any(windows, target_os = "linux")));
         assert!(Category::all().iter().filter(|c| **c != Category::RecycleBin).all(|c| c.supported()));
         assert!(Category::all().iter().all(|c| c.supported()), "every listed category is offered");
-        let word = crate::platform::trash_word();
-        assert!(Category::RecycleBin.title().ends_with(word) && Category::DevArtifacts.detail().contains(word));
     }
 }

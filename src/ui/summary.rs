@@ -238,7 +238,7 @@ impl App {
         let key_color = level_color(&st, h.level);
         // What the button does.
         let (label, primary, action) = hero_action(lang, v.pressure, h.bottleneck);
-        let bw = widgets::text_width(&p, &label, theme::semibold(13.0)) + 40.0;
+        let bw = widgets::text_width(&p, label, theme::semibold(13.0)) + 40.0;
         let wide = inner_w - ring - 36.0 - bw - 36.0 >= 320.0;
         let text_w = if wide { inner_w - ring - 36.0 - bw - 36.0 } else { (inner_w - ring - 36.0).max(200.0) };
 
@@ -334,7 +334,7 @@ impl App {
         // The button: at the right, or under the text when the card is narrow.
         let at = if wide { pos2(rect.right() - pad_x - bw, cy - 22.0) } else { pos2(tx, rect.top() + pad_y + main_h + 16.0) };
         let clicked = kit::row_ui(ui, Rect::from_min_size(at, vec2(bw + 4.0, 44.0)), |ui| {
-            let b = if primary { Button::primary(&label) } else { Button::new(&label) };
+            let b = if primary { Button::primary(label) } else { Button::new(label) };
             b.size(ButtonSize::Hero).show(ui, &pal).clicked()
         });
         if clicked {
@@ -426,7 +426,7 @@ impl App {
                 .collect()
         } else {
             vec![Res {
-                label: tr!(lang, device_disk),
+                label: tr!(lang, device_disk).to_string(),
                 device: Device::Disk,
                 frac: frac(fd.smooth.disk_share().bar()),
                 color: lc(fd.metric("disk"), v.levels[2]),
@@ -450,7 +450,7 @@ impl App {
                 one: None,
             },
             Res {
-                label: tr!(lang, device_memory),
+                label: tr!(lang, device_memory).to_string(),
                 device: Device::Memory,
                 frac: frac(fd.smooth.memory_share().bar()),
                 color: lc(fd.metric("memory"), v.levels[1]),
@@ -461,7 +461,7 @@ impl App {
                 one: None,
             },
             Res {
-                label: tr!(lang, device_network),
+                label: tr!(lang, device_network).to_string(),
                 device: Device::Network,
                 frac: frac(fd.smooth.net_share().bar()),
                 color: fd.metric("network"),
@@ -567,13 +567,13 @@ impl App {
         let (pal, lang) = (fd.pal, fd.lang);
         let st = theme::status(&pal);
         let p = ui.painter().clone();
-        let c = kit::section_card(&p, rect, &pal, &tr!(lang, consumers), "");
+        let c = kit::section_card(&p, rect, &pal, tr!(lang, consumers), "");
         let all = tr!(lang, consumers_all);
         // "All processes" link at the right of the heading.
-        let link = p.text(pos2(rect.right() - 22.0, rect.top() + 15.0), Align2::RIGHT_TOP, &all, theme::ui(13.0), st.info);
+        let link = p.text(pos2(rect.right() - 22.0, rect.top() + 15.0), Align2::RIGHT_TOP, all, theme::ui(13.0), st.info);
         let lr = ui.interact(link.expand(4.0), ui.scope_id().with("all-processes"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         if lr.hovered() {
-            p.text(link.right_top(), Align2::RIGHT_TOP, &all, theme::ui(13.0), lighten(st.info, 0.25));
+            p.text(link.right_top(), Align2::RIGHT_TOP, all, theme::ui(13.0), lighten(st.info, 0.25));
         }
         if lr.clicked() {
             *go = Some(Go::Processes);
@@ -598,7 +598,7 @@ impl App {
             }
         }
         if order.is_empty() {
-            kit::empty_state(&p, Rect::from_min_max(pos2(c.left(), c.top() + 32.0), c.max), &pal, &consumers_empty(lang, fd.snap.seq));
+            kit::empty_state(&p, Rect::from_min_max(pos2(c.left(), c.top() + 32.0), c.max), &pal, consumers_empty(lang, fd.snap.seq));
             return;
         }
         // The whole CPU's share, the scale of the bars; no bars in a sample without one (#243).
@@ -642,9 +642,9 @@ impl App {
         let pal = fd.pal;
         let st = theme::status(&pal);
         let p = ui.painter().clone();
-        let c = kit::section_card(&p, rect, &pal, &tr!(fd.lang, timeline), "");
+        let c = kit::section_card(&p, rect, &pal, tr!(fd.lang, timeline), "");
         if events.is_empty() {
-            kit::empty_state(&p, c, &pal, &tr!(fd.lang, timeline_empty));
+            kit::empty_state(&p, c, &pal, tr!(fd.lang, timeline_empty));
             return;
         }
         for (i, e) in events.iter().enumerate() {
@@ -776,13 +776,13 @@ impl App {
         let th = if wide { (h - GAP_X) / 2.0 } else { tile_h };
         let tw = (tiles_w - GAP_X) / 2.0;
         let mut tiles = vec![
-            ("CPU".to_string(), Device::Cpu, fd.smooth.cpu_share().text(|v| format!("{v:.0}")), 0usize, String::new()),
+            ("CPU", Device::Cpu, fd.smooth.cpu_share().text(|v| format!("{v:.0}")), 0usize, String::new()),
             (tr!(lang, device_memory), Device::Memory, fd.smooth.memory_share().text(|v| format!("{v:.0}")), 1, s.memory.available_bytes().value().map(|a| tr!(lang, memory_free_size, size = format_bytes(a as f64))).unwrap_or_default()),
             (tr!(lang, device_disk), Device::Disk, fd.smooth.disk_share().text(|v| format!("{v:.0}")), 2, String::new()),
         ];
         // No GPU at all: no GPU tile; the disk tile then takes the whole row (#243, rule 42).
         if fd.gpu_shown() {
-            tiles.push(("GPU".to_string(), Device::Gpu, fd.smooth.gpu_share().text(|v| format!("{v:.0}")), 3, String::new()));
+            tiles.push(("GPU", Device::Gpu, fd.smooth.gpu_share().text(|v| format!("{v:.0}")), 3, String::new()));
         }
         let n = tiles.len();
         for (i, (label, dev, value, li, free_text)) in tiles.iter().enumerate() {
@@ -892,7 +892,7 @@ fn resource_levels(s: &crate::metrics::Snapshot, lasting: &health::Lasting) -> [
 /// leads. Under pressure with a resource to blame it is "Show memory users →" (CPU, disk) and
 /// opens Processes sorted by that resource, busiest first; else "What is my PC doing? →", which
 /// opens or closes the explanation.
-fn hero_action(lang: Lang, pressure: bool, bottleneck: Option<Bottleneck>) -> (String, bool, Go) {
+fn hero_action(lang: Lang, pressure: bool, bottleneck: Option<Bottleneck>) -> (&'static str, bool, Go) {
     match (pressure, bottleneck) {
         (true, Some(b)) => {
             let (label, col) = match b {
@@ -908,7 +908,7 @@ fn hero_action(lang: Lang, pressure: bool, bottleneck: Option<Bottleneck>) -> (S
 
 /// The quiet button at the end of "What is my PC doing?": with nothing wrong "Hide" closes the
 /// explanation; otherwise "This is expected" keeps the hero neutral for [`DISMISS`].
-fn explain_close(lang: Lang, level: Level) -> (String, Go) {
+fn explain_close(lang: Lang, level: Level) -> (&'static str, Go) {
     if level == Level::Good {
         (tr!(lang, doing_hide), Go::ToggleExplain)
     } else {
@@ -935,8 +935,8 @@ fn cpu_footer(clock: Option<String>, temp: Option<String>) -> String {
 fn gpu_footer(lang: Lang, g: &crate::metrics::GpuSample) -> String {
     let one_name = (g.adapters.len() == 1).then(|| g.adapters[0].name.clone());
     let footer = gpu_memory_footer(lang, g.dedicated_used, g.dedicated_total, g.shared_used, g.unified()).unwrap_or_else(|| match (g.known(), g.not_read_now()) {
-        (false, Some(GpuRead::Asleep)) => tr!(lang, gpu_asleep),
-        (false, _) => tr!(lang, no_reading),
+        (false, Some(GpuRead::Asleep)) => tr!(lang, gpu_asleep).to_string(),
+        (false, _) => tr!(lang, no_reading).to_string(),
         (true, _) => one_name.unwrap_or_else(|| crate::metrics::reading::NONE_TEXT.to_string()),
     });
     if g.utilization_held() {
@@ -961,12 +961,12 @@ fn consumer_columns(card_w: f32, proc_gpu: bool, gpu_shown: bool) -> Vec<(Column
 }
 
 /// The heading of a Top consumers column ([`consumer_columns`]); a long word may be on two lines.
-fn consumer_title(lang: Lang, col: Column) -> String {
+fn consumer_title(lang: Lang, col: Column) -> &'static str {
     match col {
         Column::Memory => tr!(lang, consumers_memory),
         Column::Disk => tr!(lang, consumers_disk),
         // CPU and GPU: the same in every language.
-        col => col.title().to_string(),
+        col => col.title(),
     }
 }
 
@@ -1008,7 +1008,7 @@ fn consumer_bar(cpu: Total, busy_total: Option<f32>) -> Option<f32> {
 /// What Top consumers says when it has no app to list: before the first sample that the
 /// processes are being read (rule 51), afterwards "No
 /// processes".
-fn consumers_empty(lang: Lang, seq: u64) -> String {
+fn consumers_empty(lang: Lang, seq: u64) -> &'static str {
     if seq == 0 {
         tr!(lang, reading_processes)
     } else {
@@ -1038,11 +1038,11 @@ fn memory_parts(lang: Lang, groups: &[AppGroup], m: &crate::metrics::MemorySampl
     let (cache, free) = m.cache_and_free();
     let (cache, free) = (cache.value(), free.value());
     [
-        (top.map_or_else(|| tr!(lang, memory_largest), |g| clip(&g.name, 22)), top.map_or(Total::of(None), |g| g.memory)),
-        (tr!(lang, memory_other_apps), apps),
+        (top.map_or_else(|| tr!(lang, memory_largest).to_string(), |g| clip(&g.name, 22)), top.map_or(Total::of(None), |g| g.memory)),
+        (tr!(lang, memory_other_apps).to_string(), apps),
         (crate::process::os_group().to_string(), windows),
-        (tr!(lang, memory_cache), Total::of(cache.map(|c| c as f64))),
-        (tr!(lang, memory_free), Total::of(free.map(|f| f as f64))),
+        (tr!(lang, memory_cache).to_string(), Total::of(cache.map(|c| c as f64))),
+        (tr!(lang, memory_free).to_string(), Total::of(free.map(|f| f as f64))),
     ]
 }
 
@@ -1078,9 +1078,9 @@ enum Tone {
 /// long it has lasted.
 fn tile_status(lang: Lang, level: Level, gpu_asleep: bool, value: &str, free_text: &str, held: Duration) -> (String, Tone, bool) {
     match level {
-        Level::Good if gpu_asleep => (tr!(lang, gpu_asleep), Tone::Faint, false),
-        Level::Good if value == crate::metrics::reading::NONE_TEXT => (tr!(lang, no_reading), Tone::Faint, false),
-        Level::Good => (tr!(lang, tile_normal), Tone::Faint, false),
+        Level::Good if gpu_asleep => (tr!(lang, gpu_asleep).to_string(), Tone::Faint, false),
+        Level::Good if value == crate::metrics::reading::NONE_TEXT => (tr!(lang, no_reading).to_string(), Tone::Faint, false),
+        Level::Good => (tr!(lang, tile_normal).to_string(), Tone::Faint, false),
         Level::Elevated => (tr!(lang, tile_elevated, time = age(held)), Tone::Warn, false),
         Level::Critical if !free_text.is_empty() => (tr!(lang, tile_critical, state = free_text), Tone::Danger, true),
         Level::Critical => (tr!(lang, tile_critical, state = age(held)), Tone::Danger, true),
@@ -1133,7 +1133,7 @@ fn doing_sentence(lang: Lang, lead: Option<&AppGroup>, b: Option<Bottleneck>, re
             (Some(Bottleneck::Cpu) | None, Read::NoApp, true) => tr!(lang, doing_none_cpu_yet),
             (Some(Bottleneck::Cpu) | None, Read::NoApp, false) => tr!(lang, doing_none_cpu_unread),
         };
-        return vec![(text, Ink::Light)];
+        return vec![(text.to_string(), Ink::Light)];
     };
     let app = g.name.as_str();
     let (n, across) = (g.count as u64, g.count > 1);
@@ -1283,7 +1283,7 @@ fn doing_buttons(lang: Lang, lead: Option<&AppGroup>, level: Level) -> Vec<(Stri
         }
     }
     let (label, action) = explain_close(lang, level);
-    buttons.push((label, true, action));
+    buttons.push((label.to_string(), true, action));
     buttons
 }
 
@@ -1865,15 +1865,15 @@ mod tests {
     #[test]
     fn the_hero_button_leads_where_it_says() {
         for (b, label, col) in [(Bottleneck::Memory, "Show memory users \u{2192}", Column::Memory), (Bottleneck::Cpu, "Show CPU users \u{2192}", Column::Cpu), (Bottleneck::Disk, "Show disk users \u{2192}", Column::Disk)] {
-            assert_eq!(hero_action(Lang::En, true, Some(b)), (label.to_string(), true, Go::Sort(col)));
+            assert_eq!(hero_action(Lang::En, true, Some(b)), (label, true, Go::Sort(col)));
             // Dismissed ("This is expected") or not critical: no call to act.
-            assert_eq!(hero_action(Lang::En, false, Some(b)), ("What is my PC doing? \u{2192}".to_string(), false, Go::ToggleExplain));
+            assert_eq!(hero_action(Lang::En, false, Some(b)), ("What is my PC doing? \u{2192}", false, Go::ToggleExplain));
         }
-        assert_eq!(hero_action(Lang::En, true, None), ("What is my PC doing? \u{2192}".to_string(), false, Go::ToggleExplain));
+        assert_eq!(hero_action(Lang::En, true, None), ("What is my PC doing? \u{2192}", false, Go::ToggleExplain));
         assert_eq!(hero_action(Lang::En, false, None).2, Go::ToggleExplain);
-        assert_eq!(explain_close(Lang::En, Level::Good), ("Hide".to_string(), Go::ToggleExplain));
-        assert_eq!(explain_close(Lang::En, Level::Elevated), ("This is expected".to_string(), Go::Dismiss));
-        assert_eq!(explain_close(Lang::En, Level::Critical), ("This is expected".to_string(), Go::Dismiss));
+        assert_eq!(explain_close(Lang::En, Level::Good), ("Hide", Go::ToggleExplain));
+        assert_eq!(explain_close(Lang::En, Level::Elevated), ("This is expected", Go::Dismiss));
+        assert_eq!(explain_close(Lang::En, Level::Critical), ("This is expected", Go::Dismiss));
     }
 
     #[test]
@@ -2400,7 +2400,7 @@ mod tests {
         one.cpu = partial(7.0);
         assert_eq!(sentence_text(&doing_sentence(Lang::De, Some(&one), Some(Bottleneck::Cpu), Read::AllApps, false)), "Mail nutzt mindestens 7% des Prozessors.");
         let labels: Vec<String> = doing_buttons(Lang::De, Some(&one), Level::Critical).into_iter().map(|b| b.0).collect();
-        assert_eq!(labels, ["Prozesse von Mail anzeigen", "Mail beenden\u{2026}", "Das ist erwartet"]);
+        assert_eq!(labels, ["Prozesse von Mail anzeigen", "Mail beenden\u{2026}", "Das ist beabsichtigt"]);
         assert_eq!(tile_status(Lang::De, Level::Good, true, "\u{2014}", "", Duration::ZERO).0, "Im Ruhezustand");
         assert_eq!(tile_status(Lang::De, Level::Good, false, "\u{2014}", "", Duration::ZERO).0, "Kein Messwert");
         assert_eq!(event_line(Lang::De, &EventKind::Exited, "chrome.exe (1234)").1, "chrome.exe beendet");

@@ -1,6 +1,7 @@
 //! Inventory pages: System Info, App history, Startup apps, Users and
 //! Services.
 
+use crate::i18n::Piece;
 use super::drivers_page::{driver_like_page, InfoCache};
 use super::hardware::{self, Hardware};
 use super::kit::{self, category_color, empty_state, section_card, StatTile, STAT_GAP, STAT_TILE_H};
@@ -47,7 +48,7 @@ pub struct InventoryState {
     /// What the list read after the last action says about the service (page subtitle).
     pub svc_note: Option<String>,
     /// A failed action: (dialog title, the system's message).
-    pub svc_error: Option<(String, String)>,
+    pub svc_error: Option<(Vec<Piece>, String)>,
     /// A Stop or Restart waiting for confirmation.
     pub svc_confirm: Option<ServiceConfirm>,
     pub startup: Loader<Vec<StartupApp>>,
@@ -60,7 +61,7 @@ pub struct InventoryState {
     /// What the list read after the last change says about the entry (page subtitle).
     pub startup_note: Option<String>,
     /// A failed change: (dialog title, the system's message).
-    pub startup_error: Option<(String, String)>,
+    pub startup_error: Option<(Vec<Piece>, String)>,
     pub users_table: TableState,
     pub history: AppHistory,
     pub history_table: TableState,
@@ -259,8 +260,8 @@ fn poll_startup(inv: &mut InventoryState) {
     if inv.startup_switch.poll() {
         let before = inv.startup_switching.take();
         match (inv.startup_switch.error(), before) {
-            (Some(e), Some(b)) => inv.startup_error = Some((format!("Could not {} **{}**", if b.enabled { "disable" } else { "enable" }, b.name), e.to_string())),
-            (Some(e), None) => inv.startup_error = Some(("Could not switch the entry".into(), e.to_string())),
+            (Some(e), Some(b)) => inv.startup_error = Some((vec![Piece::words(if b.enabled { "Could not disable " } else { "Could not enable " }), Piece::strong(b.name)], e.to_string())),
+            (Some(e), None) => inv.startup_error = Some((vec![Piece::words("Could not switch the entry")], e.to_string())),
             (None, before) => {
                 inv.startup_verify = before;
                 inv.startup.start(crate::pro::inventory::startup_apps);
@@ -294,8 +295,8 @@ fn poll_services(inv: &mut InventoryState) {
     if inv.svc_action.poll() {
         let acting = inv.svc_acting.take();
         match (inv.svc_action.error(), acting) {
-            (Some(e), Some((s, a))) => inv.svc_error = Some((format!("Could not {} **{}**", a.verb(), s.label()), e.to_string())),
-            (Some(e), None) => inv.svc_error = Some(("The service action failed".into(), e.to_string())),
+            (Some(e), Some((s, a))) => inv.svc_error = Some((vec![Piece::words(format!("Could not {} ", a.verb())), Piece::strong(s.label())], e.to_string())),
+            (Some(e), None) => inv.svc_error = Some((vec![Piece::words("The service action failed")], e.to_string())),
             (None, Some((s, a))) => {
                 inv.svc_verify = Some((s, a, inv.svc_action.ok().cloned().unwrap_or_default()));
                 inv.services.start(crate::pro::inventory::services);
@@ -581,7 +582,7 @@ impl App {
             empty_state(&p, table_rect, &pal, "Collecting\u{2026}");
         } else {
             let icons = &mut self.icons;
-            table::show(ui, table_rect, "history-table", &pal, &cols, &order, &mut self.pro.inv.history_table, &key, &cell, icons);
+            table::show(ui, table_rect, "history-table", &pal, fd.lang, &cols, &order, &mut self.pro.inv.history_table, &key, &cell, icons);
         }
     }
 
@@ -685,7 +686,7 @@ impl App {
             }
         };
         let icons = &mut self.icons;
-        table::show_with_menu(ui, table_rect, "startup-table", &pal, &cols, &order, &mut inv.startup_table, &key, &cell, icons, Some(&menu));
+        table::show_with_menu(ui, table_rect, "startup-table", &pal, fd.lang, &cols, &order, &mut inv.startup_table, &key, &cell, icons, Some(&menu));
         if let Some(i) = chosen.get() {
             switch = Some(list[i].clone());
         }
@@ -801,7 +802,7 @@ impl App {
             }
         };
         let icons = &mut self.icons;
-        table::show(ui, table_rect, "users-table", &pal, &cols, &order, &mut self.pro.inv.users_table, &key, &cell, icons);
+        table::show(ui, table_rect, "users-table", &pal, fd.lang, &cols, &order, &mut self.pro.inv.users_table, &key, &cell, icons);
 
         if let Some(i) = shown.filter(|_| card_h > 0.0) {
             let u = &list[i];
@@ -948,7 +949,7 @@ impl App {
                 Some(Err(e)) => (&[], Some(format!("The system did not say which services depend on it: {e}"))),
             };
             let (title, body, button) = control::confirm_text(c.action, &c.svc, deps, crate::platform::OS);
-            kit::dialog_header(ui, pal, Some((Icon::Warning, st.warn)), &title, &body);
+            kit::dialog_header(ui, pal, Some((Icon::Warning, st.warn)), &[Piece::words(title)], &body);
             if let Some(extra) = extra {
                 ui.label(egui::RichText::new(extra).font(theme::ui(13.0)).color(pal.text_faint));
             }

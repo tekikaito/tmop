@@ -89,15 +89,15 @@ impl PaletteFile {
             }
         }
         for r in ROLES {
-            let v = doc.colors.get(r.key).ok_or_else(|| PaletteError::Parse(format!("missing colour role {:?}", r.key)))?;
-            let c = v.as_str().and_then(Color::parse).ok_or_else(|| PaletteError::Parse(format!("{}: invalid colour {v}", r.key)))?;
-            *palette.role_mut(r.key).expect("role") = theme::from_skin(c);
+            let v = doc.colors.get(r.key()).ok_or_else(|| PaletteError::Parse(format!("missing colour role {:?}", r.key())))?;
+            let c = v.as_str().and_then(Color::parse).ok_or_else(|| PaletteError::Parse(format!("{}: invalid colour {v}", r.key())))?;
+            *palette.role_mut(r.key()).expect("role") = theme::from_skin(c);
         }
         Ok(Self { id: doc.id, name: doc.name, palette, source: PaletteSource::BuiltIn })
     }
 
     pub fn to_json(&self) -> String {
-        let colors = ROLES.iter().map(|r| (r.key.to_string(), Value::String(theme::to_skin(self.palette.role(r.key).expect("role")).to_string()))).collect();
+        let colors = ROLES.iter().map(|r| (r.key().to_string(), Value::String(theme::to_skin(self.palette.role(r.key()).expect("role")).to_string()))).collect();
         let doc = Doc { format: SUPPORTED_FORMAT, id: self.id.clone(), name: self.name.clone(), dark: self.palette.dark, colors };
         serde_json::to_string_pretty(&doc).expect("palette serialize")
     }
@@ -353,7 +353,7 @@ mod tests {
         for p in built_in() {
             let d = p.palette.derived();
             for r in theme::CORE_ROLES {
-                assert_eq!(d.role(r.key), p.palette.role(r.key), "{}: core role {} changed", p.id, r.key);
+                assert_eq!(d.role(r.key()), p.palette.role(r.key()), "{}: core role {} changed", p.id, r.key());
             }
             assert_eq!(d.dark, p.palette.dark);
         }
@@ -369,8 +369,8 @@ mod tests {
         let mut p = theme::DARK;
         p.text_dim = Color32::from_rgb(0x40, 0x40, 0x40);
         let w = p.contrast_warnings();
-        assert!(w.iter().any(|(k, _)| *k == "card"));
-        assert!(w.iter().any(|(k, c)| *k == "textDim" && *c < 4.5));
+        assert!(w.iter().any(|(k, _)| *k == theme::Role::Card));
+        assert!(w.iter().any(|(k, c)| *k == theme::Role::TextDim && *c < 4.5));
         assert!(p.worst_contrast("grid").is_none());
     }
 

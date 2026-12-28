@@ -324,18 +324,36 @@ pub fn progress_text(p: &Progress) -> String {
     format!("Comparing {} of {} files \u{2022} {} read \u{2022} {} so far", p.files_done, p.files_total, format_bytes(p.bytes_read as f64), widgets::counted(p.sets as u64, "set", "sets"))
 }
 
-/// The duplicates row: (top line, line below, button label). The button starts, cancels or
+/// The button of the duplicates row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DupButton {
+    Compare,
+    CompareAgain,
+    Cancel,
+}
+
+impl DupButton {
+    fn label(self) -> &'static str {
+        match self {
+            DupButton::Compare => "Compare",
+            DupButton::CompareAgain => "Compare again",
+            DupButton::Cancel => "Cancel",
+        }
+    }
+}
+
+/// The duplicates row: (top line, line below, button). The button starts, cancels or
 /// starts again; `None` when there is nothing to press.
-pub fn dup_lines(v: &DupView, have_tree: bool) -> (String, String, Option<&'static str>) {
+pub fn dup_lines(v: &DupView, have_tree: bool) -> (String, String, Option<DupButton>) {
     match v {
         _ if !have_tree => ("Run a scan first".into(), String::new(), None),
-        DupView::NotStarted => ("Not compared yet".into(), "Reads the files on this PC; nothing of their contents is stored or sent".into(), Some("Compare")),
-        DupView::Running(p) => ("Comparing\u{2026}".into(), progress_text(p), Some("Cancel")),
-        DupView::Cancelled => ("Cancelled".into(), "Nothing was kept from the partial run".into(), Some("Compare")),
-        DupView::Failed(e) => (e.clone(), String::new(), Some("Compare")),
+        DupView::NotStarted => ("Not compared yet".into(), "Reads the files on this PC; nothing of their contents is stored or sent".into(), Some(DupButton::Compare)),
+        DupView::Running(p) => ("Comparing\u{2026}".into(), progress_text(p), Some(DupButton::Cancel)),
+        DupView::Cancelled => ("Cancelled".into(), "Nothing was kept from the partial run".into(), Some(DupButton::Compare)),
+        DupView::Failed(e) => (e.clone(), String::new(), Some(DupButton::Compare)),
         DupView::Done(g) => {
             let (a, b) = group_lines(g);
-            (a, b, Some("Compare again"))
+            (a, b, Some(DupButton::CompareAgain))
         }
     }
 }
@@ -563,13 +581,13 @@ impl App {
                         }
                     };
                     let mut text_right = rx;
-                    if let Some(label) = button {
+                    if let Some(button) = button {
                         let bw = 120.0;
                         let br = Rect::from_min_size(pos2(rx - bw, r.center().y - 14.0), vec2(bw, 28.0));
-                        let enabled = label == "Cancel" || rules_ready;
+                        let enabled = button == DupButton::Cancel || rules_ready;
                         ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
                             ui.add_enabled_ui(enabled, |ui| {
-                                if Button::new(label).size(ButtonSize::Compact).show(ui, &pal).clicked() {
+                                if Button::new(button.label()).size(ButtonSize::Compact).show(ui, &pal).clicked() {
                                     dup_button = true;
                                 }
                             });
@@ -758,15 +776,15 @@ mod tests {
     fn duplicates_row_per_state() {
         assert_eq!(dup_lines(&DupView::NotStarted, false), ("Run a scan first".into(), String::new(), None));
         let (top, sub, b) = dup_lines(&DupView::NotStarted, true);
-        assert!(top == "Not compared yet" && sub.contains("nothing of their contents is stored or sent") && b == Some("Compare"));
+        assert!(top == "Not compared yet" && sub.contains("nothing of their contents is stored or sent") && b == Some(DupButton::Compare));
         let p = Progress { files_done: 1, files_total: 2, bytes_read: 0, sets: 1, skips: Skips::default() };
         let (_, sub, b) = dup_lines(&DupView::Running(p.clone()), true);
-        assert_eq!((sub.as_str(), b), (progress_text(&p).as_str(), Some("Cancel")));
+        assert_eq!((sub.as_str(), b), (progress_text(&p).as_str(), Some(DupButton::Cancel)));
         assert!(progress_text(&p).starts_with("Comparing 1 of 2 files") && progress_text(&p).ends_with("1 set so far"));
-        assert_eq!(dup_lines(&DupView::Cancelled, true).2, Some("Compare"));
+        assert_eq!(dup_lines(&DupView::Cancelled, true).2, Some(DupButton::Compare));
         assert_eq!(dup_lines(&DupView::Failed("x".into()), true).0, "x");
         let (top, _, b) = dup_lines(&DupView::Done(group(GroupKind::Duplicates, vec![])), true);
-        assert_eq!((top.as_str(), b), ("Nothing found", Some("Compare again")));
+        assert_eq!((top.as_str(), b), ("Nothing found", Some(DupButton::CompareAgain)));
         // Something was left out: never "nothing found", and the reasons with their counts.
         let noted = |items| Group { note: "Not compared: cloud or offline files (3), files under 1 MB".into(), ..group(GroupKind::Duplicates, items) };
         let (top, sub, _) = dup_lines(&DupView::Done(noted(vec![])), true);

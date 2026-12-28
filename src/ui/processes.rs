@@ -2,6 +2,7 @@
 //! process tree, trend columns, heat-map cells, real shell icons, the process details view and
 //! the actions.
 
+use crate::i18n::NOT_YET;
 use super::icons::IconCache;
 use super::kit;
 use super::pro_pages::{page_layout, toolbar};
@@ -1605,7 +1606,7 @@ impl App {
         }
         p.rect_stroke(table_rect, 8.0, Stroke::new(1.0_f32, pal.grid), egui::StrokeKind::Outside);
         if let Some(export) = reorder.csv_request() {
-            let text = csv_of(rows, live_n, entries, &built.agg, &cols, per_core, logical, net_off, &span);
+            let text = csv_of(rows, live_n, entries, &built.agg, &cols, per_core, logical, net_off);
             super::csv::deliver(ui.ctx(), export, text, "processes");
         }
         if let Some(order) = reorder.finish(ui, table_inner, &pal).and_then(|change| table::reordered(&order_ids, &saved_order, &shown, change)) {
@@ -2029,7 +2030,7 @@ impl App {
             }
         };
         let icons = &mut self.icons;
-        table::show(ui, area, "proc-conn-table", pal, &cols, &order, &mut self.proc.conns_table, &key, &cell, icons);
+        table::show(ui, area, "proc-conn-table", pal, NOT_YET, &cols, &order, &mut self.proc.conns_table, &key, &cell, icons);
     }
 
     /// Whether the column is offered at all: the backend fills it, and for "Power (est.)" the CPU
@@ -2187,6 +2188,15 @@ impl PCol {
     fn right(self) -> bool {
         matches!(self, PCol::Data(c) if c.numeric() && c != Column::Pid)
     }
+    /// The name in a CSV file: the English one of the column, whatever the header shows. The trend columns have none, they only draw.
+    fn csv_name(self) -> Option<&'static str> {
+        match self {
+            PCol::Data(c) => Some(c.title()),
+            PCol::CpuTrend | PCol::MemTrend => None,
+        }
+    }
+    /// The title in the header. The page is not translated yet; when it is, the titles come from the text table and
+    /// [`Column::title`] stays what the CSV file says.
     fn title(self, span: &str) -> String {
         match self {
             PCol::Data(c) => c.title().to_string(),
@@ -2486,9 +2496,9 @@ fn cell_text(r: &ProcessRow, c: Column, cx: &CellCtx<'_>) -> String {
 /// indentation. Only live processes are exported: the rows from index `live` on (exited processes
 /// still listed for a moment) are left out.
 #[allow(clippy::too_many_arguments)]
-fn csv_of(rows: &[ProcessRow], live: usize, entries: &[Entry], agg: &HashMap<usize, Agg>, cols: &[PCol], per_core: bool, logical: usize, net_off: bool, span: &str) -> String {
+fn csv_of(rows: &[ProcessRow], live: usize, entries: &[Entry], agg: &HashMap<usize, Agg>, cols: &[PCol], per_core: bool, logical: usize, net_off: bool) -> String {
     let data: Vec<Column> = cols.iter().filter_map(|c| if let PCol::Data(c) = c { Some(*c) } else { None }).collect();
-    let header: Vec<String> = cols.iter().filter(|c| !c.is_trend()).map(|c| c.title(span)).collect();
+    let header: Vec<&str> = cols.iter().filter_map(|c| c.csv_name()).collect();
     let mut lines = Vec::new();
     for e in entries {
         if let Entry::Row { idx, depth, kids, open } = e {
@@ -2870,10 +2880,10 @@ mod tests {
         let agg: HashMap<usize, Agg> = HashMap::from([(0, Agg { cpu: Total::of(Some(20.0)), mem: Total::of(Some((3 << 20) as f64)), ..Default::default() })]);
         let cols = [PCol::Data(Column::Name), PCol::Data(Column::Cpu), PCol::CpuTrend, PCol::Data(Column::Pid), PCol::Data(Column::Memory)];
         // The PID of a collapsed group is not a figure: an empty cell, as no reading is.
-        assert_eq!(csv_of(&rows, rows.len(), &entries, &agg, &cols, false, 4, false, "60 s"), format!("Name,CPU,PID,Memory\r\n'=evil.exe,20.0%,,{}\r\n", format_bytes((3 << 20) as f64)));
+        assert_eq!(csv_of(&rows, rows.len(), &entries, &agg, &cols, false, 4, false), format!("Name,CPU,PID,Memory\r\n'=evil.exe,20.0%,,{}\r\n", format_bytes((3 << 20) as f64)));
         // An open group lists its own figures and PID, and a child its name quoted.
         let entries = vec![Entry::Row { idx: 1, depth: 1, kids: 0, open: false }];
-        assert_eq!(csv_of(&rows, rows.len(), &entries, &HashMap::new(), &cols[..2], true, 4, false, ""), "Name,CPU\r\n\"child, one\",0.0%\r\n");
+        assert_eq!(csv_of(&rows, rows.len(), &entries, &HashMap::new(), &cols[..2], true, 4, false), "Name,CPU\r\n\"child, one\",0.0%\r\n");
     }
 
     /// A small tree: init > shell > (cargo > rustc, vim), and a lone root.
@@ -2985,11 +2995,11 @@ mod tests {
         let rows = tree_sample();
         let cols = [PCol::Data(Column::Name), PCol::Data(Column::Pid), PCol::Data(Column::Cpu)];
         let tree = tree_of_sample(&rows, &HashSet::new());
-        let csv = csv_of(&rows, rows.len(), &tree_entries(&tree, false), &HashMap::new(), &cols, false, 4, false, "");
+        let csv = csv_of(&rows, rows.len(), &tree_entries(&tree, false), &HashMap::new(), &cols, false, 4, false);
         assert_eq!(csv, "Name,PID,CPU\r\ninit,1,0.0%\r\nshell,2,0.0%\r\ncargo,3,2.5%\r\nrustc,4,40.0%\r\nvim,5,0.0%\r\nlone,9,0.0%\r\n");
         let collapsed: HashSet<(u32, i64)> = [(3, 3)].into_iter().collect();
         let tree = tree_of_sample(&rows, &collapsed);
-        let csv = csv_of(&rows, rows.len(), &tree_entries(&tree, false), &HashMap::new(), &cols, false, 4, false, "");
+        let csv = csv_of(&rows, rows.len(), &tree_entries(&tree, false), &HashMap::new(), &cols, false, 4, false);
         assert_eq!(csv, "Name,PID,CPU\r\ninit,1,0.0%\r\nshell,2,0.0%\r\ncargo,3,2.5%\r\nvim,5,0.0%\r\nlone,9,0.0%\r\n");
     }
 
@@ -3303,7 +3313,7 @@ mod tests {
         assert!((all - 15.0).abs() < 1e-3, "the 15 W above idle, all of it: {all}");
         let entries = vec![Entry::Row { idx: 0, depth: 0, kids: 1, open: false }, Entry::Row { idx: 2, depth: 0, kids: 0, open: false }];
         let cols = [PCol::Data(Column::Name), PCol::Data(Column::Power)];
-        let csv = csv_of(&rows, rows.len(), &entries, &g.aggs, &cols, false, 16, false, "");
+        let csv = csv_of(&rows, rows.len(), &entries, &g.aggs, &cols, false, 16, false);
         assert_eq!(csv, format!("Name,Power (est.)\r\nsvchost.exe,{}\r\nbusy.exe,{}\r\n", process::power::format_watts(Some(total)), process::power::format_watts(rows[2].power_w)));
         assert_eq!(power_fact(rows[2].power_w, Some(44.0)), format!("{} of 44 W CPU package", process::power::format_watts(rows[2].power_w)));
 
@@ -3314,7 +3324,7 @@ mod tests {
         process::power::split(&mut rows, None, Some(29.0), 0.0);
         let g = group_rows(Os::Windows, &rows, &visible, true, Column::Power, true, rows.len());
         assert_eq!(g.aggs[&0].power.value(), None);
-        let csv = csv_of(&rows, rows.len(), &entries, &g.aggs, &cols, false, 16, false, "");
+        let csv = csv_of(&rows, rows.len(), &entries, &g.aggs, &cols, false, 16, false);
         // No reading is an empty CSV cell (rule 46).
         assert_eq!(csv, "Name,Power (est.)\r\nsvchost.exe,\r\nbusy.exe,\r\n");
         assert_eq!(power_fact(None, None), "\u{2014}");
@@ -3514,7 +3524,7 @@ mod tests {
         push_root(at((10, 5)), &t, &mut b);
         assert_eq!(b.agg[&at((10, 5))].cpu.value(), Some(3.0));
         let cols = [PCol::Data(Column::Name), PCol::Data(Column::Cpu), PCol::Data(Column::Memory)];
-        let csv = csv_of(&shown, live.len(), &b.entries, &b.agg, &cols, false, 4, false, "");
+        let csv = csv_of(&shown, live.len(), &b.entries, &b.agg, &cols, false, 4, false);
         assert_eq!(csv, format!("Name,CPU,Memory\r\napp.exe,3.0%,{}\r\n", format_bytes(300.0)));
         // With every row live the same group totals everything.
         let g = group_rows(Os::Windows, &shown, &visible, true, Column::Cpu, true, shown.len());
@@ -3528,7 +3538,7 @@ mod tests {
         let shown = h.shown_rows(&live);
         let entries: Vec<Entry> = (0..shown.len()).map(|idx| Entry::Row { idx, depth: 0, kids: 0, open: false }).collect();
         let cols = [PCol::Data(Column::Name), PCol::Data(Column::Pid)];
-        let csv = csv_of(&shown, live.len(), &entries, &HashMap::new(), &cols, false, 4, false, "");
+        let csv = csv_of(&shown, live.len(), &entries, &HashMap::new(), &cols, false, 4, false);
         assert_eq!(csv, "Name,PID\r\ninit,1\r\napp.exe,10\r\nchild.exe,11\r\nnew holder of 20,20\r\n");
     }
 

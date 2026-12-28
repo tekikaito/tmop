@@ -1,5 +1,6 @@
 //! Process actions (end task, end tree, efficiency mode, priority) and their confirmation dialog.
 
+use crate::i18n::Piece;
 use super::processes::{app_label, key_once};
 use super::theme::{self, Palette};
 use super::widgets::{self, Icon};
@@ -37,9 +38,9 @@ enum Answer {
     OnlyRoot,
 }
 
-/// The end-tree dialog's title: "End Foo and all **N processes**?", "**1 process**" for exactly one (#322).
-fn end_tree_title(app: &str, n: usize) -> String {
-    format!("End {app} and all **{}**?", widgets::counted(n as u64, "process", "processes"))
+/// The end-tree dialog's title: "End Foo and all N processes?", "1 process" for exactly one (#322); the count is highlighted.
+fn end_tree_title(app: &str, n: usize) -> [Piece; 3] {
+    [Piece::words(format!("End {app} and all ")), Piece::strong(widgets::counted(n as u64, "process", "processes")), Piece::words("?")]
 }
 
 /// The end-tree dialog's red button: "End all N processes", "End all 1 process" (#322).
@@ -184,7 +185,7 @@ impl App {
         let mut answer = None;
         kit::dialog(ctx, "dump-done", |ui| {
             ui.spacing_mut().item_spacing.y = 18.0;
-            kit::dialog_header(ui, pal, Some((Icon::Check, st.ok)), &format!("Dump of **{name}** saved"), &format!("{}\n\nIt holds the whole memory of the process, so treat it as private.", path.display()));
+            kit::dialog_header(ui, pal, Some((Icon::Check, st.ok)), &[Piece::words("Dump of "), Piece::strong(name), Piece::words(" saved")], &format!("{}\n\nIt holds the whole memory of the process, so treat it as private.", path.display()));
             answer = kit::dialog_buttons(ui, pal, &[DialogButton::Secondary("Close"), DialogButton::Primary("Show in folder")]);
         });
         if answer.is_none() && key_once(ctx, egui::Key::Escape) {
@@ -249,7 +250,7 @@ impl App {
                         ui,
                         pal,
                         Some((Icon::Octagon, st.danger)),
-                        &format!("End **{}**?", row.name),
+                        &[Piece::words("End "), Piece::strong(&row.name), Piece::words("?")],
                         &format!("{} (PID {}) is closed at once. Unsaved data in it is lost.", row.name, row.pid),
                     );
                     let frees = format!("{} \u{b7} {}", mem_text(Total::of(row.memory().value().map(|v| v as f64))), cpu_text(Total::of(row.cpu().value().map(f64::from))));
@@ -267,7 +268,7 @@ impl App {
                         ui,
                         pal,
                         Some((Icon::Shield, st.warn)),
-                        &format!("**{}** needs {} rights", row.name, crate::platform::elevation_word()),
+                        &[Piece::strong(&row.name), Piece::words(format!(" needs {} rights", crate::platform::elevation_word()))],
                         &format!("{}. {retry} asks for a password (pkexec) and runs only this one action.", p.question),
                     );
                     answer = match kit::dialog_buttons(ui, pal, &[DialogButton::Secondary("Cancel"), DialogButton::Primary(&retry)]) {
@@ -279,7 +280,7 @@ impl App {
                 Confirm::Efficiency | Confirm::Realtime => {
                     let (title, body) = split_question(&p.question);
                     let warn: Color32 = st.warn;
-                    kit::dialog_header(ui, pal, Some((Icon::Alert, warn)), title, body);
+                    kit::dialog_header(ui, pal, Some((Icon::Alert, warn)), &[Piece::words(title)], body);
                     answer = match kit::dialog_buttons(ui, pal, &[DialogButton::Secondary("Cancel"), DialogButton::Primary("Continue")]) {
                         Some(0) => Some(Answer::Cancel),
                         Some(_) => Some(Answer::Confirm),
@@ -310,11 +311,12 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::with_mark;
 
     /// The end-tree dialog's counts (#322): one is singular, 0 and 2 plural.
     #[test]
     fn end_tree_counts_words() {
-        assert_eq!([0, 1, 2].map(|n| end_tree_title("Foo", n)), ["End Foo and all **0 processes**?", "End Foo and all **1 process**?", "End Foo and all **2 processes**?"]);
+        assert_eq!([0, 1, 2].map(|n| with_mark(end_tree_title("Foo*", n).to_vec())), ["0 processes", "1 process", "2 processes"].map(|c| (format!("End Foo* and all {c}?"), c.to_string())));
         assert_eq!([0, 1, 2].map(end_all_text), ["End all 0 processes", "End all 1 process", "End all 2 processes"]);
     }
 

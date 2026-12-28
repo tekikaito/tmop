@@ -6,7 +6,7 @@ use super::theme::{self, MetricColors, Palette, Role, CORE_ROLES, METRICS, MIN_C
 use super::widgets::{self, Button, ButtonSize, Icon};
 use super::{App, FrameData, Page};
 use crate::fonts;
-use crate::i18n::{self, Lang};
+use crate::i18n::{self, Lang, NOT_YET};
 use crate::palette::{self, PaletteCatalog, PaletteFile, SYSTEM};
 use crate::platform::transparency::{Blocked, Note};
 use crate::platform::{Caps, Os};
@@ -22,86 +22,116 @@ use std::time::{Duration, Instant};
 /// Palette edits are written to disk this long after the last change.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
 
+/// Width of the palette picker with its frame and arrow.
+const PICKER_W: f32 = 216.0;
+
 /// Width of the section list, and the sections it lists (in page order).
 const NAV_W: f32 = 180.0;
 /// While the background is see-through (#365), how far the list's ground reaches beside and above it.
 const NAV_PAD: f32 = 6.0;
-/// These are names, also of `--settings-section=`; what is shown is [`section_title`].
-const SECTIONS: [&str; 12] = [APPEARANCE, GRAPHS, GENERAL, ALERTS, WINDOW, OTHER, TRAY, TASK_MANAGER, HISTORY, ASSISTANT, FILES, ABOUT];
-const APPEARANCE: &str = "Appearance";
-const GRAPHS: &str = "Graphs";
-pub(super) const GENERAL: &str = "General";
-const ALERTS: &str = "Alerts";
-const WINDOW: &str = "Window management";
-const OTHER: &str = "Other options";
-const FILES: &str = "Skins and files";
-const ABOUT: &str = "About";
-/// The history on disk (#338).
-const HISTORY: &str = "History";
-/// The model TMOP may ask (#342).
-pub(super) const ASSISTANT: &str = "Assistant";
-/// The sections only Windows has (see [`shown_sections`]).
-const TRAY: &str = "Notification area";
-const TASK_MANAGER: &str = "Task Manager";
-
-/// [`SECTIONS`] this OS shows. A hidden section's settings keep their values in the file.
-fn shown_sections(caps: &Caps) -> Vec<&'static str> {
-    SECTIONS.into_iter().filter(|s| (*s != TASK_MANAGER || caps.taskmgr_replace) && (*s != TRAY || caps.tray)).collect()
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Section {
+    Appearance,
+    Graphs,
+    General,
+    Alerts,
+    Window,
+    Other,
+    /// Only where the system has one (see [`shown_sections`]).
+    Tray,
+    /// Only on Windows.
+    TaskManager,
+    /// The history on disk (#338).
+    History,
+    /// The model TMOP may ask (#342).
+    Assistant,
+    Files,
+    About,
 }
 
-/// The title of the section `name` (one of [`SECTIONS`]).
-fn section_title(lang: Lang, name: &str) -> String {
-    match name {
-        APPEARANCE => tr!(lang, section_appearance),
-        GRAPHS => tr!(lang, section_graphs),
-        GENERAL => tr!(lang, section_general),
-        ALERTS => tr!(lang, section_alerts),
-        WINDOW => tr!(lang, section_window),
-        OTHER => tr!(lang, section_other),
-        TRAY => tr!(lang, section_tray),
-        TASK_MANAGER => tr!(lang, section_task_manager),
-        HISTORY => tr!(lang, section_history),
-        ASSISTANT => tr!(lang, section_assistant),
-        FILES => tr!(lang, section_files),
-        ABOUT => tr!(lang, section_about),
-        name => name.to_string(),
+const SECTIONS: [Section; 12] = [Section::Appearance, Section::Graphs, Section::General, Section::Alerts, Section::Window, Section::Other, Section::Tray, Section::TaskManager, Section::History, Section::Assistant, Section::Files, Section::About];
+
+impl Section {
+    /// Its name in `--settings-section=`, whatever the language.
+    fn name(self) -> &'static str {
+        match self {
+            Section::Appearance => "Appearance",
+            Section::Graphs => "Graphs",
+            Section::General => "General",
+            Section::Alerts => "Alerts",
+            Section::Window => "Window management",
+            Section::Other => "Other options",
+            Section::Tray => "Notification area",
+            Section::TaskManager => "Task Manager",
+            Section::History => "History",
+            Section::Assistant => "Assistant",
+            Section::Files => "Skins and files",
+            Section::About => "About",
+        }
     }
+
+    /// What the list and the card show.
+    fn title(self, lang: Lang) -> &'static str {
+        match self {
+            Section::Appearance => tr!(lang, section_appearance),
+            Section::Graphs => tr!(lang, section_graphs),
+            Section::General => tr!(lang, section_general),
+            Section::Alerts => tr!(lang, section_alerts),
+            Section::Window => tr!(lang, section_window),
+            Section::Other => tr!(lang, section_other),
+            Section::Tray => tr!(lang, section_tray),
+            Section::TaskManager => tr!(lang, section_task_manager),
+            Section::History => tr!(lang, section_history),
+            Section::Assistant => tr!(lang, section_assistant),
+            Section::Files => tr!(lang, section_files),
+            Section::About => tr!(lang, section_about),
+        }
+    }
+
+    /// Its place among the sections `caps` shows.
+    pub(super) fn place(self, caps: &Caps) -> Option<usize> {
+        shown_sections(caps).iter().position(|s| *s == self)
+    }
+}
+
+/// [`SECTIONS`] this OS shows. A hidden section's settings keep their values in the file.
+fn shown_sections(caps: &Caps) -> Vec<Section> {
+    SECTIONS.into_iter().filter(|s| (*s != Section::TaskManager || caps.taskmgr_replace) && (*s != Section::Tray || caps.tray)).collect()
 }
 
 /// The choices of `general.highlightSeconds` (Settings → General → Highlight duration).
 const HIGHLIGHT_SECS: [u32; 3] = [1, 2, 5];
 
 /// The accent swatches after "Palette default": (name, `appearance.accent`).
-fn accents(lang: Lang) -> [(String, &'static str); 4] {
+fn accents(lang: Lang) -> [(&'static str, &'static str); 4] {
     [(tr!(lang, accent_teal), "#5EEAD4"), (tr!(lang, accent_indigo), "#8B9CFF"), (tr!(lang, accent_pink), "#FFB4C8"), (tr!(lang, accent_amber), "#F5B86B")]
 }
 
-/// The name of the colour role `key` (one of [`ROLES`]) in the palette editor.
-fn role_label(lang: Lang, key: &str) -> String {
-    match key {
-        "chrome" => tr!(lang, role_chrome),
-        "body" => tr!(lang, role_body),
-        "sidebar" => tr!(lang, role_sidebar),
-        "sidebarRule" => tr!(lang, role_sidebar_rule),
-        "card" => tr!(lang, role_card),
-        "cardStroke" => tr!(lang, role_card_stroke),
-        "panel" => tr!(lang, role_panel),
-        "panelStroke" => tr!(lang, role_panel_stroke),
-        "hover" => tr!(lang, role_hover),
-        "selection" => tr!(lang, role_selection),
-        "accent" => tr!(lang, role_accent),
-        "text" => tr!(lang, role_text),
-        "textDim" => tr!(lang, role_text_dim),
-        "textFaint" => tr!(lang, role_text_faint),
-        "grid" => tr!(lang, role_grid),
-        "ledBg" => tr!(lang, role_led_bg),
-        "ledDim" => tr!(lang, role_led_dim),
-        "ledLit" => tr!(lang, role_led_lit),
-        "ok" => tr!(lang, role_ok),
-        "warn" => tr!(lang, role_warn),
-        "control" => tr!(lang, role_control),
-        "controlStroke" => tr!(lang, role_control_stroke),
-        key => key.to_string(),
+/// The name of a colour role in the palette editor.
+fn role_label(lang: Lang, role: Role) -> &'static str {
+    match role {
+        Role::Chrome => tr!(lang, role_chrome),
+        Role::Body => tr!(lang, role_body),
+        Role::Sidebar => tr!(lang, role_sidebar),
+        Role::SidebarRule => tr!(lang, role_sidebar_rule),
+        Role::Card => tr!(lang, role_card),
+        Role::CardStroke => tr!(lang, role_card_stroke),
+        Role::Panel => tr!(lang, role_panel),
+        Role::PanelStroke => tr!(lang, role_panel_stroke),
+        Role::Hover => tr!(lang, role_hover),
+        Role::Selection => tr!(lang, role_selection),
+        Role::Accent => tr!(lang, role_accent),
+        Role::Text => tr!(lang, role_text),
+        Role::TextDim => tr!(lang, role_text_dim),
+        Role::TextFaint => tr!(lang, role_text_faint),
+        Role::Grid => tr!(lang, role_grid),
+        Role::LedBg => tr!(lang, role_led_bg),
+        Role::LedDim => tr!(lang, role_led_dim),
+        Role::LedLit => tr!(lang, role_led_lit),
+        Role::Ok => tr!(lang, role_ok),
+        Role::Warn => tr!(lang, role_warn),
+        Role::Control => tr!(lang, role_control),
+        Role::ControlStroke => tr!(lang, role_control_stroke),
     }
 }
 
@@ -226,13 +256,17 @@ fn font_label(lang: Lang, saved: &str, missing: bool) -> String {
 /// one in use (English) and is kept until something is picked. Returns whether it changed.
 fn language_row(ui: &mut egui::Ui, pal: &Palette, lang: Lang, system: Lang, a: &mut settings::Appearance) -> bool {
     let of_system = tr!(lang, language_system, name = system.name());
-    let current = if a.language == i18n::SYSTEM { of_system.clone() } else { lang.name().to_string() };
+    let from_system = a.language == i18n::SYSTEM;
+    let current = if from_system { of_system.as_str() } else { lang.name() };
     let mut changed = false;
-    row_hint(ui, pal, &tr!(lang, language), &tr!(lang, language_hint), |ui| {
+    row_hint(ui, pal, tr!(lang, language), tr!(lang, language_hint), |ui| {
         egui::ComboBox::from_id_salt("language").width(200.0).selected_text(theme::button_text(current)).show_ui(ui, |ui| {
-            let choices = std::iter::once((i18n::SYSTEM, of_system)).chain(Lang::ALL.map(|l| (l.id(), l.name().to_string())));
-            for (id, name) in choices {
-                changed |= ui.selectable_value(&mut a.language, id.to_string(), theme::button_text(name)).changed();
+            let choices = std::iter::once((i18n::SYSTEM, of_system.as_str(), from_system)).chain(Lang::ALL.map(|l| (l.id(), l.name(), !from_system && l == lang)));
+            for (id, name, selected) in choices {
+                if ui.selectable_label(selected, theme::button_text(name)).clicked() && a.language != id {
+                    a.language = id.to_string();
+                    changed = true;
+                }
             }
         });
     });
@@ -244,7 +278,7 @@ fn language_row(ui: &mut egui::Ui, pal: &Palette, lang: Lang, system: Lang, a: &
 /// Returns whether settings changed.
 fn display_font_row(ui: &mut egui::Ui, pal: &Palette, lang: Lang, a: &mut settings::Appearance, families: Option<&[String]>, missing: bool) -> bool {
     let mut changed = false;
-    row_hint(ui, pal, &tr!(lang, display_font), &tr!(lang, display_font_hint), |ui| {
+    row_hint(ui, pal, tr!(lang, display_font), tr!(lang, display_font_hint), |ui| {
         egui::ComboBox::from_id_salt("display-font").width(200.0).selected_text(theme::button_text(font_label(lang, &a.display_font, missing))).show_ui(ui, |ui| {
             let built_in = fonts::is_built_in(&a.display_font);
             if ui.selectable_label(built_in, theme::button_text(font_label(lang, fonts::BUILT_IN, false))).clicked() && !built_in {
@@ -279,15 +313,15 @@ fn display_font_row(ui: &mut egui::Ui, pal: &Palette, lang: Lang, a: &mut settin
 
 /// One colour role: label, colour button, hex field and a contrast warning.
 fn color_row(ui: &mut egui::Ui, pal: &Palette, lang: Lang, p: &mut Palette, r: Role) -> bool {
-    let warning = p.worst_contrast(r.key).filter(|c| *c < MIN_CONTRAST);
+    let warning = p.worst_contrast(r.key()).filter(|c| *c < MIN_CONTRAST);
     let mut changed = false;
-    row(ui, pal, &role_label(lang, r.key), |ui| {
-        let c = p.role_mut(r.key).expect("palette role");
+    row(ui, pal, role_label(lang, r), |ui| {
+        let c = p.role_mut(r.key()).expect("palette role");
         if let Some(w) = warning {
             ui.label(RichText::new(format!("\u{26a0} {w:.1}:1")).font(theme::ui(12.0)).color(pal.warn))
                 .on_hover_text(tr!(lang, palette_low_contrast, ratio = MIN_CONTRAST.to_string()));
         }
-        changed = widgets::color_edit(ui, pal, r.key, c, &tr!(lang, color_hex_hint));
+        changed = widgets::color_edit(ui, pal, r.key(), c, tr!(lang, color_hex_hint));
     });
     changed
 }
@@ -310,7 +344,7 @@ fn metric_color_rows(ui: &mut egui::Ui, pal: &Palette, g: &mut settings::Graphs)
                     g.metric_colors.remove(key);
                     changed = true;
                 }
-                if widgets::color_edit(ui, pal, ("metric", key), &mut c, &tr!(Lang::En, color_hex_hint)) {
+                if widgets::color_edit(ui, pal, ("metric", key), &mut c, tr!(NOT_YET, color_hex_hint)) {
                     g.metric_colors.insert(key.into(), theme::to_skin(c).to_string());
                     changed = true;
                 }
@@ -338,8 +372,8 @@ fn palette_controls(ui: &mut egui::Ui, pal: &Palette, lang: Lang, s: &mut Settin
     // System / Dark / Light are the three theme ids; a palette picked below shows none of them.
     let theme_ids = [SYSTEM, "dark", "light"];
     let active = theme_ids.iter().position(|id| *id == s.appearance.theme).unwrap_or(usize::MAX);
-    row(ui, pal, &tr!(lang, theme), |ui| {
-        if let Some(i) = widgets::segmented(ui, &[&tr!(lang, theme_system), &tr!(lang, theme_dark), &tr!(lang, theme_light)], active, pal, false) {
+    row(ui, pal, tr!(lang, theme), |ui| {
+        if let Some(i) = widgets::segmented(ui, &[tr!(lang, theme_system), tr!(lang, theme_dark), tr!(lang, theme_light)], active, pal, false) {
             s.appearance.theme = theme_ids[i].into();
             changed = true;
         }
@@ -351,21 +385,20 @@ fn palette_controls(ui: &mut egui::Ui, pal: &Palette, lang: Lang, s: &mut Settin
     let custom = !cur.is_built_in();
     let editing = pui.editing.as_ref().is_some_and(|(id, _)| id == current);
     let mut picked = false;
-    row(ui, pal, &tr!(lang, palette), |ui| {
-        // Added right to left: Export is the rightmost, the picker the leftmost.
+    let mut buttons = |ui: &mut egui::Ui, s: &mut Settings, pals: &mut PaletteCatalog| {
         ui.add_enabled_ui(pui.dialog.is_none(), |ui| {
-            if small_button(ui, pal, &tr!(lang, palette_export)).on_hover_text(tr!(lang, palette_export_hint, name = cur.name.as_str(), extension = palette::EXTENSION)).clicked() {
+            if small_button(ui, pal, tr!(lang, palette_export)).on_hover_text(tr!(lang, palette_export_hint, name = cur.name.as_str(), extension = palette::EXTENSION)).clicked() {
                 let file_name = format!("{}.{}", cur.id, palette::EXTENSION);
-                let d = FileDialog { save: true, title: tr!(lang, palette_export_title), filter: (tr!(lang, palette_file_type), palette::EXTENSION.into()), file_name, owner: pui.owner };
+                let d = FileDialog { save: true, title: tr!(lang, palette_export_title).into(), filter: (tr!(lang, palette_file_type).into(), palette::EXTENSION.into()), file_name, owner: pui.owner };
                 pui.dialog = Some((Some(cur.id.clone()), file_dialog(d)));
             }
-            if small_button(ui, pal, &tr!(lang, palette_import)).clicked() {
-                let d = FileDialog { save: false, title: tr!(lang, palette_import_title), filter: (tr!(lang, palette_file_type), palette::EXTENSION.into()), file_name: String::new(), owner: pui.owner };
+            if small_button(ui, pal, tr!(lang, palette_import)).clicked() {
+                let d = FileDialog { save: false, title: tr!(lang, palette_import_title).into(), filter: (tr!(lang, palette_file_type).into(), palette::EXTENSION.into()), file_name: String::new(), owner: pui.owner };
                 pui.dialog = Some((None, file_dialog(d)));
             }
         });
         ui.add_enabled_ui(custom, |ui| {
-            if small_button(ui, pal, &if editing { tr!(lang, palette_edit_done) } else { tr!(lang, palette_edit) }).clicked() {
+            if small_button(ui, pal, if editing { tr!(lang, palette_edit_done) } else { tr!(lang, palette_edit) }).clicked() {
                 if editing {
                     pui.message = pui.close_editor(lang, pals);
                 } else {
@@ -375,7 +408,7 @@ fn palette_controls(ui: &mut egui::Ui, pal: &Palette, lang: Lang, s: &mut Settin
         })
         .response
         .on_disabled_hover_text(tr!(lang, palette_read_only));
-        if small_button(ui, pal, &tr!(lang, palette_duplicate)).on_hover_text(tr!(lang, palette_duplicate_hint, name = cur.name.as_str())).clicked() {
+        if small_button(ui, pal, tr!(lang, palette_duplicate)).on_hover_text(tr!(lang, palette_duplicate_hint, name = cur.name.as_str())).clicked() {
             pui.message = pui.close_editor(lang, pals);
             match pals.duplicate(current) {
                 Ok(id) => {
@@ -388,6 +421,8 @@ fn palette_controls(ui: &mut egui::Ui, pal: &Palette, lang: Lang, s: &mut Settin
                 Err(e) => pui.message = Some(tr!(lang, palette_duplicate_failed, error = e.to_string())),
             }
         }
+    };
+    let mut picker = |ui: &mut egui::Ui, s: &mut Settings, pals: &PaletteCatalog| {
         let selected = if s.appearance.theme == SYSTEM {
             tr!(lang, palette_of_system, name = cur.name.as_str())
         } else {
@@ -401,29 +436,43 @@ fn palette_controls(ui: &mut egui::Ui, pal: &Palette, lang: Lang, s: &mut Settin
                 picked |= ui.selectable_value(&mut s.appearance.theme, p.id.clone(), theme::button_text(&p.name)).changed();
             }
         });
-    });
+    };
+    // The buttons go under the picker where one line has no room for both.
+    let labels = [tr!(lang, palette_export), tr!(lang, palette_import), if editing { tr!(lang, palette_edit_done) } else { tr!(lang, palette_edit) }, tr!(lang, palette_duplicate)];
+    let of = |text: &str, font| widgets::text_width(ui.painter(), text, font);
+    let needed = of(tr!(lang, palette), theme::ui(13.0)) + 24.0 + PICKER_W + labels.iter().map(|l| of(l, theme::semibold(13.0)) + 28.0 + 8.0).sum::<f32>();
+    if needed <= ui.available_width() {
+        row(ui, pal, tr!(lang, palette), |ui| {
+            // Added right to left: Export is the rightmost, the picker the leftmost.
+            buttons(ui, s, pals);
+            picker(ui, s, pals);
+        });
+    } else {
+        row(ui, pal, tr!(lang, palette), |ui| picker(ui, s, pals));
+        row(ui, pal, "", |ui| buttons(ui, s, pals));
+    }
     if picked {
         changed = true;
         pui.note_theme_change(lang, pals);
     }
     if custom && pals.get(current).is_some() {
         let mut rename_done = None;
-        row(ui, pal, &tr!(lang, palette_this), |ui| {
-            if small_button(ui, pal, &tr!(lang, delete)).clicked() {
+        row(ui, pal, tr!(lang, palette_this), |ui| {
+            if small_button(ui, pal, tr!(lang, delete)).clicked() {
                 pui.confirm_delete = true;
                 pui.rename = None;
             }
-            if small_button(ui, pal, &tr!(lang, palette_rename)).clicked() {
+            if small_button(ui, pal, tr!(lang, palette_rename)).clicked() {
                 pui.rename = Some(cur.name.clone());
                 pui.confirm_delete = false;
             }
         });
         if let Some(name) = &mut pui.rename {
-            row(ui, pal, &tr!(lang, palette_new_name), |ui| {
-                if small_button(ui, pal, &tr!(lang, cancel)).clicked() {
+            row(ui, pal, tr!(lang, palette_new_name), |ui| {
+                if small_button(ui, pal, tr!(lang, cancel)).clicked() {
                     rename_done = Some(false);
                 }
-                if small_button(ui, pal, &tr!(lang, palette_rename)).clicked() {
+                if small_button(ui, pal, tr!(lang, palette_rename)).clicked() {
                     rename_done = Some(true);
                 }
                 let resp = ui.add(widgets::text_edit(egui::TextEdit::singleline(name).desired_width(200.0 + 8.0), true));
@@ -443,10 +492,10 @@ fn palette_controls(ui: &mut egui::Ui, pal: &Palette, lang: Lang, s: &mut Settin
         if pui.confirm_delete {
             let mut answer = None;
             row(ui, pal, &tr!(lang, palette_delete_question, name = cur.name.as_str()), |ui| {
-                if small_button(ui, pal, &tr!(lang, cancel)).clicked() {
+                if small_button(ui, pal, tr!(lang, cancel)).clicked() {
                     answer = Some(false);
                 }
-                if Button::danger(&tr!(lang, delete)).size(ButtonSize::Small).show(ui, pal).clicked() {
+                if Button::danger(tr!(lang, delete)).size(ButtonSize::Small).show(ui, pal).clicked() {
                     answer = Some(true);
                 }
             });
@@ -482,28 +531,28 @@ fn palette_editor(ui: &mut egui::Ui, pal: &Palette, lang: Lang, pals: &mut Palet
     let mut edited = false;
     ui.add_space(6.0);
     ui.label(RichText::new(tr!(lang, palette_editing, name = p.name.as_str())).font(theme::bold(13.0)).color(pal.text));
-    edited |= toggle_row(ui, pal, &mut p.palette.dark, &tr!(lang, palette_is_dark));
+    edited |= toggle_row(ui, pal, &mut p.palette.dark, tr!(lang, palette_is_dark));
     for r in CORE_ROLES {
         if color_row(ui, pal, lang, &mut p.palette, r) {
             p.palette = p.palette.derived();
             edited = true;
         }
     }
-    hint(ui, pal, &tr!(lang, palette_core_hint));
+    hint(ui, pal, tr!(lang, palette_core_hint));
     if !pui.advanced {
         // Warnings on roles the core view doesn't show (derived text or surfaces).
         let hidden: Vec<String> = p
             .palette
             .contrast_warnings()
             .into_iter()
-            .filter(|(k, _)| !CORE_ROLES.iter().any(|r| r.key == *k))
+            .filter(|(r, _)| !CORE_ROLES.contains(r))
             .map(|(k, c)| format!("{} {c:.1}:1", role_label(lang, k)))
             .collect();
         if !hidden.is_empty() {
             ui.label(RichText::new(tr!(lang, palette_low_contrast_hidden, ratio = MIN_CONTRAST.to_string(), roles = hidden.join(", "))).font(theme::ui(12.0)).color(pal.warn));
         }
     }
-    toggle_row(ui, pal, &mut pui.advanced, &tr!(lang, palette_advanced));
+    toggle_row(ui, pal, &mut pui.advanced, tr!(lang, palette_advanced));
     if pui.advanced {
         for r in ROLES {
             edited |= color_row(ui, pal, lang, &mut p.palette, r);
@@ -511,7 +560,7 @@ fn palette_editor(ui: &mut egui::Ui, pal: &Palette, lang: Lang, pals: &mut Palet
     }
     let mut revert = false;
     row(ui, pal, "", |ui| {
-        revert = Button::new(&tr!(lang, palette_revert)).size(ButtonSize::Small).icon(Icon::Refresh).show(ui, pal).on_hover_text(tr!(lang, palette_revert_hint)).clicked();
+        revert = Button::new(tr!(lang, palette_revert)).size(ButtonSize::Small).icon(Icon::Refresh).show(ui, pal).on_hover_text(tr!(lang, palette_revert_hint)).clicked();
     });
     if revert {
         if let Some((_, original)) = pui.editing {
@@ -528,7 +577,7 @@ fn palette_editor(ui: &mut egui::Ui, pal: &Palette, lang: Lang, pals: &mut Palet
 /// fixed colours. Returns whether `appearance.accent` changed.
 fn accent_row(ui: &mut egui::Ui, pal: &Palette, lang: Lang, a: &mut settings::Appearance, base: Color32) -> bool {
     let mut changed = false;
-    row(ui, pal, &tr!(lang, accent), |ui| {
+    row(ui, pal, tr!(lang, accent), |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         // Right to left: the last swatch first.
         let swatches = std::iter::once((tr!(lang, accent_default), "", base)).chain(accents(lang).into_iter().map(|(n, hex)| (n, hex, skin::Color::parse(hex).map(theme::from_skin).unwrap_or(base))));
@@ -558,7 +607,7 @@ fn accent_row(ui: &mut egui::Ui, pal: &Palette, lang: Lang, a: &mut settings::Ap
 /// space, e.g. `graphs` or `notification-area`).
 pub(super) fn section_index(name: &str, caps: &Caps) -> Option<usize> {
     let name = name.trim().replace('-', " ");
-    shown_sections(caps).iter().position(|s| s.eq_ignore_ascii_case(&name))
+    shown_sections(caps).iter().position(|s| s.name().eq_ignore_ascii_case(&name))
 }
 
 /// Where the section list and the cards meet: the card tops of this frame and a pending jump.
@@ -596,7 +645,7 @@ fn section(ui: &mut egui::Ui, pal: &Palette, sections: &mut Sections, title: &st
 /// to a running TMOP ([`opaque_start`]).
 ///
 /// [`opaque_start`]: crate::platform::transparency::opaque_start
-fn way_out(lang: Lang, os: Os) -> String {
+fn way_out(lang: Lang, os: Os) -> &'static str {
     if os == Os::Windows {
         tr!(lang, background_way_out_running)
     } else {
@@ -605,7 +654,7 @@ fn way_out(lang: Lang, os: Os) -> String {
 }
 
 /// The text of a [`Note`] about the background; `None` for [`Note::None`].
-fn note_text(lang: Lang, n: Note) -> Option<String> {
+fn note_text(lang: Lang, n: Note) -> Option<&'static str> {
     Some(match n {
         Note::None => return None,
         Note::Restart => tr!(lang, background_restart),
@@ -628,11 +677,11 @@ fn background_rows(ui: &mut egui::Ui, pal: &Palette, lang: Lang, a: &mut setting
     use crate::platform::transparency::{self, OPACITY_MAX, OPACITY_MIN};
     let mut changed = false;
     if transparency::controls(os, a, created, blocked).switch {
-        changed |= toggle_row_hint(ui, pal, &mut a.background_transparency, &tr!(lang, background_switch), &format!("{} {}", tr!(lang, background_switch_hint), way_out(lang, os)));
+        changed |= toggle_row_hint(ui, pal, &mut a.background_transparency, tr!(lang, background_switch), &format!("{} {}", tr!(lang, background_switch_hint), way_out(lang, os)));
     }
     let c = transparency::controls(os, a, created, blocked);
-    let hint = note_text(lang, c.note).unwrap_or_else(|| if c.switch { String::new() } else { way_out(lang, os) });
-    row_hint(ui, pal, &tr!(lang, background_opacity), &hint, |ui| {
+    let hint = note_text(lang, c.note).unwrap_or_else(|| if c.switch { "" } else { way_out(lang, os) });
+    row_hint(ui, pal, tr!(lang, background_opacity), hint, |ui| {
         ui.add_sized([40.0, 20.0], egui::Label::new(RichText::new(format!("{}%", a.background_opacity)).font(theme::mono(12.0)).color(pal.text_faint)));
         ui.spacing_mut().slider_width = 180.0;
         changed |= ui.add_enabled(c.slider_enabled, egui::Slider::new(&mut a.background_opacity, OPACITY_MIN..=OPACITY_MAX).show_value(false)).changed();
@@ -897,7 +946,7 @@ impl App {
         let caps = self.caps;
         let software_gl = self.software_gl;
         let subtitle = tr!(lang, settings_subtitle, path = settings::default_path().display().to_string(), shortcut = Page::Settings.shortcut());
-        let body = self.page_title(ui, &pal, &Page::Settings.title(lang), &subtitle);
+        let body = self.page_title(ui, &pal, Page::Settings.title(lang), &subtitle);
         let area = Rect::from_min_max(pos2(body.left() + 12.0, body.top() + 4.0), pos2(body.right(), body.bottom()));
         let nav = Rect::from_min_size(area.min, vec2(NAV_W, area.height()));
         let column = Rect::from_min_max(pos2(nav.right() + 20.0, area.top()), area.max);
@@ -931,24 +980,24 @@ impl App {
                         ui.set_max_width(ui.available_width() - 14.0);
                         let s = &mut self.settings;
                         let (pals, pui) = (&mut self.palettes, &mut self.palette_ui);
-                        section(ui, &pal, &mut sections, &section_title(lang, APPEARANCE), |ui| {
+                        section(ui, &pal, &mut sections, Section::Appearance.title(lang), |ui| {
                             changed |= language_row(ui, &pal, lang, system_lang, &mut s.appearance);
                             changed |= palette_controls(ui, &pal, lang, s, pals, pui, &current_palette);
                             changed |= accent_row(ui, &pal, lang, &mut s.appearance, base_accent);
                             changed |= display_font_row(ui, &pal, lang, &mut s.appearance, font_families.as_deref(), font_missing);
-                            changed |= toggle_row(ui, &pal, &mut s.appearance.flat_icons, &tr!(lang, flat_icons));
+                            changed |= toggle_row(ui, &pal, &mut s.appearance.flat_icons, tr!(lang, flat_icons));
                             if background_rows(ui, &pal, lang, &mut s.appearance, crate::platform::OS, background.created, background.blocked) {
                                 changed = true;
                                 background_changed = true;
                             }
-                            row(ui, &pal, &tr!(lang, temperature_unit), |ui| {
+                            row(ui, &pal, tr!(lang, temperature_unit), |ui| {
                                 if let Some(i) = widgets::segmented(ui, &["\u{b0}C", "\u{b0}F"], s.fahrenheit() as usize, &pal, false) {
                                     s.general.temperature_unit = if i == 0 { "celsius" } else { "fahrenheit" }.into();
                                     changed = true;
                                 }
                             });
                             let mut mode = s.popout.mode.clone();
-                            row(ui, &pal, &tr!(lang, popout), |ui| {
+                            row(ui, &pal, tr!(lang, popout), |ui| {
                                 egui::ComboBox::from_id_salt("popout-mode").width(200.0).selected_text(theme::button_text(popout_mode_label(lang, &mode, &caps))).show_ui(ui, |ui| {
                                     for &m in popout_modes(&caps) {
                                         if ui.selectable_value(&mut mode, m.to_string(), theme::button_text(mode_text(lang, m))).changed() {
@@ -957,7 +1006,7 @@ impl App {
                                     }
                                 });
                             });
-                            row(ui, &pal, &tr!(lang, popout_skin), |ui| {
+                            row(ui, &pal, tr!(lang, popout_skin), |ui| {
                                 let current = catalog_names.iter().find(|(id, _)| *id == s.popout.skin).map(|(_, n)| n.clone()).unwrap_or_else(|| s.popout.skin.clone());
                                 egui::ComboBox::from_id_salt("skin").width(200.0).selected_text(theme::button_text(current)).show_ui(ui, |ui| {
                                     for (id, name) in &catalog_names {
@@ -965,7 +1014,7 @@ impl App {
                                     }
                                 });
                             });
-                            row(ui, &pal, &tr!(lang, popout_opacity), |ui| {
+                            row(ui, &pal, tr!(lang, popout_opacity), |ui| {
                                 let mut pct = (s.popout.opacity * 100.0).round();
                                 ui.add_sized([40.0, 20.0], egui::Label::new(RichText::new(format!("{pct:.0}%")).font(theme::mono(12.0)).color(pal.text_faint)));
                                 ui.spacing_mut().slider_width = 180.0;
@@ -974,15 +1023,15 @@ impl App {
                                     changed = true;
                                 }
                             });
-                            changed |= toggle_row_hint(ui, &pal, &mut s.popout.opaque_on_hover, &tr!(lang, popout_full_on_hover), &tr!(lang, popout_full_on_hover_hint));
+                            changed |= toggle_row_hint(ui, &pal, &mut s.popout.opaque_on_hover, tr!(lang, popout_full_on_hover), tr!(lang, popout_full_on_hover_hint));
                             let hf_hint = if software_gl {
                                 tr!(lang, high_frequency_software)
                             } else {
                                 tr!(lang, high_frequency_hint)
                             };
-                            row_hint(ui, &pal, &tr!(lang, high_frequency), &hf_hint, |ui| {
+                            row_hint(ui, &pal, tr!(lang, high_frequency), hf_hint, |ui| {
                                 let on = s.appearance.high_frequency_visuals && !software_gl;
-                                let label = if on { tr!(lang, frames_per_second, rate = s.appearance.frame_rate.to_string()) } else { tr!(lang, off) };
+                                let label = if on { tr!(lang, frames_per_second, rate = s.appearance.frame_rate.to_string()) } else { tr!(lang, off).to_string() };
                                 ui.add_enabled_ui(!software_gl, |ui| egui::ComboBox::from_id_salt("hf").width(200.0).selected_text(theme::button_text(label)).show_ui(ui, |ui| {
                                     if ui.selectable_label(!s.appearance.high_frequency_visuals, theme::button_text(tr!(lang, off))).clicked() {
                                         s.appearance.high_frequency_visuals = false;
@@ -997,15 +1046,15 @@ impl App {
                                     }
                                 }));
                             });
-                            changed |= toggle_row(ui, &pal, &mut s.appearance.bloom, &tr!(lang, bloom));
-                            row(ui, &pal, &tr!(lang, bloom_level), |ui| {
+                            changed |= toggle_row(ui, &pal, &mut s.appearance.bloom, tr!(lang, bloom));
+                            row(ui, &pal, tr!(lang, bloom_level), |ui| {
                                 ui.add_sized([40.0, 20.0], egui::Label::new(RichText::new(format!("{}", s.appearance.bloom_level)).font(theme::mono(12.0)).color(pal.text_faint)));
                                 ui.spacing_mut().slider_width = 180.0;
                                 changed |= ui.add(egui::Slider::new(&mut s.appearance.bloom_level, 1..=10).show_value(false)).changed();
                             });
                         });
                         let s = &mut self.settings;
-                        section(ui, &pal, &mut sections, &section_title(lang, GRAPHS), |ui| {
+                        section(ui, &pal, &mut sections, Section::Graphs.title(lang), |ui| {
                             changed |= toggle_row(ui, &pal, &mut s.graphs.color_keyed, "Color keyed graphs");
                             changed |= metric_color_rows(ui, &pal, &mut s.graphs);
                             changed |= toggle_row(ui, &pal, &mut s.graphs.dashed_summary, "Use dashed lines on summary graphs");
@@ -1027,7 +1076,7 @@ impl App {
                                 });
                             });
                         });
-                        section(ui, &pal, &mut sections, &section_title(lang, GENERAL), |ui| {
+                        section(ui, &pal, &mut sections, Section::General.title(lang), |ui| {
                             row(ui, &pal, "Real-time update speed", |ui| {
                                 let cur = s.update_speed();
                                 egui::ComboBox::from_id_salt("speed").width(200.0).selected_text(theme::button_text(cur.label())).show_ui(ui, |ui| {
@@ -1074,16 +1123,16 @@ impl App {
                             }
                             changed |= super::updates::settings_rows(ui, &pal, &mut s.general, &mut self.updates);
                         });
-                        section(ui, &pal, &mut sections, &section_title(lang, ALERTS), |ui| {
+                        section(ui, &pal, &mut sections, Section::Alerts.title(lang), |ui| {
                             changed |= alerts_rows(ui, &pal, &mut s.alerts, caps.thermal, s.general.temperature_unit.eq_ignore_ascii_case("fahrenheit"), s.general.update_speed == UpdateSpeed::Paused.token());
                         });
-                        section(ui, &pal, &mut sections, &section_title(lang, WINDOW), |ui| {
+                        section(ui, &pal, &mut sections, Section::Window.title(lang), |ui| {
                             if caps.window_levels {
                                 changed |= toggle_row(ui, &pal, &mut s.window.always_on_top, "Always on top");
                             }
                             changed |= toggle_row(ui, &pal, &mut s.window.uptime_visible, "Show up time in the status bar");
                         });
-                        section(ui, &pal, &mut sections, &section_title(lang, OTHER), |ui| {
+                        section(ui, &pal, &mut sections, Section::Other.title(lang), |ui| {
                             if caps.proc.efficiency {
                                 changed |= toggle_row(ui, &pal, &mut s.general.confirm_efficiency_mode, &format!("Ask before applying {}", crate::process::efficiency_word()));
                             }
@@ -1106,23 +1155,23 @@ impl App {
                             }
                         });
                         if caps.tray {
-                            section(ui, &pal, &mut sections, &section_title(lang, TRAY), |ui| self.tray_section(ui, &pal));
+                            section(ui, &pal, &mut sections, Section::Tray.title(lang), |ui| self.tray_section(ui, &pal));
                         }
                         if caps.taskmgr_replace {
-                            section(ui, &pal, &mut sections, &section_title(lang, TASK_MANAGER), |ui| self.replace_section(ui, &pal));
+                            section(ui, &pal, &mut sections, Section::TaskManager.title(lang), |ui| self.replace_section(ui, &pal));
                         }
-                        section(ui, &pal, &mut sections, &section_title(lang, HISTORY), |ui| {
+                        section(ui, &pal, &mut sections, Section::History.title(lang), |ui| {
                             changed |= history_card(ui, &pal, &mut self.settings.history, &self.history);
                             if candidates_row(ui, &pal, &mut self.settings.candidates) {
                                 self.keep_list_switched = true;
                                 changed = true;
                             }
                         });
-                        section(ui, &pal, &mut sections, &section_title(lang, ASSISTANT), |ui| {
+                        section(ui, &pal, &mut sections, Section::Assistant.title(lang), |ui| {
                             let (a, u) = (&mut self.settings.assistant, &mut self.assistant_ui);
                             super::assistant::rows(ui, &pal, a, u, crate::update::now_secs(), &mut changed);
                         });
-                        section(ui, &pal, &mut sections, &section_title(lang, FILES), |ui| {
+                        section(ui, &pal, &mut sections, Section::Files.title(lang), |ui| {
                             ui.add_space(2.0);
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
@@ -1200,7 +1249,7 @@ impl App {
                 ui.painter().rect_filled(r, 6.0, pal.hover);
             }
             let (font, color) = if on { (theme::semibold(13.0), pal.text_on_selection(pal.accent)) } else { (theme::ui(13.0), if resp.hovered() { pal.text } else { pal.text_dim }) };
-            ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, section_title(lang, name), font, color);
+            ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, name.title(lang), font, color);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 ui.data_mut(|d| {
                     d.insert_temp(nav_id.with("target"), i);
@@ -1236,7 +1285,7 @@ impl App {
             self.catalog = skin::scan(&skin::default_skin_dirs());
             // Write pending palette edits first so the rescan reads them back; if that fails,
             // keep the palettes (and the edits) as they are.
-            match self.palette_ui.flush(Lang::En, &self.palettes, true) {
+            match self.palette_ui.flush(NOT_YET, &self.palettes, true) {
                 Some(e) => self.status = format!("{e}; palettes not reloaded"),
                 None => {
                     self.palettes = palette::scan(&self.palettes.dir);
@@ -1327,14 +1376,18 @@ fn popout_mode_label(lang: Lang, mode: &str, caps: &Caps) -> String {
     }
 }
 
-/// The name of the popout mode `mode` ([`popout_modes`]); an unknown one from the settings file as it is there.
+/// The name of the popout mode `mode` ([`popout_modes`]); an unknown one from the settings file, whose value is kept, with a
+/// capital letter.
 fn mode_text(lang: Lang, mode: &str) -> String {
     match mode {
-        "off" => tr!(lang, off),
-        "desktop" => tr!(lang, popout_desktop),
-        "normal" => tr!(lang, popout_normal),
-        "topMost" => tr!(lang, popout_topmost),
-        other => other.to_string(),
+        "off" => tr!(lang, off).into(),
+        "desktop" => tr!(lang, popout_desktop).into(),
+        "normal" => tr!(lang, popout_normal).into(),
+        "topMost" => tr!(lang, popout_topmost).into(),
+        other => {
+            let mut c = other.chars();
+            c.next().map_or_else(String::new, |first| first.to_uppercase().chain(c).collect())
+        }
     }
 }
 
@@ -1508,16 +1561,15 @@ mod tests {
     #[test]
     fn sections_and_roles_have_titles() {
         for lang in Lang::ALL {
-            let titles: std::collections::BTreeSet<String> = SECTIONS.iter().map(|s| section_title(lang, s)).collect();
+            let titles: std::collections::BTreeSet<&str> = SECTIONS.iter().map(|s| s.title(lang)).collect();
             assert_eq!(titles.len(), SECTIONS.len(), "{lang:?}: {titles:?}");
-            let roles: std::collections::BTreeSet<String> = ROLES.iter().map(|r| role_label(lang, r.key)).collect();
+            let roles: std::collections::BTreeSet<&str> = ROLES.iter().map(|r| role_label(lang, *r)).collect();
             assert_eq!(roles.len(), ROLES.len(), "{lang:?}: {roles:?}");
         }
         for s in SECTIONS {
-            assert_eq!(section_title(Lang::En, s), s);
+            assert_eq!(s.title(Lang::En), s.name());
         }
-        assert_eq!((section_title(Lang::De, TRAY).as_str(), section_index("Infobereich", &Caps::WINDOWS)), ("Infobereich", None));
-        assert!(ROLES.iter().all(|r| role_label(Lang::En, r.key) != r.key), "a role without a name shows its key");
+        assert_eq!((Section::Tray.title(Lang::De), section_index("Infobereich", &Caps::WINDOWS)), ("Infobereich", None));
     }
 
     #[test]
@@ -1551,7 +1603,7 @@ mod tests {
         assert_eq!(shown_sections(&Caps::WINDOWS), SECTIONS.to_vec());
         let linux = shown_sections(&Caps::LINUX);
         assert_eq!(linux.len(), SECTIONS.len() - 2);
-        assert!(!linux.contains(&TASK_MANAGER) && !linux.contains(&TRAY) && linux.last() == Some(&"About"));
+        assert!(!linux.contains(&Section::TaskManager) && !linux.contains(&Section::Tray) && linux.last() == Some(&Section::About));
         assert_eq!(shown_sections(&Caps { tray: false, ..Caps::WINDOWS }).len(), SECTIONS.len() - 1);
     }
 
@@ -1566,6 +1618,7 @@ mod tests {
         assert_eq!(popout_mode_label(Lang::En, "topMost", &wayland), "Normal");
         assert_eq!(popout_mode_label(Lang::En, "desktop", &wayland), "Normal");
         assert_eq!(popout_mode_label(Lang::En, "off", &wayland), "Off");
+        assert_eq!(popout_mode_label(Lang::De, "bottom", &Caps::WINDOWS), "Bottom", "one TMOP does not know keeps its name");
     }
 
     /// The metric rows lay out with colour keying on and off and leave the settings alone

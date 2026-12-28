@@ -2,6 +2,7 @@
 //! actions that run as tasks on the worker. [`request`] is the entry point for every action
 //! chosen from a toolbar or a context menu; [`show`] runs once per frame at the end of the page.
 
+use crate::i18n::Piece;
 use super::{engine_wizard, wizards, Snap};
 use crate::docker::backend::{Command, ContainerAction, NoticeKind, PruneKind, Task};
 use crate::docker::stack::{stack_action, StackAction};
@@ -251,7 +252,7 @@ fn confirm_window(app: &mut App, ctx: &egui::Context, pal: &Palette) {
     let (question, context) = c.lines.split_first().map(|(q, rest)| (q.clone(), rest.to_vec())).unwrap_or_default();
     kit::dialog(ctx, "docker-confirm", |ui| {
         let tone = if danger { theme::status(pal).danger } else { pal.accent };
-        kit::dialog_header(ui, pal, Some((if danger { Icon::Octagon } else { Icon::Alert }, tone)), &title, &question);
+        kit::dialog_header(ui, pal, Some((if danger { Icon::Octagon } else { Icon::Alert }, tone)), &[Piece::words(title)], &question);
         for line in &context {
             ui.add_space(4.0);
             ui.label(RichText::new(line.as_str()).font(theme::ui(13.0)).color(pal.text_dim));

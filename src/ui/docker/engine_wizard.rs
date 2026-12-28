@@ -1,6 +1,7 @@
 //! "Set up TMOP engine" wizard: what gets installed, the WSL check, the data folder and the
 //! set-up. Opened from the Engine tab; [`show`] draws it each frame from `dialogs::show`.
 
+use crate::i18n::Piece;
 use super::{engine_tab, wizards, DockerState};
 use crate::docker::backend::NoticeKind;
 use crate::engine::manager::WslCheck;
@@ -49,7 +50,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, fd: &FrameData<'_>) {
             ui,
             &pal,
             Some((Icon::Container, pal.accent)),
-            "Set up TMOP engine",
+            &[Piece::words("Set up TMOP engine")],
             &format!("Installs a small Linux system with Docker, run by WSL 2. About 140 MB is downloaded from github.com/{}.", crate::engine::RELEASE_REPO),
         );
         ui.add_space(12.0);

@@ -1,6 +1,7 @@
 //! Benchmarks page: a run card with the live progress, one card per test with its latest
 //! result and trend, and the result history.
 
+use crate::i18n::label;
 use super::kit::{empty_state, hsplit};
 use super::pro_pages::{mono_input, page_layout, toolbar};
 use super::table::{self, cmp_f, Cell, Col, TableState};
@@ -165,7 +166,12 @@ impl App {
                         2 => cmp_f(a.value, b.value),
                         _ => a.detail.cmp(&b.detail),
                     });
-                    let cols = [Col::text("Finished", 170.0), Col::text("Test", 220.0), Col::num("Result", 140.0), Col::text("Details", 400.0)];
+                    let cols = [
+                        Col::text("Finished", 170.0).titled(label::bench_finished),
+                        Col::text("Test", 220.0).titled(label::bench_test),
+                        Col::num("Result", 140.0).titled(label::bench_result),
+                        Col::text("Details", 400.0).titled(label::bench_details),
+                    ];
                     let key = |i: usize| format!("{}{}", hist[i].when, hist[i].test.id());
                     let cell = |i: usize, col: usize| -> Cell {
                         let r = &hist[i];
@@ -176,7 +182,7 @@ impl App {
                             _ => Cell::new(&r.detail).dim(&pal),
                         }
                     };
-                    table::show(ui, table_rect, "bench-table", &pal, &cols, &order, &mut self.bench_ui.table, &key, &cell, &mut self.icons);
+                    table::show(ui, table_rect, "bench-table", &pal, fd.lang, &cols, &order, &mut self.bench_ui.table, &key, &cell, &mut self.icons);
                 }
             });
         });

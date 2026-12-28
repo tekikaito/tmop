@@ -181,7 +181,7 @@ impl Page {
         }
     }
     /// The name of the page.
-    pub fn title(self, lang: Lang) -> String {
+    pub fn title(self, lang: Lang) -> &'static str {
         match self {
             Page::Summary => tr!(lang, nav_summary),
             Page::Performance => tr!(lang, nav_performance),
@@ -230,7 +230,7 @@ impl Page {
         }
     }
     /// Short name under the rail icon: it has to fit the entry, which a test of [`chrome`] measures.
-    pub fn rail_label(self, lang: Lang) -> String {
+    pub fn rail_label(self, lang: Lang) -> &'static str {
         match self {
             Page::Summary => tr!(lang, rail_summary),
             Page::Performance => tr!(lang, rail_performance),

@@ -13,7 +13,7 @@ use super::theme::{self, lighten, mix, with_alpha, Palette};
 use super::widgets::{self, draw_graph, Button, ButtonSize, Graph, GraphLine, Icon};
 use super::{App, Device, FrameData};
 use crate::docker::model::{Container, EngineStatus};
-use crate::i18n::Lang;
+use crate::i18n::{Lang, NOT_YET};
 use crate::metrics::drive_temp::Level as DriveLevel;
 use crate::metrics::reading::{ghz, pct0, Reading, NONE_TEXT};
 use crate::metrics::{Clock, DiskDrive, History, SampleStamps, GpuAdapter, GpuRead, GpuTempKind, Series, Stamp, SOURCES};
@@ -662,7 +662,7 @@ impl App {
                 let mut facts = vec![("Utilization".to_string(), util.text(|v| format!("{v:.1}%"))), (memory.0.to_string(), memory.1)];
                 // Shared memory only where the system reports it (Windows, amdgpu): a dash would
                 // read as "none". Unified memory is the row above.
-                if let Some(text) = gpu_memory(Lang::En, shared.0, shared.1).filter(|_| !unified) {
+                if let Some(text) = gpu_memory(NOT_YET, shared.0, shared.1).filter(|_| !unified) {
                     facts.push(("Shared memory".to_string(), text));
                 }
                 if self.caps.gpu_engines {
@@ -1528,9 +1528,9 @@ fn figure_at(p: &egui::Painter, pal: &Palette, kind: Exploded, gx: f32, y: f32, 
 /// (Apple Silicon, #243 rule 43); none reported is "\u{2014}", never "0 B" (rule 42).
 fn gpu_memory_row(unified: bool, dedicated: (Option<u64>, Option<u64>), shared: (Option<u64>, Option<u64>)) -> (&'static str, String) {
     if unified {
-        ("Unified memory", dash_or(gpu_memory(Lang::En, shared.0, shared.1)))
+        ("Unified memory", dash_or(gpu_memory(NOT_YET, shared.0, shared.1)))
     } else {
-        ("Dedicated memory", dash_or(gpu_memory(Lang::En, dedicated.0, dedicated.1)))
+        ("Dedicated memory", dash_or(gpu_memory(NOT_YET, dedicated.0, dedicated.1)))
     }
 }
 

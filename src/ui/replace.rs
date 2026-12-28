@@ -2,6 +2,7 @@
 //! registration that points at a deleted copy, the confirmation dialog, and Task Manager
 //! launches handed over by later copies. The registry work is in [`crate::taskmgr`].
 
+use crate::i18n::Piece;
 use super::kit::{self, DialogButton};
 use super::settings_page::{note, toggle_row_hint};
 use super::theme::{self, Palette};
@@ -262,7 +263,7 @@ impl App {
         let (lead, rest) = text.split_once("\n\n").unwrap_or((text.as_str(), ""));
         let warn = theme::status(pal).warn;
         let answer = kit::dialog(ctx, "replace-taskmgr", |ui| {
-            kit::dialog_header(ui, pal, Some((Icon::Alert, warn)), "Open TMOP instead of **Windows Task Manager**?", lead);
+            kit::dialog_header(ui, pal, Some((Icon::Alert, warn)), &[Piece::words("Open TMOP instead of "), Piece::strong("Windows Task Manager"), Piece::words("?")], lead);
             for paragraph in rest.split("\n\n").filter(|p| !p.is_empty()) {
                 ui.add_space(8.0);
                 ui.label(RichText::new(paragraph).font(theme::ui(13.0)).color(pal.text_dim));

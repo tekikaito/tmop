@@ -338,53 +338,91 @@ pub const SOLARIZED_LIGHT: Palette = Palette {
     backdrop: None,
 };
 
-/// A colour role of a [`Palette`]: its `.tmoptheme` key. Its name in the editor is `settings_page::role_label`.
+/// A colour role of a [`Palette`]. Its name in the editor is `settings_page::role_label`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Role {
-    pub key: &'static str,
+pub enum Role {
+    Chrome,
+    Body,
+    Sidebar,
+    SidebarRule,
+    Card,
+    CardStroke,
+    Panel,
+    PanelStroke,
+    Hover,
+    Selection,
+    Accent,
+    Text,
+    TextDim,
+    TextFaint,
+    Grid,
+    LedBg,
+    LedDim,
+    LedLit,
+    Ok,
+    Warn,
+    Control,
+    ControlStroke,
 }
 
-const fn role(key: &'static str) -> Role {
-    Role { key }
+impl Role {
+    /// The key in a `.tmoptheme` file.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Role::Chrome => "chrome",
+            Role::Body => "body",
+            Role::Sidebar => "sidebar",
+            Role::SidebarRule => "sidebarRule",
+            Role::Card => "card",
+            Role::CardStroke => "cardStroke",
+            Role::Panel => "panel",
+            Role::PanelStroke => "panelStroke",
+            Role::Hover => "hover",
+            Role::Selection => "selection",
+            Role::Accent => "accent",
+            Role::Text => "text",
+            Role::TextDim => "textDim",
+            Role::TextFaint => "textFaint",
+            Role::Grid => "grid",
+            Role::LedBg => "ledBg",
+            Role::LedDim => "ledDim",
+            Role::LedLit => "ledLit",
+            Role::Ok => "ok",
+            Role::Warn => "warn",
+            Role::Control => "control",
+            Role::ControlStroke => "controlStroke",
+        }
+    }
 }
 
 /// All 22 roles, in file order.
 pub const ROLES: [Role; 22] = [
-    role("chrome"),
-    role("body"),
-    role("sidebar"),
-    role("sidebarRule"),
-    role("card"),
-    role("cardStroke"),
-    role("panel"),
-    role("panelStroke"),
-    role("hover"),
-    role("selection"),
-    role("accent"),
-    role("text"),
-    role("textDim"),
-    role("textFaint"),
-    role("grid"),
-    role("ledBg"),
-    role("ledDim"),
-    role("ledLit"),
-    role("ok"),
-    role("warn"),
-    role("control"),
-    role("controlStroke"),
+    Role::Chrome,
+    Role::Body,
+    Role::Sidebar,
+    Role::SidebarRule,
+    Role::Card,
+    Role::CardStroke,
+    Role::Panel,
+    Role::PanelStroke,
+    Role::Hover,
+    Role::Selection,
+    Role::Accent,
+    Role::Text,
+    Role::TextDim,
+    Role::TextFaint,
+    Role::Grid,
+    Role::LedBg,
+    Role::LedDim,
+    Role::LedLit,
+    Role::Ok,
+    Role::Warn,
+    Role::Control,
+    Role::ControlStroke,
 ];
 
 /// The roles the editor shows by default; [`Palette::derived`] computes the others from them.
-pub const CORE_ROLES: [Role; 8] = [
-    role("body"),
-    role("card"),
-    role("sidebar"),
-    role("accent"),
-    role("text"),
-    role("ok"),
-    role("warn"),
-    role("grid"),
-];
+pub const CORE_ROLES: [Role; 8] = [Role::Body, Role::Card, Role::Sidebar, Role::Accent, Role::Text, Role::Ok, Role::Warn, Role::Grid];
 
 /// Text roles that must stay readable (WCAG AA, 4.5:1) on every [`SURFACE_ROLES`] colour.
 pub const TEXT_ROLES: [&str; 2] = ["text", "textDim"];
@@ -643,8 +681,8 @@ impl Palette {
     }
 
     /// Roles whose [`Palette::worst_contrast`] is below [`MIN_CONTRAST`], with that contrast.
-    pub fn contrast_warnings(&self) -> Vec<(&'static str, f32)> {
-        ROLES.iter().filter_map(|r| self.worst_contrast(r.key).filter(|c| *c < MIN_CONTRAST).map(|c| (r.key, c))).collect()
+    pub fn contrast_warnings(&self) -> Vec<(Role, f32)> {
+        ROLES.iter().filter_map(|r| self.worst_contrast(r.key()).filter(|c| *c < MIN_CONTRAST).map(|c| (*r, c))).collect()
     }
 
     /// Tuned so Dark reproduces the old fixed LCD (#0A1626, rim #1A2C44, lit #9CB8D8, unlit #16263A).

@@ -17,19 +17,37 @@
 //! ```
 //!
 //! A text that is not there:
-//! ```compile_fail
+//! ```compile_fail,E0422
 //! tmop::tr!(tmop::i18n::Lang::En, nav_sumary);
 //! ```
 //! An argument that is missing, one that the text does not have, and a word where a count belongs:
-//! ```compile_fail
+//! ```compile_fail,E0063
 //! tmop::tr!(tmop::i18n::Lang::En, doing_end);
 //! ```
-//! ```compile_fail
+//! ```compile_fail,E0560
 //! tmop::tr!(tmop::i18n::Lang::En, doing_end, app = "Mail", size = "1 GB");
 //! ```
-//! ```compile_fail
+//! ```compile_fail,E0277
 //! tmop::tr!(tmop::i18n::Lang::En, processes, n = "many");
 //! ```
+//!
+//! A text without arguments is a `&'static str`. It can also be named before the language is known, in a `const` table of
+//! columns or buttons: [`label`] has a [`Label`] for each of them, and none for a text with arguments:
+//! ```
+//! use tmop::i18n::{label, Label, Lang};
+//! const BUTTONS: [Label; 2] = [label::cancel, label::delete];
+//! assert_eq!(BUTTONS.map(|b| b.show(Lang::De)), ["Abbrechen", "L\u{f6}schen"]);
+//! ```
+//! ```compile_fail,E0425
+//! const LABEL: tmop::i18n::Label = tmop::i18n::label::doing_end;
+//! ```
+//!
+//! **Data, not texts, outside the pages.** What is outside `src/ui` returns an enum and its values, never a sentence that
+//! is only shown; the page turns it into a text with a `match` that names every case, so a new case does not compile until it
+//! has a text. `disk_cleanup::category_title` is the example. What programs read too (the findings) keeps its English
+//! text where it is, and the page has its own `match` beside it.
+//!
+//! **A page that is not translated yet** and uses texts of the table passes [`NOT_YET`], so that it stays in one language.
 //!
 //! **The language is a value.** [`Lang`] is passed to what writes a text (in a page it is `FrameData::lang`). There is no
 //! current language to ask for and no default one, so a test chooses its own, and what is always English (`--dump`,
@@ -42,9 +60,10 @@ mod texts;
 #[cfg(test)]
 mod tests;
 
-pub use file::{Catalog, Mistake, Problem};
-pub use texts::{text, Id, TABLE};
+pub use file::{fingerprint, Catalog, Mistake, Problem};
+pub use texts::{label, text, Id, TABLE};
 
+use crate::platform::languages::{chinese, Chinese};
 use std::sync::OnceLock;
 
 /// A language the interface can be shown in.
@@ -52,7 +71,17 @@ use std::sync::OnceLock;
 pub enum Lang {
     En,
     De,
+    /// No language: every text between guillemets, in English. The tests of the pages use it to find what is not in the table.
+    /// It is not in [`Lang::ALL`], so no setting leads to it.
+    #[doc(hidden)]
+    Marked,
 }
+
+/// The language of a page, or a part of one, that is not translated yet.
+pub const NOT_YET: Lang = Lang::En;
+
+/// The language of what programs read: never another one, however the pages are shown (rule 226).
+pub const PROGRAMS: Lang = Lang::En;
 
 /// A form of a text that depends on a count. Which ones a language has: [`Lang::forms`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +91,8 @@ pub enum Form {
 }
 
 impl Form {
+    pub const ALL: [Form; 2] = [Form::One, Form::Other];
+
     /// The ending of the text's name in a language file: `processes.one`.
     pub fn suffix(self) -> &'static str {
         match self {
@@ -83,6 +114,7 @@ impl Lang {
         match self {
             Lang::En => "en",
             Lang::De => "de",
+            Lang::Marked => "",
         }
     }
 
@@ -91,6 +123,7 @@ impl Lang {
         match self {
             Lang::En => "English",
             Lang::De => "Deutsch",
+            Lang::Marked => "\u{ab}\u{bb}",
         }
     }
 
@@ -104,35 +137,34 @@ impl Lang {
     }
 
     /// The language for the system's list of languages, the most wanted first ([`crate::platform::languages::preferred`]):
-    /// the first one TMOP has, else English. The region does not matter (`de-AT`, `de_CH.UTF-8`). A list that ends in the
-    /// locale `C` or `POSIX` is English, as for other programs.
+    /// the first one TMOP has ([`id_of_tag`]), else English. A list that ends in the locale `C` or `POSIX` is English, as for
+    /// other programs.
     pub fn of_tags<S: AsRef<str>>(tags: &[S]) -> Lang {
-        let primary = |t: &str| t.split(['-', '_', '.', '@']).next().unwrap_or_default().to_ascii_lowercase();
         if tags.last().is_some_and(|t| matches!(primary(t.as_ref()).as_str(), "c" | "posix")) {
             return Lang::En;
         }
-        tags.iter().find_map(|t| Lang::ALL.into_iter().find(|l| l.id() == primary(t.as_ref()))).unwrap_or(Lang::En)
+        tags.iter().filter_map(|t| id_of_tag(t.as_ref())).find_map(|id| Lang::ALL.into_iter().find(|l| l.id() == id)).unwrap_or(Lang::En)
     }
 
     /// The forms a text with a count has in this language.
     pub fn forms(self) -> &'static [Form] {
         match self {
-            Lang::En | Lang::De => &[Form::One, Form::Other],
+            Lang::En | Lang::De | Lang::Marked => &Form::ALL,
         }
     }
 
     /// The form for the count `n`: one of [`Lang::forms`].
     pub fn form(self, n: u64) -> Form {
         match self {
-            Lang::En | Lang::De if n == 1 => Form::One,
-            Lang::En | Lang::De => Form::Other,
+            Lang::En | Lang::De | Lang::Marked if n == 1 => Form::One,
+            Lang::En | Lang::De | Lang::Marked => Form::Other,
         }
     }
 
     /// The language file; English has none.
     pub fn file(self) -> Option<&'static str> {
         match self {
-            Lang::En => None,
+            Lang::En | Lang::Marked => None,
             Lang::De => Some(include_str!("de.txt")),
         }
     }
@@ -142,10 +174,26 @@ impl Lang {
     fn catalog(self) -> Option<&'static Catalog> {
         static DE: OnceLock<Catalog> = OnceLock::new();
         let cell = match self {
-            Lang::En => return None,
+            Lang::En | Lang::Marked => return None,
             Lang::De => &DE,
         };
         Some(cell.get_or_init(|| Catalog::read(self.file().unwrap_or_default(), TABLE, self.forms())))
+    }
+}
+
+fn primary(tag: &str) -> String {
+    tag.split(['-', '_', '.', '@']).next().unwrap_or_default().to_ascii_lowercase()
+}
+
+/// The value of `appearance.language` for a tag of the system, whether TMOP has the language or not; `None` for one that has no
+/// value. The region does not matter (`de-AT`, `de_CH.UTF-8`), except that Chinese in traditional characters (`zh-TW`,
+/// `zh-Hant-HK`) is not `zh-CN`: to its readers that is another way of writing.
+pub fn id_of_tag(tag: &str) -> Option<&'static str> {
+    match primary(tag).as_str() {
+        "en" => Some("en"),
+        "de" => Some("de"),
+        "zh" => (chinese(tag) == Some(Chinese::Simplified)).then_some("zh-CN"),
+        _ => None,
     }
 }
 
@@ -172,25 +220,67 @@ pub trait Text: Sized {
     /// The count, for a text that depends on one.
     fn count(&self) -> Option<u64>;
 
+    /// What [`tr!`](crate::tr) gives: `&'static str` for a text without arguments, else `String`.
+    type Shown;
+
+    /// The text in `lang`, without the marks.
+    fn show(self, lang: Lang) -> Self::Shown;
+
     /// The text in `lang`, in pieces: what the sentence says itself, and the arguments with their names.
     fn pieces(self, lang: Lang) -> Vec<Piece> {
         let index = Self::ID as usize;
         let template = template(lang, lang.catalog(), &TABLE[index], index, self.count());
-        fill(template, self.args())
-    }
-
-    /// The text in `lang`.
-    fn show(self, lang: Lang) -> String {
-        self.pieces(lang).into_iter().map(|p| p.text).collect()
+        fill(lang, template, self.args())
     }
 }
 
-/// A piece of a text, for a sentence that sets its arguments apart (a name in bold).
+/// A text without arguments, named before the language is known. Made by [`label`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Label(Id);
+
+impl Label {
+    /// The text in `lang`, without the marks. Put together once per language and run.
+    pub fn show(self, lang: Lang) -> &'static str {
+        static SHOWN: [OnceLock<Vec<String>>; 3] = [const { OnceLock::new() }; 3];
+        let all = SHOWN[lang as usize].get_or_init(|| {
+            let one = |(i, e): (usize, &Entry)| if e.args.is_empty() { joined(fill(lang, template(lang, lang.catalog(), e, i, None), Vec::new())) } else { String::new() };
+            TABLE.iter().enumerate().map(one).collect()
+        });
+        &all[self.0 as usize]
+    }
+}
+
+/// A piece of a text, for a sentence that sets a part of itself apart (a name in bold).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
     pub text: String,
     /// The argument this is; `None` for the words around the arguments.
     pub arg: Option<&'static str>,
+    /// Between the asterisks of the text ("Memory is \*almost full\*."). Read from the text itself, never from an argument.
+    pub mark: bool,
+}
+
+impl Piece {
+    /// Words that are not in the table, for a title that is not translated yet.
+    pub fn words(text: impl Into<String>) -> Piece {
+        Piece { text: text.into(), arg: None, mark: false }
+    }
+
+    /// [`Piece::words`], highlighted.
+    pub fn strong(text: impl Into<String>) -> Piece {
+        Piece { mark: true, ..Piece::words(text) }
+    }
+}
+
+/// The pieces as one text.
+pub fn joined(pieces: Vec<Piece>) -> String {
+    pieces.into_iter().map(|p| p.text).collect()
+}
+
+/// The pieces as one text, and its highlighted part (empty without one).
+pub fn with_mark(pieces: Vec<Piece>) -> (String, String) {
+    let part = pieces.iter().filter(|p| p.mark).map(|p| p.text.as_str()).collect();
+    (joined(pieces), part)
 }
 
 /// The words for a text and a count: those of the language file `catalog`, else the English ones.
@@ -202,29 +292,29 @@ fn template<'a>(lang: Lang, catalog: Option<&'a Catalog>, entry: &Entry, index: 
     }
 }
 
-/// `template` with its arguments put in. An argument is never looked at for placeholders of its own.
-fn fill(template: &str, args: Vec<(&'static str, String)>) -> Vec<Piece> {
-    file::split(template)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|part| match part {
-            file::Part::Words(w) => Some(Piece { text: w.to_string(), arg: None }),
-            file::Part::Arg(name) => args.iter().find(|a| a.0 == name).map(|(name, value)| Piece { text: value.clone(), arg: Some(name) }),
-        })
-        .collect()
-}
-
-/// A text that marks a part of itself with asterisks ("Memory is \*almost full\*."): the text without them, and the part
-/// (empty without a mark).
-pub fn marked(text: &str) -> (String, String) {
-    match text.split('*').collect::<Vec<_>>()[..] {
-        [before, part, after] => (format!("{before}{part}{after}"), part.to_string()),
-        _ => (text.to_string(), String::new()),
+/// `template` with its arguments put in. An argument is never looked at for placeholders or marks of its own.
+fn fill(lang: Lang, template: &str, args: Vec<(&'static str, String)>) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::new();
+    let mut mark = false;
+    let guillemet = |text: &'static str| (lang == Lang::Marked).then(|| Piece::words(text));
+    out.extend(guillemet("\u{ab}"));
+    for part in file::split(template).unwrap_or_default() {
+        match part {
+            file::Part::Mark => mark = !mark,
+            file::Part::Words(w) => match out.last_mut() {
+                // A brace is a part of its own in the file, but not a piece.
+                Some(p) if p.arg.is_none() && p.mark == mark => p.text.push_str(w),
+                _ => out.push(Piece { text: w.to_string(), arg: None, mark }),
+            },
+            file::Part::Arg(name) => out.extend(args.iter().find(|a| a.0 == name).map(|(name, value)| Piece { text: value.clone(), arg: Some(name), mark })),
+        }
     }
+    out.extend(guillemet("\u{bb}"));
+    out
 }
 
 /// A text of the interface in a language: `tr!(lang, doing_end, app = name)`. The arguments go by name, in any order. A
-/// count is a `u64`, everything else is text.
+/// count is a `u64`, everything else is text. A `&'static str` for a text without arguments, else a `String`.
 #[macro_export]
 macro_rules! tr {
     ($lang:expr, $key:ident $(, $arg:ident = $value:expr)* $(,)?) => {

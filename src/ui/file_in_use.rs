@@ -2,6 +2,7 @@
 //! [`crate::pro::inuse`]), each with a button to select it on the Processes page and one to end it.
 //! The search runs on a worker thread; nothing is changed by it.
 
+use crate::i18n::Piece;
 use super::pro_pages::mono_input;
 use super::processes::key_once;
 use super::theme::{self, Palette};
@@ -182,7 +183,7 @@ impl App {
         // (index in the list, end the task rather than show it)
         let mut act: Option<(usize, bool)> = None;
         kit::dialog(ctx, "file-in-use", |ui| {
-            kit::dialog_header(ui, pal, Some((Icon::Search, pal.accent)), "Find what's using a file", "Pick a file to see which programs have it open, for when a file cannot be moved, renamed or deleted.");
+            kit::dialog_header(ui, pal, Some((Icon::Search, pal.accent)), &[Piece::words("Find what's using a file")], "Pick a file to see which programs have it open, for when a file cannot be moved, renamed or deleted.");
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;

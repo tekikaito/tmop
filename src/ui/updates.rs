@@ -1,6 +1,7 @@
 //! The update check in the UI: the Settings rows (General), the start-up check and the "new
 //! version" dialog. The network and file work is in [`crate::update`].
 
+use crate::i18n::Piece;
 use super::kit::{self, DialogButton};
 use super::settings_page::{hint, note, toggle_row_hint};
 use super::theme::{self, Palette};
@@ -230,7 +231,7 @@ impl App {
         };
         let answer = kit::dialog(ctx, "update-available", |ui| {
             let body = format!("You have TMOP {}. What's new:", update::current_version());
-            kit::dialog_header(ui, pal, Some((Icon::Refresh, accent)), &format!("TMOP **{}** is available", release.version), &body);
+            kit::dialog_header(ui, pal, Some((Icon::Refresh, accent)), &[Piece::words("TMOP "), Piece::strong(&release.version), Piece::words(" is available")], &body);
             ui.add_space(10.0);
             egui::Frame::new().fill(pal.card).corner_radius(6).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                 egui::ScrollArea::vertical().max_height(240.0).auto_shrink([false, true]).show_029(ui, [false, true], |ui| {

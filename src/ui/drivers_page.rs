@@ -246,7 +246,7 @@ pub fn driver_like_page(
     };
     // A system and a user unit may share a name: rows are told apart by their key.
     let key = |i: usize| list[i].key();
-    if let Some(i) = table::show_with_menu(ui, table_rect, if drivers { "drivers-table" } else { "services-table" }, pal, &cols, &order, state, &key, &cell, icons, menu) {
+    if let Some(i) = table::show_with_menu(ui, table_rect, if drivers { "drivers-table" } else { "services-table" }, pal, fd.lang, &cols, &order, state, &key, &cell, icons, menu) {
         let path = PathBuf::from(&list[i].path);
         if path.exists() {
             kit::reveal_or_report(ui.ctx(), &path);
@@ -531,11 +531,11 @@ mod tests {
         assert_eq!(scoped, OS == Os::Linux);
         if scoped {
             assert_eq!(fields(false)[..2], [Field::Name, Field::Scope]);
-            assert_eq!(columns(false)[1].1.title, "Scope");
+            assert_eq!(columns(false)[1].1.key, "Scope");
         }
         assert!(!fields(true).contains(&Field::Scope) && !fields(false).contains(&Field::Version));
         for drivers in [true, false] {
-            let titles: Vec<&str> = columns(drivers).iter().map(|c| c.1.title).collect();
+            let titles: Vec<&str> = columns(drivers).iter().map(|c| c.1.key).collect();
             assert!(titles.iter().all(|t| !t.is_empty()), "{titles:?}");
             assert_eq!(titles.iter().collect::<std::collections::HashSet<_>>().len(), titles.len(), "{titles:?}");
         }
@@ -546,7 +546,7 @@ mod tests {
     /// Linux services have Scope after the unit name and are otherwise unchanged.
     #[test]
     fn columns_are_unchanged_apart_from_scope() {
-        let shape = |drivers| columns(drivers).iter().map(|(_, c)| (c.title, c.width, c.numeric, c.rigid)).collect::<Vec<_>>();
+        let shape = |drivers| columns(drivers).iter().map(|(_, c)| (c.key, c.width, c.numeric, c.rigid)).collect::<Vec<_>>();
         let (name, display, path) = match OS {
             Os::Linux => ("Unit", "Description", "Program"),
             Os::MacOs => ("Label", "Program", "Program path"),

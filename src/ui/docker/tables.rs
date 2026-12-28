@@ -5,6 +5,7 @@
 //! detail aside and the context menu of its rows) are built from the same [`Act`] lists, see
 //! [`current_acts`]. A chosen [`Intent`] is carried out by [`act`] once the frame is drawn.
 
+use crate::i18n::NOT_YET;
 use super::dialogs::{self, PendingAction};
 use super::wizards::Wizard;
 use super::{now_unix, DockerUi, Snap, Tab};
@@ -72,14 +73,73 @@ pub(super) enum Intent {
     OpenFile(PathBuf),
 }
 
+/// What a button or menu line does. What it says is [`Verb::label`], which nothing else looks at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Verb {
+    Start,
+    Stop,
+    Restart,
+    Pause,
+    Unpause,
+    Remove,
+    Down,
+    RunImage,
+    Run,
+    Pull,
+    ComposeUp,
+    OpenCompose,
+    Export,
+    Import,
+    PruneStopped,
+    PruneDangling,
+    PruneUnused,
+    Prune,
+}
+
+impl Verb {
+    #[cfg(test)]
+    const ALL: [Verb; 18] = [Verb::Start, Verb::Stop, Verb::Restart, Verb::Pause, Verb::Unpause, Verb::Remove, Verb::Down, Verb::RunImage, Verb::Run, Verb::Pull, Verb::ComposeUp, Verb::OpenCompose, Verb::Export, Verb::Import, Verb::PruneStopped, Verb::PruneDangling, Verb::PruneUnused, Verb::Prune];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Verb::Start => "Start",
+            Verb::Stop => "Stop",
+            Verb::Restart => "Restart",
+            Verb::Pause => "Pause",
+            Verb::Unpause => "Unpause",
+            Verb::Remove => "Remove...",
+            Verb::Down => "Down...",
+            Verb::RunImage => "Run image...",
+            Verb::Run => "Run...",
+            Verb::Pull => "Pull image...",
+            Verb::ComposeUp => "Up from compose file...",
+            Verb::OpenCompose => "Open compose file",
+            Verb::Export => "Export...",
+            Verb::Import => "Import...",
+            Verb::PruneStopped => "Prune stopped...",
+            Verb::PruneDangling => "Prune dangling...",
+            Verb::PruneUnused => "Prune unused...",
+            Verb::Prune => "Prune...",
+        }
+    }
+
+    /// Whether it destroys something (shown as a red outline button).
+    pub(super) fn is_danger(self) -> bool {
+        match self {
+            Verb::Remove | Verb::Down | Verb::PruneStopped | Verb::PruneDangling | Verb::PruneUnused | Verb::Prune => true,
+            Verb::Start | Verb::Stop | Verb::Restart | Verb::Pause | Verb::Unpause | Verb::RunImage | Verb::Run | Verb::Pull | Verb::ComposeUp | Verb::OpenCompose | Verb::Export | Verb::Import => false,
+        }
+    }
+}
+
 /// One toolbar button or menu line. `reason` explains why it cannot run; `None` means enabled.
 pub(super) enum Act {
     Sep,
-    Item { label: &'static str, reason: Option<&'static str>, intent: Option<Intent> },
+    Item { verb: Verb, reason: Option<&'static str>, intent: Option<Intent> },
 }
 
-fn item(label: &'static str, reason: Option<&'static str>, intent: Option<Intent>) -> Act {
-    Act::Item { label, reason, intent }
+fn item(verb: Verb, reason: Option<&'static str>, intent: Option<Intent>) -> Act {
+    Act::Item { verb, reason, intent }
 }
 
 /// Draws the table of the current tab (not the engine tab).
@@ -170,11 +230,6 @@ fn read_only_reason(snap: &Snap) -> Option<&'static str> {
     snap.read_only.then_some("This host is read-only")
 }
 
-/// Whether `label` names an action that destroys something (shown as a red outline button).
-pub(super) fn is_danger(label: &str) -> bool {
-    ["Remove", "Down", "Prune"].iter().any(|v| label.starts_with(v))
-}
-
 /// Draws the entries of a context menu. Returns the intent of the clicked entry.
 fn menu_ui(ui: &mut egui::Ui, acts: Vec<Act>) -> Option<Intent> {
     let mut out = None;
@@ -183,8 +238,8 @@ fn menu_ui(ui: &mut egui::Ui, acts: Vec<Act>) -> Option<Intent> {
             Act::Sep => {
                 ui.separator();
             }
-            Act::Item { label, reason, intent } => {
-                if ui.add_enabled_ui(reason.is_none(), |ui| kit::menu_item(ui, label, None, is_danger(label))).inner {
+            Act::Item { verb, reason, intent } => {
+                if ui.add_enabled_ui(reason.is_none(), |ui| kit::menu_item(ui, verb.label(), None, verb.is_danger())).inner {
                     out = intent;
                 }
             }
@@ -255,7 +310,7 @@ fn draw_table<T>(
     let all_sort = state.sort;
     let shown_sort = vis.iter().position(|&c| c == all_sort).unwrap_or(usize::MAX);
     state.sort = shown_sort;
-    let activated = table::show_with_menu(ui, rect, id, pal, &vcols, &order, state, &key_of, &cell_of, icons, Some(&menu));
+    let activated = table::show_with_menu(ui, rect, id, pal, NOT_YET, &vcols, &order, state, &key_of, &cell_of, icons, Some(&menu));
     state.sort = if state.sort == shown_sort { all_sort } else { vis.get(state.sort).copied().unwrap_or(all_sort) };
     if let Some(i) = activated {
         state.selected = Some(key_of(i));
@@ -285,22 +340,22 @@ fn container_acts(snap: &Snap, c: Option<&Container>) -> Vec<Act> {
     let on = |action: ContainerAction| c.map(|c| Intent::Run(PendingAction::Container { id: c.id.clone(), name: c.name.clone(), action }));
     let not_running = (!running && !paused).then_some("Not running");
     vec![
-        item("Start", base.or(running.then_some("Already running")), on(ContainerAction::Start)),
-        item("Stop", base.or(not_running), on(ContainerAction::Stop)),
-        item("Restart", base.or(not_running), on(ContainerAction::Restart)),
+        item(Verb::Start, base.or(running.then_some("Already running")), on(ContainerAction::Start)),
+        item(Verb::Stop, base.or(not_running), on(ContainerAction::Stop)),
+        item(Verb::Restart, base.or(not_running), on(ContainerAction::Restart)),
         if paused {
-            item("Unpause", base, on(ContainerAction::Unpause))
+            item(Verb::Unpause, base, on(ContainerAction::Unpause))
         } else {
-            item("Pause", base.or((!running).then_some("Not running")), on(ContainerAction::Pause))
+            item(Verb::Pause, base.or((!running).then_some("Not running")), on(ContainerAction::Pause))
         },
-        item("Remove...", base, on(ContainerAction::Remove { force: running, volumes: false })),
+        item(Verb::Remove, base, on(ContainerAction::Remove { force: running, volumes: false })),
         Act::Sep,
         item(
-            "Run image...",
+            Verb::RunImage,
             read_only_reason(snap),
             Some(Intent::Wizard(Wizard::RunImage { image: c.map(|c| c.image.clone()).unwrap_or_default() })),
         ),
-        item("Prune stopped...", read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::Containers)))),
+        item(Verb::PruneStopped, read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::Containers)))),
     ]
 }
 
@@ -429,18 +484,18 @@ fn stack_acts(snap: &Snap, s: Option<&Stack>) -> Vec<Act> {
     let running = s.map_or(0, |s| s.running);
     let local = s.and_then(local_compose_file);
     vec![
-        item("Start", base, run(StackAction::Start)),
-        item("Stop", base.or((running == 0).then_some("Nothing is running")), run(StackAction::Stop)),
-        item("Restart", base, run(StackAction::Restart)),
-        item("Down...", base, run(StackAction::Down { volumes: false })),
+        item(Verb::Start, base, run(StackAction::Start)),
+        item(Verb::Stop, base.or((running == 0).then_some("Nothing is running")), run(StackAction::Stop)),
+        item(Verb::Restart, base, run(StackAction::Restart)),
+        item(Verb::Down, base, run(StackAction::Down { volumes: false })),
         Act::Sep,
         item(
-            "Up from compose file...",
+            Verb::ComposeUp,
             read_only_reason(snap),
             Some(Intent::Wizard(Wizard::ComposeUp { stack: s.map(|s| s.name.clone()) })),
         ),
         item(
-            "Open compose file",
+            Verb::OpenCompose,
             if s.is_none() { Some("Select a row first") } else { local.is_none().then_some("No compose file on this machine") },
             local.map(Intent::OpenFile),
         ),
@@ -492,16 +547,16 @@ fn image_acts(snap: &Snap, i: Option<&Image>) -> Vec<Act> {
         i.map(|i| Intent::Run(intent(i.id.clone(), i.display_name())))
     };
     vec![
-        item("Pull image...", read_only_reason(snap), Some(Intent::Wizard(Wizard::PullImage))),
+        item(Verb::Pull, read_only_reason(snap), Some(Intent::Wizard(Wizard::PullImage))),
         item(
-            "Run...",
+            Verb::Run,
             base,
             name.as_ref().map(|n| Intent::Wizard(Wizard::RunImage { image: n.clone() })),
         ),
-        item("Remove...", base, on(|id, name| PendingAction::Image { id, name })),
+        item(Verb::Remove, base, on(|id, name| PendingAction::Image { id, name })),
         Act::Sep,
-        item("Prune dangling...", read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::Images)))),
-        item("Prune unused...", read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::ImagesAll)))),
+        item(Verb::PruneDangling, read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::Images)))),
+        item(Verb::PruneUnused, read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::ImagesAll)))),
     ]
 }
 
@@ -558,14 +613,14 @@ fn volume_acts(snap: &Snap, v: Option<&Volume>) -> Vec<Act> {
     let base = blocked(snap, v.is_some(), busy);
     let name = v.map(|v| v.name.clone());
     vec![
-        item("Remove...", base, name.clone().map(|name| Intent::Run(PendingAction::Volume { name }))),
+        item(Verb::Remove, base, name.clone().map(|name| Intent::Run(PendingAction::Volume { name }))),
         item(
-            "Export...",
+            Verb::Export,
             v.is_none().then_some("Select a row first"),
             name.map(|volume| Intent::Wizard(Wizard::ExportVolume { volume })),
         ),
-        item("Import...", read_only_reason(snap), Some(Intent::Wizard(Wizard::ImportVolume { volume: v.map(|v| v.name.clone()) }))),
-        item("Prune...", read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::Volumes)))),
+        item(Verb::Import, read_only_reason(snap), Some(Intent::Wizard(Wizard::ImportVolume { volume: v.map(|v| v.name.clone()) }))),
+        item(Verb::Prune, read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::Volumes)))),
     ]
 }
 
@@ -617,8 +672,8 @@ fn network_acts(snap: &Snap, n: Option<&Network>) -> Vec<Act> {
     let base = blocked(snap, n.is_some(), busy);
     let builtin = n.is_some_and(|n| n.is_builtin()).then_some("Built-in networks cannot be removed");
     vec![
-        item("Remove...", base.or(builtin), n.map(|n| Intent::Run(PendingAction::Network { id: n.id.clone(), name: n.name.clone() }))),
-        item("Prune...", read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::Networks)))),
+        item(Verb::Remove, base.or(builtin), n.map(|n| Intent::Run(PendingAction::Network { id: n.id.clone(), name: n.name.clone() }))),
+        item(Verb::Prune, read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::Networks)))),
     ]
 }
 
@@ -688,11 +743,9 @@ mod tests {
     /// Destructive actions are the ones drawn as red outlines.
     #[test]
     fn danger_actions() {
-        for label in ["Remove...", "Down...", "Prune stopped..."] {
-            assert!(is_danger(label), "{label}");
-        }
-        for label in ["Start", "Stop", "Run image...", "Pull image...", "Export..."] {
-            assert!(!is_danger(label), "{label}");
+        for verb in Verb::ALL {
+            // The names say it too, in English.
+            assert_eq!(verb.is_danger(), ["Remove", "Down", "Prune"].iter().any(|v| verb.label().starts_with(v)), "{verb:?}");
         }
     }
 
@@ -700,14 +753,14 @@ mod tests {
     #[test]
     fn no_selection_leaves_the_actions_that_need_no_row() {
         let d = DockerUi::default();
-        let enabled: Vec<&str> = current_acts(&d)
+        let enabled: Vec<Verb> = current_acts(&d)
             .iter()
             .filter_map(|a| match a {
-                Act::Item { label, reason: None, .. } => Some(*label),
+                Act::Item { verb, reason: None, .. } => Some(*verb),
                 _ => None,
             })
             .collect();
-        assert_eq!(enabled, vec!["Run image...", "Prune stopped..."]);
+        assert_eq!(enabled, [Verb::RunImage, Verb::PruneStopped]);
     }
 
     /// Lists the indices of `items` as the table shows them for column `col` and direction `desc`.
