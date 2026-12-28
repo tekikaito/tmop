@@ -307,3 +307,20 @@ Rules for the texts:
 | Folder map | Ordnerkarte |  |
 | Recycle Bin | Papierkorb | also for Trash |
 | Windows Disk Cleanup | Datenträgerbereinigung (Windows) |  |
+| Clock (frequency) | Takt | Clock history = Taktverlauf, per-core clock = Takt pro Kern |
+| CPU package power | CPU-Paketleistung |  |
+| Battery / Battery health | Akku / Zustand | macOS calls its settings page „Batterie“ |
+| Plugged in / On battery (as a value) | Netzbetrieb / Akkubetrieb |  |
+| Power source | Stromquelle |  |
+| AC | Netzstrom |  |
+| Charging / Discharging | Wird geladen / Wird entladen | with a figure: „Lädt mit“ / „Entlädt mit“ |
+| Fully charged | Vollständig geladen |  |
+| charge cycles | Zyklen |  |
+| power policy | Energierichtlinie | of the processor |
+| processor state (minimum, maximum) | Prozessorzustand | „Minimaler“ / „Maximaler“ |
+| Sleep after | Standby nach | a setting of the power plan |
+| Low Power Mode (macOS) | Stromsparmodus | TMOP's own mode is the „Energiesparmodus“ |
+| Balanced / Power saver / Performance (Linux profiles) | Ausgeglichen / Energiesparen / Leistung | as GNOME names them |
+| installed (plans) | vorhanden |  |
+| offered | verfügbar |  |
+| Average | Mittelwert |  |

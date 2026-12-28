@@ -547,7 +547,7 @@ fn same_in_both(text: &str) -> bool {
         "CPU", "GPU", "RAM", "Test", "GPU 0", "GPU 1", "DISK 0", "DISK 1", "APP", "Cache", "Normal", "Windows", "System", "Docker", "Recorder", "Apps", "Kexts", "Popout", "POPOUT", "Flight Recorder", "Benchmarks", "Task Manager", "Inter", "Desktop",
     ];
     // Figures: no word of more than three letters that is not a unit.
-    let figure = text.split(|c: char| !c.is_alphabetic()).all(|w| matches!(w, "" | "B" | "KB" | "MB" | "GB" | "GHz" | "MHz" | "s" | "min" | "C" | "F" | "CPU" | "GPU" | "VRAM"));
+    let figure = text.split(|c: char| !c.is_alphabetic()).all(|w| matches!(w, "" | "B" | "KB" | "MB" | "GB" | "GHz" | "MHz" | "s" | "min" | "W" | "C" | "F" | "CPU" | "GPU" | "VRAM"));
     // A program without an icon shows its first letter.
     figure || text.chars().count() == 1 || SAME.contains(&text) || text.contains(".made") || text.contains("Made Up GPU") || text.contains("Other GPU")
 }
@@ -1166,8 +1166,12 @@ fn plain(run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>, snap: 
 }
 
 /// Puts `what` into a loader of a page, unless it is there already and not old, so the page does not read this computer.
-fn load<T: Send + Clone + 'static>(loader: &mut tmop::pro::Loader<T>, what: &Result<T, String>) {
-    if loader.stale(Duration::from_secs(1)) || loader.ok().is_some() != what.is_ok() || loader.error().is_some() != what.is_err() {
+fn load<T: Send + Clone + PartialEq + 'static>(loader: &mut tmop::pro::Loader<T>, what: &Result<T, String>) {
+    let there = match what {
+        Ok(what) => loader.ok() == Some(what),
+        Err(what) => loader.error() == Some(what),
+    };
+    if !there || loader.stale(Duration::from_secs(1)) {
         let what = what.clone();
         loader.start(move || what);
         while loader.is_loading() {
@@ -1215,6 +1219,41 @@ fn the_connections_page(run: &mut Run) {
     finished(wrong, all, &["Verbindungen", "HERGESTELLT", "Abh\u{f6}ren", "DURCHSATZ", "Ungew\u{f6}hnlich:", "Prozess untersuchen \u{2192}", "REMOTEADRESSE", "14 VERB.", "Das Lesen ist fehlgeschlagen: made up"]);
 }
 
+fn the_power_page(run: &mut Run) {
+    use tmop::metrics::cpu_power::{CpuPower, SOURCE_WINDOWS};
+    use tmop::pro::power::{describe, Battery, Note, PolicyRow, PolicyValue, PowerInfo, Setting};
+    let mut snap = full_snapshot();
+    snap.cpu.power = Some(CpuPower { watts: 40.0, packages: vec![(0, 40.0)], source: SOURCE_WINDOWS });
+    let of = |setting, ac, dc| PolicyRow { setting, ac: describe(setting, ac), dc: describe(setting, dc) };
+    let scheme = |name: &str, active| (format!("made-up-{name}"), format!("{name}.made"), active);
+    let laptop = PowerInfo {
+        scheme_name: "Calm.made".into(),
+        scheme_guid: "made-up-Calm".into(),
+        schemes: vec![scheme("Calm", true), scheme("Fast", false)],
+        policy: vec![of(Setting::MinState, 5, 0), of(Setting::MaxState, 100, 80), of(Setting::EnergyPreference, 20, 90), of(Setting::BoostMode, 2, 4), of(Setting::Cooling, 1, 0), of(Setting::SleepAfter, 0, 1800)],
+        ac_online: Some(true),
+        battery: Some(Battery { percent: Some(82), charging: true, rate_mw: Some(41_200), remaining_mwh: Some(40_000), full_mwh: Some(41_200), design_mwh: Some(47_500), cycles: Some(312), ..Default::default() }),
+        note: Note::Windows,
+    };
+    let row = |setting| PolicyRow { setting, ac: PolicyValue::Figure("made up".into()), dc: PolicyValue::Empty };
+    let on_battery = PowerInfo { ac_online: Some(false), battery: Some(Battery { charging: false, rate_mw: Some(-9_200), seconds_left: Some(5400), cycles: Some(1), ..laptop.battery.clone().unwrap() }), schemes: vec![scheme("Calm", true)], note: Note::Daemon, ..laptop.clone() };
+    let linux = PowerInfo { policy: [Setting::ScalingDriver, Setting::Governor, Setting::MinFrequency, Setting::MaxFrequency, Setting::EnergyPreference, Setting::Boost].map(row).to_vec(), note: Note::NoProfiles, ..Default::default() };
+    let mac = PowerInfo { policy: [Setting::SleepAfter, Setting::DisplaySleepAfter, Setting::DiskSleepAfter, Setting::LowPowerMode, Setting::PowerNap, Setting::WakeForNetwork].map(row).to_vec(), note: Note::Pmset, ac_online: Some(false), battery: Some(Battery { percent: Some(100), ..Default::default() }), ..Default::default() };
+    let own = |t: &str| [".made", "made up"].iter().any(|n| t.contains(n)) || matches!(t, "Governor" | "Power Nap");
+    let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
+    for (name, data) in [("laptop", Ok(laptop)), ("on battery", Ok(on_battery)), ("Linux", Ok(linux)), ("macOS", Ok(mac)), ("nothing", Ok(PowerInfo { note: Note::PlatformProfile, ..Default::default() })), ("failed", Err("made up".to_string()))] {
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+            load(&mut run.app.pro.power, &data);
+            plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.power_page(ui, fd))
+        };
+        let what = format!("power, {name}");
+        let mut look = Look { what: &what, own: &own, table: false, wrong: &mut wrong, all: &mut all };
+        look.at_rest(run, &PAGE_SIZES, &mut frame);
+        look.with_the_pointer(run, (1366.0, 1000.0), 1, &mut frame);
+    }
+    finished(wrong, all, &["Energie & Takt", "Netzbetrieb", "Akkubetrieb", "Nie", "TAKTVERLAUF \u{b7} 3 S", "Mittelwert", "41.2 von 47.5 Wh (neu) \u{b7} 312 Zyklen", "AKTIV", "Das Lesen ist fehlgeschlagen: made up"]);
+}
+
 #[test]
 fn the_pages_speak_german() {
     let _home = private_env();
@@ -1236,4 +1275,5 @@ fn the_pages_speak_german() {
     the_process_dialogs(&mut run);
     the_performance_page(&mut run);
     the_connections_page(&mut run);
+    the_power_page(&mut run);
 }

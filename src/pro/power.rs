@@ -28,12 +28,136 @@ pub use linux::read;
 #[cfg(target_os = "macos")]
 pub use macos::read;
 
+/// Defines an enum whose variants each have an English name; the page has the words of the other languages (#398).
+macro_rules! named {
+    ($(#[$doc:meta])* $name:ident { $($variant:ident = $text:expr),* $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name { $($variant),* }
+
+        impl $name {
+            #[cfg(test)]
+            pub const ALL: &[Self] = &[$(Self::$variant),*];
+
+            pub const fn name(self) -> &'static str {
+                match self { $(Self::$variant => $text),* }
+            }
+        }
+    };
+}
+
+named! {
+    /// A setting of the policy table.
+    Setting {
+        MinState = "Minimum processor state",
+        MaxState = "Maximum processor state",
+        EnergyPreference = "Energy performance preference",
+        BoostMode = "Performance boost mode",
+        Cooling = "System cooling policy",
+        SleepAfter = "Sleep after",
+        ScalingDriver = "Scaling driver",
+        Governor = "Governor",
+        MinFrequency = "Minimum frequency",
+        MaxFrequency = "Maximum frequency",
+        Boost = "Performance boost",
+        DisplaySleepAfter = "Display sleep after",
+        DiskSleepAfter = "Disk sleep after",
+        LowPowerMode = "Low Power Mode",
+        PowerNap = "Power Nap",
+        WakeForNetwork = "Wake for network access",
+    }
+}
+
+named! {
+    /// A value of the policy table that is a word.
+    PolicyWord {
+        Disabled = "Disabled",
+        Enabled = "Enabled",
+        Aggressive = "Aggressive",
+        EfficientEnabled = "Efficient enabled",
+        EfficientAggressive = "Efficient aggressive",
+        AggressiveAtGuaranteed = "Aggressive at guaranteed",
+        EfficientAggressiveAtGuaranteed = "Efficient aggressive at guaranteed",
+        Unknown = "Unknown",
+        Passive = "Passive",
+        Active = "Active",
+        Never = "Never",
+        On = "On",
+        Off = "Off",
+    }
+}
+
+/// A value of the policy table.
 #[derive(Clone, Debug, Default, PartialEq)]
+pub enum PolicyValue {
+    /// The OS has no such value (no AC/DC split on Linux).
+    #[default]
+    Empty,
+    /// The OS has it and did not give it.
+    Missing,
+    /// A figure, or a name as the system gives it.
+    Figure(String),
+    Word(PolicyWord),
+    /// The energy performance preference in percent, 0 for performance.
+    Preference(u32),
+}
+
+impl PolicyValue {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::Empty
+    }
+
+    /// In English.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Empty => String::new(),
+            Self::Missing => crate::metrics::reading::NONE_TEXT.into(),
+            Self::Figure(text) => text.clone(),
+            Self::Word(word) => word.name().into(),
+            Self::Preference(v) => format!("{v}% {}", if *v <= 25 { "(performance)" } else if *v >= 75 { "(efficiency)" } else { "(balanced)" }),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct PolicyRow {
-    pub name: &'static str,
-    pub ac: String,
+    pub setting: Setting,
+    pub ac: PolicyValue,
     /// Empty when the OS has one value for both sources (Linux).
-    pub dc: String,
+    pub dc: PolicyValue,
+}
+
+/// Where the reading comes from and where to change it (the page's footer).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Note {
+    #[default]
+    None,
+    Windows,
+    /// Linux: power-profiles-daemon.
+    Daemon,
+    /// Linux: the ACPI platform profile.
+    PlatformProfile,
+    /// Linux: neither.
+    NoProfiles,
+    /// macOS.
+    Pmset,
+}
+
+impl Note {
+    #[cfg(test)]
+    pub const ALL: [Self; 6] = [Self::None, Self::Windows, Self::Daemon, Self::PlatformProfile, Self::NoProfiles, Self::Pmset];
+
+    /// In English.
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Windows => "The active plan is read from powercfg; switch plans in Windows settings.",
+            Self::Daemon => "Profiles from power-profiles-daemon; switch them in the desktop's power settings or with powerprofilesctl.",
+            Self::PlatformProfile => "Profiles from the ACPI platform profile; switch them in the desktop's power settings or with powerprofilesctl.",
+            Self::NoProfiles => "Read from sysfs. No power profiles are offered (power-profiles-daemon is not running).",
+            Self::Pmset => "Read from pmset; change these in System Settings \u{2192} Battery (or Energy).",
+        }
+    }
 }
 
 /// One battery, or several summed as the system does. Every figure is a reading that can be
@@ -111,11 +235,11 @@ pub struct PowerInfo {
     pub ac_online: Option<bool>,
     pub battery: Option<Battery>,
     /// Where this was read and where to change it (the page's footer).
-    pub note: String,
+    pub note: Note,
 }
 
 /// The page footer before the first read: the Windows source (elsewhere the back end's note).
-pub const DEFAULT_NOTE: &str = if cfg!(windows) { "The active plan is read from powercfg; switch plans in Windows settings." } else { "" };
+pub const DEFAULT_NOTE: Note = if cfg!(windows) { Note::Windows } else { Note::None };
 
 /// What the OS calls a power scheme, singular and plural: "Power plan" on Windows,
 /// "Power profile" on Linux, "Energy mode" on macOS.
@@ -129,32 +253,26 @@ pub const fn scheme_words() -> (&'static str, &'static str) {
     }
 }
 
-/// Human text for a processor policy value.
-pub fn describe(setting: &str, v: u32) -> String {
+/// What a processor policy value means.
+pub fn describe(setting: Setting, v: u32) -> PolicyValue {
+    use PolicyWord::*;
     match setting {
-        "boost" => match v {
-            0 => "Disabled",
-            1 => "Enabled",
-            2 => "Aggressive",
-            3 => "Efficient enabled",
-            4 => "Efficient aggressive",
-            5 => "Aggressive at guaranteed",
-            6 => "Efficient aggressive at guaranteed",
-            _ => "Unknown",
-        }
-        .to_string(),
-        "cooling" => if v == 0 { "Passive" } else { "Active" }.to_string(),
-        "epp" => format!("{v}% {}", if v <= 25 { "(performance)" } else if v >= 75 { "(efficiency)" } else { "(balanced)" }),
-        "sleep" => {
-            if v == 0 {
-                "Never".into()
-            } else if v.is_multiple_of(3600) {
-                format!("{} h", v / 3600)
-            } else {
-                format!("{} min", v / 60)
-            }
-        }
-        _ => format!("{v}%"),
+        Setting::BoostMode => PolicyValue::Word(match v {
+            0 => Disabled,
+            1 => Enabled,
+            2 => Aggressive,
+            3 => EfficientEnabled,
+            4 => EfficientAggressive,
+            5 => AggressiveAtGuaranteed,
+            6 => EfficientAggressiveAtGuaranteed,
+            _ => Unknown,
+        }),
+        Setting::Cooling => PolicyValue::Word(if v == 0 { Passive } else { Active }),
+        Setting::EnergyPreference => PolicyValue::Preference(v),
+        Setting::SleepAfter | Setting::DisplaySleepAfter | Setting::DiskSleepAfter if v == 0 => PolicyValue::Word(Never),
+        Setting::SleepAfter | Setting::DisplaySleepAfter | Setting::DiskSleepAfter if v.is_multiple_of(3600) => PolicyValue::Figure(format!("{} h", v / 3600)),
+        Setting::SleepAfter | Setting::DisplaySleepAfter | Setting::DiskSleepAfter => PolicyValue::Figure(format!("{} min", v / 60)),
+        _ => PolicyValue::Figure(format!("{v}%")),
     }
 }
 
@@ -251,13 +369,13 @@ pub fn read() -> Result<PowerInfo, String> {
 
     const SUB_PROCESSOR: GUID = GUID::from_u128(0x54533251_82be_4824_96c1_47b60b740d00);
     const SUB_SLEEP: GUID = GUID::from_u128(0x238c9fa8_0aad_41ed_83f4_97be242c8f20);
-    let settings: [(&'static str, &'static str, GUID, GUID); 6] = [
-        ("Minimum processor state", "pct", SUB_PROCESSOR, GUID::from_u128(0x893dee8e_2bef_41e0_89c6_b55d0929964c)),
-        ("Maximum processor state", "pct", SUB_PROCESSOR, GUID::from_u128(0xbc5038f7_23e0_4960_96da_33abaf5935ec)),
-        ("Energy performance preference", "epp", SUB_PROCESSOR, GUID::from_u128(0x36687f9e_e3a5_4dbf_b1dc_15eb381c6863)),
-        ("Performance boost mode", "boost", SUB_PROCESSOR, GUID::from_u128(0xbe337238_0d82_4146_a960_4f3749d470c7)),
-        ("System cooling policy", "cooling", SUB_PROCESSOR, GUID::from_u128(0x94d3a615_a899_4ac5_ae2b_e4d8f634367f)),
-        ("Sleep after", "sleep", SUB_SLEEP, GUID::from_u128(0x29f6c1db_86da_48c5_9fdb_f2b67b1f44da)),
+    let settings: [(Setting, GUID, GUID); 6] = [
+        (Setting::MinState, SUB_PROCESSOR, GUID::from_u128(0x893dee8e_2bef_41e0_89c6_b55d0929964c)),
+        (Setting::MaxState, SUB_PROCESSOR, GUID::from_u128(0xbc5038f7_23e0_4960_96da_33abaf5935ec)),
+        (Setting::EnergyPreference, SUB_PROCESSOR, GUID::from_u128(0x36687f9e_e3a5_4dbf_b1dc_15eb381c6863)),
+        (Setting::BoostMode, SUB_PROCESSOR, GUID::from_u128(0xbe337238_0d82_4146_a960_4f3749d470c7)),
+        (Setting::Cooling, SUB_PROCESSOR, GUID::from_u128(0x94d3a615_a899_4ac5_ae2b_e4d8f634367f)),
+        (Setting::SleepAfter, SUB_SLEEP, GUID::from_u128(0x29f6c1db_86da_48c5_9fdb_f2b67b1f44da)),
     ];
 
     fn guid_text(g: &GUID) -> String {
@@ -281,12 +399,12 @@ pub fn read() -> Result<PowerInfo, String> {
         }
     }
 
-    let mut info = PowerInfo { note: DEFAULT_NOTE.into(), ..Default::default() };
+    let mut info = PowerInfo { note: DEFAULT_NOTE, ..Default::default() };
     let active = active_scheme();
     if let Some(g) = active {
         info.scheme_guid = guid_text(&g);
         info.scheme_name = friendly(&g);
-        for (name, kind, sub, setting) in settings.iter() {
+        for (what, sub, setting) in settings.iter() {
             let mut ac = 0u32;
             let mut dc = 0u32;
             // SAFETY: plain reads into u32 outputs.
@@ -294,9 +412,9 @@ pub fn read() -> Result<PowerInfo, String> {
             let ok_dc = unsafe { PowerReadDCValueIndex(None, Some(&g), Some(sub), Some(setting), &mut dc) } == 0;
             if ok_ac || ok_dc {
                 info.policy.push(PolicyRow {
-                    name,
-                    ac: if ok_ac { describe(kind, ac) } else { crate::metrics::reading::NONE_TEXT.into() },
-                    dc: if ok_dc { describe(kind, dc) } else { crate::metrics::reading::NONE_TEXT.into() },
+                    setting: *what,
+                    ac: if ok_ac { describe(*what, ac) } else { PolicyValue::Missing },
+                    dc: if ok_dc { describe(*what, dc) } else { PolicyValue::Missing },
                 });
             }
         }
@@ -456,11 +574,11 @@ mod tests {
 
     #[test]
     fn descriptions() {
-        assert_eq!(describe("pct", 100), "100%");
-        assert_eq!(describe("boost", 2), "Aggressive");
-        assert_eq!(describe("sleep", 0), "Never");
-        assert_eq!(describe("sleep", 1800), "30 min");
-        assert!(describe("epp", 0).contains("performance"));
+        assert_eq!(describe(Setting::MaxState, 100).text(), "100%");
+        assert_eq!(describe(Setting::BoostMode, 2).text(), "Aggressive");
+        assert_eq!(describe(Setting::SleepAfter, 0).text(), "Never");
+        assert_eq!(describe(Setting::SleepAfter, 1800).text(), "30 min");
+        assert!(describe(Setting::EnergyPreference, 0).text().contains("performance"));
     }
 
     #[test]

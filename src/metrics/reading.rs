@@ -273,6 +273,11 @@ impl<T: Value> Reading<T> {
         }
     }
 
+    /// How the field's values come about, for a label in another language.
+    pub fn kind(self) -> Kind {
+        self.kind
+    }
+
     /// The label of this field: `base`, followed by [`ESTIMATE_MARK`] for an estimate ("Power
     /// (est.)"). By the field's kind, so it does not change with the value (no layout jump).
     pub fn label(self, base: &str) -> String {
@@ -700,7 +705,7 @@ mod wording {
         ("src/i18n/texts.rs", "\"Unknown\"", 1, "the words of the same TCP state code"),
         ("src/pro/inventory.rs", "\"Unknown\"", 1, "the firmware type Windows reports as unknown"),
         ("src/pro/power.rs", "\"Unknown\"", 1, "a boost policy value without a name"),
-        ("src/ui/power_page.rs", "not reported", 2, "the one sentence of a card whose figures this system never gives"),
+        ("src/i18n/texts.rs", "not reported", 2, "the one sentence of a card whose figures this system never gives"),
     ];
 
     fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {

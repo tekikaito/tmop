@@ -1,7 +1,7 @@
 //! Pure parsers behind the Linux (sysfs, power-profiles-daemon) and macOS (`pmset`, `ioreg`)
 //! power readers and the Windows battery health (tested on every host).
 
-use super::{describe, Battery, PolicyRow};
+use super::{describe, Battery, PolicyRow, PolicyValue, PolicyWord, Setting};
 use crate::pro::sysfmt::Plist;
 
 /// A sysfs directory: attribute file name to its trimmed content.
@@ -167,9 +167,9 @@ pub fn khz_text(khz: &str) -> Option<String> {
 /// governors of all policies are listed when they differ. No AC/DC split on Linux: `dc` is empty.
 pub fn cpufreq_policy(policies: &[Attr], global: Attr) -> Vec<PolicyRow> {
     let mut rows = Vec::new();
-    let mut row = |name: &'static str, v: String| {
+    let mut row = |setting: Setting, v: String| {
         if !v.is_empty() {
-            rows.push(PolicyRow { name, ac: v, dc: String::new() });
+            rows.push(PolicyRow { setting, ac: PolicyValue::Figure(v), dc: PolicyValue::Empty });
         }
     };
     let all = |k: &str| {
@@ -184,13 +184,15 @@ pub fn cpufreq_policy(policies: &[Attr], global: Attr) -> Vec<PolicyRow> {
         vals.join(", ")
     };
     let first = |k: &str| policies.iter().find_map(|p| p(k)).unwrap_or_default();
-    row("Scaling driver", all("scaling_driver"));
-    row("Governor", all("scaling_governor"));
-    row("Minimum frequency", khz_text(&first("scaling_min_freq")).unwrap_or_default());
-    row("Maximum frequency", khz_text(&first("scaling_max_freq")).unwrap_or_default());
-    row("Energy performance preference", all("energy_performance_preference"));
+    row(Setting::ScalingDriver, all("scaling_driver"));
+    row(Setting::Governor, all("scaling_governor"));
+    row(Setting::MinFrequency, khz_text(&first("scaling_min_freq")).unwrap_or_default());
+    row(Setting::MaxFrequency, khz_text(&first("scaling_max_freq")).unwrap_or_default());
+    row(Setting::EnergyPreference, all("energy_performance_preference"));
     let boost = global("boost").map(|b| b == "1").or_else(|| global("../intel_pstate/no_turbo").map(|n| n == "0"));
-    row("Performance boost", boost.map(|b| if b { "Enabled" } else { "Disabled" }.to_string()).unwrap_or_default());
+    if let Some(on) = boost {
+        rows.push(PolicyRow { setting: Setting::Boost, ac: PolicyValue::Word(if on { PolicyWord::Enabled } else { PolicyWord::Disabled }), dc: PolicyValue::Empty });
+    }
     rows
 }
 
@@ -380,32 +382,32 @@ pub fn parse_pmset_custom(text: &str) -> Vec<(String, Vec<(String, String)>)> {
 
 /// The `pmset` settings shown as policy rows, AC and battery side by side.
 pub fn pmset_policy(custom: &[(String, Vec<(String, String)>)]) -> Vec<PolicyRow> {
-    const ROWS: [(&str, &str, &str); 6] = [
-        ("Sleep after", "sleep", "min"),
-        ("Display sleep after", "displaysleep", "min"),
-        ("Disk sleep after", "disksleep", "min"),
-        ("Low Power Mode", "lowpowermode", "flag"),
-        ("Power Nap", "powernap", "flag"),
-        ("Wake for network access", "womp", "flag"),
+    const ROWS: [(Setting, &str, &str); 6] = [
+        (Setting::SleepAfter, "sleep", "min"),
+        (Setting::DisplaySleepAfter, "displaysleep", "min"),
+        (Setting::DiskSleepAfter, "disksleep", "min"),
+        (Setting::LowPowerMode, "lowpowermode", "flag"),
+        (Setting::PowerNap, "powernap", "flag"),
+        (Setting::WakeForNetwork, "womp", "flag"),
     ];
-    let value = |src: &str, key: &str, kind: &str| -> String {
-        let Some(v) = custom.iter().find(|c| c.0.starts_with(src)).and_then(|c| c.1.iter().find(|(k, _)| k == key)).map(|(_, v)| v.as_str()) else { return String::new() };
-        match (kind, v.parse::<u32>()) {
-            ("min", Ok(m)) => describe("sleep", m * 60),
-            ("flag", Ok(f)) => if f == 0 { "Off" } else { "On" }.into(),
-            _ => v.to_string(),
-        }
+    let value = |src: &str, key: &str, kind: &str| -> Option<PolicyValue> {
+        let v = custom.iter().find(|c| c.0.starts_with(src)).and_then(|c| c.1.iter().find(|(k, _)| k == key)).map(|(_, v)| v.as_str())?;
+        Some(match (kind, v.parse::<u32>()) {
+            ("min", Ok(m)) => describe(Setting::SleepAfter, m * 60),
+            ("flag", Ok(f)) => PolicyValue::Word(if f == 0 { PolicyWord::Off } else { PolicyWord::On }),
+            _ => PolicyValue::Figure(v.to_string()),
+        })
     };
     let has_battery = custom.iter().any(|c| c.0.starts_with("Battery"));
     ROWS.iter()
-        .filter_map(|(name, key, kind)| {
+        .filter_map(|(setting, key, kind)| {
             let ac = value("AC", key, kind);
             let dc = value("Battery", key, kind);
-            if ac.is_empty() && dc.is_empty() {
+            if ac.is_none() && dc.is_none() {
                 return None;
             }
-            let dash = |s: String| if s.is_empty() { crate::metrics::reading::NONE_TEXT.to_string() } else { s };
-            Some(PolicyRow { name, ac: dash(ac), dc: if has_battery { dash(dc) } else { String::new() } })
+            let dash = |v: Option<PolicyValue>| v.unwrap_or(PolicyValue::Missing);
+            Some(PolicyRow { setting: *setting, ac: dash(ac), dc: if has_battery { dash(dc) } else { PolicyValue::Empty } })
         })
         .collect()
 }
@@ -656,14 +658,14 @@ mod tests {
         let p1 = sysfs(&[("scaling_driver", "amd-pstate-epp"), ("scaling_governor", "performance"), ("energy_performance_preference", "balance_performance")]);
         let global = sysfs(&[("boost", "1")]);
         let rows = cpufreq_policy(&[&p0, &p1], &global);
-        let get = |n: &str| rows.iter().find(|r| r.name == n).map(|r| r.ac.clone()).unwrap_or_default();
+        let get = |n: &str| rows.iter().find(|r| r.setting.name() == n).map(|r| r.ac.text()).unwrap_or_default();
         assert_eq!(get("Governor"), "powersave, performance");
         assert_eq!(get("Scaling driver"), "amd-pstate-epp");
         assert_eq!(get("Maximum frequency"), "5.08 GHz");
         assert_eq!(get("Performance boost"), "Enabled");
         assert!(rows.iter().all(|r| r.dc.is_empty()));
         let intel = cpufreq_policy(&[], &sysfs(&[("../intel_pstate/no_turbo", "1")]));
-        assert_eq!((intel.len(), intel[0].ac.as_str()), (1, "Disabled"));
+        assert_eq!((intel.len(), intel[0].ac.text()), (1, "Disabled".into()));
     }
 
     #[test]
@@ -682,13 +684,13 @@ mod tests {
         let parsed = parse_pmset_custom(custom);
         assert_eq!(parsed.len(), 2);
         let rows = pmset_policy(&parsed);
-        let get = |n: &str| rows.iter().find(|r| r.name == n).map(|r| (r.ac.clone(), r.dc.clone())).unwrap();
+        let get = |n: &str| rows.iter().find(|r| r.setting.name() == n).map(|r| (r.ac.text(), r.dc.text())).unwrap();
         assert_eq!(get("Sleep after"), ("Never".into(), "1 min".into()));
         assert_eq!(get("Display sleep after"), ("10 min".into(), "2 min".into()));
         assert_eq!(get("Low Power Mode"), ("Off".into(), "On".into()));
         assert_eq!(get("Wake for network access"), ("On".into(), "\u{2014}".into()));
         let desktop = pmset_policy(&parse_pmset_custom("AC Power:\n sleep 0\n"));
-        assert_eq!((desktop[0].ac.as_str(), desktop[0].dc.as_str()), ("Never", ""));
+        assert_eq!((desktop[0].ac.text(), desktop[0].dc.text()), ("Never".into(), String::new()));
         assert_eq!(pmset_low_power("System-wide power settings:\nCurrently in use:\n standby 1\n lowpowermode 1\n"), Some(true));
         assert_eq!(pmset_low_power(" powermode 0\n"), Some(false));
         assert_eq!(pmset_low_power(""), None);
@@ -771,6 +773,6 @@ mod tests {
             assert_eq!(pmset_low_power(&l), Some(true));
         }
         let rows = pmset_policy(&parse_pmset_custom(custom));
-        assert_eq!(rows.iter().map(|r| r.name).collect::<Vec<_>>(), ["Sleep after", "Display sleep after"]);
+        assert_eq!(rows.iter().map(|r| r.setting.name()).collect::<Vec<_>>(), ["Sleep after", "Display sleep after"]);
     }
 }
