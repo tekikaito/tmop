@@ -295,7 +295,7 @@ impl App {
         let rect = Rect::from_min_size(pos2(x, y), vec2(w, 40.0 + body_h + 18.0));
         let c = kit::section_card(&p, rect, &pal, tr!(lang, gpu_activity), "");
         let hide = tr!(lang, doing_hide);
-        let hide_w = (widgets::text_width(&p, hide, theme::semibold(13.0)) + 28.0).max(68.0);
+        let hide_w = hide_width(&p, lang);
         let close = Rect::from_min_size(pos2(rect.right() - 22.0 - hide_w, rect.top() + 10.0), vec2(hide_w, 26.0));
         if kit::row_ui(ui, close, |ui| Button::ghost(hide).size(ButtonSize::Compact).show(ui, &pal).clicked()) {
             self.perf.gpu_activity = false;
@@ -368,9 +368,30 @@ impl App {
     }
 }
 
+/// How wide the button is that hides the activity.
+fn hide_width(p: &egui::Painter, lang: Lang) -> f32 {
+    (widgets::text_width(p, tr!(lang, doing_hide), theme::semibold(13.0)) + 28.0).max(68.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hide button holds its text in every language; the English one is as wide as it was.
+    #[test]
+    fn the_hide_button_holds_its_text() {
+        let ctx = egui::Context::default();
+        theme::DARK.apply(&ctx);
+        theme::install_fonts(&ctx, None);
+        ctx.run_ui(egui::RawInput::default(), |root| {
+            let p = root.painter();
+            assert_eq!(hide_width(p, Lang::En), 68.0);
+            for lang in [Lang::En, Lang::De, Lang::Marked] {
+                let text = widgets::text_width(p, tr!(lang, doing_hide), theme::semibold(13.0));
+                assert!(hide_width(p, lang) >= text + 28.0, "{lang:?}: {text}");
+            }
+        }).drop_without_applying_deltas();
+    }
 
     /// A process the list does not know is "Process N"; a known one keeps its name.
     #[test]
