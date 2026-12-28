@@ -2366,6 +2366,25 @@ mod tests {
         assert_eq!(seen.len(), 7, "every bottleneck at both levels, and none: {seen:?}");
     }
 
+    /// Rule 228: a label of a card is set closer before anything of it is cut, and never leaves its room.
+    #[test]
+    fn a_long_label_stays_in_its_room() {
+        let ctx = egui::Context::default();
+        crate::ui::theme::install_fonts(&ctx, None);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let (p, text) = (ui.painter(), "ARBEITSSPEICHER");
+            let full = widgets::tracked_width(p, text, theme::ui(11.0), LABEL_TRACKING);
+            let plain = widgets::text_width(p, text, theme::ui(11.0));
+            assert!(plain + 10.0 < full, "{plain} {full}");
+            for width in [full + 20.0, (full + plain) / 2.0, plain + 1.0, plain / 2.0] {
+                let drawn = label_fit(p, Pos2::ZERO, text, Color32::WHITE, width).width();
+                assert!(drawn <= width + 1.0, "{drawn} in {width}");
+                assert!(width < plain || drawn >= plain - 2.0, "not cut: {drawn} in {width}");
+            }
+        })
+        .drop_without_applying_deltas();
+    }
+
     /// Rule 223: in German the figure is not where it is in English, and it still carries the colour; the lower bound, the
     /// buttons and the tiles are German too.
     #[test]
