@@ -13,6 +13,11 @@
 - **Headless UI and graph tests.** They build an `egui::Context` without a window, run a frame and
   check what was drawn or what state changed (for example in `src/ui/kit.rs`, `src/ui/hardware.rs`,
   `src/ui/drivers_page.rs`, `src/ui/diskspace_page.rs`). Nothing is shown on screen.
+  **No test can open anything on the desktop.** What TMOP shows outside its window (a folder, a file, a web page, a file dialog,
+  a notification, a message box, a permission prompt, another program) goes through `platform::outside::through`. Only `main`
+  opens that gate; everywhere else a request is written down, nothing happens, and a test can read the requests with
+  `outside::take`. A test in `src/platform/outside.rs` counts the calls that could open something in each file, so a new one
+  fails it until it is behind the gate and counted. Programs without a window (curl, ssh, wsl, docker compose) are in the same list.
 - **The measurement of a model** for the assistant is no test: a person runs it by hand against a local model. Its
   counting and its cases are tested in `tests/assistant_eval.rs`; see
   [Measuring a model for the assistant](#measuring-a-model-for-the-assistant). What three local models

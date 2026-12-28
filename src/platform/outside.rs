@@ -1,0 +1,168 @@
+//! The one way out of TMOP's own window: everything that shows something elsewhere on the desktop (a folder, a web page, a
+//! file dialog, a notification, a permission prompt, another program's window) goes through [`through`].
+//!
+//! Only the program itself opens the way, in `main` with [`allow`]. Until then a request is written down and nothing happens.
+//! So no test, whatever it clicks, can open a window on the desktop it runs on, and a test can ask what would have opened
+//! ([`take`]). A test that forgets about it is as safe as one that does not.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+/// What TMOP wants to show outside its window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// A folder, or a file selected in its folder, in the file manager.
+    Reveal(PathBuf),
+    /// A file in its default application.
+    Open(PathBuf),
+    /// The system's Properties dialog of a file.
+    Properties(String),
+    /// A web page in the browser.
+    Browse(String),
+    /// A dialog to choose a file or a folder.
+    FileDialog,
+    /// A desktop notification with this title.
+    Notify(String),
+    /// A message box of the system.
+    Message,
+    /// A program, as a command line.
+    Run(String),
+    /// A program with more rights, after a prompt of the system.
+    Elevate(String),
+}
+
+static ALLOWED: AtomicBool = AtomicBool::new(false);
+static REFUSED: Mutex<Vec<Request>> = Mutex::new(Vec::new());
+
+/// Lets requests through from now on. Called by `main` and by nothing else.
+pub fn allow() {
+    ALLOWED.store(true, Ordering::Relaxed);
+}
+
+/// Does `act` in the program. Elsewhere it writes `request` down and answers `instead`.
+pub fn through<T>(request: Request, instead: T, act: impl FnOnce() -> T) -> T {
+    if ALLOWED.load(Ordering::Relaxed) {
+        return act();
+    }
+    REFUSED.lock().unwrap_or_else(|e| e.into_inner()).push(request);
+    instead
+}
+
+/// Opens `url` in the browser.
+pub fn browse(ctx: &eframe::egui::Context, url: &str) {
+    through(Request::Browse(url.into()), (), || ctx.open_url(eframe::egui::OpenUrl::new_tab(url)));
+}
+
+/// The requests written down since the last call.
+pub fn take() -> Vec<Request> {
+    std::mem::take(&mut *REFUSED.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    /// The ways to show something outside, or to start a program.
+    const WAYS: [&str; 17] = [
+        "Command::new(", "ShellExecuteW(", "ShellExecuteExW(", "CreateProcessW(", "MessageBoxW(", "rfd::", "FileOpenDialog", "OpenUrl", "open_url(", "hyperlink", "Hyperlink", "ToastNotifier", "CommandBuilder", "posix_spawn", "execv", "WinExec", "ShellExecuteA(",
+    ];
+
+    /// Each file with such a way: how many, and why it is right. "gate": it is behind [`through`]. "hidden": it starts a program
+    /// without a window to read or to do something, and no page shows it. A new one belongs behind the gate.
+    const KNOWN: &[(&str, usize, &str)] = &[
+        ("src/assistant/keystore/linux.rs", 1, "hidden: secret-tool"),
+        ("src/assistant/net/curl.rs", 1, "hidden: curl"),
+        ("src/docker/client.rs", 1, "hidden: ssh"),
+        ("src/docker/stack.rs", 2, "hidden: docker compose"),
+        ("src/engine/winreg.rs", 2, "gate: the permission prompt; hidden: the engine's relay"),
+        ("src/engine/wsl.rs", 2, "hidden: wsl"),
+        ("src/launch.rs", 2, "gate: Run new task"),
+        ("src/platform/linux.rs", 2, "gate: the file manager"),
+        ("src/platform/macos.rs", 2, "gate: the file manager"),
+        ("src/platform/mod.rs", 1, "hidden: programs whose output is read"),
+        ("src/platform/windows.rs", 4, "gate: Explorer, notifications and the name they need in the registry"),
+        ("src/pro/volcache.rs", 1, "hidden: the helper of the clean-up"),
+        ("src/pro/winutil.rs", 1, "hidden: a junction for a test"),
+        ("src/process/linux.rs", 1, "gate: pkexec"),
+        ("src/process/win.rs", 5, "gate: Explorer and Properties; hidden: ping for tests"),
+        ("src/snapshot.rs", 1, "hidden: scutil"),
+        ("src/startup.rs", 1, "gate: a start that failed"),
+        ("src/taskmgr.rs", 3, "gate: the permission prompt, Task Manager, a message"),
+        ("src/ui/docker/detail.rs", 3, "gate: file dialogs"),
+        ("src/ui/docker/engine_wizard.rs", 1, "gate: a file dialog"),
+        ("src/ui/docker/wizards.rs", 3, "gate: file dialogs"),
+        ("src/ui/kit.rs", 2, "gate: file dialogs"),
+        ("src/ui/theme.rs", 1, "only the colour of links"),
+        ("src/ui/updates.rs", 1, "gate: the new version"),
+        ("src/update.rs", 2, "hidden: curl, and reg for the version in the registry"),
+    ];
+
+    fn files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            if e.path().is_dir() {
+                files(&e.path(), out);
+            } else if e.path().extension().is_some_and(|x| x == "rs") {
+                out.push(e.path());
+            }
+        }
+    }
+
+    fn read(dir: &str) -> BTreeMap<String, String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut all = Vec::new();
+        files(&root.join(dir), &mut all);
+        all.into_iter().map(|f| (f.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"), std::fs::read_to_string(&f).unwrap())).collect()
+    }
+
+    /// The code of a file without its tests, comments and imports.
+    fn code(text: &str) -> String {
+        let text = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+        text.lines().map(str::trim).filter(|l| !l.starts_with("//") && !l.starts_with("use ") && !l.starts_with("pub use ")).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn nothing_opens_beside_the_gate() {
+        let mut found = BTreeMap::new();
+        for (name, text) in read("src") {
+            if name.ends_with("/tests.rs") || name == "src/platform/outside.rs" {
+                continue;
+            }
+            let code = code(&text);
+            let n: usize = WAYS.iter().map(|w| code.matches(w).count()).sum();
+            if n > 0 {
+                found.insert(name, n);
+            }
+        }
+        let known: BTreeMap<String, usize> = KNOWN.iter().map(|(f, n, _)| (f.to_string(), *n)).collect();
+        assert_eq!(found, known, "put a new way out of the window behind platform::outside::through, then count it here");
+    }
+
+    /// Only the program lets requests through: no test, no example, no page.
+    #[test]
+    fn only_the_program_opens_the_way() {
+        let callers: Vec<String> = ["src", "tests", "examples"].iter().flat_map(|d| read(d)).filter(|(name, text)| name != "src/platform/outside.rs" && text.contains("outside::allow")).map(|(name, _)| name).collect();
+        assert_eq!(callers, ["src/main.rs"]);
+    }
+
+    /// Every way that TMOP has, in a test: written down, and nothing happens.
+    #[test]
+    fn a_test_only_writes_down() {
+        let path = PathBuf::from("made-up.file");
+        crate::platform::reveal(&path).unwrap();
+        crate::platform::open_path(&path).unwrap();
+        crate::platform::notify("made-up title", "made up").unwrap();
+        crate::ui::kit::reveal(&path).unwrap();
+        browse(&Default::default(), "https://example.invalid/made-up");
+        let d = crate::ui::kit::FileDialog { save: false, title: "made up".into(), filter: ("made up".into(), "*".into()), file_name: String::new(), owner: 0 };
+        assert_eq!(crate::ui::kit::file_dialog(d).recv().unwrap(), None);
+        assert_eq!(crate::launch::run("made-up program", true), Ok(crate::launch::Outcome::Cancelled));
+        // Other tests of this process may ask, too.
+        let seen = take();
+        for want in [Request::Reveal(path.clone()), Request::Open(path), Request::Notify("made-up title".into()), Request::Browse("https://example.invalid/made-up".into()), Request::FileDialog, Request::Run("made-up program".into())] {
+            assert!(seen.contains(&want), "{want:?} is not in {seen:?}");
+        }
+    }
+}
