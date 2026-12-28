@@ -1337,7 +1337,7 @@ source_gpu_windows #2beb = Aktivstes Modul des aktivsten Adapters (PDH, GPU Engi
 source_gpu_linux #e702 = Aktivstes Modul der aktivsten GPU (amdgpu sysfs, Intel DRM fdinfo, NVIDIA NVML)
 source_gpu_mac #29b6 = GPU-Auslastung (IOAccelerator)
 no_gpu_windows #8a8a = Es wurden keine Leistungsindikatoren für GPU-Module (GPU Engine) gemeldet.
-no_gpu_linux #7263 = Es wurde keine GPU-Auslastung gemeldet (unterstützt werden GPUs von AMD, Intel und NVIDIA).
+no_gpu_linux #7263 = Keine GPU-Auslastung gemeldet (unterstützt: AMD, Intel und NVIDIA)
 no_gpu_reading #2cba = Es wurde keine GPU-Auslastung gemeldet.
 source_thermal_windows #c400 = ACPI-Temperaturzonen (Sensoren der Firmware, nicht das CPU-Gehäuse)
 source_thermal_linux #7bf6 = hwmon-Sensoren und Temperaturzonen
@@ -1567,7 +1567,7 @@ file_manager #6e58 = Dateimanager
 
 findings_reading_sources #3236 = Quellen werden gelesen …
 findings_could_not_read #d972 = Lesen fehlgeschlagen: {error}
-findings_unavailable #ac99 = Aufgezeichnete Probleme sind auf diesem System noch nicht verfügbar
+findings_unavailable #ac99 = Aufgezeichnete Probleme: noch nicht auf diesem System
 findings_subtitle.one #ae45 = Zeitraum: {n} Tag · {summary} · gelesen: {time}
 findings_subtitle.other #ae45 = Zeitraum: {n} Tage · {summary} · gelesen: {time}
 findings_not_read #bfd8 = Noch nicht gelesen
@@ -1632,7 +1632,7 @@ apps #5593 = Apps
 apps_size #957a = Gemeldete Größe
 apps_sizing #8869 = Größen werden berechnet …
 apps_size_windows #a567 = Summe von EstimatedSize
-apps_size_sum #6a48 = Summe der gemeldeten Größen
+apps_size_sum #6a48 = Summe der Größen
 publishers #a02a = Herausgeber
 publishers_about #8f04 = Verschiedene Herausgeber
 apps_publisher #eb80 = Herausgeber
@@ -1654,8 +1654,8 @@ list_and #d168 = {names} und {last}
 scope_machine_64 #1350 = PC (64 Bit)
 scope_machine_32 #625d = PC (32 Bit)
 scope_user #01e5 = Benutzer
-scope_desktop_entry #eeb8 = Desktop-Eintrag
-scope_application #8500 = Anwendung
+scope_desktop_entry #eeb8 = Desktopdatei
+scope_application #8500 = Programm
 
 # ---- Benchmarks
 

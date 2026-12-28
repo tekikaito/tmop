@@ -1091,7 +1091,7 @@ fn full_snapshot() -> Snapshot {
 /// The Performance page's own names: the engines of a GPU, the sources of a temperature, words German has too.
 fn of_performance(t: &str) -> bool {
     const NAMES: &[&str] = &[
-        "3D", "Copy", "PawnIO", "HWiNFO", "HWINFO", "Tctl/Tdie", "TCTL/TDIE", "TZ00", "TZ01", "ACPI", "WDDM", "Page-ins", "Temp", "TEMP", "Threads", "THREADS", "Handles", "HANDLES", "Swap", "SWAP", "Firmware", "FIRMWARE", "Container", "CONTAINER", "CONTAINERS", "Engine", "Host", "Heatmap", "heatmap", "PID", "Gb", "K", "T",
+        "3D", "Copy", "PawnIO", "hwmon", "HWiNFO", "HWINFO", "Tctl/Tdie", "TCTL/TDIE", "TZ00", "TZ01", "ACPI", "WDDM", "Page-ins", "Temp", "TEMP", "Threads", "THREADS", "Handles", "HANDLES", "Swap", "SWAP", "Firmware", "FIRMWARE", "Container", "CONTAINER", "CONTAINERS", "Engine", "Host", "Heatmap", "heatmap", "PID", "Gb", "K", "T",
         "WINDOWS", "SYSTEM", "Up", "hours", "local", "KERNEL", "Kernel", "Boost", "Docker", "DOCKER", "Watt", "L3", "C", "D", "max",
     ];
     t.split('\u{b7}').all(|part| {
@@ -1348,6 +1348,7 @@ fn nothing_opened(_: &mut Run) {
 }
 
 fn the_findings_page(run: &mut Run) {
+    use tmop::ui::findings_page::AVAILABLE;
     use tmop::findings::{devices, drives, Observation, Read, Rule, Severity, SourceId, SourceReport, SourceState};
     static ONCE: Rule = Rule { id: "F-one.made", testing_rule: 57, severity: Severity::Critical, at_next_start: true, is_state: false, describe: |s, _| format!("{s} finding.made") };
     static NOW: Rule = Rule { id: "F-two.made", testing_rule: 57, severity: Severity::Info, at_next_start: false, is_state: true, describe: |s, _| format!("{s} state.made") };
@@ -1386,10 +1387,12 @@ fn the_findings_page(run: &mut Run) {
         let what = format!("findings, {name}");
         let mut look = Look { what: &what, own: &own, table: false, wrong: &mut wrong, all: &mut all };
         look.at_rest(run, &PAGE_SIZES, &mut frame);
-        look.with_the_pointer(run, (1366.0, 1000.0), usize::from(name == "found"), &mut frame);
+        look.with_the_pointer(run, (1366.0, 1000.0), usize::from(name == "found" && AVAILABLE), &mut frame);
     }
     run.app.pro.findings = Default::default();
-    finished(wrong, all, &["Befunde", "Kritisch", "Fehler", "Devices (Device Manager): 120 Ger\u{e4}te gelesen, 1 nicht lesbar \u{b7} teilweise gelesen", "Other.made: nicht lesbar: made up"]);
+    // A system without a source says so, whatever was read.
+    let here: &[&str] = if AVAILABLE { &["Befunde", "Kritisch", "Fehler", "Devices (Device Manager): 120 Ger\u{e4}te gelesen, 1 nicht lesbar \u{b7} teilweise gelesen", "Other.made: nicht lesbar: made up"] } else { &["Befunde", "Aufgezeichnete Probleme sind auf diesem System noch nicht verf\u{fc}gbar."] };
+    finished(wrong, all, here);
 }
 
 fn the_apps_page(run: &mut Run) {
