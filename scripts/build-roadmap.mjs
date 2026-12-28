@@ -131,13 +131,13 @@ const page = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TMOP roadmap</title>
 <meta name="description" content="${about}">
-<link rel="canonical" href="https://tekikaito.github.io/tmop/roadmap.html">
+<link rel="canonical" href="https://tmop.dev/roadmap.html">
 <meta property="og:title" content="TMOP roadmap">
 <meta property="og:description" content="${about}">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="TMOP">
-<meta property="og:url" content="https://tekikaito.github.io/tmop/roadmap.html">
-<meta property="og:image" content="https://tekikaito.github.io/tmop/screenshots/summary.png">
+<meta property="og:url" content="https://tmop.dev/roadmap.html">
+<meta property="og:image" content="https://tmop.dev/screenshots/summary.png">
 <meta property="og:image:width" content="1584">
 <meta property="og:image:height" content="877">
 <meta property="og:image:alt" content="TMOP's summary page with live CPU, memory, network, disk and GPU monitors">
