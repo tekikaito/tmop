@@ -434,11 +434,11 @@ fn the_first_table(run: &mut Run) {
     let size = (1366.0, 1200.0);
     run.app.page = Page::Benchmarks;
     run.app.settings.appearance.language = "de".into();
-    run.app.settings.window.table_column_order.insert("bench-table".into(), ["Finished", "Details", "Test", "Result"].map(String::from).to_vec());
+    run.app.settings.window.table_column_order.insert("bench-table".into(), ["Finished", "Result", "Test", "Details"].map(String::from).to_vec());
     run.settled(size);
     run.app.bench.history = vec![BenchResult { test: Test::ALL[0], value: 12.5, when: "2025-12-25 14:03:09".into(), detail: "made up".into(), buffered: false }];
     let drawn = run.settled(size);
-    let x = ["BEENDET \u{2193}", "DETAILS", "TEST", "ERGEBNIS"].map(|t| find(&drawn, t).ink.left());
+    let x = ["BEENDET \u{2193}", "ERGEBNIS", "TEST", "DETAILS"].map(|t| find(&drawn, t).ink.left());
     assert!(x.is_sorted(), "{x:?}");
     for events in clicking(egui::PointerButton::Secondary, find(&drawn, "TEST").ink.center()) {
         run.window(size, events);
@@ -448,7 +448,7 @@ fn the_first_table(run: &mut Run) {
     run.click(size, find(&menu, "Copy table as CSV").ink.center());
     run.settled(size);
     let csv = run.copied.pop().expect("the table was copied");
-    assert_eq!(csv.lines().next(), Some("Finished,Details,Test,Result"), "{csv}");
+    assert_eq!(csv.lines().next(), Some("Finished,Result,Test,Details"), "{csv}");
     run.app.settings.window.table_column_order.clear();
     run.app.page = Page::Settings;
 }
