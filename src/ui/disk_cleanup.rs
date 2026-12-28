@@ -2,7 +2,9 @@
 //! categories and their measuring live in [`crate::pro::cleanup`]; deletion goes through the same
 //! classifier, worker, log and skipped list as the manual delete in [`super::disk_delete`].
 
-use crate::i18n::{Lang, NOT_YET};
+use super::disk_words;
+use super::process_actions::elevation_name;
+use crate::i18n::Lang;
 use crate::{tr, tr_pieces};
 use super::disk_delete::{apply_report, verdict_lists, JobOut};
 use super::diskspace_page::{disk_list, disk_row};
@@ -16,7 +18,7 @@ use crate::pro::diskdelete::{self, Assessed, Mode, Report, SystemPaths, Target, 
 use crate::pro::diskspace::Tree;
 use crate::pro::volcache::{self, Handler};
 use crate::pro::{trash, Loader};
-use crate::platform::{elevation_word, os_name, trash_word, Os, OS};
+use crate::platform::{os_name, trash_word, Os, OS};
 use crate::process::{format_bytes, ProcessRow};
 use eframe::egui::{self, pos2, vec2, Align2, Rect, RichText, Sense, Stroke};
 use super::widgets::ScrollArea029 as _;
@@ -51,7 +53,7 @@ fn category_title(lang: Lang, cat: Category, os: Os) -> &'static str {
 }
 
 /// The line under [`category_title`].
-fn category_detail(lang: Lang, cat: Category, os: Os) -> &'static str {
+pub fn category_detail(lang: Lang, cat: Category, os: Os) -> &'static str {
     match cat {
         Category::UserCache if os == Os::MacOs => tr!(lang, clean_user_cache_macos_detail),
         Category::UserCache => tr!(lang, clean_user_cache_detail),
@@ -127,7 +129,7 @@ pub struct CleanPending {
     pub assessed: Option<CleanAssess>,
     /// Scan tree version the tree-based items were taken from.
     pub epoch: u64,
-    procs: Vec<(u32, String, Option<String>)>,
+    pub procs: Vec<(u32, String, Option<String>)>,
 }
 
 #[derive(Default)]
@@ -262,19 +264,16 @@ pub fn selectable(m: &Measured, elevated: bool) -> (u64, u64) {
     m.items.iter().filter(|i| elevated || !i.needs_admin).fold((0, 0), |(b, n), i| (b + i.size, n + 1))
 }
 
-/// Destination of a Windows Disk Cleanup handler in the confirm dialog.
-pub const VOL_DEST: &str = "removed by Windows Disk Cleanup (not recoverable)";
-
 /// (destination text, permanent) of a category in the confirm dialog. `capped`: the Recycle Bin has a size
 /// limit on record, otherwise Windows may delete large items for good and the text must not promise a restore.
 /// Items without a bin are not counted here: they are skipped (see [`CleanAssess::items`]).
-pub fn dest_text(cat: Category, capped: bool) -> (String, bool) {
+pub fn dest_text(lang: Lang, cat: Category, capped: bool) -> (String, bool) {
     match (cat, cat.mode()) {
-        (Category::RecycleBin, _) if cfg!(windows) => ("emptied by Windows, permanent".into(), true),
-        (Category::RecycleBin, _) => ("emptied, permanent".into(), true),
-        (_, Mode::Recycle) if !capped => (format!("moved to the {}; large items may be deleted permanently by {}", trash_word(), os_name()), true),
-        (_, Mode::Recycle) => (format!("moved to the {}", trash_word()), false),
-        _ => ("deleted permanently".into(), true),
+        (Category::RecycleBin, _) if cfg!(windows) => (tr!(lang, dest_emptied_windows_warning).into(), true),
+        (Category::RecycleBin, _) => (tr!(lang, dest_emptied_warning).into(), true),
+        (_, Mode::Recycle) if !capped => (tr!(lang, dest_bin_large_warning, bin = disk_words::bin(lang), system = os_name()), true),
+        (_, Mode::Recycle) => (tr!(lang, dest_bin, bin = disk_words::bin(lang)), false),
+        _ => (tr!(lang, dest_deleted_warning).into(), true),
     }
 }
 
@@ -331,6 +330,7 @@ impl App {
     /// The Clean up view in `rect`. True when the user asked for a scan from the "Run a scan first" state.
     pub fn cleanup_page(&mut self, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<'_>, tree: Option<&Arc<Tree>>, scanning: bool, elevated: bool) -> bool {
         let pal = fd.pal;
+        let lang = fd.lang;
         let p = ui.painter().clone();
         let epoch = self.pro.disk_epoch();
         // Off Windows: no Windows Disk Cleanup handlers, and measuring only until deletes are safe.
@@ -384,14 +384,14 @@ impl App {
 
         let st = theme::status(&pal);
         let busy = self.pro.clean.fixed.is_loading() || self.pro.clean.tree_m.is_loading() || self.pro.clean.vols.is_loading();
-        let content = section_card(&p, rect, &pal, "Clean up", "");
+        let content = section_card(&p, rect, &pal, tr!(lang, disk_clean_up), "");
         // Refresh at the right end of the heading row; while measuring, a note beside the title.
         let mut refresh = false;
         ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(rect.right() - 22.0 - 120.0, rect.top() + 10.0), vec2(120.0, 28.0))).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-            refresh = Button::new("Refresh").size(ButtonSize::Compact).show(ui, &pal).clicked();
+            refresh = Button::new(tr!(lang, refresh)).size(ButtonSize::Compact).show(ui, &pal).clicked();
         });
         if busy {
-            p.text(pos2(rect.left() + 22.0 + 90.0, rect.top() + 24.0), Align2::LEFT_CENTER, "Measuring\u{2026}", theme::ui(12.0), pal.text_dim);
+            p.text(pos2(rect.left() + 22.0 + 90.0_f32.max(widgets::text_width(&p, &tr!(lang, disk_clean_up).to_uppercase(), theme::semibold(12.0)) * 1.2 + 14.0), rect.top() + 24.0), Align2::LEFT_CENTER, tr!(lang, clean_measuring), theme::ui(12.0), pal.text_dim);
         }
 
         let mut toggles: Vec<(Category, bool)> = Vec::new();
@@ -401,7 +401,7 @@ impl App {
         let c = &self.pro.clean;
         let visible = c.visible(elevated);
         let vol_rows = c.vol_list(elevated);
-        let needs = format!("needs {}", elevation_word());
+        let needs = tr!(lang, clean_needs, who = elevation_name(lang).to_string());
 
         // What is selected and what there is in total.
         let ms: Vec<(&Measured, bool)> = visible
@@ -419,12 +419,11 @@ impl App {
             found += h.size;
             found_n += 1;
         }
-        let plural = |n: usize| if n == 1 { "category" } else { "categories" };
-        let mut selected = StatTile::new("Selected", format_bytes(total as f64), if n == 0 { "Nothing selected".to_string() } else { format!("{n} {}", plural(n)) });
+        let mut selected = StatTile::new(tr!(lang, clean_selected), format_bytes(total as f64), if n == 0 { tr!(lang, clean_none_selected).to_string() } else { tr!(lang, clean_categories, n = n as u64) });
         if found > 0 {
             selected = selected.bar((total as f32 / found as f32).min(1.0), pal.accent);
         }
-        let tiles = [selected, StatTile::new("Found in total", format_bytes(found as f64), format!("across {found_n} {}", plural(found_n)))];
+        let tiles = [selected, StatTile::new(tr!(lang, clean_found), format_bytes(found as f64), tr!(lang, clean_across, n = found_n as u64))];
         let tiles_h = stat_grid(&p, content, &pal, &tiles, 190.0);
         let foot = Rect::from_min_max(pos2(content.left(), content.bottom() - 40.0), content.max);
         let list = Rect::from_min_max(pos2(content.left(), content.top() + tiles_h + 14.0), pos2(content.right(), foot.top() - 10.0));
@@ -436,25 +435,25 @@ impl App {
                 if volcache_on {
                     let (hr, hresp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
                     let p = ui.painter();
-                    tracked_text(p, pos2(hr.left() + 2.0, hr.center().y), Align2::LEFT_CENTER, "WINDOWS DISK CLEANUP", theme::semibold(11.0), pal.text_faint, 0.14);
+                    tracked_text(p, pos2(hr.left() + 2.0, hr.center().y), Align2::LEFT_CENTER, &tr!(lang, windows_disk_cleanup).to_uppercase(), theme::semibold(11.0), pal.text_faint, 0.14);
                     let (msg, col) = if c.vols.is_loading() {
-                        ("Measuring\u{2026}".to_string(), pal.text_dim)
+                        (tr!(lang, clean_measuring).to_string(), pal.text_dim)
                     } else if let Some(e) = c.vols.error() {
-                        (format!("Not available: {e}"), st.warn)
+                        (tr!(lang, clean_not_available, error = e), st.warn)
                     } else if vol_rows.is_empty() {
-                        ("Nothing to clean".to_string(), pal.text_dim)
+                        (tr!(lang, clean_nothing).to_string(), pal.text_dim)
                     } else {
                         (String::new(), pal.text_dim)
                     };
                     widgets::text_fit(p, pos2(hr.right() - 4.0, hr.center().y), Align2::RIGHT_CENTER, &msg, theme::ui(12.0), col, (hr.width() - 190.0).max(60.0));
                     if let Some(e) = c.vols.error() {
-                        hresp.on_hover_text(format!("{e}\nTMOP's own categories are shown instead."));
+                        hresp.on_hover_text(tr!(lang, clean_own_instead, error = e));
                     }
                 }
                 for h in &vol_rows {
                     let locked = h.needs_admin && !elevated;
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
-                    let resp = if h.description.is_empty() { resp } else { resp.on_hover_text(h.description.as_str()) };
+                    let resp = if h.description.is_empty() { resp } else { resp.on_hover_text(disk_words::handler(lang, &h.description)) };
                     list_row(ui.painter(), r, &pal, RowLook::Plain, resp.hovered());
                     let mut v = c.is_vol_checked(&h.id) && !locked;
                     let cb = Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), vec2(20.0, 20.0));
@@ -466,13 +465,13 @@ impl App {
                     let left = r.left() + 46.0;
                     let right_w = 190.0;
                     let text_w = (r.width() - 46.0 - right_w - 34.0).max(60.0);
-                    widgets::text_fit(p, pos2(left, r.top() + 18.0), Align2::LEFT_CENTER, &h.name, theme::semibold(13.0), dim, text_w);
-                    let detail = h.description.split_whitespace().collect::<Vec<_>>().join(" ");
+                    widgets::text_fit(p, pos2(left, r.top() + 18.0), Align2::LEFT_CENTER, disk_words::handler(lang, &h.name), theme::semibold(13.0), dim, text_w);
+                    let detail = disk_words::handler(lang, &h.description).split_whitespace().collect::<Vec<_>>().join(" ");
                     widgets::text_fit(p, pos2(left, r.top() + 38.0), Align2::LEFT_CENTER, &detail, theme::ui(12.0), pal.text_dim, text_w);
                     let rx = r.right() - 34.0;
                     if locked {
                         widgets::text_fit(p, pos2(rx, r.top() + 18.0), Align2::RIGHT_CENTER, crate::metrics::reading::NONE_TEXT, theme::mono_medium(13.0), dim, right_w);
-                        widgets::text_fit(p, pos2(rx, r.top() + 38.0), Align2::RIGHT_CENTER, "needs administrator", theme::ui(12.0), st.warn, right_w);
+                        widgets::text_fit(p, pos2(rx, r.top() + 38.0), Align2::RIGHT_CENTER, &tr!(lang, clean_needs, who = tr!(lang, rights_administrator).to_string()), theme::ui(12.0), st.warn, right_w);
                     } else {
                         widgets::text_fit(p, pos2(rx, r.top() + 28.0), Align2::RIGHT_CENTER, &format_bytes(h.size as f64), theme::mono_medium(13.0), dim, right_w);
                     }
@@ -489,9 +488,6 @@ impl App {
                         expands.push(cat);
                     }
                     list_row(ui.painter(), r, &pal, RowLook::Plain, resp.hovered());
-                    if cat.read_only() {
-                        resp.on_hover_text(format!("Only {} can clean this up; TMOP shows its size and leaves it alone", elevation_word()));
-                    }
                     let mut v = c.is_checked(cat) && !locked;
                     let cb = Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), vec2(20.0, 20.0));
                     if ui.add_enabled_ui(!locked, |ui| ui.put(cb, egui::Checkbox::without_text(&mut v)).changed()).inner {
@@ -500,41 +496,46 @@ impl App {
                     let p = ui.painter();
                     let dim = if locked { pal.text_faint } else { pal.text };
                     let left = r.left() + 46.0;
-                    let right_w = 190.0;
-                    let text_w = (r.width() - 46.0 - right_w - 34.0).max(60.0);
-                    widgets::text_fit(p, pos2(left, r.top() + 18.0), Align2::LEFT_CENTER, category_title(NOT_YET, cat, OS), theme::semibold(13.0), dim, text_w);
-                    widgets::text_fit(p, pos2(left, r.top() + 38.0), Align2::LEFT_CENTER, category_detail(NOT_YET, cat, OS), theme::ui(12.0), pal.text_dim, text_w);
                     // Right block: size and item count, or why there is none.
                     let rx = r.right() - 34.0;
                     let no_scan = cat.needs_scan() && tree.is_none();
                     let (top, sub, sub_col) = if no_scan {
-                        ("Run a scan first".to_string(), String::new(), pal.text_dim)
+                        (tr!(lang, clean_scan_first).to_string(), String::new(), pal.text_dim)
                     } else if cat.needs_scan() && scanning {
-                        ("Scanning\u{2026}".to_string(), String::new(), pal.text_dim)
+                        (tr!(lang, clean_scanning).to_string(), String::new(), pal.text_dim)
                     } else if let Some(m) = m {
                         if let Some(e) = &m.error {
-                            (e.clone(), String::new(), pal.text_dim)
+                            (disk_words::reason(lang, e), String::new(), pal.text_dim)
                         } else {
                             let admin_items = m.items.iter().filter(|i| i.needs_admin).count();
                             let (sub, col) = if locked {
                                 (needs.clone(), st.warn)
                             } else if admin_items > 0 && !elevated {
-                                (format!("{} \u{2022} {admin_items} need {}", items_text(m.count), elevation_word()), st.warn)
+                                (tr!(lang, clean_items_need, items = tr!(lang, items_count, n = m.count), count = admin_items.to_string(), who = elevation_name(lang).to_string()), st.warn)
                             } else {
-                                (items_text(m.count), pal.text_dim)
+                                (tr!(lang, items_count, n = m.count), pal.text_dim)
                             };
                             (format_bytes(m.bytes as f64), sub, col)
                         }
                     } else if locked {
                         (crate::metrics::reading::NONE_TEXT.to_string(), needs.clone(), st.warn)
                     } else {
-                        ("Measuring\u{2026}".to_string(), String::new(), pal.text_dim)
+                        (tr!(lang, clean_measuring).to_string(), String::new(), pal.text_dim)
                     };
+                    let right_w = 190.0_f32.max(widgets::text_width(p, &sub, theme::ui(12.0)) + 2.0);
+                    let text_w = (r.width() - 46.0 - right_w - 34.0).max(60.0);
+                    let detail = category_detail(lang, cat, OS);
+                    widgets::text_fit(p, pos2(left, r.top() + 18.0), Align2::LEFT_CENTER, category_title(lang, cat, OS), theme::semibold(13.0), dim, text_w);
+                    widgets::text_fit(p, pos2(left, r.top() + 38.0), Align2::LEFT_CENTER, detail, theme::ui(12.0), pal.text_dim, text_w);
+                    let only_by = if cat.read_only() { tr!(lang, clean_only_by, who = elevation_name(lang).to_string()) } else { String::new() };
+                    if let Some(all) = disk_words::hover(p, detail, text_w, &only_by) {
+                        resp.on_hover_text(all);
+                    }
                     if no_scan && !scanning {
                         let br = Rect::from_min_size(pos2(rx - 92.0, r.center().y - 14.0), vec2(92.0, 28.0));
                         widgets::text_fit(p, pos2(br.left() - 10.0, r.center().y), Align2::RIGHT_CENTER, &top, theme::ui(12.0), pal.text_dim, 140.0);
                         ui.scope_builder(egui::UiBuilder::new().max_rect(br), |ui| {
-                            if Button::new("Scan").icon(Icon::Play).size(ButtonSize::Compact).show(ui, &pal).clicked() {
+                            if Button::new(tr!(lang, scan)).icon(Icon::Play).size(ButtonSize::Compact).show(ui, &pal).clicked() {
                                 want_scan = true;
                             }
                         });
@@ -568,13 +569,13 @@ impl App {
 
         // Footer: how the safety rules apply, and the action.
         p.hline(foot.x_range(), foot.top(), Stroke::new(1.0_f32, pal.row_rule()));
-        let foot_text = if delete_safe { "Everything is checked against the same safety rules as manual deletes".to_string() } else { super::disk_delete::delete_off_reason() };
+        let foot_text = if delete_safe { tr!(lang, clean_checked).to_string() } else { super::disk_delete::delete_off_reason(lang) };
         widgets::text_fit(&p, pos2(foot.left(), foot.center().y + 2.0), Align2::LEFT_CENTER, &foot_text, theme::ui(12.0), pal.text_faint, (foot.width() - 220.0).max(40.0));
         let can_go = delete_safe && n > 0 && !busy && c.pending.is_none() && !self.pro.del.job.is_loading();
         let mut want_clean = false;
         ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(foot.left(), foot.top() + 6.0), foot.max)).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
             ui.add_enabled_ui(can_go, |ui| {
-                want_clean = Button::primary("Clean up selected\u{2026}").show(ui, &pal).clicked();
+                want_clean = Button::primary(tr!(lang, clean_go)).show(ui, &pal).clicked();
             });
         });
 
@@ -681,6 +682,7 @@ impl App {
     }
 
     fn clean_confirm_window(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let lang = self.lang();
         let Some(p) = self.pro.clean.pending.as_mut() else { return };
         let st = theme::status(pal);
         let a = p.assessed.as_ref();
@@ -718,9 +720,9 @@ impl App {
         let mut ack = p.ack;
         let ok_to_go = a.is_some() && deletable && (warns.is_empty() || ack);
         let mut answer = None;
-        let title = tr_pieces!(NOT_YET, clean_up_question, size = format_bytes(total as f64), n = count as u64);
+        let title = tr_pieces!(lang, clean_up_question, size = format_bytes(total as f64), n = count as u64);
         kit::dialog(ctx, "disk-cleanup", |ui| {
-            kit::dialog_header(ui, pal, Some((Icon::Disk, st.warn)), &title, "These locations are checked against the same safety rules as manual deletes.");
+            kit::dialog_header(ui, pal, Some((Icon::Disk, st.warn)), &title, tr!(lang, clean_locations_checked));
             ui.add_space(10.0);
             // One line per category: what it is, how much, and where the items go.
             let line = |ui: &mut egui::Ui, name: &str, amount: String, dest: &str, permanent: bool| {
@@ -732,29 +734,29 @@ impl App {
                 ui.add_space(4.0);
             };
             for (cat, n, bytes) in &lines {
-                let (dest, permanent) = dest_text(*cat, capped);
-                let count = if *cat == Category::RecycleBin { String::new() } else { format!("{n} item{} \u{2022} ", if *n == 1 { "" } else { "s" }) };
-                line(ui, category_title(NOT_YET, *cat, OS), format!("{count}{}", format_bytes(*bytes as f64)), &dest, permanent);
+                let (dest, permanent) = dest_text(lang, *cat, capped);
+                let count = if *cat == Category::RecycleBin { String::new() } else { format!("{} \u{2022} ", tr!(lang, items_count, n = *n)) };
+                line(ui, category_title(lang, *cat, OS), format!("{count}{}", format_bytes(*bytes as f64)), &dest, permanent);
             }
             for h in &vols {
-                line(ui, h.name.as_str(), format_bytes(h.size as f64), VOL_DEST, true);
+                line(ui, disk_words::handler(lang, &h.name), format_bytes(h.size as f64), tr!(lang, dest_disk_cleanup_warning), true);
             }
             if a.is_none() {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("Checking safety\u{2026}").color(pal.text_dim));
+                    ui.label(RichText::new(tr!(lang, checking_safety)).color(pal.text_dim));
                 });
             }
             if skipped_in_use > 0 {
-                ui.label(RichText::new(in_use_skipped_text(skipped_in_use as u64, diskdelete::IN_USE_CAP)).font(theme::ui(12.0)).color(st.yellow));
+                ui.label(RichText::new(in_use_skipped_text(lang, skipped_in_use as u64, diskdelete::IN_USE_CAP)).font(theme::ui(12.0)).color(st.yellow));
                 ui.add_space(4.0);
             }
-            verdict_lists(ui, pal, &warns, &blocked);
+            verdict_lists(ui, pal, lang, &warns, &blocked);
             if !warns.is_empty() {
-                ui.checkbox(&mut ack, theme::button_text("I know what I'm doing"));
+                ui.checkbox(&mut ack, theme::button_text(tr!(lang, i_know_warning)));
                 ui.add_space(4.0);
             }
-            answer = confirm_row(ui, pal, "Cancel", "Clean up", ButtonKind::DangerFill, ok_to_go);
+            answer = confirm_row(ui, pal, tr!(lang, cancel), tr!(lang, disk_clean_up), ButtonKind::DangerFill, ok_to_go);
         });
         p.ack = ack;
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -774,7 +776,7 @@ impl App {
             return;
         }
         if self.pro.del.job.is_loading() {
-            self.status = "A delete is already running; try again when it has finished".into();
+            self.status = tr!(self.lang(), delete_running).into();
             return;
         }
         let Some(p) = self.pro.clean.pending.take() else { return };
@@ -889,19 +891,15 @@ fn purge_vols(vols: &[Handler], drive: &str, report: &mut Report) {
     }
 }
 
-/// "1 item", "N items" (#322): a cleanup category's count.
-fn items_text(n: u64) -> String {
-    widgets::counted(n, "item", "items")
-}
-
 /// The note under a selection too large to check for open files: "In-use check skipped for 1 file (more than N selected)" (#322).
-pub(super) fn in_use_skipped_text(skipped: u64, cap: impl std::fmt::Display) -> String {
-    format!("In-use check skipped for {} (more than {cap} selected)", widgets::counted(skipped, "file", "files"))
+pub(super) fn in_use_skipped_text(lang: Lang, skipped: u64, cap: impl std::fmt::Display) -> String {
+    tr!(lang, in_use_unchecked_warning, cap = cap.to_string(), n = skipped)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::elevation_word;
     use crate::pro::cleanup::CleanItem;
 
     /// Each category says what it is, on each system and in each language, and the trash has the name the system gives it.
@@ -925,10 +923,10 @@ mod tests {
     /// Counts on the cleanup page (#322).
     #[test]
     fn cleanup_counts_words() {
-        assert_eq!([0, 1, 2].map(items_text), ["0 items", "1 item", "2 items"]);
-        assert_eq!(in_use_skipped_text(0, 500), "In-use check skipped for 0 files (more than 500 selected)");
-        assert_eq!(in_use_skipped_text(1, 500), "In-use check skipped for 1 file (more than 500 selected)");
-        assert_eq!(in_use_skipped_text(2, 500), "In-use check skipped for 2 files (more than 500 selected)");
+        assert_eq!([0, 1, 2].map(|n| tr!(Lang::En, items_count, n = n as u64)), ["0 items", "1 item", "2 items"]);
+        assert_eq!(in_use_skipped_text(Lang::En, 0, 500), "In-use check skipped for 0 files (more than 500 selected)");
+        assert_eq!(in_use_skipped_text(Lang::En, 1, 500), "In-use check skipped for 1 file (more than 500 selected)");
+        assert_eq!(in_use_skipped_text(Lang::En, 2, 500), "In-use check skipped for 2 files (more than 500 selected)");
     }
 
     fn item(size: u64, admin: bool) -> CleanItem {
@@ -988,14 +986,14 @@ mod tests {
 
     #[test]
     fn destinations_per_category() {
-        assert_eq!(dest_text(Category::UserTemp, true), ("deleted permanently".to_string(), true));
-        assert_eq!(dest_text(Category::DevArtifacts, true), (format!("moved to the {}", trash_word()), false));
-        assert!(dest_text(Category::RecycleBin, true).1);
+        assert_eq!(dest_text(Lang::En, Category::UserTemp, true), ("deleted permanently".to_string(), true));
+        assert_eq!(dest_text(Lang::En, Category::DevArtifacts, true), (format!("moved to the {}", trash_word()), false));
+        assert!(dest_text(Lang::En, Category::RecycleBin, true).1);
         if cfg!(windows) {
-            assert_eq!(dest_text(Category::DevArtifacts, true).0, "moved to the Recycle Bin");
+            assert_eq!(dest_text(Lang::En, Category::DevArtifacts, true).0, "moved to the Recycle Bin");
         }
         // No size limit on record for the volume: no promise of a restore.
-        let (t, perm) = dest_text(Category::DevArtifacts, false);
+        let (t, perm) = dest_text(Lang::En, Category::DevArtifacts, false);
         assert!(t.contains("large items may be deleted permanently") && perm);
     }
 

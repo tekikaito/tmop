@@ -8,6 +8,7 @@
 
 use eframe::egui::{self, epaint::ClippedShape, pos2, Event, Rect, Shape};
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tmop::assistant::config::{Assistant, Mode, Probe, SavedAddress};
 use tmop::assistant::provider::OutputMode;
@@ -1679,9 +1680,225 @@ fn the_drivers_page(run: &mut Run) {
     finished(wrong, all, &["DRITTANBIETER", "Deaktiviert", "Dateisystem", "In Verwendung", "Im Kernelbaum", "Pfad kopieren", "Das Lesen ist fehlgeschlagen: made up"]);
 }
 
+/// Disk Space: the folder map with its lists, Clean up, Candidates, and the questions before something is deleted. The scan is
+/// one of a small folder of this test, all other files are made up, and nothing is pressed: no file is deleted.
+fn the_disk_space_page(run: &mut Run, home: &Path) {
+    use tmop::pro::candidates::{Candidate, Group, GroupKind, GroupState, Level};
+    use tmop::pro::cleanup::{Category, CleanItem, Measured};
+    use tmop::pro::diskdelete::{Assessed, Mode, Report, Rules, SystemPaths, Target, Verdict};
+    use tmop::pro::diskspace::{Tree, Volume};
+    use tmop::pro::volcache::Handler;
+    use tmop::ui::disk_cleanup::{CatSel, CleanAssess, CleanPending, DiskMode, Fixed};
+    use tmop::ui::disk_delete::PendingDelete;
+    fn put<T: Send + 'static>(loader: &mut tmop::pro::Loader<T>, what: Result<T, String>) {
+        loader.start(move || what);
+        while loader.is_loading() {
+            loader.poll();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let snap = full_snapshot();
+    let vol = |root: &str, label: &str, kind, free| Volume { root: root.into(), label: label.into(), fs: "NTFS".into(), kind, total: 100 << 30, free };
+    let vols = Ok(vec![vol("Q:\\", "", "Fixed", 50 << 30), vol("R:\\", "drive.made", "Fixed", 1 << 30), vol("S:\\", "", "Removable", 50 << 30), vol("T:\\", "", "Network", 2 << 30)]);
+    let own = |t: &str| {
+        t.contains(".made") || t.contains("made up") || t.split(|c: char| !c.is_alphanumeric()).all(|w| {
+            w.chars().all(|c| c.is_ascii_digit() || c == 's') || matches!(w, "GB" | "MB" | "KB" | "B" | "Ctrl" | "NTFS" | "Q" | "R" | "S" | "T" | "C" | "Name" | "NAME" | "BranchCache" | "Microsoft" | "Defender" | "Antivirus" | "parallel" | "Shader" | "SHA")
+        })
+    };
+    let page = |t: &str| t != "made up" && own(t);
+    let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
+    (run.app.pro.del.elevated, run.app.pro.del.delete_safe) = (Some(false), true);
+    let relaunch = run.app.caps.elevate_relaunch;
+    run.app.caps.elevate_relaunch = true;
+    put(&mut run.app.pro.del.rules, Ok(std::sync::Arc::new(Rules::default())));
+
+    // No scan yet: what each view says.
+    let modes = |run: &mut Run, what: &str, modes: &[DiskMode], wrong: &mut Vec<String>, all: &mut BTreeSet<String>| {
+        for &mode in modes {
+            let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+                load(&mut run.app.pro.volumes, &vols);
+                run.app.pro.disk_root = r"Q:\path.made".into();
+                run.app.pro.disk_mode = mode;
+                run.app.pro.clean.started = true;
+                run.app.pro.clean.vols_dirty = false;
+                if run.app.pro.del.rules.stale(Duration::from_secs(20)) {
+                    put(&mut run.app.pro.del.rules, Ok(std::sync::Arc::new(Rules::default())));
+                }
+                plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.diskspace_page(ui, fd))
+            };
+            let what = format!("disk space, {what} {}", mode as usize);
+            let mut look = Look { what: &what, own: &page, table: false, wrong: &mut *wrong, all: &mut *all };
+            look.at_rest(run, &PAGE_SIZES[1..], &mut frame);
+            look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+        }
+    };
+    let fixed = |measured: Vec<Measured>| Ok(Fixed { sys: SystemPaths::default(), measured });
+    let item = |i: u64, needs_admin| CleanItem { path: PathBuf::from(format!(r"Q:\item{i}.made")), size: (9 - i) << 20, is_dir: false, needs_admin, node: None, file: None };
+    let measured = |cat: Category, items: Vec<CleanItem>, error: Option<&str>| Measured { cat, bytes: items.iter().map(|i| i.size).sum(), count: items.len() as u64, items, error: error.map(String::from) };
+    // On Windows its own clean-up has answered with an error, so that every category of TMOP is there.
+    put(&mut run.app.pro.clean.vols, Err("made up".into()));
+    let some: Vec<Measured> = Category::all().iter().enumerate().map(|(i, &c)| match i % 3 {
+        0 => measured(c, vec![item(1, false), item(2, true)], None),
+        1 => measured(c, vec![item(3, false)], None),
+        _ => measured(c, Vec::new(), Some("no home folder")),
+    }).collect();
+    put(&mut run.app.pro.clean.fixed, fixed(some.clone()));
+    run.app.pro.clean.expanded = Category::all().iter().copied().collect();
+    modes(run, "no scan", &[DiskMode::Analyze, DiskMode::Cleanup, DiskMode::Candidates], &mut wrong, &mut all);
+
+    // A scan of a folder of this test.
+    let root = home.join("root.made");
+    for (folder, files) in [("one.made", 3), ("two.made", 1), ("one.made/three.made", 2), ("none.made", 0)] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+        for i in 0..files {
+            std::fs::write(root.join(folder).join(format!("file{i}.made")), vec![1u8; 9000 * (i + 1)]).unwrap();
+        }
+    }
+    run.app.pro.disk_mode = DiskMode::Analyze;
+    run.app.pro.scanner.start(root);
+    let began = std::time::Instant::now();
+    while run.app.pro.scanner.progress().running || run.app.pro.disk_tree.is_none() {
+        assert!(began.elapsed() < Duration::from_secs(60), "the scan did not finish");
+        load(&mut run.app.pro.volumes, &vols);
+        plain(run, Lang::En, (1366.0, 768.0), Vec::new(), &snap, &[], |app, ui, fd| app.diskspace_page(ui, fd));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The folder is listed where it is, but the page calls it by a short name.
+    let (tree, gen) = run.app.pro.disk_tree.take().unwrap();
+    let mut short = Tree::clone(&tree);
+    short.nodes[0].name = "root.made".into();
+    run.app.pro.disk_tree = Some((std::sync::Arc::new(short), gen));
+    let none = run.app.pro.disk_tree.as_ref().map(|(t, _): &(std::sync::Arc<Tree>, u64)| t.nodes.iter().position(|n| n.name == "none.made").unwrap() as u32).unwrap();
+    run.app.pro.del.freed = 5 << 20;
+    for (tab, sub, cursor, picked) in [(0, false, 0, 0), (0, false, 0, 1), (1, false, 0, 0), (1, true, 0, 1), (2, false, 0, 0), (2, false, 0, 2), (3, false, 0, 0), (0, false, none, 0), (1, false, none, 0), (1, true, none, 0), (2, false, none, 0)] {
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+            load(&mut run.app.pro.volumes, &vols);
+            let pro = &mut run.app.pro;
+            (pro.disk_mode, pro.disk_tab, pro.disk_files_sub, pro.disk_cursor) = (DiskMode::Analyze, tab, sub, cursor);
+            pro.del.sel.rows = (0..picked).collect();
+            if pro.del.rules.stale(Duration::from_secs(20)) {
+                put(&mut pro.del.rules, Ok(std::sync::Arc::new(Rules::default())));
+            }
+            let out = plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.diskspace_page(ui, fd));
+            // The lists of files are read and sorted on a worker.
+            std::thread::sleep(Duration::from_millis(3));
+            out
+        };
+        let what = format!("disk space, tab {tab} {sub} {cursor} {picked}");
+        let mut look = Look { what: &what, own: &page, table: false, wrong: &mut wrong, all: &mut all };
+        look.at_rest(run, &PAGE_SIZES[1..], &mut frame);
+        look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+    }
+    run.app.pro.del.sel.clear();
+
+    // Clean up with the handlers of Windows, and Candidates with every group.
+    let epoch = run.app.pro.disk_epoch();
+    put(&mut run.app.pro.clean.tree_m, Ok((epoch, some)));
+    run.app.pro.clean.tree_for = Some(epoch);
+    let handler = |name: &str, about: &str, needs_admin| Handler { id: name.into(), name: name.into(), description: about.into(), size: 3 << 20, needs_admin, error: None, ms: 1 };
+    let handlers = vec![handler("Temporary files", "Files apps stored in temporary folders that are older than 7 days.", false), handler("Windows Update Cleanup", "Old versions of updates that are no longer needed; removing them prevents uninstalling updates.", true), handler("other.made", "words.made", false)];
+    put(&mut run.app.pro.clean.vols, Ok(handlers.clone()));
+    let cand = |i: usize, level, reason: &str| Candidate { path: PathBuf::from(format!(r"Q:\cand{i}.made")), size: 5 << 20, is_dir: false, level, reason: reason.into(), files: 1, newest: None, node: None, file: None, warned: false, kept: None };
+    let group = |kind, items: Vec<Candidate>, note: &str| Group { kind, state: GroupState::Ready, bytes: items.iter().map(|c| c.size).sum(), items, blocked: 0, note: note.into() };
+    let full = vec![
+        Group { state: GroupState::NotRead("The installed apps could not be read: made up".into()), ..group(GroupKind::Leftovers, Vec::new(), "") },
+        group(GroupKind::OldInstallers, vec![cand(0, Level::SafeToRemove, "Setup file for app.made, version 1.0. Version 2.0 is installed already (compared by name and version, not by publisher)"), cand(1, Level::YourDecision, "Archive not changed for 7 months; check that you have what you need from it")], "2 folders could not be read"),
+        group(GroupKind::LargeUntouched, vec![cand(2, Level::CheckFirst, "Not changed for 3 years; when it was last opened is not known. The delete check warns: password database")], "Not looked at: hidden files (3), files under 1 MB"),
+    ];
+    let empty = vec![group(GroupKind::Leftovers, Vec::new(), ""), group(GroupKind::OldInstallers, Vec::new(), "1 folder could not be read"), Group { blocked: 2, ..group(GroupKind::LargeUntouched, Vec::new(), "") }];
+    run.app.pro.cand.expanded = GroupKind::ALL.into_iter().collect();
+    for (what, groups) in [("full", full), ("empty", empty)] {
+        run.app.pro.cand.groups_for = Some(epoch);
+        put(&mut run.app.pro.cand.groups, Ok((epoch, groups)));
+        modes(run, what, if what == "full" { &[DiskMode::Cleanup, DiskMode::Candidates] } else { &[DiskMode::Candidates] }, &mut wrong, &mut all);
+    }
+    run.app.caps.elevate_relaunch = relaunch;
+
+    // The questions. Every answer is left open.
+    let target = |i: u64| Target { path: PathBuf::from(format!(r"Q:\gone{i}.made")), size: i << 20, is_dir: false, node: None, file: None };
+    let warned = |i| Assessed { target: target(i), verdict: Verdict::Warn(vec!["password database".into(), "in use by app.made".into()]) };
+    let blocked = |i| Assessed { target: target(i), verdict: Verdict::Blocked("Windows system folder (resolves to Q:\\up.made)".into()) };
+    let allowed = |i| Assessed { target: target(i), verdict: Verdict::Allowed };
+    let mut ask: Openers = Vec::new();
+    for mode in [Mode::Recycle, Mode::Permanent] {
+        for (has_bin, bin_capped, recycle_only) in [(true, true, false), (true, false, false), (false, true, false), (false, false, true)] {
+            for (name, assessed) in [("checking", None), ("allowed", Some(vec![allowed(1)])), ("warned", Some(vec![warned(1), warned(2), blocked(3)]))] {
+                if mode == Mode::Permanent && (recycle_only || !has_bin) {
+                    continue;
+                }
+                let targets = vec![target(1), target(2), target(3)];
+                ask.push((format!("delete {mode:?} {has_bin} {bin_capped} {recycle_only} {name}"), Box::new(move |run| {
+                    // While it is being checked the rules are on their way, so that no check begins.
+                    if assessed.is_none() {
+                        run.app.pro.del.rules.start(|| {
+                            std::thread::sleep(Duration::from_millis(1500));
+                            Ok(Default::default())
+                        });
+                    }
+                    run.app.pro.del.pending = Some(PendingDelete { id: 1, targets: targets.clone(), mode, ack: false, has_bin, bin_capped, assessed: assessed.clone(), epoch, recycle_only, look: Default::default() });
+                })));
+            }
+        }
+    }
+    let cats: Vec<CatSel> = Category::all().iter().filter(|c| **c != Category::RecycleBin).map(|&cat| CatSel { cat, targets: vec![target(1)] }).collect();
+    for capped in [true, false] {
+        let (cats, vols) = (cats.clone(), handlers.clone());
+        ask.push((format!("clean up {capped}"), Box::new(move |run| {
+            let items = cats.iter().enumerate().map(|(i, _)| vec![if i == 0 { Assessed { target: target(1), verdict: Verdict::Warn(vec!["mail store".into()]) } } else { Assessed { target: target(1), verdict: Verdict::Allowed } }]).collect();
+            run.app.pro.clean.pending = Some(CleanPending { id: 1, cats: cats.clone(), vols: vols.clone(), drive: "Q:".into(), bin_bytes: Some(7 << 20), ack: false, assessed: Some(CleanAssess { id: 1, items, bin_capped: capped }), epoch, procs: Vec::new() });
+        })));
+    }
+    for mode in [Mode::Recycle, Mode::Permanent] {
+        ask.push((format!("skipped {mode:?}"), Box::new(move |run| {
+            run.app.pro.del.result = Some(("made up".into(), Report { deleted: vec![target(1)], skipped: vec![(target(2), "no longer exists".into()), (target(3), "made up".into())], freed: 1, mode }));
+        })));
+    }
+    ask.push(("stop the scan".into(), Box::new(|run| run.app.pro.disk_confirm_stop = true)));
+    let mut dialogs = BTreeSet::new();
+    for (name, open) in ask {
+        run.app.page = if name == "stop the scan" { Page::DiskSpace } else { Page::Settings };
+        for size in [(900.0, 600.0), (1366.0, 768.0)] {
+            let frame = |run: &mut Run, language: &str, system: Lang| -> Vec<Drawn> {
+                (run.app.settings.appearance.language, run.app.system_lang) = (language.into(), system);
+                load(&mut run.app.pro.volumes, &vols);
+                put(&mut run.app.pro.del.rules, Ok(Default::default()));
+                let behind: BTreeSet<String> = run.settled(size).into_iter().map(|d| d.text).collect();
+                open(run);
+                let drawn: Vec<Drawn> = run.settled(size).into_iter().filter(|d| !behind.contains(&d.text)).collect();
+                let pro = &mut run.app.pro;
+                (pro.del.pending, pro.clean.pending, pro.del.result, pro.disk_confirm_stop) = (None, None, None, false);
+                run.settled(size);
+                assert!(!drawn.is_empty() && !run.app.pro.del.job.is_loading(), "{name} did not open");
+                drawn
+            };
+            let (en, de, marked) = (frame(run, "en", Lang::En), frame(run, "de", Lang::En), frame(run, "system", Lang::Marked));
+            wrong.extend(left_english(&de, &en).into_iter().filter(|t| !own(t)).map(|t| format!("{name} at {size:?}: still English: {t:?}")));
+            let known = collisions(&en, size);
+            wrong.extend(collisions(&de, size).into_iter().filter(|t| !known.contains(t)).map(|t| format!("{name} at {size:?}: {t}")));
+            wrong.extend(unmarked(&marked).into_iter().filter(|t| !own(&outside(t))).map(|t| format!("{name} at {size:?}: not from the table: {t:?}")));
+            assert!(de.iter().all(|d| !d.text.contains('*')), "{name}: {de:?}");
+            dialogs.extend(de.into_iter().map(|d| d.text));
+        }
+    }
+    run.app.page = Page::Settings;
+    (run.app.settings.appearance.language, run.app.system_lang) = ("de".into(), Lang::En);
+    for want in [
+        "Die Elemente werden endg\u{fc}ltig gel\u{f6}scht. Das l\u{e4}sst sich nicht r\u{fc}ckg\u{e4}ngig machen.", "In den Papierkorb verschieben", "Stattdessen alle endg\u{fc}ltig l\u{f6}schen \u{2026}", "Risiko verstanden", "Wird \u{fc}bersprungen", "Weiter scannen",
+        "Systemordner von Windows (f\u{fc}hrt zu Q:\\up.made)", "wird endg\u{fc}ltig gel\u{f6}scht", "Existiert nicht mehr",
+    ] {
+        assert!(dialogs.contains(want), "{want:?} was never drawn: {dialogs:#?}");
+    }
+    // A long description of a row gives way; the tooltip of the row has it as a whole. On a narrow card the size of a drive gives way.
+    const LONG: [&str; 10] = ["Archiv, unver\u{e4}ndert", "1 Element \u{2022} Erst", "2 Elemente \u{2022} Unbedenklich", "Liest Dateien auf diesem PC", "\u{201e}Downloads\u{201c} und Desktop nicht", " Wechselbar", "Alte Versionen von Updates", "Installationsdateien, Archive und", "Gleicher Inhalt; eine Kopie", "Ordner mit App-Daten"];
+    let details = Category::all().iter().map(|&c| tmop::ui::disk_cleanup::category_detail(Lang::De, c, tmop::platform::OS));
+    let long: Vec<String> = LONG.into_iter().chain(details).map(|l| format!("shortened: \"{l}")).collect();
+    wrong.retain(|w| !long.iter().any(|l| w.contains(l)));
+    finished(wrong, all, &["Speicherplatz", "Analysieren", "Kandidaten", "Mit Unterordnern", "Typen", "Als Administrator neu starten", "AUFR\u{c4}UMKANDIDATEN", "Unbedenklich entfernbar", "Erst pr\u{fc}fen", "Eigene Entscheidung", "Nichts gefunden", "Zuerst scannen", "gerade eben"]);
+}
+
 #[test]
 fn the_pages_speak_german() {
-    let _home = private_env();
+    let home = private_env();
     let ctx = egui::Context::default();
     let app = new_app(&ctx);
     assert_eq!(app.lang(), Lang::En, "the default");
@@ -1707,5 +1924,6 @@ fn the_pages_speak_german() {
     the_benchmarks_page(&mut run);
     the_inventory_pages(&mut run);
     the_drivers_page(&mut run);
+    the_disk_space_page(&mut run, home.path());
     nothing_opened(&mut run);
 }

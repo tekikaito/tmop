@@ -369,3 +369,27 @@ Rules for the texts:
 | Up time / last boot | Betriebszeit / Systemstart |  |
 | Busiest | Am aktivsten |  |
 | top apps | aktivste Apps |  |
+| scan | Scan | of a drive or folder |
+| Analyze (view of Disk Space) | Analysieren |  |
+| Candidates (view of Disk Space) | Kandidaten |  |
+| item (file or folder to delete) | Element |  |
+| Goes to (where a deleted item ends up) | Ziel |  |
+| deleted for good / permanently | endgültig gelöscht | never softer, never only „gelöscht“ |
+| freed (disk space) | freigegeben |  |
+| Will be skipped | Wird übersprungen |  |
+| safety check / delete check | Sicherheitsprüfung / Löschprüfung |  |
+| setup file | Installationsdatei |  |
+| disk image | Datenträgerabbild |  |
+| app data | App-Daten |  |
+| home folder | Home-Ordner | Linux, macOS |
+| mount point | Einhängepunkt |  |
+| drive root | Stammverzeichnis des Laufwerks |  |
+| virtual machine disk | Datenträger einer virtuellen Maschine |  |
+| keyring / keychain | Schlüsselbund |  |
+| credentials | Zugangsdaten | the store of Windows is „Anmeldeinformationsspeicher“ |
+| game saves | Spielstände |  |
+| Fixed / Removable / Network / Optical (drive) | Fest / Wechselbar / Netzwerk / Optisch |  |
+| File types / Largest files (tabs) | Typen / Größte Dateien |  |
+| Modified (a file) | Geändert |  |
+| Compare / Compare again | Vergleichen / Erneut vergleichen |  |
+| the entries of Windows Disk Cleanup | the names German Windows shows |  |
