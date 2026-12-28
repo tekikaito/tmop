@@ -2,6 +2,8 @@
 //! process tree, trend columns, heat-map cells, real shell icons, the process details view and
 //! the actions.
 
+use crate::tr;
+use crate::i18n::Lang;
 use crate::i18n::NOT_YET;
 use super::icons::IconCache;
 use super::kit;
@@ -2682,6 +2684,16 @@ fn action_menu(ui: &mut egui::Ui, r: &ProcessRow, caps: &process::ProcCaps, svc:
         copy(ui, "Name", r.name.clone());
     });
     out
+}
+
+/// What [`process::efficiency_word`] is called in `lang`.
+pub(super) fn efficiency_name(lang: Lang) -> &'static str {
+    use crate::platform::{Os, OS};
+    match OS {
+        Os::Linux => tr!(lang, idle_priority),
+        Os::MacOs => tr!(lang, background_priority),
+        _ => tr!(lang, efficiency_mode),
+    }
 }
 
 #[cfg(test)]

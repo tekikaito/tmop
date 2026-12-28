@@ -2,6 +2,7 @@
 //! see [`chrome`]), the pages, and the skinnable popout window.
 
 pub mod affinity_dialog;
+pub mod alert_words;
 pub mod apps_page;
 pub mod assistant;
 pub mod bench_page;
@@ -593,6 +594,8 @@ pub struct App {
     pub sampler: Sampler,
     /// What the alerts on the sampler thread read; kept current from the settings every frame.
     alert_cfg: std::sync::Arc<std::sync::Mutex<crate::alerts::Config>>,
+    /// The language of the notifications, kept current in the same way.
+    alert_lang: std::sync::Arc<std::sync::Mutex<Lang>>,
     /// The history on disk (#338): fed on the sampler thread, written on its own thread.
     pub history: crate::history::Handle,
     pub page: Page,
@@ -768,7 +771,13 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         csv::set_owner(&ctx, main_hwnd(cc));
         let alert_cfg = std::sync::Arc::new(std::sync::Mutex::new(crate::alerts::Config::from_settings(&settings.alerts, settings.fahrenheit())));
-        let alerts_hook = crate::alerts::hook(alert_cfg.clone());
+        let system_lang = Lang::of_tags(&crate::platform::languages::preferred());
+        let lang = Lang::of_setting(&settings.appearance.language, system_lang);
+        let alert_lang = std::sync::Arc::new(std::sync::Mutex::new(lang));
+        let alerts_hook = {
+            let lang = alert_lang.clone();
+            crate::alerts::hook(alert_cfg.clone(), move |n| alert_words::notice_text(*lang.lock().unwrap_or_else(|e| e.into_inner()), n))
+        };
         let mut settings = settings;
         let history = crate::history::Handle::start(&mut settings.history);
         let history_hook = history.hook();
@@ -793,8 +802,6 @@ impl App {
         let device = launch.start_device.as_deref().and_then(|d| Device::ALL.into_iter().find(|x| x.key() == d)).unwrap_or(Device::Cpu);
         // A normal settings load needs no message.
         let mut status = if status.ends_with("(Loaded)") { String::new() } else { status };
-        let system_lang = Lang::of_tags(&crate::platform::languages::preferred());
-        let lang = Lang::of_setting(&settings.appearance.language, system_lang);
         let (skins, pals) = (catalog.errors.len() as u64, palettes.errors.len() as u64);
         let failed: Vec<String> = [(skins > 0).then(|| tr!(lang, skins_failed, n = skins)), (pals > 0).then(|| tr!(lang, palettes_failed, n = pals))].into_iter().flatten().collect();
         if !failed.is_empty() {
@@ -844,6 +851,7 @@ impl App {
             palette_ui: settings_page::PaletteUi::new(main_hwnd(cc)),
             sampler,
             alert_cfg,
+            alert_lang,
             history,
             page,
             device,
@@ -1841,6 +1849,7 @@ impl App {
             if *shared != cfg {
                 *shared = cfg;
             }
+            *self.alert_lang.lock().unwrap_or_else(|e| e.into_inner()) = self.lang();
         }
         // Another TMOP may have switched the history off: the switch here follows.
         self.settings_dirty |= self.history.sync(&mut self.settings.history);

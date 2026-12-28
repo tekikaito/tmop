@@ -1,12 +1,13 @@
 //! Settings page: a section list at the left and one column of section cards, each a stack of
 //! rows (label at the left, control at the right) separated by hairlines.
 
+use crate::history::store::{NotWritten, Problem};
 use super::kit::{file_dialog, FileDialog};
 use super::theme::{self, MetricColors, Palette, Role, CORE_ROLES, METRICS, MIN_CONTRAST, ROLES};
 use super::widgets::{self, Button, ButtonSize, Icon};
 use super::{App, FrameData, Page};
 use crate::fonts;
-use crate::i18n::{self, Lang, NOT_YET};
+use crate::i18n::{self, Lang};
 use crate::palette::{self, PaletteCatalog, PaletteFile, SYSTEM};
 use crate::platform::transparency::{Blocked, Note};
 use crate::platform::{Caps, Os};
@@ -326,34 +327,51 @@ fn color_row(ui: &mut egui::Ui, pal: &Palette, lang: Lang, p: &mut Palette, r: R
     changed
 }
 
+/// The name of a metric in [`METRICS`].
+fn metric_label(lang: Lang, key: &'static str) -> &'static str {
+    match key {
+        "cpu" => "CPU",
+        "disk" => tr!(lang, device_disk),
+        "memory" => tr!(lang, device_memory),
+        "network" => tr!(lang, device_network),
+        "gpu" => "GPU",
+        "thermal" => tr!(lang, metric_thermals),
+        "clock" => tr!(lang, metric_clock),
+        "power" => tr!(lang, metric_power),
+        "kernel" => tr!(lang, metric_kernel),
+        "docker" => "Docker",
+        other => other,
+    }
+}
+
 /// One row per metric (Settings → Graphs): its colour and a reset to the built-in one. While
 /// Color Keyed Graphs is off the overrides aren't used, so the rows are shown dimmed (still
 /// editable). Returns whether settings changed.
-fn metric_color_rows(ui: &mut egui::Ui, pal: &Palette, g: &mut settings::Graphs) -> bool {
+fn metric_color_rows(ui: &mut egui::Ui, pal: &Palette, lang: Lang, g: &mut settings::Graphs) -> bool {
     let mut changed = false;
     let custom = MetricColors::from_map(&g.metric_colors);
     ui.scope(|ui| {
         if !g.color_keyed {
             ui.multiply_opacity(0.45);
         }
-        for (key, label) in METRICS {
+        for key in METRICS {
             let mut c = custom.get(key);
-            row(ui, pal, label, |ui| {
-                let reset = ui.add_enabled_ui(g.metric_colors.contains_key(key), |ui| Button::new("Reset").size(ButtonSize::Small).icon(Icon::Refresh).show(ui, pal).on_hover_text("Back to the built-in colour").clicked()).inner;
+            row(ui, pal, metric_label(lang, key), |ui| {
+                let reset = ui.add_enabled_ui(g.metric_colors.contains_key(key), |ui| Button::new(tr!(lang, reset)).size(ButtonSize::Small).icon(Icon::Refresh).show(ui, pal).on_hover_text(tr!(lang, metric_reset_hint)).clicked()).inner;
                 if reset {
                     g.metric_colors.remove(key);
                     changed = true;
                 }
-                if widgets::color_edit(ui, pal, ("metric", key), &mut c, tr!(NOT_YET, color_hex_hint)) {
+                if widgets::color_edit(ui, pal, ("metric", key), &mut c, tr!(lang, color_hex_hint)) {
                     g.metric_colors.insert(key.into(), theme::to_skin(c).to_string());
                     changed = true;
                 }
             });
         }
         let text = if g.color_keyed {
-            "Colours that identify each metric in graphs, sparklines, meters and the popout."
+            tr!(lang, metric_colors_hint)
         } else {
-            "Color Keyed Graphs is off: graphs and sparklines use a single blue and these colours aren't used."
+            tr!(lang, metric_colors_unused)
         };
         hint(ui, pal, text);
     });
@@ -724,27 +742,27 @@ pub(super) fn row_hint(ui: &mut egui::Ui, pal: &Palette, label: &str, hint: &str
 
 /// The Alerts card: a switch, a limit and a time per alert. The temperature alert is left out
 /// where TMOP has no temperature source. Returns whether anything changed.
-fn alerts_rows(ui: &mut egui::Ui, pal: &Palette, a: &mut settings::Alerts, thermal: bool, fahrenheit: bool, paused: bool) -> bool {
+fn alerts_rows(ui: &mut egui::Ui, pal: &Palette, lang: Lang, a: &mut settings::Alerts, thermal: bool, fahrenheit: bool, paused: bool) -> bool {
     let mut changed = false;
-    hint(ui, pal, "A desktop notification when a value stays above its limit for the time given, then not again until it has dropped well below the limit and at most every 10 minutes. TMOP checks in the background, also while its window is minimized.");
+    hint(ui, pal, tr!(lang, alerts_hint));
     if paused {
-        hint(ui, pal, "Update speed is Paused, so no samples arrive and no alert can fire. Choose another speed under General.");
+        hint(ui, pal, tr!(lang, alerts_paused));
     }
     let limit_row = |ui: &mut egui::Ui, label: &str, enabled: &mut bool, above: &mut u32, seconds: &mut u32| {
         let mut changed = false;
         row(ui, pal, label, |ui| {
             changed |= widgets::toggle(ui, enabled, pal).changed();
-            changed |= ui.add(egui::DragValue::new(seconds).range(1..=3600).prefix("for ").suffix(" s")).changed();
+            changed |= ui.add(egui::DragValue::new(seconds).range(1..=3600).prefix(format!("{} ", tr!(lang, alert_for))).suffix(" s")).changed();
             changed |= ui.add(egui::DragValue::new(above).range(1..=100).suffix(" %")).changed();
         });
         changed
     };
-    changed |= limit_row(ui, "CPU usage above", &mut a.cpu_enabled, &mut a.cpu_above, &mut a.cpu_seconds);
-    changed |= limit_row(ui, "Memory usage above", &mut a.memory_enabled, &mut a.memory_above, &mut a.memory_seconds);
+    changed |= limit_row(ui, tr!(lang, alert_cpu_above), &mut a.cpu_enabled, &mut a.cpu_above, &mut a.cpu_seconds);
+    changed |= limit_row(ui, tr!(lang, alert_memory_above), &mut a.memory_enabled, &mut a.memory_above, &mut a.memory_seconds);
     if thermal {
-        row(ui, pal, "Temperature above", |ui| {
+        row(ui, pal, tr!(lang, alert_temperature_above), |ui| {
             changed |= widgets::toggle(ui, &mut a.temperature_enabled, pal).changed();
-            changed |= ui.add(egui::DragValue::new(&mut a.temperature_seconds).range(1..=3600).prefix("for ").suffix(" s")).changed();
+            changed |= ui.add(egui::DragValue::new(&mut a.temperature_seconds).range(1..=3600).prefix(format!("{} ", tr!(lang, alert_for))).suffix(" s")).changed();
             // Stored in °C; shown in the temperature unit.
             if fahrenheit {
                 let mut f = (a.temperature_above_c * 9.0 / 5.0 + 32.0).round();
@@ -762,7 +780,7 @@ fn alerts_rows(ui: &mut egui::Ui, pal: &Palette, a: &mut settings::Alerts, therm
         });
     }
     if let Some(e) = crate::alerts::failure() {
-        hint(ui, pal, &format!("No desktop notification could be shown: {e}"));
+        hint(ui, pal, &tr!(lang, alerts_failed, error = e.to_string()));
     }
     changed
 }
@@ -783,19 +801,19 @@ struct HistoryActions {
 
 /// The History card (#338): the switch, the days to keep, what it takes on disk and where, and
 /// "Delete history" with a confirm step.
-fn history_rows(ui: &mut egui::Ui, pal: &Palette, h: &mut settings::History, status: &crate::history::Status) -> HistoryActions {
+fn history_rows(ui: &mut egui::Ui, pal: &Palette, lang: Lang, h: &mut settings::History, status: &crate::history::Status) -> HistoryActions {
     let mut out = HistoryActions::default();
-    let hint = "One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.";
-    if toggle_row_hint(ui, pal, &mut h.enabled, "Keep a history of readings", hint) {
+    let hint = tr!(lang, history_hint);
+    if toggle_row_hint(ui, pal, &mut h.enabled, tr!(lang, history_keep), hint) {
         out.changed = true;
         out.switched = Some(h.enabled);
     }
-    row(ui, pal, "Days to keep", |ui| {
+    row(ui, pal, tr!(lang, history_days), |ui| {
         // The days in use, which a file edited by hand can differ from.
         let kept = crate::history::Config::from_settings(h).keep_days;
-        egui::ComboBox::from_id_salt("history-days").width(200.0).selected_text(theme::button_text(days_label(kept))).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("history-days").width(200.0).selected_text(theme::button_text(days_label(lang, kept))).show_ui(ui, |ui| {
             for d in HISTORY_DAYS {
-                if ui.selectable_label(kept == d, theme::button_text(days_label(d))).clicked() && h.keep_days != d {
+                if ui.selectable_label(kept == d, theme::button_text(days_label(lang, d))).clicked() && h.keep_days != d {
                     h.keep_days = d;
                     out.changed = true;
                 }
@@ -804,18 +822,18 @@ fn history_rows(ui: &mut egui::Ui, pal: &Palette, h: &mut settings::History, sta
     });
     let confirm_id = egui::Id::unique("history-delete-confirm");
     let confirming = ui.data_mut(|d| d.get_temp::<bool>(confirm_id)).unwrap_or(false);
-    row(ui, pal, &history_line(status), |ui| {
-        if !confirming && Button::new("Delete history").size(ButtonSize::Medium).show(ui, pal).clicked() {
+    row(ui, pal, &history_line(lang, status), |ui| {
+        if !confirming && Button::new(tr!(lang, history_delete)).size(ButtonSize::Medium).show(ui, pal).clicked() {
             ui.data_mut(|d| d.insert_temp(confirm_id, true));
         }
     });
     if confirming {
         let mut answer = None;
-        row(ui, pal, "Delete the whole history?", |ui| {
-            if small_button(ui, pal, "Cancel").clicked() {
+        row(ui, pal, tr!(lang, history_delete_question), |ui| {
+            if small_button(ui, pal, tr!(lang, cancel)).clicked() {
                 answer = Some(false);
             }
-            if Button::danger("Delete").size(ButtonSize::Small).show(ui, pal).clicked() {
+            if Button::danger(tr!(lang, delete)).size(ButtonSize::Small).show(ui, pal).clicked() {
                 answer = Some(true);
             }
         });
@@ -825,15 +843,15 @@ fn history_rows(ui: &mut egui::Ui, pal: &Palette, h: &mut settings::History, sta
         }
     }
     ui.add_space(6.0);
-    note(ui, pal, &format!("History folder: {}", status.dir.display()));
+    note(ui, pal, &tr!(lang, history_folder, path = status.dir.display().to_string()));
     ui.add_space(8.0);
     out
 }
 
 /// The History card on `history`: draws it and does what was clicked. Returns whether a setting
 /// changed.
-fn history_card(ui: &mut egui::Ui, pal: &Palette, h: &mut settings::History, history: &crate::history::Handle) -> bool {
-    let a = history_rows(ui, pal, h, &history.status());
+fn history_card(ui: &mut egui::Ui, pal: &Palette, lang: Lang, h: &mut settings::History, history: &crate::history::Handle) -> bool {
+    let a = history_rows(ui, pal, lang, h, &history.status());
     if let Some(on) = a.switched {
         history.user_switched(on);
     }
@@ -843,32 +861,48 @@ fn history_card(ui: &mut egui::Ui, pal: &Palette, h: &mut settings::History, his
     a.changed
 }
 
-/// What [`candidates_row`] says about the list.
-const KEEP_LIST_HINT: &str = "From the next scan on, saves what Disk Space, Candidates found, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. TMOP sends it nowhere; an assistant you connect that way can read the list. Off: nothing is saved, and a saved list is deleted.";
-
 /// The switch for the list of clean-up candidates (#341). Returns whether it was flipped.
-fn candidates_row(ui: &mut egui::Ui, pal: &Palette, c: &mut settings::Candidates) -> bool {
-    toggle_row_hint(ui, pal, &mut c.keep_list, crate::pro::candidates::saved::SWITCH, KEEP_LIST_HINT)
+fn candidates_row(ui: &mut egui::Ui, pal: &Palette, lang: Lang, c: &mut settings::Candidates) -> bool {
+    toggle_row_hint(ui, pal, &mut c.keep_list, tr!(lang, keep_list), tr!(lang, keep_list_hint))
 }
 
 /// "1 day", "14 days".
-fn days_label(d: u32) -> String {
-    widgets::counted(u64::from(d), "day", "days")
+fn days_label(lang: Lang, d: u32) -> String {
+    tr!(lang, days, n = u64::from(d))
+}
+
+/// Why no line is written.
+fn not_written_text(lang: Lang, why: &NotWritten) -> String {
+    match why {
+        NotWritten::NoThread => tr!(lang, history_no_thread).into(),
+        NotWritten::Full => tr!(lang, history_full).into(),
+        NotWritten::System(e) => e.clone(),
+    }
+}
+
+/// What went wrong beside the writing.
+fn problem_text(lang: Lang, problem: &Problem) -> String {
+    match problem {
+        Problem::OnNotSaved(e) => tr!(lang, history_on_not_saved, error = e.as_str()),
+        Problem::OffNotSaved(e) => tr!(lang, history_off_not_saved, error = e.as_str()),
+        Problem::NotEmptied(e) => tr!(lang, history_not_emptied, error = e.as_str()),
+        Problem::NotDeleted { file, error } => tr!(lang, history_not_deleted, file = file.as_str(), error = error.as_str()),
+    }
 }
 
 /// The line beside "Delete history": the size on disk, who writes, and what went wrong.
-fn history_line(status: &crate::history::Status) -> String {
+fn history_line(lang: Lang, status: &crate::history::Status) -> String {
     use crate::history::store::Writing;
     let size = crate::process::format_bytes(status.bytes as f64);
     let line = match &status.writing {
-        Writing::Starting | Writing::Writing if status.size_limited => format!("On disk: {size} \u{b7} the size limit, not the days, decides what is kept"),
-        Writing::Starting | Writing::Writing => format!("On disk: {size}"),
-        Writing::Off => format!("On disk: {size} \u{b7} off, no new lines"),
-        Writing::OtherTmop => format!("On disk: {size} \u{b7} another TMOP writes it"),
-        Writing::Failed(e) => format!("On disk: {size} \u{b7} not written: {e}"),
+        Writing::Starting | Writing::Writing if status.size_limited => tr!(lang, history_disk_limited, size = size.to_string()),
+        Writing::Starting | Writing::Writing => tr!(lang, history_disk, size = size.to_string()),
+        Writing::Off => tr!(lang, history_disk_off, size = size.to_string()),
+        Writing::OtherTmop => tr!(lang, history_disk_other, size = size.to_string()),
+        Writing::Failed(e) => tr!(lang, history_disk_failed, size = size.to_string(), error = not_written_text(lang, e)),
     };
     match &status.problem {
-        Some(p) => format!("{line} \u{b7} {p}"),
+        Some(p) => format!("{line} \u{b7} {}", problem_text(lang, p)),
         None => line,
     }
 }
@@ -885,11 +919,16 @@ pub(super) fn toggle_row_hint(ui: &mut egui::Ui, pal: &Palette, on: &mut bool, l
     changed
 }
 
-/// The low-power rows of General (#194). The battery one shows only where a battery is read.
-const LOW_POWER: &str = "Low-power mode";
-const LOW_POWER_HINT: &str = "Uses less CPU and GPU: graphs without glide, glow or fill, updates at most once a second, fewer redraws in the background. Your other settings stay as they are.";
-const LOW_POWER_BATTERY: &str = "Turn on automatically on battery";
-const LOW_POWER_BATTERY_HINT: &str = "Low-power mode also comes on by itself while this computer runs on its battery, and goes off again on mains power.";
+/// What the update speeds are called.
+fn speed_label(lang: Lang, speed: UpdateSpeed) -> &'static str {
+    match speed {
+        UpdateSpeed::Fast => tr!(lang, speed_fast),
+        UpdateSpeed::High => tr!(lang, speed_high),
+        UpdateSpeed::Normal => tr!(lang, speed_normal),
+        UpdateSpeed::Slow => tr!(lang, speed_slow),
+        UpdateSpeed::Paused => tr!(lang, speed_paused),
+    }
+}
 
 /// The project's pages, opened only when a link is clicked.
 const REPO_URL: &str = "https://github.com/tekikaito/tmop";
@@ -901,11 +940,13 @@ fn release_notes_url(version: &str) -> String {
 }
 
 /// The About links: plain links that open in the browser when clicked and do nothing else.
-fn about_links(ui: &mut egui::Ui, pal: &Palette) {
-    let links = [("Project on GitHub", REPO_URL.to_string()), ("Report a problem", ISSUES_URL.to_string()), ("Release notes", release_notes_url(env!("CARGO_PKG_VERSION"))), ("Star TMOP on GitHub", REPO_URL.to_string())];
+fn about_links(ui: &mut egui::Ui, pal: &Palette, lang: Lang) {
+    let links = [(tr!(lang, about_project), REPO_URL.to_string()), (tr!(lang, about_report), ISSUES_URL.to_string()), (tr!(lang, about_release_notes), release_notes_url(env!("CARGO_PKG_VERSION"))), (tr!(lang, about_star), REPO_URL.to_string())];
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(18.0, 6.0);
+        // A link that has no room goes to the next line as a whole.
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         for (label, url) in links {
             let link = egui::Link::new(RichText::new(label).font(theme::ui(13.0)).color(pal.accent));
             if ui.add(link).on_hover_text(&url).clicked() {
@@ -1055,20 +1096,20 @@ impl App {
                         });
                         let s = &mut self.settings;
                         section(ui, &pal, &mut sections, Section::Graphs.title(lang), |ui| {
-                            changed |= toggle_row(ui, &pal, &mut s.graphs.color_keyed, "Color keyed graphs");
-                            changed |= metric_color_rows(ui, &pal, &mut s.graphs);
-                            changed |= toggle_row(ui, &pal, &mut s.graphs.dashed_summary, "Use dashed lines on summary graphs");
-                            changed |= toggle_row(ui, &pal, &mut s.graphs.smooth_curves, "Smooth graph curves");
-                            changed |= toggle_row(ui, &pal, &mut s.graphs.compressed_time, "Compress older history");
-                            let history_hint = "How much history is kept. With Compress older history on, the live part on the right of the Performance and Docker graphs tracks the grid 1:1 and older time is compressed progressively; with it off the Performance graphs fit the whole history.";
-                            row_hint(ui, &pal, "History multiplier", history_hint, |ui| {
-                                egui::ComboBox::from_id_salt("hist").width(200.0).selected_text(theme::button_text(format!("{}\u{d7} history", s.graphs.history_multiplier))).show_ui(ui, |ui| {
+                            changed |= toggle_row(ui, &pal, &mut s.graphs.color_keyed, tr!(lang, graphs_color_keyed));
+                            changed |= metric_color_rows(ui, &pal, lang, &mut s.graphs);
+                            changed |= toggle_row(ui, &pal, &mut s.graphs.dashed_summary, tr!(lang, graphs_dashed));
+                            changed |= toggle_row(ui, &pal, &mut s.graphs.smooth_curves, tr!(lang, graphs_smooth));
+                            changed |= toggle_row(ui, &pal, &mut s.graphs.compressed_time, tr!(lang, graphs_compress));
+                            let history_hint = tr!(lang, graphs_history_hint);
+                            row_hint(ui, &pal, tr!(lang, graphs_history), history_hint, |ui| {
+                                egui::ComboBox::from_id_salt("hist").width(200.0).selected_text(theme::button_text(tr!(lang, graphs_history_times, times = s.graphs.history_multiplier.to_string()))).show_ui(ui, |ui| {
                                     for m in [1u32, 3, 7, 15] {
-                                        changed |= ui.selectable_value(&mut s.graphs.history_multiplier, m, theme::button_text(format!("{m}\u{d7} history"))).changed();
+                                        changed |= ui.selectable_value(&mut s.graphs.history_multiplier, m, theme::button_text(tr!(lang, graphs_history_times, times = m.to_string()))).changed();
                                     }
                                 });
                             });
-                            row_hint(ui, &pal, "Pixels per update", "With Compress older history on, each data update advances the Performance and Docker graphs by this many pixels; traces glide smoothly between updates.", |ui| {
+                            row_hint(ui, &pal, tr!(lang, graphs_pixels), tr!(lang, graphs_pixels_hint), |ui| {
                                 egui::ComboBox::from_id_salt("ppu").width(200.0).selected_text(theme::button_text(s.graphs.pixels_per_update.to_string())).show_ui(ui, |ui| {
                                     for px in [4u32, 8, 12, 16, 24, 32] {
                                         changed |= ui.selectable_value(&mut s.graphs.pixels_per_update, px, theme::button_text(px.to_string())).changed();
@@ -1077,22 +1118,22 @@ impl App {
                             });
                         });
                         section(ui, &pal, &mut sections, Section::General.title(lang), |ui| {
-                            row(ui, &pal, "Real-time update speed", |ui| {
+                            row(ui, &pal, tr!(lang, update_speed), |ui| {
                                 let cur = s.update_speed();
-                                egui::ComboBox::from_id_salt("speed").width(200.0).selected_text(theme::button_text(cur.label())).show_ui(ui, |ui| {
+                                egui::ComboBox::from_id_salt("speed").width(200.0).selected_text(theme::button_text(speed_label(lang, cur))).show_ui(ui, |ui| {
                                     for sp in UpdateSpeed::ALL {
-                                        if ui.selectable_label(cur == sp, theme::button_text(sp.label())).clicked() {
+                                        if ui.selectable_label(cur == sp, theme::button_text(speed_label(lang, sp))).clicked() {
                                             s.general.update_speed = sp.token().into();
                                             changed = true;
                                         }
                                     }
                                 });
                             });
-                            changed |= toggle_row_hint(ui, &pal, &mut s.general.low_power, LOW_POWER, LOW_POWER_HINT);
+                            changed |= toggle_row_hint(ui, &pal, &mut s.general.low_power, tr!(lang, low_power_mode), tr!(lang, low_power_hint));
                             if has_battery {
-                                changed |= toggle_row_hint(ui, &pal, &mut s.general.low_power_on_battery, LOW_POWER_BATTERY, LOW_POWER_BATTERY_HINT);
+                                changed |= toggle_row_hint(ui, &pal, &mut s.general.low_power_on_battery, tr!(lang, low_power_battery), tr!(lang, low_power_battery_hint));
                             }
-                            row(ui, &pal, "Default start page", |ui| {
+                            row(ui, &pal, tr!(lang, start_page), |ui| {
                                 let cur = Page::from_id_on(&s.general.default_page, &caps).title(lang);
                                 egui::ComboBox::from_id_salt("page").width(200.0).selected_text(theme::button_text(cur)).show_ui(ui, |ui| {
                                     for p in Page::start_choices(&caps) {
@@ -1100,10 +1141,10 @@ impl App {
                                     }
                                 });
                             });
-                            changed |= toggle_row(ui, &pal, &mut s.general.show_self_in_reports, "Show TMOP in reports");
-                            changed |= toggle_row(ui, &pal, &mut s.general.per_core_cpu_statistics, "Per core CPU statistics");
-                            changed |= toggle_row_hint(ui, &pal, &mut s.general.highlight_processes, "Highlight new and exited processes", "Processes page: a process that starts shows in green, one that exits stays a moment in red.");
-                            row(ui, &pal, "Highlight duration", |ui| {
+                            changed |= toggle_row(ui, &pal, &mut s.general.show_self_in_reports, tr!(lang, self_in_reports));
+                            changed |= toggle_row(ui, &pal, &mut s.general.per_core_cpu_statistics, tr!(lang, per_core_statistics));
+                            changed |= toggle_row_hint(ui, &pal, &mut s.general.highlight_processes, tr!(lang, highlight), tr!(lang, highlight_hint));
+                            row(ui, &pal, tr!(lang, highlight_duration), |ui| {
                                 let active = HIGHLIGHT_SECS.iter().position(|v| *v == s.general.highlight_seconds).unwrap_or(1);
                                 ui.add_enabled_ui(s.general.highlight_processes, |ui| {
                                     if let Some(i) = widgets::segmented(ui, &["1 s", "2 s", "5 s"], active, &pal, false) {
@@ -1117,37 +1158,37 @@ impl App {
                                     ui,
                                     &pal,
                                     &mut s.general.pawnio_cpu_temperature,
-                                    "CPU temperature through PawnIO",
-                                    "AMD Ryzen and Intel. Needs the PawnIO driver (pawnio.eu) and TMOP running as administrator. Some anti-cheat software objects to PawnIO; if a game does, switching this off may not be enough, as the driver stays installed.",
+                                    tr!(lang, pawnio),
+                                    tr!(lang, pawnio_hint),
                                 );
                             }
-                            changed |= super::updates::settings_rows(ui, &pal, &mut s.general, &mut self.updates);
+                            changed |= super::updates::settings_rows(ui, &pal, lang, &mut s.general, &mut self.updates);
                         });
                         section(ui, &pal, &mut sections, Section::Alerts.title(lang), |ui| {
-                            changed |= alerts_rows(ui, &pal, &mut s.alerts, caps.thermal, s.general.temperature_unit.eq_ignore_ascii_case("fahrenheit"), s.general.update_speed == UpdateSpeed::Paused.token());
+                            changed |= alerts_rows(ui, &pal, lang, &mut s.alerts, caps.thermal, s.general.temperature_unit.eq_ignore_ascii_case("fahrenheit"), s.general.update_speed == UpdateSpeed::Paused.token());
                         });
                         section(ui, &pal, &mut sections, Section::Window.title(lang), |ui| {
                             if caps.window_levels {
-                                changed |= toggle_row(ui, &pal, &mut s.window.always_on_top, "Always on top");
+                                changed |= toggle_row(ui, &pal, &mut s.window.always_on_top, tr!(lang, header_on_top));
                             }
-                            changed |= toggle_row(ui, &pal, &mut s.window.uptime_visible, "Show up time in the status bar");
+                            changed |= toggle_row(ui, &pal, &mut s.window.uptime_visible, tr!(lang, show_uptime));
                         });
                         section(ui, &pal, &mut sections, Section::Other.title(lang), |ui| {
                             if caps.proc.efficiency {
-                                changed |= toggle_row(ui, &pal, &mut s.general.confirm_efficiency_mode, &format!("Ask before applying {}", crate::process::efficiency_word()));
+                                changed |= toggle_row(ui, &pal, &mut s.general.confirm_efficiency_mode, &tr!(lang, confirm_efficiency, mode = super::processes::efficiency_name(lang)));
                             }
-                            changed |= toggle_row(ui, &pal, &mut s.general.disk_space_suppress_stop_confirm, "Stop Disk Space scans without asking");
-                            changed |= toggle_row(ui, &pal, &mut s.general.show_full_account_name, "Show full account name");
+                            changed |= toggle_row(ui, &pal, &mut s.general.disk_space_suppress_stop_confirm, tr!(lang, stop_scan_unasked));
+                            changed |= toggle_row(ui, &pal, &mut s.general.show_full_account_name, tr!(lang, full_account_name));
                             // One switch per case; each one clears the other, so the page is
                             // never hidden by a switch that is not on screen.
                             if docker_found || !caps.engine {
-                                if toggle_row(ui, &pal, &mut s.docker.hide_page, "Hide the Docker page") {
+                                if toggle_row(ui, &pal, &mut s.docker.hide_page, tr!(lang, docker_hide)) {
                                     s.docker.show_page &= !s.docker.hide_page;
                                     changed = true;
                                 }
                             } else {
                                 let mut shown = s.docker.show_page && !s.docker.hide_page;
-                                if toggle_row_hint(ui, &pal, &mut shown, "Show the Docker page", "No Docker was found. The page sets up TMOP's own Docker engine.") {
+                                if toggle_row_hint(ui, &pal, &mut shown, tr!(lang, docker_show), tr!(lang, docker_show_hint)) {
                                     s.docker.show_page = shown;
                                     s.docker.hide_page = false;
                                     changed = true;
@@ -1161,8 +1202,8 @@ impl App {
                             section(ui, &pal, &mut sections, Section::TaskManager.title(lang), |ui| self.replace_section(ui, &pal));
                         }
                         section(ui, &pal, &mut sections, Section::History.title(lang), |ui| {
-                            changed |= history_card(ui, &pal, &mut self.settings.history, &self.history);
-                            if candidates_row(ui, &pal, &mut self.settings.candidates) {
+                            changed |= history_card(ui, &pal, lang, &mut self.settings.history, &self.history);
+                            if candidates_row(ui, &pal, lang, &mut self.settings.candidates) {
                                 self.keep_list_switched = true;
                                 changed = true;
                             }
@@ -1175,22 +1216,22 @@ impl App {
                             ui.add_space(2.0);
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                                reload_skins |= Button::new("Reload skins and palettes").size(ButtonSize::Medium).icon(Icon::Refresh).show(ui, &pal).clicked();
-                                import |= Button::new("Import TMOG settings").size(ButtonSize::Medium).show(ui, &pal).clicked();
-                                open_folder |= Button::new("Open settings folder").size(ButtonSize::Medium).show(ui, &pal).clicked();
+                                reload_skins |= Button::new(tr!(lang, reload_skins)).size(ButtonSize::Medium).icon(Icon::Refresh).show(ui, &pal).clicked();
+                                import |= Button::new(tr!(lang, import_tmog)).size(ButtonSize::Medium).show(ui, &pal).clicked();
+                                open_folder |= Button::new(tr!(lang, open_settings_folder)).size(ButtonSize::Medium).show(ui, &pal).clicked();
                             });
                             ui.add_space(10.0);
                             ui.spacing_mut().item_spacing.y = 4.0;
-                            note(ui, &pal, &format!("{} skins \u{b7} {} palettes", self.catalog.skins.len(), self.palettes.palettes.len()));
-                            note(ui, &pal, &format!("Settings file: {}", settings::default_path().display()));
-                            note(ui, &pal, &format!("Skin folders: {}", skin::default_skin_dirs().iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("; ")));
-                            note(ui, &pal, &format!("Palettes: {}", self.palettes.dir.display()));
-                            note(ui, &pal, &format!("Recordings: {}", crate::pro::recorder::default_dir().display()));
+                            note(ui, &pal, &tr!(lang, files_loaded, skins = self.catalog.skins.len().to_string(), palettes = self.palettes.palettes.len().to_string()));
+                            note(ui, &pal, &tr!(lang, files_settings, path = settings::default_path().display().to_string()));
+                            note(ui, &pal, &tr!(lang, files_skins, paths = skin::default_skin_dirs().iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("; ").to_string()));
+                            note(ui, &pal, &tr!(lang, files_palettes, path = self.palettes.dir.display().to_string()));
+                            note(ui, &pal, &tr!(lang, files_recordings, path = crate::pro::recorder::default_dir().display().to_string()));
                             for (p, e) in &self.catalog.errors {
-                                note(ui, &pal, &format!("Skin error: {}: {e}", p.display()));
+                                note(ui, &pal, &tr!(lang, skin_error, path = p.display().to_string(), error = e.to_string()));
                             }
                             for (p, e) in &self.palettes.errors {
-                                note(ui, &pal, &format!("Palette error: {}: {e}", p.display()));
+                                note(ui, &pal, &tr!(lang, palette_error, path = p.display().to_string(), error = e.to_string()));
                             }
                             ui.add_space(8.0);
                         });
@@ -1200,10 +1241,10 @@ impl App {
                             widgets::logo(p, pos2(r.left() + 20.0, r.center().y), 40.0, pal.accent);
                             let title = p.text(pos2(r.left() + 56.0, r.center().y - 17.0), Align2::LEFT_CENTER, format!("{} \u{2014} {}", crate::APP_NAME, crate::APP_LONG_NAME), theme::semibold(16.0), pal.text);
                             p.text(pos2(title.right() + 10.0, title.center().y), Align2::LEFT_CENTER, format!("{} \u{b7} {}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH), theme::mono(12.0), pal.text_faint);
-                            let text = "Free and open source \u{b7} GPL-3.0 \u{b7} fonts: Inter, JetBrains Mono, Michroma (SIL OFL)";
+                            let text = tr!(lang, about_license);
                             widgets::text_fit(p, pos2(r.left() + 56.0, r.center().y + 10.0), Align2::LEFT_CENTER, text, theme::ui(12.0), pal.text_faint, r.width() - 56.0);
                             if caps.pawnio {
-                                let notice = "PawnIO modules: LGPL-2.1-or-later, licence and source in assets/pawnio at github.com/tekikaito/tmop";
+                                let notice = tr!(lang, about_pawnio);
                                 widgets::text_fit(p, pos2(r.left() + 56.0, r.center().y + 26.0), Align2::LEFT_CENTER, notice, theme::ui(12.0), pal.text_faint, r.width() - 56.0);
                             }
                             ui.horizontal(|ui| {
@@ -1211,7 +1252,7 @@ impl App {
                                 ui.add(egui::Label::new(egui::RichText::new(tr!(lang, about_privacy)).font(theme::ui(12.0)).color(pal.text_faint)).wrap());
                             });
                             ui.add_space(6.0);
-                            about_links(ui, &pal);
+                            about_links(ui, &pal, lang);
                         });
                     })
             })
@@ -1277,7 +1318,7 @@ impl App {
         if open_folder {
             if let Some(dir) = settings::default_path().parent() {
                 if let Err(e) = super::kit::reveal(dir) {
-                    self.status = format!("Could not open {}: {e}", dir.display());
+                    self.status = tr!(lang, folder_not_opened, path = dir.display().to_string(), error = e.to_string());
                 }
             }
         }
@@ -1285,28 +1326,38 @@ impl App {
             self.catalog = skin::scan(&skin::default_skin_dirs());
             // Write pending palette edits first so the rescan reads them back; if that fails,
             // keep the palettes (and the edits) as they are.
-            match self.palette_ui.flush(NOT_YET, &self.palettes, true) {
-                Some(e) => self.status = format!("{e}; palettes not reloaded"),
+            match self.palette_ui.flush(lang, &self.palettes, true) {
+                Some(e) => self.status = tr!(lang, palettes_not_reloaded, error = e.to_string()),
                 None => {
                     self.palettes = palette::scan(&self.palettes.dir);
                     self.palette_ui.rescanned(&self.palettes);
                     let errors = self.catalog.errors.len() + self.palettes.errors.len();
-                    self.status = format!("{} skins, {} palettes, {errors} errors", self.catalog.skins.len(), self.palettes.palettes.len());
+                    self.status = tr!(lang, skins_reloaded, skins = self.catalog.skins.len().to_string(), palettes = self.palettes.palettes.len().to_string(), errors = errors.to_string());
                 }
             }
         }
         if import {
             match settings::import_tmog() {
                 Ok(load) => {
-                    self.status = load.describe("Imported TMOG settings");
+                    self.status = imported_text(lang, &load);
                     // A read-only file (newer TMOP, or no backup) stays protected after an
                     // import, and tray mode stays as it is (its icon and shortcut do too).
                     self.settings = settings::after_import(&self.settings, load.settings);
                     self.settings_dirty = true;
                 }
-                Err(e) => self.status = format!("Import failed: {e}"),
+                Err(e) => self.status = tr!(lang, import_failed, error = e.to_string()),
             }
         }
+    }
+}
+
+/// What came of the import: the outcome in the word of the program, and the keys that were left out.
+fn imported_text(lang: Lang, load: &settings::Load) -> String {
+    let outcome = format!("{:?}", load.outcome);
+    if load.unknown_keys.is_empty() {
+        tr!(lang, tmog_imported, outcome = outcome)
+    } else {
+        tr!(lang, tmog_imported_in_part, outcome = outcome, keys = load.unknown_keys.join(", "))
     }
 }
 
@@ -1402,17 +1453,18 @@ mod tests {
         use crate::history::store::Writing;
         let st = |writing| crate::history::Status { writing, bytes: 1536, dir: PathBuf::new(), rows_written: 0, rows_dropped: 0, problem: None, size_limited: false };
         let size = crate::process::format_bytes(1536.0);
-        assert_eq!(history_line(&st(Writing::Writing)), format!("On disk: {size}"));
-        assert_eq!(history_line(&st(Writing::Starting)), format!("On disk: {size}"));
-        assert!(history_line(&st(Writing::Off)).ends_with("off, no new lines"));
+        assert_eq!(history_line(Lang::En, &st(Writing::Writing)), format!("On disk: {size}"));
+        assert_eq!(history_line(Lang::En, &st(Writing::Starting)), format!("On disk: {size}"));
+        assert!(history_line(Lang::En, &st(Writing::Off)).ends_with("off, no new lines"));
         let limited = crate::history::Status { size_limited: true, ..st(Writing::Writing) };
-        assert!(history_line(&limited).ends_with("the size limit, not the days, decides what is kept"));
-        assert!(history_line(&st(Writing::OtherTmop)).ends_with("another TMOP writes it"));
-        assert!(history_line(&st(Writing::Failed("disk full".into()))).ends_with("not written: disk full"));
-        let unsaved = crate::history::Status { problem: Some("switching off could not be saved".into()), ..st(Writing::Off) };
-        assert!(history_line(&unsaved).ends_with("off, no new lines \u{b7} switching off could not be saved"));
-        assert_eq!(days_label(1), "1 day");
-        assert_eq!(days_label(14), "14 days");
+        assert!(history_line(Lang::En, &limited).ends_with("the size limit, not the days, decides what is kept"));
+        assert!(history_line(Lang::En, &st(Writing::OtherTmop)).ends_with("another TMOP writes it"));
+        assert!(history_line(Lang::En, &st(Writing::Failed(NotWritten::System("disk full".into())))).ends_with("not written: disk full"));
+        let unsaved = crate::history::Status { problem: Some(Problem::OffNotSaved("made up".into())), ..st(Writing::Off) };
+        assert!(history_line(Lang::En, &unsaved).ends_with("off, no new lines \u{b7} switching off could not be saved, it may be on again after a restart: made up"));
+        assert!(history_line(Lang::De, &unsaved).ends_with("aus, keine neuen Zeilen \u{b7} das Ausschalten konnte nicht gespeichert werden, nach einem Neustart ist der Verlauf m\u{f6}glicherweise wieder an: made up"));
+        assert_eq!(days_label(Lang::En, 1), "1 day");
+        assert_eq!(days_label(Lang::En, 14), "14 days");
     }
 
     /// A click on the History card's switch reaches the history itself (#338): off leaves the
@@ -1435,7 +1487,7 @@ mod tests {
         let frame = |h: &mut settings::History, events: Vec<egui::Event>| {
             let mut changed = false;
             let mut out = ctx.run_ui(egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0))), ..Default::default() }, |root| {
-                egui::CentralPanel::default().show(root, |ui| changed = history_card(ui, &theme::DARK, h, &history));
+                egui::CentralPanel::default().show(root, |ui| changed = history_card(ui, &theme::DARK, Lang::En, h, &history));
             });
             out.textures_delta.clear();
             let mut found = Vec::new();
@@ -1486,7 +1538,7 @@ mod tests {
             let pos = pos2(875.0, y as f32);
             for events in [vec![egui::Event::PointerMoved(pos)], vec![press(pos, true)], vec![press(pos, false)]] {
                 let mut out = ctx.run_ui(egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0))), ..Default::default() }, |root| {
-                    egui::CentralPanel::default().show(root, |ui| flips += u32::from(candidates_row(ui, &theme::DARK, &mut c)));
+                    egui::CentralPanel::default().show(root, |ui| flips += u32::from(candidates_row(ui, &theme::DARK, Lang::En, &mut c)));
                 });
                 out.textures_delta.clear();
             }
@@ -1496,7 +1548,7 @@ mod tests {
         }
         assert_eq!((flips, c.keep_list), (1, true));
         for part in ["the paths of the files", crate::pro::candidates::saved::FILE_NAME, "TMOP's data folder", "only TMOP --mcp on this computer", "a saved list is deleted"] {
-            assert!(KEEP_LIST_HINT.contains(part), "{part}");
+            assert!(tr!(Lang::En, keep_list_hint).contains(part), "{part}");
         }
     }
 
@@ -1520,7 +1572,7 @@ mod tests {
         let mut frame = |events: Vec<egui::Event>| {
             let mut got = HistoryActions::default();
             let mut out = ctx.run_ui(egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0))), ..Default::default() }, |root| {
-                egui::CentralPanel::default().show(root, |ui| got = history_rows(ui, &theme::DARK, &mut h, &status));
+                egui::CentralPanel::default().show(root, |ui| got = history_rows(ui, &theme::DARK, Lang::En, &mut h, &status));
             });
             out.textures_delta.clear();
             (got, out.shapes)
@@ -1554,6 +1606,19 @@ mod tests {
         let (_, shapes) = frame(Vec::new());
         let yes = at(&shapes, "Delete").expect("the Delete answer");
         assert!(click!(yes).delete, "the answer deletes");
+    }
+
+    /// Words that other parts of TMOP say too are the same there.
+    #[test]
+    fn words_shared_with_the_rest_of_tmop() {
+        assert_eq!(tr!(Lang::En, keep_list), crate::pro::candidates::saved::SWITCH);
+        assert_eq!(super::super::processes::efficiency_name(Lang::En), crate::process::efficiency_word());
+        for lang in Lang::ALL {
+            let names: std::collections::BTreeSet<&str> = METRICS.iter().map(|k| metric_label(lang, k)).collect();
+            assert!(names.len() == METRICS.len() && METRICS.iter().all(|k| !names.contains(k)), "{lang:?}: {names:?}");
+            let speeds: std::collections::BTreeSet<&str> = UpdateSpeed::ALL.iter().map(|s| speed_label(lang, *s)).collect();
+            assert_eq!(speeds.len(), UpdateSpeed::ALL.len());
+        }
     }
 
     /// Every section and every colour role has a title of its own, and the English ones are the names `--settings-section=`
@@ -1634,7 +1699,7 @@ mod tests {
             let before = g.clone();
             let mut changed = true;
             ctx.run_ui(egui::RawInput::default(), |root| {
-                egui::CentralPanel::default().show(root, |ui| changed = metric_color_rows(ui, &theme::DARK, &mut g));
+                egui::CentralPanel::default().show(root, |ui| changed = metric_color_rows(ui, &theme::DARK, Lang::En, &mut g));
             }).drop_without_applying_deltas();
             assert!(!changed);
             assert_eq!(g, before);
@@ -1695,7 +1760,7 @@ mod tests {
         theme::DARK.apply(&ctx);
         theme::install_fonts(&ctx, None);
         let out = ctx.run_ui(egui::RawInput::default(), |root| {
-            egui::CentralPanel::default().show(root, |ui| about_links(ui, &theme::DARK));
+            egui::CentralPanel::default().show(root, |ui| about_links(ui, &theme::DARK, Lang::En));
         });
         assert!(out.platform_output.commands.is_empty());
         out.drop_without_applying_deltas();

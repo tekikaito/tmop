@@ -1,7 +1,8 @@
 //! The update check in the UI: the Settings rows (General), the start-up check and the "new
 //! version" dialog. The network and file work is in [`crate::update`].
 
-use crate::i18n::Piece;
+use crate::i18n::Lang;
+use crate::{tr, tr_pieces};
 use super::kit::{self, DialogButton};
 use super::settings_page::{hint, note, toggle_row_hint};
 use super::theme::{self, Palette};
@@ -16,8 +17,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const TOGGLE_HINT: &str = "Off by default. When TMOP starts, and while it keeps running (also in the notification area), at most once a day it asks GitHub for the newest release and shows what's new. Nothing else is sent.";
-
 #[derive(Default)]
 pub struct UpdateUi {
     check: Loader<Option<Release>>,
@@ -25,7 +24,7 @@ pub struct UpdateUi {
     /// even a skipped version.
     manual: bool,
     /// The result of the last check in this session, shown in Settings.
-    result: Option<String>,
+    result: Option<Checked>,
     /// The release the dialog offers.
     offer: Option<Release>,
     /// The Windows update in progress; on success the exe to start.
@@ -34,6 +33,34 @@ pub struct UpdateUi {
     progress: Arc<Mutex<(u64, u64)>>,
     /// When [`UpdateUi::check_on_start`] last looked whether a check is due.
     looked_at: Option<Instant>,
+}
+
+/// What the last check found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Checked {
+    Available(String),
+    Newest,
+    Failed(String),
+}
+
+fn checked_text(lang: Lang, found: &Checked) -> String {
+    match found {
+        Checked::Available(version) => tr!(lang, updates_available, version = version.as_str()),
+        Checked::Newest => tr!(lang, updates_newest, version = update::current_version().to_string()),
+        Checked::Failed(e) => tr!(lang, updates_failed, error = e.as_str()),
+    }
+}
+
+/// How to update a TMOP that does not replace itself, for the dialog.
+fn instructions(lang: Lang, method: Method, repo: &str) -> String {
+    match method {
+        Method::InPlace => String::new(),
+        Method::InstallCommand => tr!(lang, update_how_command).into(),
+        Method::Homebrew => tr!(lang, update_how_homebrew).into(),
+        Method::Scoop => tr!(lang, update_how_scoop).into(),
+        Method::Nix => tr!(lang, update_how_nix, repo = repo),
+        Method::SystemPackage => tr!(lang, update_how_package).into(),
+    }
 }
 
 /// How often a running TMOP (one that stays in the notification area for days) looks whether
@@ -103,8 +130,8 @@ fn install(_: &Release, _: Arc<Mutex<(u64, u64)>>) -> Result<PathBuf, String> {
 }
 
 /// The rows in Settings → General. Returns true when a setting changed.
-pub fn settings_rows(ui: &mut egui::Ui, pal: &Palette, general: &mut General, u: &mut UpdateUi) -> bool {
-    let mut changed = toggle_row_hint(ui, pal, &mut general.check_for_updates, "Check for updates when TMOP starts", TOGGLE_HINT);
+pub fn settings_rows(ui: &mut egui::Ui, pal: &Palette, lang: Lang, general: &mut General, u: &mut UpdateUi) -> bool {
+    let mut changed = toggle_row_hint(ui, pal, &mut general.check_for_updates, tr!(lang, updates_on_start), tr!(lang, updates_on_start_hint));
     if changed {
         u.check_on_start(general);
     }
@@ -113,8 +140,8 @@ pub fn settings_rows(ui: &mut egui::Ui, pal: &Palette, general: &mut General, u:
     let mut now = false;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-        ui.add_enabled_ui(!busy, |ui| now = Button::new("Check now").size(ButtonSize::Medium).icon(Icon::Refresh).show(ui, pal).clicked());
-        let text = if busy { "Asking GitHub\u{2026}".to_string() } else { u.result.clone().unwrap_or_default() };
+        ui.add_enabled_ui(!busy, |ui| now = Button::new(tr!(lang, updates_check_now)).size(ButtonSize::Medium).icon(Icon::Refresh).show(ui, pal).clicked());
+        let text = if busy { tr!(lang, updates_asking).to_string() } else { u.result.as_ref().map(|r| checked_text(lang, r)).unwrap_or_default() };
         if !text.is_empty() {
             note(ui, pal, &text);
         }
@@ -122,32 +149,32 @@ pub fn settings_rows(ui: &mut egui::Ui, pal: &Palette, general: &mut General, u:
     if now {
         u.start_check(general, true);
     }
-    changed |= update_source_row(ui, pal, general);
+    changed |= update_source_row(ui, pal, lang, general);
     ui.add_space(8.0);
     changed
 }
 
 /// "Update source": the GitHub repository updates come from, for forks of TMOP.
-fn update_source_row(ui: &mut egui::Ui, pal: &Palette, general: &mut General) -> bool {
+fn update_source_row(ui: &mut egui::Ui, pal: &Palette, lang: Lang, general: &mut General) -> bool {
     ui.add_space(6.0);
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-        ui.label(RichText::new("Update source").font(theme::ui(13.0)).color(pal.text));
+        ui.label(RichText::new(tr!(lang, updates_source)).font(theme::ui(13.0)).color(pal.text));
         let edit = widgets::text_edit(egui::TextEdit::singleline(&mut general.update_repo).hint_text(update::RELEASE_REPO).desired_width(220.0 + 8.0).font(theme::mono(12.0)), true);
         changed = ui.add(edit).changed();
-        if !general.update_repo.trim().is_empty() && Button::ghost("Reset").size(ButtonSize::Small).show(ui, pal).clicked() {
+        if !general.update_repo.trim().is_empty() && Button::ghost(tr!(lang, reset)).size(ButtonSize::Small).show(ui, pal).clicked() {
             general.update_repo.clear();
             changed = true;
         }
     });
     let entry = general.update_repo.trim();
     let text = if entry.is_empty() {
-        format!("The GitHub repository (owner/name) TMOP takes updates from. Empty: {}, which this copy was released from. Only enter a fork you trust: TMOP installs what it publishes.", update::RELEASE_REPO)
+        tr!(lang, updates_source_default, repo = (update::RELEASE_REPO).to_string())
     } else if update::valid_repo(entry) {
-        format!("Updates come from github.com/{entry}. Only enter a fork you trust: TMOP installs what it publishes.")
+        tr!(lang, updates_source_fork, repo = entry.to_string())
     } else {
-        format!("Not a GitHub repository (owner/name), so updates come from {}.", update::RELEASE_REPO)
+        tr!(lang, updates_source_bad, repo = (update::RELEASE_REPO).to_string())
     };
     hint(ui, pal, &text);
     if changed {
@@ -178,6 +205,7 @@ fn new_version(exe: &std::path::Path) -> std::process::Command {
 impl App {
     /// Per-frame work: finished checks and installs.
     pub fn updates_poll(&mut self, ctx: &egui::Context) {
+        let lang = self.lang();
         let u = &mut self.updates;
         if u.check.poll() {
             match u.check.get() {
@@ -185,8 +213,8 @@ impl App {
                     self.settings.general.update_last_check = update::now_secs();
                     self.settings_dirty = true;
                     u.result = Some(match found {
-                        Some(r) => format!("TMOP {} is available.", r.version),
-                        None => format!("TMOP {} is the newest version.", update::current_version()),
+                        Some(r) => Checked::Available(r.version.clone()),
+                        None => Checked::Newest,
                     });
                     if let Some(r) = found {
                         if (u.manual || r.tag != self.settings.general.update_skipped) && !u.install.is_loading() {
@@ -196,7 +224,7 @@ impl App {
                         }
                     }
                 }
-                Some(Err(e)) => u.result = Some(format!("Update check failed: {e}")),
+                Some(Err(e)) => u.result = Some(Checked::Failed(e.to_string())),
                 None => {}
             }
         }
@@ -206,7 +234,7 @@ impl App {
                 Ok(_) => self.quit(ctx),
                 Err(e) => {
                     self.updates.offer = None;
-                    self.status = format!("TMOP is updated; start it again to use the new version ({e})");
+                    self.status = tr!(lang, update_start_again, error = e.to_string());
                 }
             }
         }
@@ -218,6 +246,7 @@ impl App {
     /// The "new version" dialog.
     pub fn updates_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(release) = self.updates.offer.clone() else { return };
+        let lang = self.lang();
         let method = update::method(&release.repo);
         let installing = self.updates.install.is_loading();
         let error = self.updates.install.error().map(str::to_string);
@@ -225,37 +254,37 @@ impl App {
         let notes = update::plain_notes(&release.notes);
         let accent = pal.accent;
         let buttons: Vec<DialogButton> = match &method {
-            Method::InPlace => vec![DialogButton::Ghost("Skip this version"), DialogButton::Secondary("Later"), DialogButton::Primary(if error.is_some() { "Try again" } else { "Update now" })],
-            Method::InstallCommand | Method::Homebrew | Method::Scoop => vec![DialogButton::Ghost("Skip this version"), DialogButton::Secondary("Later"), DialogButton::Primary("Copy command")],
-            Method::Nix | Method::SystemPackage => vec![DialogButton::Ghost("Skip this version"), DialogButton::Primary("Later")],
+            Method::InPlace => vec![DialogButton::Ghost(tr!(lang, update_skip)), DialogButton::Secondary(tr!(lang, update_later)), DialogButton::Primary(if error.is_some() { tr!(lang, try_again) } else { tr!(lang, update_now) })],
+            Method::InstallCommand | Method::Homebrew | Method::Scoop => vec![DialogButton::Ghost(tr!(lang, update_skip)), DialogButton::Secondary(tr!(lang, update_later)), DialogButton::Primary(tr!(lang, copy_command))],
+            Method::Nix | Method::SystemPackage => vec![DialogButton::Ghost(tr!(lang, update_skip)), DialogButton::Primary(tr!(lang, update_later))],
         };
         let answer = kit::dialog(ctx, "update-available", |ui| {
-            let body = format!("You have TMOP {}. What's new:", update::current_version());
-            kit::dialog_header(ui, pal, Some((Icon::Refresh, accent)), &[Piece::words("TMOP "), Piece::strong(&release.version), Piece::words(" is available")], &body);
+            let body = tr!(lang, update_body, version = update::current_version().to_string());
+            kit::dialog_header(ui, pal, Some((Icon::Refresh, accent)), &tr_pieces!(lang, update_title, version = release.version.as_str()), &body);
             ui.add_space(10.0);
             egui::Frame::new().fill(pal.card).corner_radius(6).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                 egui::ScrollArea::vertical().max_height(240.0).auto_shrink([false, true]).show_029(ui, [false, true], |ui| {
-                    let text = if notes.is_empty() { "This release has no notes." } else { notes.as_str() };
+                    let text = if notes.is_empty() { tr!(lang, update_no_notes) } else { notes.as_str() };
                     ui.label(RichText::new(text).font(theme::ui(13.0)).color(pal.text_dim));
                 });
             });
             ui.add_space(6.0);
-            ui.hyperlink_to(RichText::new("Open the release page").font(theme::ui(13.0)), &release.page);
+            ui.hyperlink_to(RichText::new(tr!(lang, update_page)).font(theme::ui(13.0)), &release.page);
             if let Some(cmd) = method.command(&release.repo) {
                 ui.add_space(8.0);
-                ui.label(RichText::new(method.instructions(&release.repo)).font(theme::ui(13.0)).color(pal.text));
+                ui.label(RichText::new(instructions(lang, method, &release.repo)).font(theme::ui(13.0)).color(pal.text));
                 ui.label(RichText::new(cmd).font(theme::mono(12.0)).color(pal.text));
             } else if method.hint_only() {
                 ui.add_space(8.0);
-                ui.label(RichText::new(method.instructions(&release.repo)).font(theme::ui(13.0)).color(pal.text));
+                ui.label(RichText::new(instructions(lang, method, &release.repo)).font(theme::ui(13.0)).color(pal.text));
             }
             if installing {
                 ui.add_space(8.0);
-                let text = if total > 0 { format!("Downloading TMOP {} ({} of {} MB)\u{2026}", release.version, mb(done), mb(total)) } else { format!("Downloading TMOP {}\u{2026}", release.version) };
+                let text = if total > 0 { tr!(lang, update_downloading_part, version = release.version.to_string(), done = mb(done).to_string(), total = mb(total).to_string()) } else { tr!(lang, update_downloading, version = release.version.to_string()) };
                 ui.label(RichText::new(text).font(theme::ui(13.0)).color(pal.text_dim));
             } else if let Some(e) = &error {
                 ui.add_space(8.0);
-                ui.label(RichText::new(format!("The update failed: {e}")).font(theme::ui(13.0)).color(theme::status(pal).warn));
+                ui.label(RichText::new(tr!(lang, update_failed, error = e.to_string())).font(theme::ui(13.0)).color(theme::status(pal).warn));
             }
             ui.add_space(12.0);
             ui.add_enabled_ui(!installing, |ui| kit::dialog_buttons(ui, pal, &buttons)).inner
@@ -276,7 +305,7 @@ impl App {
                 Method::Nix | Method::SystemPackage => self.updates.offer = None,
                 Method::InstallCommand | Method::Homebrew | Method::Scoop => {
                     ctx.copy_text(method.command(&release.repo).unwrap_or_default());
-                    self.status = "Update command copied: paste it in a terminal".into();
+                    self.status = tr!(lang, update_copied).into();
                     self.updates.offer = None;
                 }
             },
@@ -287,6 +316,29 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_to_update_an_install_of_a_package_manager() {
+        let r = "tekikaito/tmop";
+        let nix = instructions(Lang::En, Method::Nix, r);
+        assert!(nix.contains("nix flake update tmop") && nix.contains("nix run github:tekikaito/tmop --refresh"));
+        let pkg = instructions(Lang::En, Method::SystemPackage, r);
+        assert!(pkg.contains(".deb") && pkg.contains(".rpm") && pkg.contains("release page"));
+        assert_eq!(instructions(Lang::En, Method::InstallCommand, r), "Installed with the install command? Run it again in a terminal to update. Otherwise download the new version from the release page.");
+        for lang in Lang::ALL {
+            let nix = instructions(lang, Method::Nix, "someone/fork");
+            assert!(nix.contains("`nix flake update tmop`") && nix.contains("`nix run github:someone/fork --refresh`"), "{nix}");
+        }
+    }
+
+    #[test]
+    fn what_a_check_found() {
+        let now = update::current_version().to_string();
+        assert_eq!(checked_text(Lang::En, &Checked::Available("9.9.9".into())), "TMOP 9.9.9 is available.");
+        assert_eq!(checked_text(Lang::En, &Checked::Newest), format!("TMOP {now} is the newest version."));
+        assert_eq!(checked_text(Lang::De, &Checked::Newest), format!("TMOP {now} ist die neueste Version."));
+        assert_eq!(checked_text(Lang::De, &Checked::Failed("made-up reason".into())), "Suche nach Updates fehlgeschlagen: made-up reason");
+    }
 
     #[test]
     fn megabytes_have_one_decimal() {

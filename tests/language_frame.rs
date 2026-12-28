@@ -42,7 +42,7 @@ fn private_env() -> TempDir {
     home
 }
 
-fn new_app(ctx: &egui::Context) -> App {
+fn new_settings() -> Settings {
     let mut s = Settings::default();
     s.general.update_speed = "paused".into();
     s.general.check_for_updates = false;
@@ -50,10 +50,14 @@ fn new_app(ctx: &egui::Context) -> App {
     s.docker.show_page = true;
     s.docker.engine_update_check = false;
     s.popout.mode = "off".into();
+    s
+}
+
+fn new_app(ctx: &egui::Context) -> App {
     // A screenshot run (none is taken this early) has no tray icon and no shortcut.
     let shot = tmop::shot::Plan::parse(&["--screenshot=unused.png".to_string(), "--wait=3600".to_string()]).unwrap();
     let launch = Launch { shot, start_page: Some(Page::Settings), ..Default::default() };
-    App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), s, String::new(), launch)
+    App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), new_settings(), String::new(), launch)
 }
 
 /// A text as it is drawn: what of it is ink, and what of the window it may be drawn in.
@@ -418,10 +422,101 @@ fn the_appearance_section(run: &mut Run) {
         wrong.extend(unmarked(&all).into_iter().filter(|t| !outside.contains(t) && !a_name(run, t)).map(|t| format!("custom palette: {editor}: not from the table: {t:?}")));
         run.app.system_lang = Lang::En;
     }
+    // The step before a palette is deleted, the way back and the deletion itself.
     let id = custom.unwrap();
-    run.app.palettes.delete(&id).unwrap();
+    run.app.settings.appearance.language = "de".into();
+    let size = SETTINGS_SIZES[4];
+    let button = find(&run.settled(size), "L\u{f6}schen").ink.center();
+    run.click(size, button);
+    let asked = run.settled(size);
+    let line = find(&asked, "Nord copy l\u{f6}schen?").ink;
+    let beside = |t: &str| asked.iter().find(|d| d.text == t && d.ink.center().y > line.top() && d.ink.center().y < line.bottom()).map(|d| d.ink.center()).unwrap_or_else(|| panic!("no {t} beside the question"));
+    let (back, delete) = (beside("Abbrechen"), beside("L\u{f6}schen"));
+    run.click(size, back);
+    assert!(!has(&run.settled(size), "Nord copy l\u{f6}schen?") && run.app.palettes.get(&id).is_some());
+    run.click(size, button);
+    run.click(size, delete);
+    assert!(run.app.palettes.get(&id).is_none(), "the palette is still there");
     run.app.settings.appearance.theme = "dark".into();
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// Rules 228 and 232 on all sections of the Settings below Appearance.
+fn the_other_sections(run: &mut Run) {
+    run.app.page = Page::Settings;
+    let mut wrong = Vec::new();
+    // What is in the cards from `first` on.
+    let below = |d: &Drawn, drawn: &[Drawn], first: &str| {
+        // The assistant has no German texts yet.
+        let at = |names: [&str; 3]| drawn.iter().find(|d| names.contains(&d.text.as_str())).expect("a heading").ink.top();
+        if (at(["ASSISTANT", "ASSISTENT", "\u{ab}ASSISTANT\u{bb}"]) + 5.0..at(["SKINS AND FILES", "SKINS UND DATEIEN", "\u{ab}SKINS AND FILES\u{bb}"]) - 1.0).contains(&d.ink.top()) {
+            return false;
+        }
+        let left = find(drawn, first).ink.left() - 1.0;
+        d.clip.intersects(d.ink) && d.ink.left() >= left && d.ink.top() >= find(drawn, first).ink.top()
+    };
+    for state in 0..3 {
+        let s = &mut run.app.settings;
+        s.general.low_power_on_battery = state == 1;
+        s.graphs.color_keyed = state != 1;
+        s.graphs.metric_colors = if state == 2 { [("cpu".to_string(), "#112233".to_string())].into() } else { Default::default() };
+        s.general.temperature_unit = if state == 1 { "fahrenheit" } else { "celsius" }.into();
+        s.general.update_repo = ["", "someone/fork", "no repository"][state].into();
+        s.general.update_speed = ["paused", "normal", "high"][state].into();
+        for (width, _) in SETTINGS_SIZES {
+            let size = (width, 6400.0);
+            let what = format!("{width}, state {state}");
+            let mut frame = |run: &mut Run, language: &str, first: &str| -> Vec<Drawn> {
+                run.app.settings.appearance.language = language.into();
+                let drawn = run.settled(size);
+                let of: Vec<Drawn> = drawn.iter().filter(|d| below(d, &drawn, first) && !bar(d, size)).cloned().collect();
+                wrong.extend(collisions(&of, size).into_iter().map(|t| format!("{language}, {what}: {t}")));
+                wrong.extend(under_an_icon(&of, &run.icons).into_iter().map(|t| format!("{language}, {what}: {t}")));
+                of
+            };
+            let en = frame(run, "en", "GRAPHS");
+            let de = frame(run, "de", "DIAGRAMME");
+            assert!(de.len() > 100 && de.len() == en.len(), "{what}: {} and {} texts", de.len(), en.len());
+            wrong.extend(left_english(&de, &en).into_iter().filter(|t| !a_setting(t)).map(|t| format!("{what}: still English: {t:?}")));
+            for want in ["Energiesparmodus", "Verlauf l\u{f6}schen", "Einstellungsordner \u{f6}ffnen", "Versionshinweise"] {
+                assert!(has(&de, want), "{want}");
+            }
+        }
+        // Rule 232, with the tooltips and menus.
+        let size = (SETTINGS_SIZES[4].0, 6400.0);
+        run.app.settings.appearance.language = "system".into();
+        run.app.system_lang = Lang::Marked;
+        let drawn = run.settled(size);
+        let top = find(&drawn, "\u{ab}GRAPHS\u{bb}").ink;
+        let area = Rect::from_min_max(pos2(top.left() - 1.0, top.top()), pos2(size.0, size.1 - 30.0));
+        let outside: BTreeSet<String> = drawn.iter().filter(|d| !area.contains(d.ink.center())).map(|d| d.text.clone()).collect();
+        let assistant: BTreeSet<String> = drawn.iter().filter(|d| area.contains(d.ink.center()) && !below(d, &drawn, "\u{ab}GRAPHS\u{bb}")).map(|d| d.text.clone()).collect();
+        let (all, spoke) = run.everywhere(|run, events| run.window(size, events), area);
+        assert!(state != 2 || spoke >= 2, "only {spoke} places had a tooltip or a menu");
+        wrong.extend(unmarked(&all).into_iter().filter(|t| !outside.contains(t) && !a_setting(t) && !assistant.contains(t)).map(|t| format!("state {state}: not from the table: {t:?}")));
+        run.app.system_lang = Lang::En;
+    }
+    // The step before the history is deleted, and the way back.
+    run.app.settings.appearance.language = "de".into();
+    let size = (1000.0, 6400.0);
+    let button = find(&run.settled(size), "Verlauf l\u{f6}schen").ink.center();
+    run.click(size, button);
+    let asked = run.settled(size);
+    assert!(["Den gesamten Verlauf l\u{f6}schen?", "Abbrechen", "L\u{f6}schen"].iter().all(|t| has(&asked, t)), "{asked:?}");
+    wrong.extend(collisions(&asked, size));
+    run.click(size, find(&asked, "Abbrechen").ink.center());
+    assert!(has(&run.settled(size), "Verlauf l\u{f6}schen"));
+    let s = &mut run.app.settings;
+    (s.general, s.graphs) = (new_settings().general, new_settings().graphs);
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// What is a name or an address in the sections below Appearance.
+fn a_setting(t: &str) -> bool {
+    let of_the_program = [tmop::update::RELEASE_REPO, "someone/fork", "no repository", "TMOP \u{2014} Task Manager OverPowered"].contains(&t) || t.starts_with(env!("CARGO_PKG_VERSION"));
+    // The colours of the graphs, too.
+    let color = t.len() == 7 && t.starts_with('#') && t[1..].chars().all(|c| c.is_ascii_hexdigit());
+    of_the_program || color || t.starts_with("https://github.com/") || t == "Kernel"
 }
 
 /// The palette, the font and the skin are names; the clock face of the popout is one too.
@@ -626,6 +721,7 @@ fn the_pages_speak_german() {
     the_bars(&mut run);
     the_popout(&mut run);
     the_appearance_section(&mut run);
+    the_other_sections(&mut run);
     the_summary(&mut run);
     the_summary_everywhere(&mut run);
     the_first_table(&mut run);

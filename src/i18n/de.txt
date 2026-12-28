@@ -539,3 +539,195 @@ tile_power #7963 = ENERGIE
 key_ctrl #ba47 = Strg
 key_shift #bc2b = Umschalt
 key_delete #a084 = Entf
+
+# ---- Settings, Graphs: the colours of the measured values, then the rest
+
+metric_thermals #d167 = Temperaturen
+metric_clock #fa1f = Takt
+metric_power #b7e2 = Energie
+metric_kernel #4abf = Kernel
+reset #0ffc = Zurücksetzen
+metric_reset_hint #11d6 = Zurück zur eingebauten Farbe
+metric_colors_hint #2302 = Farben, an denen die Messgrößen in Diagrammen, Minidiagrammen, Anzeigen und im Popout zu erkennen sind.
+metric_colors_unused #41b1 = „Diagramme nach Messgröße färben“ ist aus: Diagramme und Minidiagramme haben ein einheitliches Blau, und diese Farben werden nicht verwendet.
+graphs_color_keyed #eaef = Diagramme nach Messgröße färben
+graphs_dashed #e0c6 = Gestrichelte Linien in den Diagrammen der Übersicht
+graphs_smooth #ef8b = Kurven in Diagrammen glätten
+graphs_compress #d4a2 = Älteren Verlauf stauchen
+graphs_history_hint #8fd5 = Wie viel Verlauf aufbewahrt wird. Mit „Älteren Verlauf stauchen“ folgt der aktuelle Teil rechts in den Diagrammen von Leistung und Docker dem Raster 1:1, und ältere Zeit wird zunehmend gestaucht; ohne diese Option zeigen die Diagramme der Leistung den gesamten Verlauf.
+graphs_history #43f1 = Länge des Verlaufs
+graphs_history_times #2401 = {times}× Verlauf
+graphs_pixels #ff57 = Pixel pro Aktualisierung
+graphs_pixels_hint #6f5b = Mit „Älteren Verlauf stauchen“ rücken die Diagramme von Leistung und Docker bei jeder Aktualisierung um so viele Pixel weiter; dazwischen gleiten die Kurven gleichmäßig.
+
+# ---- Settings, General
+
+update_speed #eec5 = Aktualisierungsgeschwindigkeit
+speed_fast #fc6c = Schnell — 4/s
+speed_high #fa59 = Hoch — 2/s
+speed_normal #c597 = Normal — 1/s
+speed_slow #7e0d = Langsam — 0.5/s
+speed_paused #9adb = Angehalten
+low_power_mode #9dfa = Energiesparmodus
+low_power_hint #18be = Braucht weniger CPU und GPU: Diagramme ohne Gleiten, Leuchten und Füllung, höchstens eine Aktualisierung pro Sekunde, seltener neu gezeichnet im Hintergrund. Die anderen Einstellungen bleiben, wie sie sind.
+low_power_battery #b917 = Im Akkubetrieb automatisch aktivieren
+low_power_battery_hint #7223 = Der Energiesparmodus wird auch von selbst aktiviert, solange dieser Computer mit Akku läuft, und bei Netzbetrieb wieder deaktiviert.
+start_page #fc89 = Startseite
+self_in_reports #399b = TMOP in Berichten anzeigen
+per_core_statistics #6ae9 = CPU-Statistik pro Kern
+highlight #4004 = Neue und beendete Prozesse hervorheben
+highlight_hint #2a19 = Seite Prozesse: Ein gestarteter Prozess erscheint grün, ein beendeter bleibt einen Moment rot stehen.
+highlight_duration #105e = Dauer der Hervorhebung
+pawnio #e4a7 = CPU-Temperatur über PawnIO
+pawnio_hint #f5a5 = AMD Ryzen und Intel. Benötigt den PawnIO-Treiber (pawnio.eu) und TMOP als Administrator. Manche Anti-Cheat-Software lehnt PawnIO ab; tut ein Spiel das, reicht es möglicherweise nicht, dies auszuschalten, da der Treiber installiert bleibt.
+
+# ---- Settings, Alerts
+
+alerts_hint #fcb9 = Eine Desktopbenachrichtigung, wenn ein Wert für die angegebene Zeit über seinem Grenzwert bleibt, danach erst wieder, wenn er deutlich unter den Grenzwert gefallen ist, und höchstens alle 10 Minuten. TMOP prüft im Hintergrund, auch bei minimiertem Fenster.
+alerts_paused #c3af = Die Aktualisierungsgeschwindigkeit steht auf „Angehalten“: Es kommen keine Messwerte, und keine Warnung kann ausgelöst werden. Unter „Allgemein“ eine andere Geschwindigkeit wählen.
+alert_cpu_above #8595 = CPU-Auslastung über
+alert_memory_above #82dc = Arbeitsspeicher-Auslastung über
+alert_temperature_above #30e0 = Temperatur über
+alert_for #c8e8 = für
+alerts_failed #42b2 = Es konnte keine Desktopbenachrichtigung angezeigt werden: {error}
+
+# ---- Settings, Window management and Other options
+
+show_uptime #20e4 = Betriebszeit in der Statusleiste anzeigen
+confirm_efficiency #f3c5 = Vor dem Aktivieren nachfragen: {mode}
+efficiency_mode #ad1c = Effizienzmodus
+idle_priority #740e = Leerlaufpriorität
+background_priority #a9e8 = Hintergrundpriorität
+stop_scan_unasked #b7c1 = Speicherplatz-Scans ohne Nachfrage abbrechen
+full_account_name #2fd9 = Vollständigen Kontonamen anzeigen
+docker_hide #1a9d = Seite Docker ausblenden
+docker_show #84ac = Seite Docker anzeigen
+docker_show_hint #3e31 = Es wurde kein Docker gefunden. Die Seite richtet eine eigene Docker-Engine von TMOP ein.
+
+# ---- Settings, History
+
+history_hint #0dad = Eine Zeile pro Minute auf diesem PC: CPU, Arbeitsspeicher, jeder Datenträger, Temperaturen und die Namen des aktivsten Programms nach CPU und nach Arbeitsspeicher. TMOP sendet sie nirgendwohin; ein mit TMOP --mcp verbundener Assistent kann sie lesen. Aus: keine neuen Zeilen; Vorhandenes wird weiterhin nach den eingestellten Tagen gelöscht oder sofort mit „Verlauf löschen“. Aus gilt für jedes geöffnete TMOP; jedes davon bleibt dann aus, bis der Verlauf dort eingeschaltet wird.
+history_keep #deb9 = Messwerte im Verlauf speichern
+history_days #b128 = Aufbewahrung in Tagen
+days.one #14af = {n} Tag
+days.other #14af = {n} Tage
+history_delete #fb91 = Verlauf löschen
+history_delete_question.en = Delete the whole history?
+history_delete_question = Den gesamten Verlauf löschen?
+history_folder #57ae = Ordner des Verlaufs: {path}
+keep_list_hint #4f1b = Speichert ab dem nächsten Scan, was unter „Speicherplatz“ als Kandidaten gefunden wurde, mit den Pfaden der Dateien, als cleanup-candidates.json im Datenordner von TMOP; nur TMOP --mcp auf diesem Computer verwendet sie. TMOP sendet sie nirgendwohin; ein so verbundener Assistent kann die Liste lesen. Aus: Es wird nichts gespeichert, und eine gespeicherte Liste wird gelöscht.
+keep_list #9922 = Liste der Aufräumkandidaten speichern
+history_disk_limited #5695 = Auf dem Datenträger: {size} · die Größengrenze, nicht die Tage, bestimmt, was bleibt
+history_disk_off #abe5 = Auf dem Datenträger: {size} · aus, keine neuen Zeilen
+history_disk_other #4c70 = Auf dem Datenträger: {size} · ein anderes TMOP schreibt den Verlauf
+history_disk_failed #ac86 = Auf dem Datenträger: {size} · nicht geschrieben: {error}
+history_disk #4a66 = Auf dem Datenträger: {size}
+history_no_thread #88cd = der Schreib-Thread wurde nicht gestartet
+history_full #0357 = die Größengrenze ist erreicht
+history_on_not_saved #78ba = das Einschalten konnte nicht gespeichert werden: {error}
+history_off_not_saved #90fa = das Ausschalten konnte nicht gespeichert werden, nach einem Neustart ist der Verlauf möglicherweise wieder an: {error}
+history_not_emptied #42be = nicht alle Dateien konnten gelöscht werden: {error}
+history_not_deleted #a627 = {file} konnte nicht gelöscht werden: {error}
+
+# ---- Settings, Skins and files, and About
+
+reload_skins #de45 = Skins und Farbpaletten neu laden
+import_tmog #fcb8 = TMOG-Einstellungen importieren
+open_settings_folder #a1ef = Einstellungsordner öffnen
+files_loaded #82ae = {skins} Skins · {palettes} Farbpaletten
+files_settings #48b5 = Einstellungsdatei: {path}
+files_skins #986d = Skin-Ordner: {paths}
+files_palettes #ca20 = Farbpaletten: {path}
+files_recordings #30fb = Aufzeichnungen: {path}
+skin_error #4e16 = Fehler im Skin: {path}: {error}
+palette_error #11e8 = Fehler in der Farbpalette: {path}: {error}
+about_license #c403 = Frei und quelloffen · GPL-3.0 · Schriftarten: Inter, JetBrains Mono, Michroma (SIL OFL)
+about_pawnio #e799 = PawnIO-Module: LGPL-2.1-or-later, Lizenz und Quelltext in assets/pawnio auf github.com/tekikaito/tmop
+about_project #74b6 = Projekt auf GitHub
+about_report #cfd0 = Problem melden
+about_release_notes #5ac1 = Versionshinweise
+about_star #4da6 = Stern auf GitHub geben
+folder_not_opened #cf11 = {path} konnte nicht geöffnet werden: {error}
+palettes_not_reloaded #c704 = {error}; Farbpaletten nicht neu geladen
+skins_reloaded #8345 = {skins} Skins, {palettes} Farbpaletten, {errors} Fehler
+tmog_imported #1d9d = TMOG-Einstellungen importiert ({outcome})
+tmog_imported_in_part #8477 = TMOG-Einstellungen importiert ({outcome}); unbekannte Schlüssel übergangen: {keys}
+import_failed #b7c0 = Import fehlgeschlagen: {error}
+
+# ---- Updates: the rows in General and the dialog
+
+updates_on_start #4682 = Beim Start von TMOP nach Updates suchen
+updates_on_start_hint #5a45 = Standardmäßig aus. Beim Start von TMOP und während es läuft (auch im Infobereich) fragt es höchstens einmal am Tag bei GitHub nach der neuesten Version und zeigt, was neu ist. Sonst wird nichts gesendet.
+updates_check_now #c741 = Jetzt suchen
+updates_asking #dcf5 = GitHub wird gefragt…
+updates_available #9e50 = TMOP {version} ist verfügbar.
+updates_newest #d192 = TMOP {version} ist die neueste Version.
+updates_failed #48e4 = Suche nach Updates fehlgeschlagen: {error}
+updates_source #c748 = Updatequelle
+updates_source_default #70d8 = Das GitHub-Repository (Besitzer/Name), aus dem TMOP Updates bezieht. Leer: {repo}, aus dem diese Kopie veröffentlicht wurde. Nur einen vertrauenswürdigen Fork eintragen: TMOP installiert, was er veröffentlicht.
+updates_source_fork #3b75 = Updates kommen von github.com/{repo}. Nur einen vertrauenswürdigen Fork eintragen: TMOP installiert, was er veröffentlicht.
+updates_source_bad #c6e1 = Kein GitHub-Repository (Besitzer/Name), daher kommen Updates von {repo}.
+update_start_again #9fef = TMOP ist aktualisiert; für die neue Version TMOP erneut starten ({error})
+update_skip #17f9 = Diese Version überspringen
+update_later #826d = Später
+try_again #76f0 = Erneut versuchen
+update_now #e289 = Jetzt aktualisieren
+copy_command #1c7a = Befehl kopieren
+update_body #15fb = Installiert ist TMOP {version}. Neu in dieser Version:
+update_title #8dca = TMOP *{version}* ist verfügbar
+update_no_notes #f860 = Zu dieser Version gibt es keine Hinweise.
+update_page #66ff = Seite der Version öffnen
+update_downloading_part #2fd2 = TMOP {version} wird heruntergeladen ({done} von {total} MB)…
+update_downloading #2f9c = TMOP {version} wird heruntergeladen…
+update_failed #0c62 = Das Update ist fehlgeschlagen: {error}
+update_copied #d50c = Updatebefehl kopiert: in ein Terminal einfügen
+update_how_command #51a8 = Mit dem Installationsbefehl installiert? Zum Aktualisieren den Befehl erneut in einem Terminal ausführen. Andernfalls die neue Version von der Seite der Version herunterladen.
+update_how_homebrew #6892 = TMOP wurde mit Homebrew installiert. Zum Aktualisieren dies in einem Terminal ausführen:
+update_how_scoop #391c = TMOP wurde mit Scoop installiert. Zum Aktualisieren dies in einem Terminal ausführen:
+update_how_package #27f4 = TMOP wurde aus einem .deb- oder .rpm-Paket installiert. Zum Aktualisieren das neue .deb oder .rpm von der Seite der Version herunterladen und mit der Paketverwaltung installieren. TMOP ersetzt seine eigenen Dateien hier nicht.
+update_how_nix #ed30 = TMOP läuft aus dem Nix-Store. Zum Aktualisieren `nix flake update tmop` ausführen, wenn es ein Input des eigenen Flakes ist, sonst `nix run github:{repo} --refresh`. TMOP ersetzt seine eigenen Dateien hier nicht.
+
+# ---- Settings, Task Manager: opening TMOP in its place
+
+taskmgr_replaced #3330 = TMOP wird jetzt anstelle des Windows Task-Managers geöffnet
+taskmgr_restored #d497 = Der Windows Task-Manager ist wiederhergestellt
+taskmgr_not_changed #bb90 = Die Einstellung zum Task-Manager wurde nicht geändert: {error}
+admin_flag_removed #6241 = TMOP wird nicht mehr als Administrator ausgeführt, daher können Strg+Umschalt+Esc und die Taskleiste es öffnen
+admin_flag_not_removed #fca7 = Die Einstellung „Als Administrator ausführen“ wurde nicht entfernt: {error}
+admin_flag_set #0229 = TMOP ist so eingestellt, dass es als Administrator ausgeführt wird (Eigenschaften → Kompatibilität), daher öffnet Windows es nicht über Strg+Umschalt+Esc oder die Taskleiste („Der angeforderte Vorgang erfordert erhöhte Rechte“).
+taskmgr_blocked #c25e = Windows oder die Sicherheitssoftware hat diese Änderung blockiert oder rückgängig gemacht. Ein Programm anstelle des Task-Managers einzutragen, sieht für manche Sicherheitsprodukte nach Schadsoftware aus. Die Änderung in der Sicherheitssoftware zulassen (sie führt möglicherweise eine blockierte Registrierungsänderung unter Image File Execution Options\\taskmgr.exe auf) und erneut versuchen, oder diese Einstellung ausgeschaltet lassen.
+taskmgr_not_ours #7a9a = ein anderes Programm ersetzt den Task-Manager, daher hat TMOP nichts geändert
+no_permission #ad79 = die Administratorberechtigung wurde nicht erteilt
+taskmgr_not_started #0f45 = Der Windows Task-Manager konnte nicht gestartet werden: {error}
+taskmgr_risk_downloads #2d1f = Diese Kopie von TMOP liegt im Ordner „Downloads“. Wird sie gelöscht, verschoben oder getrennt, öffnet Strg+Umschalt+Esc nichts, bis der Windows Task-Manager wiederhergestellt ist.
+taskmgr_risk_temporary #1693 = Diese Kopie von TMOP liegt in einem temporären Ordner. Wird sie gelöscht, verschoben oder getrennt, öffnet Strg+Umschalt+Esc nichts, bis der Windows Task-Manager wiederhergestellt ist.
+taskmgr_risk_removable #839c = Diese Kopie von TMOP liegt auf einem Wechseldatenträger. Wird sie gelöscht, verschoben oder getrennt, öffnet Strg+Umschalt+Esc nichts, bis der Windows Task-Manager wiederhergestellt ist.
+taskmgr_gone #5e90 = Strg+Umschalt+Esc soll TMOP unter {path} öffnen, das es nicht mehr gibt, daher wird kein Task-Manager geöffnet.
+taskmgr_replace_question.en = Open TMOP instead of *Windows Task Manager*?
+taskmgr_replace_question = TMOP anstelle des *Windows Task-Managers* öffnen?
+fix_it #9c71 = Beheben
+dismiss #dcb4 = Ausblenden
+taskmgr_use_this_copy #5647 = Diese Kopie verwenden
+taskmgr_restore #d9b5 = Windows Task-Manager wiederherstellen
+taskmgr_replace_hint #a213 = Strg+Umschalt+Esc, das Menü der Taskleiste und taskmgr.exe öffnen TMOP für jeden Benutzer dieses PCs. Um das ohne TMOP rückgängig zu machen, siehe README oder TMOP.exe --restore-taskmgr ausführen.
+taskmgr_replace #3e2b = TMOP anstelle des Windows Task-Managers öffnen
+waiting_for_permission #1273 = Auf die Administratorberechtigung wird gewartet…
+taskmgr_other_copy #d5f6 = Der Task-Manager öffnet derzeit eine andere Kopie von TMOP: {path}
+taskmgr_other_gone #68cc = Der Task-Manager soll {path} öffnen, das es nicht mehr gibt.
+taskmgr_foreign #d1d3 = Ein anderes Programm ersetzt den Task-Manager: {command}
+admin_flag_remove #2b58 = TMOP nicht mehr als Administrator ausführen
+taskmgr_confirm #108c = Strg+Umschalt+Esc, das Menü der Taskleiste und taskmgr.exe öffnen dann TMOP statt des Windows Task-Managers, für jeden Benutzer dieses PCs. Windows fragt nach der Administratorberechtigung.
+taskmgr_confirm_copy #9e29 = Diese Kopie wird eingetragen: {path}\nBevor sie verschoben oder gelöscht wird, dies wieder ausschalten (oder TMOP.exe --restore-taskmgr ausführen).
+taskmgr_confirm_admin #aad3 = TMOP ist so eingestellt, dass es als Administrator ausgeführt wird (Eigenschaften → Kompatibilität). Windows kann ein solches Programm nicht über Strg+Umschalt+Esc oder die Taskleiste starten, daher wird diese Einstellung entfernt. Ein Rechtsklick auf TMOP bietet weiterhin „Als Administrator ausführen“.
+taskmgr_confirm_foreign #5c24 = Dies ersetzt das Programm, das derzeit statt des Task-Managers geöffnet wird: {command}
+taskmgr_confirm_other #a961 = Dies ersetzt die andere TMOP-Kopie unter {path}.
+continue_ #80a6 = Fortfahren
+
+# ---- The notification of an alert
+
+alert_cpu_high #743e = Hohe CPU-Auslastung
+alert_memory_high #1abc = Hohe Arbeitsspeicher-Auslastung
+alert_temperature_high #e99c = Hohe Temperatur
+alert_above #fd0c = Seit {time} über {limit}.
+alert_hottest #db56 = Am heißesten: {sensor} {temperature} ({source})
+alert_busiest #28ac = Am aktivsten: {name} ({value})

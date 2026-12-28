@@ -43,14 +43,6 @@ impl Metric {
     fn index(self) -> usize {
         self as usize
     }
-
-    fn title(self) -> &'static str {
-        match self {
-            Metric::Cpu => "CPU usage high",
-            Metric::Memory => "Memory usage high",
-            Metric::Temperature => "Temperature high",
-        }
-    }
 }
 
 /// One alert's settings, in the units of its value (percent, or °C).
@@ -210,12 +202,19 @@ impl Config {
     }
 }
 
-/// A notification to show.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A notification to show. `ui::alert_words` has its words.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Notice {
     pub metric: Metric,
-    pub title: String,
-    pub body: String,
+    /// The limit, in percent or °C, and for how long the value was above it.
+    pub limit: f32,
+    pub hold: Duration,
+    /// Temperatures in °F.
+    pub fahrenheit: bool,
+    /// The hottest sensor: a GPU at its limit is not the processor.
+    pub hottest: Option<Hottest>,
+    /// The name of the busiest process and its share or size.
+    pub busiest: Option<(String, String)>,
 }
 
 /// One [`Tracker`] per metric.
@@ -239,46 +238,21 @@ impl Monitor {
             let rule = cfg.rule(m);
             if self.trackers[m.index()].step(rule, now, value) == Some(Event::Fire) {
                 let hottest = if m == Metric::Temperature { snap.thermal.hottest_now() } else { None };
-                out.push(Notice { metric: m, title: m.title().into(), body: body(m, rule, cfg.fahrenheit, rows, hottest.as_ref()) });
+                out.push(Notice { metric: m, limit: rule.limit, hold: rule.hold, fahrenheit: cfg.fahrenheit, hottest, busiest: busiest(m, rows) });
             }
         }
         out
     }
 }
 
-/// "Above 90% for 1 min. Busiest: chrome.exe (45%)", "Above 90°C for 30 s. Hottest: GPU 92°C
-/// (WDDM)".
-fn body(m: Metric, rule: &Rule, fahrenheit: bool, rows: &[ProcessRow], hottest: Option<&Hottest>) -> String {
-    let degrees = |c: f32| if fahrenheit { format!("{:.0}\u{b0}F", c * 9.0 / 5.0 + 32.0) } else { format!("{c:.0}\u{b0}C") };
-    let limit = match m {
-        Metric::Temperature => degrees(rule.limit),
-        _ => format!("{:.0}%", rule.limit),
-    };
-    let mut text = format!("Above {limit} for {}.", duration_text(rule.hold));
-    // Which sensor it is: a GPU at its limit is not the processor.
-    if let Some(h) = hottest.filter(|_| m == Metric::Temperature) {
-        text.push_str(&format!(" Hottest: {} {} ({})", h.what, degrees(h.c), h.source));
-    }
-    // Only a process with a reading can be named the busiest (#243, rule 46).
-    let busiest = match m {
+/// The busiest process by what `m` measures, and its share or size. Only a process with a reading can be it (#243, rule 46).
+fn busiest(m: Metric, rows: &[ProcessRow]) -> Option<(String, String)> {
+    let (row, what) = match m {
         Metric::Cpu => rows.iter().filter(|r| r.pid != 0).filter_map(|r| Some((r, r.cpu().value()?))).max_by(|a, b| a.1.total_cmp(&b.1)).map(|(r, c)| (r, format!("{c:.0}%"))),
         Metric::Memory => rows.iter().filter(|r| r.pid != 0).filter_map(|r| Some((r, r.memory().value()?))).max_by_key(|x| x.1).map(|(r, m)| (r, format_bytes(m as f64))),
         Metric::Temperature => None,
-    };
-    if let Some((r, what)) = busiest.filter(|(r, _)| !r.name.is_empty()) {
-        text.push_str(&format!(" Busiest: {} ({what})", r.name));
-    }
-    text
-}
-
-/// "30 s", "1 min", "90 s".
-fn duration_text(d: Duration) -> String {
-    let s = d.as_secs();
-    if s >= 60 && s.is_multiple_of(60) {
-        format!("{} min", s / 60)
-    } else {
-        format!("{s} s")
-    }
+    }?;
+    (!row.name.is_empty()).then(|| (row.name.clone(), what))
 }
 
 /// The first failure of [`send`], kept for the Settings card.
@@ -300,7 +274,7 @@ pub fn failure() -> Option<String> {
 
 /// The sampler's per-sample hook: evaluates the alerts on the sampler thread, so they work with
 /// the window minimized, and sends each notification from a thread of its own.
-pub fn hook(cfg: Arc<Mutex<Config>>) -> impl Fn(&Snapshot, &[ProcessRow]) + Send + 'static {
+pub fn hook(cfg: Arc<Mutex<Config>>, words: impl Fn(&Notice) -> (String, String) + Send + 'static) -> impl Fn(&Snapshot, &[ProcessRow]) + Send + 'static {
     // Sample times on the clock that counts suspended time (#250): a stretch above the limit
     // before a sleep and one after it are more than MAX_GAP apart, so they never add up to the
     // hold time, as with a pause.
@@ -311,7 +285,8 @@ pub fn hook(cfg: Arc<Mutex<Config>>) -> impl Fn(&Snapshot, &[ProcessRow]) + Send
         let now = sample_time::now().saturating_sub(start);
         let notices = monitor.lock().unwrap_or_else(|e| e.into_inner()).observe(now, &cfg, snap, rows);
         for n in notices {
-            std::thread::spawn(move || send(&n.title, &n.body));
+            let (title, body) = words(&n);
+            std::thread::spawn(move || send(&title, &body));
         }
     }
 }
@@ -733,7 +708,7 @@ mod tests {
         assert!(m.observe(s(0), &cfg, &busy, &rows).is_empty());
         assert!(m.observe(s(1), &cfg, &busy, &rows).is_empty());
         let n = m.observe(s(2), &cfg, &busy, &rows);
-        assert_eq!(n, vec![Notice { metric: Metric::Cpu, title: "CPU usage high".into(), body: "Above 90% for 2 s. Busiest: chrome.exe (45%)".into() }]);
+        assert_eq!(n, vec![Notice { metric: Metric::Cpu, limit: 90.0, hold: s(2), fahrenheit: false, hottest: None, busiest: Some(("chrome.exe".into(), "45%".into())) }]);
     }
 
     /// A sample without a CPU share (#243) is no input to the CPU alert: not a 0 % that would
@@ -763,18 +738,7 @@ mod tests {
         assert!(m.observe(s(30), &cfg, &hot, &rows).is_empty());
         let n = m.observe(s(60), &cfg, &hot, &rows);
         assert_eq!(n.len(), 1);
-        assert_eq!(n[0].title, "Memory usage high");
-        assert_eq!(n[0].body, "Above 90% for 1 min. Busiest: chrome.exe (3.0 GB)");
-    }
-
-    #[test]
-    fn temperature_notice_uses_the_users_unit() {
-        let rule = Rule { enabled: true, limit: 90.0, hold: s(30), margin: MARGIN_C };
-        assert_eq!(body(Metric::Temperature, &rule, false, &[], None), "Above 90\u{b0}C for 30 s.");
-        assert_eq!(body(Metric::Temperature, &rule, true, &[], None), "Above 194\u{b0}F for 30 s.");
-        let gpu = Hottest { what: "GPU".into(), c: 92.0, source: "WDDM".into(), held: false };
-        assert_eq!(body(Metric::Temperature, &rule, false, &[], Some(&gpu)), "Above 90\u{b0}C for 30 s. Hottest: GPU 92\u{b0}C (WDDM)");
-        assert_eq!(body(Metric::Temperature, &rule, true, &[], Some(&gpu)), "Above 194\u{b0}F for 30 s. Hottest: GPU 198\u{b0}F (WDDM)");
+        assert_eq!((n[0].metric, n[0].hold, n[0].busiest.clone()), (Metric::Memory, s(60), Some(("chrome.exe".into(), "3.0 GB".into()))));
     }
 
     /// The alert watches the GPU's own temperature but not its hot spot or memory, which run hot
@@ -796,7 +760,8 @@ mod tests {
         assert!(m.observe(s(10), &cfg, &hot, &[]).is_empty());
         let n = m.observe(s(11), &cfg, &hot, &[]);
         assert_eq!(n.len(), 1);
-        assert_eq!(n[0].body, "Above 90\u{b0}C for 1 s. Hottest: GPU 93\u{b0}C (HWiNFO)");
+        let hottest = n[0].hottest.as_ref().unwrap();
+        assert_eq!((hottest.what.as_str(), hottest.c, hottest.source.as_str(), n[0].busiest.as_ref()), ("GPU", 93.0, "HWiNFO", None));
     }
 
     /// A held GPU temperature (its last reading, read again only now and then while the GPU is
@@ -845,13 +810,5 @@ mod tests {
         m.observe(s(3), &cfg, &hot_mem, &[]);
         let n = m.observe(s(5), &cfg, &hot_mem, &[]);
         assert_eq!(n.iter().map(|n| n.metric).collect::<Vec<_>>(), vec![Metric::Memory]);
-    }
-
-    #[test]
-    fn duration_wording() {
-        assert_eq!(duration_text(s(30)), "30 s");
-        assert_eq!(duration_text(s(60)), "1 min");
-        assert_eq!(duration_text(s(90)), "90 s");
-        assert_eq!(duration_text(s(120)), "2 min");
     }
 }

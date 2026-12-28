@@ -831,20 +831,8 @@ impl Palette {
     }
 }
 
-/// Metrics with a colour of their own (`graphs.metricColors` keys), with their labels in
-/// Settings → Graphs.
-pub const METRICS: [(&str, &str); 10] = [
-    ("cpu", "CPU"),
-    ("disk", "Disk"),
-    ("memory", "Memory"),
-    ("network", "Network"),
-    ("gpu", "GPU"),
-    ("thermal", "Thermals"),
-    ("clock", "Clock"),
-    ("power", "Power"),
-    ("kernel", "Kernel"),
-    ("docker", "Docker"),
-];
+/// Metrics with a colour of their own (`graphs.metricColors` keys). Settings → Graphs has their names.
+pub const METRICS: [&str; 10] = ["cpu", "disk", "memory", "network", "gpu", "thermal", "clock", "power", "kernel", "docker"];
 
 // Fixed accent colours: the built-in metric colours, plus yellow for the middle of the
 // green/yellow/red ramps. Status and severity colours (ok/warning/danger ramps, process,
@@ -970,7 +958,7 @@ impl MetricColors {
     /// Overrides from a `graphs.metricColors` map, whether or not colour keying is on.
     pub fn from_map(map: &std::collections::BTreeMap<String, String>) -> Self {
         let mut m = Self::default();
-        for (i, (key, _)) in METRICS.iter().enumerate() {
+        for (i, key) in METRICS.iter().enumerate() {
             m.custom[i] = map.get(*key).and_then(|v| crate::skin::Color::parse(v)).map(from_skin);
         }
         m
@@ -983,7 +971,7 @@ impl MetricColors {
 
     /// The override for `key`, if there is one.
     pub fn custom(&self, key: &str) -> Option<Color32> {
-        METRICS.iter().position(|(k, _)| *k == key).and_then(|i| self.custom[i])
+        METRICS.iter().position(|k| *k == key).and_then(|i| self.custom[i])
     }
 }
 

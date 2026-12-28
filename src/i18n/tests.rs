@@ -316,7 +316,7 @@ fn german_keeps_to_its_glossary() {
 #[test]
 fn arguments_in_another_order_are_meant() {
     // "belegt mit 3 Prozessen 2 GB Arbeitsspeicher": the number of processes comes first.
-    const MEANT: &[&str] = &["doing_memory_across", "doing_cpu_across", "doing_disk_across"];
+    const MEANT: &[&str] = &["doing_memory_across", "doing_cpu_across", "doing_disk_across", "alert_above"];
     let order = |t: &str| split(t).unwrap().into_iter().filter_map(|p| if let Part::Arg(a) = p { Some(a.to_string()) } else { None }).collect::<Vec<_>>();
     let c = Catalog::read(Lang::De.file().unwrap(), TABLE, Lang::De.forms());
     let mut found = Vec::new();

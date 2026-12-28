@@ -84,6 +84,20 @@ Rules for the texts:
 | Default start page | Startseite |  |
 | Always on top | Immer im Vordergrund |  |
 | Start with Windows | Mit Windows starten |  |
+| shortcut (to open TMOP) | Tastenkombination |  |
+| notification | Desktopbenachrichtigung |  |
+| limit | Grenzwert | of an alert |
+| on battery / on mains power | im Akkubetrieb / bei Netzbetrieb |  |
+| history multiplier | Länge des Verlaufs |  |
+| Compress older history | Älteren Verlauf stauchen |  |
+| Highlight | hervorheben |  |
+| Update source | Updatequelle |  |
+| Release notes / release page | Versionshinweise / Seite der Version |  |
+| Skip this version / Later | Diese Version überspringen / Später |  |
+| administrator permission | Administratorberechtigung |  |
+| security software | Sicherheitssoftware |  |
+| Dismiss | Ausblenden | a banner |
+| Reset | Zurücksetzen |  |
 
 ## Table columns and measured values
 

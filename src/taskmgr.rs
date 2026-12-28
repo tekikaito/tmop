@@ -131,14 +131,24 @@ fn under(path: &Path, dir: &Path) -> bool {
     !d.is_empty() && p.len() > d.len() && p.starts_with(&d) && p.as_bytes()[d.len()] == b'\\'
 }
 
-/// Why `exe` is a poor place to register, if it is: these copies tend to be deleted or unplugged.
-pub fn risky_location(exe: &Path, downloads: Option<&Path>, temp: &Path, removable: bool) -> Option<&'static str> {
+/// Where a copy lies that tends to be deleted or unplugged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Risk {
+    Downloads,
+    /// A temporary folder.
+    Temporary,
+    /// A removable drive.
+    Removable,
+}
+
+/// Why `exe` is a poor place to register, if it is.
+pub fn risky_location(exe: &Path, downloads: Option<&Path>, temp: &Path, removable: bool) -> Option<Risk> {
     if downloads.map(|d| under(exe, d)).unwrap_or(false) {
-        Some("your Downloads folder")
+        Some(Risk::Downloads)
     } else if under(exe, temp) {
-        Some("a temporary folder")
+        Some(Risk::Temporary)
     } else if removable {
-        Some("a removable drive")
+        Some(Risk::Removable)
     } else {
         None
     }
@@ -188,19 +198,19 @@ pub fn this_exe_runs_as_admin() -> bool {
 /// Removes the "run as administrator" setting of the registered TMOP.exe: for this user in
 /// this process, for all users through the elevated helper when that one is set too.
 /// Blocks while the helper runs; call it off the UI thread.
-pub fn clear_admin_flag() -> Result<(), String> {
+pub fn clear_admin_flag() -> Result<(), ChangeError> {
     let Some(exe) = registered_tmop() else { return Ok(()) };
     let flags = win::admin_flags(&exe);
     if flags.contains(&AdminFlag::User) {
-        win::clear_admin_flag(&exe, AdminFlag::User).map_err(describe_exit)?;
+        win::clear_admin_flag(&exe, AdminFlag::User).map_err(exit_error)?;
     }
     if flags.contains(&AdminFlag::AllUsers) {
         if crate::platform::is_elevated() {
-            win::clear_admin_flag(&exe, AdminFlag::AllUsers).map_err(describe_exit)?;
+            win::clear_admin_flag(&exe, AdminFlag::AllUsers).map_err(exit_error)?;
         } else {
             match win::run_elevated(CLEAR_ADMIN_FLAG_ARG, true)? {
                 0 => {}
-                c => return Err(describe_exit(c)),
+                c => return Err(exit_error(c)),
             }
         }
     }
@@ -256,7 +266,7 @@ pub fn run_switches(args: &[String]) -> Option<i32> {
         return Some(match open_real() {
             Ok(()) => 0,
             Err(e) => {
-                message(&e, true);
+                message(&e.to_string(), true);
                 1
             }
         });
@@ -282,14 +292,56 @@ fn code(r: Result<(), ApplyError>) -> i32 {
 /// Shown when the setting is not in place after the change, or is gone again later.
 pub const BLOCKED_TEXT: &str = "Windows or your security software blocked or undid this change. Registering a program in place of Task Manager looks like malware behaviour to some security products. Allow the change in your security software (it may list a blocked registry change under Image File Execution Options\\taskmgr.exe) and try again, or leave this setting off.";
 
+/// Why the setting was not changed. The Settings page has its own words for each (`ui::replace`); [`Display`](std::fmt::Display)
+/// is for the message of `--restore-taskmgr`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangeError {
+    /// See [`BLOCKED_TEXT`].
+    Blocked,
+    /// Another program replaces Task Manager.
+    NotOurs,
+    /// The person said no when Windows asked for administrator permission.
+    NoPermission,
+    /// What the system said.
+    System(String),
+}
+
+impl std::fmt::Display for ChangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            ChangeError::Blocked => BLOCKED_TEXT,
+            ChangeError::NotOurs => "another program replaces Task Manager, so TMOP left it alone",
+            ChangeError::NoPermission => "administrator permission was not given",
+            ChangeError::System(e) => e,
+        })
+    }
+}
+
+/// Why the real Task Manager was not opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenError {
+    /// The elevated copy that opens it was not started.
+    NotElevated(ChangeError),
+    NotStarted(String),
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            OpenError::NotElevated(e) => e.fmt(f),
+            OpenError::NotStarted(e) => write!(f, "Could not start Windows Task Manager: {e}"),
+        }
+    }
+}
+
 /// Checks the registry state read back after a change. Some security software lets the write
 /// succeed and reverts it a moment later, or blocks it with an access error.
-pub fn verify(on: bool, after: &State) -> Result<(), String> {
+pub fn verify(on: bool, after: &State) -> Result<(), ChangeError> {
     let ok = if on { *after == State::Ours } else { !after.is_tmop() };
     if ok {
         Ok(())
     } else {
-        Err(BLOCKED_TEXT.to_string())
+        Err(ChangeError::Blocked)
     }
 }
 
@@ -298,13 +350,12 @@ pub fn reverted(turned_on: bool, now: &State) -> bool {
     turned_on && *now == State::Default
 }
 
-/// Text for a helper exit code.
-pub fn describe_exit(code: i32) -> String {
+/// What an exit code of the helper other than 0 says.
+pub fn exit_error(code: i32) -> ChangeError {
     match code {
-        0 => "done".into(),
-        5 => BLOCKED_TEXT.into(),
-        EXIT_NOT_OURS => "another program replaces Task Manager, so TMOP left it alone".into(),
-        c => std::io::Error::from_raw_os_error(c).to_string(),
+        5 => ChangeError::Blocked,
+        EXIT_NOT_OURS => ChangeError::NotOurs,
+        c => ChangeError::System(std::io::Error::from_raw_os_error(c).to_string()),
     }
 }
 
@@ -367,17 +418,17 @@ pub fn apply(on: bool) -> Result<(), ApplyError> {
 
 /// Turns the replacement on (this exe) or off, elevating through the helper when needed.
 /// Blocks until the helper has finished; call it off the UI thread.
-pub fn set(on: bool) -> Result<(), String> {
+pub fn set(on: bool) -> Result<(), ChangeError> {
     if on {
-        win::clear_admin_flag(&this_exe(), AdminFlag::User).map_err(describe_exit)?;
+        win::clear_admin_flag(&this_exe(), AdminFlag::User).map_err(exit_error)?;
     }
     if crate::platform::is_elevated() {
-        apply(on).map_err(|e| describe_exit(code(Err(e))))?;
+        apply(on).map_err(|e| exit_error(code(Err(e))))?;
     } else {
         let arg = format!("{HELPER_ARG}{}", if on { "on" } else { "off" });
         match win::run_elevated(&arg, true)? {
             0 => {}
-            c => return Err(describe_exit(c)),
+            c => return Err(exit_error(c)),
         }
     }
     // Read the value back: a write can succeed and be undone at once by security software.
@@ -390,15 +441,14 @@ pub fn set(on: bool) -> Result<(), String> {
 }
 
 /// Why registering this exe is a bad idea, if it is.
-pub fn location_warning() -> Option<String> {
+pub fn risk() -> Option<Risk> {
     let exe = this_exe();
     let downloads = win::downloads_dir();
-    let why = risky_location(&exe, downloads.as_deref(), &std::env::temp_dir(), win::on_removable_drive(&exe))?;
-    Some(format!("This copy of TMOP is in {why}. If it is deleted, moved or unplugged, Ctrl+Shift+Esc opens nothing until Windows Task Manager is restored."))
+    risky_location(&exe, downloads.as_deref(), &std::env::temp_dir(), win::on_removable_drive(&exe))
 }
 
 /// Starts the real Windows Task Manager even while TMOP replaces it.
-pub fn open_real() -> Result<(), String> {
+pub fn open_real() -> Result<(), OpenError> {
     win::open_real()
 }
 
@@ -499,6 +549,7 @@ fn message(text: &str, error: bool) {
 
 #[cfg(windows)]
 mod win {
+    use super::{ChangeError, OpenError};
     use super::{AdminFlag, Inbox};
     use crate::pro::winutil::{long_path, wide, Key, Value, View};
     use std::io::{Read, Write};
@@ -667,8 +718,8 @@ mod win {
     }
 
     /// Starts this exe elevated with `args`. With `wait`, returns its exit code.
-    pub fn run_elevated(args: &str, wait: bool) -> Result<i32, String> {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    pub fn run_elevated(args: &str, wait: bool) -> Result<i32, ChangeError> {
+        let exe = std::env::current_exe().map_err(|e| ChangeError::System(e.to_string()))?;
         let file = wide(&super::plain(&exe));
         let params = wide(args);
         let mut info = SHELLEXECUTEINFOW {
@@ -682,7 +733,7 @@ mod win {
         };
         // SAFETY: `info` and the strings it points to outlive the call.
         if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
-            return Err(if e.code() == ERROR_CANCELLED.to_hresult() { "administrator permission was not given".into() } else { e.message() });
+            return Err(if e.code() == ERROR_CANCELLED.to_hresult() { ChangeError::NoPermission } else { ChangeError::System(e.message()) });
         }
         if !wait || info.hProcess.is_invalid() {
             return Ok(0);
@@ -715,11 +766,11 @@ mod win {
         unsafe { GetDriveTypeW(PCWSTR(w.as_ptr())) == 2 }
     }
 
-    pub fn open_real() -> Result<(), String> {
+    pub fn open_real() -> Result<(), OpenError> {
         // Started without admin rights, Task Manager restarts itself elevated, and that restart
         // goes through the replacement again. So it is always started from an elevated copy.
         if !crate::platform::is_elevated() {
-            return run_elevated(super::OPEN_REAL_ARG, false).map(|_| ());
+            return run_elevated(super::OPEN_REAL_ARG, false).map(|_| ()).map_err(OpenError::NotElevated);
         }
         let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
         let app = wide(&root.join(r"System32\Taskmgr.exe").display().to_string());
@@ -740,7 +791,7 @@ mod win {
                 }
                 Ok(())
             }
-            Err(e) => Err(format!("Could not start Windows Task Manager: {}", e.message())),
+            Err(e) => Err(OpenError::NotStarted(e.message())),
         }
     }
 
@@ -941,8 +992,8 @@ mod win {
     pub fn delete_value() -> Result<(), i32> {
         Ok(())
     }
-    pub fn run_elevated(_: &str, _: bool) -> Result<i32, String> {
-        Err("only available on Windows".into())
+    pub fn run_elevated(_: &str, _: bool) -> Result<i32, super::ChangeError> {
+        Err(super::ChangeError::System("only available on Windows".into()))
     }
     pub fn downloads_dir() -> Option<PathBuf> {
         None
@@ -950,8 +1001,8 @@ mod win {
     pub fn on_removable_drive(_: &Path) -> bool {
         false
     }
-    pub fn open_real() -> Result<(), String> {
-        Err("only available on Windows".into())
+    pub fn open_real() -> Result<(), super::OpenError> {
+        Err(super::OpenError::NotStarted("only available on Windows".into()))
     }
     pub fn hand_off(_: &str, _: bool) -> super::HandOff {
         super::HandOff::NoServer
@@ -1271,7 +1322,7 @@ mod tests {
     fn detects_blocked_or_reverted_changes() {
         let other = State::OtherTmop { path: r"C:\Old\TMOP.exe".into(), exists: true };
         assert!(verify(true, &State::Ours).is_ok());
-        assert_eq!(verify(true, &State::Default).unwrap_err(), BLOCKED_TEXT);
+        assert_eq!(verify(true, &State::Default).unwrap_err(), ChangeError::Blocked);
         assert!(verify(true, &other).is_err());
         assert!(verify(true, &State::Foreign("x.exe".into())).is_err());
         assert!(verify(false, &State::Default).is_ok());
@@ -1282,16 +1333,16 @@ mod tests {
         assert!(!reverted(true, &State::Ours));
         assert!(!reverted(false, &State::Default));
         // Access denied from the helper gets the same plain explanation.
-        assert_eq!(describe_exit(5), BLOCKED_TEXT);
+        assert_eq!(exit_error(5), ChangeError::Blocked);
     }
 
     #[test]
     fn flags_risky_locations() {
         let temp = Path::new(r"C:\Users\me\AppData\Local\Temp");
         let dl = Path::new(r"C:\Users\me\Downloads");
-        assert_eq!(risky_location(Path::new(r"C:\Users\me\Downloads\TMOP.exe"), Some(dl), temp, false), Some("your Downloads folder"));
-        assert_eq!(risky_location(Path::new(r"C:\Users\me\AppData\Local\Temp\x\TMOP.exe"), Some(dl), temp, false), Some("a temporary folder"));
-        assert_eq!(risky_location(Path::new(r"E:\TMOP.exe"), Some(dl), temp, true), Some("a removable drive"));
+        assert_eq!(risky_location(Path::new(r"C:\Users\me\Downloads\TMOP.exe"), Some(dl), temp, false), Some(Risk::Downloads));
+        assert_eq!(risky_location(Path::new(r"C:\Users\me\AppData\Local\Temp\x\TMOP.exe"), Some(dl), temp, false), Some(Risk::Temporary));
+        assert_eq!(risky_location(Path::new(r"E:\TMOP.exe"), Some(dl), temp, true), Some(Risk::Removable));
         assert_eq!(risky_location(Path::new(r"C:\Users\me\Desktop\TMOP.exe"), Some(dl), temp, false), None);
         // A sibling folder that merely shares the prefix is not inside it.
         assert_eq!(risky_location(Path::new(r"C:\Users\me\Downloads2\TMOP.exe"), Some(dl), temp, false), None);
@@ -1299,8 +1350,7 @@ mod tests {
 
     #[test]
     fn helper_exit_codes_have_text() {
-        assert_eq!(describe_exit(0), "done");
-        assert!(describe_exit(EXIT_NOT_OURS).contains("another program"));
-        assert!(!describe_exit(5).is_empty());
+        assert_eq!(exit_error(EXIT_NOT_OURS), ChangeError::NotOurs);
+        assert_eq!(exit_error(5), ChangeError::Blocked);
     }
 }

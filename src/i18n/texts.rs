@@ -621,4 +621,193 @@ texts! {
     key_ctrl = "Ctrl";
     key_shift = "Shift";
     key_delete = "Del";
+
+    // ---- Settings, Graphs: the colours of the measured values, then the rest ----------------------------------------------
+
+    metric_thermals = "Thermals";
+    metric_clock = "Clock";
+    metric_power = "Power";
+    metric_kernel = "Kernel";
+    reset = "Reset";
+    metric_reset_hint = "Back to the built-in colour";
+    metric_colors_hint = "Colours that identify each metric in graphs, sparklines, meters and the popout.";
+    metric_colors_unused = "Color Keyed Graphs is off: graphs and sparklines use a single blue and these colours aren't used.";
+    graphs_color_keyed = "Color keyed graphs";
+    graphs_dashed = "Use dashed lines on summary graphs";
+    graphs_smooth = "Smooth graph curves";
+    graphs_compress = "Compress older history";
+    graphs_history_hint = "How much history is kept. With Compress older history on, the live part on the right of the Performance and Docker graphs tracks the grid 1:1 and older time is compressed progressively; with it off the Performance graphs fit the whole history.";
+    graphs_history = "History multiplier";
+    graphs_history_times(times) = "{times}\u{d7} history";
+    graphs_pixels = "Pixels per update";
+    graphs_pixels_hint = "With Compress older history on, each data update advances the Performance and Docker graphs by this many pixels; traces glide smoothly between updates.";
+
+    // ---- Settings, General ------------------------------------------------------------------------------------------------
+
+    update_speed = "Real-time update speed";
+    speed_fast = "Fast \u{2014} 4/sec";
+    speed_high = "High \u{2014} 2/sec";
+    speed_normal = "Normal \u{2014} 1/sec";
+    speed_slow = "Slow \u{2014} 0.5/sec";
+    speed_paused = "Paused";
+    low_power_mode = "Low-power mode";
+    low_power_hint = "Uses less CPU and GPU: graphs without glide, glow or fill, updates at most once a second, fewer redraws in the background. Your other settings stay as they are.";
+    low_power_battery = "Turn on automatically on battery";
+    low_power_battery_hint = "Low-power mode also comes on by itself while this computer runs on its battery, and goes off again on mains power.";
+    start_page = "Default start page";
+    self_in_reports = "Show TMOP in reports";
+    per_core_statistics = "Per core CPU statistics";
+    highlight = "Highlight new and exited processes";
+    highlight_hint = "Processes page: a process that starts shows in green, one that exits stays a moment in red.";
+    highlight_duration = "Highlight duration";
+    pawnio = "CPU temperature through PawnIO";
+    pawnio_hint = "AMD Ryzen and Intel. Needs the PawnIO driver (pawnio.eu) and TMOP running as administrator. Some anti-cheat software objects to PawnIO; if a game does, switching this off may not be enough, as the driver stays installed.";
+
+    // ---- Settings, Alerts -------------------------------------------------------------------------------------------------
+
+    alerts_hint = "A desktop notification when a value stays above its limit for the time given, then not again until it has dropped well below the limit and at most every 10 minutes. TMOP checks in the background, also while its window is minimized.";
+    alerts_paused = "Update speed is Paused, so no samples arrive and no alert can fire. Choose another speed under General.";
+    alert_cpu_above = "CPU usage above";
+    alert_memory_above = "Memory usage above";
+    alert_temperature_above = "Temperature above";
+    alert_for = "for";
+    alerts_failed(error) = "No desktop notification could be shown: {error}";
+
+    // ---- Settings, Window management and Other options --------------------------------------------------------------------
+
+    show_uptime = "Show up time in the status bar";
+    confirm_efficiency(mode) = "Ask before applying {mode}";
+    efficiency_mode = "Efficiency mode";
+    idle_priority = "Idle priority";
+    background_priority = "Background priority";
+    stop_scan_unasked = "Stop Disk Space scans without asking";
+    full_account_name = "Show full account name";
+    docker_hide = "Hide the Docker page";
+    docker_show = "Show the Docker page";
+    docker_show_hint = "No Docker was found. The page sets up TMOP's own Docker engine.";
+
+    // ---- Settings, History ------------------------------------------------------------------------------------------------
+
+    history_hint = "One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.";
+    history_keep = "Keep a history of readings";
+    history_days = "Days to keep";
+    days[n] = "{n} day" | "{n} days";
+    history_delete = "Delete history";
+    @warning history_delete_question = "Delete the whole history?";
+    history_folder(path) = "History folder: {path}";
+    keep_list_hint = "From the next scan on, saves what Disk Space, Candidates found, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. TMOP sends it nowhere; an assistant you connect that way can read the list. Off: nothing is saved, and a saved list is deleted.";
+    keep_list = "Keep the list of clean-up candidates";
+    history_disk_limited(size) = "On disk: {size} \u{b7} the size limit, not the days, decides what is kept";
+    history_disk_off(size) = "On disk: {size} \u{b7} off, no new lines";
+    history_disk_other(size) = "On disk: {size} \u{b7} another TMOP writes it";
+    history_disk_failed(size, error) = "On disk: {size} \u{b7} not written: {error}";
+    history_disk(size) = "On disk: {size}";
+    history_no_thread = "the writer thread did not start";
+    history_full = "the size limit is reached";
+    history_on_not_saved(error) = "switching on could not be saved: {error}";
+    history_off_not_saved(error) = "switching off could not be saved, it may be on again after a restart: {error}";
+    history_not_emptied(error) = "could not delete every file: {error}";
+    history_not_deleted(file, error) = "could not delete {file}: {error}";
+
+    // ---- Settings, Skins and files, and About -----------------------------------------------------------------------------
+
+    reload_skins = "Reload skins and palettes";
+    import_tmog = "Import TMOG settings";
+    open_settings_folder = "Open settings folder";
+    files_loaded(skins, palettes) = "{skins} skins \u{b7} {palettes} palettes";
+    files_settings(path) = "Settings file: {path}";
+    files_skins(paths) = "Skin folders: {paths}";
+    files_palettes(path) = "Palettes: {path}";
+    files_recordings(path) = "Recordings: {path}";
+    skin_error(path, error) = "Skin error: {path}: {error}";
+    palette_error(path, error) = "Palette error: {path}: {error}";
+    about_license = "Free and open source \u{b7} GPL-3.0 \u{b7} fonts: Inter, JetBrains Mono, Michroma (SIL OFL)";
+    about_pawnio = "PawnIO modules: LGPL-2.1-or-later, licence and source in assets/pawnio at github.com/tekikaito/tmop";
+    about_project = "Project on GitHub";
+    about_report = "Report a problem";
+    about_release_notes = "Release notes";
+    about_star = "Star TMOP on GitHub";
+    folder_not_opened(path, error) = "Could not open {path}: {error}";
+    palettes_not_reloaded(error) = "{error}; palettes not reloaded";
+    skins_reloaded(skins, palettes, errors) = "{skins} skins, {palettes} palettes, {errors} errors";
+    tmog_imported(outcome) = "Imported TMOG settings ({outcome})";
+    tmog_imported_in_part(outcome, keys) = "Imported TMOG settings ({outcome}); ignored unknown keys: {keys}";
+    import_failed(error) = "Import failed: {error}";
+
+    // ---- Updates: the rows in General and the dialog ----------------------------------------------------------------------
+
+    updates_on_start = "Check for updates when TMOP starts";
+    updates_on_start_hint = "Off by default. When TMOP starts, and while it keeps running (also in the notification area), at most once a day it asks GitHub for the newest release and shows what's new. Nothing else is sent.";
+    updates_check_now = "Check now";
+    updates_asking = "Asking GitHub\u{2026}";
+    updates_available(version) = "TMOP {version} is available.";
+    updates_newest(version) = "TMOP {version} is the newest version.";
+    updates_failed(error) = "Update check failed: {error}";
+    updates_source = "Update source";
+    updates_source_default(repo) = "The GitHub repository (owner/name) TMOP takes updates from. Empty: {repo}, which this copy was released from. Only enter a fork you trust: TMOP installs what it publishes.";
+    updates_source_fork(repo) = "Updates come from github.com/{repo}. Only enter a fork you trust: TMOP installs what it publishes.";
+    updates_source_bad(repo) = "Not a GitHub repository (owner/name), so updates come from {repo}.";
+    update_start_again(error) = "TMOP is updated; start it again to use the new version ({error})";
+    update_skip = "Skip this version";
+    update_later = "Later";
+    try_again = "Try again";
+    update_now = "Update now";
+    copy_command = "Copy command";
+    update_body(version) = "You have TMOP {version}. What's new:";
+    update_title(version) = "TMOP *{version}* is available";
+    update_no_notes = "This release has no notes.";
+    update_page = "Open the release page";
+    update_downloading_part(version, done, total) = "Downloading TMOP {version} ({done} of {total} MB)\u{2026}";
+    update_downloading(version) = "Downloading TMOP {version}\u{2026}";
+    update_failed(error) = "The update failed: {error}";
+    update_copied = "Update command copied: paste it in a terminal";
+    update_how_command = "Installed with the install command? Run it again in a terminal to update. Otherwise download the new version from the release page.";
+    update_how_homebrew = "TMOP was installed with Homebrew. To update, run this in a terminal:";
+    update_how_scoop = "TMOP was installed with Scoop. To update, run this in a terminal:";
+    update_how_package = "TMOP was installed from a .deb or .rpm package. To update, download the new .deb or .rpm from the release page and install it with your package manager. TMOP does not replace its own files here.";
+    update_how_nix(repo) = "TMOP runs from the Nix store. To update, run `nix flake update tmop` if it is an input of your flake, or `nix run github:{repo} --refresh`. TMOP does not replace its own files here.";
+
+    // ---- Settings, Task Manager: opening TMOP in its place ----------------------------------------------------------------
+
+    taskmgr_replaced = "TMOP now opens in place of Windows Task Manager";
+    taskmgr_restored = "Windows Task Manager is restored";
+    taskmgr_not_changed(error) = "Task Manager setting not changed: {error}";
+    admin_flag_removed = "TMOP no longer runs as administrator, so Ctrl+Shift+Esc and the taskbar can open it";
+    admin_flag_not_removed(error) = "Run-as-administrator setting not removed: {error}";
+    admin_flag_set = "TMOP is set to run as administrator (Properties \u{2192} Compatibility), so Windows refuses to open it from Ctrl+Shift+Esc or the taskbar (\u{201c}The requested operation requires elevation\u{201d}).";
+    taskmgr_blocked = "Windows or your security software blocked or undid this change. Registering a program in place of Task Manager looks like malware behaviour to some security products. Allow the change in your security software (it may list a blocked registry change under Image File Execution Options\\taskmgr.exe) and try again, or leave this setting off.";
+    taskmgr_not_ours = "another program replaces Task Manager, so TMOP left it alone";
+    no_permission = "administrator permission was not given";
+    taskmgr_not_started(error) = "Could not start Windows Task Manager: {error}";
+    taskmgr_risk_downloads = "This copy of TMOP is in your Downloads folder. If it is deleted, moved or unplugged, Ctrl+Shift+Esc opens nothing until Windows Task Manager is restored.";
+    taskmgr_risk_temporary = "This copy of TMOP is in a temporary folder. If it is deleted, moved or unplugged, Ctrl+Shift+Esc opens nothing until Windows Task Manager is restored.";
+    taskmgr_risk_removable = "This copy of TMOP is in a removable drive. If it is deleted, moved or unplugged, Ctrl+Shift+Esc opens nothing until Windows Task Manager is restored.";
+    taskmgr_gone(path) = "Ctrl+Shift+Esc is set to open TMOP at {path}, which no longer exists, so no task manager opens.";
+    @warning taskmgr_replace_question = "Open TMOP instead of *Windows Task Manager*?";
+    fix_it = "Fix it";
+    dismiss = "Dismiss";
+    taskmgr_use_this_copy = "Use this copy";
+    taskmgr_restore = "Restore Windows Task Manager";
+    taskmgr_replace_hint = "Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe open TMOP for every user on this PC. To undo it without TMOP, see the README or run TMOP.exe --restore-taskmgr.";
+    taskmgr_replace = "Open TMOP instead of Windows Task Manager";
+    waiting_for_permission = "Waiting for administrator permission\u{2026}";
+    taskmgr_other_copy(path) = "Task Manager currently opens another copy of TMOP: {path}";
+    taskmgr_other_gone(path) = "Task Manager is set to open {path}, which no longer exists.";
+    taskmgr_foreign(command) = "Another program replaces Task Manager: {command}";
+    admin_flag_remove = "Stop running TMOP as administrator";
+    taskmgr_confirm = "Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe will open TMOP instead of Windows Task Manager, for every user on this PC. Windows will ask for administrator permission.";
+    taskmgr_confirm_copy(path) = "This copy is registered: {path}\nBefore moving or deleting it, turn this off again (or run TMOP.exe --restore-taskmgr).";
+    taskmgr_confirm_admin = "TMOP is set to run as administrator (Properties \u{2192} Compatibility). Windows cannot start such a program from Ctrl+Shift+Esc or the taskbar, so this setting is removed. You can still right-click TMOP and choose Run as administrator.";
+    taskmgr_confirm_foreign(command) = "This replaces the program that currently opens instead of Task Manager: {command}";
+    taskmgr_confirm_other(path) = "This replaces the other TMOP copy at {path}.";
+    continue_ = "Continue";
+
+    // ---- The notification of an alert -------------------------------------------------------------------------------------
+
+    alert_cpu_high = "CPU usage high";
+    alert_memory_high = "Memory usage high";
+    alert_temperature_high = "Temperature high";
+    alert_above(limit, time) = "Above {limit} for {time}.";
+    alert_hottest(sensor, temperature, source) = "Hottest: {sensor} {temperature} ({source})";
+    alert_busiest(name, value) = "Busiest: {name} ({value})";
 }

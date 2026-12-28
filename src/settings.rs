@@ -529,15 +529,6 @@ impl UpdateSpeed {
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Fast => "Fast \u{2014} 4/sec",
-            Self::High => "High \u{2014} 2/sec",
-            Self::Normal => "Normal \u{2014} 1/sec",
-            Self::Slow => "Slow \u{2014} 0.5/sec",
-            Self::Paused => "Paused",
-        }
-    }
 
     pub fn interval(self) -> Option<Duration> {
         match self {
@@ -1524,7 +1515,7 @@ mod tests {
         }
         assert_eq!(UpdateSpeed::Paused.interval(), None);
         assert_eq!(UpdateSpeed::from_token("medium").interval(), Some(Duration::from_millis(500)));
-        assert_eq!(UpdateSpeed::from_token("medium").label(), "High \u{2014} 2/sec");
+        assert_eq!(UpdateSpeed::from_token("medium"), UpdateSpeed::High);
         assert_eq!(UpdateSpeed::from_token("high"), UpdateSpeed::Fast);
     }
 }
