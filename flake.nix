@@ -72,7 +72,7 @@
 
           meta = {
             description = "Task Manager OverPowered: a skinnable system monitor";
-            homepage = "https://tekikaito.github.io/tmop/";
+            homepage = "https://tmop.dev/";
             license = pkgs.lib.licenses.gpl3Only;
             mainProgram = "tmop";
             platforms = systems;

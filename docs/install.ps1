@@ -1,6 +1,6 @@
 # Installs or updates TMOP for the current user. Run it in PowerShell:
 #
-#   irm https://tekikaito.github.io/tmop/install.ps1 | iex
+#   irm https://tmop.dev/install.ps1 | iex
 #
 # It downloads the newest TMOP.exe for this PC's processor from GitHub, checks its SHA-256, puts it
 # in %LOCALAPPDATA%\Programs\TMOP, adds a Start menu entry and an entry in Settings > Apps (which
