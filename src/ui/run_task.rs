@@ -3,11 +3,14 @@
 
 use crate::i18n::Piece;
 use super::pro_pages::mono_input;
+use super::process_actions::elevation_name;
 use super::processes::key_once;
+use crate::i18n::Lang;
+use crate::tr;
 use super::theme::{self, Palette};
-use super::widgets::{Button, ButtonKind, ButtonSize, Icon};
+use super::widgets::{self, Button, ButtonKind, ButtonSize, Icon};
 use super::{kit, App};
-use crate::launch::{self, Outcome};
+use crate::launch::{self, LaunchError, Outcome};
 use crate::platform::{self, Os};
 use eframe::egui;
 use kit::DialogButton;
@@ -19,12 +22,12 @@ pub struct RunTaskUi {
     text: String,
     admin: bool,
     /// Why the last try failed, in words.
-    error: Option<String>,
+    error: Option<LaunchError>,
     /// TMOP runs elevated: a task inherits it unless the OS is asked for something else.
     elevated: bool,
     focus: bool,
     /// The program is being started (an administrator prompt may be open).
-    job: Option<Receiver<Result<Outcome, String>>>,
+    job: Option<Receiver<Result<Outcome, LaunchError>>>,
     browse: Option<Receiver<Option<std::path::PathBuf>>>,
     /// HWND of the main window, the owner of the file dialog (see `main_hwnd`).
     owner: isize,
@@ -60,15 +63,37 @@ fn quote_path(path: &str, os: Os) -> String {
     }
 }
 
+/// Why nothing was started, in words.
+fn launch_error(lang: Lang, e: &LaunchError) -> String {
+    match e {
+        LaunchError::Empty => tr!(lang, launch_empty).into(),
+        LaunchError::NotFound(name) => tr!(lang, launch_not_found, name = name.as_str()),
+        LaunchError::Denied(name) => tr!(lang, launch_denied, name = name.as_str()),
+        LaunchError::NotForWindows(name) => tr!(lang, launch_not_for_windows, name = name.as_str()),
+        LaunchError::NoProgramFor(name) => tr!(lang, launch_no_program_for, name = name.as_str()),
+        LaunchError::NeedsAdmin(name) => tr!(lang, launch_needs_admin, name = name.as_str()),
+        LaunchError::Code { name, code } => tr!(lang, launch_code, name = name.as_str(), code = code.to_string()),
+        LaunchError::SingleQuote => tr!(lang, launch_single_quote).into(),
+        LaunchError::DoubleQuote => tr!(lang, launch_double_quote).into(),
+        LaunchError::Backslash => tr!(lang, launch_backslash).into(),
+        LaunchError::NotExecutable(name) => tr!(lang, launch_not_executable, name = name.as_str()),
+        LaunchError::NotAProgram(name) => tr!(lang, launch_not_a_program, name = name.as_str()),
+        LaunchError::Failed(name) => tr!(lang, launch_failed, name = name.as_str()),
+        LaunchError::NoProgram => tr!(lang, launch_no_program).into(),
+        LaunchError::NotStarted => tr!(lang, launch_not_started).into(),
+        LaunchError::NotAvailable => tr!(lang, launch_not_available).into(),
+    }
+}
+
 /// The line to show under the field, or `None`: a task inherits the elevation of TMOP, so say
 /// so when TMOP is elevated and the checkbox is not about to ask for it anyway.
-fn elevation_note(elevated: bool, admin_checked: bool) -> Option<String> {
-    (elevated && !admin_checked).then(|| format!("TMOP runs as {}, so the new task will too.", platform::elevation_word()))
+fn elevation_note(lang: Lang, elevated: bool, admin_checked: bool) -> Option<String> {
+    (elevated && !admin_checked).then(|| tr!(lang, task_inherits, who = elevation_name(lang)))
 }
 
 impl App {
     /// Opens the dialog (the button of the Processes page).
-    pub(super) fn open_run_task(&mut self) {
+    pub fn open_run_task(&mut self) {
         self.run_task.open();
     }
 
@@ -76,14 +101,14 @@ impl App {
         if !self.run_task.open {
             return;
         }
-        let caps = self.caps;
+        let (caps, lang) = (self.caps, self.lang());
         let ui_state = &mut self.run_task;
         if let Some(rx) = &ui_state.job {
             match rx.try_recv() {
                 Ok(Ok(Outcome::Started(_))) => {
                     let what = ui_state.text.trim().to_string();
                     ui_state.close();
-                    self.status = format!("Started {what}");
+                    self.status = tr!(lang, task_started, name = what);
                     return;
                 }
                 // The permission prompt was declined: not an error, the dialog stays as it was.
@@ -94,7 +119,7 @@ impl App {
                 }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
-                    ui_state.error = Some("The program could not be started.".into());
+                    ui_state.error = Some(LaunchError::NotStarted);
                     ui_state.job = None;
                 }
             }
@@ -116,18 +141,18 @@ impl App {
         let st = theme::status(pal);
         let busy = ui_state.job.is_some();
         let lead = match platform::OS {
-            Os::Windows => "Type the name of a program, folder, document or Internet address, and Windows opens it for you.",
-            _ => "Type a program and its arguments. It starts without a shell: quotes group words, but nothing is expanded.",
+            Os::Windows => tr!(lang, run_task_lead_windows),
+            _ => tr!(lang, run_task_lead),
         };
         let mut answer = None;
         let mut browse = false;
         kit::dialog(ctx, "run-task", |ui| {
-            kit::dialog_header(ui, pal, Some((Icon::Play, pal.accent)), &[Piece::words("Run new task")], lead);
+            kit::dialog_header(ui, pal, Some((Icon::Play, pal.accent)), &[Piece::words(tr!(lang, run_new_task))], lead);
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let browse_w = 96.0;
-                let field = ui.add_enabled_ui(!busy, |ui| mono_input(ui, &mut ui_state.text, "Program or file", (ui.available_width() - browse_w - 8.0).max(120.0), pal)).inner;
+                let browse_w = (widgets::text_width(ui.painter(), tr!(lang, browse), theme::semibold(13.0)) + 28.0).max(96.0);
+                let field = ui.add_enabled_ui(!busy, |ui| mono_input(ui, &mut ui_state.text, tr!(lang, program_or_file), (ui.available_width() - browse_w - 8.0).max(120.0), pal)).inner;
                 if ui_state.focus {
                     field.request_focus();
                     ui_state.focus = false;
@@ -137,26 +162,26 @@ impl App {
                 }
                 // Reused from the palette import and export: the file picker of the platform.
                 ui.add_enabled_ui(!busy && ui_state.browse.is_none(), |ui| {
-                    browse = Button::new("Browse\u{2026}").kind(ButtonKind::Secondary).size(ButtonSize::Medium).show(ui, pal).clicked();
+                    browse = Button::new(tr!(lang, browse)).kind(ButtonKind::Secondary).size(ButtonSize::Medium).show(ui, pal).clicked();
                 });
             });
             if caps.run_task_admin {
                 ui.add_space(10.0);
-                ui.add_enabled(!busy, egui::Checkbox::new(&mut ui_state.admin, theme::button_text("Run as administrator")));
+                ui.add_enabled(!busy, egui::Checkbox::new(&mut ui_state.admin, theme::button_text(tr!(lang, run_as_administrator))));
             }
-            if let Some(note) = elevation_note(ui_state.elevated, caps.run_task_admin && ui_state.admin) {
+            if let Some(note) = elevation_note(lang, ui_state.elevated, caps.run_task_admin && ui_state.admin) {
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new(note).font(theme::ui(12.0)).color(st.warn));
             }
             if let Some(e) = &ui_state.error {
                 ui.add_space(8.0);
-                ui.label(egui::RichText::new(e).font(theme::ui(13.0)).color(st.danger));
+                ui.label(egui::RichText::new(launch_error(lang, e)).font(theme::ui(13.0)).color(st.danger));
             }
             ui.add_space(10.0);
             if busy {
-                ui.label(egui::RichText::new("Starting\u{2026}").font(theme::ui(13.0)).color(pal.text_faint));
+                ui.label(egui::RichText::new(tr!(lang, task_starting)).font(theme::ui(13.0)).color(pal.text_faint));
             } else {
-                answer = kit::dialog_buttons(ui, pal, &[DialogButton::Secondary("Cancel"), DialogButton::Primary("OK")]).map(|i| i == 1);
+                answer = kit::dialog_buttons(ui, pal, &[DialogButton::Secondary(tr!(lang, cancel)), DialogButton::Primary(tr!(lang, ok))]).map(|i| i == 1);
             }
         });
         if !busy {
@@ -167,7 +192,7 @@ impl App {
             }
         }
         if browse {
-            let d = kit::FileDialog { save: false, title: "Browse".into(), filter: ("All files".into(), "*".into()), file_name: String::new(), owner: ui_state.owner };
+            let d = kit::FileDialog { save: false, title: tr!(lang, browse_title).into(), filter: (tr!(lang, all_files).into(), "*".into()), file_name: String::new(), owner: ui_state.owner };
             ui_state.browse = Some(kit::file_dialog(d));
         }
         match answer {
@@ -175,7 +200,7 @@ impl App {
             Some(true) => {
                 let line = ui_state.text.trim().to_string();
                 if line.is_empty() {
-                    ui_state.error = Some("Type the program, file or address to open.".into());
+                    ui_state.error = Some(LaunchError::Empty);
                     ui_state.focus = true;
                 } else {
                     let admin = caps.run_task_admin && ui_state.admin;
@@ -190,7 +215,7 @@ impl App {
                             ui_state.error = None;
                             ui_state.job = Some(rx);
                         }
-                        Err(_) => ui_state.error = Some("The program could not be started.".into()),
+                        Err(_) => ui_state.error = Some(LaunchError::NotStarted),
                     }
                 }
             }
@@ -216,9 +241,9 @@ mod tests {
 
     #[test]
     fn the_elevation_note_shows_only_when_elevation_would_be_inherited() {
-        assert_eq!(elevation_note(false, false), None);
-        assert_eq!(elevation_note(true, true), None);
-        assert!(elevation_note(true, false).unwrap().contains("will too"));
+        assert_eq!(elevation_note(Lang::En, false, false), None);
+        assert_eq!(elevation_note(Lang::En, true, true), None);
+        assert!(elevation_note(Lang::En, true, false).unwrap().contains("will too"));
     }
 
     #[test]
@@ -226,7 +251,7 @@ mod tests {
         let mut d = RunTaskUi::new(7);
         d.open();
         d.text = "x".into();
-        d.error = Some("e".into());
+        d.error = Some(LaunchError::Empty);
         d.close();
         d.open();
         assert!(d.open && d.text.is_empty() && d.error.is_none() && d.owner == 7);

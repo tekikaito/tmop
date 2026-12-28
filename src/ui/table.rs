@@ -99,6 +99,8 @@ impl Spark {
 #[derive(Clone, Debug, Default)]
 pub struct Cell {
     pub text: String,
+    /// What a CSV file has in place of a translated `text`: the English word (rule 226).
+    pub csv: Option<&'static str>,
     pub color: Option<Color32>,
     /// 0..1 heat-map intensity behind the cell (an accent wash).
     pub heat: f32,
@@ -122,6 +124,10 @@ pub struct Cell {
 impl Cell {
     pub fn new(text: impl Into<String>) -> Self {
         Self { text: text.into(), ..Default::default() }
+    }
+    pub fn csv(mut self, english: &'static str) -> Self {
+        self.csv = Some(english);
+        self
     }
     pub fn color(mut self, c: Color32) -> Self {
         self.color = Some(c);
@@ -817,7 +823,10 @@ pub fn show_with_menu(
     });
     ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0_f32, pal.grid), egui::StrokeKind::Outside);
     if let Some(export) = reorder_ui.csv_request() {
-        let text = csv_text(&keys, &shown, order, &|item, col| cell(item, col).text);
+        let text = csv_text(&keys, &shown, order, &|item, col| {
+            let c = cell(item, col);
+            c.csv.map_or(c.text, String::from)
+        });
         super::csv::deliver(ui.ctx(), export, text, id.strip_suffix("-table").unwrap_or(id));
     }
     let header_widths: Vec<(String, f32)> = cols.iter().zip(reorder_ui.rects()).filter_map(|(c, r)| Some((c.key.to_string(), (*r)?.width()))).collect();

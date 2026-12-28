@@ -912,3 +912,299 @@ assistant_may_be_sent #e02e = Was gesendet werden darf
 cancelling #764d = Wird abgebrochen…
 assistant_test #ae00 = Test
 test #ae00 = Testen
+
+# ---- Processes: the page
+
+view_system #d507 = System
+view_all #518e = Alle
+view_apps #5593 = Apps
+view_background #f043 = Hintergrund
+view_suspended #a27e = Angehalten
+power_of_package #981e = {power} von {package} der CPU
+background_processes #d6ef = Hintergrundprozesse
+updates_paused #45d8 = angehalten
+app_count.one #7d64 = {n} App
+app_count.other #7d64 = {n} Apps
+more_processes.one #d6cc = + {n} weiterer Prozess
+more_processes.other #d6cc = + {n} weitere Prozesse
+sample_count.one #161b = {n} Messwert
+sample_count.other #161b = {n} Messwerte
+strip_network_lines #9eed = ↓ Linie ↑ Striche
+axis_now #f443 = jetzt
+live_every #8562 = live · {interval}
+sorted_by #86b5 = sortiert nach {column}
+end_task #ae88 = Task beenden
+run_new_task #8db5 = Neuen Task ausführen
+find_file_use #4ebf = Dateinutzung ermitteln…
+refresh #65a7 = Aktualisieren
+group_by_app #0ada = Nach App gruppieren
+tree_view #7423 = Strukturansicht
+columns #4ceb = Spalten
+processes_none_match #f04d = Keine passenden Prozesse
+process_selected #5610 = {name} ausgewählt
+selection_no_memory #9dbd = Arbeitsspeicher {none}
+estimated_power #5699 = {power} (geschätzt)
+suspend #1696 = Anhalten
+resume #225b = Fortsetzen
+
+# ---- Processes: the details of one
+
+back_to_processes #872e = ‹ Prozesse
+mode_is_on #2d5a = {mode}: aus
+open_file_location #dc64 = Dateipfad öffnen
+end_task_tree #ca0b = Prozessstruktur beenden…
+no_description #8dfa = Keine Beschreibung
+access_denied #0043 = Zugriff verweigert
+resources_last #9510 = Ressourcen · Zeitraum {span}
+some_need_admin #6f63 = Einige Werte erfordern Administratorrechte
+some_need_root #a840 = Einige Werte kann nur root lesen
+network_connections #ee35 = Netzwerkverbindungen
+network_tab_link #2032 = Zum Tab Netzwerk →
+conn_remote #d956 = Remote
+conn_port #69cc = Port
+conn_protocol #9d27 = Protokoll
+conn_state #a9a5 = Status
+reading_connections #bfe7 = Verbindungen werden gelesen…
+no_connections_process #2d85 = Dieser Prozess hat keine Netzwerkverbindungen
+no_connections #34be = Keine Netzwerkverbindungen
+about_process #2331 = Über diesen Prozess
+path #9b9b = Pfad
+command_line #e036 = Befehlszeile
+runs_as #1233 = {kind} · ausgeführt als {user}
+threads_handles #4b59 = {threads} · {handles} Handles
+threads_files #b31a = {threads} · {files} offene Dateien
+working_set_peak #5749 = {now} (Höchstwert {peak})
+fact_parent #af7f = Übergeordneter Prozess
+fact_started #1726 = Gestartet
+fact_type #ec80 = Typ
+fact_working_set #413a = Arbeitssatz
+fact_commit #8969 = Zugesichert
+conn_local_address #4bfb = Lokale Adresse
+conn_remote_address #1288 = Remoteadresse
+conn_scope #1760 = Bereich
+conn_open #f220 = Offen
+conn_closed #fbad = Geschlossen
+conn_listening #75f4 = Abhören
+conn_established #aef1 = Hergestellt
+conn_unknown #396d = Unbekannt
+scope_local #9916 = Lokal
+scope_link_local #b51a = Verbindungslokal
+status_running #7942 = Wird ausgeführt
+status_not_responding #920a = Keine Rückmeldung
+priority_low #e222 = Niedrig
+priority_below_normal #9d0c = Niedriger als normal
+priority_normal #4fce = Normal
+priority_above_normal #10a4 = Höher als normal
+priority_high #d960 = Hoch
+priority_realtime #8042 = Echtzeit
+ago_seconds #4f44 = vor {seconds} s
+ago_minutes #750b = vor {minutes} min
+ago_hours #dff2 = vor {hours} h {minutes} m
+ago_days #638c = vor {days} d {hours} h
+today #d901 = Heute
+yesterday #b3cb = Gestern
+
+# ---- Processes: columns
+
+col_memory_trend #bda4 = RAM · {span}
+col_name #1627 = Name
+col_status #a9ea = Status
+col_user #38a0 = Benutzername
+col_disk_read #5306 = Gelesen
+col_disk_write #c99a = Geschrieben
+col_peak_memory #9dcc = Höchster Arbeitsspeicher
+col_page_faults #d28a = Seitenfehler
+col_architecture #3559 = Architektur
+col_command #5603 = Befehl
+col_description #e511 = Beschreibung
+col_threads #199a = Threads
+col_handles #0b06 = Handles
+col_session #782f = Sitzung
+col_priority #947a = Priorität
+col_parent_pid #c5d2 = Übergeordnete PID
+col_cpu_time #32ec = CPU-Zeit
+col_commit #e505 = Zugesicherter Speicher
+col_path #2551 = Abbildpfad
+col_power #ed7b = Energie (geschätzt)
+eco_mark #baef = eco
+status_exited #ce7f = Beendet
+
+# ---- Processes: the menu of a row
+
+mode_turn_off #f1b0 = {mode}: deaktivieren
+exited_no_actions #a950 = Beendet · keine Aktionen
+set_priority #bfc9 = Priorität festlegen
+set_affinity #b512 = Zugehörigkeit festlegen…
+send_signal #2b4f = Signal senden
+view_details #bed8 = Details anzeigen
+properties #fe53 = Eigenschaften
+search_online #a84d = Online suchen
+go_to_services #4741 = Zu den Diensten
+create_dump #3eb2 = Abbilddatei erstellen
+copy #db1e = Kopieren
+key_enter #5853 = Eingabe
+
+# ---- Processes: notes on network and power
+
+power_about #9153 = Schätzung: der Wert der CPU für ihre eigene Leistungsaufnahme oberhalb des Leerlaufs, aufgeteilt nach CPU-Zeit. Bildschirm, Grafikkarte und Datenträger fehlen darin, daher ist er kleiner als das, was eine USV oder ein Messgerät an der Steckdose anzeigt.
+power_idle #939e = Verwendeter Leerlaufwert: {watts}, ermittelt, während TMOP läuft. Je höher er ist, desto weniger Watt zeigt dieselbe Arbeit.
+power_idle_unknown #0185 = Der Leerlaufwert ist noch nicht bekannt (TMOP braucht {updates} Aktualisierungen): Bis dahin erhält jedes Programm nur seinen Anteil an der Kapazität der CPU, und das ist weniger.
+power_package_now #800c = CPU insgesamt jetzt: {package} · Leerlauf des Systems / nicht zugeordnet: {rest}
+power_no_reading #4e39 = Kein Wert für die Leistungsaufnahme der CPU in der neuesten Messung.
+net_unsupported #ff08 = Dieses System meldet keine Netzwerknutzung pro Prozess
+net_needs_admin #8d98 = Für die Netzwerknutzung pro Prozess muss TMOP als Administrator ausgeführt werden
+net_starting #077a = Die Netzwerkzähler werden gestartet
+net_elsewhere #4b83 = Die Netzwerknutzung pro Prozess wird von einem anderen TMOP-Fenster gemessen
+net_stopped #78b0 = Die Netzwerkzähler wurden beendet; TMOP startet sie in Kürze erneut
+net_failed #9bdd = Die Netzwerkzähler konnten nicht gestartet werden: {error}
+net_lost #8cde = Verlorene Ereignisse: {events}, verlorene Puffer: {buffers} — die Werte sind möglicherweise etwas zu niedrig
+
+# ---- Processes: what an action did
+
+done_ended #00da = {name} ({pid}) beendet
+done_suspended #f23a = {name} angehalten
+done_resumed #8e67 = {name} fortgesetzt
+done_priority #d222 = Priorität von {name}: {priority}
+done_mode_on #1a45 = {mode} für {name} aktiviert
+done_mode_off #199e = {mode} für {name} deaktiviert
+done_signal #a7ee = {signal} an {name} ({pid}) gesendet
+root_ended #fb06 = {name} ({pid}) als root beendet
+root_suspended #1659 = {name} als root angehalten
+root_resumed #b74e = {name} als root fortgesetzt
+root_priority #e005 = Priorität von {name}: {priority} (als root)
+root_mode_off #b6ae = {mode} für {name} deaktiviert (als root)
+root_signal #e230 = {signal} als root an {name} ({pid}) gesendet
+root_still_running #c63e = {name} ({pid}) als root zum Beenden aufgefordert; der Prozess wird noch ausgeführt (angehalten, oder er ignoriert die Aufforderung)
+refused_not_available #80b0 = auf {system} nicht verfügbar
+refused_ends_tmop #5290 = TMOP beendet sich nicht selbst
+refused_signals_tmop #354e = TMOP sendet {signal} nicht an sich selbst
+refused_no_path #a6b8 = Abbildpfad nicht verfügbar
+refused_system #e6f1 = Fehler: {error}
+elevated_waiting #24ca = Warten auf die Bestätigung als {who}…
+elevated_not_started #6580 = Die Aktion mit erhöhten Rechten konnte nicht gestartet werden: {error}
+done_ended_tree.one #61c2 = {n} Prozess beendet
+done_ended_tree.other #61c2 = {n} Prozesse beendet
+root_ended_tree.one #8057 = {n} Prozess als root beendet
+root_ended_tree.other #8057 = {n} Prozesse als root beendet
+root_tree_still_running.one #94f7 = {n} Prozess als root zum Beenden aufgefordert; davon noch ausgeführt: {left} (angehalten, oder die Aufforderung wird ignoriert)
+root_tree_still_running.other #94f7 = {n} Prozesse als root zum Beenden aufgefordert; davon noch ausgeführt: {left} (angehalten, oder die Aufforderung wird ignoriert)
+
+# ---- Processes: the questions before an action
+
+rights_administrator #18d6 = Administrator
+rights_root #45c2 = root
+end_tree_question.en.one = End {app} and all *{n} process*?
+end_tree_question.en.other = End {app} and all *{n} processes*?
+end_tree_question.one = {app} und insgesamt *{n} Prozess* beenden?
+end_tree_question.other = {app} und alle *{n} Prozesse* beenden?
+end_all.one #5773 = {n} Prozess beenden
+end_all.other #5773 = Alle {n} Prozesse beenden
+efficiency_mode_question.en = Turn on efficiency mode for {name}?
+efficiency_mode_question = Effizienzmodus für {name} aktivieren?
+idle_priority_question.en = Turn on idle priority for {name}?
+idle_priority_question = Leerlaufpriorität für {name} aktivieren?
+background_priority_question.en = Turn on background priority for {name}?
+background_priority_question = Hintergrundpriorität für {name} aktivieren?
+efficiency_warning.en = It lowers its priority and may make it less responsive.
+efficiency_warning = Dadurch sinkt die Priorität des Prozesses, und er reagiert möglicherweise langsamer.
+realtime_question.en = Realtime priority can make the system unresponsive. Continue?
+realtime_question = Die Priorität „Echtzeit“ kann dazu führen, dass das System nicht mehr reagiert. Fortfahren?
+
+# ---- Processes: memory dump
+
+dump_already #5533 = Ein Speicherabbild wird bereits geschrieben
+dump_writing #36be = Speicherabbild von {name} wird geschrieben…
+dump_not_started #e142 = {name}: Das Speicherabbild konnte nicht gestartet werden: {error}
+dump_saved #61af = Speicherabbild von {name} gespeichert unter {path}
+dump_stopped #4213 = {name}: Das Schreiben des Speicherabbilds endete unerwartet
+dump_saved_title #31dd = Speicherabbild von *{name}* gespeichert
+dump_private_warning.en = It holds the whole memory of the process, so treat it as private.
+dump_private_warning = Es enthält den gesamten Arbeitsspeicher des Prozesses und ist daher vertraulich zu behandeln.
+show_in_folder #259c = In Ordner anzeigen
+dump_folder_not_opened #a3da = Der Ordner konnte nicht geöffnet werden: {error}
+
+# ---- Processes: the dialogs before a process ends
+
+end_tree_warning.en = Every {app} window closes at once. Unsaved data in those processes is lost.
+end_tree_warning = Alle Fenster von {app} werden sofort geschlossen. Nicht gespeicherte Daten in diesen Prozessen gehen verloren.
+none_affected #23e9 = Keine betroffen
+frees_about #f278 = Gibt etwa frei
+open_windows #8df3 = Offene Fenster
+system_processes #fb1c = Systemprozesse
+end_only #de15 = Nur {name} ({pid}) beenden
+end_task_question.en = End *{name}*?
+end_task_question = *{name}* beenden?
+end_task_warning.en = {name} (PID {pid}) is closed at once. Unsaved data in it is lost.
+end_task_warning = {name} (PID {pid}) wird sofort geschlossen. Nicht gespeicherte Daten darin gehen verloren.
+end_process #3a0e = {name} beenden
+retry_as #9b99 = Als {who} wiederholen
+needs_rights #bde4 = *{name}* erfordert Rechte als {who}
+retry_as_hint #8167 = {reason}. „{button}“ fragt nach einem Kennwort (pkexec) und führt nur diese eine Aktion aus.
+window_count.one #b48b = {n} Fenster
+window_count.other #b48b = {n} Fenster
+
+# ---- Run new task
+
+launch_empty #e077 = Programm, Datei oder Adresse zum Öffnen eingeben.
+launch_not_found #4b4b = „{name}“ wurde nicht gefunden. Schreibweise oder Pfad prüfen.
+launch_denied #fb32 = Der Zugriff auf „{name}“ wurde verweigert.
+launch_not_for_windows #ad0b = „{name}“ ist kein Programm, das diese Windows-Version ausführen kann.
+launch_no_program_for #0c73 = Zum Öffnen von „{name}“ ist kein Programm festgelegt.
+launch_needs_admin #9e71 = „{name}“ erfordert Administratorrechte. „Als Administrator ausführen“ ankreuzen.
+launch_code #3e85 = „{name}“ konnte nicht gestartet werden (Fehler {code}).
+launch_single_quote #28d4 = Ein einfaches Anführungszeichen ist nicht geschlossen.
+launch_double_quote #036d = Ein doppeltes Anführungszeichen ist nicht geschlossen.
+launch_backslash #8482 = Die Zeile endet mit einem umgekehrten Schrägstrich.
+launch_not_executable #df0b = „{name}“ ist keine ausführbare Datei oder darf nicht ausgeführt werden.
+launch_not_a_program #c7c8 = „{name}“ ist kein Programm, das das System ausführen kann.
+launch_failed #4b13 = „{name}“ konnte nicht gestartet werden.
+launch_no_program #32e0 = Das zu startende Programm eingeben.
+launch_not_available #db2e = Auf diesem System nicht verfügbar.
+run_task_lead_windows #938b = Den Namen eines Programms, Ordners oder Dokuments oder eine Internetadresse eingeben, und Windows öffnet das Angegebene.
+run_task_lead #3ca5 = Ein Programm und seine Argumente eingeben. Es startet ohne Shell: Anführungszeichen fassen Wörter zusammen, aber nichts wird ersetzt.
+program_or_file #45d4 = Programm oder Datei
+browse #d9a5 = Durchsuchen…
+run_as_administrator #d1b9 = Als Administrator ausführen
+task_starting #0007 = Wird gestartet…
+ok #07f0 = OK
+task_inherits #990e = TMOP wird als {who} ausgeführt, der neue Task daher ebenfalls.
+task_started #674e = {name} gestartet
+browse_title #c7f1 = Durchsuchen
+all_files #7a99 = Alle Dateien
+launch_not_started #fc62 = Das Programm konnte nicht gestartet werden.
+
+# ---- Find what's using a file
+
+check_denied #fb40 = Zugriff verweigert: TMOP als Administrator ausführen, um diese Datei zu prüfen.
+check_locked #0e7f = Die Datei ist vom System gesperrt und kann nicht geprüft werden.
+check_failed #d44c = Windows konnte diese Datei nicht prüfen (Fehler {code}).
+file_not_open #14e8 = Kein Programm hat diese Datei geöffnet.
+file_open_in.one #9bd0 = {n} Programm hat {name} geöffnet:
+file_open_in.other #9bd0 = {n} Programme haben {name} geöffnet:
+path_empty #c157 = Die zu prüfende Datei eingeben oder auswählen.
+path_missing #dd2e = Diese Datei existiert nicht.
+path_is_folder #9eef = Das ist ein Ordner: Nur Dateien können geprüft werden.
+find_file_use_title #fe24 = Dateinutzung ermitteln
+only_own_processes #04cd = Es werden nur eigene Prozesse geprüft.
+check_not_run #c0ea = Die Prüfung konnte nicht ausgeführt werden.
+find_file_use_lead #206b = Eine Datei auswählen, um zu sehen, welche Programme sie geöffnet haben, etwa wenn sie sich nicht verschieben, umbenennen oder löschen lässt.
+path_of_file #440d = Pfad einer Datei
+searching #173e = Wird gesucht…
+show_in_processes #ac22 = In Prozesse anzeigen
+holder_ended #7c5c = beendet
+search #a859 = Suchen
+check_not_started #4f78 = Die Prüfung konnte nicht gestartet werden.
+process_gone #5c10 = Dieser Prozess ist bereits beendet.
+
+# ---- Set affinity
+
+set_affinity_title #3634 = Zugehörigkeit festlegen
+affinity_all #a0cf = Zugehörigkeit von {name}: alle Prozessoren
+affinity_one #dc67 = Zugehörigkeit von {name}: Prozessor {which}
+affinity_some #d67b = Zugehörigkeit von {name}: Prozessoren {which}
+affinity_lead_windows #10ad = Die logischen Prozessoren auswählen, auf denen {name} (PID {pid}) ausgeführt werden darf. Programme, die der Prozess später startet, übernehmen die Auswahl.
+affinity_lead #7488 = Die logischen Prozessoren auswählen, auf denen {name} (PID {pid}) ausgeführt werden darf. Die Auswahl gilt für alle Threads; Programme, die der Prozess später startet, übernehmen sie.
+all_processors #aba7 = Alle Prozessoren
+one_processor #4393 = Mindestens ein Prozessor muss ausgewählt bleiben.
+strip_memory #626d = RAM
+strip_disk #27bf = Disk

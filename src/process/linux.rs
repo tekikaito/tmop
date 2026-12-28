@@ -714,7 +714,8 @@ pub(super) mod elevated {
     /// Runs the one `kill` or `renice` the action needs through `pkexec` (it asks for the
     /// password). Only processes that are still the ones in the table are named; the authorization
     /// prompt itself can take a while, which leaves a small window for pid reuse.
-    pub fn run(action: Action, row: &ProcessRow, rows: &[ProcessRow]) -> Result<String, String> {
+    pub fn run(action: Action, row: &ProcessRow, rows: &[ProcessRow]) -> Result<super::super::Done, String> {
+        use super::super::Done;
         let op = op(action).ok_or_else(|| format!("{action:?} has no retry as root"))?;
         let t = tools().ok_or("pkexec is not installed")?;
         let me = std::process::id();
@@ -755,25 +756,13 @@ pub(super) mod elevated {
             }
             let left = targets.iter().filter(|t| running(t)).count();
             if left > 0 {
-                return Ok(if matches!(action, Action::EndTask) {
-                    format!("Asked {} ({}) to end as root; it is still running (stopped, or it ignores the request)", row.name, row.pid)
-                } else {
-                    format!("Asked {} process(es) to end as root; {left} still running (stopped, or ignoring the request)", live.len())
-                });
+                return Ok(Done::StillRunning { asked: live.len(), left });
             }
         }
-        Ok(match action {
-            Action::EndTree => format!("Ended {} process(es) as root", live.len()),
-            Action::EndTask => format!("Ended {} ({}) as root", row.name, row.pid),
-            Action::Suspend => format!("Suspended {} as root", row.name),
-            Action::Resume => format!("Resumed {} as root", row.name),
-            Action::Signal(s) => format!("Sent {} to {} ({}) as root", s.name(), row.name, row.pid),
-            Action::SetPriority(p) => format!("{} priority: {} (as root)", row.name, p.label()),
-            _ => {
-                super::super::mark_efficiency((row.pid, row.create_time), false);
-                format!("{} off for {} (as root)", super::super::efficiency_word(), row.name)
-            }
-        })
+        if matches!(action, Action::Efficiency(false)) {
+            super::super::mark_efficiency((row.pid, row.create_time), false);
+        }
+        Ok(Done::All(live.len()))
     }
 }
 

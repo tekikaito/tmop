@@ -49,34 +49,12 @@ pub enum State {
     Failed(String),
 }
 
-impl State {
-    /// Why a cell has no figure, for its hover text; `None` while the counters run.
-    pub fn reason(&self) -> Option<String> {
-        match self {
-            State::Running => None,
-            State::Unsupported => Some("This system reports no network use per process".into()),
-            State::NeedsAdmin => Some("Network use per process needs TMOP running as administrator".into()),
-            State::Off => Some("Starting the network counters".into()),
-            State::Elsewhere => Some("Network use per process is being measured by another TMOP window".into()),
-            State::Stopped => Some("The network counters stopped; TMOP starts them again shortly".into()),
-            State::Failed(e) => Some(format!("The network counters could not start: {e}")),
-        }
-    }
-}
-
 /// Network events the session dropped (its `EventsLost`) and real-time buffers it dropped
 /// because TMOP did not read them fast enough (`RealTimeBuffersLost`), since it started.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Lost {
     pub events: u64,
     pub buffers: u64,
-}
-
-impl Lost {
-    /// Hover text while some were lost.
-    pub fn note(self) -> Option<String> {
-        (self.events > 0 || self.buffers > 0).then(|| format!("Events lost: {}, buffers lost: {} \u{2014} the figures may be a little low", self.events, self.buffers))
-    }
 }
 
 /// One send or receive that a Kernel-Network event reports.
@@ -784,7 +762,7 @@ mod tests {
         assert_eq!(a.state(), State::Running);
         b.tick(true, t0);
         assert_eq!(b.state(), State::Elsewhere);
-        assert!(b.state().reason().unwrap().contains("another TMOP window"));
+        assert_eq!(b.state(), State::Elsewhere);
         assert_eq!(m.borrow().session, Some(1), "the owner's session runs on");
         // Not every frame: only every OWNER_POLL.
         b.tick(true, t0 + secs(1));
@@ -830,7 +808,7 @@ mod tests {
         m.borrow_mut().session = None;
         a.tick(true, t0 + secs(1));
         assert_eq!(a.state(), State::Stopped);
-        assert!(a.state().reason().is_some(), "cells show no figure");
+        assert_ne!(a.state(), State::Running, "cells show no figure");
         assert_eq!(m.borrow().owner, None, "ownership let go");
         for s in [1, 2, 5] {
             a.tick(true, t0 + secs(s));

@@ -965,8 +965,7 @@ fn consumer_title(lang: Lang, col: Column) -> &'static str {
     match col {
         Column::Memory => tr!(lang, consumers_memory),
         Column::Disk => tr!(lang, consumers_disk),
-        // CPU and GPU: the same in every language.
-        col => col.title(),
+        col => super::processes::column_title(lang, col),
     }
 }
 

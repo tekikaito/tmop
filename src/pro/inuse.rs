@@ -46,16 +46,6 @@ pub enum PathProblem {
     Folder,
 }
 
-impl PathProblem {
-    pub fn message(self) -> &'static str {
-        match self {
-            Self::Empty => "Type or pick the file to check.",
-            Self::Missing => "That file does not exist.",
-            Self::Folder => "That is a folder: only files can be checked.",
-        }
-    }
-}
-
 /// The file named by `text` (surrounding quotes and spaces are dropped, as "Copy as path" adds
 /// them), or why it cannot be checked.
 pub fn check_path(text: &str) -> Result<PathBuf, PathProblem> {
@@ -74,21 +64,32 @@ pub fn check_path(text: &str) -> Result<PathBuf, PathProblem> {
     }
 }
 
-/// Windows error codes of the Restart Manager that deserve their own words.
-pub fn rm_error_message(code: u32) -> String {
-    match code {
-        5 => "Access denied: run TMOP as administrator to check this file.".into(),
-        32 | 33 => "The file is locked by the system and cannot be checked.".into(),
-        c => format!("Windows could not check this file (error {c})."),
+/// Why Windows could not check a file. The dialog has the words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckError {
+    /// It needs administrator rights.
+    Denied,
+    Locked,
+    /// Another error of the Restart Manager.
+    Code(u32),
+}
+
+impl From<u32> for CheckError {
+    fn from(code: u32) -> Self {
+        match code {
+            5 => CheckError::Denied,
+            32 | 33 => CheckError::Locked,
+            c => CheckError::Code(c),
+        }
     }
 }
 
-/// The processes holding `path` open. `Err` is a sentence for the user (Windows only: Linux and
+/// The processes holding `path` open. `Err` on Windows only ( Linux and
 /// macOS skip the processes they may not read, see the module docs).
-pub fn find(path: &Path) -> Result<Vec<Holder>, String> {
+pub fn find(path: &Path) -> Result<Vec<Holder>, CheckError> {
     #[cfg(windows)]
     {
-        super::restartmgr::holders(path).map(normalize).map_err(rm_error_message)
+        super::restartmgr::holders(path).map(normalize).map_err(CheckError::from)
     }
     #[cfg(not(windows))]
     {
@@ -362,16 +363,13 @@ garbage
         let quoted = check_path(&format!("\"{}\"", file.display()));
         assert_eq!(plain, Ok(file.clone()));
         assert_eq!(quoted, Ok(file));
-        for p in [PathProblem::Empty, PathProblem::Missing, PathProblem::Folder] {
-            assert!(!p.message().is_empty());
-        }
     }
 
     #[test]
-    fn restart_manager_errors_have_words() {
-        assert!(rm_error_message(5).starts_with("Access denied"));
-        assert!(rm_error_message(32).contains("locked"));
-        assert!(rm_error_message(1234).contains("1234"));
+    fn restart_manager_errors_are_told_apart() {
+        assert_eq!(CheckError::from(5), CheckError::Denied);
+        assert_eq!([32, 33].map(CheckError::from), [CheckError::Locked; 2]);
+        assert_eq!(CheckError::from(1234), CheckError::Code(1234));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use super::theme::{self, lighten};
 use super::widgets::{self, draw_icon, tinted_card, Icon};
 use super::{App, FrameData};
 use crate::metrics::Series;
-use crate::pro::connections::{Conn, Proto};
+use crate::pro::connections::{Conn, Proto, Scope};
 use crate::process::format_rate;
 use eframe::egui::{self, pos2, vec2, Align2, Rect, Sense};
 use std::collections::{HashMap, HashSet};
@@ -61,7 +61,7 @@ impl App {
         let est = conns.iter().filter(|c| c.is_established()).count();
         let listen = conns.iter().filter(|c| c.is_listen()).count();
         let udp = conns.iter().filter(|c| c.proto == Proto::Udp).count();
-        let internet = conns.iter().filter(|c| c.is_established() && c.scope() == "Internet").count();
+        let internet = conns.iter().filter(|c| c.is_established() && c.scope() == Scope::Internet).count();
         let procs: HashSet<u32> = conns.iter().filter(|c| c.is_established()).map(|c| c.pid).collect();
         let total = conns.len().max(1) as f32;
         let net = &fd.snap.network;
@@ -126,7 +126,7 @@ impl App {
                     1 => c.is_established(),
                     2 => c.is_listen(),
                     3 => c.proto == Proto::Udp,
-                    4 => c.is_established() && c.scope() == "Internet",
+                    4 => c.is_established() && c.scope() == Scope::Internet,
                     _ => true,
                 };
                 keep && table::matches(&st_table.filter, &[&name_of(c.pid), &c.local_text(), &c.remote_text(), c.state_name(), &c.pid.to_string()])
@@ -139,7 +139,7 @@ impl App {
             3 => a.local.cmp(&b.local).then(a.local_port.cmp(&b.local_port)),
             4 => a.remote.cmp(&b.remote).then(a.remote_port.cmp(&b.remote_port)),
             5 => a.state_name().cmp(b.state_name()),
-            _ => a.scope().cmp(b.scope()),
+            _ => a.scope().name().cmp(b.scope().name()),
         });
         if conns.is_empty() {
             empty_state(&p, table_rect, &pal, self.pro.conns.error().unwrap_or("Reading connection tables\u{2026}"));
@@ -194,7 +194,7 @@ impl App {
                 }
                 _ => {
                     let s = c.scope();
-                    Cell::new(s).color(if s == "Internet" { info } else { pal.text_dim })
+                    Cell::new(s.name()).color(if s == Scope::Internet { info } else { pal.text_dim })
                 }
             }
         };
@@ -214,7 +214,7 @@ fn unusual(conns: &[Conn]) -> Option<(u32, usize, usize)> {
     for c in conns.iter().filter(|c| c.is_established()) {
         let e = by_pid.entry(c.pid).or_default();
         e.0 += 1;
-        if let (Some(remote), "Internet") = (c.remote, c.scope()) {
+        if let (Some(remote), Scope::Internet) = (c.remote, c.scope()) {
             e.1.insert((remote, c.remote_port));
         }
     }

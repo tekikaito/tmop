@@ -2,14 +2,16 @@
 //! [`crate::pro::inuse`]), each with a button to select it on the Processes page and one to end it.
 //! The search runs on a worker thread; nothing is changed by it.
 
+use crate::tr;
+use crate::i18n::Lang;
 use crate::i18n::Piece;
 use super::pro_pages::mono_input;
 use super::processes::key_once;
 use super::theme::{self, Palette};
-use super::widgets::{Button, ButtonKind, ButtonSize, Icon};
+use super::widgets::{self, Button, ButtonKind, ButtonSize, Icon};
 use super::{kit, App};
 use crate::platform::{self, Os};
-use crate::pro::inuse::{self, Holder};
+use crate::pro::inuse::{self, CheckError, Holder, PathProblem};
 use crate::process::{Action, ProcessRow};
 use eframe::egui;
 use kit::DialogButton;
@@ -19,7 +21,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 /// What a finished search found.
 struct Found {
     path: PathBuf,
-    result: Result<Vec<Holder>, String>,
+    result: Result<Vec<Holder>, CheckError>,
     /// The (pid, create_time) of the process each holder was matched to when the result arrived
     /// (`None`: no matching process). Filled on the UI thread, see [`resolve`].
     ids: Vec<Option<(u32, i64)>>,
@@ -110,24 +112,34 @@ fn holder_rows<'a>(holders: &'a [Holder], ids: &[Option<(u32, i64)>], procs: &'a
 
 /// The faint line under the results: without root, Linux and macOS see only the user's own
 /// processes. Windows asks the system, which sees every process.
-fn scope_note(os: Os, elevated: bool) -> Option<&'static str> {
-    (os != Os::Windows && !elevated).then_some("Only your own processes are checked.")
+fn scope_note(lang: Lang, os: Os, elevated: bool) -> Option<&'static str> {
+    (os != Os::Windows && !elevated).then_some(tr!(lang, only_own_processes))
+}
+
+/// Why a path cannot be checked, in words.
+fn path_problem(lang: Lang, p: PathProblem) -> &'static str {
+    match p {
+        PathProblem::Empty => tr!(lang, path_empty),
+        PathProblem::Missing => tr!(lang, path_missing),
+        PathProblem::Folder => tr!(lang, path_is_folder),
+    }
 }
 
 /// The sentence for the result of a search.
-fn summary(path: &std::path::Path, result: &Result<Vec<Holder>, String>) -> String {
+fn summary(lang: Lang, path: &std::path::Path, result: &Result<Vec<Holder>, CheckError>) -> String {
     let name = path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
     match result {
-        Err(e) => e.clone(),
-        Ok(h) if h.is_empty() => "No program has this file open.".into(),
-        Ok(h) if h.len() == 1 => format!("1 program has {name} open:"),
-        Ok(h) => format!("{} programs have {name} open:", h.len()),
+        Err(CheckError::Denied) => tr!(lang, check_denied).into(),
+        Err(CheckError::Locked) => tr!(lang, check_locked).into(),
+        Err(CheckError::Code(code)) => tr!(lang, check_failed, code = code.to_string()),
+        Ok(h) if h.is_empty() => tr!(lang, file_not_open).into(),
+        Ok(h) => tr!(lang, file_open_in, name = name, n = h.len() as u64),
     }
 }
 
 impl App {
     /// Opens the dialog (the overflow menu and the Processes toolbar).
-    pub(super) fn open_file_in_use(&mut self) {
+    pub fn open_file_in_use(&mut self) {
         self.file_in_use.open();
     }
 
@@ -136,7 +148,7 @@ impl App {
             return;
         }
         let procs = self.snapshot().2;
-        let elevated = platform::is_elevated();
+        let (elevated, lang) = (platform::is_elevated(), self.lang());
         let ui_state = &mut self.file_in_use;
         if let Some(rx) = &ui_state.job {
             match rx.try_recv() {
@@ -149,7 +161,7 @@ impl App {
                 }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
-                    ui_state.error = Some("The check could not run.".into());
+                    ui_state.error = Some(tr!(lang, check_not_run).into());
                     ui_state.job = None;
                 }
             }
@@ -183,12 +195,12 @@ impl App {
         // (index in the list, end the task rather than show it)
         let mut act: Option<(usize, bool)> = None;
         kit::dialog(ctx, "file-in-use", |ui| {
-            kit::dialog_header(ui, pal, Some((Icon::Search, pal.accent)), &[Piece::words("Find what's using a file")], "Pick a file to see which programs have it open, for when a file cannot be moved, renamed or deleted.");
+            kit::dialog_header(ui, pal, Some((Icon::Search, pal.accent)), &[Piece::words(tr!(lang, find_file_use_title))], tr!(lang, find_file_use_lead));
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let browse_w = 96.0;
-                let field = ui.add_enabled_ui(!busy, |ui| mono_input(ui, &mut ui_state.text, "Path of a file", (ui.available_width() - browse_w - 8.0).max(120.0), pal)).inner;
+                let browse_w = (widgets::text_width(ui.painter(), tr!(lang, browse), theme::semibold(13.0)) + 28.0).max(96.0);
+                let field = ui.add_enabled_ui(!busy, |ui| mono_input(ui, &mut ui_state.text, tr!(lang, path_of_file), (ui.available_width() - browse_w - 8.0).max(120.0), pal)).inner;
                 if ui_state.focus {
                     field.request_focus();
                     ui_state.focus = false;
@@ -197,7 +209,7 @@ impl App {
                     ui_state.error = None;
                 }
                 ui.add_enabled_ui(!busy && ui_state.browse.is_none(), |ui| {
-                    browse = Button::new("Browse\u{2026}").kind(ButtonKind::Secondary).size(ButtonSize::Medium).show(ui, pal).clicked();
+                    browse = Button::new(tr!(lang, browse)).kind(ButtonKind::Secondary).size(ButtonSize::Medium).show(ui, pal).clicked();
                 });
             });
             if let Some(e) = &ui_state.error {
@@ -206,11 +218,11 @@ impl App {
             }
             if busy {
                 ui.add_space(10.0);
-                ui.label(egui::RichText::new("Searching\u{2026}").font(theme::ui(13.0)).color(pal.text_faint));
+                ui.label(egui::RichText::new(tr!(lang, searching)).font(theme::ui(13.0)).color(pal.text_faint));
             } else if let Some(f) = &ui_state.found {
                 ui.add_space(12.0);
                 let color = if f.result.is_err() { st.danger } else { pal.text };
-                ui.label(egui::RichText::new(summary(&f.path, &f.result)).font(theme::semibold(13.0)).color(color));
+                ui.label(egui::RichText::new(summary(lang, &f.path, &f.result)).font(theme::semibold(13.0)).color(color));
                 if let Ok(holders) = &f.result {
                     egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
                         for (i, r) in holder_rows(holders, &f.ids, &procs).iter().enumerate() {
@@ -221,21 +233,21 @@ impl App {
                                 ui.label(egui::RichText::new(format!("PID {}", r.holder.pid)).font(theme::mono(12.0)).color(pal.text_faint));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     ui.add_enabled_ui(r.process.is_some(), |ui| {
-                                        if Button::new("End task").kind(ButtonKind::Danger).size(ButtonSize::Compact).show(ui, pal).clicked() {
+                                        if Button::new(tr!(lang, end_task)).kind(ButtonKind::Danger).size(ButtonSize::Compact).show(ui, pal).clicked() {
                                             act = Some((i, true));
                                         }
-                                        if Button::new("Show in Processes").kind(ButtonKind::Secondary).size(ButtonSize::Compact).show(ui, pal).clicked() {
+                                        if Button::new(tr!(lang, show_in_processes)).kind(ButtonKind::Secondary).size(ButtonSize::Compact).show(ui, pal).clicked() {
                                             act = Some((i, false));
                                         }
                                     });
                                     if r.process.is_none() {
-                                        ui.label(egui::RichText::new("ended").font(theme::ui(12.0)).color(pal.text_faint));
+                                        ui.label(egui::RichText::new(tr!(lang, holder_ended)).font(theme::ui(12.0)).color(pal.text_faint));
                                     }
                                 });
                             });
                         }
                     });
-                    if let Some(note) = scope_note(platform::OS, elevated) {
+                    if let Some(note) = scope_note(lang, platform::OS, elevated) {
                         ui.add_space(8.0);
                         ui.label(egui::RichText::new(note).font(theme::ui(12.0)).color(pal.text_faint));
                     }
@@ -243,7 +255,7 @@ impl App {
             }
             ui.add_space(10.0);
             if !busy {
-                answer = kit::dialog_buttons(ui, pal, &[DialogButton::Secondary("Close"), DialogButton::Primary("Search")]).map(|i| i == 1);
+                answer = kit::dialog_buttons(ui, pal, &[DialogButton::Secondary(tr!(lang, close)), DialogButton::Primary(tr!(lang, search))]).map(|i| i == 1);
             }
         });
         if !busy {
@@ -254,7 +266,7 @@ impl App {
             }
         }
         if browse {
-            let d = kit::FileDialog { save: false, title: "Browse".into(), filter: ("All files".into(), "*".into()), file_name: String::new(), owner: ui_state.owner };
+            let d = kit::FileDialog { save: false, title: tr!(lang, browse_title).into(), filter: (tr!(lang, all_files).into(), "*".into()), file_name: String::new(), owner: ui_state.owner };
             ui_state.browse = Some(kit::file_dialog(d));
         }
         match answer {
@@ -265,7 +277,7 @@ impl App {
         if search && ui_state.job.is_none() && ui_state.open {
             match inuse::check_path(&ui_state.text) {
                 Err(p) => {
-                    ui_state.error = Some(p.message().into());
+                    ui_state.error = Some(path_problem(lang, p).into());
                     ui_state.found = None;
                     ui_state.focus = true;
                 }
@@ -281,7 +293,7 @@ impl App {
                     });
                     match spawned {
                         Ok(_) => ui_state.job = Some(rx),
-                        Err(_) => ui_state.error = Some("The check could not start.".into()),
+                        Err(_) => ui_state.error = Some(tr!(lang, check_not_started).into()),
                     }
                 }
             }
@@ -300,7 +312,7 @@ impl App {
                     super::show_process((row.pid, row.create_time), &mut self.selected, &mut self.page, &mut self.filter, &mut self.proc.jump);
                     self.file_in_use.close();
                 }
-                None => self.status = "That process has already ended.".into(),
+                None => self.status = tr!(lang, process_gone).into(),
             }
         }
     }
@@ -375,19 +387,20 @@ mod tests {
     #[test]
     fn the_summary_names_the_outcome() {
         let p = std::path::Path::new("some").join("report.docx");
-        assert_eq!(summary(&p, &Ok(vec![])), "No program has this file open.");
-        assert_eq!(summary(&p, &Ok(vec![holder(1, "a")])), "1 program has report.docx open:");
-        assert_eq!(summary(&p, &Ok(vec![holder(1, "a"), holder(2, "b")])), "2 programs have report.docx open:");
-        let denied = inuse::rm_error_message(5);
-        assert_eq!(summary(&p, &Err(denied.clone())), denied);
+        assert_eq!(summary(Lang::En, &p, &Ok(vec![])), "No program has this file open.");
+        assert_eq!(summary(Lang::En, &p, &Ok(vec![holder(1, "a")])), "1 program has report.docx open:");
+        assert_eq!(summary(Lang::En, &p, &Ok(vec![holder(1, "a"), holder(2, "b")])), "2 programs have report.docx open:");
+        assert!(summary(Lang::En, &p, &Err(CheckError::Denied)).starts_with("Access denied"));
+        assert!(summary(Lang::En, &p, &Err(CheckError::Locked)).contains("locked"));
+        assert!(summary(Lang::En, &p, &Err(CheckError::Code(1234))).contains("1234"));
     }
 
     #[test]
     fn the_scope_note_is_for_unprivileged_unix_only() {
-        assert!(scope_note(Os::Linux, false).is_some());
-        assert!(scope_note(Os::MacOs, false).is_some());
-        assert_eq!(scope_note(Os::Linux, true), None);
-        assert_eq!(scope_note(Os::Windows, false), None);
+        assert!(scope_note(Lang::En, Os::Linux, false).is_some());
+        assert!(scope_note(Lang::En, Os::MacOs, false).is_some());
+        assert_eq!(scope_note(Lang::En, Os::Linux, true), None);
+        assert_eq!(scope_note(Lang::En, Os::Windows, false), None);
     }
 
     #[test]

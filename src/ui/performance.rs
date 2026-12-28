@@ -1088,7 +1088,7 @@ impl App {
             }
         }
         if order.is_empty() {
-            kit::empty_state(&p, tc, &pal, if fd.snap.seq == 0 { super::processes::FIRST_LIST } else { "No processes" });
+            kit::empty_state(&p, tc, &pal, if fd.snap.seq == 0 { tr!(NOT_YET, reading_processes) } else { "No processes" });
         }
         let st = theme::status(&pal);
         let link = p.text(pos2(tc.left(), right.bottom() - 18.0 - 18.0), Align2::LEFT_TOP, "Sort processes by CPU \u{2192}", theme::ui(13.0), st.info);

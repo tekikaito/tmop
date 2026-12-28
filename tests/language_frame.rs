@@ -15,7 +15,8 @@ use tmop::i18n::Lang;
 use tmop::metrics::{DiskDrive, GpuAdapter, History, Snapshot};
 use tmop::pro::bench::{BenchResult, Test};
 use tmop::pro::recorder::{Event as Recorded, EventKind};
-use tmop::process::ProcessRow;
+use tmop::pro::connections::{Conn, Proto};
+use tmop::process::{Action, Column, Priority, ProcessRow, Status};
 use tmop::settings::Settings;
 use tmop::testenv::TempDir;
 use tmop::ui::health::Lasting;
@@ -200,15 +201,233 @@ impl Run {
         self.app.summary.explain = case.explain;
         self.app.recorder.events = case.events.clone();
         let fd = FrameData { snap, hist: &hist, rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: case.separate, disks_separated: case.separate };
+        self.page(size, events, |app, ui| app.summary_page(ui, &fd))
+    }
+
+    /// One page alone, where the window has it.
+    fn page(&mut self, size: (f32, f32), events: Vec<Event>, draw: impl FnMut(&mut App, &mut egui::Ui)) -> Vec<Drawn> {
+        let mut draw = draw;
         let input = self.input(size, events);
         let app = &mut self.app;
         let mut frame = self.ctx.run_ui(input, |root| {
             // The sidebar, the header, the status bar and the margins of the window.
             let margin = egui::Margin { left: 84 + 8, right: 32, top: 64 + 12, bottom: 30 + 36 };
-            egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(margin)).show(root, |ui| app.summary_page(ui, &fd));
+            egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(margin)).show(root, |ui| draw(app, ui));
         });
         frame.textures_delta.clear();
         self.take(frame)
+    }
+}
+
+impl Run {
+    /// The Processes page alone, with made-up processes.
+    fn processes(&mut self, lang: Lang, size: (f32, f32), rows: &[ProcessRow], events: Vec<Event>) -> Vec<Drawn> {
+        let snap = cases().remove(2).snap;
+        let mut hist = History::new(60);
+        (0..3).for_each(|_| hist.push(&snap));
+        let smooth = Smooth { cpu: snap.cpu.total_pct, memory: snap.memory.used_pct, ..Default::default() };
+        let long = Duration::from_secs(200);
+        let lasting = Lasting { cpu: long, disk: long, at_level: [long; 4] };
+        let fd = FrameData { snap: &snap, hist: &hist, rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: false, disks_separated: false };
+        self.page(size, events, |app, ui| app.processes_page(ui, &fd))
+    }
+
+    fn processes_settled(&mut self, lang: Lang, size: (f32, f32), rows: &[ProcessRow]) -> Vec<Drawn> {
+        (0..3).for_each(|_| drop(self.processes(lang, size, rows, Vec::new())));
+        self.processes(lang, size, rows, Vec::new())
+    }
+}
+
+/// Processes in every state, none with the number of a real one: two apps, one of them not responding and with a child, a
+/// suspended one, one in efficiency mode and one of which TMOP may read little.
+fn programs() -> Vec<ProcessRow> {
+    let mut rows: Vec<ProcessRow> = ["studio.made", "mail.made", "helper.made", "idle.made", "secret.made", "saver.made"].iter().enumerate().map(|(i, name)| row(900_001 + i as u32, name, 9.0 - i as f32, GB)).collect();
+    for r in &mut rows {
+        (r.user, r.path, r.command_line, r.description) = (Some("user.made".into()), Some(r"C:\made\up.made".into()), Some("up.made --quiet".into()), Some("up.made".into()));
+        (r.threads, r.handles, r.base_priority, r.arch) = (Some(12), Some(340), 8, "x64");
+        (r.working_set, r.peak_working_set, r.commit, r.page_faults, r.cpu_time) = (Some(GB), Some(2 * GB), Some(GB), Some(77), Some(36_000_000_000));
+        (r.gpu_pct, r.power_w, r.read_bps, r.write_bps) = (Some(1.0), Some(2.0), Some(1e6), Some(2e6));
+    }
+    rows[0].has_window = true;
+    rows[1].has_window = true;
+    rows[1].status = Status::NotResponding;
+    rows[2].parent_pid = rows[0].pid;
+    rows[3].status = Status::Suspended;
+    (rows[4].user, rows[4].path, rows[4].command_line, rows[4].description, rows[4].threads) = (None, None, None, None, None);
+    rows[5].efficiency = true;
+    rows
+}
+
+/// Connections of the first program: each kind of state and place that has words.
+fn connections() -> Vec<Conn> {
+    let conn = |proto, state, remote: Option<&str>, local: &str| Conn { proto, local: local.parse().unwrap(), local_port: 5000, remote: remote.map(|r| r.parse().unwrap()), remote_port: 443, state, pid: 900_001 };
+    vec![
+        conn(Proto::Tcp, 5, Some("93.184.216.34"), "192.168.1.2"),
+        conn(Proto::Tcp, 2, None, "0.0.0.0"),
+        conn(Proto::Tcp, 1, Some("192.168.1.9"), "192.168.1.2"),
+        conn(Proto::Tcp, 8, Some("fe80::1"), "fe80::2"),
+        conn(Proto::Udp, 0, None, "127.0.0.1"),
+    ]
+}
+
+/// Names and figures of the made-up processes, and what a connection has from its protocol.
+fn of_a_process(t: &str) -> bool {
+    t.split('\u{b7}').all(|part| {
+        let t = part.trim().trim_end_matches(['\u{2193}', '\u{2191}', '\u{2026}']).trim();
+        // Words that German has too: titles of columns and of facts, and what a protocol gives a connection.
+        let word = ["Name", "Status", "Disk", "Threads", "Handles", "App", "Apps", "Port", "Remote", "eco", "PID", "TCP", "TCPv6", "UDP", "UDPv6", "LAN", "Internet", "Loopback", "Close wait", "x64"].iter().any(|w| w.eq_ignore_ascii_case(t));
+        let address = ["192.168.1.", "93.184.216.34", "fe80::", "127.0.0.1", "0.0.0.0"].iter().any(|a| t.contains(a));
+        let more = t.contains(".made") || t.starts_with(r"C:\");
+        word || address || more || t.split(|c: char| !c.is_alphabetic()).all(|w| matches!(w, "" | "W" | "GB" | "MB" | "KB" | "B" | "s" | "S" | "CPU" | "PID" | "h" | "m" | "d"))
+    })
+}
+
+/// Rules 228 and 232 on the Processes page: the list in each width, all columns, the details with both tabs, and the menus.
+fn the_processes(run: &mut Run) {
+    let rows = programs();
+    let mut wrong = Vec::new();
+    let mut all = BTreeSet::new();
+    (run.app.sort, run.app.proc.power_known) = ((Column::Cpu, true), true);
+    let mut look = |run: &mut Run, what: &str, size: (f32, f32), all: &mut BTreeSet<String>| {
+        let en = run.processes_settled(Lang::En, size, &rows);
+        let known = collisions(&en, size);
+        let de = run.processes_settled(Lang::De, size, &rows);
+        // A column that goes on past the edge of the table is reached by scrolling sideways, in every language.
+        let inside: Vec<Drawn> = de.iter().filter(|d| d.ink.right() <= d.clip.right() || d.clip.right() < size.0 - 34.0).cloned().collect();
+        wrong.extend(under_an_icon(&de, &run.icons).into_iter().map(|t| format!("{what} at {size:?}: {t}")));
+        wrong.extend(left_english(&de, &en).into_iter().filter(|t| !of_a_process(t)).map(|t| format!("{what} at {size:?}: still English: {t:?}")));
+        // What the figures of the English page do, those of the German one may do as well.
+        wrong.extend(collisions(&inside, size).into_iter().filter(|t| !known.contains(t)).map(|t| format!("{what} at {size:?}: {t}")));
+        wrong.extend(unmarked(&run.processes_settled(Lang::Marked, size, &rows)).into_iter().filter(|t| !of_a_process(&outside(t))).map(|t| format!("{what} at {size:?}: not from the table: {t:?}")));
+        all.extend(de.into_iter().map(|d| d.text));
+    };
+    let load_connections = |run: &mut Run| {
+        run.app.pro.conns.start(|| Ok(connections()));
+        while run.app.pro.conns.is_loading() {
+            run.app.pro.conns.poll();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    run.app.selected = None;
+    for size in SIZES {
+        look(run, "list", size, &mut all);
+    }
+    run.app.selected = Some((900_002, 900_002));
+    for size in SIZES {
+        look(run, "list with a selected process", size, &mut all);
+    }
+    let shown: Vec<Column> = Column::ALL.into_iter().filter(|c| run.app.column_visible(*c)).collect();
+    for c in Column::ALL {
+        run.app.set_column_visible(c, true);
+    }
+    run.app.settings.window.process_tree = false;
+    look(run, "every column", (5000.0, 900.0), &mut all);
+    run.app.settings.window.process_tree = true;
+    for c in Column::ALL {
+        run.app.set_column_visible(c, shown.contains(&c));
+    }
+    run.app.proc.details = true;
+    for (key, tab) in [(900_001, 0), (900_001, 1), (900_002, 0), (900_002, 1), (900_005, 0)] {
+        run.app.selected = Some((key, i64::from(key)));
+        run.app.proc.details_tab = tab;
+        for size in SIZES {
+            load_connections(run);
+            look(run, &format!("details of {key}, tab {tab}"), size, &mut all);
+        }
+    }
+    let size = (1366.0, 2000.0);
+    for (details, least) in [(false, 8), (true, 1)] {
+        load_connections(run);
+        run.app.selected = Some((900_001, 900_001));
+        (run.app.proc.details, run.app.proc.details_tab) = (details, 0);
+        let (seen, spoke) = run.everywhere(|run, events| run.processes(Lang::Marked, size, &rows, events), Rect::EVERYTHING);
+        assert!(spoke >= least, "only {spoke} places had a tooltip or a menu");
+        wrong.extend(unmarked(&seen).into_iter().filter(|t| !of_a_process(&outside(t))).map(|t| format!("pointer, details {details}: not from the table: {t:?}")));
+        if !details {
+            let said: BTreeSet<&str> = seen.iter().map(|d| d.text.as_str()).collect();
+            assert!(said.contains("\u{ab}Search online\u{bb}"), "the menu of a row did not open: {said:#?}");
+        }
+    }
+    // Rule 226: both tables of the page copy what an English page would.
+    for (details, title, want) in [(false, "STATUS", ["Not responding", "Suspended", "Access denied"]), (true, "STATUS", ["Established", "Listening", "Link-local"])] {
+        load_connections(run);
+        (run.app.proc.details, run.app.proc.details_tab) = (details, 1);
+        for c in [Column::User, Column::Status] {
+            run.app.set_column_visible(c, true);
+        }
+        let drawn = run.processes_settled(Lang::De, size, &rows);
+        for events in clicking(egui::PointerButton::Secondary, find(&drawn, title).ink.center()) {
+            run.processes(Lang::De, size, &rows, events);
+        }
+        let menu = run.processes_settled(Lang::De, size, &rows);
+        run.copied.clear();
+        for events in clicking(egui::PointerButton::Primary, find(&menu, "Tabelle als CSV kopieren").ink.center()) {
+            run.processes(Lang::De, size, &rows, events);
+        }
+        run.processes_settled(Lang::De, size, &rows);
+        let csv = run.copied.pop().expect("the table was copied");
+        assert!(want.iter().all(|w| csv.contains(w)), "{csv}");
+        let german = ["Keine R\u{fc}ckmeldung", "Angehalten", "Zugriff", "Hergestellt", "Abh\u{f6}ren", "Verbindungslokal", "Protokoll", "Benutzername"];
+        assert!(!german.iter().any(|w| csv.contains(w)), "{csv}");
+    }
+    run.app.proc.details = false;
+    assert_eq!(wrong, Vec::<String>::new());
+    for want in ["Prozesse", "HINTERGRUNDPROZESSE \u{b7} 3", "Keine R\u{fc}ckmeldung", "Angehalten", "Zugriff verweigert", "\u{dc}BERGEORDNETE PID", "Wird ausgef\u{fc}hrt", "Task beenden", "NETZWERKVERBINDUNGEN", "Hergestellt", "Abh\u{f6}ren", "Geschlossen", "Offen", "Verbindungslokal", "LOKALE ADRESSE", "\u{dc}bergeordneter Prozess", "App \u{b7} ausgef\u{fc}hrt als user.made"] {
+        assert!(all.contains(want), "{want:?} was never drawn: {all:#?}");
+    }
+}
+
+/// Rules 228 and 232 on the dialogs of the Processes page. Nothing is confirmed: Escape closes each.
+fn the_process_dialogs(run: &mut Run) {
+    run.app.page = Page::Settings;
+    let rows = programs();
+    let mut wrong = Vec::new();
+    let mut titles = BTreeSet::new();
+    let me = ProcessRow { pid: std::process::id(), create_time: 0, name: "up.made".into(), ..Default::default() };
+    let ask = |run: &mut Run, dialog: &str| match dialog {
+        "end task" => run.app.request(Action::EndTask, rows[0].clone()),
+        "end tree" => run.app.request(Action::EndTree, rows[0].clone()),
+        "efficiency" => run.app.request(Action::Efficiency(true), rows[0].clone()),
+        "realtime" => run.app.request(Action::SetPriority(Priority::Realtime), rows[0].clone()),
+        "run task" => run.app.open_run_task(),
+        "file in use" => run.app.open_file_in_use(),
+        _ => run.app.open_affinity(me.clone()),
+    };
+    for dialog in ["end task", "end tree", "efficiency", "realtime", "run task", "file in use", "affinity"] {
+        if (dialog == "run task" && !run.app.caps.run_task) || (dialog == "affinity" && !cfg!(windows)) {
+            continue;
+        }
+        for size in [(900.0, 600.0), (1366.0, 768.0)] {
+            let frame = |run: &mut Run, language: &str, system: Lang| -> Vec<Drawn> {
+                (run.app.settings.appearance.language, run.app.system_lang) = (language.into(), system);
+                let behind: BTreeSet<String> = run.settled(size).into_iter().map(|d| d.text).collect();
+                ask(run, dialog);
+                let drawn: Vec<Drawn> = run.settled(size).into_iter().filter(|d| !behind.contains(&d.text) || !bar(d, size) && d.clip.width() < 700.0 && d.text.len() < 12 && ["Cancel", "Abbrechen"].contains(&d.text.as_str())).collect();
+                assert!(!drawn.is_empty(), "{dialog} did not open");
+                for pressed in [true, false] {
+                    run.window(size, vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }]);
+                }
+                drawn
+            };
+            let (en, de, marked) = (frame(run, "en", Lang::En), frame(run, "de", Lang::En), frame(run, "system", Lang::Marked));
+            assert_eq!(en.len(), de.len(), "{dialog}: {en:?} {de:?}");
+            wrong.extend(left_english(&de, &en).into_iter().filter(|t| !of_a_process(t) && t != "OK").map(|t| format!("{dialog} at {size:?}: still English: {t:?}")));
+            wrong.extend(collisions(&de, size).into_iter().map(|t| format!("{dialog} at {size:?}: {t}")));
+            wrong.extend(unmarked(&marked).into_iter().filter(|t| !of_a_process(&outside(t))).map(|t| format!("{dialog} at {size:?}: not from the table: {t:?}")));
+            if dialog == "end tree" {
+                // The buttons say what they do in the same places in both languages: nothing, one process, all of them.
+                for (drawn, words) in [(&en, ["Cancel", "End only studio.made (900001)", "End all 1 process"]), (&de, ["Abbrechen", "Nur studio.made (900001) beenden", "1 Prozess beenden"])] {
+                    let x = words.map(|w| find(drawn, w).ink.left());
+                    assert!(x.is_sorted(), "{words:?}: {x:?}");
+                }
+            }
+            titles.extend(de.into_iter().map(|d| d.text));
+        }
+    }
+    (run.app.settings.appearance.language, run.app.system_lang) = ("de".into(), Lang::En);
+    assert_eq!(wrong, Vec::<String>::new());
+    for want in ["studio.made beenden?", "up.made und insgesamt 1 Prozess beenden?", "1 Prozess beenden", "Die Priorit\u{e4}t \u{201e}Echtzeit\u{201c} kann dazu f\u{fc}hren, dass das System nicht mehr reagiert. Fortfahren?", "Dateinutzung ermitteln"] {
+        assert!(titles.contains(want), "{want:?} was never drawn: {titles:#?}");
     }
 }
 
@@ -756,4 +975,6 @@ fn the_pages_speak_german() {
     the_summary(&mut run);
     the_summary_everywhere(&mut run);
     the_first_table(&mut run);
+    the_processes(&mut run);
+    the_process_dialogs(&mut run);
 }

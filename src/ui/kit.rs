@@ -1,7 +1,8 @@
 //! Layout pieces shared by the pages: section cards, stat tiles, key/value grids, code boxes,
 //! dialogs and menus, and simple row/column splitting.
 
-use crate::i18n::Piece;
+use crate::i18n::{Lang, Piece};
+use crate::tr;
 use super::hardware::{self, Hardware};
 use super::theme::{self, with_alpha, Palette};
 use super::widgets::{self, card, tracked_text, Button, ButtonKind, ButtonSize, Icon};
@@ -360,7 +361,7 @@ pub fn kv_grid(p: &egui::Painter, rect: Rect, pal: &Palette, items: &[(String, S
 /// A path or command line in an inset box with a copy button: `label` above (uppercase, faint),
 /// the text wrapped in mono 12 below. Returns true on the frame the copy button was clicked (the
 /// text is on the clipboard then).
-pub fn code_box(ui: &mut egui::Ui, rect: Rect, pal: &Palette, label: &str, text: &str) -> bool {
+pub fn code_box(ui: &mut egui::Ui, lang: Lang, rect: Rect, pal: &Palette, label: &str, text: &str) -> bool {
     let p = ui.painter().clone();
     tracked_text(&p, pos2(rect.left(), rect.top()), Align2::LEFT_TOP, &label.to_uppercase(), theme::semibold(11.0), pal.text_faint, 0.12);
     let body = Rect::from_min_max(pos2(rect.left(), rect.top() + 20.0), rect.max);
@@ -378,7 +379,7 @@ pub fn code_box(ui: &mut egui::Ui, rect: Rect, pal: &Palette, label: &str, text:
     if clicked {
         ui.ctx().copy_text(text.to_string());
     }
-    resp.on_hover_text("Copy").on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.on_hover_text(tr!(lang, copy)).on_hover_cursor(egui::CursorIcon::PointingHand);
     clicked
 }
 
@@ -661,7 +662,7 @@ mod tests {
         for _ in 0..2 {
             ctx.run_ui(egui::RawInput::default(), |root| {
                 egui::CentralPanel::default().show(root, |ui| {
-                    assert!(!code_box(ui, Rect::from_min_size(pos2(10.0, 10.0), vec2(300.0, 70.0)), &pal, "Path", "svchost.exe -k netsvcs"));
+                    assert!(!code_box(ui, Lang::En, Rect::from_min_size(pos2(10.0, 10.0), vec2(300.0, 70.0)), &pal, "Path", "svchost.exe -k netsvcs"));
                     let r = widgets::search_box(ui, &mut filter, "Filter", 220.0, &pal);
                     assert!((r.rect.height() - 20.0).abs() < 40.0);
                     assert!(!menu_item(ui, "End task", Some("Del"), true));

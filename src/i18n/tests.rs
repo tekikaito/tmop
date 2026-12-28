@@ -283,6 +283,8 @@ fn german_keeps_to_its_glossary() {
     // "Speicher" alone may be memory or disk.
     const WORDS: &[&str] = &["Speicher", "Platte", "Festplatte", "Bitte", "bitte", "Task-Leiste", "Flugschreiber"];
     let wrong = |text: &str| -> Option<String> {
+        // The word list has this one: it says which memory.
+        let text = &text.replace("Zugesicherter Speicher", "");
         let mut start = true;
         for w in text.split_inclusive(|c: char| !c.is_alphanumeric() && c != '-') {
             let word = w.trim_end_matches(|c: char| !c.is_alphanumeric());
@@ -299,7 +301,7 @@ fn german_keeps_to_its_glossary() {
         }
         None
     };
-    for (text, want) in [("Das hilft Ihnen", Some("Ihnen")), ("Mit Ihrem PC", Some("Ihrem")), ("Ist dir das recht?", Some("dir")), ("Dein PC", Some("Dein")), ("Wer sucht, findet deinen Ordner", Some("deinen")), ("Apps und ihre Daten", None), ("Dateien. Sie werden neu erstellt", None)] {
+    for (text, want) in [("Das hilft Ihnen", Some("Ihnen")), ("Mit Ihrem PC", Some("Ihrem")), ("Ist dir das recht?", Some("dir")), ("Dein PC", Some("Dein")), ("Wer sucht, findet deinen Ordner", Some("deinen")), ("Apps und ihre Daten", None), ("Zugesicherter Speicher", None), ("Mehr Speicher", Some("Speicher")), ("Dateien. Sie werden neu erstellt", None)] {
         assert_eq!(wrong(text).as_deref(), want, "{text}");
     }
     let c = Catalog::read(Lang::De.file().unwrap(), TABLE, Lang::De.forms());

@@ -54,7 +54,7 @@ Rules for the texts:
 | NET / MEM / POWER | NETZ / RAM / ENERGIE | tiles of the popout |
 | Skin | Skin | stays English |
 | Minimize / Maximize / Restore / Close | Minimieren / Maximieren / Verkleinern / Schließen | window buttons |
-| Ctrl / Shift / Del | Strg / Umschalt / Entf | names of keys; Alt and Esc stay |
+| Ctrl / Shift / Del / Enter | Strg / Umschalt / Entf / Eingabe | names of keys; Alt and Esc stay |
 
 ## Settings
 
@@ -149,6 +149,14 @@ Rules for the texts:
 | Dedicated memory / Shared memory | Dedizierter / Gemeinsam genutzter Speicher |  |
 | Receive / Send | Empfangen / Senden |  |
 | Thermals | Temperaturen |  |
+| Mem / Memory (small tiles, trend) | RAM | where „Arbeitsspeicher“ has no room |
+| last {} (time shown) | Zeitraum {} |  |
+| now (end of a graph) | jetzt |  |
+| solid / dashed (line of a graph) | Linie / Striche |  |
+| sample | Messwert |  |
+| peak | Höchstwert |  |
+| idle level | Leerlaufwert | of the CPU power |
+| scope: Local / Link-local | Lokal / Verbindungslokal | LAN, Loopback, Multicast and Internet stay |
 
 ## Buttons and actions
 
@@ -185,6 +193,12 @@ Rules for the texts:
 | Clean up | Aufräumen |  |
 | Browse… | Durchsuchen… |  |
 | Don't ask again | Nicht mehr nachfragen |  |
+| {mode}: turn off | {mode}: deaktivieren |  |
+| Send signal | Signal senden | Linux, macOS; the names of the signals stay |
+| Go to services | Zu den Diensten |  |
+| Continue | Fortfahren |  |
+| Retry as {who} | Als {who} wiederholen |  |
+| memory dump | Speicherabbild | the menu entry is „Abbilddatei erstellen“ |
 | I know what I'm doing | Risiko verstanden |  |
 
 ## States and ratings
@@ -207,6 +221,8 @@ Rules for the texts:
 | Efficiency mode | Effizienzmodus |  |
 | Established | Hergestellt |  |
 | Listening | Abhören |  |
+| Open / Closed (connection) | Offen / Geschlossen | other states of TCP keep the names of the protocol |
+| Exited | Beendet | a process |
 | Read-only | Schreibgeschützt |  |
 | Asleep | Im Ruhezustand |  |
 | Held | Letzter Wert |  |

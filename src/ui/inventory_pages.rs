@@ -1,6 +1,8 @@
 //! Inventory pages: System Info, App history, Startup apps, Users and
 //! Services.
 
+use crate::i18n::NOT_YET;
+use crate::tr;
 use crate::i18n::Piece;
 use super::drivers_page::{driver_like_page, InfoCache};
 use super::hardware::{self, Hardware};
@@ -725,7 +727,7 @@ impl App {
         // No process list yet (the placeholder before the first sample): no counts, never 0 (#243, rule 51).
         let read = fd.snap.seq > 0;
         let n = |v: usize| if read { v.to_string() } else { NONE_TEXT.to_string() };
-        let listed = if read { format!("{} {rows_word}", list.len()) } else { super::processes::FIRST_LIST.to_string() };
+        let listed = if read { format!("{} {rows_word}", list.len()) } else { tr!(NOT_YET, reading_processes).to_string() };
         let body = self.page_title(ui, &pal, "Users", &subtitle(&[listed, Page::Users.shortcut().into()]));
         let mut refresh = false;
         let (tools, area) = page_layout(body, 110.0);

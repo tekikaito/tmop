@@ -1504,7 +1504,7 @@ pub fn badge(p: &egui::Painter, pos: Pos2, text: &str, pal: &Palette) -> Rect {
 
 /// A shortcut ("Ctrl+Shift+Esc") with the names the keys have on a keyboard of the language.
 pub fn keys(lang: Lang, shortcut: &str) -> String {
-    shortcut.replace("Ctrl", tr!(lang, key_ctrl)).replace("Shift", tr!(lang, key_shift)).replace("Del", tr!(lang, key_delete))
+    shortcut.replace("Ctrl", tr!(lang, key_ctrl)).replace("Shift", tr!(lang, key_shift)).replace("Del", tr!(lang, key_delete)).replace("Enter", tr!(lang, key_enter))
 }
 
 /// Keyboard hint ("Ctrl K"): mono 11 in a hairline box. `pos` is the left edge, vertically centred.

@@ -93,18 +93,9 @@ impl Selection {
     pub fn chosen(&self) -> Vec<usize> {
         self.cpus.iter().zip(&self.checked).filter(|(_, on)| **on).map(|(c, _)| *c).collect()
     }
-
-    /// "all processors", "processor 3" or "processors 0-3, 6".
-    pub fn label(&self) -> String {
-        if self.all() {
-            "all processors".into()
-        } else {
-            describe(&self.chosen())
-        }
-    }
 }
 
-/// "processor 3" or "processors 0-3, 6" for ascending `cpus`.
+/// "3" or "0-3, 6" for ascending `cpus`.
 pub fn describe(cpus: &[usize]) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut i = 0;
@@ -118,7 +109,7 @@ pub fn describe(cpus: &[usize]) -> String {
         parts.push(if end > start + 1 { format!("{start}-{end}") } else if end == start + 1 { format!("{start}, {end}") } else { start.to_string() });
         i += 1;
     }
-    format!("processor{} {}", if cpus.len() == 1 { "" } else { "s" }, parts.join(", "))
+    parts.join(", ")
 }
 
 /// The processors set in a Windows affinity mask, ascending.
@@ -165,12 +156,12 @@ pub fn read(row: &ProcessRow) -> Result<Selection, String> {
     Ok(Selection::new(cpus, &current))
 }
 
-/// Binds `row` to the checked processors; the text for the status line.
-pub fn apply(row: &ProcessRow, sel: &Selection) -> Result<String, String> {
+/// Binds `row` to the checked processors.
+pub fn apply(row: &ProcessRow, sel: &Selection) -> Result<(), String> {
     if sel.count() == 0 {
         return Err("at least one processor must stay selected".into());
     }
-    sys::set(row.pid, row.create_time, &sel.chosen()).map(|_| format!("{} affinity: {}", row.name, sel.label()))
+    sys::set(row.pid, row.create_time, &sel.chosen())
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -243,12 +234,11 @@ mod tests {
 
     #[test]
     fn processors_are_described_in_ranges() {
-        assert_eq!(describe(&[3]), "processor 3");
-        assert_eq!(describe(&[0, 1]), "processors 0, 1");
-        assert_eq!(describe(&[0, 1, 2, 3, 6]), "processors 0-3, 6");
-        assert_eq!(describe(&[0, 2, 4]), "processors 0, 2, 4");
-        assert_eq!(sel(4, &[0, 1, 2, 3]).label(), "all processors");
-        assert_eq!(sel(8, &[4, 5, 6, 7]).label(), "processors 4-7");
+        assert_eq!(describe(&[3]), "3");
+        assert_eq!(describe(&[0, 1]), "0, 1");
+        assert_eq!(describe(&[0, 1, 2, 3, 6]), "0-3, 6");
+        assert_eq!(describe(&[0, 2, 4]), "0, 2, 4");
+        assert_eq!(describe(&sel(8, &[4, 5, 6, 7]).chosen()), "4-7");
     }
 
     #[test]
@@ -302,7 +292,7 @@ mod tests {
                 let first = initial[0];
                 let mut one = Selection::new(all.clone(), &[first]);
                 assert_eq!(one.chosen(), [first]);
-                assert_eq!(apply(&row, &one).unwrap(), format!("child affinity: processor {first}"));
+                apply(&row, &one).unwrap();
                 assert_eq!(read(&row).unwrap().chosen(), [first]);
                 // Back to what it was.
                 one = Selection::new(all, &initial);

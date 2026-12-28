@@ -986,4 +986,279 @@ texts! {
     cancelling = "Cancelling\u{2026}";
     assistant_test = "Test";
     test = "Test";
+
+    // ---- Processes: the page ----------------------------------------------------------------------------------------------
+
+    view_system = "System";
+    view_all = "All";
+    view_apps = "Apps";
+    view_background = "Background";
+    view_suspended = "Suspended";
+    power_of_package(power, package) = "{power} of {package} CPU package";
+    background_processes = "Background processes";
+    updates_paused = "paused";
+    app_count[n] = "{n} app" | "{n} apps";
+    more_processes[n] = "+ {n} more process" | "+ {n} more processes";
+    sample_count[n] = "{n} sample" | "{n} samples";
+    strip_network_lines = "\u{2193} solid \u{b7} \u{2191} dashed";
+    axis_now = "now";
+    live_every(interval) = "live \u{b7} {interval}";
+    sorted_by(column) = "sorted by {column}";
+    end_task = "End task";
+    run_new_task = "Run new task";
+    find_file_use = "Find what's using a file\u{2026}";
+    refresh = "Refresh";
+    group_by_app = "Group by app";
+    tree_view = "Tree view";
+    columns = "Columns";
+    processes_none_match = "No matching processes";
+    process_selected(name) = "{name} selected";
+    selection_no_memory(none) = "memory {none}";
+    estimated_power(power) = "{power} (est.)";
+    suspend = "Suspend";
+    resume = "Resume";
+
+    // ---- Processes: the details of one ------------------------------------------------------------------------------------
+
+    back_to_processes = "\u{2039} Processes";
+    mode_is_on(mode) = "{mode}: off";
+    open_file_location = "Open file location";
+    end_task_tree = "End task tree\u{2026}";
+    no_description = "No description";
+    access_denied = "Access denied";
+    resources_last(span) = "Resources \u{b7} last {span}";
+    some_need_admin = "Some figures need administrator rights";
+    some_need_root = "Some figures need root to read";
+    network_connections = "Network connections";
+    network_tab_link = "Network tab \u{2192}";
+    conn_remote = "Remote";
+    conn_port = "Port";
+    conn_protocol = "Protocol";
+    conn_state = "State";
+    reading_connections = "Reading connection tables\u{2026}";
+    no_connections_process = "No network connections for this process";
+    no_connections = "No network connections";
+    about_process = "About this process";
+    path = "Path";
+    command_line = "Command line";
+    runs_as(kind, user) = "{kind} \u{b7} runs as {user}";
+    threads_handles(threads, handles) = "{threads} \u{b7} {handles} handles";
+    threads_files(threads, files) = "{threads} \u{b7} {files} open files";
+    working_set_peak(now, peak) = "{now} (peak {peak})";
+    fact_parent = "Parent";
+    fact_started = "Started";
+    fact_type = "Type";
+    fact_working_set = "Working set";
+    fact_commit = "Commit";
+    conn_local_address = "Local address";
+    conn_remote_address = "Remote address";
+    conn_scope = "Scope";
+    conn_open = "Open";
+    conn_closed = "Closed";
+    conn_listening = "Listening";
+    conn_established = "Established";
+    conn_unknown = "Unknown";
+    scope_local = "Local";
+    scope_link_local = "Link-local";
+    status_running = "Running";
+    status_not_responding = "Not responding";
+    priority_low = "Low";
+    priority_below_normal = "Below normal";
+    priority_normal = "Normal";
+    priority_above_normal = "Above normal";
+    priority_high = "High";
+    priority_realtime = "Realtime";
+    ago_seconds(seconds) = "{seconds} s ago";
+    ago_minutes(minutes) = "{minutes} min ago";
+    ago_hours(hours, minutes) = "{hours} h {minutes} m ago";
+    ago_days(days, hours) = "{days} d {hours} h ago";
+    today = "Today";
+    yesterday = "Yesterday";
+
+    // ---- Processes: columns -----------------------------------------------------------------------------------------------
+
+    col_memory_trend(span) = "Mem \u{b7} {span}";
+    col_name = "Name";
+    col_status = "Status";
+    col_user = "User name";
+    col_disk_read = "Disk read";
+    col_disk_write = "Disk write";
+    col_peak_memory = "Peak memory";
+    col_page_faults = "Page faults";
+    col_architecture = "Architecture";
+    col_command = "Command";
+    col_description = "Description";
+    col_threads = "Threads";
+    col_handles = "Handles";
+    col_session = "Session";
+    col_priority = "Priority";
+    col_parent_pid = "Parent PID";
+    col_cpu_time = "CPU time";
+    col_commit = "Commit size";
+    col_path = "Image path";
+    col_power = "Power (est.)";
+    eco_mark = "eco";
+    status_exited = "Exited";
+
+    // ---- Processes: the menu of a row -------------------------------------------------------------------------------------
+
+    mode_turn_off(mode) = "{mode}: turn off";
+    exited_no_actions = "Exited \u{b7} no actions";
+    set_priority = "Set priority";
+    set_affinity = "Set affinity\u{2026}";
+    send_signal = "Send signal";
+    view_details = "View details";
+    properties = "Properties";
+    search_online = "Search online";
+    go_to_services = "Go to services";
+    create_dump = "Create dump file";
+    copy = "Copy";
+    key_enter = "Enter";
+
+    // ---- Processes: notes on network and power ----------------------------------------------------------------------------
+
+    power_about = "Estimate: the CPU's own power figure above its idle level, split by CPU time. It leaves out the screen, graphics card and disks, so it is less than what a UPS or wall meter sees.";
+    power_idle(watts) = "Idle level in use: {watts}, learned while TMOP runs. The higher it is, the fewer watts the same work shows.";
+    power_idle_unknown(updates) = "The idle level is not known yet (TMOP needs {updates} updates): until then each program gets only its share of the CPU's capacity, which is less.";
+    power_package_now(package, rest) = "CPU package now: {package} \u{b7} system idle / not attributed: {rest}";
+    power_no_reading = "No CPU power reading in the newest sample.";
+    net_unsupported = "This system reports no network use per process";
+    net_needs_admin = "Network use per process needs TMOP running as administrator";
+    net_starting = "Starting the network counters";
+    net_elsewhere = "Network use per process is being measured by another TMOP window";
+    net_stopped = "The network counters stopped; TMOP starts them again shortly";
+    net_failed(error) = "The network counters could not start: {error}";
+    net_lost(events, buffers) = "Events lost: {events}, buffers lost: {buffers} \u{2014} the figures may be a little low";
+
+    // ---- Processes: what an action did ------------------------------------------------------------------------------------
+
+    done_ended(name, pid) = "Ended {name} ({pid})";
+    done_suspended(name) = "Suspended {name}";
+    done_resumed(name) = "Resumed {name}";
+    done_priority(name, priority) = "{name} priority: {priority}";
+    done_mode_on(mode, name) = "{mode} on for {name}";
+    done_mode_off(mode, name) = "{mode} off for {name}";
+    done_signal(signal, name, pid) = "Sent {signal} to {name} ({pid})";
+    root_ended(name, pid) = "Ended {name} ({pid}) as root";
+    root_suspended(name) = "Suspended {name} as root";
+    root_resumed(name) = "Resumed {name} as root";
+    root_priority(name, priority) = "{name} priority: {priority} (as root)";
+    root_mode_off(mode, name) = "{mode} off for {name} (as root)";
+    root_signal(signal, name, pid) = "Sent {signal} to {name} ({pid}) as root";
+    root_still_running(name, pid) = "Asked {name} ({pid}) to end as root; it is still running (stopped, or it ignores the request)";
+    refused_not_available(system) = "not available on {system}";
+    refused_ends_tmop = "refusing to terminate TMOP itself";
+    refused_signals_tmop(signal) = "refusing to send {signal} to TMOP itself";
+    refused_no_path = "Image path unavailable";
+    refused_system(error) = "{error}";
+    elevated_waiting(who) = "Waiting for {who} authorization\u{2026}";
+    elevated_not_started(error) = "could not start the elevated action: {error}";
+    done_ended_tree[n] = "Ended {n} process(es)" | "Ended {n} process(es)";
+    root_ended_tree[n] = "Ended {n} process(es) as root" | "Ended {n} process(es) as root";
+    root_tree_still_running(left)[n] = "Asked {n} process(es) to end as root; {left} still running (stopped, or ignoring the request)" | "Asked {n} process(es) to end as root; {left} still running (stopped, or ignoring the request)";
+
+    // ---- Processes: the questions before an action ------------------------------------------------------------------------
+
+    rights_administrator = "administrator";
+    rights_root = "root";
+    @warning end_tree_question(app)[n] = "End {app} and all *{n} process*?" | "End {app} and all *{n} processes*?";
+    end_all[n] = "End all {n} process" | "End all {n} processes";
+    @warning efficiency_mode_question(name) = "Turn on efficiency mode for {name}?";
+    @warning idle_priority_question(name) = "Turn on idle priority for {name}?";
+    @warning background_priority_question(name) = "Turn on background priority for {name}?";
+    @warning efficiency_warning = "It lowers its priority and may make it less responsive.";
+    @warning realtime_question = "Realtime priority can make the system unresponsive. Continue?";
+
+    // ---- Processes: memory dump -------------------------------------------------------------------------------------------
+
+    dump_already = "A memory dump is already being written";
+    dump_writing(name) = "Writing a memory dump of {name}\u{2026}";
+    dump_not_started(name, error) = "{name}: could not start the dump: {error}";
+    dump_saved(name, path) = "Memory dump of {name} saved to {path}";
+    dump_stopped(name) = "{name}: the dump stopped unexpectedly";
+    dump_saved_title(name) = "Dump of *{name}* saved";
+    @warning dump_private_warning = "It holds the whole memory of the process, so treat it as private.";
+    show_in_folder = "Show in folder";
+    dump_folder_not_opened(error) = "could not open the folder: {error}";
+
+    // ---- Processes: the dialogs before a process ends ---------------------------------------------------------------------
+
+    @warning end_tree_warning(app) = "Every {app} window closes at once. Unsaved data in those processes is lost.";
+    none_affected = "None affected";
+    frees_about = "Frees about";
+    open_windows = "Open windows";
+    system_processes = "System processes";
+    end_only(name, pid) = "End only {name} ({pid})";
+    @warning end_task_question(name) = "End *{name}*?";
+    @warning end_task_warning(name, pid) = "{name} (PID {pid}) is closed at once. Unsaved data in it is lost.";
+    end_process(name) = "End {name}";
+    retry_as(who) = "Retry as {who}";
+    needs_rights(name, who) = "*{name}* needs {who} rights";
+    retry_as_hint(reason, button) = "{reason}. {button} asks for a password (pkexec) and runs only this one action.";
+    window_count[n] = "{n} window" | "{n} windows";
+
+    // ---- Run new task -----------------------------------------------------------------------------------------------------
+
+    launch_empty = "Type the program, file or address to open.";
+    launch_not_found(name) = "\"{name}\" was not found. Check the spelling or the path.";
+    launch_denied(name) = "Access to \"{name}\" was denied.";
+    launch_not_for_windows(name) = "\"{name}\" is not a program this version of Windows can run.";
+    launch_no_program_for(name) = "No program is set to open \"{name}\".";
+    launch_needs_admin(name) = "\"{name}\" needs administrator rights. Tick Run as administrator.";
+    launch_code(name, code) = "Could not start \"{name}\" (error {code}).";
+    launch_single_quote = "A single quote is not closed.";
+    launch_double_quote = "A double quote is not closed.";
+    launch_backslash = "The line ends with a backslash.";
+    launch_not_executable(name) = "\"{name}\" is not an executable file, or you may not run it.";
+    launch_not_a_program(name) = "\"{name}\" is not a program the system can run.";
+    launch_failed(name) = "Could not start \"{name}\".";
+    launch_no_program = "Type the program to start.";
+    launch_not_available = "Not available on this system.";
+    run_task_lead_windows = "Type the name of a program, folder, document or Internet address, and Windows opens it for you.";
+    run_task_lead = "Type a program and its arguments. It starts without a shell: quotes group words, but nothing is expanded.";
+    program_or_file = "Program or file";
+    browse = "Browse\u{2026}";
+    run_as_administrator = "Run as administrator";
+    task_starting = "Starting\u{2026}";
+    ok = "OK";
+    task_inherits(who) = "TMOP runs as {who}, so the new task will too.";
+    task_started(name) = "Started {name}";
+    browse_title = "Browse";
+    all_files = "All files";
+    launch_not_started = "The program could not be started.";
+
+    // ---- Find what's using a file -----------------------------------------------------------------------------------------
+
+    check_denied = "Access denied: run TMOP as administrator to check this file.";
+    check_locked = "The file is locked by the system and cannot be checked.";
+    check_failed(code) = "Windows could not check this file (error {code}).";
+    file_not_open = "No program has this file open.";
+    file_open_in(name)[n] = "{n} program has {name} open:" | "{n} programs have {name} open:";
+    path_empty = "Type or pick the file to check.";
+    path_missing = "That file does not exist.";
+    path_is_folder = "That is a folder: only files can be checked.";
+    find_file_use_title = "Find what's using a file";
+    only_own_processes = "Only your own processes are checked.";
+    check_not_run = "The check could not run.";
+    find_file_use_lead = "Pick a file to see which programs have it open, for when a file cannot be moved, renamed or deleted.";
+    path_of_file = "Path of a file";
+    searching = "Searching\u{2026}";
+    show_in_processes = "Show in Processes";
+    holder_ended = "ended";
+    search = "Search";
+    check_not_started = "The check could not start.";
+    process_gone = "That process has already ended.";
+
+    // ---- Set affinity -----------------------------------------------------------------------------------------------------
+
+    set_affinity_title = "Set affinity";
+    affinity_all(name) = "{name} affinity: all processors";
+    affinity_one(name, which) = "{name} affinity: processor {which}";
+    affinity_some(name, which) = "{name} affinity: processors {which}";
+    affinity_lead_windows(name, pid) = "Choose the logical processors {name} (PID {pid}) may run on. Programs it starts later inherit the choice.";
+    affinity_lead(name, pid) = "Choose the logical processors {name} (PID {pid}) may run on. All its threads get the choice; programs it starts later inherit it.";
+    all_processors = "All processors";
+    one_processor = "At least one processor must stay selected.";
+    strip_memory = "Memory";
+    strip_disk = "Disk";
 }

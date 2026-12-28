@@ -1,9 +1,12 @@
 //! Process actions (end task, end tree, efficiency mode, priority) and their confirmation dialog.
 
 use crate::i18n::Piece;
-use super::processes::{app_label, key_once};
+use super::processes::{app_label, efficiency_name, key_once, priority_name};
+use crate::i18n::Lang;
+use crate::process::{ActionError, Done};
+use crate::{tr, tr_pieces};
 use super::theme::{self, Palette};
-use super::widgets::{self, Icon};
+use super::widgets::Icon;
 use super::{kit, App};
 use crate::metrics::reading::Total;
 use crate::process::{self, format_bytes, Action, Priority, ProcessRow};
@@ -17,15 +20,14 @@ pub(super) enum Confirm {
     EndTask,
     Efficiency,
     Realtime,
-    /// The OS refused the action (the question holds why); offer it again as root (pkexec).
-    Elevate,
+    /// The OS refused the action, for this reason; offer it again as root (pkexec).
+    Elevate(ActionError),
 }
 
-/// An action waiting for the user's answer to `question`.
+/// An action waiting for the user's answer.
 pub(super) struct Pending {
     pub(super) action: Action,
     pub(super) row: ProcessRow,
-    pub(super) question: String,
     pub(super) kind: Confirm,
 }
 
@@ -39,58 +41,106 @@ enum Answer {
 }
 
 /// The end-tree dialog's title: "End Foo and all N processes?", "1 process" for exactly one (#322); the count is highlighted.
-fn end_tree_title(app: &str, n: usize) -> [Piece; 3] {
-    [Piece::words(format!("End {app} and all ")), Piece::strong(widgets::counted(n as u64, "process", "processes")), Piece::words("?")]
+fn end_tree_title(lang: Lang, app: &str, n: usize) -> Vec<Piece> {
+    tr_pieces!(lang, end_tree_question, app = app, n = n as u64)
 }
 
 /// The end-tree dialog's red button: "End all N processes", "End all 1 process" (#322).
-fn end_all_text(n: usize) -> String {
-    format!("End all {}", widgets::counted(n as u64, "process", "processes"))
+fn end_all_text(lang: Lang, n: usize) -> String {
+    tr!(lang, end_all, n = n as u64)
 }
 
-/// "Question? rest" into the title and the paragraph below it.
-fn split_question(q: &str) -> (&str, &str) {
-    match q.split_once("? ") {
-        Some((a, b)) => (&q[..a.len() + 1], b),
-        None => (q, ""),
+/// The rights an action or a program can need: "administrator", or "root".
+pub(super) fn elevation_name(lang: Lang) -> &'static str {
+    match crate::platform::OS {
+        crate::platform::Os::Windows => tr!(lang, rights_administrator),
+        _ => tr!(lang, rights_root),
+    }
+}
+
+/// The question before efficiency mode is turned on, by its name on this system.
+fn efficiency_question(lang: Lang, name: &str) -> String {
+    match crate::platform::OS {
+        crate::platform::Os::Linux => tr!(lang, idle_priority_question, name = name),
+        crate::platform::Os::MacOs => tr!(lang, background_priority_question, name = name),
+        _ => tr!(lang, efficiency_mode_question, name = name),
+    }
+}
+
+/// What the status line says of an action that was done.
+fn done_text(lang: Lang, action: Action, row: &ProcessRow, done: Done, as_root: bool) -> String {
+    let (name, pid) = (row.name.as_str(), row.pid.to_string());
+    let n = match done {
+        Done::StillRunning { .. } if matches!(action, Action::EndTask) => return tr!(lang, root_still_running, name = name, pid = pid),
+        Done::StillRunning { asked, left } => return tr!(lang, root_tree_still_running, left = left.to_string(), n = asked as u64),
+        Done::All(n) => n as u64,
+    };
+    match (action, as_root) {
+        (Action::EndTask, false) => tr!(lang, done_ended, name = name, pid = pid),
+        (Action::EndTask, true) => tr!(lang, root_ended, name = name, pid = pid),
+        (Action::EndTree, false) => tr!(lang, done_ended_tree, n = n),
+        (Action::EndTree, true) => tr!(lang, root_ended_tree, n = n),
+        (Action::Suspend, false) => tr!(lang, done_suspended, name = name),
+        (Action::Suspend, true) => tr!(lang, root_suspended, name = name),
+        (Action::Resume, false) => tr!(lang, done_resumed, name = name),
+        (Action::Resume, true) => tr!(lang, root_resumed, name = name),
+        (Action::SetPriority(p), false) => tr!(lang, done_priority, name = name, priority = priority_name(lang, p)),
+        (Action::SetPriority(p), true) => tr!(lang, root_priority, name = name, priority = priority_name(lang, p)),
+        (Action::Efficiency(true), _) => tr!(lang, done_mode_on, mode = efficiency_name(lang), name = name),
+        (Action::Efficiency(false), false) => tr!(lang, done_mode_off, mode = efficiency_name(lang), name = name),
+        (Action::Efficiency(false), true) => tr!(lang, root_mode_off, mode = efficiency_name(lang), name = name),
+        (Action::Signal(s), false) => tr!(lang, done_signal, signal = s.name(), name = name, pid = pid),
+        (Action::Signal(s), true) => tr!(lang, root_signal, signal = s.name(), name = name, pid = pid),
+        (Action::OpenFileLocation | Action::Properties, _) => String::new(),
+    }
+}
+
+/// Why an action was not done. What the system said stays English.
+fn refusal(lang: Lang, e: &ActionError) -> String {
+    match e {
+        ActionError::NotAvailable => tr!(lang, refused_not_available, system = crate::platform::os_name()),
+        ActionError::EndsTmop => tr!(lang, refused_ends_tmop).into(),
+        ActionError::SignalsTmop(s) => tr!(lang, refused_signals_tmop, signal = s.name()),
+        ActionError::NoPath => tr!(lang, refused_no_path).into(),
+        ActionError::Denied => tr!(lang, access_denied).into(),
+        ActionError::System(e) => tr!(lang, refused_system, error = e.as_str()),
     }
 }
 
 impl App {
     pub fn request(&mut self, action: Action, row: ProcessRow) {
-        let question = match action {
-            Action::EndTask => Some((format!("Force quit {} ({})? Unsaved data will be lost.", row.name, row.pid), Confirm::EndTask)),
+        let kind = match action {
+            // The signals that end a process by default ask like End task does.
+            Action::EndTask => Some(Confirm::EndTask),
+            Action::Signal(s) if s.ends() => Some(Confirm::EndTask),
             Action::EndTree => {
                 let rows = self.snapshot().2;
                 let pids = process::tree_of(&rows, row.pid);
                 let members: Vec<ProcessRow> = pids.iter().filter_map(|p| rows.iter().find(|r| r.pid == *p)).cloned().collect();
                 let members = if members.is_empty() { vec![row.clone()] } else { members };
-                Some((format!("End the process tree of {} ({})? All descendant processes will also be asked to end.", row.name, row.pid), Confirm::EndTree { members }))
+                Some(Confirm::EndTree { members })
             }
-            // The signals that end a process by default ask like End task does.
-            Action::Signal(s) if s.ends() => Some((format!("Send {} to {} ({})? It may end the process.", s.name(), row.name, row.pid), Confirm::EndTask)),
-            Action::Efficiency(true) if self.settings.general.confirm_efficiency_mode => {
-                Some((format!("Turn on {} for {}? It lowers its priority and may make it less responsive.", process::efficiency_word().to_lowercase(), row.name), Confirm::Efficiency))
-            }
-            Action::SetPriority(Priority::Realtime) => Some(("Realtime priority can make the system unresponsive. Continue?".into(), Confirm::Realtime)),
+            Action::Efficiency(true) if self.settings.general.confirm_efficiency_mode => Some(Confirm::Efficiency),
+            Action::SetPriority(Priority::Realtime) => Some(Confirm::Realtime),
             _ => None,
         };
-        match question {
-            Some((question, kind)) => self.pending = Some(Pending { action, row, question, kind }),
+        match kind {
+            Some(kind) => self.pending = Some(Pending { action, row, kind }),
             None => self.execute(action, &row),
         }
     }
 
     pub(super) fn execute(&mut self, action: Action, row: &ProcessRow) {
-        let rows = self.snapshot().2;
+        let (rows, lang) = (self.snapshot().2, self.lang());
         self.status = match process::actions::run(action, row, &rows) {
-            Ok(m) => m,
-            Err(e) if process::elevated::offered(action, &e) => {
-                let question = format!("{}: {e}", row.name);
-                self.pending = Some(Pending { action, row: row.clone(), question: question.clone(), kind: Confirm::Elevate });
-                question
+            Ok(done) => done_text(lang, action, row, done, false),
+            Err(e) => {
+                let said = format!("{}: {}", row.name, refusal(lang, &e));
+                if process::elevated::offered(action, &e.to_string()) {
+                    self.pending = Some(Pending { action, row: row.clone(), kind: Confirm::Elevate(e) });
+                }
+                said
             }
-            Err(e) => format!("{}: {e}", row.name),
         };
         self.sampler.refresh();
     }
@@ -98,13 +148,13 @@ impl App {
     /// Runs `action` as administrator on a worker thread (the system asks for the password); the
     /// outcome lands in the status line through [`App::poll_elevated`].
     fn execute_elevated(&mut self, ctx: &egui::Context, action: Action, row: ProcessRow) {
-        let rows = self.snapshot().2;
+        let (rows, lang) = (self.snapshot().2, self.lang());
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new().name("tmop-elevated".into()).spawn(move || {
             let text = match process::elevated::run(action, &row, &rows) {
-                Ok(m) => m,
-                Err(e) => format!("{}: {e}", row.name),
+                Ok(done) => done_text(lang, action, &row, done, true),
+                Err(e) => format!("{}: {}", row.name, refusal(lang, &e.into())),
             };
             let _ = tx.send(text);
             ctx.request_repaint();
@@ -112,9 +162,9 @@ impl App {
         match spawned {
             Ok(_) => {
                 self.elevated_job = Some(rx);
-                self.status = format!("Waiting for {} authorization\u{2026}", crate::platform::elevation_word());
+                self.status = tr!(lang, elevated_waiting, who = elevation_name(lang));
             }
-            Err(e) => self.status = format!("could not start the elevated action: {e}"),
+            Err(e) => self.status = tr!(lang, elevated_not_started, error = e.to_string()),
         }
     }
 
@@ -135,8 +185,9 @@ impl App {
     /// Writes a memory dump of `row` into the temp folder on a worker thread (it can take a while
     /// and several GB); [`App::dump_dialog`] reports where it went, or why it failed.
     pub(super) fn start_dump(&mut self, ctx: &egui::Context, row: &ProcessRow) {
+        let lang = self.lang();
         if self.dump_job.is_some() {
-            self.status = "A memory dump is already being written".into();
+            self.status = tr!(lang, dump_already).into();
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -152,30 +203,31 @@ impl App {
         match spawned {
             Ok(_) => {
                 self.dump_job = Some((name.clone(), rx));
-                self.status = format!("Writing a memory dump of {name}\u{2026}");
+                self.status = tr!(lang, dump_writing, name = name.to_string());
             }
-            Err(e) => self.status = format!("{name}: could not start the dump: {e}"),
+            Err(e) => self.status = tr!(lang, dump_not_started, name = name.to_string(), error = e.to_string()),
         }
     }
 
     /// Picks up the dump worker's result and shows a finished dump with a button to open its folder.
     pub(super) fn dump_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let lang = self.lang();
         if let Some((name, rx)) = &self.dump_job {
             match rx.try_recv() {
                 Ok(Ok(path)) => {
-                    self.status = format!("Memory dump of {name} saved to {}", path.display());
+                    self.status = tr!(lang, dump_saved, name = name.to_string(), path = path.display().to_string());
                     self.dump_done = Some((name.clone(), path));
                     self.dump_job = None;
                 }
                 Ok(Err(e)) => {
-                    self.status = format!("{name}: {e}");
+                    self.status = format!("{name}: {}", tr!(lang, refused_system, error = e));
                     self.dump_job = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(std::time::Duration::from_millis(250));
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.status = format!("{name}: the dump stopped unexpectedly");
+                    self.status = tr!(lang, dump_stopped, name = name.to_string());
                     self.dump_job = None;
                 }
             }
@@ -185,8 +237,8 @@ impl App {
         let mut answer = None;
         kit::dialog(ctx, "dump-done", |ui| {
             ui.spacing_mut().item_spacing.y = 18.0;
-            kit::dialog_header(ui, pal, Some((Icon::Check, st.ok)), &[Piece::words("Dump of "), Piece::strong(name), Piece::words(" saved")], &format!("{}\n\nIt holds the whole memory of the process, so treat it as private.", path.display()));
-            answer = kit::dialog_buttons(ui, pal, &[DialogButton::Secondary("Close"), DialogButton::Primary("Show in folder")]);
+            kit::dialog_header(ui, pal, Some((Icon::Check, st.ok)), &tr_pieces!(lang, dump_saved_title, name = name.as_str()), &format!("{}\n\n{}", path.display(), tr!(lang, dump_private_warning)));
+            answer = kit::dialog_buttons(ui, pal, &[DialogButton::Secondary(tr!(lang, close)), DialogButton::Primary(tr!(lang, show_in_folder))]);
         });
         if answer.is_none() && key_once(ctx, egui::Key::Escape) {
             answer = Some(0);
@@ -194,7 +246,7 @@ impl App {
         match answer {
             Some(1) => {
                 if let Err(e) = crate::platform::reveal(path) {
-                    self.status = format!("could not open the folder: {e}");
+                    self.status = tr!(lang, dump_folder_not_opened, error = e.to_string());
                 }
                 self.dump_done = None;
             }
@@ -205,6 +257,7 @@ impl App {
 
     pub(super) fn confirm_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
         self.poll_elevated();
+        let lang = self.lang();
         let Some(p) = &self.pending else { return };
         let st = theme::status(pal);
         let logical = self.snapshot().0.cpu.logical_count;
@@ -215,7 +268,7 @@ impl App {
         // member has none, a dash when none has (#243, rules 46 and 47).
         let none = crate::metrics::reading::NONE_TEXT;
         let cpu_text = |t: Total| if t.value().is_some() { t.text(|pct| format!("{:.1}% CPU", self.shown_cpu(pct as f32, logical))) } else { format!("CPU {none}") };
-        let mem_text = |t: Total| if t.value().is_some() { t.text(format_bytes) } else { format!("memory {none}") };
+        let mem_text = |t: Total| if t.value().is_some() { t.text(format_bytes) } else { tr!(lang, selection_no_memory, none = none) };
         kit::dialog(ctx, "confirm", |ui| {
             ui.spacing_mut().item_spacing.y = 18.0;
             match &p.kind {
@@ -229,16 +282,16 @@ impl App {
                         ui,
                         pal,
                         Some((Icon::Octagon, st.danger)),
-                        &end_tree_title(&app, n),
-                        &format!("Every {app} window closes at once. Unsaved data in those processes is lost."),
+                        &end_tree_title(lang, &app, n),
+                        &tr!(lang, end_tree_warning, app = app.as_str()),
                     );
                     let frees = format!("{} \u{b7} {}", mem_text(mem), cpu_text(cpu));
-                    let open = format!("{windows} window{}", if windows == 1 { "" } else { "s" });
-                    let sys = if system == 0 { "None affected".to_string() } else { format!("{system} process{}", if system == 1 { "" } else { "es" }) };
-                    kit::fact_box(ui, pal, &[("Frees about", &frees, Some(st.ok)), ("Open windows", &open, None), ("System processes", &sys, (system > 0).then_some(st.warn))]);
-                    let only = format!("End only {} ({})", row.name, row.pid);
-                    let all = end_all_text(n);
-                    answer = match kit::dialog_buttons(ui, pal, &[DialogButton::Ghost("Cancel"), DialogButton::Secondary(&only), DialogButton::Danger(&all)]) {
+                    let open = tr!(lang, window_count, n = windows as u64);
+                    let sys = if system == 0 { tr!(lang, none_affected).to_string() } else { tr!(lang, processes, n = system as u64) };
+                    kit::fact_box(ui, pal, &[(tr!(lang, frees_about), &frees, Some(st.ok)), (tr!(lang, open_windows), &open, None), (tr!(lang, system_processes), &sys, (system > 0).then_some(st.warn))]);
+                    let only = tr!(lang, end_only, name = row.name.as_str(), pid = row.pid.to_string());
+                    let all = end_all_text(lang, n);
+                    answer = match kit::dialog_buttons(ui, pal, &[DialogButton::Ghost(tr!(lang, cancel)), DialogButton::Secondary(&only), DialogButton::Danger(&all)]) {
                         Some(0) => Some(Answer::Cancel),
                         Some(1) => Some(Answer::OnlyRoot),
                         Some(_) => Some(Answer::Confirm),
@@ -250,38 +303,38 @@ impl App {
                         ui,
                         pal,
                         Some((Icon::Octagon, st.danger)),
-                        &[Piece::words("End "), Piece::strong(&row.name), Piece::words("?")],
-                        &format!("{} (PID {}) is closed at once. Unsaved data in it is lost.", row.name, row.pid),
+                        &tr_pieces!(lang, end_task_question, name = row.name.as_str()),
+                        &tr!(lang, end_task_warning, name = row.name.as_str(), pid = row.pid.to_string()),
                     );
                     let frees = format!("{} \u{b7} {}", mem_text(Total::of(row.memory().value().map(|v| v as f64))), cpu_text(Total::of(row.cpu().value().map(f64::from))));
-                    kit::fact_box(ui, pal, &[("Frees about", &frees, Some(st.ok))]);
-                    let end = format!("End {}", row.name);
-                    answer = match kit::dialog_buttons(ui, pal, &[DialogButton::Ghost("Cancel"), DialogButton::Danger(&end)]) {
+                    kit::fact_box(ui, pal, &[(tr!(lang, frees_about), &frees, Some(st.ok))]);
+                    let end = tr!(lang, end_process, name = row.name.as_str());
+                    answer = match kit::dialog_buttons(ui, pal, &[DialogButton::Ghost(tr!(lang, cancel)), DialogButton::Danger(&end)]) {
                         Some(0) => Some(Answer::Cancel),
                         Some(_) => Some(Answer::Confirm),
                         None => None,
                     };
                 }
-                Confirm::Elevate => {
-                    let retry = format!("Retry as {}", crate::platform::elevation_word());
+                Confirm::Elevate(why) => {
+                    let retry = tr!(lang, retry_as, who = elevation_name(lang));
                     kit::dialog_header(
                         ui,
                         pal,
                         Some((Icon::Shield, st.warn)),
-                        &[Piece::strong(&row.name), Piece::words(format!(" needs {} rights", crate::platform::elevation_word()))],
-                        &format!("{}. {retry} asks for a password (pkexec) and runs only this one action.", p.question),
+                        &tr_pieces!(lang, needs_rights, name = row.name.as_str(), who = elevation_name(lang)),
+                        &tr!(lang, retry_as_hint, reason = format!("{}: {}", row.name, refusal(lang, why)), button = retry.as_str()),
                     );
-                    answer = match kit::dialog_buttons(ui, pal, &[DialogButton::Secondary("Cancel"), DialogButton::Primary(&retry)]) {
+                    answer = match kit::dialog_buttons(ui, pal, &[DialogButton::Secondary(tr!(lang, cancel)), DialogButton::Primary(&retry)]) {
                         Some(0) => Some(Answer::Cancel),
                         Some(_) => Some(Answer::Confirm),
                         None => None,
                     };
                 }
                 Confirm::Efficiency | Confirm::Realtime => {
-                    let (title, body) = split_question(&p.question);
+                    let (title, body) = if matches!(p.kind, Confirm::Efficiency) { (efficiency_question(lang, &row.name), tr!(lang, efficiency_warning)) } else { (tr!(lang, realtime_question).into(), "") };
                     let warn: Color32 = st.warn;
                     kit::dialog_header(ui, pal, Some((Icon::Alert, warn)), &[Piece::words(title)], body);
-                    answer = match kit::dialog_buttons(ui, pal, &[DialogButton::Secondary("Cancel"), DialogButton::Primary("Continue")]) {
+                    answer = match kit::dialog_buttons(ui, pal, &[DialogButton::Secondary(tr!(lang, cancel)), DialogButton::Primary(tr!(lang, continue_))]) {
                         Some(0) => Some(Answer::Cancel),
                         Some(_) => Some(Answer::Confirm),
                         None => None,
@@ -300,7 +353,7 @@ impl App {
             let p = self.pending.take().expect("pending");
             match a {
                 Answer::Cancel => {}
-                Answer::Confirm if matches!(p.kind, Confirm::Elevate) => self.execute_elevated(ctx, p.action, p.row),
+                Answer::Confirm if matches!(p.kind, Confirm::Elevate(_)) => self.execute_elevated(ctx, p.action, p.row),
                 Answer::Confirm => self.execute(p.action, &p.row),
                 Answer::OnlyRoot => self.execute(Action::EndTask, &p.row),
             }
@@ -316,13 +369,49 @@ mod tests {
     /// The end-tree dialog's counts (#322): one is singular, 0 and 2 plural.
     #[test]
     fn end_tree_counts_words() {
-        assert_eq!([0, 1, 2].map(|n| with_mark(end_tree_title("Foo*", n).to_vec())), ["0 processes", "1 process", "2 processes"].map(|c| (format!("End Foo* and all {c}?"), c.to_string())));
-        assert_eq!([0, 1, 2].map(end_all_text), ["End all 0 processes", "End all 1 process", "End all 2 processes"]);
+        assert_eq!([0, 1, 2].map(|n| with_mark(end_tree_title(Lang::En, "Foo*", n))), ["0 processes", "1 process", "2 processes"].map(|c| (format!("End Foo* and all {c}?"), c.to_string())));
+        assert_eq!([0, 1, 2].map(|n| end_all_text(Lang::En, n)), ["End all 0 processes", "End all 1 process", "End all 2 processes"]);
     }
 
+    fn a_row() -> ProcessRow {
+        ProcessRow { pid: 42, name: "a.exe".into(), ..Default::default() }
+    }
+
+    /// The status line names what was done, to what, and whether it was done as root.
     #[test]
-    fn questions_split_into_title_and_body() {
-        assert_eq!(split_question("Turn on efficiency mode for x? It lowers its priority."), ("Turn on efficiency mode for x?", "It lowers its priority."));
-        assert_eq!(split_question("Realtime priority can make the system unresponsive. Continue?"), ("Realtime priority can make the system unresponsive. Continue?", ""));
+    fn what_was_done_in_words() {
+        use crate::process::Signal;
+        let said = |a, n, root| done_text(Lang::En, a, &a_row(), Done::All(n), root);
+        assert_eq!((said(Action::EndTask, 1, false), said(Action::EndTask, 1, true)), ("Ended a.exe (42)".into(), "Ended a.exe (42) as root".into()));
+        assert_eq!((said(Action::EndTree, 3, false), said(Action::EndTree, 1, true)), ("Ended 3 process(es)".into(), "Ended 1 process(es) as root".into()));
+        assert_eq!((said(Action::Suspend, 1, false), said(Action::Resume, 1, true)), ("Suspended a.exe".into(), "Resumed a.exe as root".into()));
+        assert_eq!((said(Action::Resume, 1, false), said(Action::Suspend, 1, true)), ("Resumed a.exe".into(), "Suspended a.exe as root".into()));
+        assert_eq!((said(Action::SetPriority(Priority::High), 1, false), said(Action::SetPriority(Priority::Idle), 1, true)), ("a.exe priority: High".into(), "a.exe priority: Low (as root)".into()));
+        let mode = process::efficiency_word();
+        assert_eq!((said(Action::Efficiency(true), 1, false), said(Action::Efficiency(false), 1, false), said(Action::Efficiency(false), 1, true)), (format!("{mode} on for a.exe"), format!("{mode} off for a.exe"), format!("{mode} off for a.exe (as root)")));
+        assert_eq!((said(Action::Signal(Signal::Hup), 1, false), said(Action::Signal(Signal::Hup), 1, true)), ("Sent SIGHUP to a.exe (42)".into(), "Sent SIGHUP to a.exe (42) as root".into()));
+        assert_eq!(said(Action::Properties, 1, false), "");
+        let left = |a| done_text(Lang::En, a, &a_row(), Done::StillRunning { asked: 3, left: 2 }, true);
+        assert_eq!(left(Action::EndTask), "Asked a.exe (42) to end as root; it is still running (stopped, or it ignores the request)");
+        assert_eq!(left(Action::EndTree), "Asked 3 process(es) to end as root; 2 still running (stopped, or ignoring the request)");
+    }
+
+    /// A refusal has the words of the code in English. In German, what the system said follows a German word.
+    #[test]
+    fn refusals_in_words() {
+        use crate::process::Signal;
+        for e in [ActionError::NotAvailable, ActionError::EndsTmop, ActionError::SignalsTmop(Signal::Term), ActionError::NoPath, ActionError::Denied, ActionError::System("code 5".into())] {
+            assert_eq!(refusal(Lang::En, &e), e.to_string());
+            assert_ne!(refusal(Lang::De, &e), e.to_string());
+        }
+        assert_eq!(refusal(Lang::De, &ActionError::System("code 5".into())), "Fehler: code 5");
+        assert_eq!(ActionError::from(process::ACCESS_DENIED.to_string()), ActionError::Denied);
+    }
+
+    /// The question names the mode as this system calls it.
+    #[test]
+    fn the_question_names_the_mode() {
+        assert_eq!(efficiency_question(Lang::En, "a.exe"), format!("Turn on {} for a.exe?", process::efficiency_word().to_lowercase()));
+        assert_eq!(elevation_name(Lang::En), crate::platform::elevation_word());
     }
 }

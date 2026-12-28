@@ -195,7 +195,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<'_>) {
     if let Some(cmd) = g.command {
         let top = help.top() + text_h + 14.0;
         if top + 64.0 <= help.bottom() + 1.0 {
-            kit::code_box(ui, Rect::from_min_size(pos2(help.left(), top), egui::vec2(help.width(), 64.0)), &pal, "Command", &cmd);
+            kit::code_box(ui, crate::i18n::NOT_YET, Rect::from_min_size(pos2(help.left(), top), egui::vec2(help.width(), 64.0)), &pal, "Command", &cmd);
         }
     }
 }
