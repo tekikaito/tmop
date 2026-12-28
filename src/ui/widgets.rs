@@ -572,8 +572,22 @@ pub fn regions_for(multiplier: u32, compressed: bool) -> u32 {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The phase and glide of every graph this thread drew: whether a page hands on the frame's.
+    static DRAWN: std::cell::RefCell<Vec<(f32, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The phase and glide of the graphs drawn since the last call.
+#[cfg(test)]
+pub(crate) fn take_drawn() -> Vec<(f32, bool)> {
+    DRAWN.take()
+}
+
 /// Draws a scrolling history graph into `rect`.
 pub fn draw_graph(painter: &egui::Painter, rect: Rect, g: &Graph<'_>) {
+    #[cfg(test)]
+    DRAWN.with_borrow_mut(|d| d.push((g.phase, g.glide)));
     // A line at 0 % or 100 % runs along the edge: room above and below for its other half, the
     // soft rim and the clip rect's rounding to whole pixels (rule 233).
     let painter = painter.with_clip_rect(rect.expand2(vec2(1.0, g.line_width * 0.5 + 1.0)));

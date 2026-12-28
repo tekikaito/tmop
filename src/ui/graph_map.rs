@@ -193,6 +193,9 @@ fn hold_until(step: f64) -> f32 {
     (1.0 + (GAP_MARGIN - glide_lag(step)) / step) as f32
 }
 
+/// An offset held at [`hold_until`] comes back from its phase this much larger at most, in updates.
+const ROUNDING: f32 = 1e-5;
+
 /// How far a gliding graph has moved since its newest sample was taken, `since` seconds ago, in
 /// updates of `step` seconds (rule 236): below 0 while the sample before it is still coming in,
 /// 1 when the newest is at the edge. `overdue`: [`crate::metrics::History::overdue`]. A sample
@@ -366,7 +369,7 @@ fn trace_with(out: &mut Trace, values: &VecDeque<f32>, at: &Placement<'_>, rect:
     raw_runs(out, values, at, rect.left() - at.axis.p, |v| scale.y(v, rect));
     // Past the gap limit the newest value is not the current one any more (rule 237).
     let step = at.clock.filter(|c| c.covers(values.len())).map_or(1.0, |c| c.step() as f64);
-    let ends_at_newest = values.back().is_some_and(|v| !v.is_nan()) && at.offset <= hold_until(step);
+    let ends_at_newest = values.back().is_some_and(|v| !v.is_nan()) && at.offset <= hold_until(step) + ROUNDING;
     let y_clamp = (rect.top(), rect.bottom());
     let mut from = 0;
     for i in 0..out.bounds.len() {

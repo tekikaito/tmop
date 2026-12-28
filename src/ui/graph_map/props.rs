@@ -509,6 +509,41 @@ use crate::metrics::common::{net_delta, tick_delta_pct, NetMark, Ticks};
 use crate::metrics::{Sampler, Source};
 use crate::process::format_rate;
 
+/// A source whose readings take 60 ms, and when it was asked for the time and for each reading.
+struct SlowSource(std::time::Instant, std::sync::mpsc::Sender<std::time::Instant>);
+
+impl Source for SlowSource {
+    fn now(&mut self) -> Duration {
+        self.0.elapsed()
+    }
+    fn collect(&mut self) -> (Snapshot, Vec<crate::process::ProcessRow>) {
+        let _ = self.1.send(std::time::Instant::now());
+        std::thread::sleep(Duration::from_millis(60));
+        (Snapshot::default(), Vec::new())
+    }
+}
+
+/// Rule 236: a sample is stamped, on both clocks, before it is read and not once it is there.
+#[test]
+fn a_sample_is_taken_when_its_reading_starts() {
+    let t0 = std::time::Instant::now();
+    let (tx, asked) = std::sync::mpsc::channel();
+    let (tx_done, done) = std::sync::mpsc::channel();
+    let sampler = Sampler::start_with(Some(Duration::from_millis(200)), 64, move || SlowSource(t0, tx), move |_, _| {
+        let _ = tx_done.send(());
+    });
+    let first = asked.recv_timeout(Duration::from_secs(20)).unwrap();
+    done.recv_timeout(Duration::from_secs(20)).unwrap();
+    let hist = sampler.shared.lock().expect("the sampler's lock").history.clone();
+    // A slow machine may be a sample further on; it was still stamped before it was read.
+    let n = hist.times.len();
+    let began = (1..n).fold(first, |_, _| asked.recv_timeout(Duration::from_secs(20)).unwrap());
+    let taken = hist.taken.expect("the sampler says when");
+    assert!(taken <= began, "taken {:?} after the reading began", taken - began);
+    // The stamps count from the sampler's start, after `t0`.
+    assert!(hist.times[n - 1].t <= (began - t0).as_secs_f64(), "{:?}", hist.times);
+}
+
 /// Rule 32: fixed readings through the real sampler and history to points and text. Eight
 /// samples 125 ms apart with a pause of one second after the fourth; CPU from tick counters,
 /// a network rate from a byte counter.

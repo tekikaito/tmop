@@ -2336,7 +2336,7 @@ mod tests {
 
         // The graphs are placed by when the newest sample was taken (rule 236): between the frame's
         // start and its end, as the frame reads the clock itself. Checked where no sample came in.
-        let phase = |app: &App, hist: &History| graph_map::phase_at(hist, Duration::from_secs(1), app.last_sample_at, Instant::now());
+        let phase = |app: &App, hist: &History| graph_map::phase_at(hist, app.interval().unwrap(), app.last_sample_at, Instant::now());
         for _ in 0..200 {
             let hist = app.snapshot().1;
             let from = phase(&app, &hist);
@@ -2347,6 +2347,32 @@ mod tests {
                 assert!(drawn.1 && from <= drawn.0 && drawn.0 <= to, "{from} <= {drawn:?} <= {to}");
             }
         }
+
+        // Every graph of the pages moves by it as it is, also below 0 (a sample just taken) and
+        // beyond 1 (a late one).
+        let views = [(Page::Summary, Device::Cpu), (Page::PowerFreq, Device::Cpu)].into_iter().chain([Device::Cpu, Device::Memory, Device::Gpu, Device::Disk, Device::Network, Device::Thermal].map(|d| (Page::Performance, d)));
+        for (page, device) in views {
+            (app.page, app.device) = (page, device);
+            frame(&mut app, None);
+            for late in [false, true] {
+                // Again when a sample came in between.
+                let (phase, drawn) = (0..50).find_map(|_| {
+                    let taken = if late { Instant::now() - ms(1000) } else { Instant::now() + ms(1000) };
+                    std::sync::Arc::make_mut(&mut app.sampler.shared.lock().unwrap().history).taken = Some(taken);
+                    let _ = widgets::take_drawn();
+                    frame(&mut app, None);
+                    let (phase, drawn) = (widgets::spark_glide().0, widgets::take_drawn());
+                    (if late { phase > 1.5 } else { phase < -0.1 }).then_some((phase, drawn))
+                }).expect("a frame at this phase");
+                // `frame` may draw more than one; the last one counts.
+                let last = drawn.iter().rposition(|d| d.0 != phase).map_or(0, |i| i + 1);
+                // A computer without a GPU, a sensor or a clock reading has no graph of it.
+                assert!(last < drawn.len() || (page, device) != (Page::Summary, Device::Cpu) && (page, device) != (Page::Performance, Device::Cpu), "{page:?}: a graph");
+                assert!(drawn[last..].iter().all(|d| d.1), "{page:?} {device:?}: all glide");
+                assert!(drawn[..last].iter().all(|d| if late { d.0 > 1.0 } else { d.0 < 0.0 }), "{page:?} {device:?}, phase {phase}: {drawn:?}");
+            }
+        }
+        app.page = Page::Performance;
 
         // Nothing moves on its own: the heartbeat, less the frame's own work.
         app.settings.appearance.high_frequency_visuals = false;

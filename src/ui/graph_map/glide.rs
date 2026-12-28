@@ -210,6 +210,37 @@ fn a_clock_that_jumps() {
     assert!(t.pts.iter().all(|p| p.is_finite() && p.x <= RECT.right() + 0.5));
 }
 
+/// Rule 237 on the drawn line: after a change to a slower rate the value is held for as long as the
+/// first sample at that rate may take, whatever the rate before was.
+#[test]
+fn the_line_is_held_until_a_slower_sample_is_due() {
+    let start = Instant::now();
+    for ms in [250u64, 500, 700, 1000, 1500, 2000, 3000, 5000] {
+        let mut h = History::new(200);
+        for i in 0..5u32 {
+            let mut snap = Snapshot::default();
+            snap.cpu.total_pct = Some(value(i as usize));
+            h.push_at(&snap, (i as u64 * ms) as f64 / 1000.0, Some(Duration::from_millis(ms)));
+        }
+        h.taken = Some(start);
+        let slower = Duration::from_millis(ms * 10);
+        for part in 1..=100u32 {
+            // From one update to the new gap limit.
+            let since = Duration::from_millis(ms) + (slower * 2 + Duration::from_millis(249) - Duration::from_millis(ms)) * part / 100;
+            let phase = phase_at(&h, slower, start, start + since);
+            let at = Placement { clock: h.sample_clock(), axis: TimeAxis::new(320.0, 320.0, P, 1), offset: glide_offset(phase, true, 5) };
+            let mut t = Trace::default();
+            trace(&mut t, &h.cpu.values, &at, RECT, YScale::new((0.0, 100.0)), true);
+            let (pts, run) = t.iter().next().unwrap();
+            assert!(run.current && !run.dot, "{ms} ms, {since:?}: no current value");
+            assert_eq!(pts[pts.len() - 1].x, RECT.right(), "{ms} ms, {since:?}");
+            if phase > 1.1 {
+                assert!((pts[pts.len() - 1].y - (100.0 - value(4))).abs() < 0.01, "{ms} ms, {since:?}: held at the newest value");
+            }
+        }
+    }
+}
+
 /// Another update rate: the graph is drawn in updates of the newest sample until one comes at the
 /// new rate, and a sample that is only due later than before is waited for.
 #[test]
