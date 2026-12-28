@@ -151,9 +151,16 @@ pub fn glow_polyline(painter: &egui::Painter, pts: &[Pos2], color: Color32, widt
         let peak = if additive { 0.35 + 0.45 * bloom } else { 0.18 + 0.22 * bloom };
         painter.add(Shape::mesh(glow_splats(painter, &pts, color, radius, peak, additive)));
     }
-    let stroke = Stroke::new(width, color);
     if dashed {
-        painter.add(Shape::Vec(Shape::dashed_line(&pts, stroke, 6.0, 4.0)));
+        // Each dash is one ribbon, like the solid line. `Shape::dashed_line` cuts a dash at every
+        // point of the curve and egui moves the ends of each level piece to pixel centres: with
+        // the samples of a sparkline about 2 px apart most pieces are a pixel long and many came
+        // out with no length at all, a different part of the line in every frame (#419).
+        let mut mesh = Mesh::default();
+        for dash in dashes(&pts, painter.clip_rect().left(), DASH, DASH_GAP) {
+            mesh.append(ribbon_of_width(&dash, color, width));
+        }
+        painter.add(Shape::mesh(mesh));
     } else {
         painter.add(Shape::mesh(line_ribbon(&pts, color, width)));
         if additive && bloom > 0.0 {
@@ -161,6 +168,52 @@ pub fn glow_polyline(painter: &egui::Painter, pts: &[Pos2], color: Color32, widt
             painter.add(Shape::mesh(line_ribbon(&pts, with_alpha(lighten(color, 0.45), 0.35 + 0.4 * bloom), width * 0.45)));
         }
     }
+}
+
+/// Length of the dashes of a dashed trace and of the gaps between them, along the line.
+const DASH: f32 = 6.0;
+const DASH_GAP: f32 = 4.0;
+
+/// The dashes of the polyline `pts` (ordered by x), each a polyline of its own that follows every
+/// bend. The pattern is counted along the line from where it enters at `left` (or from its first
+/// point, when that lies further right), not from the sample beyond the edge: that one is another
+/// one after each update, and the whole pattern jumped with it (#419).
+fn dashes(pts: &[Pos2], left: f32, on: f32, off: f32) -> Vec<Vec<Pos2>> {
+    let mut out: Vec<Vec<Pos2>> = Vec::new();
+    // How far along the pattern the last point is, and whether a dash is open there.
+    let (mut along, mut open) = (0.0_f32, false);
+    for w in pts.windows(2) {
+        let (mut a, b) = (w[0], w[1]);
+        if b.x <= left {
+            continue;
+        }
+        if a.x < left {
+            a += (b - a) * ((left - a.x) / (b.x - a.x));
+        }
+        let len = a.distance(b);
+        let mut at = 0.0;
+        while at < len {
+            let left_of_part = if along < on { on - along } else { on + off - along };
+            let to = (at + left_of_part).min(len);
+            if along < on {
+                let from = a + (b - a) * (at / len);
+                if !open {
+                    out.push(vec![from]);
+                    open = true;
+                }
+                out.last_mut().expect("a dash is open").push(a + (b - a) * (to / len));
+            }
+            if at + left_of_part <= len {
+                // The part ends here: the next one starts exactly at its beginning.
+                along = if along < on { on } else { 0.0 };
+                open = false;
+            } else {
+                along += to - at;
+            }
+            at = to;
+        }
+    }
+    out
 }
 
 /// Drops points closer than a quarter pixel to their predecessor (degenerate normals otherwise)
@@ -253,11 +306,16 @@ fn splat_texture(ctx: &egui::Context) -> egui::TextureId {
 /// An anti-aliased solid line as a mesh: opaque core with a one-pixel feathered edge. It shares the
 /// fold-free geometry of the glow, so tight kinks in dense history don't sprout miter spikes.
 fn line_ribbon(pts: &[Pos2], color: Color32, width: f32) -> Mesh {
+    // Lines thinner than the feather fade their core instead of shrinking below a pixel.
+    let hw = (width * 0.5).max(0.5);
+    ribbon_of_width(pts, if hw < 1.0 { with_alpha(color, color.a() as f32 / 255.0 * hw) } else { color }, width)
+}
+
+/// [`line_ribbon`] in the full `core` colour at any width, as strong as egui draws a stroke.
+fn ribbon_of_width(pts: &[Pos2], core: Color32, width: f32) -> Mesh {
     let hw = (width * 0.5).max(0.5);
     let radius = hw + 0.5;
     let inner = ((hw - 0.5) / radius).max(0.0);
-    // Lines thinner than the feather fade their core instead of shrinking below a pixel.
-    let core = if hw < 1.0 { with_alpha(color, color.a() as f32 / 255.0 * hw) } else { color };
     let clear = Color32::TRANSPARENT;
     ribbon(pts, radius, 1.0, &[(0.0, core), (inner.max(0.001), core), (1.0, clear)])
 }
@@ -460,7 +518,9 @@ pub fn regions_for(multiplier: u32, compressed: bool) -> u32 {
 
 /// Draws a scrolling history graph into `rect`.
 pub fn draw_graph(painter: &egui::Painter, rect: Rect, g: &Graph<'_>) {
-    let painter = painter.with_clip_rect(rect.expand(1.0));
+    // A line at 0 % or 100 % runs along the edge: room above and below for its other half, the
+    // soft rim and the clip rect's rounding to whole pixels (rule 233).
+    let painter = painter.with_clip_rect(rect.expand2(vec2(1.0, g.line_width * 0.5 + 1.0)));
     if let Some(bg) = g.background {
         painter.rect_filled(rect, 0.0, bg);
     }
@@ -511,8 +571,10 @@ pub fn draw_graph(painter: &egui::Painter, rect: Rect, g: &Graph<'_>) {
             let cell = step * axis.px_per_update_at(rect.right() - x);
             let alpha = ((cell - 0.5 * MIN_GAP) / (0.5 * MIN_GAP)).clamp(0.0, 1.0);
             if alpha > 0.0 {
+                // As a path: egui moves an upright `line_segment` to the nearest pixel centre, and
+                // the grid stepped along pixel by pixel under a trace that glides (#419).
                 let x = x + 0.5;
-                painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, grid.gamma_multiply(alpha)));
+                painter.add(Shape::line(vec![pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, grid.gamma_multiply(alpha))));
             }
         }
     }
@@ -1401,6 +1463,23 @@ pub fn spark_secs(width: f32, s: &Series, clock: Option<Clock<'_>>, interval: Op
 
 #[allow(clippy::too_many_arguments)]
 fn spark_lines(p: &egui::Painter, rect: Rect, lines: &[(&Series, Color32, (f32, f32))], fill: f32, live: bool, glide: bool, clock: Option<Clock<'_>>, dashed_at: impl Fn(usize) -> bool) {
+    let smooth = SPARK_SMOOTH.load(std::sync::atomic::Ordering::Relaxed);
+    let (phase, glide) = if glide { spark_glide() } else { (0.0, false) };
+    spark_lines_at(p, rect, lines, fill, Look { live, smooth, phase, glide }, clock, dashed_at);
+}
+
+/// How [`spark_lines_at`] draws: a fixed time scale for a `live` series, smoothed curves, and how
+/// far the newest sample has scrolled in.
+#[derive(Clone, Copy)]
+struct Look {
+    live: bool,
+    smooth: bool,
+    phase: f32,
+    glide: bool,
+}
+
+fn spark_lines_at(p: &egui::Painter, rect: Rect, lines: &[(&Series, Color32, (f32, f32))], fill: f32, look: Look, clock: Option<Clock<'_>>, dashed_at: impl Fn(usize) -> bool) {
+    let Look { live, smooth, phase, glide } = look;
     if lines.iter().map(|(s, _, _)| s.values.len()).max().unwrap_or(0) < 2 {
         return;
     }
@@ -1408,8 +1487,6 @@ fn spark_lines(p: &egui::Painter, rect: Rect, lines: &[(&Series, Color32, (f32, 
     // the right instead of stretching (every point moving) while the history fills.
     let n = lines.iter().map(|(s, _, _)| if live { s.capacity.max(s.values.len()) } else { s.values.len() }).max().unwrap_or(2).max(2);
     let px = if live { spark_px(rect.width(), n) } else { graph_map::fit_px(rect.width(), n, clock) };
-    let smooth = SPARK_SMOOTH.load(std::sync::atomic::Ordering::Relaxed);
-    let (phase, glide) = if glide { spark_glide() } else { (0.0, false) };
     for (i, (series, color, range)) in lines.iter().enumerate() {
         let dashed = dashed_at(i);
         let color = spark_color(i, *color);
@@ -2012,6 +2089,9 @@ pub fn noun<'a>(n: u64, one: &'a str, many: &'a str) -> &'a str {
 pub fn counted(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", noun(n, one, many))
 }
+
+#[cfg(test)]
+mod pixels;
 
 #[cfg(test)]
 mod tests {

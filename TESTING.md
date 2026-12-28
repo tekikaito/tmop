@@ -189,7 +189,7 @@ seed and a number of cases.
   minutes and the job to 75.
 - **Which tests.** `scripts/property-tests.sh` runs every test whose path contains `props::` (the
   `props` modules: `metrics::props`, `metrics::reading::props`, `metrics::windecode::props`,
-  `process::windecode::props`, `docker::props`, `ui::ground::props`, `ui::graph_map::props`, `ui::health::props`,
+  `process::windecode::props`, `docker::props`, `ui::ground::props`, `ui::graph_map::props`, `ui::widgets::pixels::props`, `ui::health::props`,
   `ui::processes::props`, `metrics::nvml::props`, `metrics::pawnio::props`,
   `pro::power::windecode::props`, `pro::drivers::windecode::props`, `assistant::props`,
   `assistant::address::props`, `assistant::config::props`, `assistant::keystore::props`) plus the six property tests
@@ -275,10 +275,29 @@ cargo test --locked --lib -- ui::graph_map docker:: recorder_page   # rules 60-6
 ```
 
 Settings, the regression file (`proptest-regressions/ui/graph_map/props.txt`) and the named
-regression tests work as for the core's rules above. What these tests do not see is the
+regression tests work as for the core's rules above. What these tests do not see is most of the
 painting itself (line width, glow, fill, the easing of an auto-scaled top); for a change there,
 compare headless renders before and after (run a frame, tessellate, rasterise on the CPU) or look
 at the running program.
+
+Rules 232-235 (#419) are about the painting and the frames, checked on pixels: `src/ui/widgets/pixels.rs`
+draws a graph without a window, tessellates it with egui and fills the triangles in on the CPU, at
+display scales of 100, 125, 150 and 200 %.
+
+- 232. A dashed line is a row of whole dashes, 6 points and gaps of 4 along the line, whatever the
+  spacing of the samples and at every moment of the glide. The pattern is counted from the left
+  edge (or the line's first point): on a level line it stands still. The only other gaps are those
+  of rule 26, each as long as the readings that are missing.
+- 233. A line at 0 % or 100 % is painted as strongly as one in the middle of the graph: neither
+  edge cuts part of it off.
+- 234. While something moves, a frame starts one interval of the configured frame rate after the
+  start of the one before (`frame_delay` in `src/ui/mod.rs`), not after its end. Tested is the
+  delay egui hands to the window, not the rate a monitor shows.
+- 235. The upright grid lines glide by parts of a pixel, as the trace does.
+
+```sh
+cargo test --locked --lib -- ui::widgets::pixels frames_come   # rules 232-235
+```
 
 Rules 66-72 (#269, written out at the top of `src/docker/backend.rs`) say what a missing Docker value is.
 A Windows container's CPU share, memory and block I/O are read as `docker stats` reads them, from the
