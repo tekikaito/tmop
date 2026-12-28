@@ -19,7 +19,7 @@ cat <<MANIFEST
 {
     "version": "$version",
     "description": "Task Manager OverPowered: a skinnable task manager and system monitor",
-    "homepage": "https://tekikaito.github.io/tmop/",
+    "homepage": "https://tmop.dev/",
     "license": "GPL-3.0-only",
     "notes": [
         "TMOP keeps its settings in %LOCALAPPDATA%\\\\TMOP, so they survive updates and uninstalls.",

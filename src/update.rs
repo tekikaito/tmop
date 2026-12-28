@@ -45,9 +45,17 @@ pub fn repo(setting: &str) -> &str {
     }
 }
 
-/// The repository's GitHub Pages site (`https://owner.github.io/name/`), where the download
-/// page and the install command live.
+/// TMOP's own repository, and the domain its GitHub Pages site has.
+const SITE_REPO: &str = "tekikaito/tmop";
+const SITE_URL: &str = "https://tmop.dev/";
+
+/// The website of `repo`, where the download page and the install command live:
+/// [`SITE_URL`] for TMOP's own repository, else the GitHub Pages address of a fork
+/// (`https://owner.github.io/name/`).
 pub fn pages_url(repo: &str) -> String {
+    if repo.eq_ignore_ascii_case(SITE_REPO) {
+        return SITE_URL.into();
+    }
     let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
     format!("https://{}.github.io/{name}/", owner.to_ascii_lowercase())
 }
@@ -513,7 +521,7 @@ mod tests {
     fn update_commands() {
         assert_eq!(Method::InPlace.command("tekikaito/tmop"), None);
         assert_eq!(Method::Homebrew.command("tekikaito/tmop").as_deref(), Some("brew upgrade --cask tmop"));
-        assert_eq!(Method::InstallCommand.command("tekikaito/tmop").as_deref(), Some("curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh"));
+        assert_eq!(Method::InstallCommand.command("tekikaito/tmop").as_deref(), Some("curl -fsSL https://tmop.dev/install.sh | sh"));
         assert_eq!(Method::InstallCommand.command("Someone/tmop-fork").as_deref(), Some("curl -fsSL https://someone.github.io/tmop-fork/install.sh | sh"));
         assert_eq!(method("tekikaito/tmop") == Method::InPlace, cfg!(windows));
         assert_ne!(method("someone/fork"), Method::Homebrew, "the cask only updates from its own repository");
@@ -609,7 +617,16 @@ mod tests {
         assert_eq!(repo(""), RELEASE_REPO);
         assert_eq!(repo("  someone/fork "), "someone/fork");
         assert_eq!(repo("not a repo"), RELEASE_REPO, "an invalid entry falls back to the built-in repository");
-        assert_eq!(pages_url("Tekikaito/tmop"), "https://tekikaito.github.io/tmop/");
+    }
+
+    #[test]
+    fn website_of_a_repository() {
+        assert_eq!(pages_url("tekikaito/tmop"), "https://tmop.dev/");
+        assert_eq!(pages_url("Tekikaito/TMOP"), "https://tmop.dev/", "GitHub names ignore case");
+        // A fork, or another repository of the same owner, keeps its GitHub Pages address.
+        assert_eq!(pages_url("Someone/tmop"), "https://someone.github.io/tmop/");
+        assert_eq!(pages_url("Someone/tmop-fork"), "https://someone.github.io/tmop-fork/");
+        assert_eq!(pages_url("tekikaito/tmop-fork"), "https://tekikaito.github.io/tmop-fork/");
     }
 
     #[test]

@@ -19,7 +19,7 @@ cask "tmop" do
   url "https://github.com/tekikaito/tmop/releases/download/v#{version}/TMOP-v#{version}-macos-universal.zip"
   name "TMOP"
   desc "Task Manager OverPowered: skinnable system monitor"
-  homepage "https://tekikaito.github.io/tmop/"
+  homepage "https://tmop.dev/"
 
   livecheck do
     url :url

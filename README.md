@@ -18,19 +18,19 @@ needs no installer.
 |---|---|---|
 | ![TMOP's Summary page on Windows](docs/screenshots/summary.png) | ![TMOP's Summary page on Linux, light theme](docs/screenshots/linux-summary-light.png) | ![TMOP's Summary page on macOS](docs/screenshots/macos-summary.png) |
 
-**[Download TMOP](https://tekikaito.github.io/tmop/)** · [All install options](#get-tmop) ·
+**[Download TMOP](https://tmop.dev/)** · [All install options](#get-tmop) ·
 [Release notes](https://github.com/tekikaito/tmop/releases)
 
 Install with one command (run it again to update):
 
 ```powershell
 # Windows, in PowerShell
-irm https://tekikaito.github.io/tmop/install.ps1 | iex
+irm https://tmop.dev/install.ps1 | iex
 ```
 
 ```sh
 # Linux and macOS, in a terminal
-curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
+curl -fsSL https://tmop.dev/install.sh | sh
 ```
 
 ## Why TMOP
@@ -157,7 +157,7 @@ of it meanwhile. Importing settings never switches it on.
 
 ## Get TMOP
 
-**[Download TMOP](https://tekikaito.github.io/tmop/)**: the page picks the right file for your
+**[Download TMOP](https://tmop.dev/)**: the page picks the right file for your
 computer. Or install it with one command, which also keeps it up to date when you run it again.
 
 ### Windows 10 and 11
@@ -165,7 +165,7 @@ computer. Or install it with one command, which also keeps it up to date when yo
 In PowerShell:
 
 ```powershell
-irm https://tekikaito.github.io/tmop/install.ps1 | iex
+irm https://tmop.dev/install.ps1 | iex
 ```
 
 That puts TMOP in the Start menu, and you remove it in *Settings → Apps*. No administrator
@@ -214,7 +214,7 @@ visuals there (it redraws when new data arrives) and lets Mesa use at most 4 thr
 In a terminal:
 
 ```sh
-curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
+curl -fsSL https://tmop.dev/install.sh | sh
 ```
 
 That puts `tmop` in `~/.local/bin`, adds TMOP to your applications menu with its icon, and
@@ -269,7 +269,7 @@ has not been seen on NixOS yet, so the graphics drivers and Wayland/X11 there ar
 In Terminal:
 
 ```sh
-curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
+curl -fsSL https://tmop.dev/install.sh | sh
 ```
 
 That puts TMOP.app in `~/Applications` (the *Applications* folder in your home folder) and checks
@@ -700,7 +700,7 @@ command also expects the fork's GitHub Pages site with `install.sh`).
   - Windows: remove TMOP in *Settings → Apps → Installed apps* (that also hands Ctrl+Shift+Esc
     back to Task Manager).
   - Linux and macOS: remove it with
-    `curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh -s -- --uninstall`.
+    `curl -fsSL https://tmop.dev/install.sh | sh -s -- --uninstall`.
     It removes exactly the files it installed.
 - **Installed with Scoop (Windows)?** Update with `scoop update tmop`: TMOP does not replace
   its own exe there, its update dialog shows that command (with a Copy command button). Remove with
