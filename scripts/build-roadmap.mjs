@@ -15,7 +15,7 @@ const REPO = 'tekikaito/tmop';
 // ---- the plans: change them here ----
 // issue, title, text; "now" also has a state, and a short text for the download page.
 const NOW = [
-  { issue: 398, title: 'TMOP in other languages', state: 'in preparation',
+  { issue: 398, title: 'TMOP in other languages', state: 'being built',
     text: 'English and German first. After that one language at a time, starting with Simplified Chinese.',
     short: 'English and German first, then one language at a time, starting with Simplified Chinese.' },
 ];
