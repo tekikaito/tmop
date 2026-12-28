@@ -1553,4 +1553,51 @@ texts! {
     battery_full_in(minutes) = "full in {minutes} min (est.)";
     battery_left(hours, minutes) = "{hours} h {minutes} min left (est.)";
     fully_charged = "Fully charged";
+
+    // ---- Flight Recorder --------------------------------------------------------------------------------------------------
+
+    recorder_recording(time, path)[n] = "REC {time} \u{b7} {n} sample \u{b7} Recording to {path}" | "REC {time} \u{b7} {n} samples \u{b7} Recording to {path}";
+    recorder_error(error) = "{error}";
+    recorder_saved(path) = "Saved {path}";
+    recorder_idle[n] = "Not recording \u{b7} {n} sample in the flight ring" | "Not recording \u{b7} {n} samples in the flight ring";
+    recorder_save(count) = "Save flight recorder ({count})";
+    recorder_stop = "\u{25a0} Stop recording";
+    recorder_start = "\u{25cf} Start recording";
+    recorder_stop_after = "Stop after";
+    open_folder = "Open folder";
+    default_folder = "Default";
+    folder = "Folder";
+    recording_folder = "Recording folder";
+    recording_folder_absolute = "The recording folder must be an absolute path";
+    could_not_create(path, error) = "Could not create {path}: {error}";
+    playback_failed(error) = "{error}";
+    process_events = "Process events";
+    process_events_none = "Process starts and exits appear here";
+    event_start = "Start";
+    event_exit = "Exit";
+    event_note = "Note";
+    recordings = "Recordings";
+    recordings_count(count) = "{count} \u{b7} click to play back";
+    recordings_none = "No recordings in this folder yet";
+    recording_now(elapsed) = "recording \u{b7} {elapsed}";
+    recording_loading = "loading\u{2026}";
+    recording_click_hint(manager) = "Click to play back, right-click to show in {manager}";
+    recordings_hint(manager) = "Right-click shows the file in {manager}.";
+    playback_of(file) = "Playback {file}";
+    playback = "Playback";
+    playback_loading(file) = "Loading {file}\u{2026}";
+    playback_close = "Close playback";
+    recorder_heading = "Flight recorder";
+    recorder_last(span) = "Flight recorder \u{b7} last {span}";
+    recorder_last_each(span, interval) = "Flight recorder \u{b7} last {span} \u{b7} 1 sample / {interval}";
+    process_event = "Process event";
+    recorder_row(time, cpu, ram, disk) = "{time} \u{b7} CPU {cpu} \u{b7} RAM {ram} \u{b7} Disk {disk}";
+    recorder_hint = "Hover for details \u{b7} click a recording to play it back";
+    limit_none = "Until stopped";
+    limit_minutes[n] = "{n} minute" | "{n} minutes";
+    limit_hours[n] = "{n} hour" | "{n} hours";
+    note_paused = "TMOP was hidden and paused; process starts and exits in that time are not listed";
+    note_recording_started(path) = "Recording started: {path}";
+    note_recording_saved(path, count) = "Recording saved: {path} ({count} samples)";
+    file_manager = "file manager";
 }

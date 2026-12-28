@@ -628,7 +628,7 @@ TMOP is in English. In *Settings → Appearance → Language* you can choose **D
 system (English when TMOP does not have it). It changes at once.
 
 German is not complete yet: the sidebar, the header and the status bar, the popout, *Settings*, the *Summary*, the *Processes*,
-the *Performance*, the *Connections* and the *Power & Freq* page are translated, everything else is shown in English. The command line, `--dump`, `--json` and the MCP server are always English, so scripts keep working.
+the *Performance*, the *Connections*, the *Power & Freq* and the *Flight Recorder* page are translated, everything else is shown in English. The command line, `--dump`, `--json` and the MCP server are always English, so scripts keep working.
 
 ## See-through background
 

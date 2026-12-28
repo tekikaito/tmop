@@ -324,3 +324,11 @@ Rules for the texts:
 | installed (plans) | vorhanden |  |
 | offered | verfügbar |  |
 | Average | Mittelwert |  |
+| Recording (a file) | Aufzeichnung | to record: aufzeichnen |
+| Playback / to play back | Wiedergabe / abspielen |  |
+| Flight ring | Zwischenspeicher | the last minutes the recorder keeps |
+| Sample (a reading taken) | Messwert |  |
+| Process event | Prozessereignis |  |
+| Note (in the list of events) | Hinweis |  |
+| Folder | Ordner | not „Verzeichnis“ |
+| File manager | Dateimanager | Explorer and Finder keep their names |

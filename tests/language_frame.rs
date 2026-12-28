@@ -16,6 +16,7 @@ use tmop::metrics::{DiskDrive, GpuAdapter, History, Snapshot};
 use tmop::pro::bench::{BenchResult, Test};
 use tmop::pro::recorder::{Event as Recorded, EventKind};
 use tmop::pro::connections::{Conn, Proto};
+use tmop::platform::outside::{self, Request};
 use tmop::process::{Action, Column, Priority, ProcessRow, Status};
 use tmop::settings::Settings;
 use tmop::testenv::TempDir;
@@ -772,7 +773,8 @@ fn a_setting(t: &str) -> bool {
     // The colours of the graphs, too.
     let color = t.len() == 7 && t.starts_with('#') && t[1..].chars().all(|c| c.is_ascii_hexdigit());
     let of_the_assistant = ["Ollama", "LM Studio", "llama.cpp server", "qwen3:8b", "http://localhost:11434/v1", "http://192.168.1.20:8080/v1"].contains(&t);
-    of_the_program || color || of_the_assistant || t.starts_with("https://github.com/") || t == "Kernel"
+    // The header names the PC once that is known, which can be in the middle of the test.
+    of_the_program || t == tmop::shot::MACHINE || color || of_the_assistant || t.starts_with("https://github.com/") || t == "Kernel"
 }
 
 /// The palette, the font and the skin are names; the clock face of the popout is one too.
@@ -1005,6 +1007,11 @@ impl Look<'_> {
     fn with_the_pointer(&mut self, run: &mut Run, size: (f32, f32), least: usize, frame: &mut Page1<'_>) {
         let (seen, spoke) = run.everywhere(|run, events| frame(run, Lang::Marked, size, events), Rect::EVERYTHING);
         assert!(spoke >= least, "{}: only {spoke} places had a tooltip or a menu", self.what);
+        // A right click on a recording shows its file, which the test only writes down (`tmop::platform::outside`).
+        let shown = |r: &Request| matches!(r, Request::Reveal(p) if p.to_string_lossy().ends_with(".made"));
+        let asked = outside::take();
+        let recordings = self.what.starts_with("recorder") && self.what != "recorder, empty";
+        assert!(recordings != asked.is_empty() && asked.iter().all(shown), "{}: {asked:?}", self.what);
         let own = self.own;
         self.wrong.extend(unmarked(&seen).into_iter().filter(|t| !own(&outside(t))).map(|t| format!("{}, pointer: not from the table: {t:?}", self.what)));
     }
@@ -1254,6 +1261,61 @@ fn the_power_page(run: &mut Run) {
     finished(wrong, all, &["Energie & Takt", "Netzbetrieb", "Akkubetrieb", "Nie", "TAKTVERLAUF \u{b7} 3 S", "Mittelwert", "41.2 von 47.5 Wh (neu) \u{b7} 312 Zyklen", "AKTIV", "Das Lesen ist fehlgeschlagen: made up"]);
 }
 
+fn the_recorder_page(run: &mut Run) {
+    use tmop::pro::recorder::{Note, Record, RecordingInfo};
+    use tmop::ui::recorder_page::{Playback, PlaybackLoad};
+    let snap = full_snapshot();
+    // Reads made-up files only: a folder of the test, which is empty.
+    let dir = TempDir::new("language-recordings");
+    let home_dir = std::mem::replace(&mut run.app.recorder.dir, dir.path().to_path_buf());
+    run.app.pro.rec_dir_text = "made up".into();
+    let files = || ["one", "two"].map(|n| RecordingInfo { path: format!("{n}.made").into(), name: format!("{n}.made"), size: 2048, modified: None }).to_vec();
+    let own = |t: &str| [".made", "made up"].iter().any(|n| t.contains(n)) || matches!(t, "Start" | "Explorer" | "FLIGHT RECORDER") || t.starts_with("REC ");
+    let time = |s: u32| format!("2026-12-28 10:00:{s:02}");
+    let row = |s: u32| Record { time: time(s), cpu: Some(12.0), mem_pct: Some(40.0), disk_pct: Some(3.0), gpu: Some(20.0), top: "mail.made|x".into(), ..Default::default() };
+    let events: std::collections::VecDeque<_> = [
+        Recorded { time: time(1), kind: EventKind::Started, text: "mail.made (2)".into() },
+        Recorded { time: time(2), kind: EventKind::Exited, text: "old.made (77)".into() },
+        Recorded::note(time(3), Note::Paused),
+        Recorded::note(time(3), Note::RecordingStarted("one.made".into())),
+        Recorded::note(time(3), Note::RecordingSaved("one.made".into(), 7)),
+    ].into_iter().collect();
+    let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
+    for state in ["empty", "full", "saved", "failed", "playing", "loading"] {
+        let rec = &mut run.app.recorder;
+        rec.ring = if state == "empty" { Default::default() } else { (0..40).map(row).collect() };
+        rec.events = if state == "empty" { Default::default() } else { events.clone() };
+        rec.last_saved = (state == "saved").then(|| "one.made".into());
+        rec.last_error = (state == "failed").then(|| "made up".into());
+        run.app.pro.playback = (state == "playing").then(|| Playback::new("one.made".into(), (0..40).map(row).collect()));
+        run.app.pro.loading = (state == "loading").then(|| PlaybackLoad::start_with("two.made".into(), || (), |cancel| {
+            while !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err("given up".into())
+        }));
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+            (run.app.pro.recordings, run.app.pro.recordings_listed) = (if state == "empty" { Vec::new() } else { files() }, true);
+            plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.recorder_page(ui, fd))
+        };
+        let what = format!("recorder, {state}");
+        let mut look = Look { what: &what, own: &own, table: false, wrong: &mut wrong, all: &mut all };
+        look.at_rest(run, &PAGE_SIZES, &mut frame);
+        look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+    }
+    (run.app.pro.playback, run.app.pro.loading) = (None, None);
+    (run.app.recorder.last_error, run.app.recorder.last_saved, run.app.recorder.dir) = (None, None, home_dir);
+    (run.app.recorder.ring, run.app.recorder.events, run.app.pro.recordings) = Default::default();
+    run.app.pro.rec_dir_text.clear();
+    run.app.status.clear();
+    finished(wrong, all, &["Flight Recorder", "Ordner \u{f6}ffnen", "Hinweis", "AUFZEICHNUNGEN", "wird geladen \u{2026}", "Wiedergabe schlie\u{df}en", "Fehler beim Aufzeichnen: made up", "Gespeichert: one.made"]);
+}
+
+/// Nothing the test did would have opened a window, a web page or a dialog, but for the recordings it asked for above.
+fn nothing_opened(_: &mut Run) {
+    assert_eq!(outside::take(), []);
+}
+
 #[test]
 fn the_pages_speak_german() {
     let _home = private_env();
@@ -1276,4 +1338,6 @@ fn the_pages_speak_german() {
     the_performance_page(&mut run);
     the_connections_page(&mut run);
     the_power_page(&mut run);
+    the_recorder_page(&mut run);
+    nothing_opened(&mut run);
 }

@@ -99,8 +99,8 @@ pub enum FileCol {
 }
 
 
-/// Recording length limits of the Flight Recorder page: label and seconds.
-pub(super) const LIMITS: [(&str, Option<u64>); 6] = [("Until stopped", None), ("1 minute", Some(60)), ("5 minutes", Some(300)), ("15 minutes", Some(900)), ("1 hour", Some(3600)), ("8 hours", Some(28800))];
+/// Recording length limits of the Flight Recorder page, in seconds.
+pub(super) const LIMITS: [Option<u64>; 6] = [None, Some(60), Some(300), Some(900), Some(3600), Some(28800)];
 
 // ---------------------------------------------------------------------------
 // Page layout

@@ -1436,12 +1436,12 @@ enum EventInk {
 
 /// The text and colour role of a timeline event of `kind` with the recorder's `text`: a start
 /// "<name> started" (ok), an exit "<name> exited" (danger), the name without its "(PID)"; a note
-/// as it is (info).
+/// in the words of the page Flight Recorder (info).
 fn event_line(lang: Lang, kind: &EventKind, text: &str) -> (EventInk, String) {
     match kind {
         EventKind::Started => (EventInk::Ok, tr!(lang, timeline_started, name = strip_pid(text))),
         EventKind::Exited => (EventInk::Danger, tr!(lang, timeline_exited, name = strip_pid(text))),
-        EventKind::Note => (EventInk::Info, text.to_string()),
+        EventKind::Note(note) => (EventInk::Info, super::recorder_page::note_text(lang, note)),
     }
 }
 
@@ -1497,8 +1497,8 @@ mod tests {
     fn timeline_event_text_and_colour() {
         assert_eq!(event_line(Lang::En, &EventKind::Started, "chrome.exe (1234)"), (EventInk::Ok, "chrome.exe started".to_string()));
         assert_eq!(event_line(Lang::En, &EventKind::Exited, "chrome.exe (1234)"), (EventInk::Danger, "chrome.exe exited".to_string()));
-        assert_eq!(event_line(Lang::En, &EventKind::Note, "chrome.exe (1234)"), (EventInk::Info, "chrome.exe (1234)".to_string()));
-        assert_eq!(event_line(Lang::En, &EventKind::Note, "Recording started"), (EventInk::Info, "Recording started".to_string()));
+        let saved = EventKind::Note(crate::pro::recorder::Note::RecordingSaved("made-up.csv".into(), 2));
+        assert_eq!(event_line(Lang::En, &saved, ""), (EventInk::Info, "Recording saved: made-up.csv (2 samples)".to_string()));
         // No PID part: the text stays whole.
         assert_eq!(event_line(Lang::En, &EventKind::Started, "svc"), (EventInk::Ok, "svc started".to_string()));
         assert_eq!(event_line(Lang::En, &EventKind::Exited, "a (b) c"), (EventInk::Danger, "a (b) c exited".to_string()));
@@ -1506,7 +1506,6 @@ mod tests {
         // Empty text.
         assert_eq!(event_line(Lang::En, &EventKind::Started, ""), (EventInk::Ok, " started".to_string()));
         assert_eq!(event_line(Lang::En, &EventKind::Exited, ""), (EventInk::Danger, " exited".to_string()));
-        assert_eq!(event_line(Lang::En, &EventKind::Note, ""), (EventInk::Info, String::new()));
     }
 
     /// The time under an event is what follows the last space of the stamp.
@@ -2403,7 +2402,8 @@ mod tests {
         assert_eq!(tile_status(Lang::De, Level::Good, true, "\u{2014}", "", Duration::ZERO).0, "Im Ruhezustand");
         assert_eq!(tile_status(Lang::De, Level::Good, false, "\u{2014}", "", Duration::ZERO).0, "Kein Messwert");
         assert_eq!(event_line(Lang::De, &EventKind::Exited, "chrome.exe (1234)").1, "chrome.exe beendet");
-        assert_eq!(event_line(Lang::De, &EventKind::Note, "Recording started").1, "Recording started", "the recorder's own words stay");
+        let paused = EventKind::Note(crate::pro::recorder::Note::Paused);
+        assert!(event_line(Lang::De, &paused, "").1.starts_with("TMOP war ausgeblendet"));
     }
 
     /// The line under the sentence (#301): the disk under memory pressure, the verdict's note

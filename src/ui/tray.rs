@@ -381,7 +381,7 @@ impl App {
                 if std::mem::take(&mut self.tray_ui.unsampled) {
                     // Paused while hidden: the next sample is compared with one from before, and
                     // would list every process start and exit in between at the time of this Show.
-                    self.recorder.resync_processes("TMOP was hidden and paused; process starts and exits in that time are not listed");
+                    self.recorder.resync_processes();
                 }
                 self.set_sample_interval(self.interval());
                 self.sampler.refresh();
