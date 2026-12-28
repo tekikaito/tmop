@@ -21,7 +21,7 @@ description: |
   Task Manager OverPowered: a skinnable system monitor.
   Processor, memory, disk, network, graphics card, running programs, Docker and more.
 vendor: tekikaito
-homepage: https://tekikaito.github.io/tmop/
+homepage: https://tmop.dev/
 license: GPL-3.0-only
 
 contents:

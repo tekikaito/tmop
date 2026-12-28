@@ -1,9 +1,9 @@
 #!/bin/sh
 # Installs or updates TMOP for the current user on Linux (x86_64, aarch64) or macOS. Run:
 #
-#   curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh
-#   curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh -s -- --appimage
-#   curl -fsSL https://tekikaito.github.io/tmop/install.sh | sh -s -- --uninstall
+#   curl -fsSL https://tmop.dev/install.sh | sh
+#   curl -fsSL https://tmop.dev/install.sh | sh -s -- --appimage
+#   curl -fsSL https://tmop.dev/install.sh | sh -s -- --uninstall
 #
 # It downloads the newest release from GitHub and checks its SHA-256. No root permission is
 # needed and nothing outside your home folder is touched.
@@ -314,7 +314,7 @@ main() {
             if [ -n "$uninstall" ]; then macos_uninstall; else need curl; macos_install; fi
             ;;
         *)
-            fail "this installer is for Linux and macOS. On Windows, see https://tekikaito.github.io/tmop/"
+            fail "this installer is for Linux and macOS. On Windows, see https://tmop.dev/"
             ;;
     esac
 }
