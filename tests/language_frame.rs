@@ -9,7 +9,8 @@
 use eframe::egui::{self, epaint::ClippedShape, pos2, Event, Rect, Shape};
 use std::collections::BTreeSet;
 use std::time::Duration;
-use tmop::assistant::config::{Mode, SavedAddress};
+use tmop::assistant::config::{Assistant, Mode, Probe, SavedAddress};
+use tmop::assistant::provider::OutputMode;
 use tmop::i18n::Lang;
 use tmop::metrics::{DiskDrive, GpuAdapter, History, Snapshot};
 use tmop::pro::bench::{BenchResult, Test};
@@ -321,7 +322,7 @@ fn collisions(drawn: &[Drawn], size: (f32, f32)) -> BTreeSet<String> {
 /// Whether a text is the same in both languages by right: a figure, a name, or a word German has too.
 fn same_in_both(text: &str) -> bool {
     const SAME: &[&str] = &[
-        "CPU", "GPU", "RAM", "GPU 0", "GPU 1", "DISK 0", "DISK 1", "APP", "Cache", "Normal", "Windows", "System", "Docker", "Recorder", "Apps", "Kexts", "Popout", "POPOUT", "Flight Recorder", "Benchmarks", "Task Manager", "Inter", "Desktop",
+        "CPU", "GPU", "RAM", "Test", "GPU 0", "GPU 1", "DISK 0", "DISK 1", "APP", "Cache", "Normal", "Windows", "System", "Docker", "Recorder", "Apps", "Kexts", "Popout", "POPOUT", "Flight Recorder", "Benchmarks", "Task Manager", "Inter", "Desktop",
     ];
     // Figures: no word of more than three letters that is not a unit.
     let figure = text.split(|c: char| !c.is_alphabetic()).all(|w| matches!(w, "" | "B" | "KB" | "MB" | "GB" | "GHz" | "MHz" | "s" | "min" | "C" | "F" | "CPU" | "GPU" | "VRAM"));
@@ -447,11 +448,6 @@ fn the_other_sections(run: &mut Run) {
     let mut wrong = Vec::new();
     // What is in the cards from `first` on.
     let below = |d: &Drawn, drawn: &[Drawn], first: &str| {
-        // The assistant has no German texts yet.
-        let at = |names: [&str; 3]| drawn.iter().find(|d| names.contains(&d.text.as_str())).expect("a heading").ink.top();
-        if (at(["ASSISTANT", "ASSISTENT", "\u{ab}ASSISTANT\u{bb}"]) + 5.0..at(["SKINS AND FILES", "SKINS UND DATEIEN", "\u{ab}SKINS AND FILES\u{bb}"]) - 1.0).contains(&d.ink.top()) {
-            return false;
-        }
         let left = find(drawn, first).ink.left() - 1.0;
         d.clip.intersects(d.ink) && d.ink.left() >= left && d.ink.top() >= find(drawn, first).ink.top()
     };
@@ -463,8 +459,34 @@ fn the_other_sections(run: &mut Run) {
         s.general.temperature_unit = if state == 1 { "fahrenheit" } else { "celsius" }.into();
         s.general.update_repo = ["", "someone/fork", "no repository"][state].into();
         s.general.update_speed = ["paused", "normal", "high"][state].into();
+        // The assistant: off, a model on this PC that was tested, and one in the network with a key. The keys of this app are
+        // in memory only, as in each screenshot run.
+        let a = &mut s.assistant;
+        a.mode = [Mode::Off, Mode::Local, Mode::Remote][state];
+        a.base_url = SavedAddress::from_text(["", "http://localhost:11434/v1", "http://192.168.1.20:8080/v1"][state]);
+        a.model = ["", "qwen3:8b", "qwen3:8b"][state].into();
+        a.probe = if state == 1 { tested(a) } else { Default::default() };
+        let set = a.clone();
+        for has in [&[][..], &[false], &[false, true]][state] {
+            for _ in 0..500 {
+                run.settled((1366.0, 7600.0));
+                // The app asks what the key store said in its logic, which has no frame here.
+                run.app.assistant_ui.tick(&mut run.app.settings, true, false, tmop::settings::default_path, &mut false);
+                if run.app.assistant_ui.keys.has() == Some(Ok(*has)) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(run.app.assistant_ui.keys.has(), Some(Ok(*has)), "state {state}");
+            // With a new key it took over what the settings file says, as from another TMOP.
+            run.app.settings.assistant = set.clone();
+            if state == 2 && !has {
+                run.app.assistant_ui.keys.draft.text().push_str("made-up-key");
+                run.app.assistant_ui.store_key(&run.app.settings.assistant);
+            }
+        }
         for (width, _) in SETTINGS_SIZES {
-            let size = (width, 6400.0);
+            let size = (width, 7600.0);
             let what = format!("{width}, state {state}");
             let mut frame = |run: &mut Run, language: &str, first: &str| -> Vec<Drawn> {
                 run.app.settings.appearance.language = language.into();
@@ -478,27 +500,30 @@ fn the_other_sections(run: &mut Run) {
             let de = frame(run, "de", "DIAGRAMME");
             assert!(de.len() > 100 && de.len() == en.len(), "{what}: {} and {} texts", de.len(), en.len());
             wrong.extend(left_english(&de, &en).into_iter().filter(|t| !a_setting(t)).map(|t| format!("{what}: still English: {t:?}")));
+            let of_the_assistant = [&["Aus"][..], &["Testen", "F\u{fc}r diese Adresse ist kein Schl\u{fc}ssel gespeichert. Viele Modelle auf einem PC brauchen keinen."], &["Entfernen", "Speichern", "Was gesendet werden darf"]][state];
+            for want in of_the_assistant {
+                assert!(has(&de, want), "{want} in state {state}: {:?}", de.iter().map(|d| &d.text).collect::<Vec<_>>());
+            }
             for want in ["Energiesparmodus", "Verlauf l\u{f6}schen", "Einstellungsordner \u{f6}ffnen", "Versionshinweise"] {
                 assert!(has(&de, want), "{want}");
             }
         }
         // Rule 232, with the tooltips and menus.
-        let size = (SETTINGS_SIZES[4].0, 6400.0);
+        let size = (SETTINGS_SIZES[4].0, 7600.0);
         run.app.settings.appearance.language = "system".into();
         run.app.system_lang = Lang::Marked;
         let drawn = run.settled(size);
         let top = find(&drawn, "\u{ab}GRAPHS\u{bb}").ink;
         let area = Rect::from_min_max(pos2(top.left() - 1.0, top.top()), pos2(size.0, size.1 - 30.0));
         let outside: BTreeSet<String> = drawn.iter().filter(|d| !area.contains(d.ink.center())).map(|d| d.text.clone()).collect();
-        let assistant: BTreeSet<String> = drawn.iter().filter(|d| area.contains(d.ink.center()) && !below(d, &drawn, "\u{ab}GRAPHS\u{bb}")).map(|d| d.text.clone()).collect();
         let (all, spoke) = run.everywhere(|run, events| run.window(size, events), area);
         assert!(state != 2 || spoke >= 2, "only {spoke} places had a tooltip or a menu");
-        wrong.extend(unmarked(&all).into_iter().filter(|t| !outside.contains(t) && !a_setting(t) && !assistant.contains(t)).map(|t| format!("state {state}: not from the table: {t:?}")));
+        wrong.extend(unmarked(&all).into_iter().filter(|t| !outside.contains(t) && !a_setting(t)).map(|t| format!("state {state}: not from the table: {t:?}")));
         run.app.system_lang = Lang::En;
     }
     // The step before the history is deleted, and the way back.
     run.app.settings.appearance.language = "de".into();
-    let size = (1000.0, 6400.0);
+    let size = (1000.0, 7600.0);
     let button = find(&run.settled(size), "Verlauf l\u{f6}schen").ink.center();
     run.click(size, button);
     let asked = run.settled(size);
@@ -507,8 +532,13 @@ fn the_other_sections(run: &mut Run) {
     run.click(size, find(&asked, "Abbrechen").ink.center());
     assert!(has(&run.settled(size), "Verlauf l\u{f6}schen"));
     let s = &mut run.app.settings;
-    (s.general, s.graphs) = (new_settings().general, new_settings().graphs);
+    (s.general, s.graphs, s.assistant) = (new_settings().general, new_settings().graphs, new_settings().assistant);
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// What a test found of the model that is set.
+fn tested(a: &Assistant) -> Probe {
+    Probe { base_url: a.base_url.clone(), model: a.model.clone(), answers: true, tools: Some(true), structured: Some(OutputMode::Schema), at: 1_000_000, ..Default::default() }
 }
 
 /// What is a name or an address in the sections below Appearance.
@@ -516,7 +546,8 @@ fn a_setting(t: &str) -> bool {
     let of_the_program = [tmop::update::RELEASE_REPO, "someone/fork", "no repository", "TMOP \u{2014} Task Manager OverPowered"].contains(&t) || t.starts_with(env!("CARGO_PKG_VERSION"));
     // The colours of the graphs, too.
     let color = t.len() == 7 && t.starts_with('#') && t[1..].chars().all(|c| c.is_ascii_hexdigit());
-    of_the_program || color || t.starts_with("https://github.com/") || t == "Kernel"
+    let of_the_assistant = ["Ollama", "LM Studio", "llama.cpp server", "qwen3:8b", "http://localhost:11434/v1", "http://192.168.1.20:8080/v1"].contains(&t);
+    of_the_program || color || of_the_assistant || t.starts_with("https://github.com/") || t == "Kernel"
 }
 
 /// The palette, the font and the skin are names; the clock face of the popout is one too.

@@ -1,6 +1,8 @@
 //! What the two panels say (rules 208 to 213). Pure, as [`super::words`]. TMOP's sentences are made from TMOP's own data
 //! only. What a model or a server wrote is never in one of them: it stands alone, under its label.
 
+use crate::tr;
+use crate::i18n::NOT_YET;
 use super::state::Stopped;
 use super::words::{self, Line, Tone};
 use crate::assistant::answer::{Confidence, Diagnosis, Explained, ExplainedItem, ModelWords, Suggestion};
@@ -56,13 +58,6 @@ pub fn title(kind: Kind) -> &'static str {
     }
 }
 
-fn page(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Cleanup => "Candidates",
-        Kind::Findings => "Findings",
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // The button of the page, and one request at a time.
 
@@ -78,12 +73,6 @@ pub fn button(kind: Kind, asking: bool, answered: bool) -> &'static str {
 
 pub const BUTTON_TIP: &str = "Shows what would be sent to the model you set up. Nothing is sent before you press Send.";
 pub const STILL_TESTING: &str = "The test in Settings, Assistant is still running. TMOP asks the model one thing at a time.";
-pub const STILL_ENDING: &str = "A request that was cancelled is still ending.";
-
-pub fn still_asking(kind: Kind) -> String {
-    format!("The model is still answering the question of the page {}. TMOP asks it one thing at a time.", page(kind))
-}
-
 // ---------------------------------------------------------------------------------------------
 // Before anything is sent.
 
@@ -94,7 +83,7 @@ pub const SPANS: [(Span, &str); 2] = [(Span::Day, "Last 24 hours"), (Span::Week,
 /// Where the question goes, for an address on this PC. For any other the notice of the header is shown.
 pub fn here(settings: &Assistant) -> Option<Line> {
     let address = settings.base_url.address()?;
-    address.notice().is_none().then(|| plain(format!("{} is on this PC. {}", address.host(), words::ON_THIS_PC)))
+    address.notice().is_none().then(|| plain(tr!(NOT_YET, address_on_this_pc, host = address.host())))
 }
 
 pub fn model(settings: &Assistant) -> String {
@@ -102,8 +91,8 @@ pub fn model(settings: &Assistant) -> String {
 }
 
 pub fn privacy(level: Privacy) -> String {
-    let (name, what) = words::privacy_words(level);
-    format!("What may be sent: {name} ({what}). {}", words::NEVER_SENT)
+    let (name, what) = words::privacy_words(NOT_YET, level);
+    format!("What may be sent: {name} ({what}). {}", tr!(NOT_YET, assistant_never_sent))
 }
 
 fn all_of(about: &About) -> u64 {
@@ -252,7 +241,7 @@ pub fn changed_nothing(kind: Kind) -> &'static str {
 /// Whose answer it is, and what could go with the question.
 pub fn from(settings: &Assistant, about: &About, took: Duration) -> String {
     let host = settings.base_url.address().map_or("", |a| a.host());
-    format!("From {} at {host}, after {}. What could be sent: {}.", make_visible(&settings.model), elapsed(took), words::privacy_words(about.privacy()).0)
+    format!("From {} at {host}, after {}. What could be sent: {}.", make_visible(&settings.model), elapsed(took), words::privacy_words(NOT_YET, about.privacy()).0)
 }
 
 /// The page has another list than the one the answer is about.
@@ -369,7 +358,7 @@ pub fn stopped(settings: &Assistant, sent: Option<&Sheet>, why: &Stopped) -> Vec
     let mut out = vec![warn(text)];
     // The words of a refusal are not shown here: they would be an answer that nothing checked.
     if let Stopped::Why(Stop::Failed(f @ Failure::Provider { error: ProviderError::Status { .. }, .. })) = why {
-        out.extend(words::foreign_words(f));
+        out.extend(words::foreign_words(NOT_YET, f));
     }
     out.push(plain(reach(sent.is_some(), why).0));
     out
@@ -411,7 +400,7 @@ fn why_stopped(settings: &Assistant, stop: &Stop, has_key: bool) -> String {
                 Failure::Provider { retry_after: Some(s), .. } => format!(" The service asks to wait {} before the next try.", elapsed(Duration::from_secs(*s))),
                 _ => String::new(),
             };
-            let words = settings.base_url.address().map_or_else(String::new, |a| words::failure_words(f, a, has_key));
+            let words = settings.base_url.address().map_or_else(String::new, |a| words::failure_words(NOT_YET, f, a, has_key));
             format!("{}{}{wait}", words, if words.ends_with(['.', '?', '!', '\u{2026}']) { "" } else { "." })
         }
         Stop::Filtered => "The service ended the answer with its content filter, so TMOP shows nothing of it.".into(),

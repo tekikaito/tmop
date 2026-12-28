@@ -231,7 +231,14 @@ Rules for the texts:
 | Names | Namen | name of a privacy level |
 | Paths | Pfade | name of a privacy level |
 | A model on this PC | Modell auf diesem PC |  |
+| A model at another address | Modell unter anderer Adresse | „Modell unter einer anderen Adresse“ has no room beside its neighbours |
 | Key | Schlüssel |  |
+| your network | eigenes Netzwerk |  |
+| Store / Remove (a key) | Speichern / Entfernen |  |
+| use of a tool | Verwendung eines Werkzeugs |  |
+| with a schema / without a schema | mit Schema / ohne Schema |  |
+| token limit | Token-Grenze |  |
+| to think (a model) | nachdenken |  |
 | key store | Schlüsselspeicher |  |
 | service | Anbieter | of the assistant; a Windows service is „Dienst“ |
 | Answer from a model. It can be wrong. | Antwort eines Modells. Sie kann falsch sein. |  |

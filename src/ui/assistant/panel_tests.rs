@@ -1,5 +1,7 @@
 //! The panels as they are drawn (rules 208 to 213): what a person reads and can press in each state.
 
+use crate::tr;
+use crate::i18n::NOT_YET;
 use super::super::state::asking_tests::{an_answer, answering, tested};
 use super::super::state::tests::{apart, Net, Page, Window};
 use super::*;
@@ -90,13 +92,13 @@ fn before_send_it_says_all_there_is_to_know() {
             let mut p = tested(address, Net::default());
             p.open(subject(kind), 1);
             let texts = read(&w, &mut p, kind);
-            for part in ["Model: m:4b", "What may be sent: Names", words::NEVER_SENT, say_what::NOTHING_SENT, "Send", say_what::WHAT_IS_SENT] {
+            for part in ["Model: m:4b", "What may be sent: Names", tr!(NOT_YET, assistant_never_sent), say_what::NOTHING_SENT, "Send", say_what::WHAT_IS_SENT] {
                 assert!(has(&texts, part), "{kind:?} {address} {part}: {texts:?}");
             }
             let entries = if kind == Kind::Cleanup { "candidates are in the request" } else { "findings are in the request" };
             assert!(has(&texts, entries), "{texts:?}");
             assert_eq!(has(&texts, "Data leaves this PC"), address != HERE);
-            assert_eq!(has(&texts, words::ON_THIS_PC), address == HERE);
+            assert_eq!(has(&texts, "is on this PC. TMOP sends nothing beyond it. A program there can still pass it on, such as Ollama with a cloud model."), address == HERE);
             assert!(!has(&texts, "nothing leaves"));
             // What was not read, before the question already.
             assert!(has(&texts, if kind == Kind::Cleanup { "3 folders could not be read" } else { "not readable" }), "{texts:?}");
@@ -167,7 +169,7 @@ fn a_send_that_has_to_wait_says_why() {
     p.open(recorded(Span::Day), 1);
     click(&w, &mut p, Kind::Cleanup, "Send");
     p.until(|p| p.requests() == 1);
-    assert!(has(&read(&w, &mut p, Kind::Findings), &say_what::still_asking(Kind::Cleanup)));
+    assert!(has(&read(&w, &mut p, Kind::Findings), words::running_text(NOT_YET, words::Running::Question(Kind::Cleanup))));
     click(&w, &mut p, Kind::Findings, "Send");
     assert_eq!(p.requests(), 1);
     let texts = read(&w, &mut p, Kind::Cleanup);
@@ -458,7 +460,7 @@ fn the_level_on_the_screen_is_the_one_of_the_bytes() {
             let mut p = tested(HERE, answering(&content));
             p.a.privacy = privacy;
             p.open(subject(kind), 1);
-            let name = words::privacy_words(privacy).0;
+            let name = words::privacy_words(NOT_YET, privacy).0;
             assert!(has(&read(&w, &mut p, kind), &format!("What may be sent: {name} (")));
             click(&w, &mut p, kind, "Send");
             p.settle();

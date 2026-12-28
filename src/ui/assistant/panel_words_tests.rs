@@ -288,7 +288,7 @@ fn the_buttons_of_the_pages() {
     for kind in Kind::ALL {
         assert_eq!((button(kind, true, false), button(kind, false, true)), ("Assistant is answering\u{2026}", "Show the model's answer"));
     }
-    assert_ne!(still_asking(Kind::Cleanup), still_asking(Kind::Findings));
+    assert_ne!(words::running_text(NOT_YET, words::Running::Question(Kind::Cleanup)), words::running_text(NOT_YET, words::Running::Question(Kind::Findings)));
     assert!(range(Span::Day, 0, 0).contains("24 hours"));
     assert!(range(Span::Week, 0, 3600).contains("7 days") && range(Span::Week, 0, 3600).contains(&clock(0, 3600)));
 }

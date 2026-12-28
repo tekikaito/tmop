@@ -1,6 +1,7 @@
 //! The page's state and drawing, with a key store and a network that count (rules 196 to 202). Nothing here reaches
 //! the store of the system or a network. The words alone are tested in `words_tests.rs`.
 
+use crate::i18n::Lang;
 use super::super::words::{self, StepState, Work};
 use super::*;
 use crate::assistant::config::Mode;
@@ -337,7 +338,7 @@ fn a_thread_that_ends_without_an_answer_is_not_a_yes_or_a_no() {
     p.u.start_test(&p.a);
     p.u.test.as_mut().unwrap().told = Some(channel().1);
     assert!(!p.u.poll(&mut p.a) && !p.u.testing() && p.a.known().is_none());
-    assert_eq!(p.u.test.as_ref().unwrap().stopped.as_deref(), Some("The test ended without a result."));
+    assert_eq!(p.u.test.as_ref().unwrap().stopped, Some(words::Ended::Lost));
 }
 
 #[test]
@@ -622,7 +623,7 @@ fn the_app_calls_the_page() {
     for line in ["let badge = super::assistant::badge(lang, &self.settings.assistant);", "            if let Some(badge) = badge {\n                let room = ", "super::assistant::header_badge(", "super::assistant::readouts_can_stay(&p, badge.as_ref(), left + 8.0, right, readouts_width(&p, &readouts), 20.0, SEARCH_MIN_W)", "super::assistant::badge_response("] {
         assert_eq!(header.matches(line).count(), 1, "{line}");
     }
-    assert!(include_str!("../settings_page.rs").contains("super::assistant::rows(ui, &pal, a, u, crate::update::now_secs(), &mut changed);"));
+    assert!(include_str!("../settings_page.rs").contains("super::assistant::rows(ui, &pal, lang, a, u, crate::update::now_secs(), &mut changed);"));
 }
 
 /// A `--screenshot=` run does not ask the store of the person whose PC it is, and only it takes `--assistant-test`.
@@ -695,7 +696,7 @@ fn a_result_for_another_model_is_not_saved() {
 fn a_key_that_may_not_go_there_stops_the_test() {
     let mut p = Page::new(Mode::Remote, "http://api.example.com/v1", StoreKind::Environment, vec![], good());
     p.look();
-    assert!(p.u.may_test(&p.a).unwrap_err().contains("plain http"));
+    assert!(words::cannot_test(Lang::En, &p.u.may_test(&p.a).unwrap_err()).contains("plain http"));
     p.u.start_test(&p.a);
     assert_eq!((p.u.test.is_none(), p.requests()), (true, 0));
 }
@@ -760,8 +761,8 @@ mod props {
         /// Any text in the fields: no panic, an address is saved only when it is good, and the key is not seen.
         #[test]
         fn any_text_in_the_fields_is_safe(address in text(), model in text(), key in text(), mode in 0usize..3) {
-            let mut p = Page::simple(words::MODES[mode].0, NET);
-            let lines = words::address_lines(&address, p.a.mode);
+            let mut p = Page::simple(words::MODES[mode], NET);
+            let lines = words::address_lines(Lang::En, &address, p.a.mode);
             prop_assert!(!lines.is_empty());
             p.u.address = address;
             p.u.model = model;
@@ -808,7 +809,7 @@ impl Window {
     /// One frame: the texts with the place of each, and whether the settings changed.
     pub(crate) fn frame(&self, p: &mut Page, events: Vec<Input>) -> (Vec<(String, Rect)>, bool) {
         let mut changed = false;
-        let texts = self.draw(events, |ui| crate::ui::assistant::rows(ui, &self.pal, &mut p.a, &mut p.u, 100, &mut changed)).0;
+        let texts = self.draw(events, |ui| crate::ui::assistant::rows(ui, &self.pal, Lang::En, &mut p.a, &mut p.u, 100, &mut changed)).0;
         p.check_no_key();
         (texts, changed)
     }
@@ -867,7 +868,7 @@ fn an_open_page_asks_nobody_while_it_is_off() {
         assert!(!p.u.poll(&mut p.a));
     }
     assert_eq!((p.opened.load(SeqCst), p.requests(), p.u.busy()), (0, 0, false));
-    assert!(w.click_on(&mut p, words::MODES[2].1), "switched on");
+    assert!(w.click_on(&mut p, words::mode_name(Lang::En, words::MODES[2])), "switched on");
     assert_eq!(p.a.mode, Mode::Remote);
     w.frame(&mut p, vec![]);
     p.settle();
@@ -901,7 +902,7 @@ fn a_key_is_typed_stored_and_gone_from_the_field() {
     w.click_on(&mut p, "Store");
     p.settle();
     assert_eq!((p.u.keys.has(), p.u.keys.draft.is_empty()), (Some(Ok(true)), true));
-    assert!(w.at(&mut p, &words::key_line(Some(StoreKind::System), Some(Ok(true)), None, Memory::NotChosen).text).is_some());
+    assert!(w.at(&mut p, &words::key_line(Lang::En, Some(StoreKind::System), Some(Ok(true)), None, Memory::NotChosen).text).is_some());
     w.click(&mut p, in_field);
     for _ in 0..3 {
         w.key(&mut p, Key::Z, Modifiers::COMMAND);

@@ -1210,7 +1210,7 @@ impl App {
                         });
                         section(ui, &pal, &mut sections, Section::Assistant.title(lang), |ui| {
                             let (a, u) = (&mut self.settings.assistant, &mut self.assistant_ui);
-                            super::assistant::rows(ui, &pal, a, u, crate::update::now_secs(), &mut changed);
+                            super::assistant::rows(ui, &pal, lang, a, u, crate::update::now_secs(), &mut changed);
                         });
                         section(ui, &pal, &mut sections, Section::Files.title(lang), |ui| {
                             ui.add_space(2.0);

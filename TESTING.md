@@ -707,7 +707,7 @@ Korean, Chinese characters that the Korean font has too are drawn by it until th
 The English texts stand in the code, in the table of `src/i18n/texts.rs`. Every other language is one text file next to it, built
 into the program: `src/i18n/de.txt`. `src/i18n/file.rs` reads such a file. The German words are in
 `docs/translating/german-glossary.md`. German so far: the sidebar, the header and the status bar, the popout, the menu of the icon in the
-notification area, the menu of a table's header, all sections of the *Settings* except *Assistant*, the notifications of the alerts, the *Summary* page and the column titles of the *Benchmarks*
+notification area, the menu of a table's header, all sections of the *Settings*, the notifications of the alerts, the *Summary* page and the column titles of the *Benchmarks*
 results.
 
 - **Rule 223, a text is a whole sentence.** Every language has its own sentence with its own order of the arguments and its

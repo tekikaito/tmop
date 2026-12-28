@@ -2,6 +2,8 @@
 //! request, waits for *Send* with it, and sends it ([`ask::run`]). There is at most one request at a time in the whole
 //! program, that of the test included. No panel and no thread exists while the assistant is off.
 
+use crate::i18n::NOT_YET;
+use super::words::{self, Running};
 use super::super::panel_words;
 use super::*;
 use crate::assistant::ask::{self, Checked, Kind, Sheet, Span, Stop, Subject, World};
@@ -191,10 +193,10 @@ impl fmt::Debug for Panels {
 }
 
 impl Panels {
-    /// Which request runs, in words, or none does.
-    pub(super) fn running(&self) -> Option<String> {
-        let asking = self.list.iter().find(|p| p.asking()).map(|p| panel_words::still_asking(p.kind));
-        asking.or_else(|| (!self.ending.is_empty()).then(|| panel_words::STILL_ENDING.to_string()))
+    /// Which request runs, or none does.
+    pub(super) fn running(&self) -> Option<Running> {
+        let asking = self.list.iter().find(|p| p.asking()).map(|p| Running::Question(p.kind));
+        asking.or_else(|| (!self.ending.is_empty()).then_some(Running::Ending))
     }
 
     /// Something is going to change by itself, so the window has to look again soon.
@@ -339,7 +341,7 @@ impl AssistantUi {
         if self.keys.job.is_some() {
             return Err("The key store is still busy.".into());
         }
-        self.panels.running().map_or(Ok(()), Err)
+        self.panels.running().map_or(Ok(()), |r| Err(words::running_text(NOT_YET, r).into()))
     }
 
     /// Sends what the panel shows, when the settings and the list are still those it was made with (rule 212).
