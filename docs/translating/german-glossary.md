@@ -338,3 +338,8 @@ Rules for the texts:
 | Read in part | teilweise gelesen |  |
 | Not judged | nicht bewertet |  |
 | Severity: Info / Warning / Error / Critical | Info / Warnung / Fehler / Kritisch |  |
+| Location (of a file) | Speicherort |  |
+| Installed (date) | Seit | title of the date column; „Installiert“ does not fit at 900 points |
+| Machine (64-bit) / (32-bit) | PC (64 Bit) / (32 Bit) | where an app is registered |
+| Desktop entry | Desktop-Eintrag | Linux |
+| Uninstall registry keys | Uninstall-Schlüssel der Registrierung |  |

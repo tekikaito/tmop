@@ -1361,6 +1361,28 @@ fn the_findings_page(run: &mut Run) {
     finished(wrong, all, &["Befunde", "Kritisch", "Fehler", "Devices (Device Manager): 120 Ger\u{e4}te gelesen, 1 nicht lesbar \u{b7} teilweise gelesen", "Other.made: nicht lesbar: made up"]);
 }
 
+fn the_apps_page(run: &mut Run) {
+    use tmop::pro::apps::App as Installed;
+    let snap = full_snapshot();
+    let app = |i: u64, scope| Installed { name: format!("app{i}.made"), publisher: "maker.made".into(), version: format!("{i}.0"), install_date: "2026-12-01".into(), size: (i != 1).then_some(i * GB), location: r"C:\made\folder.made".into(), scope, key: format!("key{i}.made") };
+    let here = vec![app(1, "Machine (64-bit)"), app(2, "Machine (32-bit)"), app(3, "User")];
+    let linux = vec![app(1, "dpkg"), app(2, "Flatpak (user)"), app(3, "Desktop entry"), app(4, "Application"), app(5, "Snap")];
+    let own = |t: &str| t.contains(".made") || t.split(|c: char| !c.is_alphanumeric()).all(|w| w.chars().all(|c| c.is_ascii_digit()) || matches!(w, "Apps" | "APPS" | "Name" | "NAME" | "Version" | "VERSION" | "GB" | "dpkg" | "Snap" | "Flatpak" | "user"));
+    let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
+    for (name, data) in [("three", Ok(here)), ("of other systems", Ok(linux)), ("none", Ok(Vec::new())), ("failed", Err("made up".to_string()))] {
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+            load(&mut run.app.pro.apps, &data);
+            run.app.pro.apps_sized = true;
+            plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.apps_page(ui, fd))
+        };
+        let what = format!("apps, {name}");
+        let mut look = Look { what: &what, own: &own, table: true, wrong: &mut wrong, all: &mut all };
+        look.at_rest(run, &PAGE_SIZES, &mut frame);
+        look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+    }
+    finished(wrong, all, &["Installierte Apps", "PC (64 Bit)", "HERAUSGEBER", "Keine installierten Apps gefunden", "Das Lesen ist fehlgeschlagen: made up"]);
+}
+
 #[test]
 fn the_pages_speak_german() {
     let _home = private_env();
@@ -1385,5 +1407,6 @@ fn the_pages_speak_german() {
     the_power_page(&mut run);
     the_recorder_page(&mut run);
     the_findings_page(&mut run);
+    the_apps_page(&mut run);
     nothing_opened(&mut run);
 }

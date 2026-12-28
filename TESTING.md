@@ -713,7 +713,7 @@ The English texts stand in the code, in the table of `src/i18n/texts.rs`. Every 
 into the program: `src/i18n/de.txt`. `src/i18n/file.rs` reads such a file. The German words are in
 `docs/translating/german-glossary.md`. German so far: the sidebar, the header and the status bar, the popout, the menu of the icon in the
 notification area, the menu of a table's header, all sections of the *Settings*, the notifications of the alerts, the *Summary* page, the
-*Processes* page with its details, menus and dialogs, the *Performance* page with *GPU activity*, the *Connections* page, the *Power & Freq* page, the *Flight Recorder* page, the *Findings* page without the findings themselves, and the column titles of the *Benchmarks* results.
+*Processes* page with its details, menus and dialogs, the *Performance* page with *GPU activity*, the *Connections* page, the *Power & Freq* page, the *Flight Recorder* page, the *Findings* page without the findings themselves, the *Installed Apps* page, and the column titles of the *Benchmarks* results.
 
 - **Rule 223, a text is a whole sentence.** Every language has its own sentence with its own order of the arguments and its
   own plural forms; nothing is glued from parts. Entries that each stand for themselves may be listed side by side, divided by a dot

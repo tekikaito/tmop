@@ -1622,3 +1622,37 @@ findings_still_read #caae = Die Quellen werden noch gelesen
 findings_were_not_read #8f57 = Die Quellen wurden nicht gelesen
 source_not_judged.one #b855 = {n} weitere Warnung / Fehler nicht bewertet
 source_not_judged.other #b855 = {n} weitere Warnungen / Fehler nicht bewertet
+
+# ---- Installed Apps
+
+apps_filter #dc18 = Name, Herausgeber, Version
+apps_largest #e090 = Größte App
+apps_breakdown #4078 = {user} nur für Benutzer, {narrow} mit 32 Bit
+apps #5593 = Apps
+apps_size #957a = Gemeldete Größe
+apps_sizing #8869 = Größen werden berechnet …
+apps_size_windows #a567 = Summe von EstimatedSize
+apps_size_sum #6a48 = Summe der gemeldeten Größen
+publishers #a02a = Herausgeber
+publishers_about #8f04 = Verschiedene Herausgeber
+apps_publisher #eb80 = Herausgeber
+apps_version #4793 = Version
+apps_installed #ac2c = Seit
+size #7391 = Größe
+apps_scope #1760 = Gilt für
+apps_source #10a0 = Quelle
+apps_location #18ad = Speicherort
+apps_none #3cd9 = Keine installierten Apps gefunden
+apps_reading_registry #1217 = Uninstall-Schlüssel der Registrierung werden gelesen …
+apps_reading_packages #f194 = Installierte Pakete werden gelesen …
+apps_from_registry #3ee7 = aus den Uninstall-Schlüsseln der Registrierung
+apps_from #593c = aus {sources}
+apps_from_databases #e663 = aus den Paketdatenbanken
+entries_count.one #201d = {n} Eintrag
+entries_count.other #201d = {n} Einträge
+list_and #d168 = {names} und {last}
+scope_machine_64 #1350 = PC (64 Bit)
+scope_machine_32 #625d = PC (32 Bit)
+scope_user #01e5 = Benutzer
+scope_desktop_entry #eeb8 = Desktop-Eintrag
+scope_application #8500 = Anwendung

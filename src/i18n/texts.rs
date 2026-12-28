@@ -1656,4 +1656,37 @@ texts! {
     // ---- Findings ---------------------------------------------------------------------------------------------------------
 
     source_not_judged[n] = "{n} other warning or error not judged" | "{n} other warnings and errors not judged";
+
+    // ---- Installed Apps ---------------------------------------------------------------------------------------------------
+
+    apps_filter = "Filter by name, publisher or version";
+    apps_largest = "Largest";
+    apps_breakdown(user, narrow) = "{user} per-user, {narrow} 32-bit";
+    apps = "Apps";
+    apps_size = "Reported size";
+    apps_sizing = "Calculating sizes\u{2026}";
+    apps_size_windows = "Sum of EstimatedSize";
+    apps_size_sum = "Sum of the reported sizes";
+    publishers = "Publishers";
+    publishers_about = "Distinct publishers";
+    apps_publisher = "Publisher";
+    apps_version = "Version";
+    apps_installed = "Installed";
+    size = "Size";
+    apps_scope = "Scope";
+    apps_source = "Source";
+    apps_location = "Location";
+    apps_none = "No installed apps were found";
+    apps_reading_registry = "Reading the Uninstall registry keys\u{2026}";
+    apps_reading_packages = "Reading installed packages\u{2026}";
+    apps_from_registry = "from the Uninstall registry keys";
+    apps_from(sources) = "from {sources}";
+    apps_from_databases = "from the package databases";
+    entries_count[n] = "{n} entry" | "{n} entries";
+    list_and(names, last) = "{names} and {last}";
+    scope_machine_64 = "Machine (64-bit)";
+    scope_machine_32 = "Machine (32-bit)";
+    scope_user = "User";
+    scope_desktop_entry = "Desktop entry";
+    scope_application = "Application";
 }

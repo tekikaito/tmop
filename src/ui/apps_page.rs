@@ -6,16 +6,18 @@ use super::table::{self, cmp_str, Cell, Col};
 use super::theme;
 use super::widgets::{self, Icon};
 use super::{App, FrameData};
+use crate::i18n::{label, Lang};
 use crate::metrics::reading::NONE_TEXT;
 use crate::pro::apps::App as InstalledApp;
 use crate::process::format_bytes;
+use crate::tr;
 use eframe::egui::{self};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
 impl App {
     pub fn apps_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         let st = theme::status(&pal);
         if self.pro.apps.poll() {
             self.pro.apps_sized = !crate::pro::apps::SIZES_LATER;
@@ -33,21 +35,13 @@ impl App {
             self.pro.apps_sizes.start(move || crate::pro::apps::sizes(locations));
         }
         let windows = cfg!(windows);
-        let source = match self.pro.apps.ok() {
-            _ if windows => "the Uninstall registry keys".to_string(),
-            Some(a) if !a.is_empty() => crate::pro::apps::sources(a),
-            _ => "the package databases".to_string(),
-        };
-        let subtitle = match self.pro.apps.ok() {
-            Some(a) => format!("from {source} \u{b7} {}", entries_text(a.len())),
-            None => format!("from {source}"),
-        };
-        let body = self.page_title(ui, &pal, "Installed Apps", &subtitle);
+        let subtitle = subtitle(lang, self.pro.apps.ok().map(|a| a.as_slice()), windows);
+        let body = self.page_title(ui, &pal, tr!(lang, nav_installed_apps), &subtitle);
         let (tools, area) = page_layout(body, 360.0);
         let mut refresh = false;
         toolbar(ui, tools, |ui| {
-            refresh = widgets::button(ui, "Refresh", &pal, Some(Icon::Refresh)).clicked();
-            widgets::search_box(ui, &mut self.pro.apps_table.filter, "Filter by name, publisher or version", 240.0, &pal);
+            refresh = widgets::button(ui, tr!(lang, refresh), &pal, Some(Icon::Refresh)).clicked();
+            widgets::search_box(ui, &mut self.pro.apps_table.filter, tr!(lang, apps_filter), 240.0, &pal);
         });
         if refresh || (self.pro.apps.get().is_none() && !self.pro.apps.is_loading()) {
             self.pro.apps.start(crate::pro::apps::read);
@@ -59,27 +53,27 @@ impl App {
         let x86 = apps.iter().filter(|a| a.scope == "Machine (32-bit)").count();
         let publishers: HashSet<&str> = apps.iter().map(|a| a.publisher.as_str()).filter(|p| !p.is_empty()).collect();
         let biggest = biggest.filter(|_| !sizing);
-        let mut largest = StatTile::new("Largest", if sizing { String::new() } else { size_text(biggest.map(|b| b.1)) }, biggest.map(|b| b.0.name.clone()).unwrap_or_default());
+        let mut largest = StatTile::new(tr!(lang, apps_largest), if sizing { String::new() } else { size_text(biggest.map(|b| b.1)) }, biggest.map(|b| b.0.name.clone()).unwrap_or_default());
         if let Some(b) = biggest {
             largest = largest.bar(b.1 as f32 / total.unwrap_or(0).max(1) as f32, st.warn);
         }
-        let breakdown = if windows { format!("{user} per-user, {x86} 32-bit") } else { source_counts(apps) };
+        let breakdown = if windows { tr!(lang, apps_breakdown, user = user.to_string(), narrow = x86.to_string()) } else { source_counts(lang, apps) };
         let tiles = [
-            StatTile::new("Apps", apps.len().to_string(), breakdown),
-            StatTile::new("Reported size", if sizing { "\u{2026}".into() } else { size_text(total) }, if sizing { "Calculating sizes\u{2026}" } else if windows { "Sum of EstimatedSize" } else { "Sum of the reported sizes" }),
-            StatTile::new("Publishers", publishers.len().to_string(), "Distinct publishers"),
+            StatTile::new(tr!(lang, apps), apps.len().to_string(), breakdown),
+            StatTile::new(tr!(lang, apps_size), if sizing { "\u{2026}".into() } else { size_text(total) }, if sizing { tr!(lang, apps_sizing) } else if windows { tr!(lang, apps_size_windows) } else { tr!(lang, apps_size_sum) }),
+            StatTile::new(tr!(lang, publishers), publishers.len().to_string(), tr!(lang, publishers_about)),
             largest,
         ];
         let tiles_h = stat_grid(&p, area, &pal, &tiles, 190.0);
         let table_rect = egui::Rect::from_min_max(egui::pos2(area.left(), area.top() + tiles_h + 14.0), area.max);
         if apps.is_empty() {
-            empty_state(&p, table_rect, &pal, apps_empty_text(self.pro.apps.get().map(|r| r.as_ref().map(|_| ())), windows));
+            empty_state(&p, table_rect, &pal, &apps_empty_text(lang, self.pro.apps.get().map(|r| r.as_ref().map(|_| ())), windows));
             return;
         }
         let st_table = &self.pro.apps_table;
-        let mut order: Vec<usize> = (0..apps.len()).filter(|i| table::matches(&st_table.filter, &[&apps[*i].name, &apps[*i].publisher, &apps[*i].version, if windows { "" } else { apps[*i].scope }])).collect();
+        let mut order: Vec<usize> = (0..apps.len()).filter(|i| table::matches(&st_table.filter, &[&apps[*i].name, &apps[*i].publisher, &apps[*i].version, if windows { "" } else { scope_text(lang, apps[*i].scope) }])).collect();
         st_table.sort(apps, &mut order, |a, b, col| app_order(a, b, col, st_table.desc));
-        let cols = [Col::text("Name", 320.0), Col::text("Publisher", 220.0), Col::text("Version", 130.0), Col::text("Installed", 100.0), Col::num("Size", 90.0), Col::text(if windows { "Scope" } else { "Source" }, 130.0), Col::text("Location", 300.0)];
+        let cols = [Col::text("Name", 320.0).titled(label::col_name), Col::text("Publisher", 220.0).titled(label::apps_publisher), Col::text("Version", 130.0).titled(label::apps_version), Col::text("Installed", 100.0).titled(label::apps_installed), Col::num("Size", 90.0).titled(label::size), if windows { Col::text("Scope", 130.0).titled(label::apps_scope) } else { Col::text("Source", 130.0).titled(label::apps_source) }, Col::text("Location", 300.0).titled(label::apps_location)];
         let key = |i: usize| format!("{}|{}", apps[i].key, apps[i].scope);
         let cell = |i: usize, col: usize| -> Cell {
             let a = &apps[i];
@@ -89,12 +83,12 @@ impl App {
                 2 => Cell::new(&a.version).mono(),
                 3 => Cell::new(&a.install_date).mono(),
                 4 => Cell::new(size_text(a.size)),
-                5 => Cell::new(a.scope).dim(&pal),
+                5 => Cell::new(scope_text(lang, a.scope)).csv(a.scope).dim(&pal),
                 _ => Cell::new(&a.location).mono().color(pal.text_faint),
             }
         };
         let icons = &mut self.icons;
-        if let Some(i) = table::show(ui, table_rect, "apps-table", &pal, fd.lang, &cols, &order, &mut self.pro.apps_table, &key, &cell, icons) {
+        if let Some(i) = table::show(ui, table_rect, "apps-table", &pal, lang, &cols, &order, &mut self.pro.apps_table, &key, &cell, icons) {
             let loc = PathBuf::from(&apps[i].location);
             if loc.exists() {
                 kit::reveal_or_report(ui.ctx(), &loc);
@@ -138,18 +132,18 @@ fn size_figures(apps: &[InstalledApp]) -> (Option<u64>, Option<(&InstalledApp, u
 
 /// What the empty table says: the error of a failed read, "none found" for a read that finished
 /// with nothing, and "Reading ..." only while no result exists yet.
-fn apps_empty_text(read: Option<Result<(), &String>>, windows: bool) -> &str {
+fn apps_empty_text(lang: Lang, read: Option<Result<(), &String>>, windows: bool) -> String {
     match read {
-        Some(Err(e)) => e.as_str(),
-        Some(Ok(())) => "No installed apps were found",
-        None if windows => "Reading the Uninstall registry keys\u{2026}",
-        None => "Reading installed packages\u{2026}",
+        Some(Err(e)) => tr!(lang, read_failed, error = e.as_str()),
+        Some(Ok(())) => tr!(lang, apps_none).into(),
+        None if windows => tr!(lang, apps_reading_registry).into(),
+        None => tr!(lang, apps_reading_packages).into(),
     }
 }
 
 /// "1890 dpkg, 12 Flatpak, 3 Snap": entries per source, the largest three.
-fn source_counts(apps: &[InstalledApp]) -> String {
-    let mut counts: Vec<(&str, usize)> = Vec::new();
+fn source_counts(lang: Lang, apps: &[InstalledApp]) -> String {
+    let mut counts: Vec<(&'static str, usize)> = Vec::new();
     for a in apps {
         match counts.iter_mut().find(|c| c.0 == a.scope) {
             Some(c) => c.1 += 1,
@@ -157,12 +151,42 @@ fn source_counts(apps: &[InstalledApp]) -> String {
         }
     }
     counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-    counts.iter().take(3).map(|(s, n)| format!("{n} {s}")).collect::<Vec<_>>().join(", ")
+    counts.iter().take(3).map(|(s, n)| format!("{n} {}", scope_text(lang, s))).collect::<Vec<_>>().join(", ")
 }
 
-/// "1 entry", "N entries" (#322): the count in the page subtitle.
-fn entries_text(n: usize) -> String {
-    widgets::counted(n as u64, "entry", "entries")
+/// The page subtitle: where the list comes from and, once it is read, how many entries it has (#322).
+fn subtitle(lang: Lang, apps: Option<&[InstalledApp]>, windows: bool) -> String {
+    let source = match apps {
+        _ if windows => tr!(lang, apps_from_registry).to_string(),
+        Some(a) if !a.is_empty() => tr!(lang, apps_from, sources = listed(lang, &crate::pro::apps::sources(a))),
+        _ => tr!(lang, apps_from_databases).to_string(),
+    };
+    match apps {
+        Some(a) => format!("{source} \u{b7} {}", tr!(lang, entries_count, n = a.len() as u64)),
+        None => source,
+    }
+}
+
+/// "dpkg, Flatpak and Snap".
+fn listed(lang: Lang, names: &[&'static str]) -> String {
+    let names: Vec<&str> = names.iter().map(|n| scope_text(lang, n)).collect();
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => tr!(lang, list_and, names = rest.join(", "), last = *last),
+    }
+}
+
+/// Where an entry comes from, [`InstalledApp::scope`]: the names of the package managers stay.
+fn scope_text(lang: Lang, scope: &'static str) -> &'static str {
+    match scope {
+        "Machine (64-bit)" => tr!(lang, scope_machine_64),
+        "Machine (32-bit)" => tr!(lang, scope_machine_32),
+        "User" => tr!(lang, scope_user),
+        "Desktop entry" => tr!(lang, scope_desktop_entry),
+        "Application" => tr!(lang, scope_application),
+        _ => scope,
+    }
 }
 
 #[cfg(test)]
@@ -171,16 +195,33 @@ mod tests {
 
     #[test]
     fn subtitle_entries_words() {
-        assert_eq!([0, 1, 2].map(entries_text), ["0 entries", "1 entry", "2 entries"]);
+        let app = |scope| InstalledApp { scope, ..Default::default() };
+        assert_eq!([0usize, 1, 2].map(|n| subtitle(Lang::En, Some(&vec![app("User"); n]), true)), ["0 entries", "1 entry", "2 entries"].map(|e| format!("from the Uninstall registry keys \u{b7} {e}")));
+        assert_eq!(subtitle(Lang::En, None, true), "from the Uninstall registry keys");
+        assert_eq!([None, Some(&[][..])].map(|a| subtitle(Lang::En, a, false)), ["from the package databases", "from the package databases \u{b7} 0 entries"]);
+        let linux = [app("Snap"), app("dpkg"), app("dpkg"), app("dpkg"), app("Flatpak (user)"), app("Flatpak")];
+        assert_eq!(subtitle(Lang::En, Some(&linux), false), "from dpkg, Flatpak and Snap \u{b7} 6 entries");
+        assert_eq!(subtitle(Lang::De, Some(&linux), false), "aus dpkg, Flatpak und Snap \u{b7} 6 Eintr\u{e4}ge");
+        assert_eq!(subtitle(Lang::En, Some(&linux[..1]), false), "from Snap \u{b7} 1 entry");
+    }
+
+    /// In English a scope is called what the reader calls it; the CSV has that word in every language.
+    #[test]
+    fn scopes() {
+        for scope in ["Machine (64-bit)", "Machine (32-bit)", "User", "Desktop entry", "Application"] {
+            assert_eq!(scope_text(Lang::En, scope), scope);
+            assert_ne!(scope_text(Lang::De, scope), scope);
+        }
+        assert_eq!(["dpkg", "Flatpak (user)"].map(|s| scope_text(Lang::De, s)), ["dpkg", "Flatpak (user)"]);
     }
 
     #[test]
     fn empty_table_text() {
         let err = "boom".to_string();
-        assert_eq!(apps_empty_text(None, false), "Reading installed packages\u{2026}");
-        assert_eq!(apps_empty_text(None, true), "Reading the Uninstall registry keys\u{2026}");
-        assert_eq!(apps_empty_text(Some(Err(&err)), false), "boom");
-        assert_eq!(apps_empty_text(Some(Ok(())), false), "No installed apps were found");
+        assert_eq!(apps_empty_text(Lang::En, None, false), "Reading installed packages\u{2026}");
+        assert_eq!(apps_empty_text(Lang::En, None, true), "Reading the Uninstall registry keys\u{2026}");
+        assert_eq!(apps_empty_text(Lang::En, Some(Err(&err)), false), "boom");
+        assert_eq!(apps_empty_text(Lang::En, Some(Ok(())), false), "No installed apps were found");
     }
 
     /// The Size column: an app without a size is "—" and sorts after every app with one (a size
@@ -221,7 +262,7 @@ mod tests {
     #[test]
     fn counts_per_source() {
         let app = |scope| InstalledApp { scope, ..Default::default() };
-        assert_eq!(source_counts(&[]), "");
-        assert_eq!(source_counts(&[app("Snap"), app("dpkg"), app("dpkg"), app("Flatpak"), app("Flatpak (user)")]), "2 dpkg, 1 Flatpak, 1 Flatpak (user)");
+        assert_eq!(source_counts(Lang::En, &[]), "");
+        assert_eq!(source_counts(Lang::En, &[app("Snap"), app("dpkg"), app("dpkg"), app("Flatpak"), app("Flatpak (user)")]), "2 dpkg, 1 Flatpak, 1 Flatpak (user)");
     }
 }
