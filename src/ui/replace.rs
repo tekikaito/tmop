@@ -2,6 +2,7 @@
 //! registration that points at a deleted copy, the confirmation dialog, and Task Manager
 //! launches handed over by later copies. The registry work is in [`crate::taskmgr`].
 
+use crate::tr;
 use crate::i18n::Piece;
 use super::kit::{self, DialogButton};
 use super::settings_page::{note, toggle_row_hint};
@@ -119,7 +120,7 @@ impl App {
             return false;
         }
         let busy = self.replace.job.is_loading();
-        let clicked = ui.add_enabled_ui(!busy, |ui| super::kit::menu_item(ui, "Open Windows Task Manager", None, false)).inner;
+        let clicked = ui.add_enabled_ui(!busy, |ui| super::kit::menu_item(ui, tr!(self.lang(), menu_windows_task_manager), None, false)).inner;
         if clicked {
             // Off the UI thread: Task Manager may need an elevated start, which waits for UAC.
             self.replace.job.start(|| taskmgr::open_real().map(|()| String::new()));

@@ -1484,7 +1484,7 @@ impl App {
                                 if resp.clicked() {
                                     sort_click = Some(c.base());
                                 }
-                                reorder.cell(ui, &pal, &resp, places[k], r);
+                                reorder.cell(ui, &pal, fd.lang, &resp, places[k], r);
                             });
                         }
                         header.col(|ui| {

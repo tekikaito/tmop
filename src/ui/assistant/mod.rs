@@ -11,6 +11,8 @@ pub use panel::{button, button_width, draw as panel, offered, Act};
 pub use state::AssistantUi;
 pub use words::{badge, Badge};
 
+use crate::tr;
+use crate::i18n::{Lang, NOT_YET};
 use state::MAX_LIST;
 
 use super::elide::elide_start;
@@ -139,7 +141,7 @@ fn address_rows(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant, u: &mut Ass
     for line in words::address_lines(&u.address, a.mode) {
         say(ui, pal, &line);
     }
-    if let Some(badge) = badge(a) {
+    if let Some(badge) = badge(NOT_YET, a) {
         warning(ui, pal, &format!("{}.", badge.text()));
     }
     changed
@@ -290,7 +292,7 @@ pub fn header_badge(p: &egui::Painter, right: f32, cy: f32, room: f32, badge: &B
     let font = theme::semibold(12.0);
     let wide = |s: &str| widgets::text_width(p, s, font.clone());
     let (around, room) = (AROUND, room.clamp(*BADGE_WIDTH.start(), *BADGE_WIDTH.end()));
-    let head = format!("{}{}", words::BADGE, elide_start(&badge.host, room - around - wide(words::BADGE), &wide));
+    let head = format!("{} {}", badge.lead, elide_start(&badge.host, room - around - wide(badge.lead) - wide(" "), &wide));
     let rect = Rect::from_min_max(pos2((right - wide(&head) - around).max(right - room), cy - 20.0), pos2(right, cy + 20.0));
     p.rect_filled(rect, 6.0, wash(pal));
     p.rect_stroke(rect, 6.0, Stroke::new(1.0_f32, warn), egui::StrokeKind::Inside);
@@ -303,7 +305,7 @@ pub fn header_badge(p: &egui::Painter, right: f32, cy: f32, room: f32, badge: &B
 
 /// How wide the whole text of the badge is, at most the largest width.
 fn badge_want(p: &egui::Painter, badge: &Badge) -> f32 {
-    let text = widgets::text_width(p, &format!("{}{}", words::BADGE, badge.host), theme::semibold(12.0));
+    let text = widgets::text_width(p, &format!("{} {}", badge.lead, badge.host), theme::semibold(12.0));
     (text + AROUND).min(*BADGE_WIDTH.end())
 }
 
@@ -322,7 +324,7 @@ pub fn badge_room(left: f32, right: f32, gap: f32, search: f32) -> f32 {
 }
 
 /// The badge with its hover and its click.
-pub fn badge_response(ui: &egui::Ui, rect: Rect, badge: &Badge) -> Response {
-    let tip = format!("{}. This stays while the assistant uses this address. Click to change it.", badge.text());
+pub fn badge_response(ui: &egui::Ui, lang: Lang, rect: Rect, badge: &Badge) -> Response {
+    let tip = format!("{}. {}", badge.text(), tr!(lang, badge_hint));
     ui.interact(rect, ui.scope_id().with("hdr-assistant"), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }

@@ -411,3 +411,131 @@ clean_old_downloads_windows_detail #10ae = Kommt in den Papierkorb. Braucht eine
 clean_old_downloads_detail #08eb = Kommt in den Papierkorb. Braucht einen Scan, der den Ordner „Downloads“ umfasst
 clean_dev_artifacts_windows_detail #7919 = node_modules, Rust target, Caches von Gradle, npm, pip und Yarn. Kommt in den Papierkorb. Braucht einen Scan
 clean_dev_artifacts_detail #ac14 = node_modules, Rust target, __pycache__, Caches von Gradle, npm, pip und Yarn. Kommt in den Papierkorb. Braucht einen Scan
+
+# ---- Header
+
+header_gpu_held #e30d = Die GPU ist im Leerlauf und wird nur ab und zu gelesen: Das ist der letzte Messwert.
+header_disk #6b6a = DISK
+header_search #3e8f = Prozesse suchen: Name, PID, Benutzer, Beschreibung
+header_on_top_on #81b3 = Immer im Vordergrund: Ein
+header_on_top #5ccb = Immer im Vordergrund
+header_theme_light #817e = Zum hellen Design wechseln
+header_theme_dark #c9c7 = Zum dunklen Design wechseln
+header_theme_built_in_light #e15a = Zum integrierten hellen Design wechseln (die eigene Farbpalette bleibt in den Einstellungen verfügbar)
+header_theme_built_in_dark #fcb2 = Zum integrierten dunklen Design wechseln (die eigene Farbpalette bleibt in den Einstellungen verfügbar)
+header_more #2b31 = Mehr
+menu_refresh #fabc = Jetzt aktualisieren
+menu_file_in_use #4ebf = Dateinutzung ermitteln…
+menu_windows_task_manager #d52a = Task-Manager von Windows öffnen
+menu_popout_on #5bef = Popout: Ein
+menu_popout_off #1fda = Popout: Aus
+menu_about #bd1d = Systemmonitor mit Skins für {system}.
+about_privacy #866c = Keine Telemetrie, keine Lizenzierung. TMOP sendet nur dann Daten an ein Modell, wenn der Assistent eingeschaltet ist und „Senden“ (oder „Testen“) gedrückt wird.
+exit #ca09 = Beenden
+badge_leaves #2178 = Daten verlassen diesen PC:
+place_this_pc #ee17 = auf diesem PC
+place_your_network #75c3 = im eigenen Netzwerk
+place_internet #66ad = im Internet
+badge_hint #e14e = Der Hinweis bleibt, solange der Assistent diese Adresse verwendet. Zum Ändern klicken.
+
+# ---- Status bar
+
+low_power #42d7 = Energiesparmodus
+low_power_on #faac = Der Energiesparmodus ist eingeschaltet (Einstellungen > Allgemein).
+low_power_on_battery #9fc3 = Der Energiesparmodus ist eingeschaltet, weil dieser Computer im Akkubetrieb läuft (Einstellungen > Allgemein).
+low_power_recording #0708 = Diagramme: ohne Gleiten, Leuchten und Füllung; Messung während der Aufzeichnung im eingestellten Takt; selteneres Neuzeichnen, solange das Fenster im Hintergrund ist. Die Messwerte bleiben genau.
+low_power_paused #3e0f = Diagramme: ohne Gleiten, Leuchten und Füllung; Messung angehalten; selteneres Neuzeichnen, solange das Fenster im Hintergrund ist. Die Messwerte bleiben genau.
+low_power_every #af25 = Diagramme: ohne Gleiten, Leuchten und Füllung; Messung alle {seconds} s; selteneres Neuzeichnen, solange das Fenster im Hintergrund ist. Die Messwerte bleiben genau.
+low_power_every_instead #6788 = Diagramme: ohne Gleiten, Leuchten und Füllung; Messung alle {seconds} s statt alle {set} s; selteneres Neuzeichnen, solange das Fenster im Hintergrund ist. Die Messwerte bleiben genau.
+status_healthy #b1a2 = Datenquellen OK
+processes_unknown #9e1c = — Prozesse
+status_generation #f738 = Messung {number}
+status_uptime #ee29 = Betriebszeit {time}
+recording_failed #0233 = Aufzeichnung fehlgeschlagen: {error}
+recording_saved #db65 = Aufzeichnung gespeichert: {path}
+recording_runs #4bb5 = Aufzeichnung läuft
+recording_start #301b = Aufzeichnung im Ordner für Aufzeichnungen starten
+recording_stop #17b6 = Aufzeichnung beenden
+
+# ---- Context menu of a table header
+
+table_move_left #4af2 = Nach links
+table_move_right #f619 = Nach rechts
+table_reset_order #8015 = Spaltenreihenfolge zurücksetzen
+table_copy_csv #7072 = Tabelle als CSV kopieren
+table_save_csv #dea6 = Tabelle als CSV speichern…
+
+# ---- Popout
+
+popout_held #4ee9 = letzter Wert
+popout_gpu_held #2db0 = GPU {number}: letzter Wert
+popout_gpu_unified #2022 = {size} GB gemeinsam
+popout_disk_rates #a295 = L {read}  S {write}
+popout_top #acde = TOP {rows} PROZESSE
+popout_name_opacity #07dd = Popout · {percent}
+popout_health_unknown #9acf = Zustand *—*
+popout_health_good #d6cf = Zustand *gut*
+popout_health_elevated #29f3 = Zustand *erhöht*
+popout_health_critical #9871 = Zustand *kritisch*
+popout_busiest #ad27 = {app} am aktivsten
+popout_skins #78c4 = Skin
+popout_close #6d8b = Popout schließen
+
+# ---- Messages of the status bar
+
+skins_failed.one #afca = {n} Skin konnte nicht geladen werden
+skins_failed.other #afca = {n} Skins konnten nicht geladen werden
+palettes_failed.one #19a2 = {n} Farbpalette konnte nicht geladen werden
+palettes_failed.other #19a2 = {n} Farbpaletten konnten nicht geladen werden
+settings_not_saved #d3c9 = Die Einstellungen konnten nicht gespeichert werden: {error}
+
+# ---- Window buttons, and the icon in the notification area
+
+window_minimize #a986 = Minimieren
+window_restore #0bd3 = Verkleinern
+window_maximize #f84a = Maximieren
+close #b8f8 = Schließen
+tray_open #fedf = TMOP öffnen
+
+# ---- Settings, Notification area
+
+tray_other_copy_icon #8fc6 = In dieser Windows-Sitzung läuft bereits ein anderes TMOP, möglicherweise eine ältere Version. Das Symbol im Infobereich und die Tastenkombination werden in diesem Fenster nicht eingerichtet. Um diese Einstellungen hier zu verwenden, das andere TMOP schließen und dieses erneut starten.
+tray_other_copy #e193 = In dieser Windows-Sitzung läuft bereits ein anderes TMOP, möglicherweise eine ältere Version. Um diese Einstellungen hier zu verwenden, es schließen und dieses TMOP erneut starten.
+tray_icon_failed #f70b = Das Symbol konnte dem Infobereich nicht hinzugefügt werden: {error}
+tray_icon_hint #8ac9 = Windows kann das Symbol bei den ausgeblendeten Symbolen (^) neben der Uhr ablegen. Damit es sichtbar bleibt, auf die Taskleiste ziehen.
+tray_keep_running #ab56 = TMOP im Infobereich weiter ausführen
+tray_keep_running_hint #4907 = Beim Schließen oder Minimieren wird das Fenster im Infobereich neben der Uhr ausgeblendet und TMOP nicht beendet. Ein Klick auf das Symbol zeigt das Fenster wieder an, ein Rechtsklick bietet „Beenden“.
+tray_shortcut #7a7a = Tastenkombination zum Öffnen von TMOP
+tray_shortcut_hint #5820 = Holt TMOP aus jedem Programm in den Vordergrund. Auf das Feld klicken, dann Strg, Alt oder die Windows-Taste halten und eine Taste drücken.
+tray_shortcut_press #0c39 = Tasten drücken…
+tray_shortcut_choose #eedd = Tastenkombination wählen
+shortcut_not_usable #7113 = {shortcut} lässt sich nicht als Tastenkombination verwenden.
+shortcut_taken #963c = {shortcut} ist belegt: Ein anderes Programm oder Windows selbst verwendet diese Kombination. Eine andere wählen.
+shortcut_failed #3753 = Die Tastenkombination konnte nicht registriert werden: {error}
+shortcut_needs_modifier #fc9d = {key} allein ist keine Tastenkombination: Dazu Strg, Alt oder die Windows-Taste halten.
+shortcut_unsupported #18a8 = {key} lässt sich nicht verwenden. Möglich sind Buchstaben, Ziffern, Funktionstasten und Tasten wie Pos1 oder Bild auf.
+autostart #f1f8 = Mit Windows starten
+autostart_hint #dd40 = Startet TMOP bei der Anmeldung bei Windows ausgeblendet im Infobereich, nur für den eigenen Benutzer.
+autostart_this_copy #ba27 = Stattdessen diese Kopie starten
+autostart_switched_off #386b = Der Eintrag ist unter Autostart deaktiviert (Windows-Einstellungen → Apps → Autostart), daher startet Windows TMOP nicht.
+autostart_other_copy #2869 = Windows startet eine andere Kopie von TMOP: {path}
+autostart_gone #947d = Windows soll {path} starten, diese Datei gibt es nicht mehr. Wurde TMOP verschoben?
+autostart_not_kept #0edb = Windows oder die Sicherheitssoftware hat den Autostart-Eintrag nicht übernommen.
+autostart_not_removed #2181 = Der Autostart-Eintrag konnte nicht entfernt werden.
+autostart_failed #0a02 = „Mit Windows starten“ wurde nicht geändert: {error}
+autostart_on #294d = TMOP startet mit Windows, ausgeblendet im Infobereich
+autostart_off #3686 = TMOP startet nicht mehr mit Windows
+
+# ---- Labels of the popout's tiles, as short as the skins need them
+
+tile_disk #6b6a = DISK
+tile_network #6c2e = NETZ
+tile_memory #0098 = RAM
+tile_temperature #481e = TEMP
+tile_power #7963 = ENERGIE
+
+# ---- Names of keys
+
+key_ctrl #ba47 = Strg
+key_shift #bc2b = Umschalt
+key_delete #a084 = Entf

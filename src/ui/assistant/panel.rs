@@ -234,7 +234,7 @@ fn contents(ui: &mut egui::Ui, pal: &Palette, p: &Panel, may: Result<(), String>
 
 /// Where it goes.
 fn place(ui: &mut egui::Ui, pal: &Palette, settings: &Assistant) {
-    if let Some(badge) = words::badge(settings) {
+    if let Some(badge) = words::badge(crate::i18n::NOT_YET, settings) {
         warning(ui, pal, &format!("{}.", badge.text()));
     }
     if let Some(line) = say_what::here(settings) {

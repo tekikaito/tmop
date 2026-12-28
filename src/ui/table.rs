@@ -1,6 +1,7 @@
 //! Sortable, virtualised data table in the style of the Processes page, shared by the
 //! inventory and advanced pages.
 
+use crate::tr;
 use crate::i18n::{Label, Lang};
 use super::theme::{self, with_alpha, Palette};
 use super::widgets;
@@ -488,7 +489,7 @@ impl HeaderReorder {
     /// Registers the header cell `rect` of the column at `place` with its response `resp`
     /// (sensing [`HeaderReorder::sense`]) and adds the column's context menu. Several cells may
     /// share a place (a trend column travels with its data column).
-    pub fn cell(&mut self, ui: &egui::Ui, pal: &Palette, resp: &egui::Response, place: usize, rect: Rect) {
+    pub fn cell(&mut self, ui: &egui::Ui, pal: &Palette, lang: Lang, resp: &egui::Response, place: usize, rect: Rect) {
         let Some(slot) = self.headers.get_mut(place) else { return };
         *slot = Some(slot.map_or(rect, |r| r.union(rect)));
         let last = self.headers.len() - 1;
@@ -502,17 +503,17 @@ impl HeaderReorder {
         if left || right || changed || csv {
             let (pick, csv_pick) = (&mut self.pick, &mut self.csv_pick);
             super::kit::context_menu(resp, |ui| {
-                if left && super::kit::menu_item(ui, "Move left", None, false) {
+                if left && super::kit::menu_item(ui, tr!(lang, table_move_left), None, false) {
                     *pick = Some(Reorder::Move { from: place, to: place - 1 });
                 }
-                if right && super::kit::menu_item(ui, "Move right", None, false) {
+                if right && super::kit::menu_item(ui, tr!(lang, table_move_right), None, false) {
                     *pick = Some(Reorder::Move { from: place, to: place + 1 });
                 }
                 if changed {
                     if left || right {
                         ui.separator();
                     }
-                    if super::kit::menu_item(ui, "Reset column order", None, false) {
+                    if super::kit::menu_item(ui, tr!(lang, table_reset_order), None, false) {
                         *pick = Some(Reorder::Reset);
                     }
                 }
@@ -520,10 +521,10 @@ impl HeaderReorder {
                     if left || right || changed {
                         ui.separator();
                     }
-                    if super::kit::menu_item(ui, "Copy table as CSV", None, false) {
+                    if super::kit::menu_item(ui, tr!(lang, table_copy_csv), None, false) {
                         *csv_pick = Some(super::csv::Export::Copy);
                     }
-                    if super::kit::menu_item(ui, "Save table as CSV\u{2026}", None, false) {
+                    if super::kit::menu_item(ui, tr!(lang, table_save_csv), None, false) {
                         *csv_pick = Some(super::csv::Export::Save);
                     }
                 }
@@ -704,7 +705,7 @@ pub fn show_with_menu(
                             if resp.clicked() {
                                 sort_click = Some(i);
                             }
-                            reorder_ui.cell(ui, pal, &resp, place, r);
+                            reorder_ui.cell(ui, pal, lang, &resp, place, r);
                         });
                     }
                 })

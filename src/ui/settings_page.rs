@@ -945,7 +945,7 @@ impl App {
         let (lang, system_lang) = (fd.lang, self.system_lang);
         let caps = self.caps;
         let software_gl = self.software_gl;
-        let subtitle = tr!(lang, settings_subtitle, path = settings::default_path().display().to_string(), shortcut = Page::Settings.shortcut());
+        let subtitle = tr!(lang, settings_subtitle, path = settings::default_path().display().to_string(), shortcut = widgets::keys(lang, Page::Settings.shortcut()));
         let body = self.page_title(ui, &pal, Page::Settings.title(lang), &subtitle);
         let area = Rect::from_min_max(pos2(body.left() + 12.0, body.top() + 4.0), pos2(body.right(), body.bottom()));
         let nav = Rect::from_min_size(area.min, vec2(NAV_W, area.height()));
@@ -1208,7 +1208,7 @@ impl App {
                             }
                             ui.horizontal(|ui| {
                                 ui.add_space(56.0);
-                                ui.add(egui::Label::new(egui::RichText::new(super::chrome::ABOUT_PRIVACY_LINE).font(theme::ui(12.0)).color(pal.text_faint)).wrap());
+                                ui.add(egui::Label::new(egui::RichText::new(tr!(lang, about_privacy)).font(theme::ui(12.0)).color(pal.text_faint)).wrap());
                             });
                             ui.add_space(6.0);
                             about_links(ui, &pal);

@@ -619,7 +619,7 @@ fn the_app_calls_the_page() {
     }
     assert!(!app.contains("self.settings.save("), "it would go past rule 202");
     let header = include_str!("../chrome.rs");
-    for line in ["let badge = super::assistant::badge(&self.settings.assistant);", "            if let Some(badge) = badge {\n                let room = ", "super::assistant::header_badge(", "super::assistant::readouts_can_stay(&p, badge.as_ref(), left + 8.0, right, readouts_width(&p, &readouts), 20.0, SEARCH_MIN_W)", "super::assistant::badge_response("] {
+    for line in ["let badge = super::assistant::badge(lang, &self.settings.assistant);", "            if let Some(badge) = badge {\n                let room = ", "super::assistant::header_badge(", "super::assistant::readouts_can_stay(&p, badge.as_ref(), left + 8.0, right, readouts_width(&p, &readouts), 20.0, SEARCH_MIN_W)", "super::assistant::badge_response("] {
         assert_eq!(header.matches(line).count(), 1, "{line}");
     }
     assert!(include_str!("../settings_page.rs").contains("super::assistant::rows(ui, &pal, a, u, crate::update::now_secs(), &mut changed);"));
@@ -1068,7 +1068,7 @@ fn the_notice_fits_the_header_and_can_be_read() {
             for (left, right) in [(148.0, 588.0), (148.0, 730.0)] {
                 let room = badge_room(left, right, 20.0, 140.0);
                 let mut rect = Rect::NOTHING;
-                let badge = Badge { host: host.into(), place: "on the internet" };
+                let badge = Badge { host: host.into(), place: "on the internet", lead: "Data leaves this PC:" };
                 let mut out = w.ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 72.0))), ..Default::default() }, |root| rect = header_badge(root.painter(), right, 36.0, room, &badge, &pal));
                 out.textures_delta.clear();
                 let mut texts = Vec::new();
@@ -1079,7 +1079,7 @@ fn the_notice_fits_the_header_and_can_be_read() {
                 for (t, r) in &texts {
                     assert!(rect.contains_rect(*r), "{t}: {r:?} in {rect:?}");
                 }
-                let shown = texts[0].0.strip_prefix(words::BADGE).expect("it begins as it should");
+                let shown = texts[0].0.strip_prefix("Data leaves this PC: ").expect("it begins as it should");
                 let end = shown.strip_prefix('\u{2026}').unwrap_or(shown);
                 assert!(end.chars().count() >= host.chars().count().min(14) && host.ends_with(end), "{shown}");
                 assert_eq!(texts[1].0, "on the internet");
@@ -1101,7 +1101,7 @@ fn the_host_comes_before_the_readouts() {
     for width in (900..=1500).step_by(10) {
         for buttons in [170.0, 312.0] {
             for host in ["192.168.178.100", "api.example.com", "nas.local"] {
-                let (left, badge) = (148.0, Badge { host: host.into(), place: "in your network" });
+                let (left, badge) = (148.0, Badge { host: host.into(), place: "in your network", lead: "Data leaves this PC:" });
                 let mut out = w.ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width as f32, 72.0))), ..Default::default() }, |root| {
                     let p = root.painter();
                     let (mut right, taken) = (width as f32 - buttons, readouts_width(p, &readouts));
@@ -1119,7 +1119,7 @@ fn the_host_comes_before_the_readouts() {
                 out.textures_delta.clear();
                 let mut texts = Vec::new();
                 out.shapes.iter().for_each(|c| collect(&c.shape, &mut texts));
-                assert_eq!(texts[0].0, format!("{}{host}", words::BADGE), "{width} {buttons}");
+                assert_eq!(texts[0].0, format!("Data leaves this PC: {host}"), "{width} {buttons}");
             }
         }
     }

@@ -32,7 +32,7 @@ fn the_notice_is_there_when_data_can_leave_and_only_then() {
         (Mode::Remote, "https://api.example.com/v1?a", None),
         (Mode::Remote, "", None),
     ] {
-        assert_eq!(badge(&set(mode, address)).map(|b| b.text()).as_deref(), want, "{mode:?} {address}");
+        assert_eq!(badge(crate::i18n::Lang::En, &set(mode, address)).map(|b| b.text()).as_deref(), want, "{mode:?} {address}");
     }
 }
 

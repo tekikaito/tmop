@@ -82,26 +82,6 @@ pub fn heartbeat(on: bool, focused: bool) -> Duration {
     }
 }
 
-/// The status-bar marker's tooltip.
-pub fn tooltip(why: Why, configured: Option<Duration>, recording: bool) -> String {
-    let rate = match interval(configured, true, recording) {
-        _ if recording => "sampling at the set rate while recording".to_string(),
-        None => "sampling paused".to_string(),
-        Some(d) if Some(d) == configured => format!("sampling every {}", secs(d)),
-        Some(d) => format!("sampling every {} instead of {}", secs(d), configured.map(secs).unwrap_or_default()),
-    };
-    let reason = match why {
-        Why::Setting => "Low-power mode is on (Settings > General).",
-        Why::Battery => "Low-power mode is on because this computer runs on its battery (Settings > General).",
-    };
-    format!("{reason}\nGraphs: no glide, glow or fill; {rate}; fewer redraws while the window is in the background. Readings stay exact.")
-}
-
-fn secs(d: Duration) -> String {
-    let text = format!("{:.2}", d.as_secs_f32());
-    format!("{} s", text.trim_end_matches('0').trim_end_matches('.'))
-}
-
 /// Reads the power source on a thread of its own: once at the start (to know whether there is a
 /// battery at all), then every [`BATTERY_EVERY`] while [`BatteryWatch::set_wanted`] asks for it,
 /// and at once when it starts asking. Only a first look that finds no battery ends the thread; a
@@ -334,16 +314,6 @@ mod tests {
         assert!(!fills(true));
         assert_eq!(heartbeat(true, false), UNFOCUSED_HEARTBEAT);
         assert_eq!(heartbeat(true, true), HEARTBEAT, "a focused window keeps the normal rate");
-    }
-
-    #[test]
-    fn the_tooltip_says_why_and_what() {
-        let t = tooltip(Why::Battery, HALF, false);
-        assert!(t.contains("battery") && t.contains("every 1 s instead of 0.5 s") && t.contains("no glide"), "{t}");
-        let t = tooltip(Why::Setting, Some(Duration::from_secs(2)), false);
-        assert!(!t.contains("battery") && t.contains("every 2 s") && !t.contains("instead"), "{t}");
-        assert!(tooltip(Why::Setting, HALF, true).contains("set rate while recording"));
-        assert!(tooltip(Why::Setting, None, false).contains("paused"));
     }
 
     /// The watch's decisions, without a thread or a clock: the end wins, a switch to on reads at

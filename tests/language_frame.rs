@@ -9,6 +9,7 @@
 use eframe::egui::{self, epaint::ClippedShape, pos2, Event, Rect, Shape};
 use std::collections::BTreeSet;
 use std::time::Duration;
+use tmop::assistant::config::{Mode, SavedAddress};
 use tmop::i18n::Lang;
 use tmop::metrics::{DiskDrive, GpuAdapter, History, Snapshot};
 use tmop::pro::bench::{BenchResult, Test};
@@ -316,7 +317,7 @@ fn collisions(drawn: &[Drawn], size: (f32, f32)) -> BTreeSet<String> {
 /// Whether a text is the same in both languages by right: a figure, a name, or a word German has too.
 fn same_in_both(text: &str) -> bool {
     const SAME: &[&str] = &[
-        "CPU", "GPU", "GPU 0", "GPU 1", "DISK 0", "DISK 1", "APP", "Cache", "Normal", "Windows", "System", "Docker", "Recorder", "Apps", "Kexts", "Popout", "POPOUT", "Flight Recorder", "Benchmarks", "Task Manager", "Inter", "Desktop",
+        "CPU", "GPU", "RAM", "GPU 0", "GPU 1", "DISK 0", "DISK 1", "APP", "Cache", "Normal", "Windows", "System", "Docker", "Recorder", "Apps", "Kexts", "Popout", "POPOUT", "Flight Recorder", "Benchmarks", "Task Manager", "Inter", "Desktop",
     ];
     // Figures: no word of more than three letters that is not a unit.
     let figure = text.split(|c: char| !c.is_alphabetic()).all(|w| matches!(w, "" | "B" | "KB" | "MB" | "GB" | "GHz" | "MHz" | "s" | "min" | "C" | "F" | "CPU" | "GPU" | "VRAM"));
@@ -445,12 +446,121 @@ fn the_first_table(run: &mut Run) {
     }
     let menu = run.settled(size);
     run.copied.clear();
-    run.click(size, find(&menu, "Copy table as CSV").ink.center());
+    run.click(size, find(&menu, "Tabelle als CSV kopieren").ink.center());
     run.settled(size);
     let csv = run.copied.pop().expect("the table was copied");
     assert_eq!(csv.lines().next(), Some("Finished,Result,Test,Details"), "{csv}");
     run.app.settings.window.table_column_order.clear();
     run.app.page = Page::Settings;
+}
+
+/// Rules 228 and 232 on the header and the status bar, in each width: with low-power mode and the notice of the assistant.
+fn the_bars(run: &mut Run) {
+    run.app.page = Page::Settings;
+    run.app.settings.general.low_power = true;
+    let mut wrong = Vec::new();
+    let mut all = BTreeSet::new();
+    for remote in [false, true] {
+        let a = &mut run.app.settings.assistant;
+        (a.mode, a.base_url) = if remote { (Mode::Remote, SavedAddress::from_text("https://models.example.com/v1")) } else { (Mode::Off, SavedAddress::None) };
+        for (width, _) in SETTINGS_SIZES {
+            let size = (width, 700.0);
+            let mut frame = |run: &mut Run, language: &str| -> Vec<Drawn> {
+                run.app.settings.appearance.language = language.into();
+                let mut drawn = run.settled(size);
+                drawn.retain(|d| bar(d, size) && d.ink.right() >= 84.0);
+                wrong.extend(collisions(&drawn, size).into_iter().map(|t| format!("{language}, {width}, {remote}: {t}")));
+                wrong.extend(under_an_icon(&drawn, &run.icons).into_iter().map(|t| format!("{language}, {width}, {remote}: {t}")));
+                drawn
+            };
+            let (en, de) = (frame(run, "en"), frame(run, "de"));
+            wrong.extend(left_english(&de, &en).into_iter().filter(|t| !NAMES.contains(&t.as_str())).map(|t| format!("{width}, {remote}: still English: {t:?}")));
+            all.extend(de.into_iter().map(|d| d.text));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    for want in ["Energiesparmodus", "Datenquellen OK", "Strg K", "im Internet", "Daten verlassen diesen PC: models.example.com"] {
+        assert!(all.contains(want), "{want:?} was never drawn: {all:#?}");
+    }
+    // Tooltips and menus, and the menu behind the dots.
+    run.app.settings.appearance.language = "system".into();
+    run.app.system_lang = Lang::Marked;
+    let size = (1366.0, 700.0);
+    let mut seen = Vec::new();
+    for strip in [Rect::from_min_max(pos2(0.0, 0.0), pos2(size.0, 64.0)), Rect::from_min_max(pos2(0.0, size.1 - 30.0), pos2(size.0, size.1)), Rect::from_min_max(pos2(0.0, 64.0), pos2(84.0, size.1 - 30.0))] {
+        let page: BTreeSet<String> = run.settled(size).into_iter().filter(|d| !bar(d, size)).map(|d| d.text).collect();
+        let (texts, spoke) = run.everywhere(|run, events| run.window(size, events), strip);
+        assert!(spoke >= 3, "only {spoke} places of {strip:?} had a tooltip or a menu");
+        seen.extend(texts.into_iter().filter(|d| !page.contains(&d.text)));
+    }
+    let dots = pos2(size.0 - 28.0 - 20.0 - if run.app.own_title_bar { 137.0 } else { 0.0 }, 36.0);
+    let before: BTreeSet<String> = run.settled(size).into_iter().filter(|d| !bar(d, size)).map(|d| d.text).collect();
+    run.click(size, dots);
+    let menu: Vec<Drawn> = run.settled(size).into_iter().filter(|d| !before.contains(&d.text)).collect();
+    assert!(menu.iter().any(|d| d.text == "\u{ab}Refresh now\u{bb}"), "the menu did not open: {menu:?}");
+    seen.extend(menu);
+    egui::Popup::close_all(&run.ctx);
+    let left: BTreeSet<String> = unmarked(&seen).into_iter().filter(|t| !NAMES.contains(&outside(t).as_str())).collect();
+    assert_eq!(left, BTreeSet::new(), "not from the table");
+    run.app.system_lang = Lang::En;
+    run.app.settings.general.low_power = false;
+    run.app.settings.assistant.mode = Mode::Off;
+}
+
+/// Names in the header and the status bar: the program, the made-up PC, the made-up address.
+const NAMES: &[&str] = &["TMOP", "DESKTOP \u{b7} user", "TMOP (Task Manager OverPowered)", "models.example.com", "DISK", "\u{21e7}"];
+
+/// `text` without its marked parts.
+fn outside(text: &str) -> String {
+    let rest: String = text.split('\u{ab}').enumerate().map(|(i, part)| if i == 0 { part } else { part.split_once('\u{bb}').map_or("", |p| p.1) }).collect();
+    rest.trim_matches([' ', ',', '.']).to_string()
+}
+
+fn bar(d: &Drawn, size: (f32, f32)) -> bool {
+    d.clip.intersects(d.ink) && (d.ink.bottom() < 64.0 || d.ink.top() > size.1 - 30.0 || d.ink.right() < 84.0)
+}
+
+/// Rules 228 and 232 on the popout, with every skin TMOP brings: German fits where the skin has room for the English.
+fn the_popout(run: &mut Run) {
+    let mut wrong = Vec::new();
+    let mut skins = run.app.catalog.skins.clone();
+    skins.push(run.app.current_skin());
+    for case in cases() {
+        for skin in &skins {
+            let mut frame = |lang: Lang| -> Vec<Drawn> {
+                let size = tmop::ui::popout::desired_size(skin);
+                let size = (size.x, size.y);
+                let mut hist = History::new(60);
+                (0..3).for_each(|_| hist.push(&case.snap));
+                let smooth = Smooth { cpu: case.snap.cpu.total_pct, ..Default::default() };
+                let fd = FrameData { snap: &case.snap, hist: &hist, rows: &case.rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: case.lasting, gpus_separated: case.separate, disks_separated: case.separate };
+                let input = run.input(size, Vec::new());
+                let app = &mut run.app;
+                let mut out = run.ctx.run_ui(input, |root| {
+                    egui::CentralPanel::default().frame(egui::Frame::new()).show(root, |ui| {
+                        tmop::ui::popout::draw(ui, ui.max_rect(), skin, &fd, 1.0, false, tmop::platform::transparency::Corners::Square, &mut app.popout_textures, &mut app.icons);
+                    });
+                });
+                out.textures_delta.clear();
+                run.take(out)
+            };
+            let size = tmop::ui::popout::desired_size(skin);
+            let (en, de, marked) = (frame(Lang::En), frame(Lang::De), frame(Lang::Marked));
+            let what = format!("{}, {}", skin.name, case.name);
+            let known = collisions(&en, (size.x, size.y)).len();
+            let german = collisions(&de, (size.x, size.y));
+            if german.len() > known {
+                wrong.push(format!("{what}: {german:?}"));
+            }
+            let names = [skin.name.clone(), skin.header.as_ref().and_then(|h| h.title.clone()).unwrap_or_default(), "TMOP".into()];
+            let name = |t: &String| names.iter().any(|n| n.eq_ignore_ascii_case(t)) || ["DISK", "TEMP", "TMOP Popout"].contains(&t.as_str());
+            // The word of the health line that is set apart in its colour, cut out of the text without its marks.
+            let level = |t: &String| ["good", "elevated", "critical"].contains(&t.as_str());
+            wrong.extend(left_english(&de, &en).into_iter().filter(|t| !name(t)).map(|t| format!("{what}: still English: {t:?}")));
+            wrong.extend(unmarked(&marked).into_iter().filter(|t| !name(t) && !level(t)).map(|t| format!("{what}: not from the table: {t:?}")));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 /// Rule 229: the sidebar in German, and every label within its entry.
@@ -513,6 +623,8 @@ fn the_pages_speak_german() {
     run.settled(SIZES[1]);
     the_setting(&mut run);
     the_sidebar(&mut run);
+    the_bars(&mut run);
+    the_popout(&mut run);
     the_appearance_section(&mut run);
     the_summary(&mut run);
     the_summary_everywhere(&mut run);

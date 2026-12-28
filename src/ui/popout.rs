@@ -4,6 +4,8 @@
 //!
 //! Skin typography sizes are points (1 pt = 4/3 px).
 
+use crate::{tr, tr_pieces};
+use crate::i18n::Lang;
 use super::icons::IconCache;
 use super::summary::proc_icon;
 use super::theme::{self, dim, lighten, mix, with_alpha, MetricColors, Palette};
@@ -53,7 +55,7 @@ pub fn reading(q: Quadrant, fd: &FrameData<'_>, fahrenheit: bool) -> Reading {
     let sm = fd.smooth;
     let pct = |v: f32| Some((v / 100.0).clamp(0.0, 1.0));
     match q {
-        Quadrant::Cpu => Reading { quadrant: q, fraction: sm.cpu.and_then(pct), text: s.cpu.total().text(pct0), aux: super::speed_text(crate::i18n::NOT_YET, s.cpu.clock(), s.cpu.base_mhz).unwrap_or_default() },
+        Quadrant::Cpu => Reading { quadrant: q, fraction: sm.cpu.and_then(pct), text: s.cpu.total().text(pct0), aux: super::speed_text(fd.lang, s.cpu.clock(), s.cpu.base_mhz).unwrap_or_default() },
         Quadrant::Memory => Reading {
             quadrant: q,
             // No memory reading (the placeholder, a failed read): "\u{2014}" and no line under it,
@@ -75,7 +77,7 @@ pub fn reading(q: Quadrant, fd: &FrameData<'_>, fahrenheit: bool) -> Reading {
             } else {
                 s.gpu.utilization().text(pct0)
             },
-            aux: gpu_aux(s, fd.gpus_separated),
+            aux: gpu_aux(fd.lang, s, fd.gpus_separated),
         },
         // No reading (the first sample, counters that could not be read) is a dash with no meter
         // and no rates under it (#243, rule 39). Separated disks share the tile like separated
@@ -84,7 +86,7 @@ pub fn reading(q: Quadrant, fd: &FrameData<'_>, fahrenheit: bool) -> Reading {
             quadrant: q,
             fraction: sm.disk.and_then(pct),
             text: if fd.disks_separated { super::disk_drives::active_times(&s.disk.drives) } else { s.disk.active().text(pct0) },
-            aux: if s.disk_known() { format!("R {}  W {}", s.disk.read().text(format_rate), s.disk.write().text(format_rate)) } else { String::new() },
+            aux: if s.disk_known() { tr!(fd.lang, popout_disk_rates, read = s.disk.read().text(format_rate).to_string(), write = s.disk.write().text(format_rate).to_string()) } else { String::new() },
         },
         Quadrant::Network => Reading {
             quadrant: q,
@@ -97,7 +99,7 @@ pub fn reading(q: Quadrant, fd: &FrameData<'_>, fahrenheit: bool) -> Reading {
                 quadrant: q,
                 fraction: Some((sm.thermal / 100.0).clamp(0.0, 1.0)),
                 text: if fahrenheit { format!("{:.0}\u{b0}F", super::to_fahrenheit(h.c)) } else { format!("{:.0}\u{b0}C", h.c) },
-                aux: thermal_caption(&h),
+                aux: thermal_caption(fd.lang, &h),
             },
             None => Reading { quadrant: q, fraction: None, text: NONE_TEXT.into(), aux: String::new() },
         },
@@ -106,13 +108,26 @@ pub fn reading(q: Quadrant, fd: &FrameData<'_>, fahrenheit: bool) -> Reading {
     }
 }
 
+/// The label of a tile. A skin gives it about five letters.
+fn tile_label(lang: Lang, q: Quadrant) -> &'static str {
+    match q {
+        Quadrant::Cpu => "CPU",
+        Quadrant::Gpu => "GPU",
+        Quadrant::Disk => tr!(lang, tile_disk),
+        Quadrant::Network => tr!(lang, tile_network),
+        Quadrant::Memory => tr!(lang, tile_memory),
+        Quadrant::Thermal => tr!(lang, tile_temperature),
+        Quadrant::Power => tr!(lang, tile_power),
+    }
+}
+
 /// What the TEMP tile's reading is and where it comes from: "CPU · PawnIO", "GPU · WDDM"; a zone
 /// by its source alone ("ACPI zone"), as zone names are long.
 /// A held GPU temperature (its last reading) says so: "GPU · WDDM · held" (#243, rule 44).
-fn thermal_caption(h: &crate::metrics::Hottest) -> String {
+fn thermal_caption(lang: Lang, h: &crate::metrics::Hottest) -> String {
     let caption = if h.what == "CPU" || h.what == "GPU" { format!("{} \u{b7} {}", h.what, h.source) } else { h.source.clone() };
     if h.held {
-        format!("{caption} \u{b7} held")
+        format!("{caption} \u{b7} {}", tr!(lang, popout_held))
     } else {
         caption
     }
@@ -122,15 +137,15 @@ fn thermal_caption(h: &crate::metrics::Hottest) -> String {
 /// says so (rule 43). When the utilisation above is a GPU's last reading it says "held" instead;
 /// separated GPUs name the one that is held ("GPU 2 held"), so a live figure is never marked
 /// (#243, rule 44).
-fn gpu_aux(s: &crate::metrics::Snapshot, separated: bool) -> String {
+fn gpu_aux(lang: Lang, s: &crate::metrics::Snapshot, separated: bool) -> String {
     if separated {
         if let Some(i) = s.gpu.adapters.iter().position(|a| a.read == crate::metrics::GpuRead::Held && a.utilization_pct.is_some()) {
-            return format!("GPU {} held", i + 1);
+            return tr!(lang, popout_gpu_held, number = (i + 1).to_string());
         }
     } else if s.gpu.utilization_held() {
-        return "held".into();
+        return tr!(lang, popout_held).into();
     }
-    if s.gpu.unified() { s.gpu.shared_used.map(|u| format!("{:.1} GB unified", u as f64 / 1073741824.0)) } else { s.gpu.dedicated_used.map(|u| format!("{:.1} GB", u as f64 / 1073741824.0)) }.unwrap_or_default()
+    if s.gpu.unified() { s.gpu.shared_used.map(|u| tr!(lang, popout_gpu_unified, size = format!("{:.1}", u as f64 / 1073741824.0))) } else { s.gpu.dedicated_used.map(|u| format!("{:.1} GB", u as f64 / 1073741824.0)) }.unwrap_or_default()
 }
 
 fn series_for<'a>(fd: &'a FrameData<'_>, q: Quadrant, scratch: &'a mut Series) -> (&'a Series, f32) {
@@ -617,8 +632,9 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opac
     let value_f = font(typo.value.as_ref(), 10.0, FontWeight::Semibold);
     let aux_f = font(typo.aux_line.as_ref(), 8.0, FontWeight::Regular);
     let show_aux = skin.meters.as_ref().and_then(|m| m.auxiliary).unwrap_or(false);
+    let lang = fd.lang;
     // Rows: one label column width for every row so the bars line up.
-    let label_w = readings.iter().map(|r| widgets::text_width(&painter, r.quadrant.label(), label_f.clone())).fold(0.0, f32::max) + 12.0;
+    let label_w = readings.iter().map(|r| widgets::text_width(&painter, tile_label(lang, r.quadrant), label_f.clone())).fold(0.0, f32::max) + 12.0;
     for (i, r) in readings.iter().enumerate() {
         let col = i % l.columns;
         let row = i / l.columns;
@@ -633,12 +649,12 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opac
         }
         match style {
             MeterStyle::Rows => {
-                painter.text(pos2(cell.left() + 2.0, cell.center().y), Align2::LEFT_CENTER, r.quadrant.label(), label_f.clone(), acc);
+                painter.text(pos2(cell.left() + 2.0, cell.center().y), Align2::LEFT_CENTER, tile_label(lang, r.quadrant), label_f.clone(), acc);
                 let bar = Rect::from_min_max(pos2(cell.left() + label_w, cell.center().y - 3.5), pos2(cell.right() - 10.0, cell.center().y + 3.5));
                 led_bar(&painter, bar, 9, r.fraction.unwrap_or(0.0), &led, unlit);
             }
             MeterStyle::Bars => {
-                painter.text(cell.left_top(), Align2::LEFT_TOP, r.quadrant.label(), label_f.clone(), p.secondary);
+                painter.text(cell.left_top(), Align2::LEFT_TOP, tile_label(lang, r.quadrant), label_f.clone(), p.secondary);
                 painter.text(pos2(cell.right() - 8.0, cell.top()), Align2::RIGHT_TOP, &r.text, value_f.clone(), p.primary);
                 if show_aux && !r.aux.is_empty() {
                     painter.text(pos2(cell.left() + label_w, cell.top() + 1.0), Align2::LEFT_TOP, &r.aux, aux_f.clone(), p.secondary);
@@ -647,14 +663,14 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opac
                 let bar = Rect::from_min_max(pos2(cell.left(), top), pos2(cell.right() - 8.0, top + 10.0));
                 led_bar(&painter, bar, 24, r.fraction.unwrap_or(0.0), &led, unlit);
             }
-            MeterStyle::Vertical => draw_vertical(skin, &painter, cell, r, lit, unlit, &p, &label_f, &led),
+            MeterStyle::Vertical => draw_vertical(lang, skin, &painter, cell, r, lit, unlit, &p, &label_f, &led),
             MeterStyle::Graph => {
-                painter.text(cell.left_top(), Align2::LEFT_TOP, r.quadrant.label(), label_f.clone(), p.secondary);
+                painter.text(cell.left_top(), Align2::LEFT_TOP, tile_label(lang, r.quadrant), label_f.clone(), p.secondary);
                 painter.text(pos2(cell.right() - 8.0, cell.top() - 1.0), Align2::RIGHT_TOP, &r.text, value_f.clone(), acc);
                 let gr = Rect::from_min_max(pos2(cell.left(), cell.top() + label_f.size + 4.0), pos2(cell.right() - 8.0, cell.bottom() - 4.0));
                 let shows_grid = skin.meters.as_ref().and_then(|m| m.graph.as_ref()).and_then(|g| g.shows_grid).unwrap_or(true);
                 let (series, max) = series_for(fd, r.quadrant, &mut scratch);
-                let max = widgets::eased(painter.ctx(), ("popout-scale", r.quadrant.label()), max);
+                let max = widgets::eased(painter.ctx(), ("popout-scale", r.quadrant.key()), max);
                 let mut g = widgets::Graph::new(vec![GraphLine { series, color: acc, range: (0.0, max) }]);
                 g.px_per_update = 3.0;
                 g.phase = fd.phase;
@@ -668,7 +684,7 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opac
                 g.clock = fd.hist.sample_clock();
                 draw_graph(&painter, gr, &g);
             }
-            MeterStyle::Gauge => draw_gauge(skin, &painter, cell, r, acc, unlit, &p, &label_f, &value_f, bloom),
+            MeterStyle::Gauge => draw_gauge(lang, skin, &painter, cell, r, acc, unlit, &p, &label_f, &value_f, bloom),
         }
     }
     y += l.meters_h + l.gap;
@@ -703,7 +719,7 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opac
     let row_f = font(typo.row.as_ref(), 10.0, FontWeight::Regular);
     let rowv_f = font(typo.row_value.as_ref(), 10.0, FontWeight::Bold);
     let hy = procs.top() + 6.0 + heading_f.size * 0.6;
-    painter.text(pos2(procs.left() + 8.0, hy), Align2::LEFT_CENTER, format!("TOP {} PROCESSES", l.procs_rows), heading_f.clone(), p.badge);
+    painter.text(pos2(procs.left() + 8.0, hy), Align2::LEFT_CENTER, tr!(fd.lang, popout_top, rows = l.procs_rows.to_string()), heading_f.clone(), p.badge);
     painter.text(pos2(procs.right() - 8.0, hy), Align2::RIGHT_CENTER, "CPU", heading_f.clone(), p.secondary);
     let rule_y = (procs.top() + heading_f.size + 14.0).round() + 0.5;
     painter.line_segment([pos2(procs.left() + 8.0, rule_y), pos2(procs.right() - 8.0, rule_y)], Stroke::new(1.0_f32, p.rule));
@@ -770,7 +786,7 @@ fn draw_classic(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, 
         let r = widgets::tracked_text(&painter, pos2(x, hc), Align2::LEFT_CENTER, &title, title_font(skin, typo.title.as_ref()), p.title, 0.14);
         x = r.right() + 8.0;
     }
-    painter.text(pos2(x, hc), Align2::LEFT_CENTER, format!("popout \u{b7} {:.0}%", opacity * 100.0), theme::mono(10.0), p.faint);
+    painter.text(pos2(x, hc), Align2::LEFT_CENTER, tr!(fd.lang, popout_name_opacity, percent = format!("{:.0}", opacity * 100.0)), theme::mono(10.0), p.faint);
     hline(header.bottom() + 0.5);
     let close = Rect::from_center_size(pos2(header.right() - 22.0, hc), Vec2::splat(28.0));
     let chev = Rect::from_center_size(close.center() - vec2(36.0, 0.0), Vec2::splat(28.0));
@@ -808,7 +824,7 @@ fn draw_classic(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, 
         painter.rect_filled(cell, 0.0, p.tile.0);
         let rd = reading(q, fd, fahrenheit);
         let (acc, _, _) = accent(skin, q, opacity, &fd.metric_colors);
-        widgets::tracked_text(&painter, pos2(cell.left() + 10.0, cell.top() + 9.0), Align2::LEFT_TOP, q.label(), label_f.clone(), p.faint, 0.14);
+        widgets::tracked_text(&painter, pos2(cell.left() + 10.0, cell.top() + 9.0), Align2::LEFT_TOP, tile_label(fd.lang, q), label_f.clone(), p.faint, 0.14);
         painter.text(pos2(cell.right() - 10.0, cell.top() + 7.0), Align2::RIGHT_TOP, &rd.text, value_f.clone(), p.primary);
         let (series, max) = series_for(fd, q, &mut scratch);
         let fill = if matches!(q, Quadrant::Cpu | Quadrant::Memory) { 0.2 } else { 0.0 };
@@ -842,23 +858,24 @@ fn draw_classic(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, 
 
     // Health line: a ring in the verdict's colour and the busiest app.
     let verdict = super::health::health(fd.snap, fd.rows, fd.lasting);
-    let (word, level_color) = match verdict.level {
+    let (health, level_color) = match verdict.level {
         // Taking the first readings, or nothing could be read: no word for the health (rule 50).
-        super::health::Level::Good if verdict.emphasis.is_empty() => (NONE_TEXT, p.secondary),
-        super::health::Level::Good => ("good", st.ok),
-        super::health::Level::Elevated => ("elevated", st.warn),
-        super::health::Level::Critical => ("critical", st.danger),
+        super::health::Level::Good if verdict.emphasis.is_empty() => (tr_pieces!(fd.lang, popout_health_unknown), p.secondary),
+        super::health::Level::Good => (tr_pieces!(fd.lang, popout_health_good), st.ok),
+        super::health::Level::Elevated => (tr_pieces!(fd.lang, popout_health_elevated), st.warn),
+        super::health::Level::Critical => (tr_pieces!(fd.lang, popout_health_critical), st.danger),
     };
     let level_color = fade(level_color);
     let cy = y + (CLASSIC_HEALTH_H - 1.0) / 2.0;
     widgets::ring(&painter, pos2(rect.left() + 22.0, cy), 8.2, 2.2, 1.0, level_color, fade(pal.raise(0.10)));
     let health_f = theme::ui(12.0);
     let mut tx = rect.left() + 38.0;
-    for (text, color, f) in [("Health ", p.secondary, health_f.clone()), (word, level_color, theme::semibold(12.0))] {
-        tx = painter.text(pos2(tx, cy), Align2::LEFT_CENTER, text, f, color).right();
+    for piece in health {
+        let (color, f) = if piece.mark { (level_color, theme::semibold(12.0)) } else { (p.secondary, health_f.clone()) };
+        tx = painter.text(pos2(tx, cy), Align2::LEFT_CENTER, piece.text, f, color).right();
     }
     if let Some(busiest) = &verdict.busiest {
-        widgets::text_fit(&painter, pos2(tx, cy), Align2::LEFT_CENTER, &format!(" \u{b7} {busiest} busiest"), health_f, p.secondary, (rect.right() - 12.0 - tx).max(20.0));
+        widgets::text_fit(&painter, pos2(tx, cy), Align2::LEFT_CENTER, &format!(" \u{b7} {}", tr!(fd.lang, popout_busiest, app = busiest.as_str())), health_f, p.secondary, (rect.right() - 12.0 - tx).max(20.0));
     }
     y += CLASSIC_HEALTH_H;
     hline(y - 0.5);
@@ -866,7 +883,7 @@ fn draw_classic(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, 
     // Top processes by CPU.
     let heading_f = font(typo.heading.as_ref(), 6.75, FontWeight::Regular);
     let hy = y + 14.0;
-    widgets::tracked_text(&painter, pos2(rect.left() + 12.0, hy), Align2::LEFT_CENTER, &format!("TOP {} PROCESSES", l.procs_rows), heading_f.clone(), p.faint, 0.14);
+    widgets::tracked_text(&painter, pos2(rect.left() + 12.0, hy), Align2::LEFT_CENTER, &tr!(fd.lang, popout_top, rows = l.procs_rows.to_string()), heading_f.clone(), p.faint, 0.14);
     let tri = pos2(rect.right() - 16.0, hy + 0.5);
     painter.add(Shape::convex_polygon(vec![tri + vec2(-3.0, -2.0), tri + vec2(3.0, -2.0), tri + vec2(0.0, 2.5)], accent_ui, Stroke::NONE));
     widgets::tracked_text(&painter, pos2(tri.x - 7.0, hy), Align2::RIGHT_CENTER, "CPU", heading_f, accent_ui, 0.1);
@@ -919,13 +936,13 @@ fn led_bar(painter: &egui::Painter, bar: Rect, n: usize, frac: f32, style: &LedS
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_vertical(skin: &Skin, painter: &egui::Painter, cell: Rect, r: &Reading, lit: Color32, unlit: Color32, p: &Paint, label_f: &FontId, led: &LedStyle) {
+fn draw_vertical(lang: Lang, skin: &Skin, painter: &egui::Painter, cell: Rect, r: &Reading, lit: Color32, unlit: Color32, p: &Paint, label_f: &FontId, led: &LedStyle) {
     let meters = skin.meters.clone().unwrap_or_default();
     let op = p.opacity;
     let ground = meters.ground.map(|c| c32(c, op)).unwrap_or(with_alpha(Color32::BLACK, op));
     let inset = meters.inset.clone().unwrap_or_default();
     let inner = cell.shrink2(vec2(4.0, 0.0));
-    painter.text(pos2(inner.center().x, inner.top()), Align2::CENTER_TOP, r.quadrant.label(), label_f.clone(), p.primary);
+    painter.text(pos2(inner.center().x, inner.top()), Align2::CENTER_TOP, tile_label(lang, r.quadrant), label_f.clone(), p.primary);
     let well = Rect::from_min_max(pos2(inner.left(), inner.top() + label_f.size + 4.0), pos2(inner.right(), inner.bottom() - label_f.size - 6.0));
     painter.rect_filled(well, 0.0, ground);
     if meters.flat != Some(true) {
@@ -958,7 +975,7 @@ fn draw_vertical(skin: &Skin, painter: &egui::Painter, cell: Rect, r: &Reading, 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_gauge(skin: &Skin, painter: &egui::Painter, cell: Rect, r: &Reading, acc: Color32, unlit: Color32, p: &Paint, label_f: &FontId, value_f: &FontId, bloom: f32) {
+fn draw_gauge(lang: Lang, skin: &Skin, painter: &egui::Painter, cell: Rect, r: &Reading, acc: Color32, unlit: Color32, p: &Paint, label_f: &FontId, value_f: &FontId, bloom: f32) {
     let g = skin.meters.as_ref().and_then(|m| m.gauge.as_ref());
     let num = |k: &str, d: f32| g.and_then(|g| g.get(k)).and_then(|v| v.as_f64()).map(|v| v as f32).unwrap_or(d);
     let col = |k: &str, d: Color32| g.and_then(|g| g.get(k)).and_then(|v| v.as_str()).and_then(Color::parse).map(|c| c32(c, p.opacity)).unwrap_or(d);
@@ -996,7 +1013,7 @@ fn draw_gauge(skin: &Skin, painter: &egui::Painter, cell: Rect, r: &Reading, acc
         painter.line_segment([center, center + vec2(a.cos(), a.sin()) * (radius - 9.0)], Stroke::new(2.0_f32, col("needle", p.primary)));
     }
     painter.circle_filled(center, 3.0, col("cap", p.primary));
-    painter.text(inner.center_top(), Align2::CENTER_TOP, r.quadrant.label(), label_f.clone(), p.secondary);
+    painter.text(inner.center_top(), Align2::CENTER_TOP, tile_label(lang, r.quadrant), label_f.clone(), p.secondary);
     painter.text(inner.center_bottom(), Align2::CENTER_BOTTOM, &r.text, value_f.clone(), col("text", p.primary));
 }
 
@@ -1078,11 +1095,11 @@ mod tests {
     #[test]
     fn the_temp_tile_names_its_sensor_and_source() {
         let h = |what: &str, source: &str| crate::metrics::Hottest { what: what.into(), c: 60.0, source: source.into(), held: false };
-        assert_eq!(thermal_caption(&h("GPU", "WDDM")), "GPU \u{b7} WDDM");
-        assert_eq!(thermal_caption(&h("CPU", "PawnIO")), "CPU \u{b7} PawnIO");
-        assert_eq!(thermal_caption(&h("\\_TZ.TZ00", "ACPI zone")), "ACPI zone");
+        assert_eq!(thermal_caption(Lang::En, &h("GPU", "WDDM")), "GPU \u{b7} WDDM");
+        assert_eq!(thermal_caption(Lang::En, &h("CPU", "PawnIO")), "CPU \u{b7} PawnIO");
+        assert_eq!(thermal_caption(Lang::En, &h("\\_TZ.TZ00", "ACPI zone")), "ACPI zone");
         let held = crate::metrics::Hottest { held: true, ..h("GPU", "WDDM") };
-        assert_eq!(thermal_caption(&held), "GPU \u{b7} WDDM \u{b7} held", "a held temperature says so (rule 44)");
+        assert_eq!(thermal_caption(Lang::En, &held), "GPU \u{b7} WDDM \u{b7} held", "a held temperature says so (rule 44)");
     }
 
     /// A gauge tile without a reading has no needle (it would point at 0); one at 0 % has.
@@ -1109,7 +1126,7 @@ mod tests {
         ] {
             s.gpu.utilization_pct = adapters.iter().filter_map(|a| a.utilization_pct).reduce(f32::max);
             s.gpu.adapters = adapters;
-            assert_eq!((gpu_aux(&s, false), gpu_aux(&s, true)), (grouped.to_string(), separated.to_string()));
+            assert_eq!((gpu_aux(Lang::En, &s, false), gpu_aux(Lang::En, &s, true)), (grouped.to_string(), separated.to_string()));
         }
     }
 

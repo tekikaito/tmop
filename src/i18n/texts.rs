@@ -495,4 +495,130 @@ texts! {
     clean_old_downloads_detail = "Goes to the Trash; needs a scan that covers your Downloads folder";
     clean_dev_artifacts_windows_detail = "node_modules, Rust target, Gradle/npm/pip/Yarn caches; goes to the Recycle Bin; needs a scan";
     clean_dev_artifacts_detail = "node_modules, Rust target, __pycache__, Gradle/npm/pip/Yarn caches; goes to the Trash; needs a scan";
+
+    // ---- Header -----------------------------------------------------------------------------------------------------------
+
+    header_gpu_held = "The GPU is idle and read only now and then: this is its last reading.";
+    header_disk = "DISK";
+    header_search = "Search processes by name, PID, user, description";
+    header_on_top_on = "Always on top: on";
+    header_on_top = "Always on top";
+    header_theme_light = "Switch to light theme";
+    header_theme_dark = "Switch to dark theme";
+    header_theme_built_in_light = "Switch to the built-in light theme (your palette stays available in Settings)";
+    header_theme_built_in_dark = "Switch to the built-in dark theme (your palette stays available in Settings)";
+    header_more = "More";
+    menu_refresh = "Refresh now";
+    menu_file_in_use = "Find what's using a file\u{2026}";
+    menu_windows_task_manager = "Open Windows Task Manager";
+    menu_popout_on = "Popout: On";
+    menu_popout_off = "Popout: Off";
+    menu_about(system) = "A skinnable system monitor for {system}.";
+    about_privacy = "No telemetry, no licensing. TMOP sends data to a model only when you switch on the assistant and press Send (or Test).";
+    exit = "Exit";
+    badge_leaves = "Data leaves this PC:";
+    place_this_pc = "on this PC";
+    place_your_network = "in your network";
+    place_internet = "on the internet";
+    badge_hint = "This stays while the assistant uses this address. Click to change it.";
+
+    // ---- Status bar -------------------------------------------------------------------------------------------------------
+
+    low_power = "Low power";
+    low_power_on = "Low-power mode is on (Settings > General).";
+    low_power_on_battery = "Low-power mode is on because this computer runs on its battery (Settings > General).";
+    low_power_recording = "Graphs: no glide, glow or fill; sampling at the set rate while recording; fewer redraws while the window is in the background. Readings stay exact.";
+    low_power_paused = "Graphs: no glide, glow or fill; sampling paused; fewer redraws while the window is in the background. Readings stay exact.";
+    low_power_every(seconds) = "Graphs: no glide, glow or fill; sampling every {seconds} s; fewer redraws while the window is in the background. Readings stay exact.";
+    low_power_every_instead(seconds, set) = "Graphs: no glide, glow or fill; sampling every {seconds} s instead of {set} s; fewer redraws while the window is in the background. Readings stay exact.";
+    status_healthy = "Native providers healthy";
+    processes_unknown = "\u{2014} processes";
+    status_generation(number) = "Generation {number}";
+    status_uptime(time) = "Up {time}";
+    recording_failed(error) = "Recording: {error}";
+    recording_saved(path) = "Recording saved to {path}";
+    recording_runs = "Recording";
+    recording_start = "Start recording to the recordings folder";
+    recording_stop = "Stop recording";
+
+    // ---- Context menu of a table header -----------------------------------------------------------------------------------
+
+    table_move_left = "Move left";
+    table_move_right = "Move right";
+    table_reset_order = "Reset column order";
+    table_copy_csv = "Copy table as CSV";
+    table_save_csv = "Save table as CSV\u{2026}";
+
+    // ---- Popout -----------------------------------------------------------------------------------------------------------
+
+    popout_held = "held";
+    popout_gpu_held(number) = "GPU {number} held";
+    popout_gpu_unified(size) = "{size} GB unified";
+    popout_disk_rates(read, write) = "R {read}  W {write}";
+    popout_top(rows) = "TOP {rows} PROCESSES";
+    popout_name_opacity(percent) = "popout \u{b7} {percent}%";
+    popout_health_unknown = "Health *\u{2014}*";
+    popout_health_good = "Health *good*";
+    popout_health_elevated = "Health *elevated*";
+    popout_health_critical = "Health *critical*";
+    popout_busiest(app) = "{app} busiest";
+    popout_skins = "Skin";
+    popout_close = "Close popout";
+
+    // ---- Messages of the status bar ---------------------------------------------------------------------------------------
+
+    skins_failed[n] = "{n} skin failed to load" | "{n} skins failed to load";
+    palettes_failed[n] = "{n} palette failed to load" | "{n} palettes failed to load";
+    settings_not_saved(error) = "Could not save settings: {error}";
+
+    // ---- Window buttons, and the icon in the notification area ------------------------------------------------------------
+
+    window_minimize = "Minimize";
+    window_restore = "Restore";
+    window_maximize = "Maximize";
+    close = "Close";
+    tray_open = "Open TMOP";
+
+    // ---- Settings, Notification area --------------------------------------------------------------------------------------
+
+    tray_other_copy_icon = "Another TMOP is already running in this Windows session, possibly an older version. The notification area icon and the shortcut are not set up in this window. Close the other TMOP and start this one again to use these settings here.";
+    tray_other_copy = "Another TMOP is already running in this Windows session, possibly an older version. Close it and start this TMOP again to use these settings here.";
+    tray_icon_failed(error) = "The notification area icon could not be added: {error}";
+    tray_icon_hint = "Windows may place the icon in the hidden icons (^) next to the clock. Drag it onto the taskbar to keep it visible.";
+    tray_keep_running = "Keep TMOP running in the notification area";
+    tray_keep_running_hint = "Closing or minimizing the window hides it in the notification area, next to the clock, instead of ending TMOP. Click the icon to show the window again; right-click it for Exit.";
+    tray_shortcut = "Shortcut to open TMOP";
+    tray_shortcut_hint = "Brings TMOP to the front from any program. Click the field, then hold Ctrl, Alt or the Windows key and press a key.";
+    tray_shortcut_press = "Press the keys\u{2026}";
+    tray_shortcut_choose = "Choose a shortcut";
+    shortcut_not_usable(shortcut) = "{shortcut} cannot be used as a shortcut.";
+    shortcut_taken(shortcut) = "{shortcut} is taken: another program or Windows itself uses it. Choose another combination.";
+    shortcut_failed(error) = "The shortcut could not be registered: {error}";
+    shortcut_needs_modifier(key) = "{key} alone is not a shortcut: hold Ctrl, Alt or the Windows key with it.";
+    shortcut_unsupported(key) = "{key} cannot be used. Use a letter, a digit, a function key or a key such as Home or Page Up.";
+    autostart = "Start with Windows";
+    autostart_hint = "Starts TMOP hidden in the notification area when you sign in to Windows, for your user only.";
+    autostart_this_copy = "Start this copy instead";
+    autostart_switched_off = "The entry is switched off in Startup apps (Windows Settings \u{2192} Apps \u{2192} Startup), so Windows does not start TMOP.";
+    autostart_other_copy(path) = "Windows starts another copy of TMOP: {path}";
+    autostart_gone(path) = "Windows is set to start {path}, which no longer exists. Was TMOP moved?";
+    autostart_not_kept = "Windows or your security software did not keep the start-up entry.";
+    autostart_not_removed = "The start-up entry could not be removed.";
+    autostart_failed(error) = "Start with Windows not changed: {error}";
+    autostart_on = "TMOP starts with Windows, hidden in the notification area";
+    autostart_off = "TMOP no longer starts with Windows";
+
+    // ---- Labels of the popout's tiles, as short as the skins need them ----------------------------------------------------
+
+    tile_disk = "DISK";
+    tile_network = "NET";
+    tile_memory = "MEM";
+    tile_temperature = "TEMP";
+    tile_power = "POWER";
+
+    // ---- Names of keys ----------------------------------------------------------------------------------------------------
+
+    key_ctrl = "Ctrl";
+    key_shift = "Shift";
+    key_delete = "Del";
 }

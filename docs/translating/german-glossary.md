@@ -39,6 +39,23 @@ Rules for the texts:
 | Findings | Befunde |  |
 | Settings | Einstellungen | sidebar: Einstell. |
 
+## Header, status bar, popout and the icon beside the clock
+
+| English | German | Note |
+|---|---|---|
+| Open TMOP / Exit | TMOP öffnen / Beenden | menu of the icon |
+| Refresh now | Jetzt aktualisieren |  |
+| Low power | Energiesparmodus | the same word as the setting |
+| Native providers healthy | Datenquellen OK | short, for a window 900 points wide |
+| Generation | Messung | the number of the sample |
+| Up (status bar) | Betriebszeit |  |
+| held | letzter Wert | a reading that is kept from before |
+| DISK | DISK | header and popout only, where "Datenträger" has no room |
+| NET / MEM / POWER | NETZ / RAM / ENERGIE | tiles of the popout |
+| Skin | Skin | stays English |
+| Minimize / Maximize / Restore / Close | Minimieren / Maximieren / Verkleinern / Schließen | window buttons |
+| Ctrl / Shift / Del | Strg / Umschalt / Entf | names of keys; Alt and Esc stay |
+
 ## Settings
 
 | English | German | Note |

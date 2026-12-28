@@ -22,7 +22,9 @@ use super::widgets::{self, Button, ButtonSize};
 use super::{App, Page};
 use crate::settings;
 use crate::tray::autostart::{self, RunStore};
-use crate::tray::{self, Action, Capture, Event, Shortcut, Visibility};
+use crate::tray::{self, Action, Capture, Event, Shortcut, ShortcutError, Visibility};
+use crate::i18n::Lang;
+use crate::tr;
 use eframe::egui::{self, ViewportCommand};
 use std::time::{Duration, Instant};
 
@@ -38,7 +40,7 @@ pub struct TrayUi {
     /// The shortcut Windows has given TMOP.
     registered: Option<Shortcut>,
     /// Why the shortcut is not registered, or what to press.
-    shortcut_message: Option<String>,
+    shortcut_message: Option<ShortcutNote>,
     /// The shortcut field is waiting for keys.
     capturing: bool,
     was_minimized: bool,
@@ -46,13 +48,59 @@ pub struct TrayUi {
     focus_pending: bool,
     autostart: autostart::State,
     autostart_read_at: Instant,
-    autostart_message: Option<String>,
+    autostart_message: Option<autostart::SetError>,
     /// Another TMOP has the tray (see [`crate::tray::owns_tray`]): this one shows a note.
     other_copy: bool,
     /// A `--replacing` start whose predecessor still holds the shortcut tries again.
     shortcut_retry: Option<(Shortcut, tray::Retry)>,
     /// Sampling was paused for a while the window was hidden (see `Action::Show`).
     unsampled: bool,
+}
+
+/// What is said under the shortcut row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ShortcutNote {
+    Failed(Shortcut, ShortcutError),
+    /// A key without Ctrl, Alt or the Windows key.
+    NeedsModifier(egui::Key),
+    Unsupported(egui::Key),
+}
+
+impl ShortcutNote {
+    fn text(&self, lang: Lang) -> String {
+        match self {
+            ShortcutNote::Failed(s, ShortcutError::NotUsable) => tr!(lang, shortcut_not_usable, shortcut = widgets::keys(lang, &s.label())),
+            ShortcutNote::Failed(s, ShortcutError::Taken) => tr!(lang, shortcut_taken, shortcut = widgets::keys(lang, &s.label())),
+            ShortcutNote::Failed(_, ShortcutError::System(e)) => tr!(lang, shortcut_failed, error = e.as_str()),
+            ShortcutNote::NeedsModifier(key) => tr!(lang, shortcut_needs_modifier, key = key.name()),
+            ShortcutNote::Unsupported(key) => tr!(lang, shortcut_unsupported, key = key.name()),
+        }
+    }
+}
+
+/// What is said under "Start with Windows", if anything.
+fn autostart_text(lang: Lang, state: &autostart::State) -> Option<String> {
+    use autostart::State;
+    match state {
+        State::Off | State::On { approved: true } => None,
+        State::On { approved: false } => Some(tr!(lang, autostart_switched_off).into()),
+        State::Stale { path, exists: true } => Some(tr!(lang, autostart_other_copy, path = path.display().to_string())),
+        State::Stale { path, exists: false } => Some(tr!(lang, autostart_gone, path = path.display().to_string())),
+    }
+}
+
+fn autostart_error(lang: Lang, e: &autostart::SetError) -> String {
+    use autostart::SetError;
+    match e {
+        SetError::NotKept => tr!(lang, autostart_not_kept).into(),
+        SetError::NotRemoved => tr!(lang, autostart_not_removed).into(),
+        SetError::System(e) => tr!(lang, autostart_failed, error = e.as_str()),
+    }
+}
+
+/// The words of the icon's menu.
+fn menu_words(lang: Lang) -> tray::MenuWords {
+    tray::MenuWords { open: tr!(lang, tray_open), exit: tr!(lang, exit) }
 }
 
 /// This copy's part in tray mode, decided at start-up.
@@ -74,17 +122,14 @@ fn run_store() -> Option<Box<dyn RunStore>> {
     None
 }
 
-/// Shown while the switch is on: Windows 11 often puts a new icon behind the "^" chevron.
-const ICON_HINT: &str = "Windows may place the icon in the hidden icons (^) next to the clock. Drag it onto the taskbar to keep it visible.";
-
 /// What the Settings section says when another process holds the hand-off pipe. That process
 /// may be an older TMOP (also the one Task Manager replacement starts), which has no tray
 /// settings, so the text claims nothing about what it can do.
-fn other_copy_note(keep_running: bool) -> &'static str {
+fn other_copy_note(lang: Lang, keep_running: bool) -> &'static str {
     if keep_running {
-        "Another TMOP is already running in this Windows session, possibly an older version. The notification area icon and the shortcut are not set up in this window. Close the other TMOP and start this one again to use these settings here."
+        tr!(lang, tray_other_copy_icon)
     } else {
-        "Another TMOP is already running in this Windows session, possibly an older version. Close it and start this TMOP again to use these settings here."
+        tr!(lang, tray_other_copy)
     }
 }
 
@@ -99,7 +144,7 @@ fn read_autostart() -> autostart::State {
 impl TrayUi {
     /// Sets up the icon and the shortcut as `s` asks, when `role.owns_tray`. `start_hidden`:
     /// `--tray`.
-    pub fn new(ctx: &egui::Context, hwnd: isize, s: &settings::Tray, role: Role, start_hidden: bool) -> Self {
+    pub fn new(ctx: &egui::Context, hwnd: isize, s: &settings::Tray, role: Role, start_hidden: bool, lang: Lang) -> Self {
         let mut ui = TrayUi {
             tray: None,
             vis: Visibility::new(false),
@@ -123,6 +168,7 @@ impl TrayUi {
         }
         let wake = ctx.clone();
         ui.tray = Some(tray::Tray::new(move || wake.request_repaint()));
+        ui.set_language(lang);
         ui.autostart = read_autostart();
         if s.keep_running {
             ui.set_icon(true);
@@ -151,6 +197,13 @@ impl TrayUi {
         s.keep_running && self.tray.as_ref().is_some_and(|t| t.has_icon())
     }
 
+    /// The words of the icon's menu in `lang`.
+    pub fn set_language(&mut self, lang: Lang) {
+        if let Some(t) = &mut self.tray {
+            t.set_words(menu_words(lang));
+        }
+    }
+
     fn set_icon(&mut self, on: bool) -> bool {
         let Some(t) = &mut self.tray else { return false };
         match t.set_icon(on) {
@@ -159,7 +212,7 @@ impl TrayUi {
                 true
             }
             Err(e) => {
-                self.icon_error = Some(format!("The notification area icon could not be added: {e}"));
+                self.icon_error = Some(e);
                 false
             }
         }
@@ -180,7 +233,7 @@ impl TrayUi {
                 true
             }
             Err(e) => {
-                self.shortcut_message = Some(e);
+                self.shortcut_message = Some(ShortcutNote::Failed(s, e));
                 false
             }
         }
@@ -222,6 +275,8 @@ impl App {
             tray::bring_to_front(self.tray_ui.hwnd);
         }
         self.retry_shortcut(ctx);
+        let lang = self.lang();
+        self.tray_ui.set_language(lang);
         let mut events = self.tray_ui.tray.as_ref().map(|t| t.events()).unwrap_or_default();
         if let Some(message) = self.replace.take_request() {
             // `--opaque` from a later start (#291): the option off, saved; opaque at once.
@@ -350,8 +405,9 @@ impl App {
 
     /// The Settings section.
     pub fn tray_section(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        let lang = self.lang();
         if self.tray_ui.other_copy {
-            note(ui, pal, other_copy_note(self.settings.tray.keep_running));
+            note(ui, pal, other_copy_note(lang, self.settings.tray.keep_running));
             ui.add_space(8.0);
             return;
         }
@@ -360,18 +416,18 @@ impl App {
             self.tray_ui.autostart_read_at = Instant::now();
         }
         let mut on = self.tray_ui.keeps_running(&self.settings.tray);
-        let explain = "Closing or minimizing the window hides it in the notification area, next to the clock, instead of ending TMOP. Click the icon to show the window again; right-click it for Exit.";
-        if toggle_row_hint(ui, pal, &mut on, "Keep TMOP running in the notification area", explain) {
+        let explain = tr!(lang, tray_keep_running_hint);
+        if toggle_row_hint(ui, pal, &mut on, tr!(lang, tray_keep_running), explain) {
             self.set_keep_running(on);
         }
         ui.spacing_mut().item_spacing.y = 4.0;
         if let Some(e) = &self.tray_ui.icon_error {
             ui.add_space(4.0);
-            note(ui, pal, e);
+            note(ui, pal, &tr!(lang, tray_icon_failed, error = e.as_str()));
         }
         if on && self.tray_ui.icon_error.is_none() {
             ui.add_space(4.0);
-            note(ui, pal, ICON_HINT);
+            note(ui, pal, tr!(lang, tray_icon_hint));
         }
         if on {
             self.shortcut_row(ui, pal);
@@ -405,6 +461,7 @@ impl App {
     }
 
     fn shortcut_row(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        let lang = self.lang();
         let ctx = ui.ctx().clone();
         if self.tray_ui.capturing {
             self.capture_keys(&ctx);
@@ -412,13 +469,13 @@ impl App {
         let stored = Shortcut::parse(&self.settings.tray.shortcut);
         let mut enabled = self.tray_ui.registered.is_some();
         let (mut toggled, mut field) = (false, false);
-        let explain = "Brings TMOP to the front from any program. Click the field, then hold Ctrl, Alt or the Windows key and press a key.";
-        row_hint(ui, pal, "Shortcut to open TMOP", explain, |ui| {
+        let explain = tr!(lang, tray_shortcut_hint);
+        row_hint(ui, pal, tr!(lang, tray_shortcut), explain, |ui| {
             toggled = ui.add_enabled_ui(stored.is_some() && !self.tray_ui.capturing, |ui| widgets::toggle(ui, &mut enabled, pal).changed()).inner;
             let text = if self.tray_ui.capturing {
-                "Press the keys\u{2026}".to_string()
+                tr!(lang, tray_shortcut_press).to_string()
             } else {
-                stored.map(|s| s.label()).unwrap_or_else(|| "Choose a shortcut".into())
+                stored.map(|s| widgets::keys(lang, &s.label())).unwrap_or_else(|| tr!(lang, tray_shortcut_choose).into())
             };
             let button = if self.tray_ui.capturing { Button::primary(&text) } else { Button::new(&text) };
             field = button.size(ButtonSize::Medium).show(ui, pal).clicked();
@@ -442,7 +499,7 @@ impl App {
             self.settings_dirty = true;
         }
         if let Some(m) = &self.tray_ui.shortcut_message {
-            note(ui, pal, m);
+            note(ui, pal, &m.text(lang));
         }
     }
 
@@ -463,43 +520,45 @@ impl App {
                 self.settings_dirty = true;
             }
             Capture::Cancel => self.tray_ui.end_capture(&self.settings.tray),
-            Capture::NeedsModifier => self.tray_ui.shortcut_message = Some(format!("{} alone is not a shortcut: hold Ctrl, Alt or the Windows key with it.", key.name())),
-            Capture::Unsupported => self.tray_ui.shortcut_message = Some(format!("{} cannot be used. Use a letter, a digit, a function key or a key such as Home or Page Up.", key.name())),
+            Capture::NeedsModifier => self.tray_ui.shortcut_message = Some(ShortcutNote::NeedsModifier(key)),
+            Capture::Unsupported => self.tray_ui.shortcut_message = Some(ShortcutNote::Unsupported(key)),
         }
     }
 
     fn autostart_row(&mut self, ui: &mut egui::Ui, pal: &Palette, keep_running: bool) {
+        let lang = self.lang();
         let state = self.tray_ui.autostart.clone();
         let mut on = state.has_entry();
-        let explain = "Starts TMOP hidden in the notification area when you sign in to Windows, for your user only.";
-        let changed = ui.add_enabled_ui(keep_running || on, |ui| toggle_row_hint(ui, pal, &mut on, "Start with Windows", explain)).inner;
+        let explain = tr!(lang, autostart_hint);
+        let changed = ui.add_enabled_ui(keep_running || on, |ui| toggle_row_hint(ui, pal, &mut on, tr!(lang, autostart), explain)).inner;
         if changed {
             self.set_autostart(on);
         }
-        if let Some(text) = autostart::describe(&self.tray_ui.autostart) {
+        if let Some(text) = autostart_text(lang, &self.tray_ui.autostart) {
             note(ui, pal, &text);
             if matches!(self.tray_ui.autostart, autostart::State::Stale { .. }) && keep_running {
                 ui.add_space(4.0);
-                if Button::new("Start this copy instead").size(ButtonSize::Medium).show(ui, pal).clicked() {
+                if Button::new(tr!(lang, autostart_this_copy)).size(ButtonSize::Medium).show(ui, pal).clicked() {
                     self.set_autostart(true);
                 }
             }
         }
         if let Some(m) = &self.tray_ui.autostart_message {
-            note(ui, pal, m);
+            note(ui, pal, &autostart_error(lang, m));
         }
     }
 
     fn set_autostart(&mut self, on: bool) {
+        let lang = self.lang();
         let Some(mut store) = run_store() else { return };
         let result = autostart::set(store.as_mut(), on, &exe(), |p| std::fs::canonicalize(p).ok());
         self.tray_ui.autostart_message = result.as_ref().err().cloned();
         self.tray_ui.autostart = read_autostart();
         self.tray_ui.autostart_read_at = Instant::now();
         self.status = match result {
-            Ok(_) if on => "TMOP starts with Windows, hidden in the notification area".into(),
-            Ok(_) => "TMOP no longer starts with Windows".into(),
-            Err(e) => format!("Start with Windows not changed: {e}"),
+            Ok(_) if on => tr!(lang, autostart_on).into(),
+            Ok(_) => tr!(lang, autostart_off).into(),
+            Err(e) => autostart_error(lang, &e),
         };
     }
 }
@@ -511,7 +570,7 @@ mod tests {
     #[test]
     fn the_other_copy_note_does_not_claim_settings_live_elsewhere() {
         for keep in [false, true] {
-            let t = other_copy_note(keep);
+            let t = other_copy_note(Lang::En, keep);
             assert!(t.contains("possibly an older version"), "{t}");
             assert!(t.contains("start this") && t.contains("again"), "{t}");
             assert!(!t.contains("changed there") && !t.contains("Change these settings in that"), "{t}");
@@ -520,6 +579,40 @@ mod tests {
 
     #[test]
     fn the_icon_hint_names_the_chevron() {
-        assert!(ICON_HINT.contains("hidden icons (^)") && ICON_HINT.contains("Drag it"));
+        let hint = tr!(Lang::En, tray_icon_hint);
+        assert!(hint.contains("hidden icons (^)") && hint.contains("Drag it"));
+    }
+
+    /// The words outside the window: the menu of the icon, and a shortcut with the names the keys have on the keyboard.
+    #[test]
+    fn the_menu_and_the_keys_follow_the_language() {
+        assert_eq!(menu_words(Lang::En), tray::MenuWords::default());
+        assert_eq!(menu_words(Lang::De), tray::MenuWords { open: "TMOP \u{f6}ffnen", exit: "Beenden" });
+        assert_eq!(widgets::keys(Lang::En, "Ctrl + Alt + Shift + Del"), "Ctrl + Alt + Shift + Del");
+        assert_eq!(widgets::keys(Lang::De, "Ctrl + Alt + Shift + Del"), "Strg + Alt + Umschalt + Entf");
+    }
+
+    /// Each reason and each state has a text of its own, with what the system said and the path in it.
+    #[test]
+    fn why_a_shortcut_or_the_start_entry_is_not_there() {
+        use autostart::{SetError, State};
+        let s = Shortcut::parse("Ctrl+Alt+T").unwrap();
+        let en = |n: ShortcutNote| n.text(Lang::En);
+        let system = || ShortcutError::System("made-up reason".into());
+        assert_eq!(en(ShortcutNote::Failed(s, ShortcutError::NotUsable)), "Ctrl + Alt + T cannot be used as a shortcut.");
+        assert_eq!(en(ShortcutNote::Failed(s, ShortcutError::Taken)), "Ctrl + Alt + T is taken: another program or Windows itself uses it. Choose another combination.");
+        assert_eq!(ShortcutNote::Failed(s, ShortcutError::Taken).text(Lang::De), "Strg + Alt + T ist belegt: Ein anderes Programm oder Windows selbst verwendet diese Kombination. Eine andere w\u{e4}hlen.");
+        assert_eq!(en(ShortcutNote::NeedsModifier(egui::Key::T)), "T alone is not a shortcut: hold Ctrl, Alt or the Windows key with it.");
+        assert!(en(ShortcutNote::Unsupported(egui::Key::T)).starts_with("T cannot be used. Use a letter"));
+        let stale = |exists| State::Stale { path: r"D:\Old\TMOP.exe".into(), exists };
+        for lang in Lang::ALL {
+            assert!(ShortcutNote::Failed(s, system()).text(lang).ends_with(": made-up reason"));
+            assert!(autostart_error(lang, &SetError::System("made-up reason".into())).ends_with(": made-up reason"));
+            assert_ne!(autostart_error(lang, &SetError::NotKept), autostart_error(lang, &SetError::NotRemoved));
+            assert_eq!([State::Off, State::On { approved: true }].map(|s| autostart_text(lang, &s)), [None, None]);
+        }
+        assert!(autostart_text(Lang::En, &State::On { approved: false }).unwrap().contains("Startup apps"));
+        assert!(autostart_text(Lang::En, &stale(false)).unwrap().contains(r"D:\Old\TMOP.exe, which no longer exists"));
+        assert_eq!(autostart_text(Lang::En, &stale(true)).unwrap(), r"Windows starts another copy of TMOP: D:\Old\TMOP.exe");
     }
 }

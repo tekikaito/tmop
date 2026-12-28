@@ -2,6 +2,8 @@
 //! state can be tested without a window, a key store or a network. An error or something that is not known is
 //! always said as that, never as "none" or "fine" (rule 201).
 
+use crate::tr;
+use crate::i18n::{Lang, NOT_YET};
 use crate::assistant::address::{Address, BadAddress, KeyRule, Place};
 use crate::assistant::config::{Assistant, Effective, Mode, Why};
 use crate::assistant::keystore::{KeyError, StoreKind};
@@ -50,11 +52,11 @@ pub fn privacy_words(level: Privacy) -> (&'static str, &'static str) {
 // ---------------------------------------------------------------------------------------------
 // The address.
 
-pub fn place_words(place: Place) -> &'static str {
+pub fn place_words(lang: Lang, place: Place) -> &'static str {
     match place {
-        Place::ThisPc => "on this PC",
-        Place::YourNetwork => "in your network",
-        Place::Internet => "on the internet",
+        Place::ThisPc => tr!(lang, place_this_pc),
+        Place::YourNetwork => tr!(lang, place_your_network),
+        Place::Internet => tr!(lang, place_internet),
     }
 }
 
@@ -64,20 +66,20 @@ pub struct Badge {
     /// Its end says whose computer it is, so only its beginning may be left out.
     pub host: String,
     pub place: &'static str,
+    /// What the notice is about, before the host.
+    pub lead: &'static str,
 }
-
-pub const BADGE: &str = "Data leaves this PC: ";
 
 impl Badge {
     /// The whole text, for the hover and the page.
     pub fn text(&self) -> String {
-        format!("{BADGE}{}, {}", self.host, self.place)
+        format!("{} {}, {}", self.lead, self.host, self.place)
     }
 }
 
-pub fn badge(settings: &Assistant) -> Option<Badge> {
+pub fn badge(lang: Lang, settings: &Assistant) -> Option<Badge> {
     match settings.effective() {
-        Effective::On(address) => address.notice().map(|n| Badge { host: n.host, place: place_words(n.place) }),
+        Effective::On(address) => address.notice().map(|n| Badge { host: n.host, place: place_words(lang, n.place), lead: tr!(lang, badge_leaves) }),
         Effective::Off(_) => None,
     }
 }
@@ -130,7 +132,7 @@ pub fn address_lines(text: &str, mode: Mode) -> Vec<Line> {
     let place = address.place();
     out.push(match place {
         Place::ThisPc => line(Tone::Plain, format!("{} is on this PC. {ON_THIS_PC}", address.host())),
-        _ => line(Tone::Plain, format!("{} is {}. What is sent there leaves this PC.", address.host(), place_words(place))),
+        _ => line(Tone::Plain, format!("{} is {}. What is sent there leaves this PC.", address.host(), place_words(NOT_YET, place))),
     });
     if place == Place::Internet && looks_near(address.host()) {
         out.push(line(Tone::Plain, "TMOP does not look a name up, so it treats this one as the internet. If the computer is in your network, use its IP address."));

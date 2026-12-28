@@ -793,9 +793,12 @@ impl App {
         let device = launch.start_device.as_deref().and_then(|d| Device::ALL.into_iter().find(|x| x.key() == d)).unwrap_or(Device::Cpu);
         // A normal settings load needs no message.
         let mut status = if status.ends_with("(Loaded)") { String::new() } else { status };
-        let failed: Vec<String> = [(catalog.errors.len(), "skin"), (palettes.errors.len(), "palette")].into_iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}(s)")).collect();
+        let system_lang = Lang::of_tags(&crate::platform::languages::preferred());
+        let lang = Lang::of_setting(&settings.appearance.language, system_lang);
+        let (skins, pals) = (catalog.errors.len() as u64, palettes.errors.len() as u64);
+        let failed: Vec<String> = [(skins > 0).then(|| tr!(lang, skins_failed, n = skins)), (pals > 0).then(|| tr!(lang, palettes_failed, n = pals))].into_iter().flatten().collect();
         if !failed.is_empty() {
-            status = format!("{} failed to load", failed.join(" and "));
+            status = failed.join(" \u{b7} ");
         }
         let settings_popout_on = settings.popout.mode != "off";
         cc.egui_ctx.options_mut(|o| {
@@ -820,7 +823,7 @@ impl App {
         let shot = launch.shot.is_some();
         let owns_tray = crate::tray::owns_tray(caps.tray, popout_only, replace.listening()) && !shot;
         let role = tray::Role { owns_tray, other_copy: caps.tray && !popout_only && !owns_tray && !shot, replacing: launch.replacing };
-        let tray_ui = tray::TrayUi::new(&cc.egui_ctx, main_hwnd(cc), &settings.tray, role, launch.tray && !shot);
+        let tray_ui = tray::TrayUi::new(&cc.egui_ctx, main_hwnd(cc), &settings.tray, role, launch.tray && !shot, lang);
         let mut app = Self {
             caps,
             software_gl,
@@ -867,7 +870,7 @@ impl App {
             display_font,
             system_fonts,
             font_list: settings_page::FontList::default(),
-            system_lang: Lang::of_tags(&crate::platform::languages::preferred()),
+            system_lang,
             last_seq: 0,
             last_sample_at: Instant::now(),
             sample_interval: None,
@@ -920,7 +923,7 @@ impl App {
                 app.recorder.dir = d;
             }
             if let Err(e) = app.recorder.start(secs.map(Duration::from_secs)) {
-                app.status = format!("Recording: {e}");
+                app.status = tr!(lang, recording_failed, error = e.to_string());
             }
         }
         if let Some(tests) = launch.bench {
@@ -1092,7 +1095,7 @@ impl App {
             Ok(()) if switched => self.pro.cand.recorder.tidy(),
             Ok(()) => {}
             Err(e) => {
-                self.status = format!("Could not save settings: {e}");
+                self.status = tr!(self.lang(), settings_not_saved, error = e.to_string());
                 // The list is kept as the file says, so the switch must not show anything else; when the
                 // file does not say, what it showed before the click.
                 let before = self.settings.candidates.keep_list != switched;
@@ -1220,6 +1223,7 @@ impl App {
         let mut new_skin: Option<String> = None;
         let opacity_setting = self.settings.popout.opacity as f32;
         let fahrenheit = self.settings.fahrenheit();
+        let lang = fd.lang;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::TRANSPARENT)).show(root, |ui| {
             let rect = ui.max_rect();
             let hovered = ctx.input(|i| i.pointer.hover_pos().map(|p| rect.contains(p)).unwrap_or(false));
@@ -1233,7 +1237,7 @@ impl App {
             close |= ev.close;
             let catalog = &self.catalog;
             let skin_menu = |ui: &mut egui::Ui, new_skin: &mut Option<String>, close: &mut bool| {
-                ui.label(egui::RichText::new("Skin").strong());
+                ui.label(egui::RichText::new(tr!(lang, popout_skins)).strong());
                 for k in &catalog.skins {
                     if ui.radio(k.id == skin.id, theme::button_text(&k.name)).clicked() {
                         *new_skin = Some(k.id.clone());
@@ -1241,7 +1245,7 @@ impl App {
                     }
                 }
                 ui.separator();
-                if ui.button(theme::button_text("Close popout")).clicked() {
+                if ui.button(theme::button_text(tr!(lang, popout_close))).clicked() {
                     *close = true;
                     ui.close();
                 }

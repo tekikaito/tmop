@@ -2,6 +2,8 @@
 //! smoothed curves; sparklines, rings and bars; the LED style of the popout meters;
 //! cards; buttons, tabs and chips; toggles; icons.
 
+use crate::tr;
+use crate::i18n::Lang;
 use super::hardware::Iso;
 use super::theme::{self, lighten, mix, with_alpha, Palette};
 use super::graph_map::{self, Placement, Trace, YScale};
@@ -1498,6 +1500,11 @@ pub fn badge(p: &egui::Painter, pos: Pos2, text: &str, pal: &Palette) -> Rect {
     p.rect_stroke(rect, 3.0, Stroke::new(1.0_f32, pal.raise(0.14)), egui::StrokeKind::Outside);
     tracked_text(p, rect.center(), Align2::CENTER_CENTER, text, theme::ui(10.0), pal.text_faint, 0.06);
     rect
+}
+
+/// A shortcut ("Ctrl+Shift+Esc") with the names the keys have on a keyboard of the language.
+pub fn keys(lang: Lang, shortcut: &str) -> String {
+    shortcut.replace("Ctrl", tr!(lang, key_ctrl)).replace("Shift", tr!(lang, key_shift)).replace("Del", tr!(lang, key_delete))
 }
 
 /// Keyboard hint ("Ctrl K"): mono 11 in a hairline box. `pos` is the left edge, vertically centred.
