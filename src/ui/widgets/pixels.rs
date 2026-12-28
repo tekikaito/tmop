@@ -351,6 +351,71 @@ mod props {
     use super::*;
     use proptest::prelude::*;
 
+    /// The checks of `dashes_follow_the_line`, for the line of these steps from (0, 0).
+    fn follow_the_line(steps: &[(f32, f32)], left: f32) -> Result<(), TestCaseError> {
+        let mut pts = vec![pos2(0.0, 0.0)];
+        for (dx, dy) in steps {
+            let last = pts[pts.len() - 1];
+            pts.push(pos2(last.x + dx, last.y + dy));
+        }
+        let (out, strengths) = dashed(&pts, left);
+        prop_assert_eq!(out.len(), strengths.len());
+        prop_assert!(strengths.iter().all(|s| (0.0..=1.0).contains(s)));
+        prop_assert!(pts.iter().all(|p| out.contains(p)), "every point of the line is kept");
+        prop_assert_eq!((strengths[0], strengths[strengths.len() - 1]), (1.0, 1.0), "both ends show");
+        // The line's length up to each point, and up to the middle of a gap.
+        let mut along = vec![0.0f32];
+        for w in out.windows(2) {
+            along.push(along[along.len() - 1] + w[0].distance(w[1]));
+        }
+        let middle = |gap: f32| {
+            let x = left + gap * (DASH + DASH_GAP) + DASH + DASH_GAP * 0.5;
+            let i = out.partition_point(|p| p.x < x).clamp(1, out.len() - 1);
+            along[i - 1] + (along[i] - along[i - 1]) * (x - out[i - 1].x) / (out[i].x - out[i - 1].x).max(1e-6)
+        };
+        // How much each gap hides, soft ends included. What is hidden counts for the gap whose
+        // middle is nearest in x. The sum once ran on until a stretch had a strength of exactly 1
+        // at both ends, so a dash with an end rounded to 0.999998 joined the gaps beside it.
+        let mut hidden = std::collections::BTreeMap::new();
+        for i in 1..out.len() {
+            prop_assert!(out[i].x >= out[i - 1].x, "in order");
+            let (a, b) = (strengths[i - 1], strengths[i]);
+            if a.min(b) > 0.999 {
+                continue;
+            }
+            let x = (out[i - 1].x + out[i].x) * 0.5;
+            let gap = ((x - left - DASH - DASH_GAP * 0.5) / (DASH + DASH_GAP)).round();
+            if a == 0.0 && b == 0.0 {
+                // Inside a gap of the pattern, counted from `left`.
+                let x = out[i].x - left - gap * (DASH + DASH_GAP);
+                prop_assert!(gap >= 0.0 && (DASH - 0.01..=DASH + DASH_GAP + 0.01).contains(&x), "{x}");
+            }
+            let sum = hidden.entry(gap as i32).or_insert(0.0);
+            *sum += out[i - 1].distance(out[i]) * (1.0 - (a + b) * 0.5);
+            prop_assert!(*sum <= 2.0 * GAP_REACH + 0.05, "{sum} hidden in gap {gap}");
+            // To each side of the middle: the reach and half a soft end. The rest is rounding, of
+            // a middle on a steep part.
+            let m = middle(gap);
+            let reach = (m - along[i - 1]).max(along[i] - m);
+            prop_assert!(reach <= GAP_REACH + 0.5 + 0.2, "gap {gap} reaches {reach} from its middle");
+        }
+        for q in &out {
+            let off = pts.windows(2).map(|w| {
+                let d = w[1] - w[0];
+                q.distance(w[0] + d * ((*q - w[0]).dot(d) / d.length_sq()).clamp(0.0, 1.0))
+            }).fold(f32::MAX, f32::min);
+            prop_assert!(off < 0.01, "{q:?} is {off} off the line");
+        }
+        Ok(())
+    }
+
+    /// Lines the property failed on.
+    #[test]
+    fn dashes_follow_a_line_that_failed() {
+        let steps = [(6.551301, 15.214893), (6.7301393, 6.8931203), (3.2654064, 0.0), (7.1723943, 15.269281), (5.16196, 0.0)];
+        follow_the_line(&steps, -2.4791152).unwrap();
+    }
+
     proptest! {
         /// Rule 232 for any small lateness of the samples, tiny values among the zeros, any moment of
         /// the glide and any display scale.
@@ -362,41 +427,12 @@ mod props {
 
         /// Rule 232 on any line: every point is on the line, no gap hides more than
         /// [`GAP_REACH`] to each side of its middle, and no more than the pattern's share is hidden.
+        /// The smallest step is 1/64 and not 0.01: from a lower bound that is no multiple of the
+        /// upper one's float step, proptest 1.12 itself panics about once in tens of millions of
+        /// numbers (`assertion failed: self.low - result < initial.step`).
         #[test]
-        fn dashes_follow_the_line(steps in proptest::collection::vec((0.01f32..8.0, -40.0f32..40.0), 1..60), left in -5.0f32..20.0) {
-            let mut pts = vec![pos2(0.0, 0.0)];
-            for (dx, dy) in &steps {
-                let last = pts[pts.len() - 1];
-                pts.push(pos2(last.x + dx, last.y + dy));
-            }
-            let (out, strengths) = dashed(&pts, left);
-            prop_assert_eq!(out.len(), strengths.len());
-            prop_assert!(strengths.iter().all(|s| (0.0..=1.0).contains(s)));
-            prop_assert!(pts.iter().all(|p| out.contains(p)), "every point of the line is kept");
-            prop_assert_eq!((strengths[0], strengths[strengths.len() - 1]), (1.0, 1.0), "both ends show");
-            // The stretches of the line that are not at full strength, soft ends included.
-            let mut hidden = 0.0;
-            for i in 1..out.len() {
-                prop_assert!(out[i].x >= out[i - 1].x, "in order");
-                let (a, b) = (strengths[i - 1], strengths[i]);
-                hidden += out[i - 1].distance(out[i]) * (1.0 - (a + b) * 0.5);
-                if a == 0.0 && b == 0.0 {
-                    // Inside a gap of the pattern, counted from `left`.
-                    let x = (out[i].x - left).rem_euclid(DASH + DASH_GAP);
-                    prop_assert!((DASH - 0.01..=DASH + DASH_GAP + 0.01).contains(&x) && out[i].x > left, "{x}");
-                }
-                if (a, b) == (1.0, 1.0) {
-                    hidden = 0.0;
-                }
-                prop_assert!(hidden <= 2.0 * GAP_REACH + 0.05, "{hidden} hidden in one gap");
-            }
-            for q in &out {
-                let off = pts.windows(2).map(|w| {
-                    let d = w[1] - w[0];
-                    q.distance(w[0] + d * ((*q - w[0]).dot(d) / d.length_sq()).clamp(0.0, 1.0))
-                }).fold(f32::MAX, f32::min);
-                prop_assert!(off < 0.01, "{q:?} is {off} off the line");
-            }
+        fn dashes_follow_the_line(steps in proptest::collection::vec((0.015625f32..8.0, -40.0f32..40.0), 1..60), left in -5.0f32..20.0) {
+            follow_the_line(&steps, left)?;
         }
 
         /// Any numbers at all, the ones that are none included: an answer, and soon.
