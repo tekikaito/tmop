@@ -245,7 +245,6 @@ impl App {
             g.regions = 1;
             g.px_per_update = px;
             g.bloom = 0.0;
-            g.markers = false;
             g.smooth = smooth;
             g.line_width = width;
             g.fill = fill;
@@ -365,7 +364,6 @@ fn cpu_power_card(ui: &egui::Ui, rect: Rect, fd: &FrameData<'_>, smooth: bool) {
     // The clock history's scale, so both cards line up in time.
     g.px_per_update = graph.width() / (series.capacity.max(n).max(2) - 1) as f32;
     g.bloom = 0.0;
-    g.markers = false;
     g.smooth = smooth;
     g.line_width = 1.8;
     g.fill = 0.12;

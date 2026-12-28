@@ -151,6 +151,8 @@ Some correct texts are dropped:
 
 - A number in words for one in digits, such as "three times" for "3 times".
 - A range, such as "40 to 60 %" or "40-60 %", also when both of its ends were sent.
+- Two numbers written so that they could be one, such as "Disk 1 14 errors" or "events 41/1001", unless
+  they were sent like that.
 - A number of times after "to", such as "up to 14 times".
 - A converted figure, such as "480 days" for "16 months".
 - "14 times in the last week".

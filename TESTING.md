@@ -789,6 +789,15 @@ dark palettes.
 Palette files are read as before; rules 137 to 139 apply to them too. Property tests in
 `ui::theme::props`.
 
+- 230. The triangle at the right edge of a graph, which marks the current value, has 3:1 on the
+  graph's background (`Palette::graph_bg`), the figure for muted and faint text, in every palette
+  (#413). It is the palette's text colour (`Palette::graph_marker`); where a palette file's text
+  has less there, the colour is picked as in `Palette::readable`. Tested on the drawn shape for
+  every built-in palette, and as a property for any palette.
+  `tests/graph_marker_frame.rs` draws the real window without a window, with a made-up Docker
+  engine: the graphs of a container's Stats tab have the marker in that colour, dark and light,
+  and the Performance page's graphs have none.
+
 ## Reader fixtures
 
 A reader is split in two (#244): the system call, which stays in the OS-specific file, and a pure
@@ -1349,6 +1358,10 @@ rules are written out at the top of `src/assistant/mod.rs`.
     words ("one", "two problems"). Looked at: digits that touch three or more small letters, or a "_" ("912blocks", "disk_912_errors").
   - *A number that something beside it changes* is not the one that was sent: "14 thousand errors", "14 K", "14bn", "14e3", "-14", "twice 14",
     unless it was sent like that ("Movie 4K", "code -7").
+  - *Two numbers that can be one* have to be sent as they are written, each of them alone is not enough (#408): with 1 and 912 sent,
+    "1'912 bad blocks", "1 912", "1/912", "1-912" and "1;912" are dropped. It counts as one when only marks and no space, or only
+    spaces, stand between them. No mark is trusted, as they mean different things in different countries. "Disk 1: 912", "1, 912" and
+    "1 and 912" are two numbers. A letter without upper and lower case ("\u{2BC}", "万") is such a mark too.
   - *A day beside the name of a month* has to be a day that was sent. "Disk 1 may be failing" is no date: after a
     number "May" is a month only with a capital letter and a year behind or a word like "on" or "since" before; "march" and short forms need the
     capital letter.
@@ -1372,7 +1385,7 @@ rules are written out at the top of `src/assistant/mod.rs`.
     read as that character, so its digits are no number. One of a visible character is left as text.
   - *In doubt it is not the same*: "14x", "14 ×", number words ("fourteen times"), a range (below), a
     rate ("14 times a day"), a word that compares after it ("14 days longer", "14 times its size"), two parts ("1 h 20 min"), a sign or
-    another number beside it. "N times" passes only before a few plain words ("and", "on", "with"), and not in a
+    another number beside it, or a factor glued to the next number ("30x5x", "3x30m"). "N times" passes only before a few plain words ("and", "on", "with"), and not in a
     text with a word of time anywhere ("in the last hour", "nightly", "Monday", "each", "at start"; but "failed to start 14 times" passes).
   - *A range* is no figure, also when both of its ends were sent: "40 to 60 %", "40-60 %", "40 % to 60 %", "3 up to 14 times". A
     figure after "to" is the end of one only when a number stands before the "to", with or without its unit ("up", "down", "close", "and" and a few more words may
@@ -1389,7 +1402,8 @@ rules are written out at the top of `src/assistant/mod.rs`.
     passes. A plain number can be any of the entry: "124 bad blocks" when 124 is a code in it.
   - *Known to be dropped though correct*: "one 3 times", "14 times the same error", "14 times in the last week", "14 times" beside a name with a word of time in it ("Daily Backup"), "over two
     years", "2 TB" in the name of a drive, "three times"
-    for "3 times", as a figure in words is not matched, and "2 current problems" for two findings.
+    for "3 times", as a figure in words is not matched, "2 current problems" for two findings, and two right numbers without a word or a
+    clear mark between them ("Disk 1 14 errors", "Disk 1—14 errors", "events 41/1001").
   - Invisible characters, full-width digits, Markdown marks and punctuation between number and unit do not
     hide an amount. No amounts are times as the document writes them ("2025-12-25T18:00:00Z"), model names
     ("i7-13700K", "5600G", "T14s"), and a number of things ("used by 2 programs"). Known limits
@@ -1397,8 +1411,8 @@ rules are written out at the top of `src/assistant/mod.rs`.
     ("several days"), a rate without a unit ("2 a day"), letters of another script that look like a unit,
     unit words of other languages than English, some marks in between ("40 {GB}", "40 \GB", "15 · times", "15. times", an accent on its own), most single
     letters after a space ("2 A", "3 T", "40 G"), "4K" and "8K", and a reading before an unknown word that
-    ends like a plural ("load at 92 spikes"). Their number still has to be one that was sent. Digits in a keycap are read
-    as single digits.
+    ends like a plural ("load at 92 spikes"). Their number still has to be one that was sent. Digits in keycaps
+    are two numbers that can be one.
 - **Rule 205, the model's summary of a clean-up is not shown.** It is free text about the whole list with no level of TMOP beside
   it, and a model writes "all are safe to remove" where TMOP calls none safe. Nothing here can check that. So the
   checked result has no text of it, only that there was one (`Explained::summary_not_shown`), and it is not counted as a

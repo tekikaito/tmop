@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc bef25043b0bee8ea693bb13a869a4a768d370b3945dcd91acd1d7afd42f58487 # shrinks to seen = [(1, 0, " times"), (1, 1, " times")], said = [("2'1", "x"), ("0", "x")], glue = "", cited = [1], turn = Index(0)
+cc 363c4eb104ed188c413a2e3c8c45d7bfa671af1b49d7f8ad3bae0d0b10ef9b7f # shrinks to (a, b) = (0, 0), between = "'", noun = "problems", before = ""
+cc b9cd76c404a73483d4294da133e2ae1817d850edc7338c43509fbd3f2ad7bd35 # shrinks to (a, b) = (0, 0), between = "ʼ", noun = "bad blocks", before = ""
+cc 651416af0dc94aa114cf00f414be98a35bd2cef0fec35cf1ef94b647d0ec4d3e # shrinks to (a, b) = (0, 0), between = " ", noun = "problems", before = ""

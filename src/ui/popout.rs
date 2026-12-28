@@ -665,7 +665,6 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opac
                 g.border = Some(with_alpha(p.rule, 0.9));
                 g.fill = 0.18;
                 g.line_width = 1.5;
-                g.markers = false;
                 g.clock = fd.hist.sample_clock();
                 draw_graph(&painter, gr, &g);
             }

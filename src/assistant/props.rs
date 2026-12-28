@@ -10,6 +10,7 @@
 //!   does not matter, and no text makes the check panic.
 //! - A figure that was sent is kept after any of the words that may stand before one ("to", "at", "under"), one that was
 //!   not sent is dropped there, and so is a range of two that were sent.
+//! - Two numbers that were sent do not survive written as one, unless they were sent like that.
 
 use super::amount::{amounts, has_amount, Figure, BEFORE_A_FIGURE, TIMES};
 use super::answer::{self, Basis, ModelWords, NextStep, Suggestion};
@@ -230,6 +231,31 @@ proptest! {
         let ids: Vec<&str> = cited.iter().map(|n| p.sent[*n].id.as_str()).collect();
         let d = answer::diagnosis(&json!({"statements": [{"text": text, "finding_ids": ids, "confidence": "low"}], "next_steps": [], "not_measured": []}).to_string(), &p.sent, &Cancel::new()).unwrap();
         prop_assert_eq!(d.statements.len() == 1, right, "{:?} {:?}", text, known);
+    }
+
+    /// Two numbers that were sent, written as one: it passes only when it was sent like that (#408).
+    #[test]
+    fn two_sent_numbers_written_as_one_do_not_survive(
+        (a, b) in (0u32..2_000, 0u32..2_000),
+        between in prop_oneof![
+            2 => prop::sample::select(vec!["'", "\u{2019}", "\u{2BC}", " ", "\u{A0}", "\u{2009}", "\u{202F}", "_", "\u{B7}", "\u{66C}", "-", "\u{2013}", "/", ":", ";", "&nbsp;"]).prop_map(String::from),
+            1 => any::<char>().prop_filter("a mark", |c| !c.is_alphanumeric() && !matches!(c, '\u{B0}' | '%' | '\u{FF05}' | '\u{2030}' | '\u{66A}' | '\u{FE6A}' | '\u{2103}' | '\u{2109}' | '\u{3380}'..='\u{33DF}')).prop_map(String::from),
+        ],
+        noun in prop::sample::select(vec!["bad blocks", "errors", "times", "GB", "problems"]),
+        before in prop::sample::select(vec!["", "It has ", "Code: ", "("]),
+    ) {
+        let keeps = |own: &str, text: &str| {
+            let finding = SentFinding { id: "f1".into(), now: false, index: 0, entry: json!({"text": {"pc_text": own}}).into() };
+            answer::diagnosis(&json!({"statements": [{"text": text, "finding_ids": ["f1"], "confidence": "low"}], "next_steps": [], "not_measured": []}).to_string(), &[finding], &Cancel::new()).unwrap().statements.len() == 1
+        };
+        // With a character that is not shown, or a point or a comma, it is one number of another value.
+        let text = format!("{before}{a}{between}{b} {noun}");
+        let own = format!("Code {a}, code {b}, {a} times, {b} times, {a} GB, {b} GB");
+        prop_assume!(format!("{a}{b}") != a.to_string() && format!("{a}{b}") != b.to_string());
+        prop_assert!(!keeps(&own, &text), "{:?} of {:?}", text, own);
+        if noun == "errors" && !between.chars().all(hidden) {
+            prop_assert!(keeps(&text, &text), "{:?} as it was sent", text);
+        }
     }
 
     /// The count of problems passes only when it is the number of findings named, whatever is around it.

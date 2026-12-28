@@ -700,6 +700,12 @@ impl Palette {
         }
     }
 
+    /// The triangle that marks the current value at the right edge of a graph (rule 230): the
+    /// text colour, or what [`Palette::readable`] takes where that has not 3:1 on the graph.
+    pub fn graph_marker(&self) -> Color32 {
+        self.readable(self.text, self.graph_bg(), MUTED_CONTRAST)
+    }
+
     /// The main window's background at `opacity` percent (#291): the clear colour and the
     /// backdrop gradient, the only see-through parts. Panels, cards, tiles, text, graphs, icons
     /// and status colours keep this palette as it is: they are drawn opaque on top, so the page
@@ -1466,6 +1472,12 @@ mod props {
 
         /// Rule 139: a darkened colour is never lighter than it was, and reads where any shade of
         /// it can.
+        #[test]
+        fn any_palette_graph_marker_is_seen(text in color(), card in color(), body in color(), dark in any::<bool>()) {
+            let pal = Palette { text, card, body, dark, ..DARK };
+            prop_assert!(contrast(pal.graph_marker(), pal.graph_bg()) >= MUTED_CONTRAST);
+        }
+
         #[test]
         fn darkening_reads_or_leaves_alone(c in color(), a in color(), b in color()) {
             let out = darken_to_read(c, &[a, b]);
