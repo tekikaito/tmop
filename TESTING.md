@@ -736,6 +736,9 @@ Palette files are read as before; rules 137 to 139 apply to them too. Property t
   (#413). It is the palette's text colour (`Palette::graph_marker`); where a palette file's text
   has less there, the colour is picked as in `Palette::readable`. Tested on the drawn shape for
   every built-in palette, and as a property for any palette.
+  `tests/graph_marker_frame.rs` draws the real window without a window, with a made-up Docker
+  engine: the graphs of a container's Stats tab have the marker in that colour, dark and light,
+  and the Performance page's graphs have none.
 
 ## Reader fixtures
 
