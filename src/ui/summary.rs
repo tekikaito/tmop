@@ -10,7 +10,7 @@ use super::theme::{self, lighten, with_alpha, Status};
 use super::widgets::{self, Button, Icon};
 use super::performance::PerfState;
 use super::{kit, App, Device, FrameData, Page};
-use crate::metrics::reading::{pct0, Total};
+use crate::metrics::reading::{pct0, Total, NONE_TEXT};
 use crate::metrics::{GpuRead, History, Series};
 use crate::pro::recorder::EventKind;
 use crate::process::{format_bytes, format_rate, Action, Column, ProcessRow};
@@ -200,7 +200,9 @@ impl App {
     /// The verdict. How long each level has lasted is [`FrameData::lasting`], timed by sample
     /// stamps (rule 52), not by the frame clock.
     fn verdict(&mut self, fd: &FrameData<'_>, busiest: Option<(String, Total)>, now: Instant) -> Verdict {
-        let s = fd.snap;
+        // When its readings are gone (rule 258) the page keeps the levels and the layout of the last
+        // sample; what it says of them is replaced where it is drawn.
+        let s = fd.taken;
         let levels = resource_levels(s, &fd.lasting);
         let st = &mut self.summary;
         let health = health::health_with(s, busiest, fd.lasting);
@@ -263,6 +265,7 @@ impl App {
         let disk_c = ring_color(&st, fd.metric("disk"), v.levels[2]);
         let gpu_c = ring_color(&st, fd.metric("gpu"), v.levels[3]);
         let gpu = fd.gpu_shown();
+        let gone = fd.age.no_readings();
         let mut items = vec![
             (format!("CPU {}", fd.smooth.cpu_share().text(pct0)), cpu_c, v.levels[0]),
             (format!("Memory {}", fd.smooth.memory_share().text(pct0)), mem_c, v.levels[1]),
@@ -273,7 +276,11 @@ impl App {
             items.push((format!("GPU {}", fd.smooth.gpu_share().text(pct0)), gpu_c, v.levels[3]));
         }
         let font = theme::ui(12.0);
-        let widths: Vec<f32> = items.iter().map(|(t, _, l)| 16.0 + widgets::text_width(&p, t, font.clone()) + if *l == Level::Good { 0.0 } else { 14.0 }).collect();
+        // Dashes keep the room of the last figures, so nothing moves.
+        let t = fd.taken;
+        let last = [t.cpu.total(), t.memory.used(), t.disk.active(), t.gpu.utilization()].map(|r| r.text(pct0));
+        let room = |i: usize, text: &str| widgets::text_width(&p, &if gone.is_some() { text.replace(NONE_TEXT, &last[i]) } else { text.to_string() }, font.clone());
+        let widths: Vec<f32> = items.iter().enumerate().map(|(i, (t, _, l))| 16.0 + room(i, t) + if *l == Level::Good { 0.0 } else { 14.0 }).collect();
         let legend_w = widths.iter().sum::<f32>() + 22.0 * (items.len() - 1) as f32;
         let legend_rows = if legend_w <= text_w { 1 } else { 2 };
         let legend_h = legend_rows as f32 * 16.0 + (legend_rows - 1) as f32 * 6.0;
@@ -301,16 +308,29 @@ impl App {
             Level::Elevated => (Icon::Alert, st.warn, 30.0),
             Level::Critical => (Icon::Alert, st.danger, 30.0),
         };
-        widgets::draw_icon(&p, Rect::from_center_size(pos2(cx, cy), vec2(glyph_s, glyph_s)), glyph, glyph_c);
+        if gone.is_some() {
+            p.text(pos2(cx, cy), Align2::CENTER_CENTER, NONE_TEXT, theme::light(28.0), pal.text_faint);
+        } else {
+            widgets::draw_icon(&p, Rect::from_center_size(pos2(cx, cy), vec2(glyph_s, glyph_s)), glyph, glyph_c);
+        }
 
         // Text column.
         let tx = rect.left() + pad_x + ring + 36.0;
         let mut ty = rect.top() + pad_y + (main_h - text_h) / 2.0;
-        let label_text = if v.pressure { "SYSTEM HEALTH \u{b7} PRESSURE" } else { "SYSTEM HEALTH" };
-        let label_r = widgets::tracked_text(&p, pos2(tx, ty), Align2::LEFT_TOP, label_text, theme::ui(11.0), pal.text_faint, 0.16);
+        let mut label_text = if v.pressure { "SYSTEM HEALTH \u{b7} PRESSURE" } else { "SYSTEM HEALTH" }.to_string();
         // The recorded problems (#336), at the top right: a link to the Findings page.
         let link = findings.text();
-        let link_w = (widgets::text_width(&p, link, theme::ui(12.0)) + 4.0).min(rect.right() - pad_x - label_r.right() - 24.0);
+        let link_need = widgets::text_width(&p, link, theme::ui(12.0)) + 4.0;
+        // How old the values are (rule 258), where the link keeps its width beside it; the cards below
+        // say it in any case.
+        if fd.age.is_old() {
+            let marked = fd.age.after(&label_text);
+            if tx + widgets::tracked_width(&p, &marked, theme::ui(11.0), 0.16) + 24.0 + link_need <= rect.right() - pad_x {
+                label_text = marked;
+            }
+        }
+        let label_r = widgets::tracked_text(&p, pos2(tx, ty), Align2::LEFT_TOP, &label_text, theme::ui(11.0), pal.text_faint, 0.16);
+        let link_w = link_need.min(rect.right() - pad_x - label_r.right() - 24.0);
         if link_w > 60.0 {
             let hit = Rect::from_min_size(pos2(rect.right() - pad_x - link_w, rect.top() + 12.0), vec2(link_w, 20.0));
             let resp = ui.interact(hit, ui.scope_id().with("findings-link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(findings.tooltip());
@@ -321,9 +341,14 @@ impl App {
             }
         }
         ty += 14.0 + 8.0;
-        p.galley(pos2(tx, ty), h1.clone(), pal.text);
+        let h1_y = ty;
         ty += h1.size().y + 12.0;
-        p.galley(pos2(tx, ty), para.clone(), pal.text_dim);
+        if let Some(text) = &gone {
+            p.galley(pos2(tx, h1_y), fitted(&p, text, 44.0, pal.text, text_w, h1.size().y), pal.text);
+        } else {
+            p.galley(pos2(tx, h1_y), h1.clone(), pal.text);
+            p.galley(pos2(tx, ty), para.clone(), pal.text_dim);
+        }
         ty += para_h + 18.0;
         let mut lx = tx;
         let mut ly = ty + 8.0;
@@ -333,7 +358,7 @@ impl App {
                 ly += 22.0;
             }
             p.circle_filled(pos2(lx + 4.0, ly), 4.0, *color);
-            let r = p.text(pos2(lx + 16.0, ly), Align2::LEFT_CENTER, text, font.clone(), pal.text_dim);
+            let r = p.text(pos2(lx + 16.0, ly), Align2::LEFT_CENTER, text, font.clone(), fd.value_pal().text_dim);
             marker(&p, pos2(r.right() + 10.0, ly), *level, *color);
             lx += iw + 22.0;
         }
@@ -379,7 +404,7 @@ impl App {
                 .enumerate()
                 .filter_map(|(i, a)| {
                     let series = fd.hist.gpu_adapter(&a.id)?;
-                    let color = lc(fd.metric("gpu"), a.utilization().value().map_or(Level::Good, |u| level_of(u, GPU_LEVELS)));
+                    let color = lc(fd.metric("gpu"), fd.taken.gpu.adapters[i].utilization().value().map_or(Level::Good, |u| level_of(u, GPU_LEVELS)));
                     let memory = gpu_memory_footer(a.dedicated_used, a.dedicated_total, a.shared_used, a.unified).map(|m| format!("{m} \u{b7} ")).unwrap_or_default();
                     Some(Res {
                         label: format!("GPU {i}"),
@@ -412,9 +437,10 @@ impl App {
             s.disk
                 .drives
                 .iter()
-                .filter_map(|d| {
+                .zip(&fd.taken.disk.drives)
+                .filter_map(|(d, taken)| {
                     let series = fd.hist.disk_drive(&d.id)?;
-                    let color = lc(fd.metric("disk"), d.active().value().map_or(Level::Good, |a| level_of(a, DISK_LEVELS)));
+                    let color = lc(fd.metric("disk"), taken.active().value().map_or(Level::Good, |a| level_of(a, DISK_LEVELS)));
                     Some(Res {
                         label: d.name.clone(),
                         device: Device::Disk,
@@ -507,7 +533,7 @@ impl App {
             widgets::ring(&p, ring_c, 27.0 * 52.0 / 64.0, 4.0 * 52.0 / 64.0, c.frac, c.color, with_alpha(pal.text, 0.08));
             let tx = r.left() + 20.0 + 52.0 + 14.0;
             widgets::tracked_text(&p, pos2(tx, r.top() + 21.0), Align2::LEFT_TOP, &c.label.to_uppercase(), theme::ui(11.0), pal.text_faint, 0.14);
-            let num = p.text(pos2(tx, r.top() + 34.0), Align2::LEFT_TOP, &c.value.0, theme::light(30.0), pal.text);
+            let num = p.text(pos2(tx, r.top() + 34.0), Align2::LEFT_TOP, &c.value.0, theme::light(30.0), fd.value_pal().text);
             let mut end = num.right();
             if !c.value.1.is_empty() {
                 end = p.text(pos2(num.right() + 3.0, num.bottom() - 7.0), Align2::LEFT_BOTTOM, &c.value.1, theme::ui(16.0), pal.text_faint).right();
@@ -528,7 +554,7 @@ impl App {
             } else {
                 widgets::sparkline_timed(&p, spark, &c.lines, 0.12, false, fd.hist.sample_clock());
             }
-            widgets::text_fit(&p, pos2(r.left() + 20.0, spark.bottom() + 10.0), Align2::LEFT_TOP, &c.footer, theme::mono(12.0), pal.text_faint, r.width() - 40.0);
+            widgets::text_fit(&p, pos2(r.left() + 20.0, spark.bottom() + 10.0), Align2::LEFT_TOP, &fd.age.before(&c.footer), theme::mono(12.0), pal.text_faint, r.width() - 40.0);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 *go = Some(match &c.one {
                     Some(id) if c.device == Device::Disk => Go::Disk(id.clone()),
@@ -683,19 +709,24 @@ impl App {
             .collect();
         let parts: Vec<(&str, FontId, Color32)> = sentence.iter().map(|(t, f, c)| (t.as_str(), f.clone(), *c)).collect();
         let big = rich(&p, &parts, text_w, 31.0);
-        let second = doing_second(v.health.bottleneck, v.levels[2], fd.smooth.disk_share(), fd.snap);
+        let second = doing_second(v.health.bottleneck, v.levels[2], if fd.age.is_gone() { fd.taken.disk.active() } else { fd.smooth.disk_share() }, fd.taken);
         let para = second.as_deref().map(|t| rich(&p, &[(t, theme::ui(15.0), pal.text_dim)], text_w.min(820.0), 22.5));
         let h = pad_y + 13.0 + 16.0 + big.size().y + para.as_ref().map_or(0.0, |g| 16.0 + g.size().y) + 20.0 + BUTTON_H + pad_y;
         let rect = Rect::from_min_size(pos2(x, y), vec2(w, h));
         widgets::card(&p, rect, &pal);
         let mut cy = rect.top() + pad_y;
-        widgets::tracked_text(&p, pos2(rect.left() + pad_x, cy), Align2::LEFT_TOP, "WHAT IS MY PC DOING?", theme::semibold(11.0), pal.text_faint, 0.16);
+        widgets::tracked_text(&p, pos2(rect.left() + pad_x, cy), Align2::LEFT_TOP, &fd.age.after("WHAT IS MY PC DOING?"), theme::semibold(11.0), pal.text_faint, 0.16);
         cy += 13.0 + 16.0;
-        p.galley(pos2(rect.left() + pad_x, cy), big.clone(), pal.text);
+        // Nothing is said of a sample that is gone (rule 258); the card keeps its size.
+        let gone = fd.age.no_readings();
+        let sentence = gone.as_ref().map_or_else(|| big.clone(), |text| fitted(&p, text, 22.0, pal.text, text_w, big.size().y));
+        p.galley(pos2(rect.left() + pad_x, cy), sentence, pal.text);
         cy += big.size().y;
         if let Some(g) = &para {
             cy += 16.0;
-            p.galley(pos2(rect.left() + pad_x, cy), g.clone(), pal.text_dim);
+            if gone.is_none() {
+                p.galley(pos2(rect.left() + pad_x, cy), g.clone(), pal.text_dim);
+            }
             cy += g.size().y;
         }
         cy += 20.0;
@@ -741,7 +772,7 @@ impl App {
             (with_alpha(pal.text, 0.22), pal.text),
             (with_alpha(st.ok, 0.4), st.ok),
         ];
-        let parts: Vec<(String, Total, Color32, Color32)> = memory_parts(groups, &s.memory).into_iter().zip(colors).map(|((label, bytes), (color, value_color))| (label, bytes, color, value_color)).collect();
+        let parts: Vec<(String, Total, Color32, Color32)> = memory_parts(groups, &s.memory).into_iter().zip(colors).map(|((label, bytes), (color, value_color))| (label, if fd.age.is_gone() { Total::of(None) } else { bytes }, color, value_color)).collect();
         let inner_w = lw - 52.0;
         let gcols = (((inner_w + GAP_X) / (120.0 + GAP_X)).floor() as usize).clamp(1, parts.len());
         let grows = parts.len().div_ceil(gcols);
@@ -753,7 +784,7 @@ impl App {
         let left = Rect::from_min_size(pos2(x, y), vec2(lw, h));
         widgets::card(&p, left, &pal);
         widgets::tracked_text(&p, pos2(left.left() + 26.0, left.top() + 22.0), Align2::LEFT_TOP, "WHERE THE MEMORY WENT", theme::semibold(11.0), pal.text_faint, 0.16);
-        p.text(pos2(left.right() - 26.0, left.top() + 22.0), Align2::RIGHT_TOP, installed_text(s.memory.total_bytes()), theme::mono(12.0), pal.text_faint);
+        p.text(pos2(left.right() - 26.0, left.top() + 22.0), Align2::RIGHT_TOP, fd.age.mark().unwrap_or_else(|| installed_text(s.memory.total_bytes())), theme::mono(12.0), pal.text_faint);
         let bar = Rect::from_min_size(pos2(left.left() + 26.0, left.top() + 22.0 + 13.0 + 16.0), vec2(inner_w, 14.0));
         let fill = memory_bar(&parts.iter().map(|(_, b, _, _)| *b).collect::<Vec<_>>(), &s.memory);
         let weights: Vec<(f32, Color32)> = fill.weights.iter().zip(&parts).map(|(w, (_, _, c, _))| (*w, *c)).collect();
@@ -767,7 +798,7 @@ impl App {
             widgets::text_fit(&p, pos2(cx + 16.0, cy + 8.0), Align2::LEFT_CENTER, label, theme::ui(12.0), pal.text_dim, cw - 16.0);
             let text = bytes.text(format_bytes);
             let (num, unit) = split_unit(&text);
-            let nr = p.text(pos2(cx, cy + 16.0), Align2::LEFT_TOP, num, theme::light(22.0), *value_color);
+            let nr = p.text(pos2(cx, cy + 16.0), Align2::LEFT_TOP, num, theme::light(22.0), if fd.age.is_old() { pal.text_faint } else { *value_color });
             p.text(pos2(nr.right() + 4.0, nr.bottom() - 4.0), Align2::LEFT_BOTTOM, unit, theme::ui(13.0), pal.text_faint);
         }
 
@@ -817,12 +848,14 @@ impl App {
                 p.rect_stroke(r, 10.0, Stroke::new(1.0_f32, pal.raise(0.14)), egui::StrokeKind::Outside);
             }
             widgets::tracked_text(&p, pos2(r.left() + 18.0, r.top() + 18.0), Align2::LEFT_TOP, &label.to_uppercase(), theme::ui(11.0), pal.text_faint, 0.14);
-            let nr = p.text(pos2(r.left() + 18.0, r.top() + 18.0 + 13.0 + 8.0), Align2::LEFT_TOP, value, theme::light(28.0), pal.text);
+            let nr = p.text(pos2(r.left() + 18.0, r.top() + 18.0 + 13.0 + 8.0), Align2::LEFT_TOP, value, theme::light(28.0), fd.value_pal().text);
             if value != crate::metrics::reading::NONE_TEXT {
                 p.text(pos2(nr.right() + 3.0, nr.bottom() - 6.0), Align2::LEFT_BOTTOM, "%", theme::ui(15.0), pal.text_faint);
             }
+            // The last level keeps its colour, but is not said of a sample that is gone (rule 258).
+            let said = if fd.age.is_gone() { Level::Good } else { level };
             let asleep = *li == 3 && !s.gpu.known() && s.gpu.not_read_now() == Some(GpuRead::Asleep);
-            let (line, tone, bold) = tile_status(level, asleep, value, free_text, fd.lasting.at_level[*li]);
+            let (line, tone, bold) = tile_status(said, asleep, value, free_text, fd.lasting.at_level[*li]);
             let color = match tone {
                 Tone::Faint => pal.text_faint,
                 Tone::Warn => st.warn,
@@ -830,12 +863,12 @@ impl App {
             };
             let ly = r.bottom() - 18.0 - 7.0;
             let mut lx = r.left() + 18.0;
-            if level != Level::Good {
+            if said != Level::Good {
                 marker(&p, pos2(lx + 4.0, ly), level, color);
                 lx += 14.0;
             }
             let font = if bold { theme::semibold(12.0) } else { theme::ui(12.0) };
-            widgets::text_fit(&p, pos2(lx, ly), Align2::LEFT_CENTER, &line, font, color, r.right() - lx - 12.0);
+            widgets::text_fit(&p, pos2(lx, ly), Align2::LEFT_CENTER, &fd.age.before(&line), font, color, r.right() - lx - 12.0);
             if resp.clicked() {
                 *go = Some(Go::Device(*dev));
             }
@@ -1467,6 +1500,12 @@ fn tracked_header(p: &egui::Painter, pos: Pos2, text: &str, anchor: Align2, pal:
     widgets::tracked_text(p, pos, anchor, text, theme::ui(11.0), pal.text_faint, 0.08);
 }
 
+/// `text` in the light font, at most `size` high, as large as its lines fit `wrap` by `room`.
+fn fitted(p: &egui::Painter, text: &str, size: f32, color: Color32, wrap: f32, room: f32) -> Arc<egui::Galley> {
+    let at = |size: f32| rich(p, &[(text, theme::light(size), color)], wrap, size * 1.045);
+    [size, 30.0, 22.0].into_iter().filter(|s| *s <= size).map(at).find(|g| g.size().y <= room + 0.5).unwrap_or_else(|| at(15.0))
+}
+
 /// Wrapped text in several fonts and colours; every row `line_h` high.
 fn rich(p: &egui::Painter, parts: &[(&str, FontId, Color32)], wrap: f32, line_h: f32) -> Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::default();
@@ -1625,7 +1664,7 @@ mod tests {
     #[test]
     fn the_pages_show_a_gpu_from_the_start_or_not_at_all() {
         let smooth = super::super::Smooth::default();
-        let shown = |snap: &crate::metrics::Snapshot, hist: &History| FrameData { snap, hist, rows: &[], smooth: &smooth, pal: theme::DARK, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false }.gpu_shown();
+        let shown = |snap: &crate::metrics::Snapshot, hist: &History| FrameData { snap, taken: snap, age: Default::default(), hist, rows: &[], smooth: &smooth, pal: theme::DARK, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false }.gpu_shown();
         let none = crate::metrics::Snapshot { seq: 1, ..Default::default() };
         let mut hist = History::new(4);
         assert!(shown(&crate::metrics::Snapshot::default(), &hist), "before the first sample");
