@@ -158,6 +158,8 @@ fn the_search_field_stays_while_the_figures_change() {
 
     // Rule 261: below, a page ends at that distance from the status bar, and one that scrolls is cut
     // off by the bar itself, not above it.
+    // Without clocks Power has too few cards to fill the page.
+    app.caps.clocks = true;
     let mut short = Vec::new();
     let scrolls = [Page::Summary, Page::Performance, Page::SystemInfo, Page::PowerFreq, Page::FlightRecorder, Page::DiskSpace, Page::Benchmarks, Page::Settings];
     let size = vec2(900.0, 600.0);
