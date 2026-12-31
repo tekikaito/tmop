@@ -51,6 +51,14 @@ pub struct Health {
     pub busiest_cpu: f32,
 }
 
+impl Health {
+    /// Whether there is a verdict at all: not while the first readings are taken, nor when nothing
+    /// could be read. The level is Good then, but nothing says so.
+    pub fn judged(&self) -> bool {
+        self.level != Level::Good || !self.emphasis.is_empty()
+    }
+}
+
 /// The level of one resource at `pct` against its (elevated, critical) thresholds.
 pub fn level_of(pct: f32, (elevated, critical): (f32, f32)) -> Level {
     if pct >= critical {
@@ -1039,6 +1047,7 @@ mod tests {
         s.cpu.total_pct = None;
         let h = health(&s, &[], LONG);
         assert_eq!((h.headline.as_str(), h.detail.as_str()), ("Nothing could be read.", "The memory, the CPU and the disk have no reading."));
+        assert!(!h.judged());
         // The placeholder: nothing read yet.
         let h = health(&crate::metrics::Snapshot::default(), &[], LONG);
         assert_eq!((h.headline.as_str(), h.detail.as_str()), ("Taking the first readings.", "The memory, the CPU and the disk are measured from the next sample on."));
@@ -1064,6 +1073,7 @@ mod tests {
             assert_eq!((h.level, h.headline.as_str(), h.detail.as_str()), (Level::Good, "Taking the first readings.", "The CPU and the disk are measured from the next sample on."), "seq {seq}");
             assert!(!h.headline.contains("good"), "{}", h.headline);
             assert!(h.headline.contains(h.emphasis));
+            assert!(!h.judged(), "no verdict yet");
         }
         // Windows' first sample has a disk reading from PDH, not yet a CPU share.
         s.disk.active_pct = Some(5.0);
@@ -1071,8 +1081,10 @@ mod tests {
         // A first sample with every reading, or memory under pressure, gives the verdict at once.
         s.cpu.total_pct = Some(20.0);
         assert_eq!(health(&s, &[], LONG).headline, "Everything looks good.");
+        assert!(health(&s, &[], LONG).judged());
         (s.cpu.total_pct, s.memory.used_pct) = (None, Some(95.0));
         assert_eq!(health(&s, &[], LONG).headline, "Memory is almost full.");
+        assert!(health(&s, &[], LONG).judged());
         // From the second sample on a missing reading cannot be measured: rule 41's wording.
         (s.seq, s.memory.used_pct) = (2, Some(40.0));
         assert_eq!(health(&s, &[], LONG).headline, "Memory and disk look good.");

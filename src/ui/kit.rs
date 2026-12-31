@@ -3,7 +3,7 @@
 
 use super::hardware::{self, Hardware};
 use super::theme::{self, with_alpha, Palette};
-use super::widgets::{self, card, tracked_text, Button, ButtonKind, ButtonSize, Icon};
+use super::widgets::{self, card, tracked_text, Button, ButtonKind, ButtonSize, Icon, ScrollArea029 as _};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, Layout, Rect, Sense, Stroke};
 
 pub const GAP: f32 = 10.0;
@@ -417,10 +417,15 @@ pub fn floating_bar<R>(ui: &egui::Ui, anchor: Rect, id: impl std::hash::Hash + s
 }
 
 /// A modal-looking dialog window (560 px wide, centred, no title bar, glass fill). `add` draws
-/// the content: [`dialog_header`], [`fact_box`], then [`dialog_buttons`].
+/// the content: [`dialog_header`], [`fact_box`], then [`dialog_buttons`]. In the compact mode's
+/// small window it takes what room there is ([`small_dialog`]).
 pub fn dialog<R>(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
     let frame_nr = ctx.cumulative_frame_nr();
     ctx.data_mut(|d| d.insert_temp(dialog_frame_id(), frame_nr));
+    let window = ctx.content_rect();
+    if ctx.data(|d| d.get_temp::<bool>(fit_id())).unwrap_or(false) && (window.width() < DIALOG_ROOM.x || window.height() < DIALOG_ROOM.y) {
+        return Some(small_dialog(ctx, egui::Id::unique(("small-dialog", id)), window, add));
+    }
     let frame = widgets::stroke_outside(egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin { left: 28, right: 28, top: 28, bottom: 24 }).corner_radius(10));
     egui::Window::new("")
         .id(egui::Id::unique(("dialog", id)))
@@ -434,6 +439,150 @@ pub fn dialog<R>(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug
             add(ui)
         })
         .and_then(|r| r.inner)
+}
+
+/// The room a window must have for the dialogs at their usual size.
+const DIALOG_ROOM: egui::Vec2 = vec2(640.0, 600.0);
+
+fn fit_id() -> egui::Id {
+    egui::Id::unique("tmop-dialogs-fit")
+}
+
+/// Whether the dialogs of this frame fit themselves into a small window (the compact mode, #441).
+/// The full view has room for them at their usual size.
+pub fn fit_dialogs(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(fit_id(), on));
+}
+
+/// What [`dialog_header`], [`fact_box`] and [`dialog_buttons`] need to know in a [`small_dialog`].
+#[derive(Clone, Copy)]
+struct Small {
+    /// Where the buttons go.
+    footer: Rect,
+    /// How high they came out.
+    used: f32,
+    /// A very low window: the smallest buttons.
+    low: bool,
+}
+
+/// The measures of a small dialog in its last frame.
+#[derive(Clone, Copy)]
+struct SmallSeen {
+    frame: u64,
+    body: f32,
+    footer: f32,
+}
+
+fn small_now_id() -> egui::Id {
+    egui::Id::unique("tmop-small-dialog-now")
+}
+
+fn small(ctx: &egui::Context) -> Option<Small> {
+    ctx.data(|d| d.get_temp::<Small>(small_now_id()))
+}
+
+/// A dialog in a window too small for the usual one (down to 360 x 168): as wide and high as it
+/// needs, at most the window less a margin. The buttons stay at the bottom, always in view, in as
+/// many rows as they need; what is above them scrolls.
+fn small_dialog<R>(ctx: &egui::Context, id: egui::Id, window: Rect, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    const MARGIN: f32 = 8.0;
+    const PAD: f32 = 12.0;
+    let frame = ctx.cumulative_frame_nr();
+    let seen = ctx.data(|d| d.get_temp::<SmallSeen>(id));
+    // Its first frame only measures; one that opens again starts at its top.
+    let open = seen.filter(|s| frame <= s.frame + 1);
+    let room = window.shrink(MARGIN);
+    let low = window.height() < 260.0;
+    let inner_w = room.width().min(560.0) - 2.0 * PAD;
+    let (body_h, footer_h) = open.map_or((room.height(), 0.0), |s| (s.body, s.footer));
+    let body_h = body_h.min(room.height() - 2.0 * PAD - footer_h).max(0.0);
+    let rect = Rect::from_center_size(window.center(), vec2(inner_w, body_h + footer_h) + vec2(2.0 * PAD, 2.0 * PAD));
+    let inner = rect.shrink(PAD);
+    let footer = Rect::from_min_max(pos2(inner.left(), inner.bottom() - footer_h), inner.max);
+    egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(rect.min)
+        .constrain(false)
+        .show(ctx, |ui| {
+            if open.is_none() {
+                ui.set_invisible();
+            }
+            ui.allocate_rect(rect, Sense::click());
+            let style = ctx.global_style();
+            ui.painter().rect_filled(rect, 10.0, style.visuals.window_fill());
+            ui.painter().rect_stroke(rect, 10.0, style.visuals.window_stroke(), egui::StrokeKind::Outside);
+            ctx.data_mut(|d| d.insert_temp(small_now_id(), Small { footer, used: 0.0, low }));
+            let body = Rect::from_min_size(inner.min, vec2(inner_w, body_h));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(Layout::top_down(Align::Min)));
+            // No line of text shows between the body and the buttons.
+            child.set_clip_rect(body.expand2(vec2(3.0, 0.0)));
+            // The bar takes its place beside the text, and is there whenever something is hidden.
+            let scroll = &mut child.spacing_mut().scroll;
+            *scroll = egui::style::ScrollStyle { bar_width: 5.0, fade: scroll.fade, kinetic: scroll.kinetic, ..egui::style::ScrollStyle::solid() };
+            let mut area = egui::ScrollArea::vertical().id_salt("small-dialog").auto_shrink([false, false]).max_height(body_h);
+            if open.is_none() {
+                area = area.vertical_scroll_offset(0.0);
+            }
+            let out = area.show_029(&mut child, [false, false], add);
+            let used = small(ctx).map_or(0.0, |s| s.used);
+            ctx.data_mut(|d| {
+                d.remove::<Small>(small_now_id());
+                d.insert_temp(id, SmallSeen { frame, body: out.content_size.y, footer: used });
+            });
+            if open.is_none_or(|s| (s.body - out.content_size.y).abs() > 0.5 || (s.footer - used).abs() > 0.5) {
+                ctx.request_repaint();
+            }
+            out.inner
+        })
+        .inner
+}
+
+/// Which row each of `widths` goes in, counted from the bottom: the last button at the bottom
+/// right, each one before it in the lowest row that still has room.
+fn button_rows(widths: &[f32], avail: f32, gap: f32) -> Vec<usize> {
+    let mut left: Vec<f32> = Vec::new();
+    let mut rows = vec![0; widths.len()];
+    for (i, w) in widths.iter().enumerate().rev() {
+        let row = left.iter().position(|room| *room >= w + gap).unwrap_or_else(|| {
+            left.push(avail + gap);
+            left.len() - 1
+        });
+        left[row] -= w + gap;
+        rows[i] = row;
+    }
+    rows
+}
+
+/// [`dialog_buttons`] of a [`small_dialog`].
+fn small_buttons(ui: &mut egui::Ui, pal: &Palette, buttons: &[DialogButton<'_>], s: Small) -> Option<usize> {
+    const GAP: f32 = 6.0;
+    const PAD: f32 = 14.0;
+    let size = if s.low { ButtonSize::Compact } else { ButtonSize::Small };
+    let avail = s.footer.width();
+    let measure = |t: &str| widgets::text_width(ui.painter(), t, theme::semibold(13.0));
+    let labels: Vec<String> = buttons.iter().map(|b| super::elide::elide_middle(b.parts().0, avail - 2.0 * PAD, &measure)).collect();
+    let widths: Vec<f32> = labels.iter().map(|l| measure(l) + 2.0 * PAD).collect();
+    let rows = button_rows(&widths, avail, GAP);
+    let n = rows.iter().max().map_or(0, |r| r + 1);
+    let used = if n == 0 { 0.0 } else { 10.0 + n as f32 * size.height() + (n - 1) as f32 * GAP };
+    ui.ctx().data_mut(|d| d.insert_temp(small_now_id(), Small { used, ..s }));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(s.footer));
+    child.set_clip_rect(s.footer.expand(2.0));
+    child.painter().hline(s.footer.x_range(), s.footer.top() + 1.0, Stroke::new(1.0_f32, pal.row_rule()));
+    let mut clicked = None;
+    let mut right = vec![s.footer.right(); n];
+    for (i, b) in buttons.iter().enumerate().rev() {
+        let row = rows[i];
+        let bottom = s.footer.bottom() - row as f32 * (size.height() + GAP);
+        let rect = Rect::from_min_max(pos2(right[row] - widths[i], bottom - size.height()), pos2(right[row], bottom));
+        right[row] = rect.left() - GAP;
+        let resp = child.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| Button::new(&labels[i]).kind(b.parts().1).size(size).show(ui, pal)).inner;
+        let resp = if labels[i] == b.parts().0 { resp } else { resp.on_hover_text(b.parts().0) };
+        if resp.clicked() {
+            clicked = Some(i);
+        }
+    }
+    clicked
 }
 
 fn dialog_frame_id() -> egui::Id {
@@ -450,24 +599,30 @@ pub fn dialog_open(ctx: &egui::Context) -> bool {
 /// Dialog heading: an optional 48 px tinted icon box, the title in Light 22 (text between `**`
 /// pairs is Medium) and a 14 px paragraph below it.
 pub fn dialog_header(ui: &mut egui::Ui, pal: &Palette, icon: Option<(Icon, Color32)>, title: &str, body: &str) {
+    let fit = small(ui.ctx()).is_some();
+    // The icon's box and glyph, the title and the text; less of each in a small window.
+    let (side, glyph, big, text, gap) = if fit { (32.0, 16.0, 16.0, 13.0, 10.0) } else { (48.0, 22.0, 22.0, 14.0, 16.0) };
+    if fit {
+        ui.spacing_mut().item_spacing.y = 10.0;
+    }
     ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 16.0;
+        ui.spacing_mut().item_spacing.x = gap;
         if let Some((icon, color)) = icon {
-            let (r, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
+            let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
             ui.painter().rect_filled(r, 8.0, with_alpha(color, 0.14));
-            widgets::draw_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(22.0, 22.0)), icon, color);
+            widgets::draw_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(glyph, glyph)), icon, color);
         }
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             let mut job = egui::text::LayoutJob::default();
             for (i, part) in title.split("**").enumerate() {
-                let font = if i % 2 == 1 { theme::semibold(22.0) } else { theme::light(22.0) };
+                let font = if i % 2 == 1 { theme::semibold(big) } else { theme::light(big) };
                 job.append(part, 0.0, egui::TextFormat { font_id: font, color: pal.text, ..Default::default() });
             }
             job.wrap.max_width = ui.available_width();
             ui.label(job);
             if !body.is_empty() {
-                ui.label(egui::RichText::new(body).font(theme::ui(14.0)).color(pal.text_dim));
+                ui.label(egui::RichText::new(body).font(theme::ui(text)).color(pal.text_dim));
             }
         });
     });
@@ -476,6 +631,18 @@ pub fn dialog_header(ui: &mut egui::Ui, pal: &Palette, icon: Option<(Icon, Color
 /// Facts in an inset box, two columns: `(label, value, value colour)`. Labels are 11 px uppercase,
 /// values Light 17.
 pub fn fact_box(ui: &mut egui::Ui, pal: &Palette, facts: &[(&str, &str, Option<Color32>)]) {
+    if small(ui.ctx()).is_some() {
+        // One line each, the value at the right.
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 12.0 + facts.len() as f32 * 22.0), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(rect, 6.0, pal.well());
+        for (i, (label, value, color)) in facts.iter().enumerate() {
+            let y = rect.top() + 17.0 + i as f32 * 22.0;
+            let l = widgets::text_fit(p, pos2(rect.left() + 10.0, y), Align2::LEFT_CENTER, label, theme::ui(12.0), pal.text_faint, rect.width() / 2.0 - 10.0);
+            widgets::text_fit(p, pos2(rect.right() - 10.0, y), Align2::RIGHT_CENTER, value, theme::ui(13.0), color.unwrap_or(pal.text), rect.right() - l.right() - 20.0);
+        }
+        return;
+    }
     let rows = facts.len().div_ceil(2);
     let h = 28.0 + rows as f32 * 40.0 + rows.saturating_sub(1) as f32 * 12.0;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
@@ -501,19 +668,28 @@ pub enum DialogButton<'a> {
     Danger(&'a str),
 }
 
+impl DialogButton<'_> {
+    fn parts(&self) -> (&str, ButtonKind) {
+        match self {
+            DialogButton::Ghost(l) => (l, ButtonKind::Ghost),
+            DialogButton::Secondary(l) => (l, ButtonKind::Secondary),
+            DialogButton::Primary(l) => (l, ButtonKind::Primary),
+            DialogButton::Danger(l) => (l, ButtonKind::DangerFill),
+        }
+    }
+}
+
 /// Right-aligned 44 px dialog buttons, in the order given (the last is at the right edge).
 /// Returns the index clicked.
 pub fn dialog_buttons(ui: &mut egui::Ui, pal: &Palette, buttons: &[DialogButton<'_>]) -> Option<usize> {
+    if let Some(s) = small(ui.ctx()) {
+        return small_buttons(ui, pal, buttons, s);
+    }
     let mut clicked = None;
     ui.add_space(4.0);
     ui.allocate_ui_with_layout(vec2(ui.available_width(), ButtonSize::Hero.height()), Layout::right_to_left(Align::Center), |ui| {
         for (i, b) in buttons.iter().enumerate().rev() {
-            let (label, kind) = match b {
-                DialogButton::Ghost(l) => (*l, ButtonKind::Ghost),
-                DialogButton::Secondary(l) => (*l, ButtonKind::Secondary),
-                DialogButton::Primary(l) => (*l, ButtonKind::Primary),
-                DialogButton::Danger(l) => (*l, ButtonKind::DangerFill),
-            };
+            let (label, kind) = b.parts();
             if Button::new(label).kind(kind).size(ButtonSize::Hero).show(ui, pal).clicked() {
                 clicked = Some(i);
             }
@@ -718,6 +894,15 @@ mod tests {
         report(&ctx, "Could not open C:\\x: denied".into());
         assert_eq!(take_report(&ctx).as_deref(), Some("Could not open C:\\x: denied"));
         assert_eq!(take_report(&ctx), None);
+    }
+
+    #[test]
+    fn buttons_go_in_as_few_rows_as_fit() {
+        assert_eq!(button_rows(&[70.0, 90.0, 100.0], 300.0, 6.0), [0, 0, 0]);
+        // "Cancel" beside "End all", the long "End only ..." above them.
+        assert_eq!(button_rows(&[70.0, 200.0, 160.0], 320.0, 6.0), [0, 1, 0]);
+        assert_eq!(button_rows(&[320.0, 200.0, 320.0], 320.0, 6.0), [2, 1, 0]);
+        assert!(button_rows(&[], 320.0, 6.0).is_empty());
     }
 
     #[test]

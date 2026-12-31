@@ -85,6 +85,10 @@ curl -fsSL https://tmop.dev/install.sh | sh
 - **See which programs start with your computer, which apps are installed** and a lot more in the
   menu on the left.
 - **Open the small desktop monitor** with the *Popout* button at the bottom left.
+- **Make the window small:** the button with the two arrows at the top right switches to the compact
+  mode, one page with CPU, memory, disk, GPU, network and the busiest apps, where you can also end an
+  app. Click a reading to open it on *Performance*. *Full view* switches back. TMOP remembers a size and place for each and opens in the one you
+  used last.
 - **See each graphics card or disk on its own:** on *Performance*, open *GPU* or *Disk* and switch
   from *grouped* to *separate* beside the percentage (the switch only appears when TMOP finds two or
   more). Right-clicking the *GPU* or *Disk* card on *Performance* or *Summary* offers the same.

@@ -1843,6 +1843,10 @@ pub enum Icon {
     Check,
     ArrowRight,
     Link,
+    /// Two arrows towards each other: to the compact mode.
+    Compact,
+    /// Two arrows apart: to the full view.
+    Expand,
 }
 
 /// Stroke width for an icon drawn `w` px wide: 1.2 px at rail size (22 px and up), heavier as
@@ -2166,6 +2170,18 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
             };
             capsule((0.40, 0.60));
             capsule((0.60, 0.40));
+        }
+        Icon::Compact => {
+            open(&[(0.82, 0.44), (0.56, 0.44), (0.56, 0.18)]);
+            line((0.56, 0.44), (0.86, 0.14));
+            open(&[(0.18, 0.56), (0.44, 0.56), (0.44, 0.82)]);
+            line((0.44, 0.56), (0.14, 0.86));
+        }
+        Icon::Expand => {
+            open(&[(0.6, 0.15), (0.85, 0.15), (0.85, 0.4)]);
+            line((0.85, 0.15), (0.56, 0.44));
+            open(&[(0.4, 0.85), (0.15, 0.85), (0.15, 0.6)]);
+            line((0.15, 0.85), (0.44, 0.56));
         }
     }
 }
@@ -2678,6 +2694,7 @@ mod tests {
             Icon::Home, Icon::Chart, Icon::List, Icon::Container, Icon::Info, Icon::History, Icon::Power, Icon::User, Icon::Wrench, Icon::Bolt, Icon::Record, Icon::Globe, Icon::Apps, Icon::Driver, Icon::Disk, Icon::Gauge, Icon::Gear,
             Icon::Popout, Icon::Refresh, Icon::Pulse, Icon::Cpu, Icon::Memory, Icon::Gpu, Icon::Network, Icon::Thermal, Icon::Close, Icon::Chevron, Icon::ChevronDown, Icon::ChevronUp, Icon::ChevronRight, Icon::Play, Icon::Pause, Icon::Stop,
             Icon::Folder, Icon::Warning, Icon::Alert, Icon::Octagon, Icon::Shield, Icon::Search, Icon::Pin, Icon::Moon, Icon::Sun, Icon::Dots, Icon::Copy, Icon::Check, Icon::ArrowRight, Icon::Link,
+            Icon::Compact, Icon::Expand,
         ];
         run(|p, _, pal| {
             for (i, icon) in icons.iter().enumerate() {

@@ -147,10 +147,10 @@ fn click<'a>(go: Go, s: Clicked<'_>, rows: &'a [ProcessRow], now: Instant) -> Op
 }
 
 /// Everything the sections need to know about the verdict.
-struct Verdict {
-    health: Health,
+pub(super) struct Verdict {
+    pub(super) health: Health,
     /// Level of CPU, memory, disk and GPU.
-    levels: [Level; 4],
+    pub(super) levels: [Level; 4],
     /// Critical and not dismissed: tinted hero, warm backdrop.
     pressure: bool,
     /// The explanation sections are shown.
@@ -163,9 +163,7 @@ impl App {
         let now = Instant::now();
         // The findings link reads the loader: a read started on the Findings page finishes here too.
         let findings = super::findings_page::polled_link(&mut self.pro.findings, crate::findings::now_secs(), super::findings_page::local_offset());
-        let groups = self.summary.steady.update(fd.snap.seq, app_groups(fd.rows, fd.show_self));
-        let busiest = busiest_app(&groups).map(|g| (g.name.clone(), g.cpu));
-        let v = self.verdict(fd, busiest, now);
+        let (v, groups) = self.assess(fd, now);
         let area = ui.max_rect();
         // The warm backdrop comes from the window's background (#291): while see-through the
         // whole background takes the tint instead (from the next frame's clear colour on).
@@ -198,6 +196,13 @@ impl App {
             });
         });
         self.go(go, fd, now);
+    }
+
+    /// The verdict and the app groups, busiest first: the same for this page and the compact mode.
+    pub(super) fn assess(&mut self, fd: &FrameData<'_>, now: Instant) -> (Verdict, Vec<AppGroup>) {
+        let groups = self.summary.steady.update(fd.snap.seq, app_groups(fd.rows, fd.show_self));
+        let busiest = busiest_app(&groups).map(|g| (g.name.clone(), g.cpu));
+        (self.verdict(fd, busiest, now), groups)
     }
 
     /// The verdict. How long each level has lasted is [`FrameData::lasting`], timed by sample
@@ -306,14 +311,11 @@ impl App {
         let fracs = [(frac(fd.smooth.cpu_share().bar()), cpu_c), (frac(fd.smooth.memory_share().bar()), mem_c), (frac(fd.smooth.disk_share().bar()), disk_c), (frac(fd.smooth.gpu_share().bar()), gpu_c)];
         let fracs = &fracs[..if gpu { 4 } else { 3 }];
         widgets::rings(&p, pos2(cx, cy), &[52.0 * k, 44.0 * k, 36.0 * k, 28.0 * k], 5.0 * k, fracs, with_alpha(pal.text, 0.07));
-        let (glyph, glyph_c, glyph_s) = match h.level {
-            Level::Good => (Icon::Check, st.ok, 26.0),
-            Level::Elevated => (Icon::Alert, st.warn, 30.0),
-            Level::Critical => (Icon::Alert, st.danger, 30.0),
-        };
         if gone.is_some() {
             p.text(pos2(cx, cy), Align2::CENTER_CENTER, NONE_TEXT, theme::light(28.0), pal.text_faint);
         } else {
+            let (glyph, glyph_c) = verdict_icon(h, &pal);
+            let glyph_s = if glyph == Icon::Alert { 30.0 } else { 26.0 };
             widgets::draw_icon(&p, Rect::from_center_size(pos2(cx, cy), vec2(glyph_s, glyph_s)), glyph, glyph_c);
         }
 
@@ -1050,7 +1052,7 @@ fn cpu_footer(clock: Option<String>, temp: Option<String>) -> String {
 /// with no utilisation, "No reading" for any other GPU without a utilisation, and with a
 /// utilisation the name of the GPU when there is just one (a dash for several). "Held · " goes
 /// first when the utilisation shown is a GPU's last reading, not one of now (rule 44).
-fn gpu_footer(g: &crate::metrics::GpuSample) -> String {
+pub(super) fn gpu_footer(g: &crate::metrics::GpuSample) -> String {
     let one_name = (g.adapters.len() == 1).then(|| g.adapters[0].name.clone());
     let footer = gpu_memory_footer(g.dedicated_used, g.dedicated_total, g.shared_used, g.unified()).unwrap_or_else(|| match (g.known(), g.not_read_now()) {
         (false, Some(GpuRead::Asleep)) => "Asleep".to_string(),
@@ -1085,7 +1087,7 @@ fn consumer_columns(card_w: f32, proc_gpu: bool, gpu_shown: bool) -> Vec<(&'stat
 /// as any other value of the column. Disk and GPU figures that show as 0 are dimmed, so the
 /// columns stay quiet where most apps do nothing; the dimming follows the text shown, so a value
 /// and the next smaller one never differ in more than their digits.
-fn consumer_cell(col: &str, g: &AppGroup) -> (String, bool) {
+pub(super) fn consumer_cell(col: &str, g: &AppGroup) -> (String, bool) {
     // The text, dimmed for no reading, or with `idle` also where the figure shows as 0. A
     // reading of -0.0 is 0 (`v + 0.0` turns -0.0 into 0.0 and changes no other value), never
     // "-0 B/s".
@@ -1116,7 +1118,7 @@ fn consumer_bar(cpu: Total, busy_total: Option<f32>) -> Option<f32> {
 /// What Top consumers says when it has no app to list: before the first sample that the
 /// processes are being read ([`super::processes::FIRST_LIST`], rule 51), afterwards "No
 /// processes".
-fn consumers_empty(seq: u64) -> &'static str {
+pub(super) fn consumers_empty(seq: u64) -> &'static str {
     if seq == 0 {
         super::processes::FIRST_LIST
     } else {
@@ -1467,8 +1469,19 @@ fn noun(b: Bottleneck) -> &'static str {
     }
 }
 
+/// The verdict's icon and its colour: neutral while there is no verdict ([`Health::judged`]), as a
+/// check mark would say that all is well.
+pub(super) fn verdict_icon(h: &Health, pal: &theme::Palette) -> (Icon, Color32) {
+    let icon = match h.level {
+        _ if !h.judged() => return (Icon::Dots, pal.text_faint),
+        Level::Good => Icon::Check,
+        Level::Elevated | Level::Critical => Icon::Alert,
+    };
+    (icon, level_color(&theme::status(pal), h.level))
+}
+
 /// The colour that says how the verdict is: good, elevated or critical.
-fn level_color(st: &Status, level: Level) -> Color32 {
+pub(super) fn level_color(st: &Status, level: Level) -> Color32 {
     match level {
         Level::Good => st.ok,
         Level::Elevated => st.warn,
@@ -1478,7 +1491,7 @@ fn level_color(st: &Status, level: Level) -> Color32 {
 
 /// Ring and legend colour of a resource: its own colour, or the warning colours when it is
 /// under pressure.
-fn ring_color(st: &Status, base: Color32, level: Level) -> Color32 {
+pub(super) fn ring_color(st: &Status, base: Color32, level: Level) -> Color32 {
     match level {
         Level::Good => base,
         Level::Elevated => st.warn,
