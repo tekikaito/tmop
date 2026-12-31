@@ -136,6 +136,17 @@ anything over a file made by hard link (`create_file`), while it could still be 
 Tests in `platform::outside` and `process`, and `tests/missing_recording_frame.rs`, which right-clicks
 a recording in the app without a window.
 
+## The policy table in a narrow window (#424)
+
+- 241. The policy table of *Power & Freq* never draws a name or a value over another text or past
+  its card. Each column is as wide as its widest text where all fit. Where they do not, names and
+  values wrap to a second line, and a value still too long is cut with an ellipsis and shown whole
+  on hover.
+
+`tests/power_policy_frame.rs` draws the real window without a window, from 900 wide up, with the
+values the readers of the three systems give, made up. The column widths are a pure function with a
+test in `ui::power_page`.
+
 ## No wall-clock timing, no shared state
 
 A test in the gating run must pass on a busy machine, beside the other tests (cargo runs them on
