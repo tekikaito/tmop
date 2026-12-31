@@ -352,13 +352,37 @@ mod tests {
         const NAMES: [&str; 9] = ["Microsoft YaHei", "Microsoft JhengHei", "Yu Gothic UI", "Malgun Gothic", "Segoe UI", "Noto Sans Thai", "Unknown A", "Unknown B", ".Hidden"];
         const CHARS: [char; 6] = ['中', 'の', '한', 'ไ', '😀', '\u{e000}'];
 
+        /// A face is known by its file and its place in that file, so no two of the list may share
+        /// both: `sfnt::font_files` lists each file once. Faces of one path are one collection.
+        fn in_files(mut faces: Vec<Candidate>) -> Vec<Candidate> {
+            for i in 0..faces.len() {
+                faces[i].face.index = faces[..i].iter().filter(|f| f.path == faces[i].path).count() as u32;
+            }
+            faces
+        }
+
+        /// The case of #429: two faces of one weight, one a step condensed and one a step
+        /// expanded, are equally near to normal width.
+        #[test]
+        fn equally_near_to_normal_width_the_order_of_the_list_decides_nothing() {
+            let wide = |width| {
+                let mut f = face("Microsoft JhengHei", "😀");
+                (f.face.weight, f.face.width) = (972, width);
+                f
+            };
+            let faces = in_files(vec![wide(6), wide(4)]);
+            let turned: Vec<Candidate> = faces.iter().rev().cloned().collect();
+            let width = |faces: &[Candidate]| choose('😀', faces, &DEFAULT_ORDER, |_| false).map(|i| faces[i].face.width);
+            assert_eq!(width(&faces), width(&turned));
+        }
+
         fn faces() -> impl Strategy<Value = Vec<Candidate>> {
             let one = (0..NAMES.len(), prop::collection::vec(0..CHARS.len(), 0..5), 1u16..1000, any::<bool>(), 1u16..10).prop_map(|(n, chars, weight, italic, width)| {
                 let mut f = face(NAMES[n], &chars.iter().map(|&c| CHARS[c]).collect::<String>());
                 (f.face.weight, f.face.italic, f.face.width) = (weight, italic, width);
                 f
             });
-            prop::collection::vec(one, 0..12)
+            prop::collection::vec(one, 0..12).prop_map(in_files)
         }
 
         proptest! {

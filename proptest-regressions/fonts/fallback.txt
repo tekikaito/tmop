@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 76fe78ad504b85f25fa917a8f0e27fca988b984acac8af410476a1f0a733d86e # shrinks to faces = [Candidate { face: FaceInfo { family: "Microsoft YaHei", weight: 1, italic: false, width: 1, index: 0 }, path: "Microsoft YaHei", coverage: Coverage([]) }, Candidate { face: FaceInfo { family: "Microsoft YaHei", weight: 1, italic: false, width: 1, index: 0 }, path: "Microsoft YaHei", coverage: Coverage([]) }, Candidate { face: FaceInfo { family: "Microsoft JhengHei", weight: 972, italic: false, width: 6, index: 0 }, path: "Microsoft JhengHei", coverage: Coverage([(128512, 128512)]) }, Candidate { face: FaceInfo { family: "Microsoft YaHei", weight: 1, italic: false, width: 1, index: 0 }, path: "Microsoft YaHei", coverage: Coverage([]) }, Candidate { face: FaceInfo { family: "Microsoft YaHei", weight: 1, italic: false, width: 1, index: 0 }, path: "Microsoft YaHei", coverage: Coverage([]) }, Candidate { face: FaceInfo { family: "Microsoft JhengHei", weight: 972, italic: false, width: 4, index: 0 }, path: "Microsoft JhengHei", coverage: Coverage([(128512, 128512)]) }], c = '😀', tags = [], failed = []
