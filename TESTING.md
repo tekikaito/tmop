@@ -170,6 +170,12 @@ test in `ui::power_page`.
 `tests/performance_cards_frame.rs` draws the page in the real app without a window, with made-up GPUs
 and disks, and clicks on it.
 
+## The header stays still
+
+257. The search field and the readouts in the header stay where they are, and as wide as they are,
+     while the figures change: each figure has the room of "100%", also while it is a dash,
+     and a longer text is cut off there (`tests/header_search_frame.rs`).
+
 ## No wall-clock timing, no shared state
 
 A test in the gating run must pass on a busy machine, beside the other tests (cargo runs them on
