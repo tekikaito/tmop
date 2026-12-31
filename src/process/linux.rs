@@ -714,12 +714,13 @@ pub(super) mod elevated {
     /// Runs the one `kill` or `renice` the action needs through `pkexec` (it asks for the
     /// password). Only processes that are still the ones in the table are named; the authorization
     /// prompt itself can take a while, which leaves a small window for pid reuse.
+    /// [`Action::EndTree`] ends exactly `rows`.
     pub fn run(action: Action, row: &ProcessRow, rows: &[ProcessRow]) -> Result<String, String> {
         let op = op(action).ok_or_else(|| format!("{action:?} has no retry as root"))?;
         let t = tools().ok_or("pkexec is not installed")?;
         let me = std::process::id();
         let targets: Vec<(u32, i64)> = match action {
-            Action::EndTree => super::super::tree_of(rows, row.pid).into_iter().filter(|p| *p != me).map(|p| (p, rows.iter().find(|r| r.pid == p).map_or(row.create_time, |r| r.create_time))).collect(),
+            Action::EndTree => rows.iter().filter(|r| r.pid != me).map(|r| (r.pid, r.create_time)).collect(),
             _ if row.pid == me => return Err("refusing to act on TMOP itself".into()),
             _ => vec![(row.pid, row.create_time)],
         };
