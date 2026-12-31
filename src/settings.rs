@@ -130,6 +130,11 @@ pub struct Window {
     pub position: Option<WindowPos>,
     /// The main window's inner size in points at that time (`[width, height]`).
     pub size: Option<[f32; 2]>,
+    /// The main window was last shown in the compact mode (#441) and opens in it. `maximized`,
+    /// `position` and `size` are the full view's; the compact mode has a place and size of its own.
+    pub compact: bool,
+    pub compact_position: Option<WindowPos>,
+    pub compact_size: Option<[f32; 2]>,
 }
 
 /// Where a window was last shown (#203): the top left of its frame in physical pixels, as the
@@ -454,6 +459,9 @@ impl Default for Window {
             disks_separated: false,
             position: None,
             size: None,
+            compact: false,
+            compact_position: None,
+            compact_size: None,
         }
     }
 }
@@ -1094,6 +1102,29 @@ mod tests {
         let mut current = Settings::default();
         current.appearance.language = "de".into();
         assert_eq!(after_import(&current, parse(SAMPLE).settings).appearance.language, "de");
+    }
+
+    /// The compact mode's keys (#441) are optional: an older file loads as it was and opens the
+    /// full view; what is written comes back, and the full view's place is not touched by it.
+    #[test]
+    fn compact_mode_keys_are_optional() {
+        let old_text = r#"{"version":1,"window":{"maximized":true,"position":{"x":10,"y":20,"scale":1.5},"size":[1000.0,700.0]}}"#;
+        let old = parse(old_text);
+        assert!(matches!(old.outcome, LoadOutcome::Loaded));
+        let w = &old.settings.window;
+        assert_eq!((w.compact, w.compact_position, w.compact_size), (false, None, None));
+        assert_eq!((w.maximized, w.position, w.size), (true, Some(WindowPos { x: 10, y: 20, scale: 1.5 }), Some([1000.0, 700.0])));
+        let mut set = old.settings.clone();
+        set.window.compact = true;
+        set.window.compact_position = Some(WindowPos { x: -300, y: 40, scale: 1.25 });
+        set.window.compact_size = Some([380.0, 528.0]);
+        let back = parse(&set.to_json());
+        assert_eq!(back.settings, set);
+        assert!(back.unknown_keys.is_empty(), "{:?}", back.unknown_keys);
+        // Half written: the rest is the default.
+        let part = parse(r#"{"version":1,"window":{"compact":true}}"#);
+        assert!(part.settings.window.compact && part.settings.window.compact_size.is_none() && part.unknown_keys.is_empty());
+        assert_eq!(parse(SAMPLE).settings.window.compact_size, None);
     }
 
     /// The background opacity keys (#291) are new, without a migration or a `version` bump: an

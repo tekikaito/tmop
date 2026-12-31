@@ -10,7 +10,8 @@ use super::theme::{self, Palette};
 use super::widgets::Icon;
 use super::{kit, App};
 use crate::metrics::reading::Total;
-use crate::process::{self, format_bytes, Action, Priority, ProcessRow, Signal};
+use crate::process::actions::{self, Sys};
+use crate::process::{self, format_bytes, Action, Priority, ProcCaps, ProcessRow, Signal};
 use eframe::egui::{self, Color32};
 use kit::DialogButton;
 
@@ -27,11 +28,60 @@ pub(super) enum Confirm {
     Elevate(ActionError),
 }
 
-/// An action waiting for the user's answer.
-pub(super) struct Pending {
+/// An action and what it acts on.
+pub(super) struct Job {
     pub(super) action: Action,
     pub(super) row: ProcessRow,
+    /// The processes (PID and start time) [`Action::EndTree`] ends, children first: the ones the
+    /// dialog counted. It ends no others, also not one the tree got while the dialog was open, and
+    /// goes on without those that have exited since.
+    only: Vec<(u32, i64)>,
+}
+
+impl Job {
+    fn one(action: Action, row: ProcessRow) -> Self {
+        Self { action, row, only: Vec::new() }
+    }
+
+    fn run(&self, sys: &impl Sys, caps: &ProcCaps, rows: &[ProcessRow]) -> Result<Done, ActionError> {
+        match self.action {
+            Action::EndTree => actions::end_listed(sys, &self.only, rows),
+            action => actions::run_with(sys, caps, action, &self.row, rows),
+        }
+    }
+
+    /// The same as administrator (Linux).
+    fn run_elevated(&self, rows: &[ProcessRow]) -> Result<Done, ActionError> {
+        process::elevated::run(self.action, &self.row, &actions::still_there(&self.only, rows)).map_err(ActionError::from)
+    }
+}
+
+/// A job waiting for the user's answer.
+pub(super) struct Pending {
+    pub(super) job: Job,
     pub(super) kind: Confirm,
+}
+
+/// The job for `action` on `row`, and what to ask before it, if anything.
+fn ask(action: Action, row: ProcessRow, rows: &[ProcessRow], confirm_efficiency: bool) -> (Job, Option<Confirm>) {
+    let mut job = Job::one(action, row);
+    let row = &job.row;
+    let kind = match action {
+        Action::EndTask => Some(Confirm::EndTask),
+        Action::EndTree => {
+            let pids = process::tree_of(rows, row.pid);
+            let members: Vec<ProcessRow> = pids.iter().filter_map(|p| rows.iter().find(|r| r.pid == *p)).cloned().collect();
+            let members = if members.is_empty() { vec![row.clone()] } else { members };
+            job.only = members.iter().map(|m| (m.pid, m.create_time)).collect();
+            Some(Confirm::EndTree { members })
+        }
+        // The signals that end a process by default ask first, each with what it means.
+        Action::Signal(s) => s.meaning().map(|_| Confirm::Signal(s)),
+        Action::Efficiency(true) if confirm_efficiency => Some(Confirm::Efficiency),
+        Action::SetPriority(Priority::Realtime) => Some(Confirm::Realtime),
+        _ => None,
+    };
+    (job, kind)
 }
 
 /// How the user answered the dialog.
@@ -124,6 +174,8 @@ fn refusal(lang: Lang, e: &ActionError) -> String {
     match e {
         ActionError::NotAvailable => tr!(lang, refused_not_available, system = crate::platform::os_name()),
         ActionError::EndsTmop => tr!(lang, refused_ends_tmop).into(),
+        ActionError::Exited { all: false } => tr!(lang, refused_exited).into(),
+        ActionError::Exited { all: true } => tr!(lang, refused_all_exited).into(),
         ActionError::SignalsTmop(s) => tr!(lang, refused_signals_tmop, signal = s.name()),
         ActionError::NoPath => tr!(lang, refused_no_path).into(),
         ActionError::Denied => tr!(lang, access_denied).into(),
@@ -134,35 +186,22 @@ fn refusal(lang: Lang, e: &ActionError) -> String {
 
 impl App {
     pub fn request(&mut self, action: Action, row: ProcessRow) {
-        let kind = match action {
-            Action::EndTask => Some(Confirm::EndTask),
-            Action::EndTree => {
-                let rows = self.snapshot().2;
-                let pids = process::tree_of(&rows, row.pid);
-                let members: Vec<ProcessRow> = pids.iter().filter_map(|p| rows.iter().find(|r| r.pid == *p)).cloned().collect();
-                let members = if members.is_empty() { vec![row.clone()] } else { members };
-                Some(Confirm::EndTree { members })
-            }
-            // The signals that end a process by default ask first, each with what it means.
-            Action::Signal(s) => s.meaning().map(|_| Confirm::Signal(s)),
-            Action::Efficiency(true) if self.settings.general.confirm_efficiency_mode => Some(Confirm::Efficiency),
-            Action::SetPriority(Priority::Realtime) => Some(Confirm::Realtime),
-            _ => None,
-        };
-        match kind {
-            Some(kind) => self.pending = Some(Pending { action, row, kind }),
-            None => self.execute(action, &row),
+        let confirm_efficiency = self.settings.general.confirm_efficiency_mode;
+        match ask(action, row, &self.snapshot().2, confirm_efficiency) {
+            (job, Some(kind)) => self.pending = Some(Pending { job, kind }),
+            (job, None) => self.execute(job),
         }
     }
 
-    pub(super) fn execute(&mut self, action: Action, row: &ProcessRow) {
-        let (rows, lang) = (self.snapshot().2, self.lang());
-        self.status = match process::actions::run(action, row, &rows) {
-            Ok(done) => done_text(lang, action, row, done, false),
+    fn execute(&mut self, job: Job) {
+        let lang = self.lang();
+        let done = job.run(&actions::Native, &process::caps(), &self.snapshot().2);
+        self.status = match done {
+            Ok(done) => done_text(lang, job.action, &job.row, done, false),
             Err(e) => {
-                let said = format!("{}: {}", row.name, refusal(lang, &e));
-                if process::elevated::offered(action, &e.to_string()) {
-                    self.pending = Some(Pending { action, row: row.clone(), kind: Confirm::Elevate(e) });
+                let said = format!("{}: {}", job.row.name, refusal(lang, &e));
+                if process::elevated::offered(job.action, &e.to_string()) {
+                    self.pending = Some(Pending { job, kind: Confirm::Elevate(e) });
                 }
                 said
             }
@@ -170,16 +209,16 @@ impl App {
         self.sampler.refresh();
     }
 
-    /// Runs `action` as administrator on a worker thread (the system asks for the password); the
+    /// Runs `job` as administrator on a worker thread (the system asks for the password); the
     /// outcome lands in the status line through [`App::poll_elevated`].
-    fn execute_elevated(&mut self, ctx: &egui::Context, action: Action, row: ProcessRow) {
+    fn execute_elevated(&mut self, ctx: &egui::Context, job: Job) {
         let (rows, lang) = (self.snapshot().2, self.lang());
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new().name("tmop-elevated".into()).spawn(move || {
-            let text = match process::elevated::run(action, &row, &rows) {
-                Ok(done) => done_text(lang, action, &row, done, true),
-                Err(e) => format!("{}: {}", row.name, refusal(lang, &e.into())),
+            let text = match job.run_elevated(&rows) {
+                Ok(done) => done_text(lang, job.action, &job.row, done, true),
+                Err(e) => format!("{}: {}", job.row.name, refusal(lang, &e)),
             };
             let _ = tx.send(text);
             ctx.request_repaint();
@@ -243,7 +282,7 @@ impl App {
     /// Offers `action` again with more rights after a refusal, as Linux does; the tests draw it.
     #[doc(hidden)]
     pub fn show_elevation(&mut self, action: Action, row: ProcessRow, why: ActionError) {
-        self.pending = Some(Pending { action, row, kind: Confirm::Elevate(why) });
+        self.pending = Some(Pending { job: Job::one(action, row), kind: Confirm::Elevate(why) });
     }
 
     /// Picks up the dump worker's result and shows a finished dump with a button to open its folder.
@@ -299,7 +338,7 @@ impl App {
         let st = theme::status(pal);
         let logical = self.snapshot().0.cpu.logical_count;
         let mut answer = None;
-        let row = &p.row;
+        let row = &p.job.row;
         let app = app_label(row);
         // What ending frees, from the figures TMOP could read: a lower bound ("≥") when some
         // member has none, a dash when none has (#243, rules 46 and 47).
@@ -400,9 +439,9 @@ impl App {
             let p = self.pending.take().expect("pending");
             match a {
                 Answer::Cancel => {}
-                Answer::Confirm if matches!(p.kind, Confirm::Elevate(_)) => self.execute_elevated(ctx, p.action, p.row),
-                Answer::Confirm => self.execute(p.action, &p.row),
-                Answer::OnlyRoot => self.execute(Action::EndTask, &p.row),
+                Answer::Confirm if matches!(p.kind, Confirm::Elevate(_)) => self.execute_elevated(ctx, p.job),
+                Answer::Confirm => self.execute(p.job),
+                Answer::OnlyRoot => self.execute(Job::one(Action::EndTask, p.job.row)),
             }
         }
     }
@@ -412,12 +451,46 @@ impl App {
 mod tests {
     use super::*;
     use crate::i18n::with_mark;
+    use crate::process::fake::FakeSys;
 
     /// The end-tree dialog's counts (#322): one is singular, 0 and 2 plural.
     #[test]
     fn end_tree_counts_words() {
         assert_eq!([0, 1, 2].map(|n| with_mark(end_tree_title(Lang::En, "Foo*", n))), ["0 processes", "1 process", "2 processes"].map(|c| (format!("End Foo* and all {c}?"), c.to_string())));
         assert_eq!([0, 1, 2].map(|n| end_all_text(Lang::En, n)), ["End all 0 processes", "End all 1 process", "End all 2 processes"]);
+    }
+
+    /// "End all" ends the processes the dialog counted and still finds, whatever has become of the
+    /// tree: no child that came while it was open, no new process with a PID of one that is gone,
+    /// and also those below a process that has exited.
+    #[test]
+    fn end_all_ends_what_the_dialog_counted() {
+        let row = |pid, parent_pid, create_time| ProcessRow { pid, parent_pid, create_time, name: "a.made".into(), ..Default::default() };
+        let before = [row(900_001, 7, 10), row(900_002, 900_001, 20), row(900_003, 900_002, 30), row(900_004, 900_001, 40)];
+        let run = |now: &[ProcessRow]| {
+            let (job, asked) = ask(Action::EndTree, before[0].clone(), &before, false);
+            assert!(matches!(asked, Some(Confirm::EndTree { members }) if members.len() == 4));
+            let sys = FakeSys::default();
+            let said = job.run(&sys, &process::caps(), now);
+            let elevated: Vec<u32> = actions::still_there(&job.only, now).iter().map(|r| r.pid).collect();
+            assert_eq!(elevated.len(), sys.calls().len());
+            (said, sys.calls())
+        };
+        let all = ["terminate 900003@30", "terminate 900002@20", "terminate 900004@40", "terminate 900001@10"];
+        assert_eq!(run(&before), (Ok(Done::All(4)), all.map(String::from).to_vec()));
+        // The root has exited, then one in the middle.
+        assert_eq!(run(&before[1..]), (Ok(Done::All(3)), all[..3].iter().map(|s| s.to_string()).collect()));
+        let now = [before[0].clone(), before[2].clone(), before[3].clone()];
+        assert_eq!(run(&now), (Ok(Done::All(3)), vec![all[0].into(), all[2].into(), all[3].into()]));
+        // One came, and one PID is another process now.
+        let now = [before[0].clone(), row(900_002, 900_001, 99), row(900_005, 900_001, 50)];
+        assert_eq!(run(&now), (Ok(Done::All(1)), vec![all[3].into()]));
+        assert_eq!(run(&[row(900_005, 7, 50)]), (Err(ActionError::Exited { all: true }), vec![]));
+        // A refusal is said, and the others are still asked.
+        let (job, _) = ask(Action::EndTree, before[0].clone(), &before, false);
+        let sys = FakeSys { fail: vec![900_002], ..Default::default() };
+        assert_eq!(job.run(&sys, &process::caps(), &before), Err(ActionError::System("900002: Access denied".into())));
+        assert_eq!(sys.calls().len(), 4);
     }
 
     fn a_row() -> ProcessRow {
@@ -445,7 +518,7 @@ mod tests {
     /// A refusal has the words of the code in English. In German, what the system said follows a German word.
     #[test]
     fn refusals_in_words() {
-        for e in [ActionError::NotAvailable, ActionError::EndsTmop, ActionError::SignalsTmop(Signal::Term), ActionError::NoPath, ActionError::Missing("made/up".into()), ActionError::Denied, ActionError::System("code 5".into())] {
+        for e in [ActionError::NotAvailable, ActionError::EndsTmop, ActionError::Exited { all: false }, ActionError::Exited { all: true }, ActionError::SignalsTmop(Signal::Term), ActionError::NoPath, ActionError::Missing("made/up".into()), ActionError::Denied, ActionError::System("code 5".into())] {
             assert_eq!(refusal(Lang::En, &e), e.to_string());
             assert_ne!(refusal(Lang::De, &e), e.to_string());
         }

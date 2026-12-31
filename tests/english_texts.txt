@@ -162,6 +162,77 @@ running
 running # of # · Ctrl+#
 test # of #
 
+== compact mode
+# / # GB
+# GB
+# GHz
+# MB
+# MB/s
+# process
+# processes
+Always on top
+Asleep
+Base # GHz
+CPU
+CPU ↓
+Click to open CPU on Performance in the full view
+Click to open Disk on Performance in the full view
+Click to open GPU on Performance in the full view
+Click to open Memory on Performance in the full view
+Click to open Network on Performance in the full view
+Close
+DISK
+End mail.made (#). Asks first
+End task
+End twice.made (#). Asks first. # other processes of this app were started on their own and go on
+Everything looks good.
+Everything looks good.\ntwice.made is the busiest app right now (#% CPU). No resource is under pressure.
+Full view
+GPU
+H
+Held · VRAM # / # GB
+Held · VRAM # / # GB\nThe GPU is idle and read only now and then: this is its last reading.\nClick to open GPU on Performance in the full view
+Last reading, # min ago.\nClick to open CPU on Performance in the full view
+Last reading, # min ago.\nClick to open Disk on Performance in the full view
+Last reading, # min ago.\nClick to open Memory on Performance in the full view
+Last reading, # s ago.\nClick to open CPU on Performance in the full view
+Last reading, # s ago.\nClick to open Disk on Performance in the full view
+Last reading, # s ago.\nClick to open Memory on Performance in the full view
+Last readings # min ago.
+Last readings # s ago.
+M
+MEMORY
+Maximize
+NETWORK
+No new readings
+No new readings for # min.
+No new readings for # s.
+Reading the processes…
+S
+Select an app first.
+Select an app to end it
+Sort by CPU
+Sort by memory
+T
+TMOP
+TOP CONSUMERS
+Taking the first readings.
+Taking the first readings.\nThe memory, the CPU and the disk are measured from the next sample on.
+This is TMOP itself.
+VRAM # / # GB
+VRAM # / # GB\nClick to open GPU on Performance in the full view
+VRAM # / # GB\nLast reading, # min ago.\nClick to open GPU on Performance in the full view
+VRAM # / # GB\nLast reading, # s ago.\nClick to open GPU on Performance in the full view
+VRAM # GB
+VRAM # GB total
+base # GHz
+host.made
+host.made is part of the operating system. The Processes page in the full view lists its processes.
+mail.made
+self.made
+studio.made
+twice.made
+
 == connections
 # CONN
 # MB/s
@@ -3139,6 +3210,7 @@ Clock
 Close
 Closing or minimizing the window hides it in the notification area, next to the clock, instead of ending TMOP. Click the icon to show the window again; right-click it for Exit.
 Color keyed graphs
+Compact mode
 Compress older history
 Connect.
 Connections

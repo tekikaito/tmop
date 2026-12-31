@@ -812,7 +812,7 @@ pub mod actions {
         fn signal(&self, pid: u32, start: i64, sig: Signal) -> Result<(), String>;
     }
 
-    struct Native;
+    pub(crate) struct Native;
 
     impl Sys for Native {
         fn terminate(&self, pid: u32, start: i64) -> Result<(), String> {
@@ -856,22 +856,41 @@ pub mod actions {
         run_with(&Native, &caps(), action, row, rows)
     }
 
+    /// Ends the processes of `listed` (PID and start time, children first) that are still in `rows`,
+    /// each for itself: one that has exited since does not keep the others alive.
+    pub(crate) fn end_listed(sys: &impl Sys, listed: &[(u32, i64)], rows: &[ProcessRow]) -> Result<Done, ActionError> {
+        let left = still_there(listed, rows);
+        if left.is_empty() {
+            return Err(ActionError::Exited { all: listed.len() > 1 });
+        }
+        let failed: Vec<String> = left.iter().filter_map(|r| end(sys, r.pid, r.create_time).err().map(|e| format!("{}: {e}", r.pid))).collect();
+        if failed.is_empty() {
+            Ok(Done::All(left.len()))
+        } else {
+            Err(ActionError::System(failed.join("; ")))
+        }
+    }
+
+    /// The rows of `listed`, in its order: the same PID with the same start time.
+    pub fn still_there(listed: &[(u32, i64)], rows: &[ProcessRow]) -> Vec<ProcessRow> {
+        listed.iter().filter_map(|l| rows.iter().find(|r| (r.pid, r.create_time) == *l)).cloned().collect()
+    }
+
+    fn end(sys: &impl Sys, pid: u32, start: i64) -> Result<(), ActionError> {
+        if pid == std::process::id() {
+            return Err(ActionError::EndsTmop);
+        }
+        sys.terminate(pid, start).map_err(ActionError::from)
+    }
+
     pub(crate) fn run_with(sys: &impl Sys, caps: &ProcCaps, action: Action, row: &ProcessRow, rows: &[ProcessRow]) -> Result<Done, ActionError> {
         if !action.supported(caps) {
             return Err(ActionError::NotAvailable);
         }
         let start_of = |pid: u32| if pid == row.pid { row.create_time } else { rows.iter().find(|r| r.pid == pid).map_or(0, |r| r.create_time) };
-        let end = |pid: u32| if pid == std::process::id() { Err(ActionError::EndsTmop) } else { sys.terminate(pid, start_of(pid)).map_err(ActionError::from) };
         match action {
-            Action::EndTask => end(row.pid)?,
-            Action::EndTree => {
-                let pids = tree_of(rows, row.pid);
-                let failed: Vec<String> = pids.iter().filter_map(|p| end(*p).err().map(|e| format!("{p}: {e}"))).collect();
-                if !failed.is_empty() {
-                    return Err(ActionError::System(failed.join("; ")));
-                }
-                return Ok(Done::All(pids.len()));
-            }
+            Action::EndTask => end(sys, row.pid, start_of(row.pid))?,
+            Action::EndTree => return end_listed(sys, &tree_of(rows, row.pid).into_iter().map(|p| (p, start_of(p))).collect::<Vec<_>>(), rows),
             Action::Suspend => sys.suspend(row.pid, row.create_time)?,
             Action::Resume => sys.resume(row.pid, row.create_time)?,
             Action::SetPriority(p) => sys.set_priority(row.pid, row.create_time, p)?,
@@ -904,6 +923,8 @@ pub enum ActionError {
     NotAvailable,
     /// It would end TMOP itself.
     EndsTmop,
+    /// All it was asked for had exited before; `all`: there were several.
+    Exited { all: bool },
     /// It would send a signal to TMOP itself.
     SignalsTmop(Signal),
     /// The path of the program is not known.
@@ -933,6 +954,7 @@ impl std::fmt::Display for ActionError {
         match self {
             ActionError::NotAvailable => write!(f, "not available on {}", crate::platform::os_name()),
             ActionError::EndsTmop => f.write_str("refusing to terminate TMOP itself"),
+            ActionError::Exited { all } => f.write_str(if *all { "the processes have already exited" } else { "the process has already exited" }),
             ActionError::SignalsTmop(s) => write!(f, "refusing to send {} to TMOP itself", s.name()),
             ActionError::NoPath => f.write_str("Image path unavailable"),
             ActionError::Denied => f.write_str(ACCESS_DENIED),
@@ -1015,7 +1037,7 @@ pub mod elevated {
         false
     }
 
-    /// Runs `action` on `row` (its tree from `rows`) as administrator. Blocks until the
+    /// Runs `action` on `row` as administrator; [`Action::EndTree`] ends exactly `rows`. Blocks until the
     /// authorization prompt is answered; call it off the UI thread.
     #[cfg(not(target_os = "linux"))]
     pub fn run(_action: Action, _row: &ProcessRow, _rows: &[ProcessRow]) -> Result<super::Done, String> {
@@ -1050,6 +1072,7 @@ pub fn format_cpu_time(t100ns: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::fake::FakeSys;
     use super::*;
 
     /// No text is "Process N"; a name with text stays as it is (#330).
@@ -1219,54 +1242,6 @@ mod tests {
         assert_eq!(format_cpu_time(36_610 * 10_000_000), "10:10:10");
     }
 
-    /// Records the primitives it is asked for; pids in `fail` are refused.
-    #[derive(Default)]
-    struct FakeSys {
-        calls: std::cell::RefCell<Vec<String>>,
-        fail: Vec<u32>,
-    }
-
-    impl FakeSys {
-        fn call(&self, what: String, pid: u32) -> Result<(), String> {
-            self.calls.borrow_mut().push(what);
-            if self.fail.contains(&pid) {
-                Err("Access denied".into())
-            } else {
-                Ok(())
-            }
-        }
-        fn calls(&self) -> Vec<String> {
-            self.calls.borrow().clone()
-        }
-    }
-
-    impl actions::Sys for FakeSys {
-        fn terminate(&self, pid: u32, start: i64) -> Result<(), String> {
-            self.call(format!("terminate {pid}@{start}"), pid)
-        }
-        fn suspend(&self, pid: u32, _start: i64) -> Result<(), String> {
-            self.call(format!("suspend {pid}"), pid)
-        }
-        fn resume(&self, pid: u32, _start: i64) -> Result<(), String> {
-            self.call(format!("resume {pid}"), pid)
-        }
-        fn set_priority(&self, pid: u32, _start: i64, p: Priority) -> Result<(), String> {
-            self.call(format!("priority {pid} {}", p.label()), pid)
-        }
-        fn set_efficiency(&self, pid: u32, _start: i64, on: bool) -> Result<(), String> {
-            self.call(format!("efficiency {pid} {on}"), pid)
-        }
-        fn open_location(&self, path: &str) -> Result<(), String> {
-            self.call(format!("open {path}"), 0)
-        }
-        fn properties(&self, path: &str) -> Result<(), String> {
-            self.call(format!("properties {path}"), 0)
-        }
-        fn signal(&self, pid: u32, start: i64, sig: Signal) -> Result<(), String> {
-            self.call(format!("signal {pid}@{start} {}", sig.short()), pid)
-        }
-    }
-
     const ALL_CAPS: ProcCaps = crate::platform::Caps::WINDOWS.proc;
 
     /// Rule 239 for the actions of a process: a program file that is gone is said, and nothing is asked of the system.
@@ -1384,5 +1359,59 @@ mod tests {
         let none = crate::platform::Caps::OTHER.proc;
         assert!(Column::ALL.iter().all(|c| c.supported(&ALL_CAPS)));
         assert!(!Column::Handles.supported(&none) && !Column::Gpu.supported(&none) && !Column::Network.supported(&none) && Column::Cpu.supported(&none));
+    }
+}
+
+/// A system that only writes down what it is asked for.
+#[cfg(test)]
+pub(crate) mod fake {
+    use super::{actions, Priority, Signal};
+
+    /// Records the primitives it is asked for; pids in `fail` are refused.
+    #[derive(Default)]
+    pub(crate) struct FakeSys {
+        pub(crate) calls: std::cell::RefCell<Vec<String>>,
+        pub(crate) fail: Vec<u32>,
+    }
+
+    impl FakeSys {
+        fn call(&self, what: String, pid: u32) -> Result<(), String> {
+            self.calls.borrow_mut().push(what);
+            if self.fail.contains(&pid) {
+                Err("Access denied".into())
+            } else {
+                Ok(())
+            }
+        }
+        pub(crate) fn calls(&self) -> Vec<String> {
+            self.calls.borrow().clone()
+        }
+    }
+
+    impl actions::Sys for FakeSys {
+        fn terminate(&self, pid: u32, start: i64) -> Result<(), String> {
+            self.call(format!("terminate {pid}@{start}"), pid)
+        }
+        fn suspend(&self, pid: u32, _start: i64) -> Result<(), String> {
+            self.call(format!("suspend {pid}"), pid)
+        }
+        fn resume(&self, pid: u32, _start: i64) -> Result<(), String> {
+            self.call(format!("resume {pid}"), pid)
+        }
+        fn set_priority(&self, pid: u32, _start: i64, p: Priority) -> Result<(), String> {
+            self.call(format!("priority {pid} {}", p.label()), pid)
+        }
+        fn set_efficiency(&self, pid: u32, _start: i64, on: bool) -> Result<(), String> {
+            self.call(format!("efficiency {pid} {on}"), pid)
+        }
+        fn open_location(&self, path: &str) -> Result<(), String> {
+            self.call(format!("open {path}"), 0)
+        }
+        fn properties(&self, path: &str) -> Result<(), String> {
+            self.call(format!("properties {path}"), 0)
+        }
+        fn signal(&self, pid: u32, start: i64, sig: Signal) -> Result<(), String> {
+            self.call(format!("signal {pid}@{start} {}", sig.short()), pid)
+        }
     }
 }

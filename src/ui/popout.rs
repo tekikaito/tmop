@@ -889,7 +889,7 @@ fn draw_classic(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, 
     let verdict = super::health::health(fd.snap, fd.rows, fd.lasting);
     let (health, level_color) = match verdict.level {
         // Taking the first readings, or nothing could be read: no word for the health (rule 50).
-        super::health::Level::Good if verdict.emphasis.is_empty() => (tr_pieces!(fd.lang, popout_health_unknown), p.secondary),
+        super::health::Level::Good if !verdict.judged() => (tr_pieces!(fd.lang, popout_health_unknown), p.secondary),
         super::health::Level::Good => (tr_pieces!(fd.lang, popout_health_good), st.ok),
         super::health::Level::Elevated => (tr_pieces!(fd.lang, popout_health_elevated), st.warn),
         super::health::Level::Critical => (tr_pieces!(fd.lang, popout_health_critical), st.danger),

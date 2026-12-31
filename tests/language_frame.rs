@@ -126,6 +126,8 @@ fn texts(shapes: &[ClippedShape]) -> Vec<Drawn> {
 
 /// The margin of a page.
 const PAD: i8 = tmop::ui::PAGE_PAD as i8;
+/// The sidebar, the header, the status bar and the margins of the window.
+const MARGIN: egui::Margin = egui::Margin { left: 84 + PAD, right: PAD, top: 64 + 12, bottom: 30 + 36 };
 
 struct Run {
     ctx: egui::Context,
@@ -139,6 +141,8 @@ struct Run {
     page: String,
     /// How old the readings of the frames are.
     age: Age,
+    /// What is around the page that is drawn.
+    margin: egui::Margin,
     /// The English of each page, see [`english_is_unchanged`].
     english: BTreeMap<String, BTreeSet<String>>,
 }
@@ -238,10 +242,8 @@ impl Run {
     fn page(&mut self, size: (f32, f32), events: Vec<Event>, draw: impl FnMut(&mut App, &mut egui::Ui)) -> Vec<Drawn> {
         let mut draw = draw;
         let input = self.input(size, events);
-        let app = &mut self.app;
+        let (app, margin) = (&mut self.app, self.margin);
         let mut frame = self.ctx.run_ui(input, |root| {
-            // The sidebar, the header, the status bar and the margins of the window.
-            let margin = egui::Margin { left: 84 + PAD, right: PAD, top: 64 + 12, bottom: 30 + 36 };
             egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(margin)).show(root, |ui| draw(app, ui));
         });
         frame.textures_delta.clear();
@@ -1419,6 +1421,82 @@ fn old_values(run: &mut Run) {
     // The age is in front, so it stays when the line behind it gives way.
     wrong.retain(|w| !["vor 12 s \u{b7} ", "vor 3 min \u{b7} "].iter().any(|mark| w.contains(&format!("shortened: \"{mark}"))));
     finished(wrong, all, &["Seit 30 s keine neuen Messwerte.", "Seit 3 Min. keine neuen Messwerte.", "vor 12 s", "vor 3 min"]);
+}
+
+/// The compact mode (#441) at its smallest and its usual size, and in between: German fits where the English does, also when the
+/// readings are old, a program is picked or a recording runs. The dialogs that end one are looked at in `tests/compact_frame.rs`.
+fn the_compact_mode(run: &mut Run) {
+    use tmop::metrics::GpuRead;
+    use tmop::ui::compact;
+    let (full, mut rows) = (full_snapshot(), programs());
+    // As many programs as the usual size has rows, each by its own name.
+    rows.truncate(2);
+    rows.iter_mut().for_each(|r| r.description = None);
+    // One of the system, TMOP itself, and one that was started twice.
+    let account = if cfg!(windows) { r"NT AUTHORITY\SYSTEM" } else { "root" };
+    rows.push(ProcessRow { user: Some(account.into()), ..row(900_011, "host.made", 8.5, GB / 2) });
+    rows.push(ProcessRow { path: Some("/up.made".into()), ..row(std::process::id(), "self.made", 8.0, GB / 2) });
+    rows.extend([900_012, 900_013, 900_014].map(|pid| ProcessRow { path: Some("/up.made".into()), parent_pid: if pid == 900_013 { 900_012 } else { 0 }, ..row(pid, "twice.made", 7.0, GB / 4) }));
+    let mut held = full.clone();
+    held.gpu.adapters.truncate(1);
+    held.gpu.adapters[0].read = GpuRead::Held;
+    let mut asleep = held.clone();
+    (asleep.gpu.utilization_pct, asleep.gpu.dedicated_used, asleep.gpu.dedicated_total, asleep.gpu.shared_used) = (None, None, None, None);
+    (asleep.gpu.adapters[0].utilization_pct, asleep.gpu.adapters[0].dedicated_used, asleep.gpu.adapters[0].read) = (None, None, GpuRead::Asleep);
+    let first = Snapshot::default();
+    let own = |t: &str| of_a_process(t) || t == "DISK" || t == "TMOP";
+    let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
+    let own_title_bar = run.app.own_title_bar;
+    let draw = |app: &mut App, ui: &mut egui::Ui, fd: &FrameData<'_>| app.compact_page(ui, &FrameData { show_self: true, ..*fd });
+    for (name, snap, age, picked) in [
+        ("full", &full, Age::Now, None),
+        ("held", &held, Age::Now, None),
+        ("asleep", &asleep, Age::Now, None),
+        ("first", &first, Age::Now, None),
+        ("old", &full, Age::Old(12), None),
+        ("older", &full, Age::Old(200), None),
+        ("gone", &full, Age::Gone(30), None),
+        ("gone for long", &full, Age::Gone(200), None),
+        ("one picked", &full, Age::Now, Some("mail.made")),
+        ("a tree picked", &full, Age::Now, Some("twice.made")),
+        ("one of the system picked", &full, Age::Now, Some("host.made")),
+        ("TMOP picked", &full, Age::Now, Some("self.made")),
+    ] {
+        run.age = age;
+        let what = format!("compact mode, {name}");
+        let none = Vec::new();
+        let rows = if name == "first" { &none } else { &rows };
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| compact_frame(run, lang, size, events, snap, rows, draw);
+        for title in [false, true] {
+            run.app.own_title_bar = title;
+            let usual: (f32, f32) = compact::default_size(title).into();
+            let click = |run: &mut Run, frame: &mut Page1<'_>| {
+                let Some(name) = picked else { return };
+                let drawn = (0..3).map(|_| frame(run, Lang::En, usual, Vec::new())).last().unwrap();
+                let at = find(&drawn, name).ink.center();
+                clicking(egui::PointerButton::Primary, at).into_iter().for_each(|events| drop(frame(run, Lang::En, usual, events)));
+                frame(run, Lang::En, usual, vec![Event::PointerGone]);
+            };
+            click(run, &mut frame);
+            let mut look = Look { what: &what, own: &own, table: false, wrong: &mut wrong, all: &mut all };
+            look.at_rest(run, &[compact::min_size(title).into(), usual, (360.0, 528.0), (360.0, 330.0), (560.0, 500.0), (900.0, 420.0)], &mut frame);
+            if title && !age.is_gone() {
+                look.with_the_pointer(run, usual, if name == "first" { 5 } else { 8 }, &mut frame);
+            }
+            // The same row again: nothing is picked.
+            click(run, &mut frame);
+        }
+    }
+    (run.age, run.app.own_title_bar) = (Age::Now, own_title_bar);
+    finished(wrong, all, &["RAM", "NETZWERK", "GR\u{d6}SSTE VERBRAUCHER", "Zum Beenden App ausw\u{e4}hlen", "Task beenden", "Volle Ansicht", "Stand: vor 12 s.", "Keine Messwerte", "Seit 30 s keine neuen Messwerte.", "3 Prozesse"]);
+}
+
+/// A frame of the compact mode's window: the page has all of it.
+fn compact_frame(run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>, taken: &Snapshot, rows: &[ProcessRow], draw: impl FnMut(&mut App, &mut egui::Ui, &FrameData<'_>)) -> Vec<Drawn> {
+    run.margin = egui::Margin::ZERO;
+    let drawn = plain(run, lang, size, events, taken, rows, draw);
+    run.margin = MARGIN;
+    drawn
 }
 
 fn the_power_page(run: &mut Run) {
@@ -2684,7 +2762,7 @@ fn the_pages_speak_german() {
     let ctx = egui::Context::default();
     let app = new_app(&ctx);
     assert_eq!(app.lang(), Lang::En, "the default");
-    let mut run = Run { ctx, app, icons: Vec::new(), copied: Vec::new(), lang: Lang::En, page: String::new(), age: Age::Now, english: BTreeMap::new() };
+    let mut run = Run { ctx, app, icons: Vec::new(), copied: Vec::new(), lang: Lang::En, page: String::new(), age: Age::Now, margin: MARGIN, english: BTreeMap::new() };
     run.settled(SIZES[1]);
     the_setting(&mut run);
     the_sidebar(&mut run);
@@ -2701,6 +2779,7 @@ fn the_pages_speak_german() {
     the_connections_page(&mut run);
     the_power_page(&mut run);
     old_values(&mut run);
+    the_compact_mode(&mut run);
     the_recorder_page(&mut run);
     the_findings_page(&mut run);
     the_apps_page(&mut run);

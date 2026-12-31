@@ -157,6 +157,33 @@ test in `ui::power_page`.
 244. What failed in a benchmark run is still said on the run card after the run, until the next one
      (`pro::bench`).
 
+## The compact mode (#441)
+
+245. The compact mode and the full view each keep their own size and place. Switching, maximizing and
+     closing TMOP at any frame never give one mode the other's values, also when the system answers
+     up to half a second late. The system is a made-up one (`ui::window_mode`, `ui::compact`). A
+     settings file without the new keys loads as before (`settings`).
+246. TMOP opens in the mode used last; a size, `--maximized`, a screenshot or a page asked for on the
+     command line opens the full view (`ui::compact`, the decision without a window).
+247. On the compact page no two texts lie over each other and none leaves the window, from the
+     smallest window up, at three scale factors, light and dark, with missing, held and very long
+     readings and without a GPU, and below TMOP's own title bar. A held GPU reading is faint. The
+     full view's header does the same at 900. Both hold in English and in German
+     (`tests/compact_frame.rs`), and no German text is cut off where the English one is not
+     (`tests/language_frame.rs`).
+248. In the compact mode the dialogs that end an app fit the smallest window: their buttons are whole,
+     and the text above them is reached by the wheel (`tests/compact_frame.rs`).
+249. *End task* there asks about the root process of the picked app, not its busiest one. It is off
+     for an app with any process of the system, and a tree with one is not ended as a whole
+     (`ui::compact`). When the app exits nothing is picked, also when it starts again at once
+     (`tests/compact_frame.rs`).
+250. Ending a process tree ends the processes the dialog counted that are still there, whatever has
+     become of the tree, and no others (`ui::process_actions`).
+251. Without a verdict (the first readings, or nothing could be read) the verdict's icon is neutral,
+     not a check mark (`ui::compact`, `ui::health`).
+252. A click on a reading of the compact page (CPU, memory, disk, GPU, network) opens its view of
+     Performance in the full view, but not while a dialog is open (`tests/compact_frame.rs`).
+
 ## The switch and the activity card on Performance (#217)
 
 255. The GPU and the Disk card have the switch "grouped | separate" in their head from two GPUs or
@@ -390,8 +417,8 @@ display scales of 100, 125, 150 and 200 %.
   up to there, and one very slow sample puts nothing off (at one update a second the mark comes at
   most 6.25 s after the sample, the dash 12.5 s). From then on it stays, faint and with its age ("12 s
   ago"), and 10 s after the sample, or after twice the gap limit where that is later, it is "—", never
-  0. This holds for the header, *Summary*, *Performance*, *Power*, the tiles above *Processes* and the
-  popout. Marking moves nothing and covers nothing, and the drawing beside a *Performance* graph does
+  0. This holds for the header, *Summary*, *Performance*, *Power*, the tiles above *Processes*, the
+  popout and the compact mode, whose headline then says it in place of the verdict. Marking moves nothing and covers nothing, and the drawing beside a *Performance* graph does
   not open again for it. The readout of a graph that does not glide counts from now as well. The next
   sample is current at once. Paused updates are no delay. While no sample comes, one frame is drawn at
   each change of the age. In the header the age is in the hover text, and the status bar shows it,

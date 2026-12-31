@@ -57,6 +57,9 @@ Rules for the texts:
 | held | letzter Wert | a reading that is kept from before; „zuletzt“ behind a figure in a small tile |
 | 12 s ago / 3 min ago (on an old value) | vor 12 s / vor 3 min | in front of the value's line, so it stays when the line is shortened |
 | No new readings | Keine Messwerte | status bar, no longer than "Datenquellen OK"; as a sentence "Seit 30 s keine neuen Messwerte." |
+| Last readings 12 s ago. | Stand: vor 12 s. | header of the compact mode |
+| Compact mode / Full view | Kompaktmodus / Volle Ansicht |  |
+| Memory / Disk (compact mode) | RAM / Disk | where „Arbeitsspeicher“ and „Datenträger“ have no room; the tooltips have the long words |
 | DISK | DISK | header and popout only, where "Datenträger" has no room |
 | NET / MEM / POWER | NETZ / RAM / ENERGIE | tiles of the popout |
 | Skin | Skin | stays English |

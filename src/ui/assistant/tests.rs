@@ -612,7 +612,7 @@ fn the_app_calls_the_page() {
     let app = include_str!("../mod.rs");
     for line in [
         "assistant::AssistantUi::new(shot, launch.assistant_test)",
-        "let on_page = self.page == Page::Settings;\n            self.assistant_ui.tick(&mut self.settings, on_page, self.tray_ui.vis.hidden, settings::default_path, &mut self.settings_dirty);",
+        "let on_page = self.page == Page::Settings && !self.compact_shown;\n            self.assistant_ui.tick(&mut self.settings, on_page, self.tray_ui.vis.hidden, settings::default_path, &mut self.settings_dirty);",
         "self.assistant_ui.save(&mut self.settings, &path)",
         "self.assistant_ui.end(&mut self.settings.assistant,",
     ] {

@@ -587,6 +587,28 @@ texts! {
     close = "Close";
     tray_open = "Open TMOP";
 
+    // ---- The compact mode ------------------------------------------------------------------------------------------------
+
+    compact_mode = "Compact mode";
+    full_view = "Full view";
+    compact_memory = "Memory";
+    compact_disk = "Disk";
+    compact_tile_hint(view) = "Click to open {view} on Performance in the full view";
+    compact_recording_hint = "The Flight Recorder is recording. Click to open it in the full view.";
+    @warning last_readings_warning(age) = "Last readings {age}.";
+    compact_sort_cpu = "Sort by CPU";
+    compact_sort_memory = "Sort by memory";
+    compact_pick = "Select an app to end it";
+    compact_pick_first = "Select an app first.";
+    compact_exited = "It has exited.";
+    compact_of_system(app) = "{app} is part of the operating system. The Processes page in the full view lists its processes.";
+    compact_no_file(app) = "Windows names no program file for {app}: it is part of the system or protected by it.";
+    compact_is_tmop = "This is TMOP itself.";
+    @warning compact_end_warning(name, pid) = "End {name} ({pid}). Asks first";
+    @warning compact_end_tree_warning(name, pid)[n] = "End {name} ({pid}) alone or with all it started, {n} process. Asks first" | "End {name} ({pid}) alone or with all it started, {n} processes. Asks first";
+    @warning compact_stays_warning[n] = "What it started stays: {n} process of that belongs to the operating system" | "What it started stays: {n} processes of that belong to the operating system";
+    @warning compact_others_warning[n] = "{n} other process of this app was started on its own and goes on" | "{n} other processes of this app were started on their own and go on";
+
     // ---- Settings, Notification area --------------------------------------------------------------------------------------
 
     tray_other_copy_icon = "Another TMOP is already running in this Windows session, possibly an older version. The notification area icon and the shortcut are not set up in this window. Close the other TMOP and start this one again to use these settings here.";
@@ -1157,6 +1179,8 @@ texts! {
     root_still_running(name, pid) = "Asked {name} ({pid}) to end as root; it is still running (stopped, or it ignores the request)";
     refused_not_available(system) = "not available on {system}";
     refused_ends_tmop = "refusing to terminate TMOP itself";
+    refused_exited = "the process has already exited";
+    refused_all_exited = "the processes have already exited";
     refused_signals_tmop(signal) = "refusing to send {signal} to TMOP itself";
     refused_no_path = "Image path unavailable";
     refused_system(error) = "{error}";

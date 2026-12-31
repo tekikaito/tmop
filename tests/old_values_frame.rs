@@ -141,6 +141,8 @@ fn texts(shape: &Shape, clip: Rect, out: &mut Vec<Seen>) {
 enum View {
     Page(Page, Device, bool),
     Popout(Box<tmop::skin::Skin>),
+    /// The compact mode, this high.
+    Compact(f32),
 }
 
 fn same(a: &[Seen], b: &[Seen], what: &str) {
@@ -191,10 +193,11 @@ impl Run {
             hist.push(&taken);
         }
         let separated = matches!(view, View::Page(_, _, true));
+        let height = if let View::Compact(h) = view { *h } else { 2400.0 };
         let mut seen = Vec::new();
         for _ in 0..n {
             let time = self.ctx.input(|i| i.time) + 0.5;
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 2400.0))), time: Some(time), max_texture_side: Some(4096), ..Default::default() };
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height))), time: Some(time), max_texture_side: Some(4096), ..Default::default() };
             let fd = FrameData { snap: &snap, taken: &taken, age, hist: &hist, rows: &rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang: self.lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time, show_self: false, lasting: Default::default(), gpus_separated: separated, disks_separated: separated };
             let (app, icons) = (&mut self.app, &mut self.icons);
             let mut out = self.ctx.run_ui(input, |root| {
@@ -208,6 +211,7 @@ impl Run {
                             _ => app.performance_page(ui, &fd),
                         }
                     }
+                    View::Compact(_) => app.compact_page(ui, &fd),
                     View::Popout(skin) => {
                         popout::draw(ui, Rect::from_min_size(pos2(0.0, 0.0), popout::desired_size(skin)), skin, &fd, 0.9, false, tmop::platform::transparency::Corners::Square, &mut Default::default(), icons);
                     }
@@ -270,8 +274,10 @@ impl Run {
         for claim in claims {
             assert!(!gone.iter().any(|g| g.text.contains(claim)), "{what}: {claim:?} in {gone:?}");
         }
-        if matches!(view, View::Page(Page::Summary, ..)) {
-            assert!(gone.iter().any(|g| g.text == said), "{what}: {gone:?}");
+        if matches!(view, View::Page(Page::Summary, ..) | View::Compact(_)) {
+            // The narrow window has no room for the German sentence, which is in the tooltip there.
+            let short = matches!(view, View::Compact(_)) && self.lang == Lang::De && gone.iter().any(|g| g.text == "Keine Messwerte");
+            assert!(short || gone.iter().any(|g| g.text == said), "{what}: {gone:?}");
         }
 
         // The next sample: as before.
@@ -313,6 +319,11 @@ fn the_pages_and_the_popout(run: &mut Run) {
     };
     let (now, old) = (title(run, Age::Now), title(run, Age::Old(12)));
     assert!(now.at == old.at && old.color == tmop::ui::theme::DARK.text_faint && now.color != old.color, "{now:?} {old:?}");
+    // The panel around the page takes 16 of each: from the smallest window on, with and without a list.
+    run.app.own_title_bar = false;
+    for (width, height) in [(376.0, 184.0), (396.0, 544.0), (756.0, 544.0)] {
+        run.check(&format!("compact mode, {height} high"), &View::Compact(height), width);
+    }
     run.app.perf.core_view = tmop::ui::performance::CoreView::Heatmap;
     run.check("CPU, heatmap", &View::Page(Page::Performance, Device::Cpu, false), 1300.0);
     // The explanation opened by hand, then the page under pressure, which shows it by itself.
