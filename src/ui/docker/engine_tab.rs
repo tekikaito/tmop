@@ -256,7 +256,7 @@ fn installed_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette, st: &Status) 
         }
         if wizards::enabled_button(ui, "Open data folder", pal, !busy) {
             if let Err(e) = kit::reveal(&st.data_dir) {
-                app.docker.ui.toast(NoticeKind::Error, e);
+                app.docker.ui.toast(NoticeKind::Error, e.to_string());
             }
         }
         if wizards::enabled_button(ui, "Remove engine...", pal, !busy) {

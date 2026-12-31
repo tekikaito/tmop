@@ -186,7 +186,7 @@ fn arguments_go_in_as_they_are() {
     assert_eq!((split(""), split("{a}")), (Some(vec![]), Some(vec![Part::Arg("a")])));
 }
 
-/// Rule 230: the mark is read from the text, so a name with asterisks (or braces) in it changes nothing.
+/// Rule 250: the mark is read from the text, so a name with asterisks (or braces) in it changes nothing.
 #[test]
 fn a_marked_part() {
     let args = |n: u64| vec![("bin", "*Papier*{n}".to_string()), ("n", n.to_string())];

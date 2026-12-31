@@ -1137,7 +1137,6 @@ dump_saved_title #31dd = Speicherabbild von *{name}* gespeichert
 dump_private_warning.en = It holds the whole memory of the process, so treat it as private.
 dump_private_warning = Es enthält den gesamten Arbeitsspeicher des Prozesses und ist daher vertraulich zu behandeln.
 show_in_folder #259c = In Ordner anzeigen
-dump_folder_not_opened #a3da = Der Ordner konnte nicht geöffnet werden: {error}
 
 # ---- Processes: the dialogs before a process ends
 
@@ -1149,6 +1148,21 @@ open_windows #8df3 = Offene Fenster
 system_processes #fb1c = Systemprozesse
 end_only.en = End only {name} ({pid})
 end_only = Nur {name} ({pid}) beenden
+send_signal_question.en = Send {signal} to *{name}* (PID {pid})?
+send_signal_question = {signal} an *{name}* (PID {pid}) senden?
+signal_term_warning.en = It asks the program to end; the program may save first, or refuse.
+signal_term_warning = Das Signal bittet das Programm, sich zu beenden. Das Programm kann vorher speichern oder es ablehnen.
+signal_kill_warning.en = It ends at once and cannot save anything.
+signal_kill_warning = Der Prozess wird sofort beendet und kann nichts speichern.
+signal_int_warning.en = It interrupts the program like Ctrl+C in a terminal; it ends unless it handles or ignores this.
+signal_int_warning = Das Signal unterbricht das Programm wie Strg+C in einem Terminal. Das Programm wird beendet, außer es behandelt oder ignoriert das Signal.
+signal_hup_warning.en = It says that the terminal has closed; many programs end, some read their settings again instead.
+signal_hup_warning = Das Signal sagt, dass das Terminal geschlossen wurde. Viele Programme werden beendet, manche lesen stattdessen ihre Einstellungen neu.
+signal_quit_warning.en = It tells the program to quit, by default with a core dump of its memory; it may handle or ignore this.
+signal_quit_warning = Das Signal fordert das Programm auf, sich zu beenden, normalerweise mit einem Abbild seines Speichers (Core-Dump). Das Programm kann es behandeln oder ignorieren.
+send_this_signal #0a0b = {signal} senden
+nothing_at #d181 = Unter {path} gibt es keine Datei und keinen Ordner
+recording_gone #6716 = Diese Aufzeichnung ist nicht mehr unter {path}
 end_task_question.en = End *{name}*?
 end_task_question = *{name}* beenden?
 end_task_warning.en = {name} (PID {pid}) is closed at once. Unsaved data in it is lost.

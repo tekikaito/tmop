@@ -1,4 +1,4 @@
-// The English texts TMOP shows on Windows, page by page, as tests/language_frame.rs draws them (TESTING.md, rule 233).
+// The English texts TMOP shows on Windows, page by page, as tests/language_frame.rs draws them (TESTING.md, rule 253).
 // TMOP_WRITE_ENGLISH=1 cargo test --test language_frame writes this file. # is a figure; "? " is before what not every PC or run shows.
 
 == app history
@@ -1530,7 +1530,12 @@ How much history is kept. With Compress older history on, the live part on the r
 Import
 Import TMOG settings
 Inter (default)
+It asks the program to end; the program may save first, or refuse.
+It ends at once and cannot save anything.
+It interrupts the program like Ctrl+C in a terminal; it ends unless it handles or ignores this.
 It lowers its priority and may make it less responsive.
+It says that the terminal has closed; many programs end, some read their settings again instead.
+It tells the program to quit, by default with a core dump of its memory; it may handle or ignore this.
 Keep TMOP running in the notification area
 Keep a history of readings
 Keep the list of clean-up candidates
@@ -1591,6 +1596,16 @@ SKINS AND FILES
 SYSTEM PROCESSES
 Search
 Search processes by name, PID, user, description
+Send SIGHUP
+Send SIGHUP to studio.made (PID #)?
+Send SIGINT
+Send SIGINT to studio.made (PID #)?
+Send SIGKILL
+Send SIGKILL to studio.made (PID #)?
+Send SIGQUIT
+Send SIGQUIT to studio.made (PID #)?
+Send SIGTERM
+Send SIGTERM to studio.made (PID #)?
 Services
 Set affinity
 Settings

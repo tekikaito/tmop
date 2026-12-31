@@ -503,8 +503,8 @@ fn the_sources_own_reasons_are_shown_at_numbers() {
         assert_eq!(shown, why, "TMOP's own words, word for word");
         out.push(shown);
     }
-    assert!(out.contains(&"Disks 1, 2: TMOP does not read the health of SATA drives yet \u{b7} Disk 3: access denied".to_string()));
-    assert!(out.contains(&"no answer from the Event Log service, after 1 record had been read".to_string()));
+    assert!(out.iter().any(|s| s == "Disks 1, 2: TMOP does not read the health of SATA drives yet \u{b7} Disk 3: access denied"));
+    assert!(out.iter().any(|s| s == "no answer from the Event Log service, after 1 record had been read"));
 }
 
 #[test]

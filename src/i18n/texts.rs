@@ -1180,7 +1180,6 @@ texts! {
     dump_saved_title(name) = "Dump of *{name}* saved";
     @warning dump_private_warning = "It holds the whole memory of the process, so treat it as private.";
     show_in_folder = "Show in folder";
-    dump_folder_not_opened(error) = "could not open the folder: {error}";
 
     // ---- Processes: the dialogs before a process ends ---------------------------------------------------------------------
 
@@ -1190,6 +1189,15 @@ texts! {
     open_windows = "Open windows";
     system_processes = "System processes";
     @warning end_only(name, pid) = "End only {name} ({pid})";
+    @warning send_signal_question(signal, name, pid) = "Send {signal} to *{name}* (PID {pid})?";
+    @warning signal_term_warning = "It asks the program to end; the program may save first, or refuse.";
+    @warning signal_kill_warning = "It ends at once and cannot save anything.";
+    @warning signal_int_warning = "It interrupts the program like Ctrl+C in a terminal; it ends unless it handles or ignores this.";
+    @warning signal_hup_warning = "It says that the terminal has closed; many programs end, some read their settings again instead.";
+    @warning signal_quit_warning = "It tells the program to quit, by default with a core dump of its memory; it may handle or ignore this.";
+    send_this_signal(signal) = "Send {signal}";
+    nothing_at(path) = "There is no file or folder at {path}";
+    recording_gone(path) = "This recording is no longer at {path}";
     @warning end_task_question(name) = "End *{name}*?";
     @warning end_task_warning(name, pid) = "{name} (PID {pid}) is closed at once. Unsaved data in it is lost.";
     end_process(name) = "End {name}";

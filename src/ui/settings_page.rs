@@ -1318,7 +1318,7 @@ impl App {
         if open_folder {
             if let Some(dir) = settings::default_path().parent() {
                 if let Err(e) = super::kit::reveal(dir) {
-                    self.status = tr!(lang, folder_not_opened, path = dir.display().to_string(), error = e.to_string());
+                    self.status = super::process_actions::not_shown(lang, &e, dir);
                 }
             }
         }

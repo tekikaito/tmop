@@ -737,9 +737,17 @@ impl Signal {
         }
     }
 
-    /// Whether the process ends by default on it, so picking it asks first like End task.
-    pub const fn ends(self) -> bool {
-        matches!(self, Signal::Term | Signal::Kill | Signal::Int | Signal::Hup | Signal::Quit)
+    /// For a signal that ends the process by default: what the question before sending it says it means. A signal
+    /// with such a sentence asks first, the others are sent at once.
+    pub const fn meaning(self) -> Option<&'static str> {
+        match self {
+            Signal::Term => Some("It asks the program to end; the program may save first, or refuse."),
+            Signal::Kill => Some("It ends at once and cannot save anything."),
+            Signal::Int => Some("It interrupts the program like Ctrl+C in a terminal; it ends unless it handles or ignores this."),
+            Signal::Hup => Some("It says that the terminal has closed; many programs end, some read their settings again instead."),
+            Signal::Quit => Some("It tells the program to quit, by default with a core dump of its memory; it may handle or ignore this."),
+            Signal::Usr1 | Signal::Usr2 | Signal::Stop | Signal::Cont => None,
+        }
     }
 }
 
@@ -823,11 +831,11 @@ pub mod actions {
             imp::sys::set_efficiency(pid, start, on)
         }
         fn open_location(&self, path: &str) -> Result<(), String> {
-            crate::platform::outside::through(crate::platform::outside::Request::Reveal(path.into()), Ok(()), || imp::sys::open_location(path))
+            crate::platform::outside::show(path.as_ref(), crate::platform::outside::Request::Reveal(path.into()), || imp::sys::open_location(path)).map_err(|e| e.to_string())
         }
         #[cfg(windows)]
         fn properties(&self, path: &str) -> Result<(), String> {
-            crate::platform::outside::through(crate::platform::outside::Request::Properties(path.into()), Ok(()), || imp::sys::properties(path))
+            crate::platform::outside::show(path.as_ref(), crate::platform::outside::Request::Properties(path.into()), || imp::sys::properties(path)).map_err(|e| e.to_string())
         }
         #[cfg(not(windows))]
         fn properties(&self, _path: &str) -> Result<(), String> {
@@ -902,6 +910,8 @@ pub enum ActionError {
     NoPath,
     /// The system refused it for lack of rights, see [`ACCESS_DENIED`].
     Denied,
+    /// Nothing is at the path of the program.
+    Missing(String),
     /// What the system or the backend said, in English.
     System(String),
 }
@@ -910,6 +920,8 @@ impl From<String> for ActionError {
     fn from(e: String) -> Self {
         if e == ACCESS_DENIED {
             ActionError::Denied
+        } else if let Some(path) = e.strip_prefix(crate::platform::outside::NOTHING_AT) {
+            ActionError::Missing(path.into())
         } else {
             ActionError::System(e)
         }
@@ -924,6 +936,7 @@ impl std::fmt::Display for ActionError {
             ActionError::SignalsTmop(s) => write!(f, "refusing to send {} to TMOP itself", s.name()),
             ActionError::NoPath => f.write_str("Image path unavailable"),
             ActionError::Denied => f.write_str(ACCESS_DENIED),
+            ActionError::Missing(path) => write!(f, "{}{path}", crate::platform::outside::NOTHING_AT),
             ActionError::System(e) => f.write_str(e),
         }
     }
@@ -1196,7 +1209,7 @@ mod tests {
         }
         #[cfg(not(unix))]
         assert_eq!(Signal::Hup.label(), "SIGHUP");
-        assert!(Signal::Term.ends() && Signal::Kill.ends() && !Signal::Stop.ends() && !Signal::Cont.ends() && !Signal::Usr1.ends());
+        assert_eq!(Signal::ALL.into_iter().filter(|s| s.meaning().is_none()).collect::<Vec<_>>(), [Signal::Usr1, Signal::Usr2, Signal::Stop, Signal::Cont]);
     }
 
     #[test]
@@ -1255,6 +1268,22 @@ mod tests {
     }
 
     const ALL_CAPS: ProcCaps = crate::platform::Caps::WINDOWS.proc;
+
+    /// Rule 239 for the actions of a process: a program file that is gone is said, and nothing is asked of the system.
+    #[test]
+    fn a_program_file_that_is_gone_is_not_asked_for() {
+        use crate::platform::outside::{take, Request};
+        let dir = crate::testenv::TempDir::new("gone-program");
+        let gone = dir.join("gone.exe").display().to_string();
+        let row = ProcessRow { pid: 0, name: "gone.exe".into(), path: Some(gone.clone()), ..Default::default() };
+        let missing = ActionError::Missing(gone.clone());
+        assert_eq!(missing.to_string(), format!("There is no file or folder at {gone}"));
+        assert_eq!(actions::run(Action::OpenFileLocation, &row, &[]), Err(missing.clone()));
+        #[cfg(windows)]
+        assert_eq!(actions::run(Action::Properties, &row, &[]), Err(missing));
+        let seen = take();
+        assert!(!seen.contains(&Request::Reveal(gone.clone().into())) && !seen.contains(&Request::Properties(gone)), "{seen:?}");
+    }
 
     #[test]
     fn dispatcher_drives_the_backend() {

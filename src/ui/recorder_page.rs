@@ -7,6 +7,7 @@ use super::theme::{self, with_alpha};
 use super::widgets::{self, draw_graph, Button, ButtonKind, Graph, GraphLine, Icon, ScrollArea029 as _};
 use super::{fmt_hms, App, FrameData};
 use crate::i18n::Lang;
+use crate::platform::outside::ShowError;
 use crate::metrics::reading::pct0;
 use crate::metrics::Series;
 use crate::platform::{Os, OS};
@@ -185,9 +186,15 @@ impl App {
         }
         match click {
             Some(RecordingClick::Open(path)) => self.open_recording(ui.ctx(), path),
-            Some(RecordingClick::Reveal(path)) => {
-                kit::reveal_or_report(ui.ctx(), &path);
-            }
+            Some(RecordingClick::Reveal(path)) => match kit::reveal(&path) {
+                Ok(()) => {}
+                Err(ShowError::Missing(_)) => {
+                    self.status = tr!(lang, recording_gone, path = path.display().to_string());
+                    // The list is from before it went.
+                    self.pro.recordings_listed = false;
+                }
+                Err(e) => self.status = super::process_actions::not_shown(lang, &e, &path),
+            },
             None => {}
         }
     }

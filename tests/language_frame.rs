@@ -1,6 +1,6 @@
 //! The pages in German (#398), drawn by the real app without a window: the sidebar, Settings, Appearance and the Summary say
 //! German and nothing English, and no text runs into another one, into an icon or out of its card (rules 228 and 229). A made-up
-//! language that puts marks around each text finds what the pages say without the table, in menus and tooltips too (rule 232).
+//! language that puts marks around each text finds what the pages say without the table, in menus and tooltips too (rule 252).
 //! The readings and the programs are made up.
 //!
 //! One test in a file of its own: it points this process at a scratch folder, a Docker host nobody listens on and a pipe name
@@ -19,7 +19,7 @@ use tmop::pro::recorder::{Event as Recorded, EventKind};
 use tmop::pro::connections::{Conn, Proto};
 use tmop::platform::outside::{self, Request};
 use tmop::pro::inuse::{CheckError, Holder};
-use tmop::process::{Action, ActionError, Column, Priority, ProcessRow, Status};
+use tmop::process::{Action, ActionError, Column, Priority, ProcessRow, Signal, Status};
 use tmop::settings::Settings;
 use tmop::taskmgr::{AdminFlag, State};
 use tmop::testenv::TempDir;
@@ -416,6 +416,7 @@ fn the_process_dialogs(run: &mut Run) {
     let command = tmop::update::method(&release.repo).command(&release.repo);
     let ask = |run: &mut Run, dialog: &str| match dialog {
         "end task" => run.app.request(Action::EndTask, rows[0].clone()),
+        "SIGTERM" | "SIGKILL" | "SIGINT" | "SIGHUP" | "SIGQUIT" => run.app.request(Action::Signal(Signal::ALL.into_iter().find(|s| s.name() == dialog).unwrap()), rows[0].clone()),
         "end tree" => run.app.request(Action::EndTree, rows[0].clone()),
         "efficiency" => run.app.request(Action::Efficiency(true), rows[0].clone()),
         "realtime" => run.app.request(Action::SetPriority(Priority::Realtime), rows[0].clone()),
@@ -437,7 +438,7 @@ fn the_process_dialogs(run: &mut Run) {
         "banner: as administrator" => run.app.show_replacement(State::Default, Some(AdminFlag::User), false),
         _ => run.app.open_affinity(me.clone()),
     };
-    for dialog in ["end task", "end tree", "efficiency", "realtime", "run task", "file in use", "affinity"].into_iter().chain(OTHER_DIALOGS) {
+    for dialog in ["end task", "SIGTERM", "SIGKILL", "SIGINT", "SIGHUP", "SIGQUIT", "end tree", "efficiency", "realtime", "run task", "file in use", "affinity"].into_iter().chain(OTHER_DIALOGS) {
         let replacing = dialog.starts_with("replace") || dialog.starts_with("banner");
         if (dialog == "run task" && !run.app.caps.run_task) || (dialog == "affinity" && !cfg!(windows)) || (replacing && !run.app.caps.taskmgr_replace) {
             continue;
@@ -643,7 +644,7 @@ fn the_summary(run: &mut Run) {
     }
 }
 
-/// Rule 232 on the Summary: the tooltips and the menus of a right click, in the states that differ in what they offer.
+/// Rule 252 on the Summary: the tooltips and the menus of a right click, in the states that differ in what they offer.
 fn the_summary_everywhere(run: &mut Run) {
     run.page = "summary".into();
     let size = (1366.0, 2000.0);
@@ -688,7 +689,7 @@ fn the_appearance_section(run: &mut Run) {
             assert!(has(&de, "Sprache") && has(&de, "Deutsch") && has(&de, "Farbpalette"));
             assert_eq!(has(&de, "Umbenennen"), editor);
         }
-        // Rule 232, with the tooltips and menus.
+        // Rule 252, with the tooltips and menus.
         let size = SETTINGS_SIZES[4];
         run.app.settings.appearance.language = "system".into();
         run.app.system_lang = Lang::Marked;
@@ -787,7 +788,7 @@ fn the_other_sections(run: &mut Run) {
                 assert!(has(&de, want), "{want}");
             }
         }
-        // Rule 232, with the tooltips and menus.
+        // Rule 252, with the tooltips and menus.
         let size = (SETTINGS_SIZES[4].0, 7600.0);
         run.app.settings.appearance.language = "system".into();
         run.app.system_lang = Lang::Marked;
@@ -1389,11 +1390,13 @@ fn the_recorder_page(run: &mut Run) {
     use tmop::pro::recorder::{Note, Record, RecordingInfo};
     use tmop::ui::recorder_page::{Playback, PlaybackLoad};
     let snap = full_snapshot();
-    // Reads made-up files only: a folder of the test, which is empty.
+    // A folder of the test with two made-up files.
     let dir = TempDir::new("language-recordings");
     let home_dir = std::mem::replace(&mut run.app.recorder.dir, dir.path().to_path_buf());
     run.app.pro.rec_dir_text = "made up".into();
-    let files = || ["one", "two"].map(|n| RecordingInfo { path: format!("{n}.made").into(), name: format!("{n}.made"), size: 2048, modified: None }).to_vec();
+    // A file that is gone would not be shown (rule 239).
+    ["one.made", "two.made"].iter().for_each(|n| std::fs::write(dir.join(n), "made up").unwrap());
+    let files = || ["one", "two"].map(|n| RecordingInfo { path: dir.join(format!("{n}.made")), name: format!("{n}.made"), size: 2048, modified: None }).to_vec();
     let own = |t: &str| [".made", "made up"].iter().any(|n| t.contains(n)) || matches!(t, "Start" | "Explorer" | "FLIGHT RECORDER") || t.starts_with("REC ");
     let time = |s: u32| format!("2026-12-28 10:00:{s:02}");
     let row = |s: u32| Record { time: time(s), cpu: Some(12.0), mem_pct: Some(40.0), disk_pct: Some(3.0), gpu: Some(20.0), top: "mail.made|x".into(), ..Default::default() };
@@ -1411,8 +1414,8 @@ fn the_recorder_page(run: &mut Run) {
         rec.events = if state == "empty" { Default::default() } else { events.clone() };
         rec.last_saved = (state == "saved").then(|| "one.made".into());
         rec.last_error = (state == "failed").then(|| "made up".into());
-        run.app.pro.playback = (state == "playing").then(|| Playback::new("one.made".into(), (0..40).map(row).collect()));
-        run.app.pro.loading = (state == "loading").then(|| PlaybackLoad::start_with("two.made".into(), || (), |cancel| {
+        run.app.pro.playback = (state == "playing").then(|| Playback::new(dir.join("one.made"), (0..40).map(row).collect()));
+        run.app.pro.loading = (state == "loading").then(|| PlaybackLoad::start_with(dir.join("two.made"), || (), |cancel| {
             while !cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -1513,7 +1516,7 @@ fn files_stay_english(run: &mut Run, home: &Path) {
     assert_eq!(files[0], files[1], "the settings, a recording and the log of deletions");
 }
 
-/// What the English pages say is what the file in the repository says (rule 233), so no English text changes by accident, as when
+/// What the English pages say is what the file in the repository says (rule 253), so no English text changes by accident, as when
 /// a label takes the text of another one. The texts are those drawn above: each page at rest and with the pointer everywhere, the
 /// second in the language with marks, whose words are English. Figures are `#`. Only on Windows, as the pages differ by system.
 fn english_is_unchanged(run: &Run) {
@@ -1542,7 +1545,7 @@ fn english_is_unchanged(run: &Run) {
         }
     }
     if std::env::var_os("TMOP_WRITE_ENGLISH").is_some() {
-        let mut out = String::from("// The English texts TMOP shows on Windows, page by page, as tests/language_frame.rs draws them (TESTING.md, rule 233).\n// TMOP_WRITE_ENGLISH=1 cargo test --test language_frame writes this file. # is a figure; \"? \" is before what not every PC or run shows.\n");
+        let mut out = String::from("// The English texts TMOP shows on Windows, page by page, as tests/language_frame.rs draws them (TESTING.md, rule 253).\n// TMOP_WRITE_ENGLISH=1 cargo test --test language_frame writes this file. # is a figure; \"? \" is before what not every PC or run shows.\n");
         for (page, texts) in &now {
             let maybe = then.get(page).unwrap_or(&none.1).iter().filter(|t| t.starts_with("? ")).copied();
             let known: BTreeSet<&str> = maybe.clone().map(|t| &t[2..]).collect();

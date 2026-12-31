@@ -125,6 +125,17 @@ The retry is for a short hold. Under load, Windows also refused for more than 5 
 anything over a file made by hard link (`create_file`), while it could still be opened exclusively;
 `xdg_edited_copy_is_kept` therefore saves its edit as a new file.
 
+## Showing a file that is gone (#422)
+
+- 239. Before the file manager or the Properties dialog is asked for a file or folder, TMOP looks
+  whether it is there (`platform::outside::show`, the one way to make such a request). If nothing is
+  at the path, the system is not asked and the place that asked says so: "There is no file or folder
+  at …", on Flight Recorder "This recording is no longer at …" in the status line. A path that TMOP
+  may not look at is left to the system.
+
+Tests in `platform::outside` and `process`, and `tests/missing_recording_frame.rs`, which right-clicks
+a recording in the app without a window.
+
 ## No wall-clock timing, no shared state
 
 A test in the gating run must pass on a busy machine, beside the other tests (cargo runs them on
@@ -511,6 +522,15 @@ cargo test --locked --lib -- ui::processes
 cargo test --locked --test jump_frame
 ```
 
+## The question before a signal (#423)
+
+- 240. A signal that by default ends a process (SIGTERM, SIGKILL, SIGINT, SIGHUP, SIGQUIT)
+  asks before it is sent. The question names the signal, the process and its PID, and says
+  in one sentence what the signal means (`Signal::meaning`), without promising what a program does
+  with a signal that it may handle. SIGSTOP, SIGCONT, SIGUSR1 and SIGUSR2 are sent at once.
+
+`tests/signal_question_frame.rs` draws each question in the app without a window, on every system.
+
 ## Clean-up candidates (#339)
 
 Disk Space's Candidates view lists what TMOP works out from the scan and from what it knows about
@@ -746,25 +766,25 @@ notification area, the menu of a table's header, all sections of the *Settings*,
   off, and no icon is drawn over a text.
 - **Rule 229, the sidebar has room for 60 points.** The short name of every page in every language fits, also in the heavier
   type of the page shown.
-- **Rule 230, a highlighted part is marked in the text.** `*…*` in the table and in the language file, and one part at most.
+- **Rule 250, a highlighted part is marked in the text.** `*…*` in the table and in the language file, and one part at most.
   `tr_pieces!` gives the pieces with the mark as a property of each, and a dialog title is made of such pieces. An argument is
   never searched for marks or braces: a file named `*a*{b}` is shown as it is.
-- **Rule 231, a title is not an identifier.** A column has a key, its English title, which the saved column order and the CSV
+- **Rule 251, a title is not an identifier.** A column has a key, its English title, which the saved column order and the CSV
   header use, and a title for the page. Settings sections, colour roles, Docker actions and the button of the duplicates row
   are enums, and what a click does is decided by the enum. What is outside `src/ui/` returns such data, and the page turns it into
   a text with a `match` that names every case (`disk_cleanup::category_title` is the example), so a forgotten case does not
   compile and a key is never shown. What programs read too, like the text of a finding, keeps its English there. So does the
   text of the MCP server: when it tells how to allow something, it names the switch in *Settings* by its English label, whatever
   language the window is in.
-- **Rule 232, everything a translated page says comes from the table.** In a language only the tests have, each text is put
+- **Rule 252, everything a translated page says comes from the table.** In a language only the tests have, each text is put
   between «». The test points at every text and icon of the page and right-clicks it: what has no marks in the page, a tooltip or a
   menu is a figure or a name. The items of an open drop-down list are not looked at.
-- **Rule 233, no English text changes by accident.** `tests/english_texts.txt` has the English texts of each page as drawn on Windows,
+- **Rule 253, no English text changes by accident.** `tests/english_texts.txt` has the English texts of each page as drawn on Windows,
   with the tooltips and menus. When a page shows another text, or no longer shows one, the test names the page and both
   texts. A change that is meant updates the file in the same commit: `TMOP_WRITE_ENGLISH=1 cargo test --test language_frame` writes it.
   A line that starts with `? ` is a text that not every PC or run shows. The texts are a set for each page, so two labels of a page that
   change places are not found, and neither is a text that only Linux or macOS shows, an open drop-down list, or the Docker page.
-- **Rule 234, states and types sort the same way in every language.** States, start types, types and scopes sort by their English word, names
+- **Rule 254, states and types sort the same way in every language.** States, start types, types and scopes sort by their English word, names
   by what is shown. The filter finds such a word as shown and in English.
 
 `tests/language_frame.rs` runs the real app without a window, with made-up readings and folders of its own.

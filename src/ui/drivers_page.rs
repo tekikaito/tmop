@@ -309,7 +309,7 @@ pub fn driver_like_page(
     let key = |i: usize| list[i].key();
     if let Some(i) = table::show_with_menu(ui, table_rect, if drivers { "drivers-table" } else { "services-table" }, pal, fd.lang, &cols, &order, state, &key, &cell, icons, menu) {
         let path = PathBuf::from(&list[i].path);
-        if path.exists() {
+        if !list[i].path.is_empty() {
             kit::reveal_or_report(ui.ctx(), &path);
         }
     }

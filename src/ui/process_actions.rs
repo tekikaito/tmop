@@ -3,13 +3,14 @@
 use crate::i18n::Piece;
 use super::processes::{app_label, efficiency_name, key_once, priority_name};
 use crate::i18n::Lang;
+use crate::platform::outside::ShowError;
 use crate::process::{ActionError, Done};
 use crate::{tr, tr_pieces};
 use super::theme::{self, Palette};
 use super::widgets::Icon;
 use super::{kit, App};
 use crate::metrics::reading::Total;
-use crate::process::{self, format_bytes, Action, Priority, ProcessRow};
+use crate::process::{self, format_bytes, Action, Priority, ProcessRow, Signal};
 use eframe::egui::{self, Color32};
 use kit::DialogButton;
 
@@ -18,6 +19,8 @@ pub(super) enum Confirm {
     /// The process and everything below it (the root included).
     EndTree { members: Vec<ProcessRow> },
     EndTask,
+    /// A signal that ends the process.
+    Signal(Signal),
     Efficiency,
     Realtime,
     /// The OS refused the action, for this reason; offer it again as root (pkexec).
@@ -95,6 +98,27 @@ fn done_text(lang: Lang, action: Action, row: &ProcessRow, done: Done, as_root: 
     }
 }
 
+/// What the question before `signal` says it means (`Signal::meaning`).
+fn signal_meaning(lang: Lang, signal: Signal) -> &'static str {
+    match signal {
+        Signal::Term => tr!(lang, signal_term_warning),
+        Signal::Kill => tr!(lang, signal_kill_warning),
+        Signal::Int => tr!(lang, signal_int_warning),
+        Signal::Hup => tr!(lang, signal_hup_warning),
+        Signal::Quit => tr!(lang, signal_quit_warning),
+        // Sent without a question.
+        Signal::Usr1 | Signal::Usr2 | Signal::Stop | Signal::Cont => "",
+    }
+}
+
+/// Why the file or folder at `path` was not shown (rule 239).
+pub(super) fn not_shown(lang: Lang, e: &ShowError, path: &std::path::Path) -> String {
+    match e {
+        ShowError::Missing(path) => tr!(lang, nothing_at, path = path.display().to_string()),
+        ShowError::Failed(e) => tr!(lang, folder_not_opened, path = path.display().to_string(), error = e.as_str()),
+    }
+}
+
 /// Why an action was not done. What the system said stays English.
 fn refusal(lang: Lang, e: &ActionError) -> String {
     match e {
@@ -103,6 +127,7 @@ fn refusal(lang: Lang, e: &ActionError) -> String {
         ActionError::SignalsTmop(s) => tr!(lang, refused_signals_tmop, signal = s.name()),
         ActionError::NoPath => tr!(lang, refused_no_path).into(),
         ActionError::Denied => tr!(lang, access_denied).into(),
+        ActionError::Missing(path) => tr!(lang, nothing_at, path = path.as_str()),
         ActionError::System(e) => tr!(lang, refused_system, error = e.as_str()),
     }
 }
@@ -110,9 +135,7 @@ fn refusal(lang: Lang, e: &ActionError) -> String {
 impl App {
     pub fn request(&mut self, action: Action, row: ProcessRow) {
         let kind = match action {
-            // The signals that end a process by default ask like End task does.
             Action::EndTask => Some(Confirm::EndTask),
-            Action::Signal(s) if s.ends() => Some(Confirm::EndTask),
             Action::EndTree => {
                 let rows = self.snapshot().2;
                 let pids = process::tree_of(&rows, row.pid);
@@ -120,6 +143,8 @@ impl App {
                 let members = if members.is_empty() { vec![row.clone()] } else { members };
                 Some(Confirm::EndTree { members })
             }
+            // The signals that end a process by default ask first, each with what it means.
+            Action::Signal(s) => s.meaning().map(|_| Confirm::Signal(s)),
             Action::Efficiency(true) if self.settings.general.confirm_efficiency_mode => Some(Confirm::Efficiency),
             Action::SetPriority(Priority::Realtime) => Some(Confirm::Realtime),
             _ => None,
@@ -258,7 +283,7 @@ impl App {
         match answer {
             Some(1) => {
                 if let Err(e) = crate::platform::reveal(path) {
-                    self.status = tr!(lang, dump_folder_not_opened, error = e.to_string());
+                    self.status = not_shown(lang, &e, path);
                 }
                 self.dump_done = None;
             }
@@ -322,6 +347,16 @@ impl App {
                     kit::fact_box(ui, pal, &[(tr!(lang, frees_about), &frees, Some(st.ok))]);
                     let end = tr!(lang, end_process, name = row.name.as_str());
                     answer = match kit::dialog_buttons(ui, pal, &[DialogButton::Ghost(tr!(lang, cancel)), DialogButton::Danger(&end)]) {
+                        Some(0) => Some(Answer::Cancel),
+                        Some(_) => Some(Answer::Confirm),
+                        None => None,
+                    };
+                }
+                Confirm::Signal(s) => {
+                    let title = tr_pieces!(lang, send_signal_question, signal = s.name(), name = row.name.as_str(), pid = row.pid.to_string());
+                    kit::dialog_header(ui, pal, Some((Icon::Octagon, st.danger)), &title, signal_meaning(lang, *s));
+                    let send = tr!(lang, send_this_signal, signal = s.name());
+                    answer = match kit::dialog_buttons(ui, pal, &[DialogButton::Ghost(tr!(lang, cancel)), DialogButton::Danger(&send)]) {
                         Some(0) => Some(Answer::Cancel),
                         Some(_) => Some(Answer::Confirm),
                         None => None,
@@ -392,7 +427,6 @@ mod tests {
     /// The status line names what was done, to what, and whether it was done as root.
     #[test]
     fn what_was_done_in_words() {
-        use crate::process::Signal;
         let said = |a, n, root| done_text(Lang::En, a, &a_row(), Done::All(n), root);
         assert_eq!((said(Action::EndTask, 1, false), said(Action::EndTask, 1, true)), ("Ended a.exe (42)".into(), "Ended a.exe (42) as root".into()));
         assert_eq!((said(Action::EndTree, 3, false), said(Action::EndTree, 1, true)), ("Ended 3 process(es)".into(), "Ended 1 process(es) as root".into()));
@@ -411,13 +445,26 @@ mod tests {
     /// A refusal has the words of the code in English. In German, what the system said follows a German word.
     #[test]
     fn refusals_in_words() {
-        use crate::process::Signal;
-        for e in [ActionError::NotAvailable, ActionError::EndsTmop, ActionError::SignalsTmop(Signal::Term), ActionError::NoPath, ActionError::Denied, ActionError::System("code 5".into())] {
+        for e in [ActionError::NotAvailable, ActionError::EndsTmop, ActionError::SignalsTmop(Signal::Term), ActionError::NoPath, ActionError::Missing("made/up".into()), ActionError::Denied, ActionError::System("code 5".into())] {
             assert_eq!(refusal(Lang::En, &e), e.to_string());
             assert_ne!(refusal(Lang::De, &e), e.to_string());
         }
         assert_eq!(refusal(Lang::De, &ActionError::System("code 5".into())), "Fehler: code 5");
         assert_eq!(ActionError::from(process::ACCESS_DENIED.to_string()), ActionError::Denied);
+    }
+
+    /// The words for a signal and for a path that is gone are those of the code in English, and others in German.
+    #[test]
+    fn signals_and_missing_files_in_words() {
+        for s in Signal::ALL {
+            assert_eq!(signal_meaning(Lang::En, s), s.meaning().unwrap_or_default());
+            assert_eq!(signal_meaning(Lang::De, s) == signal_meaning(Lang::En, s), s.meaning().is_none(), "{}", s.name());
+        }
+        let path = std::path::Path::new("made/up");
+        for e in [ShowError::Missing(path.into()), ShowError::Failed("made up".into())] {
+            assert_eq!(not_shown(Lang::En, &e, path), e.message(path));
+            assert_ne!(not_shown(Lang::De, &e, path), e.message(path));
+        }
     }
 
     /// The question names the mode as this system calls it.

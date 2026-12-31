@@ -92,7 +92,7 @@ pub use crate::platform::reveal;
 /// does nothing.
 pub fn reveal_or_report(ctx: &egui::Context, path: &std::path::Path) {
     if let Err(e) = reveal(path) {
-        report(ctx, format!("Could not open {}: {e}", path.display()));
+        report(ctx, e.message(path));
     }
 }
 

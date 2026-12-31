@@ -2169,7 +2169,7 @@ mod tests {
         let env = |n: &str| Some(format!("env-{n}"));
         let raw = raw_from(SystemAnswers { user: Some("ann".into()), profile: Some("/home/ann".into()), computer: Some("annbox".into()), ..Default::default() }, env);
         assert_eq!((raw.user.as_deref(), raw.profile.as_deref(), raw.computer.as_deref()), (Some("ann"), Some("/home/ann"), Some("annbox")));
-        assert!(raw.extra_users.contains(&"env-USERNAME".to_string()) && raw.extra_computers.contains(&"env-HOSTNAME".to_string()) && raw.extra_profiles.contains(&"env-HOME".to_string()));
+        assert!(raw.extra_users.iter().any(|s| s == "env-USERNAME") && raw.extra_computers.iter().any(|s| s == "env-HOSTNAME") && raw.extra_profiles.iter().any(|s| s == "env-HOME"));
         let raw = raw_from(SystemAnswers::default(), env);
         assert_eq!((raw.user.clone(), raw.profile.clone(), raw.computer.clone()), (None, None, None));
         assert_eq!(Identity::from_raw(&raw), Err(Unreadable { user: true, computer: true }));

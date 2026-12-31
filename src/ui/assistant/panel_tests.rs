@@ -514,7 +514,7 @@ fn the_words_of_a_server_are_labelled() {
     p.u.send(&p.a, Kind::Cleanup, 1);
     p.settle();
     let texts = read(&window(900.0), &mut p, Kind::Cleanup);
-    assert!(texts.contains(&"The server reported an error (500).".to_string()), "{texts:?}");
+    assert!(texts.iter().any(|s| s == "The server reported an error (500)."), "{texts:?}");
     let with: Vec<&String> = texts.iter().filter(|t| t.contains("safe to remove")).collect();
     assert_eq!(with, [&format!("What the server wrote (TMOP did not check it): {evil}")]);
 }
@@ -529,7 +529,7 @@ fn the_words_of_a_refusal_are_not_shown() {
     p.u.send(&p.a, Kind::Cleanup, 1);
     p.settle();
     let texts = read(&window(900.0), &mut p, Kind::Cleanup);
-    assert!(texts.contains(&"The model refused to answer.".to_string()), "{texts:?}");
+    assert!(texts.iter().any(|s| s == "The model refused to answer."), "{texts:?}");
     assert!(!texts.iter().any(|t| t.contains("safe to remove") || t.contains("wrote")), "{texts:?}");
 }
 
