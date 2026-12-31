@@ -1238,7 +1238,7 @@ impl App {
                         section(ui, &pal, &mut sections, "", |ui| {
                             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), if caps.pawnio { 72.0 } else { 56.0 }), Sense::hover());
                             let p = ui.painter();
-                            widgets::logo(p, pos2(r.left() + 20.0, r.center().y), 40.0, pal.accent);
+                            widgets::logo(p, pos2(r.left() + 20.0, r.center().y), 40.0, pal.accent, pal.text);
                             let title = p.text(pos2(r.left() + 56.0, r.center().y - 17.0), Align2::LEFT_CENTER, format!("{} \u{2014} {}", crate::APP_NAME, crate::APP_LONG_NAME), theme::semibold(16.0), pal.text);
                             p.text(pos2(title.right() + 10.0, title.center().y), Align2::LEFT_CENTER, format!("{} \u{b7} {}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH), theme::mono(12.0), pal.text_faint);
                             let text = tr!(lang, about_license);

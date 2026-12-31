@@ -1282,8 +1282,10 @@ Thermals
 WRITE SPEED
 Write
 all physical disks
+grouped
 now
 previews: last # s
+separate
 ↓# ↑# MB/s
 
 == performance Docker
@@ -1379,7 +1381,6 @@ GPU # · Other GPU #
 GPU ACTIVITY
 GPU ↑
 HOT SPOT
-Hide
 Hide GPU activity
 Intel GPU usage counts the programs TMOP may read. Programs of other users are not included.
 MADE UP GPU # · HOT SPOT
@@ -1422,8 +1423,10 @@ UTILIZATION ↓
 Unified memory
 Utilization
 Waiting for GPU activity
+grouped
 now
 previews: last # s
+separate
 ↓# ↑# MB/s
 
 == performance Memory

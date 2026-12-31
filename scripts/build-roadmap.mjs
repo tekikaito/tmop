@@ -20,6 +20,8 @@ const NOW = [
     short: 'English and German first, then one language at a time, starting with Simplified Chinese.' },
 ];
 const NEXT = [
+  { issue: 441, title: 'A smaller window and a compact view', text: 'Make the window smaller than today and still see the most important things at a glance.' },
+  { issue: 436, title: 'Signed Windows files', text: 'Sign TMOP.exe, so that Windows shows who it is from. Applied for; not decided yet.' },
   { issue: 395, title: 'The assistant can look things up', text: 'While it answers, the model may ask TMOP for more detail. It can only read; it changes nothing on your computer.' },
 ];
 const LATER = [

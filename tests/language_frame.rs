@@ -1178,12 +1178,14 @@ fn the_performance_page(run: &mut Run) {
     let mut one = |run: &mut Run, name: &str, snap: &Snapshot, device: Device, separate: bool, sizes: &[(f32, f32)], least: Option<usize>| {
         let mut hist = History::new(60);
         (0..3).for_each(|_| hist.push(snap));
+        let activity = run.app.settings.window.gpu_activity_expanded;
         let long = Duration::from_secs(200);
         let lasting = Lasting { cpu: long, disk: long, at_level: [long; 4] };
         let smooth = Smooth { cpu: snap.cpu.total_pct, memory: snap.memory.used_pct, disk: snap.disk.active_pct, gpu: snap.gpu.utilization_pct, net: Some(3.0), per_core: snap.cpu.per_core_pct.clone(), ..Default::default() };
         let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
             // What was clicked does not matter here: each frame shows the same.
             run.app.device = device;
+            run.app.settings.window.gpu_activity_expanded = activity;
             let fd = FrameData { snap, hist: &hist, rows: &rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: separate, disks_separated: separate };
             run.lang = lang;
             run.page(size, events, |app, ui| app.performance_page(ui, &fd))
@@ -1204,7 +1206,8 @@ fn the_performance_page(run: &mut Run) {
     };
     const HIGH: [(f32, f32); 6] = [(900.0, 600.0), (900.0, 2600.0), (1000.0, 2600.0), (1200.0, 2600.0), (1366.0, 2600.0), (1920.0, 2600.0)];
     run.app.settings.window.performance_cpus_expanded = true;
-    run.app.perf.gpu_activity = true;
+    one(run, "activity folded", &full, Device::Gpu, false, &HIGH, None);
+    run.app.settings.window.gpu_activity_expanded = true;
     for device in Device::ALL {
         run.app.perf.core_view = CoreView::Graphs;
         one(run, "full", &full, device, false, &HIGH, Some(1));
@@ -1225,11 +1228,11 @@ fn the_performance_page(run: &mut Run) {
     }
     run.app.docker.last_status = EngineStatus::Unknown;
     run.app.docker.ui.snap = Default::default();
-    run.app.perf.gpu_activity = false;
+    run.app.settings.window.gpu_activity_expanded = false;
     assert_eq!(wrong, Vec::<String>::new());
     // Where the system does not tell the GPU load of a process, the page says that.
     let gpu_process = if run.app.caps.proc.gpu { "Prozess 77" } else { "Dieses System meldet keine GPU-Auslastung einzelner Prozesse" };
-    for want in ["Arbeitsspeicher", "Datentr\u{e4}ger", "Temperaturen", "8 Kerne \u{b7} 16 Threads \u{b7} Basis 3.40 GHz", "LOGISCHE PROZESSOREN \u{b7} GESAMT", "CPU-DETAILS", "Basisgeschwindigkeit", "In Verwendung", "Dedizierter Speicher", "GPU-AKTIVIT\u{c4}T", gpu_process, "Aktive Zeit", "Datentr\u{e4}ger 0 (C: D:)", "Verbindungsgeschwindigkeit", "2 Temperaturzonen", "1 / 2 aktiv", "wird neu gestartet", "AUSLASTUNG"] {
+    for want in ["Arbeitsspeicher", "Datentr\u{e4}ger", "Temperaturen", "8 Kerne \u{b7} 16 Threads \u{b7} Basis 3.40 GHz", "LOGISCHE PROZESSOREN \u{b7} GESAMT", "CPU-DETAILS", "Basisgeschwindigkeit", "In Verwendung", "Dedizierter Speicher", "GPU-AKTIVIT\u{c4}T", gpu_process, "Aktive Zeit", "Datentr\u{e4}ger 0 (C: D:)", "Verbindungsgeschwindigkeit", "2 Temperaturzonen", "1 / 2 aktiv", "wird neu gestartet", "AUSLASTUNG", "zusammengefasst", "einzeln"] {
         assert!(all.contains(want), "{want:?} was never drawn: {all:#?}");
     }
 }

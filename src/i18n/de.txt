@@ -1405,6 +1405,11 @@ container_removing #d844 = wird entfernt
 container_exited #6dbe = beendet
 container_dead #9b35 = defekt
 
+# ---- Performance: the switch in the head of the GPU and the Disk card (src/ui/performance/view_switch.rs)
+
+switch_grouped #132e = zusammengefasst
+switch_separate #a65f = einzeln
+
 # ---- Performance: GPU activity
 
 gpu_col_power #b7e2 = Watt

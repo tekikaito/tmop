@@ -85,8 +85,11 @@ curl -fsSL https://tmop.dev/install.sh | sh
 - **See which programs start with your computer, which apps are installed** and a lot more in the
   menu on the left.
 - **Open the small desktop monitor** with the *Popout* button at the bottom left.
-- **See each disk on its own:** right-click the *Disk* card on *Performance* or *Summary* and
-  choose *Show disks separately* (it only appears when TMOP finds two or more disks).
+- **See each graphics card or disk on its own:** on *Performance*, open *GPU* or *Disk* and switch
+  from *grouped* to *separate* beside the percentage (the switch only appears when TMOP finds two or
+  more). Right-clicking the *GPU* or *Disk* card on *Performance* or *Summary* offers the same.
+- **See which programs use the graphics card** (Windows): on *Performance*, open *GPU* and click *GPU activity*.
+  TMOP remembers whether you left it open.
 - **Put table columns in the order you like:** drag a column header onto another column, or
   right-click it for *Move left* and *Move right*.
 - **Take a table with you:** right-click a column header and choose *Copy table as CSV* or *Save
@@ -315,7 +318,7 @@ table shows what differs. Where a system can't provide something, TMOP hides it,
 |---|---|---|---|
 | Summary and Performance (CPU, memory, disk, network) | ✔ | ✔ (*Swap* instead of *Page file*) | ✔ (*Swap*; no committed memory) |
 | *Findings* page: problems your PC recorded | ✔ | — (says "not available on this system yet") | — (says "not available on this system yet") |
-| Disks separately or grouped (right-click the Disk card) | ✔ | ✔ | ✔ |
+| Disks separately or grouped (the switch on the Disk page, or right-click the Disk card) | ✔ | ✔ | ✔ |
 | Disk used / total storage, disk firmware revision (*Performance*) | ✔ | ✔ | — |
 | Drive temperature (*Performance → Disk*, *Thermals*) | Where the drive reports one to Windows (Windows 10 or newer; NVMe drives on Windows' own driver; other drives where their driver passes it on), without administrator rights | NVMe drives (`nvme` hwmon); SATA drives when the `drivetemp` module is loaded | — |
 | Hard faults per second (*Performance → Memory*): pages read back from disk | ✔ (disk reads for hard faults, Performance Monitor's *Page Reads/sec*; beside it *Pages read*, the pages those reads brought in, *Pages Input/sec*) | ✔ (major faults, `pgmajfault`) | ✔ as *Page-ins* (pages read in, `vm_stat`'s *Pageins*) |

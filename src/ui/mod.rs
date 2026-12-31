@@ -10,6 +10,7 @@ pub mod chrome;
 pub mod connections_page;
 pub mod csv;
 mod candidate_words;
+mod cut_icons;
 pub mod disk_candidates;
 pub mod disk_cleanup;
 mod disk_words;
@@ -1513,6 +1514,13 @@ fn high_frequency(setting: bool, software_gl: bool) -> bool {
     setting && !software_gl
 }
 
+/// Whether the page shows what only [`crate::metrics::set_gpu_detail`] measures: Performance → GPU
+/// with the GPUs `separated` (there are at least two) or the GPU activity card open. A collapsed
+/// card shows no figures, so it asks for none (rule 256).
+fn gpu_detail_shown(separated: bool, activity: bool, page: Page, device: Device) -> bool {
+    (separated || activity) && page == Page::Performance && device == Device::Gpu
+}
+
 /// Whether the main window shows the drives' temperatures (#225): Performance → Disk or
 /// Thermals, in a window that is not hidden in the notification area. The popout lists none.
 fn drive_temps_shown(popout_only: bool, hidden: bool, page: Page, device: Device) -> bool {
@@ -1763,7 +1771,7 @@ impl App {
         let gpus_separated = self.settings.window.gpus_separated && snap.gpu.adapters.len() >= 2;
         let disks_separated = self.settings.window.disks_separated && snap.disk.drives.len() >= 2;
         // Only where it is shown: elsewhere a hybrid laptop's discrete GPU stays free to power down.
-        crate::metrics::set_gpu_detail((gpus_separated || self.perf.gpu_activity) && self.page == Page::Performance && self.device == Device::Gpu);
+        crate::metrics::set_gpu_detail(gpu_detail_shown(gpus_separated, self.settings.window.gpu_activity_expanded, self.page, self.device));
         // The drives are asked for their temperature only while the Disk or Thermals view lists it:
         // not for the popout alone, nor while hidden in the notification area with the popout open.
         crate::metrics::drive_temp::set_wanted(drive_temps_shown(self.popout_only, self.tray_ui.vis.hidden, self.page, self.device));
@@ -2050,6 +2058,21 @@ mod tests {
         // #250: 10 MB/s over the awake second around an eight-hour sleep (the rates' clock stops
         // while asleep on Linux and macOS) is 10 MB, not 288 GB.
         assert_eq!(10e6 * app_span(11.0, Some(10.0), 1.0), 10e6);
+    }
+
+    /// Rule 256: the costly GPU figures are measured on the GPU view only, and there not while the
+    /// GPUs are grouped and the activity card is collapsed.
+    #[test]
+    fn gpu_details_are_measured_only_where_shown() {
+        for page in Page::NAV.into_iter().chain([Page::Findings, Page::Settings]) {
+            for device in Device::ALL {
+                let there = page == Page::Performance && device == Device::Gpu;
+                assert!(!gpu_detail_shown(false, false, page, device), "{page:?} {device:?}");
+                for (separated, activity) in [(true, false), (false, true), (true, true)] {
+                    assert_eq!(gpu_detail_shown(separated, activity, page, device), there, "{page:?} {device:?} {separated} {activity}");
+                }
+            }
+        }
     }
 
     #[test]

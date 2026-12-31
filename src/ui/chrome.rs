@@ -13,9 +13,26 @@ use std::time::{Duration, Instant};
 
 /// Window width below which the header drops the live readouts.
 const READOUTS_MIN_W: f32 = 1100.0;
+/// The widest text a header readout is meant to say.
+const WIDEST_READOUT: &str = "100%";
+
+/// The room a header readout's value gets: that of [`WIDEST_READOUT`], whatever it says now. So neither the
+/// readouts nor the search beside them move when a value gets longer or shorter (rule 257).
+fn readout_slot(p: &egui::Painter) -> f32 {
+    widgets::text_width(p, WIDEST_READOUT, theme::mono_medium(12.0))
+}
+
+/// A readout's value, cut off with "\u{2026}" where it is longer than its `slot`.
+fn readout_value(p: &egui::Painter, value: &str, slot: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(value.to_string(), theme::mono_medium(12.0), color);
+    // Half a pixel more, so that rounding does not cut the widest one.
+    job.wrap = egui::text::TextWrapping::truncate_at_width(slot + 0.5);
+    p.layout_job(job)
+}
+
 /// How wide the readouts of the header are, with the space after each.
 pub(super) fn readouts_width(p: &egui::Painter, readouts: &[(&str, String, bool)]) -> f32 {
-    readouts.iter().map(|(label, value, _)| widgets::text_width(p, value, theme::mono_medium(12.0)) + widgets::text_width(p, label, theme::mono(12.0)) + 6.0 + 14.0).sum()
+    readouts.iter().map(|(label, _, _)| readout_slot(p) + widgets::text_width(p, label, theme::mono(12.0)) + 6.0 + 14.0).sum()
 }
 
 /// The smallest width of the search field; with less room it is left out.
@@ -57,11 +74,10 @@ fn icon_button(ui: &mut egui::Ui, rect: Rect, id: &str, icon: Icon, pal: &Palett
 }
 
 /// Where a rail entry's icon goes: a square box centred above the label. Squeezed entries (a short
-/// window) get a smaller one so the label still fits below it. The front-facing icons fill their whole box
-/// (the isometric ones leave a margin of their own), so under 40 px they get a smaller box still, set a
-/// little higher, or the label's ascenders touch them (#280).
-fn rail_glyph(rect: Rect, flat: bool) -> Rect {
-    let (glyph, top) = if flat && rect.height() < 40.0 {
+/// window) get a smaller one so the label still fits below it. The icons fill their whole box, so under 40 px
+/// they get a smaller box still, set a little higher, or the label's ascenders touch them (#280).
+fn rail_glyph(rect: Rect) -> Rect {
+    let (glyph, top) = if rect.height() < 40.0 {
         (17.0, 2.5)
     } else {
         (if rect.height() >= 44.0 { 22.0 } else { 20.0 }, 3.5)
@@ -69,10 +85,15 @@ fn rail_glyph(rect: Rect, flat: bool) -> Rect {
     Rect::from_center_size(pos2(rect.center().x, rect.top() + top + glyph / 2.0), vec2(glyph, glyph))
 }
 
-/// Paints a rail entry's icon and label; returns the label's rectangle.
-fn rail_art(flat: bool, p: &egui::Painter, rect: Rect, icon: Icon, label: &str, active: bool, color: Color32) -> Rect {
-    let paint = if flat { super::flat_icons::draw } else { draw_icon };
-    paint(p, rail_glyph(rect, flat), icon, color);
+/// Paints a rail entry's icon and label; returns the label's rectangle. `lit` is the colour of the icon's lit
+/// part (the front-facing icons have none).
+#[allow(clippy::too_many_arguments)]
+fn rail_art(flat: bool, p: &egui::Painter, rect: Rect, icon: Icon, label: &str, active: bool, color: Color32, lit: Color32) -> Rect {
+    if flat {
+        super::flat_icons::draw(p, rail_glyph(rect), icon, color);
+    } else {
+        super::cut_icons::draw(p, rail_glyph(rect), icon, color, lit);
+    }
     let font = if active { theme::semibold(10.0) } else { theme::ui(10.0) };
     widgets::tracked_text(p, pos2(rect.center().x, rect.bottom() - 4.0), Align2::CENTER_BOTTOM, label, font, color, 0.04)
 }
@@ -94,7 +115,7 @@ impl App {
             let cy = full.top() + 16.0 + 20.0;
             // Left: mark, wordmark, machine.
             let mut left = full.left() + 28.0;
-            widgets::logo(&p, pos2(left + 14.0, cy), 28.0, pal.accent);
+            widgets::logo(&p, pos2(left + 14.0, cy), 28.0, pal.accent, pal.text);
             left += 28.0 + 12.0;
             left = widgets::tracked_text(&p, pos2(left, cy), Align2::LEFT_CENTER, "TMOP", theme::semibold(15.0), pal.text, 0.18).right() + 12.0;
             let machine_w = if self.machine.is_empty() { 0.0 } else { widgets::text_width(&p, &self.machine, theme::ui(12.0)) };
@@ -127,11 +148,13 @@ impl App {
             let badge = super::assistant::badge(lang, &self.settings.assistant);
             let show_readouts = full.width() >= READOUTS_MIN_W && super::assistant::readouts_can_stay(&p, badge.as_ref(), left + 8.0, right, readouts_width(&p, &readouts), 20.0, SEARCH_MIN_W);
             if show_readouts {
-                let mut x = right;
+                let (mut x, slot) = (right, readout_slot(&p));
                 for (label, value, held) in readouts.iter().rev() {
-                    let vw = widgets::text_width(&p, value, theme::mono_medium(12.0));
-                    x -= vw;
-                    let r = p.text(pos2(x, cy), Align2::LEFT_CENTER, value, theme::mono_medium(12.0), if *held { pal.text_faint } else { pal.text });
+                    x -= slot;
+                    let color = if *held { pal.text_faint } else { pal.text };
+                    let text = readout_value(&p, value, slot, color);
+                    let r = Align2::LEFT_CENTER.anchor_size(pos2(x, cy), text.size());
+                    p.galley(r.min, text, color);
                     if *held {
                         ui.interact(r, ui.scope_id().with(("readout-held", *label)), Sense::hover()).on_hover_text(tr!(lang, header_gpu_held));
                     }
@@ -277,7 +300,9 @@ impl App {
         } else {
             pal.text_rail()
         };
-        rail_art(flat, p, rect, icon, label, active, color);
+        // The lit part is bright, not in the accent, so that only the selected entry shows the accent (#411).
+        let lit = if active { pal.text_on_selection(pal.text) } else { pal.text };
+        rail_art(flat, p, rect, icon, label, active, color, lit);
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
@@ -567,11 +592,11 @@ mod tests {
         assert_eq!(process_count_text(Lang::En, None), format!("{NONE_TEXT} processes"));
     }
 
-    /// The squeezed sidebar entry (a short window: `RAIL_MIN_STEP` less the gap) with the front-facing icons
-    /// on: the lowest point of every icon is above the top of the label under it, for every page and the
+    /// The squeezed sidebar entry (a short window: `RAIL_MIN_STEP` less the gap), with either set of icons:
+    /// the lowest point of every icon is above the top of the label under it, for every page and the
     /// gear and the popout. (#280: they used to touch it.)
     #[test]
-    fn flat_icon_clears_the_label_in_a_short_window() {
+    fn icon_clears_the_label_in_a_short_window() {
         assert_eq!(RAIL_MIN_STEP - RAIL_GAP, 36.0);
         for height in [36.0, 39.9, 40.0, 43.9, 44.0, 46.0] {
         let entry = Rect::from_min_size(pos2(12., 40.), vec2(RAIL_ITEM.0, height));
@@ -579,10 +604,16 @@ mod tests {
         items.extend([(Icon::Gear, "Settings"), (Icon::Popout, "Popout")]);
         for (icon, label) in &items {
             let icon = *icon;
-            for active in [false, true] {
-                let (_, label_rect) = painted_bounds(|p| rail_art(true, p, entry, icon, label, active, Color32::WHITE));
-                let glyph = rail_glyph(entry, true);
-                let (b, _) = painted_bounds(|p| super::super::flat_icons::draw(p, glyph, icon, Color32::WHITE));
+            for (active, flat) in [(false, true), (true, true), (false, false), (true, false)] {
+                let (_, label_rect) = painted_bounds(|p| rail_art(flat, p, entry, icon, label, active, Color32::WHITE, Color32::WHITE));
+                let glyph = rail_glyph(entry);
+                let (b, _) = painted_bounds(|p| {
+                    if flat {
+                        super::super::flat_icons::draw(p, glyph, icon, Color32::WHITE);
+                    } else {
+                        super::super::cut_icons::draw(p, glyph, icon, Color32::WHITE, Color32::WHITE);
+                    }
+                });
                 let b = b.unwrap();
                 assert!(glyph.contains_rect(b.shrink(1.0)), "{label}: icon leaves its box {b:?} / {glyph:?}");
                 // Half a pixel of the tessellator's feathering is not ink.

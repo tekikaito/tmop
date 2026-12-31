@@ -483,7 +483,7 @@ impl App {
             let resp = ui.interact(r, ui.scope_id().with(("res", c.device.key(), &c.one)), Sense::click());
             if c.device == Device::Gpu {
                 kit::context_menu(&resp, |ui| {
-                    if let Some(m) = gpu_menu(ui, fd, self.perf.gpu_activity) {
+                    if let Some(m) = gpu_menu(ui, fd, self.settings.window.gpu_activity_expanded) {
                         *go = Some(Go::GpuMenu(m));
                     }
                 });
@@ -793,7 +793,7 @@ impl App {
             let resp = ui.interact(r, ui.scope_id().with(("tile", dev.key())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if *dev == Device::Gpu {
                 kit::context_menu(&resp, |ui| {
-                    if let Some(m) = gpu_menu(ui, fd, self.perf.gpu_activity) {
+                    if let Some(m) = gpu_menu(ui, fd, self.settings.window.gpu_activity_expanded) {
                         *go = Some(Go::GpuMenu(m));
                     }
                 });
@@ -2511,7 +2511,6 @@ mod tests {
         device: Device,
         gpu: Option<String>,
         disk: Option<String>,
-        gpu_activity: bool,
         core_view: super::super::performance::CoreView,
         thermal_peak: Option<(f32, String)>,
         tables: String,
@@ -2530,7 +2529,6 @@ mod tests {
             device: Device::Network,
             gpu: Some("old-gpu".into()),
             disk: Some("old-disk".into()),
-            gpu_activity: true,
             core_view: super::super::performance::CoreView::Graphs,
             thermal_peak: Some((71.0, "12:34".into())),
             tables: tables(&perf_with_table()),
@@ -2550,7 +2548,6 @@ mod tests {
             device: Device::Cpu,
             gpu: None,
             disk: None,
-            gpu_activity: false,
             core_view: Default::default(),
             thermal_peak: None,
             tables: tables(&PerfState::default()),
@@ -2578,14 +2575,13 @@ mod tests {
         let mut a = before.clone();
         let mut perf = if a.tables == tables(&PerfState::default()) { PerfState::default() } else { perf_with_table() };
         (perf.core_view, perf.gpu_selected, perf.disk_selected) = (a.core_view, a.gpu.clone(), a.disk.clone());
-        (perf.gpu_activity, perf.thermal_peak) = (a.gpu_activity, a.thermal_peak.clone());
+        perf.thermal_peak = a.thermal_peak.clone();
         let mut summary = SummaryState { explain: a.explain, dismissed_until: a.dismissed_until, ..Default::default() };
         let state = Clicked { page: &mut a.page, device: &mut a.device, perf: &mut perf, selected: &mut a.selected, sort: &mut a.sort, filter: &mut a.filter, jump: &mut a.jump, summary: &mut summary };
         let then = click(go, state, rows, now);
         a.core_view = perf.core_view;
         a.gpu = perf.gpu_selected.clone();
         a.disk = perf.disk_selected.clone();
-        a.gpu_activity = perf.gpu_activity;
         a.thermal_peak = perf.thermal_peak.clone();
         a.tables = tables(&perf);
         a.explain = summary.explain;

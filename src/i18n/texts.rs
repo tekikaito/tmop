@@ -1425,6 +1425,10 @@ texts! {
     container_exited = "exited";
     container_dead = "dead";
 
+    // ---- Performance: the switch in the head of the GPU and the Disk card (src/ui/performance/view_switch.rs) -------------
+    switch_grouped = "grouped";
+    switch_separate = "separate";
+
     // ---- Performance: GPU activity ----------------------------------------------------------------------------------------
 
     gpu_col_power = "Power";
