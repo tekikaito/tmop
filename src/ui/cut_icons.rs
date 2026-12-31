@@ -10,7 +10,7 @@ const GRID: f32 = 22.0;
 /// How much of the icon's colour a dimmed part keeps.
 const DIM: f32 = 0.5;
 
-type Pt = (f32, f32);
+pub(super) type Pt = (f32, f32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tone {
@@ -21,7 +21,7 @@ enum Tone {
 use Tone::{Dim, Lit, Main};
 
 /// One filled shape: its outline, an optional hole, and the triangles that fill it (indices into the points of both).
-struct Piece {
+pub(super) struct Piece {
     tone: Tone,
     contours: Vec<Vec<Pt>>,
     triangles: Vec<[usize; 3]>,
@@ -68,6 +68,11 @@ fn poly(tone: Tone, q: &[Pt]) -> Piece {
     }
     let triangles = triangulate(&q);
     Piece { tone, contours: vec![q], triangles }
+}
+
+/// A filled shape of one colour, for drawings that bring their own ([`super::decor`]).
+pub(super) fn outline(q: &[Pt]) -> Piece {
+    poly(Main, q)
 }
 
 /// A shape with a hole. Both outlines are clockwise with the same number of points, and point `i` of one faces point `i` of the other.
@@ -246,7 +251,7 @@ fn softening(c: &[Pt]) -> Vec<Vec2> {
 }
 
 /// Fills `piece` with `color`, with edges softened over one physical pixel (`feather` points).
-fn fill(mesh: &mut Mesh, piece: &Piece, origin: Pos2, k: f32, color: Color32, feather: f32) {
+pub(super) fn fill(mesh: &mut Mesh, piece: &Piece, origin: Pos2, k: f32, color: Color32, feather: f32) {
     let base = mesh.vertices.len() as u32;
     // Per point two vertices: the inner one in the full colour, the outer one transparent.
     for c in &piece.contours {

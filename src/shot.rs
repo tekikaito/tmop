@@ -420,7 +420,7 @@ mod tests {
     fn bad_values_are_errors() {
         assert!(Plan::parse(&args(&["--screenshot=a.png", "--frames=x"])).is_err());
         let err = Plan::parse(&args(&["--screenshot=a.png", "--theme=blue"])).unwrap_err();
-        assert_eq!(err, "--theme= is one of dark, light, high-contrast, nord, solarized-light, classic-dark, classic-light, not \"blue\"");
+        assert_eq!(err, "--theme= is one of dark, light, high-contrast, nord, solarized-light, classic-dark, classic-light, unicorn, starry-night, cherry-blossom, dragon, deep-space, neon-city, mountains, forest, ocean, not \"blue\"");
         assert!(Plan::parse(&args(&["--screenshot="])).is_err());
     }
 

@@ -1072,7 +1072,7 @@ fn os_value_options(os: &str, edition: &str, version: &str) -> Vec<(String, Stri
 }
 
 /// The order of two startup entries by a column. The location sorts by its English words, so the order is the same in every
-/// language (rule 254).
+/// language (rule 267).
 fn by_startup_column(a: &StartupApp, b: &StartupApp, col: usize) -> std::cmp::Ordering {
     match col {
         0 => cmp_str(&a.name, &b.name),
@@ -1118,7 +1118,7 @@ mod tests {
         assert_eq!(switch_action(Lang::En, Some(&entry("A", true, hklm)), false, false).1, Some("Needs administrator"));
     }
 
-    /// Rule 254. The German words have another order than the English ones, so a sort by what is shown is found here.
+    /// Rule 267. The German words have another order than the English ones, so a sort by what is shown is found here.
     #[test]
     fn startup_locations_sort_by_their_english_words() {
         let english = ["Registry: all users", "Registry: current user", "Startup folder: all users", "Startup folder: current user"];

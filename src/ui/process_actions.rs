@@ -180,6 +180,13 @@ fn refusal(lang: Lang, e: &ActionError) -> String {
         ActionError::NoPath => tr!(lang, refused_no_path).into(),
         ActionError::Denied => tr!(lang, access_denied).into(),
         ActionError::Missing(path) => tr!(lang, nothing_at, path = path.as_str()),
+        ActionError::Each(failed) => {
+            let of = |(pid, e): &(u32, ActionError)| match e {
+                ActionError::System(e) => format!("{pid}: {e}"),
+                e => format!("{pid}: {}", refusal(lang, e)),
+            };
+            tr!(lang, refused_system, error = failed.iter().map(of).collect::<Vec<_>>().join("; "))
+        }
         ActionError::System(e) => tr!(lang, refused_system, error = e.as_str()),
     }
 }
@@ -489,7 +496,7 @@ mod tests {
         // A refusal is said, and the others are still asked.
         let (job, _) = ask(Action::EndTree, before[0].clone(), &before, false);
         let sys = FakeSys { fail: vec![900_002], ..Default::default() };
-        assert_eq!(job.run(&sys, &process::caps(), &before), Err(ActionError::System("900002: Access denied".into())));
+        assert_eq!(job.run(&sys, &process::caps(), &before), Err(ActionError::Each(vec![(900_002, ActionError::Denied)])));
         assert_eq!(sys.calls().len(), 4);
     }
 
@@ -523,6 +530,11 @@ mod tests {
             assert_ne!(refusal(Lang::De, &e), e.to_string());
         }
         assert_eq!(refusal(Lang::De, &ActionError::System("code 5".into())), "Fehler: code 5");
+        // Of several processes: TMOP's own reasons are in the language, the system's stay.
+        let each = ActionError::Each(vec![(900_001, ActionError::Denied), (900_002, ActionError::EndsTmop), (900_003, ActionError::System("code 5".into()))]);
+        assert_eq!(each.to_string(), "900001: Access denied; 900002: refusing to terminate TMOP itself; 900003: code 5");
+        assert_eq!(refusal(Lang::En, &each), each.to_string());
+        assert_eq!(refusal(Lang::De, &each), format!("Fehler: 900001: {}; 900002: {}; 900003: code 5", tr!(Lang::De, access_denied), tr!(Lang::De, refused_ends_tmop)));
         assert_eq!(ActionError::from(process::ACCESS_DENIED.to_string()), ActionError::Denied);
     }
 

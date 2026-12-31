@@ -186,7 +186,7 @@ fn arguments_go_in_as_they_are() {
     assert_eq!((split(""), split("{a}")), (Some(vec![]), Some(vec![Part::Arg("a")])));
 }
 
-/// Rule 250: the mark is read from the text, so a name with asterisks (or braces) in it changes nothing.
+/// Rule 263: the mark is read from the text, so a name with asterisks (or braces) in it changes nothing.
 #[test]
 fn a_marked_part() {
     let args = |n: u64| vec![("bin", "*Papier*{n}".to_string()), ("n", n.to_string())];
@@ -255,6 +255,8 @@ fn the_language_files_have_no_mistakes() {
         "taskmgr_confirm", "taskmgr_confirm_copy", "taskmgr_confirm_admin", "taskmgr_confirm_foreign", "taskmgr_confirm_other", "taskmgr_risk_downloads", "taskmgr_risk_temporary", "taskmgr_risk_removable",
         "key_in_the_open", "assistant_never_sent", "privacy_numbers_what", "privacy_names_what", "privacy_paths_what", "address_on_this_pc", "badge_leaves", "end_all", "end_only", "svc_stop_button", "svc_restart_button", "address_in_your_network", "address_on_the_internet", "updates_source_default", "updates_source_fork", "key_would_be_open", "keep_list_hint",
         "docker_remove_dots", "docker_down_dots", "docker_prune_stopped_dots", "docker_prune_dangling_dots", "docker_prune_unused_dots", "docker_prune_dots", "docker_remove_anonymous", "docker_force", "docker_remove_container", "docker_remove_image", "docker_remove_volume", "docker_remove_network", "docker_down_stack", "docker_remove_volumes", "docker_prune_containers", "docker_prune_dangling", "docker_prune_images", "docker_prune_volumes", "docker_prune_networks", "docker_prune_cache", "docker_prune", "docker_down", "engine_remove_dots",
+        // What a button ends, and that a value is not a current one.
+        "end_process", "gpu_held", "header_gpu_held", "popout_gpu_held", "gpu_held_note",
     ];
     // What only such a text says.
     const SAYS: &[&str] = &["permanently", "for good", "cannot be undone", "is lost", "permanent delete", "can be restored", "goes to the recycle bin", "goes to the trash", "go to the {bin} and", "moved to the {bin}", "removes it from", "removes them", "safe to remove", "if it is deleted", "before moving or deleting", "this replaces"];

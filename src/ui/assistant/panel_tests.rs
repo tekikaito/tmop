@@ -422,7 +422,7 @@ fn no_text_is_over_another_one() {
     }
 }
 
-/// Rule 252: in every stage what the panel says is from the table. The words of the model, names and what is sent stay as they are.
+/// Rule 265: in every stage what the panel says is from the table. The words of the model, names and what is sent stay as they are.
 #[test]
 fn the_panels_speak_the_language_of_the_page() {
     let w = window(900.0);

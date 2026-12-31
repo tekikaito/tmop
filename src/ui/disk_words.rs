@@ -1,6 +1,6 @@
 //! The words of Disk Space for what [`crate::pro::diskdelete`] and [`crate::pro::cleanup`] say in English: why an item is not
 //! deleted or what to think of before it is. The rules and their log keep the English, only the page says it in the language
-//! (#398, rule 251). What the system itself answers stays as it is.
+//! (#398, rule 264). What the system itself answers stays as it is.
 
 use super::{theme, widgets};
 use crate::i18n::Lang;

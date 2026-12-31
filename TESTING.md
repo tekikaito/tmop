@@ -209,6 +209,11 @@ and disks, and clicks on it.
      name in the header stands in line with it. The scroll bar of a page lies in that space (same test).
 261. Below, a page ends at that distance from the status bar. A page that scrolls runs on to the bar
      and has the space at the end of its content, so that nothing is cut off above the bar (same test).
+262. A theme's drawings (#460) lie only where the page leaves room: never under a text at any of seven
+     window sizes in English and in German, not at all where they would be too small, on Summary while it reports pressure,
+     with "Decorations" off, or (outside the card) with a see-through background. A theme without
+     drawings, a copy and an exported file have none (`tests/decor_frame.rs`, `ui::decor` and
+     `palette` tests).
 
 ## No wall-clock timing, no shared state
 
@@ -875,7 +880,7 @@ Korean, Chinese characters that the Korean font has too are drawn by it until th
 
 The English texts stand in the code, in the table of `src/i18n/texts.rs`. Every other language is one text file next to it, built
 into the program: `src/i18n/de.txt`. `src/i18n/file.rs` reads such a file. The German words are in
-`docs/translating/german-glossary.md`. German so far: the sidebar, the header and the status bar, the popout, the menu of the icon in the
+`docs/translating/german-glossary.md`. German so far: the sidebar, the header and the status bar, the popout, the compact mode, the menu of the icon in the
 notification area, the menu of a table's header, all sections of the *Settings*, the notifications of the alerts, the *Summary* page, the
 *Processes* page with its details, menus and dialogs, the *Performance* page with *GPU activity*, the *Connections* page, the *Power & Freq* page, the *Flight Recorder* page, the *Findings* page, the *Installed Apps* page, the *Benchmarks* page, the *System Info*, *App history*, *Startup apps*, *Users* and *Services* pages with the questions before a service is stopped, the *Drivers* page, and the *Disk Space* page with *Clean up*, *Candidates* and the questions before something is deleted, the assistant's panels on *Findings* and *Candidates* without what is sent to the model and what it answers, and the *Docker* page without what the engine, a container or Compose says itself.
 
@@ -911,10 +916,10 @@ notification area, the menu of a table's header, all sections of the *Settings*,
   off, and no icon is drawn over a text.
 - **Rule 229, the sidebar has room for 60 points.** The short name of every page in every language fits, also in the heavier
   type of the page shown.
-- **Rule 250, a highlighted part is marked in the text.** `*…*` in the table and in the language file, and one part at most.
+- **Rule 263, a highlighted part is marked in the text.** `*…*` in the table and in the language file, and one part at most.
   `tr_pieces!` gives the pieces with the mark as a property of each, and a dialog title is made of such pieces. An argument is
   never searched for marks or braces: a file named `*a*{b}` is shown as it is.
-- **Rule 251, a title is not an identifier.** A column has a key, its English title, which the saved column order and the CSV
+- **Rule 264, a title is not an identifier.** A column has a key, its English title, which the saved column order and the CSV
   header use, and a title for the page. Settings sections, colour roles, Docker actions and the button of the duplicates row
   are enums, and what a click does is decided by the enum. What is outside `src/ui/` returns such data, and the page turns it into
   a text with a `match` that names every case (`disk_cleanup::category_title` is the example), so a forgotten case does not
@@ -924,15 +929,15 @@ notification area, the menu of a table's header, all sections of the *Settings*,
   behind a finding, its rule's id, and a reason TMOP does not know stay as they are. English, too, is the
   text of the MCP server: when it tells how to allow something, it names the switch in *Settings* by its English label, whatever
   language the window is in.
-- **Rule 252, everything a translated page says comes from the table.** In a language only the tests have, each text is put
+- **Rule 265, everything a translated page says comes from the table.** In a language only the tests have, each text is put
   between «». The test points at every text and icon of the page and right-clicks it: what has no marks in the page, a tooltip or a
-  menu is a figure or a name. The items of an open drop-down list are not looked at.
-- **Rule 253, no English text changes by accident.** `tests/english_texts.txt` has the English texts of each page as drawn on Windows,
+  menu is a figure or a name. The items of an open drop-down list are not looked at, apart from the list of palettes.
+- **Rule 266, no English text changes by accident.** `tests/english_texts.txt` has the English texts of each page as drawn on Windows,
   with the tooltips and menus. When a page shows another text, or no longer shows one, the test names the page and both
   texts. A change that is meant updates the file in the same commit: `TMOP_WRITE_ENGLISH=1 cargo test --test language_frame` writes it.
   A line that starts with `? ` is a text that not every PC or run shows, like what differs with administrator rights. The texts are a set for each page, so two labels of a page that
   change places are not found, and neither is a text that only Linux or macOS shows, or an open drop-down list.
-- **Rule 254, states and types sort the same way in every language.** States, start types, types and scopes sort by their English word, names
+- **Rule 267, states and types sort the same way in every language.** States, start types, types and scopes sort by their English word, names
   by what is shown. The filter finds such a word as shown and in English.
 
 `tests/language_frame.rs` runs the real app without a window, with made-up readings and folders of its own. The Docker page gets made-up

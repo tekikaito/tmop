@@ -164,6 +164,9 @@ pub struct Appearance {
     /// Front-facing line icons on the sidebar and the summary cards instead of the isometric ones.
     /// Optional: older files load without it (off).
     pub flat_icons: bool,
+    /// The drawings of a decorated theme ([`crate::ui::decor`]); other themes have none. Optional: older files load
+    /// without it (on).
+    pub decorations: bool,
     pub display_font: String,
     /// `#RRGGBB` accent colour that replaces the palette's own; empty keeps the palette's.
     pub accent: String,
@@ -471,6 +474,7 @@ impl Default for Appearance {
         Self {
             theme: "system".into(),
             flat_icons: false,
+            decorations: true,
             display_font: "Michroma".into(),
             accent: String::new(),
             bloom: true,
@@ -1174,12 +1178,12 @@ mod tests {
         s.assistant = Assistant::from_value(&serde_json::json!({"mode": "remote", "baseUrl": "https://api.example.com/v1", "model": "m"}));
         let Value::Object(new) = serde_json::from_str::<Value>(&s.to_json()).unwrap() else { panic!() };
         assert_eq!(new["version"], 1, "no version bump: an older build would open the file read-only");
-        const NEW: [&str; 4] = ["backgroundOpacity", "backgroundTransparency", "backgroundTransparencyFailed", "language"];
+        const NEW: [&str; 5] = ["backgroundOpacity", "backgroundTransparency", "backgroundTransparencyFailed", "decorations", "language"];
         let mut old_view = new.clone();
         assert!(old_view.remove("assistant").is_some(), "a section of its own, which an older build drops as a whole");
         let appearance = old_view.get_mut("appearance").and_then(Value::as_object_mut).unwrap();
         for k in NEW {
-            assert!(appearance.remove(k).is_some(), "{k}");
+            assert!(appearance.shift_remove(k).is_some(), "{k}");
         }
         // The appearance keys of 0.25.x (settings.rs is unchanged since v0.25.2 but for #291).
         let keys: Vec<&str> = appearance.keys().map(String::as_str).collect();
@@ -1226,6 +1230,15 @@ mod tests {
         let back = parse(&set.settings.to_json());
         assert!(back.settings.appearance.flat_icons && back.unknown_keys.is_empty(), "{:?}", back.unknown_keys);
         assert_eq!(back.settings, set.settings);
+    }
+
+    /// `appearance.decorations` is new (no migration): on in an older file, and off survives a save and load.
+    #[test]
+    fn decorations_are_on_until_switched_off() {
+        assert!(parse(r#"{"version":1,"appearance":{"theme":"dark"}}"#).settings.appearance.decorations);
+        let off = parse(r#"{"version":1,"appearance":{"decorations":false}}"#);
+        assert!(!off.settings.appearance.decorations && off.unknown_keys.is_empty(), "{:?}", off.unknown_keys);
+        assert_eq!(parse(&off.settings.to_json()).settings, off.settings);
     }
 
     /// `window.processTreeView` is new (no migration): older files load with the tree view off and

@@ -178,6 +178,7 @@ impl App {
         }
         let n_rows = ((area.height() - 540.0) / CONSUMER_ROW_H).floor().clamp(4.0, 6.0) as usize;
         let mut go = None;
+        let mut end = area.bottom();
         let wide = kit::to_status_bar(area).with_max_x(area.right() + super::SCROLL_PAD);
         ui.scope_builder(egui::UiBuilder::new().max_rect(wide), |ui| {
             egui::ScrollArea::vertical().id_salt("summary-scroll").auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
@@ -196,8 +197,15 @@ impl App {
                 }
                 y += self.consumers_row(ui, fd, top.x, y, w, &groups, n_rows, &mut go);
                 kit::page_content(ui, top, vec2(w, y - top.y));
+                end = y;
             });
         });
+        // What the cards leave free above the status bar.
+        if let Some(decor) = self.background_decor().filter(|_| !v.pressure) {
+            let status = ui.ctx().content_rect().bottom() - super::STATUS_H;
+            let free = Rect::from_min_max(pos2(area.left() - super::PAGE_PAD, end + 4.0), pos2(area.right() + super::PAGE_PAD, status));
+            super::decor::draw(&ui.painter().with_clip_rect(free), decor, super::decor::Spot::Strip, free);
+        }
         self.go(go, fd, now);
     }
 
@@ -268,7 +276,10 @@ impl App {
             None => (h.headline.as_str(), ""),
         };
         let h1 = rich(&p, &[(pre, theme::light(44.0), pal.text), (h.emphasis.as_str(), theme::ui(44.0), key_color), (post, theme::light(44.0), pal.text)], text_w, 46.0);
-        let para = rich(&p, &[(h.detail.as_str(), theme::ui(15.0), pal.text_dim)], text_w.min(580.0), 22.5);
+        // A drawing stands between the text and the button, not while something is wrong.
+        let decor = self.decor().filter(|_| wide && !v.pressure);
+        let para_w = text_w.min(if decor.is_some() { 530.0 } else { 580.0 });
+        let para = rich(&p, &[(h.detail.as_str(), theme::ui(15.0), pal.text_dim)], para_w, 22.5);
         // Room for two lines either way, so the card does not change height when the detail wraps.
         let para_h = para.size().y.max(2.0 * 22.5);
         let cpu_c = ring_color(&st, pal.accent, v.levels[0]);
@@ -304,6 +315,16 @@ impl App {
             widgets::tinted_card(&p, rect, &pal, st.danger);
         } else {
             widgets::card(&p, rect, &pal);
+        }
+
+        if let Some(decor) = decor {
+            let text_right = rect.left() + pad_x + ring + 36.0 + para_w.max(h1.size().x).max(legend_w.min(text_w));
+            let button_left = rect.right() - pad_x - bw;
+            // Clear of the link at the top right.
+            let hero = Rect::from_min_max(pos2(text_right + 8.0, rect.top() + 34.0), pos2(button_left - 10.0, rect.bottom() - 1.0));
+            super::decor::draw(&p, decor, super::decor::Spot::Hero, hero);
+            let below = rect.top() + pad_y + main_h / 2.0 + BUTTON_H / 2.0 + 8.0;
+            super::decor::draw(&p, decor, super::decor::Spot::Corner, Rect::from_min_max(pos2(button_left, below), rect.max - vec2(1.0, 1.0)));
         }
 
         // The four rings with the verdict's glyph in the middle.
@@ -394,6 +415,9 @@ impl App {
         // Under the CPU: the CPU's and the board's readings, not a GPU's.
         let temp = s.thermal.board_max_c().map(|c| self.temp(c));
         // The current clock, else the base clock marked as such (#243, rule 38).
+        // The shorter word for the base clock, where the age of an old value leaves no room for the longer one.
+        let base = s.cpu.base_mhz.filter(|b| *b > 0 && s.cpu.clock().value().is_none());
+        let shorter = base.map(|b| cpu_footer(Some(tr!(lang, cpu_base_clock, clock = crate::metrics::reading::ghz(b))), temp.clone()));
         let cpu_footer = cpu_footer(super::speed_text(lang, s.cpu.clock(), s.cpu.base_mhz), temp);
         let gpu_footer = gpu_footer(lang, &s.gpu);
         // No reading: a dash and no unit (#243, rule 39).
@@ -563,7 +587,12 @@ impl App {
             } else {
                 widgets::sparkline_timed(&p, spark, &c.lines, 0.12, false, fd.hist.sample_clock());
             }
-            widgets::text_fit(&p, pos2(r.left() + 20.0, spark.bottom() + 10.0), Align2::LEFT_TOP, &fd.age.before(lang, &c.footer), theme::mono(12.0), pal.text_faint, r.width() - 40.0);
+            let mut footer = fd.age.before(lang, &c.footer);
+            let fits = |t: &str| widgets::text_width(&p, t, theme::mono(12.0)) <= r.width() - 40.0;
+            if let Some(short) = shorter.as_ref().filter(|_| c.device == Device::Cpu && !fits(&footer)).map(|t| fd.age.before(lang, t)).filter(|t| fits(t)) {
+                footer = short;
+            }
+            widgets::text_fit(&p, pos2(r.left() + 20.0, spark.bottom() + 10.0), Align2::LEFT_TOP, &footer, theme::mono(12.0), pal.text_faint, r.width() - 40.0);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 *go = Some(match &c.one {
                     Some(id) if c.device == Device::Disk => Go::Disk(id.clone()),
@@ -2584,7 +2613,7 @@ mod tests {
     /// the chevron like any symbol. The quiet ones never take the fill of the one to press under pressure.
     #[test]
     fn page_buttons_read_in_every_theme() {
-        for (name, pal) in [("dark", theme::DARK), ("light", theme::LIGHT), ("classic dark", theme::CLASSIC_DARK), ("classic light", theme::CLASSIC_LIGHT), ("high contrast", theme::HIGH_CONTRAST), ("nord", theme::NORD), ("solarized light", theme::SOLARIZED_LIGHT)] {
+        for (name, pal) in crate::palette::built_in().into_iter().map(|p| (p.name, p.palette)) {
             for strength in 0..3 {
                 for primary in [false, true] {
                     let c = page_button_colors(&pal, primary, strength);

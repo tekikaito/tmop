@@ -13,6 +13,7 @@ pub mod connections_page;
 pub mod csv;
 mod candidate_words;
 mod cut_icons;
+pub mod decor;
 pub mod disk_candidates;
 pub mod disk_cleanup;
 mod disk_words;
@@ -1065,7 +1066,26 @@ impl App {
 
     /// Metric colours from `graphs.metricColors` (the built-in ones without colour keying).
     pub fn metric_colors(&self) -> MetricColors {
-        MetricColors::from_settings(&self.settings.graphs)
+        self.themed_metric_colors(MetricColors::from_settings(&self.settings.graphs))
+    }
+
+    /// `chosen` with the colours of a decorated theme for the metrics that have none.
+    fn themed_metric_colors(&self, chosen: MetricColors) -> MetricColors {
+        let pal = self.palette();
+        match pal.decor.filter(|_| self.settings.graphs.color_keyed) {
+            Some(d) => d.metric_colors(&pal, chosen),
+            None => chosen,
+        }
+    }
+
+    /// The drawings to show on the pages' cards: those of the theme, unless they are switched off.
+    fn decor(&self) -> Option<decor::Decor> {
+        self.palette().decor.filter(|_| self.settings.appearance.decorations)
+    }
+
+    /// The drawings to show on the window's background: none while that is see-through.
+    fn background_decor(&self) -> Option<decor::Decor> {
+        self.decor().filter(|_| self.background_opacity() >= 100)
     }
 
     /// `Page::NAV` without the pages that are hidden right now: unsupported ones, and Docker

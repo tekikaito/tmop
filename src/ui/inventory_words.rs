@@ -1,6 +1,6 @@
 //! The words of the pages System Info, App history, Startup apps, Users, Services and Drivers for what the readers in
 //! [`crate::pro::inventory`] and [`crate::pro::drivers`] say in English: they and the files keep the English word, only the
-//! page says it in the language (#398, rule 251).
+//! page says it in the language (#398, rule 264).
 
 use super::table::Cell;
 use super::{theme, widgets};

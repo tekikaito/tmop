@@ -3822,7 +3822,7 @@ mod tests {
     /// built-in palette.
     #[test]
     fn mark_tints_follow_the_palette() {
-        for pal in [theme::DARK, theme::LIGHT, theme::CLASSIC_DARK, theme::CLASSIC_LIGHT, theme::HIGH_CONTRAST, theme::NORD, theme::SOLARIZED_LIGHT] {
+        for pal in crate::palette::built_in().into_iter().map(|p| p.palette) {
             let st = theme::status(&pal);
             let (new, gone) = (mark_tint(Mark::New(1.0), &st), mark_tint(Mark::Exited(1.0), &st));
             assert!(new.a() > 0 && gone.a() > 0);

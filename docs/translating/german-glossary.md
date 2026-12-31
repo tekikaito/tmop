@@ -86,7 +86,9 @@ Rules for the texts:
 | built-in (theme, colour) | mitgeliefert |  |
 | Theme | Design |  |
 | System / Dark / Light | System / Dark / Light | the modes stay English: „Zum Dark Mode wechseln“, never „Dunkelmodus“; a palette is described in German: „Dunkle Farbpalette“ |
-| Palette | Farbpalette |  |
+| Palette | Farbpalette | their names stay English: „Classic Dark“, „Starry Night“ |
+| Plain / With drawings / Your palettes (list of palettes) | Schlicht / Mit Zeichnungen / Eigene Farbpaletten |  |
+| Decorations | Dekoration | the small drawings of a theme |
 | Keep a history of readings | Messwerte im Verlauf speichern |  |
 | Low-power mode | Energiesparmodus |  |
 | Popout skin | Popout-Skin |  |
@@ -264,7 +266,7 @@ Rules for the texts:
 | not available on this system yet | auf diesem System noch nicht verfügbar |  |
 | has no reading | hat keinen Messwert |  |
 | Everything looks good. | Alles in Ordnung. |  |
-| Elevated / Critical | Erhöht / Kritisch |  |
+| Elevated / Critical | Erhöht / Kritisch | the PC's health in the popout is „auffällig“: „Zustand auffällig“ |
 | Info / Warning / Error / Critical | Info / Warnung / Fehler / Kritisch |  |
 | Safe to remove | Unbedenklich entfernbar |  |
 | Check first | Erst prüfen |  |

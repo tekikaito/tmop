@@ -818,7 +818,7 @@ mod tests {
         let (en, de) = (tip(Lang::En, &rows), tip(Lang::De, &rows));
         assert_eq!((en.0, en.1), (de.0, de.1));
         assert_eq!(en.2, "End note.made (900001) alone or with all it started, 2 processes. Asks first. 1 other process of this app was started on its own and goes on");
-        assert_eq!(de.2, "note.made (900001) allein beenden oder mit allem, was davon gestartet wurde: 2 Prozesse. Fragt vorher nach. {n} weiterer Prozess dieser App wurde eigenst\u{e4}ndig gestartet und l\u{e4}uft weiter".replace("{n}", "1"));
+        assert_eq!(de.2, "note.made (900001) allein beenden oder mit allem, was davon gestartet wurde (insgesamt 2 Prozesse). Fragt vorher nach. {n} weiterer Prozess dieser App wurde eigenst\u{e4}ndig gestartet und l\u{e4}uft weiter".replace("{n}", "1"));
         let (en, de) = (tip(Lang::En, &mixed), tip(Lang::De, &mixed));
         assert_eq!((en.0, en.1, de.0, de.1), (Action::EndTask, 900_001, Action::EndTask, 900_001));
         assert_eq!(en.2, "End note.made (900001). Asks first. What it started stays: 1 process of that belongs to the operating system");

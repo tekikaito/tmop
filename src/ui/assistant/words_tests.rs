@@ -360,7 +360,7 @@ fn the_errors_have_the_words_of_the_code() {
     assert!(key_on_the_way(Lang::En, KeyRule::Warn, Some(Ok(true))).unwrap().1.starts_with(crate::assistant::connect::KEY_IN_THE_OPEN));
 }
 
-/// Rule 252 for what the frames of the page do not show: every line here is from the table.
+/// Rule 265 for what the frames of the page do not show: every line here is from the table.
 #[test]
 fn every_line_is_from_the_table() {
     let l = Lang::Marked;

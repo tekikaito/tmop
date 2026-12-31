@@ -215,6 +215,11 @@ texts! {
     palette_read_only = "Built-in palettes are read-only; duplicate one to edit it.";
     palette_duplicate = "Duplicate";
     palette_duplicate_hint(name) = "Make an editable copy of {name}";
+    palettes_plain = "Plain";
+    palettes_drawings = "With drawings";
+    palettes_own = "Your palettes";
+    decorations = "Decorations";
+    decorations_hint = "Small drawings of this theme in the free space of Summary and Performance.";
     palette_this = "This palette";
     palette_rename = "Rename";
     palette_new_name = "New name";
@@ -350,7 +355,7 @@ texts! {
     hero_show_disk = "Show disk users";
     base_clock(clock) = "Base {clock}";
     gpu_asleep = "Asleep";
-    gpu_held = "Held";
+    @warning gpu_held = "Held";
     gpu_unified(size) = "Unified {size}";
     memory_in_use(size) = "{size} in use";
     memory_total(size) = "{size} total";
@@ -498,7 +503,7 @@ texts! {
 
     // ---- Header -----------------------------------------------------------------------------------------------------------
 
-    header_gpu_held = "The GPU is idle and read only now and then: this is its last reading.";
+    @warning header_gpu_held = "The GPU is idle and read only now and then: this is its last reading.";
     header_disk = "DISK";
     header_search = "Search processes by name, PID, user, description";
     header_on_top_on = "Always on top: on";
@@ -559,7 +564,7 @@ texts! {
     // ---- Popout -----------------------------------------------------------------------------------------------------------
 
     popout_held = "held";
-    popout_gpu_held(number) = "GPU {number} held";
+    @warning popout_gpu_held(number) = "GPU {number} held";
     popout_gpu_unified(size) = "{size} GB unified";
     popout_disk_rates(read, write) = "R {read}  W {write}";
     popout_top(rows) = "TOP {rows} PROCESSES";
@@ -1232,7 +1237,7 @@ texts! {
     recording_gone(path) = "This recording is no longer at {path}";
     @warning end_task_question(name) = "End *{name}*?";
     @warning end_task_warning(name, pid) = "{name} (PID {pid}) is closed at once. Unsaved data in it is lost.";
-    end_process(name) = "End {name}";
+    @warning end_process(name) = "End {name}";
     retry_as(who) = "Retry as {who}";
     needs_rights(name, who) = "*{name}* needs {who} rights";
     retry_as_hint(reason, button) = "{reason}. {button} asks for a password (pkexec) and runs only this one action.";
@@ -1445,7 +1450,7 @@ texts! {
     power_profile = "Power profile";
     energy_mode = "Energy mode";
     gpu_temps_held_note = "Idle, so its temperature is read only now and then: the temperature is its last reading.";
-    gpu_held_note = "Idle, so it is read only now and then and can power down: its figures are its last reading.";
+    @warning gpu_held_note = "Idle, so it is read only now and then and can power down: its figures are its last reading.";
     gpu_asleep_note = "Asleep: TMOP does not wake it to read it, so it has no reading now.";
     gpu_partial_note = "Intel GPU usage counts the programs TMOP may read. Programs of other users are not included.";
     container_unknown = "unknown";

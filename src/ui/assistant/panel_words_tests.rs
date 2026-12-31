@@ -293,7 +293,7 @@ fn the_buttons_of_the_pages() {
     assert!(range(Lang::En, Span::Week, 0, 3600).contains("7 days") && range(Lang::En, Span::Week, 0, 3600).contains(&clock(Lang::En, 0, 3600)));
 }
 
-/// What TMOP says to programs of a read without a finding, and of a group, has its own text on the page (rule 252).
+/// What TMOP says to programs of a read without a finding, and of a group, has its own text on the page (rule 265).
 #[test]
 fn sentences_for_programs_are_known() {
     let marked = |t: &str| t.starts_with('\u{ab}') && t.ends_with('\u{bb}');

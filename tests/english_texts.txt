@@ -1,4 +1,4 @@
-// The English texts TMOP shows on Windows, page by page, as tests/language_frame.rs draws them (TESTING.md, rule 253).
+// The English texts TMOP shows on Windows, page by page, as tests/language_frame.rs draws them (TESTING.md, rule 266).
 // TMOP_WRITE_ENGLISH=1 cargo test --test language_frame writes this file. # is a figure; "? " is before what not every PC or run shows.
 
 == app history
@@ -3001,11 +3001,16 @@ tekikaito/tmop
 #B#CFF
 #C#A#FF
 #C#AA#
+#E#A#C
 #E#ECF#
+#EAF#E#
 #EEAD#
+#F#B#A
 #F#B#B
 #F#D#F
 #FB#FF
+#FC#D#
+#FD#A
 #FFB#C#
 #× history
 A faded popout stays out of the way of the desktop behind it, and comes back to full strength while the pointer is over it.
@@ -3032,7 +3037,10 @@ CPU temperature through PawnIO
 CPU usage above
 Check for updates when TMOP starts
 Check now
+Cherry Blossom
 Classic
+Classic Dark
+Classic Light
 Clock
 Closing or minimizing the window hides it in the notification area, next to the clock, instead of ending TMOP. Click the icon to show the window again; right-click it for Exit.
 Color keyed graphs
@@ -3044,17 +3052,21 @@ Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe open TMOP for every user on thi
 DESKTOP · user
 Dark
 Days to keep
+Decorations
+Deep Space
 Default start page
 Delete
 Delete history
 Disk
 Display font
 Docker
+Dragon
 Drivers
 Duplicate
 Edit
 English
 Export
+Forest
 Free and open source · GPL-# · fonts: Inter, JetBrains Mono, Michroma (SIL OFL)
 From the next scan on, saves what Disk Space, Candidates found, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. TMOP sends it nowhere; an assistant you connect that way can read the list. Off: nothing is saved, and a saved list is deleted.
 Front-facing sidebar and summary icons
@@ -3066,6 +3078,7 @@ Graphs
 HISTORY
 Headings, names and large values: page titles, device and process names, and the Classic popout's title. Other text stays Inter.
 Hide the Docker page
+High Contrast
 High frequency visuals
 Highlight duration
 Highlight new and exited processes
@@ -3083,15 +3096,20 @@ Language
 Lets the desktop show through the window's background: turn this on, then lower Background opacity below # %. Experimental on Windows: it may not work with every graphics driver. If the window becomes unusable, run tmop --opaque: a running TMOP turns opaque at once.
 Light
 Low-power mode
+Make an editable copy of Forest
 Make an editable copy of Nord copy
 Memory
 Memory usage above
 Minimize
+Mountains
 NOTIFICATION AREA
+Neon City
 Network
+Nord
 Nord copy
 Notification area
 OTHER OPTIONS
+Ocean
 Off
 Off by default. When TMOP starts, and while it keeps running (also in the notification area), at most once a day it asks GitHub for the newest release and shows what's new. Nothing else is sent.
 On disk: # B
@@ -3105,6 +3123,7 @@ PawnIO modules: LGPL-#-or-later, licence and source in assets/pawnio at github.c
 Per core CPU statistics
 Perform.
 Pixels per update
+Plain
 Popout
 Popout opacity
 Popout skin
@@ -3117,6 +3136,7 @@ Reload skins and palettes
 Rename
 Reset
 SKINS AND FILES
+Save Forest as a .tmoptheme file
 Save Nord copy as a .tmoptheme file
 Search processes by name, PID, user, description
 Services
@@ -3125,8 +3145,11 @@ Show TMOP in reports
 Show full account name
 Show up time in the status bar
 Skins and files
+Small drawings of this theme in the free space of Summary and Performance.
 Smooth graph curves
 Smooth graph motion and meters between data updates. Turn off to redraw only when new data arrives, minimizing CPU use.
+Solarized Light
+Starry Night
 Startup
 Stop Disk Space scans without asking
 Summary
@@ -3140,6 +3163,7 @@ Temperature above
 Theme
 Thermals
 This palette
+Unicorn
 Use
 Use dashed lines on summary graphs
 Users
@@ -3149,6 +3173,8 @@ WINDOW MANAGEMENT
 What is not translated yet is shown in English. The command line, exported files and log lines are always English.
 Window management
 With Compress older history on, each data update advances the Performance and Docker graphs by this many pixels; traces glide smoothly between updates.
+With drawings
+Your palettes
 saved automatically
 saved automatically · PATH · Ctrl+,
 tekikaito/tmop

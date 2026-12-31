@@ -1,6 +1,6 @@
 //! The pages in German (#398), drawn by the real app without a window: the sidebar, Settings, Appearance and the Summary say
 //! German and nothing English, and no text runs into another one, into an icon or out of its card (rules 228 and 229). A made-up
-//! language that puts marks around each text finds what the pages say without the table, in menus and tooltips too (rule 252).
+//! language that puts marks around each text finds what the pages say without the table, in menus and tooltips too (rule 265).
 //! The readings and the programs are made up.
 //!
 //! One test in a file of its own: it points this process at a scratch folder, a Docker host nobody listens on and a pipe name
@@ -656,7 +656,7 @@ fn the_summary(run: &mut Run) {
     }
 }
 
-/// Rule 252 on the Summary: the tooltips and the menus of a right click, in the states that differ in what they offer.
+/// Rule 265 on the Summary: the tooltips and the menus of a right click, in the states that differ in what they offer.
 fn the_summary_everywhere(run: &mut Run) {
     run.page = "summary".into();
     let size = (1366.0, 2000.0);
@@ -676,14 +676,16 @@ fn the_appearance_section(run: &mut Run) {
     run.app.page = Page::Settings;
     let mut custom = None;
     let mut wrong = Vec::new();
-    for editor in [false, true] {
+    // A plain theme, one with drawings, which has a switch for them, and the user's own with the editor.
+    for (theme, editor) in [("dark", false), ("forest", false), ("nord", true)] {
+        run.app.settings.appearance.theme = theme.into();
         if editor {
-            let id = run.app.palettes.duplicate("nord").expect("a copy in the scratch folder");
+            let id = run.app.palettes.duplicate(theme).expect("a copy in the scratch folder");
             run.app.settings.appearance.theme = id.clone();
             custom = Some(id);
         }
         for size in SETTINGS_SIZES {
-            let what = format!("{size:?}, custom palette: {editor}");
+            let what = format!("{size:?}, {theme}, custom palette: {editor}");
             let mut section = |run: &mut Run, language: &str, heading: &str, next: &str| -> Vec<Drawn> {
                 run.app.settings.appearance.language = language.into();
                 let drawn = run.settled(size);
@@ -700,8 +702,9 @@ fn the_appearance_section(run: &mut Run) {
             wrong.extend(left_english(&de, &en).into_iter().filter(|t| !a_name(run, t)).map(|t| format!("{what}: still English: {t:?}")));
             assert!(has(&de, "Sprache") && has(&de, "Deutsch") && has(&de, "Farbpalette"));
             assert_eq!(has(&de, "Umbenennen"), editor);
+            assert_eq!(has(&de, "Dekoration"), theme == "forest");
         }
-        // Rule 252, with the tooltips and menus.
+        // Rule 265, with the tooltips and menus.
         let size = SETTINGS_SIZES[4];
         run.app.settings.appearance.language = "system".into();
         run.app.system_lang = Lang::Marked;
@@ -711,9 +714,28 @@ fn the_appearance_section(run: &mut Run) {
         let outside: BTreeSet<String> = drawn.iter().filter(|d| !section.contains(d.ink.center())).map(|d| d.text.clone()).collect();
         let (all, spoke) = run.everywhere(|run, events| run.window(size, events), section);
         assert!(spoke >= SPOKEN.1, "only {spoke} places had a tooltip or a menu");
-        wrong.extend(unmarked(&all).into_iter().filter(|t| !outside.contains(t) && !a_name(run, t)).map(|t| format!("custom palette: {editor}: not from the table: {t:?}")));
+        wrong.extend(unmarked(&all).into_iter().filter(|t| !outside.contains(t) && !a_name(run, t)).map(|t| format!("{theme}, custom palette: {editor}: not from the table: {t:?}")));
         run.app.system_lang = Lang::En;
     }
+    // The open list of palettes, with the one of the user.
+    for (language, lang) in [("en", Lang::En), ("de", Lang::De), ("system", Lang::Marked)] {
+        run.app.settings.appearance.language = language.into();
+        run.app.system_lang = lang;
+        let size = SETTINGS_SIZES[4];
+        let closed = run.settled(size);
+        let picker = find(&closed, "Nord copy").ink.center();
+        run.click(size, picker);
+        let list: Vec<Drawn> = run.settled(size).into_iter().filter(|d| !closed.iter().any(|c| c.text == d.text && c.ink == d.ink)).collect();
+        wrong.extend(collisions(&list, size).into_iter().map(|t| format!("{language}, open list: {t}")));
+        assert!(run.app.palettes.palettes.iter().all(|p| has(&list, &p.name)), "{language}: {:?}", list.iter().map(|d| &d.text).collect::<Vec<_>>());
+        match lang {
+            Lang::Marked => wrong.extend(unmarked(&list).into_iter().filter(|t| !a_name(run, t)).map(|t| format!("open list: not from the table: {t:?}"))),
+            _ => assert!((if lang == Lang::De { ["Schlicht", "Mit Zeichnungen", "Eigene Farbpaletten"] } else { ["Plain", "With drawings", "Your palettes"] }).iter().all(|t| has(&list, t)), "{language}"),
+        }
+        run.click(size, picker);
+        assert_eq!(run.settled(size).len(), closed.len(), "{language}: the list is still open");
+    }
+    run.app.system_lang = Lang::En;
     // The step before a palette is deleted, the way back and the deletion itself.
     let id = custom.unwrap();
     run.app.settings.appearance.language = "de".into();
@@ -800,7 +822,7 @@ fn the_other_sections(run: &mut Run) {
                 assert!(has(&de, want), "{want}");
             }
         }
-        // Rule 252, with the tooltips and menus.
+        // Rule 265, with the tooltips and menus.
         let size = (SETTINGS_SIZES[4].0, 7600.0);
         run.app.settings.appearance.language = "system".into();
         run.app.system_lang = Lang::Marked;
@@ -1111,7 +1133,10 @@ impl Look<'_> {
 fn shortened(de: &[Drawn], en: &[Drawn]) -> BTreeSet<String> {
     let short = |d: &&Drawn| d.short && d.clip.intersects(d.ink);
     let there = |a: &Drawn, b: &Drawn| (a.ink.center().y - b.ink.center().y).abs() < 3.0 && ((a.ink.left() - b.ink.left()).abs() < 3.0 || (a.ink.right() - b.ink.right()).abs() < 3.0);
-    de.iter().filter(short).filter(|d| !en.iter().any(|e| short(&e) && there(d, e))).map(|d| d.text.clone()).collect()
+    // Lower or higher, as the texts above take more or fewer lines, but in the same column and with the same figures.
+    let figures = |d: &Drawn| d.text.chars().filter(char::is_ascii_digit).collect::<String>();
+    let moved = |a: &Drawn, b: &Drawn| (a.ink.left() - b.ink.left()).abs() < 3.0 && (a.ink.center().y - b.ink.center().y).abs() < 100.0 && !figures(a).is_empty() && figures(a) == figures(b);
+    de.iter().filter(short).filter(|d| !en.iter().any(|e| short(&e) && (there(d, e) || moved(d, e)))).map(|d| d.text.clone()).collect()
 }
 
 /// A snapshot with every reading the Performance page shows.
@@ -1400,6 +1425,8 @@ fn old_values(run: &mut Run) {
             let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| run.summary_frame(lang, size, case, events);
             Look { what: &what, own: &own, table: false, wrong: &mut wrong, all: &mut all }.at_rest(run, &PAGE_SIZES, &mut frame);
         }
+        // Not the power plan of this computer.
+        load(&mut run.app.pro.power, &Ok(Default::default()));
         for device in Device::ALL {
             run.app.device = device;
             let what = format!("old values, {age:?}, {device:?}");
@@ -1419,8 +1446,6 @@ fn old_values(run: &mut Run) {
         }
     }
     run.age = Age::Now;
-    // The age is in front, so it stays when the line behind it gives way.
-    wrong.retain(|w| !["vor 12 s \u{b7} ", "vor 3 min \u{b7} "].iter().any(|mark| w.contains(&format!("shortened: \"{mark}"))));
     finished(wrong, all, &["Seit 30 s keine neuen Messwerte.", "Seit 3 Min. keine neuen Messwerte.", "vor 12 s", "vor 3 min"]);
 }
 
@@ -1672,7 +1697,7 @@ fn files_stay_english(run: &mut Run, home: &Path) {
     assert_eq!(files[0], files[1], "the settings, a recording and the log of deletions");
 }
 
-/// What the English pages say is what the file in the repository says (rule 253), so no English text changes by accident, as when
+/// What the English pages say is what the file in the repository says (rule 266), so no English text changes by accident, as when
 /// a label takes the text of another one. The texts are those drawn above: each page at rest and with the pointer everywhere, the
 /// second in the language with marks, whose words are English. Figures are `#`. Only on Windows, as the pages differ by system.
 fn english_is_unchanged(run: &Run) {
@@ -1701,7 +1726,7 @@ fn english_is_unchanged(run: &Run) {
         }
     }
     if std::env::var_os("TMOP_WRITE_ENGLISH").is_some() {
-        let mut out = String::from("// The English texts TMOP shows on Windows, page by page, as tests/language_frame.rs draws them (TESTING.md, rule 253).\n// TMOP_WRITE_ENGLISH=1 cargo test --test language_frame writes this file. # is a figure; \"? \" is before what not every PC or run shows.\n");
+        let mut out = String::from("// The English texts TMOP shows on Windows, page by page, as tests/language_frame.rs draws them (TESTING.md, rule 266).\n// TMOP_WRITE_ENGLISH=1 cargo test --test language_frame writes this file. # is a figure; \"? \" is before what not every PC or run shows.\n");
         for (page, texts) in &now {
             let maybe = then.get(page).unwrap_or(&none.1).iter().filter(|t| t.starts_with("? ")).copied();
             let known: BTreeSet<&str> = maybe.clone().map(|t| &t[2..]).collect();
@@ -1857,7 +1882,7 @@ fn the_benchmarks_page(run: &mut Run) {
         look.at_rest(run, &PAGE_SIZES, &mut frame);
         look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
     }
-    // Rule 254: the tests sort by their English names, so the rows have one order.
+    // Rule 267: the tests sort by their English names, so the rows have one order.
     run.app.bench.show(None);
     for desc in [false, true] {
         run.app.bench_ui.table = tmop::ui::table::TableState::sorted_by(1, desc);
@@ -2205,7 +2230,7 @@ fn docker_objects() -> tmop::ui::docker::Snap {
     }
 }
 
-/// The Docker page (rule 252) with the objects of an engine nobody runs: every table with and without a selection, the questions
+/// The Docker page (rule 265) with the objects of an engine nobody runs: every table with and without a selection, the questions
 /// before something is removed, the dialogs, TMOP's engine and Local Docker. The page has no connection here, and what would
 /// start docker or wsl.exe is handed in.
 fn the_docker_page(run: &mut Run) {

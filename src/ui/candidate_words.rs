@@ -1,6 +1,6 @@
 //! The words of the Candidates view for what [`crate::pro::candidates`] says in English: the groups, the levels, why an item is
 //! offered and what was left out. The rules, the saved list and what the assistant is sent keep the English, only the page says
-//! it in the language (#398, rule 251). A sentence that is not known stays whole, in English: no half of a reason goes missing.
+//! it in the language (#398, rule 264). A sentence that is not known stays whole, in English: no half of a reason goes missing.
 
 use super::disk_words;
 use crate::i18n::Lang;

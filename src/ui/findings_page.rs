@@ -580,7 +580,7 @@ mod tests {
     /// 2026-12-24 18:02:00 UTC.
     const T: i64 = 1_798_135_320;
 
-    /// The page's English is what programs read about the same report (rule 251).
+    /// The page's English is what programs read about the same report (rule 264).
     #[test]
     fn the_english_of_the_report() {
         let mut reports = Vec::new();

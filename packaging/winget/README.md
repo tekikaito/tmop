@@ -1,14 +1,11 @@
 # winget manifests for TMOP
 
-Manifests for `tekikaito.TMOP`, **submitted** as
-[microsoft/winget-pkgs#485728](https://github.com/microsoft/winget-pkgs/pull/485728) (a pull request
-from the tekikaito account; the current status is on that page).
+Manifests for `tekikaito.TMOP` in [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs/tree/master/manifests/t/tekikaito/TMOP).
 
-**Status.** The pull request was opened for an older version (the `PackageVersion` in the
-manifests in this folder). winget-pkgs' validation passed, and it is waiting for a moderator
-(as of 2026-12-24). TMOP is therefore **not yet installable with winget**; the README does not
-offer it. Until the package is accepted, the manifests here still describe that older version, not
-the newest release.
+**Status.** The package was accepted on 2026-12-31 with version 0.14.1
+([#485728](https://github.com/microsoft/winget-pkgs/pull/485728)). The update to 0.30.0, the
+manifests in this folder, is submitted as
+[#523745](https://github.com/microsoft/winget-pkgs/pull/523745).
 
 | File | Manifest type |
 | --- | --- |

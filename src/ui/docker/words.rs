@@ -1,6 +1,6 @@
 //! The words of the Docker page for what the Docker backend and TMOP's own engine say in English: their notices, errors and
 //! steps, and why an engine cannot be reached. The backend, its logs and the CLI keep the English, only the page says it in the
-//! language (#398, rule 251). What the engine, WSL or the system itself answers stays as it is.
+//! language (#398, rule 264). What the engine, WSL or the system itself answers stays as it is.
 
 use crate::docker::backend::{Alert, AlertKind};
 use crate::docker::local::Kind;

@@ -863,11 +863,11 @@ pub mod actions {
         if left.is_empty() {
             return Err(ActionError::Exited { all: listed.len() > 1 });
         }
-        let failed: Vec<String> = left.iter().filter_map(|r| end(sys, r.pid, r.create_time).err().map(|e| format!("{}: {e}", r.pid))).collect();
+        let failed: Vec<(u32, ActionError)> = left.iter().filter_map(|r| end(sys, r.pid, r.create_time).err().map(|e| (r.pid, e))).collect();
         if failed.is_empty() {
             Ok(Done::All(left.len()))
         } else {
-            Err(ActionError::System(failed.join("; ")))
+            Err(ActionError::Each(failed))
         }
     }
 
@@ -933,6 +933,8 @@ pub enum ActionError {
     Denied,
     /// Nothing is at the path of the program.
     Missing(String),
+    /// Of several processes these were not ended, each for its own reason.
+    Each(Vec<(u32, ActionError)>),
     /// What the system or the backend said, in English.
     System(String),
 }
@@ -959,6 +961,7 @@ impl std::fmt::Display for ActionError {
             ActionError::NoPath => f.write_str("Image path unavailable"),
             ActionError::Denied => f.write_str(ACCESS_DENIED),
             ActionError::Missing(path) => write!(f, "{}{path}", crate::platform::outside::NOTHING_AT),
+            ActionError::Each(failed) => f.write_str(&failed.iter().map(|(pid, e)| format!("{pid}: {e}")).collect::<Vec<_>>().join("; ")),
             ActionError::System(e) => f.write_str(e),
         }
     }
