@@ -1780,10 +1780,11 @@ impl App {
             if let Some([hi, mid, edge]) = background.backdrop {
                 widgets::fill_radial_backdrop(&ctx.layer_painter(egui::LayerId::background()), ctx.content_rect(), hi, mid, edge);
             }
+            // The rail first: it has the window's whole height, the header and the status bar lie beside it.
+            self.rail(root, &pal);
             self.header_bar(root, &pal, &snap, fd.gpu_shown());
             self.replace_banner(root, &pal);
             self.status_bar(root, &pal, &snap);
-            self.rail(root, &pal);
             if self.own_title_bar {
                 titlebar::frame(ctx, &pal);
             }

@@ -1,6 +1,6 @@
-//! The desktop around the window: whether TMOP draws its own title bar (Wayland compositors
-//! without server-side decorations, such as GNOME's), and the desktop's light/dark preference
-//! when the windowing layer does not report one.
+//! The desktop around the window: whether TMOP draws its own title bar (Windows, and Wayland
+//! compositors without server-side decorations, such as GNOME's), and the desktop's light/dark
+//! preference when the windowing layer does not report one.
 //!
 //! The decisions are pure functions of what was probed, tested on every host; the probes run
 //! once.
@@ -15,17 +15,20 @@ pub const TITLE_BAR_VAR: &str = "TMOP_TITLEBAR";
 /// winit asks for).
 const XDG_DECORATION: &str = "zxdg_decoration_manager_v1";
 
-/// Whether TMOP draws the title bar itself. Only in a Wayland session: there `override_`
-/// ([`TITLE_BAR_VAR`]) wins; else a compositor that lists `globals` without [`XDG_DECORATION`]
-/// gets TMOP's bar; without the list (the probe failed), GNOME (`XDG_CURRENT_DESKTOP`) does.
-pub fn decide_title_bar(wayland: bool, override_: Option<&str>, globals: Option<&[String]>, current_desktop: Option<&str>) -> bool {
-    if !wayland {
+/// Whether TMOP draws the title bar itself. Only on `windows` and in a Wayland session: there
+/// `override_` ([`TITLE_BAR_VAR`]) wins; else Windows gets TMOP's bar, and so does a
+/// compositor that lists `globals` without [`XDG_DECORATION`]; without the list (the probe failed), GNOME (`XDG_CURRENT_DESKTOP`) does.
+pub fn decide_title_bar(windows: bool, wayland: bool, override_: Option<&str>, globals: Option<&[String]>, current_desktop: Option<&str>) -> bool {
+    if !windows && !wayland {
         return false;
     }
     match override_.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("tmop" | "own" | "1" | "on") => return true,
         Some("native" | "system" | "0" | "off") => return false,
         _ => {}
+    }
+    if windows {
+        return true;
     }
     match globals {
         Some(list) => !list.iter().any(|g| g == XDG_DECORATION),
@@ -42,7 +45,7 @@ pub fn own_title_bar() -> bool {
         let override_ = std::env::var(TITLE_BAR_VAR).ok();
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
         let globals = if wayland && override_.is_none() { wayland_globals() } else { None };
-        decide_title_bar(wayland, override_.as_deref(), globals.as_deref(), desktop.as_deref())
+        decide_title_bar(cfg!(windows), wayland, override_.as_deref(), globals.as_deref(), desktop.as_deref())
     })
 }
 
@@ -107,18 +110,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn title_bar_only_on_wayland_without_decorations() {
+    fn title_bar_on_wayland_without_decorations() {
         let kde = ["wl_compositor".to_string(), XDG_DECORATION.to_string()];
         let gnome = ["wl_compositor".to_string(), "xdg_wm_base".to_string()];
-        assert!(!decide_title_bar(false, Some("tmop"), Some(&gnome), Some("GNOME")), "X11, macOS, Windows keep native decorations");
-        assert!(decide_title_bar(true, None, Some(&gnome), Some("KDE")));
-        assert!(!decide_title_bar(true, None, Some(&kde), Some("GNOME")));
-        assert!(decide_title_bar(true, None, None, Some("ubuntu:GNOME")), "probe failed: GNOME is known to have none");
-        assert!(!decide_title_bar(true, None, None, Some("KDE")));
-        assert!(!decide_title_bar(true, None, None, None));
-        assert!(decide_title_bar(true, Some(" TMOP "), Some(&kde), None));
-        assert!(!decide_title_bar(true, Some("native"), Some(&gnome), Some("GNOME")));
-        assert!(decide_title_bar(true, Some("bogus"), Some(&gnome), None), "an unknown override is ignored");
+        assert!(!decide_title_bar(false, false, Some("tmop"), Some(&gnome), Some("GNOME")), "X11 and macOS keep native decorations");
+        assert!(decide_title_bar(false, true, None, Some(&gnome), Some("KDE")));
+        assert!(!decide_title_bar(false, true, None, Some(&kde), Some("GNOME")));
+        assert!(decide_title_bar(false, true, None, None, Some("ubuntu:GNOME")), "probe failed: GNOME is known to have none");
+        assert!(!decide_title_bar(false, true, None, None, Some("KDE")));
+        assert!(!decide_title_bar(false, true, None, None, None));
+        assert!(decide_title_bar(false, true, Some(" TMOP "), Some(&kde), None));
+        assert!(!decide_title_bar(false, true, Some("native"), Some(&gnome), Some("GNOME")));
+        assert!(decide_title_bar(false, true, Some("bogus"), Some(&gnome), None), "an unknown override is ignored");
     }
 
     #[test]
@@ -131,9 +134,17 @@ mod tests {
     }
 
     #[test]
+    fn title_bar_on_windows_unless_native_is_asked_for() {
+        assert!(decide_title_bar(true, false, None, None, None));
+        assert!(decide_title_bar(true, false, Some("tmop"), None, None));
+        assert!(decide_title_bar(true, false, Some("bogus"), None, None), "an unknown override is ignored");
+        assert!(!decide_title_bar(true, false, Some("native"), None, None));
+    }
+
+    #[test]
     fn probes_answer_off_linux() {
         if cfg!(not(target_os = "linux")) {
-            assert!(!own_title_bar());
+            assert_eq!(own_title_bar(), cfg!(windows));
             assert_eq!(desktop_dark(), None);
         }
     }

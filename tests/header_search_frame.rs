@@ -87,6 +87,13 @@ fn the_search_field_stays_while_the_figures_change() {
         assert_eq!(hits.len(), 1, "{start:?} once in {seen:?}");
         hits[0]
     };
+    // Rule 259: the rail reaches the top, so the header's texts lie right of it, and none is the name.
+    for own_title_bar in [true, false] {
+        app.own_title_bar = own_title_bar;
+        let seen = header(&ctx, &mut app, 1320.0, [Some(9.0); 4]);
+        assert!(seen.iter().all(|(text, at)| text != "TMOP" && at.left() >= tmop::ui::RAIL_W), "{own_title_bar}: {seen:?}");
+    }
+
     let mut wrong = Vec::new();
     // From the narrowest window with readouts to one where the search has its full width.
     for width in [1100.0, 1200.0, 1366.0, 1600.0, 1920.0, 2560.0] {
