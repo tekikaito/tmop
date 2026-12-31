@@ -88,7 +88,7 @@ curl -fsSL https://tmop.dev/install.sh | sh
 - **See each graphics card or disk on its own:** on *Performance*, open *GPU* or *Disk* and switch
   from *grouped* to *separate* beside the percentage (the switch only appears when TMOP finds two or
   more). Right-clicking the *GPU* or *Disk* card on *Performance* or *Summary* offers the same.
-- **See which programs use the graphics card:** on *Performance*, open *GPU* and click *GPU activity*.
+- **See which programs use the graphics card** (Windows): on *Performance*, open *GPU* and click *GPU activity*.
   TMOP remembers whether you left it open.
 - **Put table columns in the order you like:** drag a column header onto another column, or
   right-click it for *Move left* and *Move right*.
