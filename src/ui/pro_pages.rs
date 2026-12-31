@@ -114,7 +114,7 @@ pub(super) const TOOLBAR_H: f32 = 36.0;
 /// [`super::App::page_title`] (`body` is what it returned). The toolbar sits at the right end of the
 /// title row when `need` px fit beside the title, else on a row of its own below it.
 pub(super) fn page_layout(body: Rect, need: f32) -> (Rect, Rect) {
-    let left = body.left() + 12.0;
+    let left = body.left();
     if body.right() - left - TITLE_W >= need {
         let bottom = body.top() - 6.0;
         let toolbar = Rect::from_min_max(pos2(body.right() - need, bottom - TOOLBAR_H), pos2(body.right(), bottom));

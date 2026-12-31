@@ -439,8 +439,8 @@ fn main() -> eframe::Result<()> {
     if let Some(icon) = tmop::icon::window_icon() {
         viewport = viewport.with_icon(icon);
     }
-    // A Wayland compositor without server-side decorations (GNOME): TMOP's header becomes the
-    // title bar instead of winit's bare fallback frame.
+    // Windows, or a Wayland compositor without server-side decorations (GNOME): TMOP's header is
+    // the title bar. Windows still snaps the window and gives it its shadow (winit keeps the styles).
     if !popout_only && tmop::platform::desktop::own_title_bar() {
         viewport = viewport.with_decorations(false);
     }

@@ -1066,7 +1066,7 @@ fn the_notice_fits_the_header_and_can_be_read() {
         let w = Window::with(900.0, pal);
         for host in hosts {
             // `right`: where the buttons begin in a window of 900 px, with TMOP's own title bar and without.
-            for (left, right) in [(148.0, 588.0), (148.0, 730.0)] {
+            for (left, right) in [(100.0, 588.0), (100.0, 730.0)] {
                 let room = badge_room(left, right, 20.0, 140.0);
                 let mut rect = Rect::NOTHING;
                 let badge = Badge { host: host.into(), place: "on the internet", lead: "Data leaves this PC:" };
@@ -1102,7 +1102,7 @@ fn the_host_comes_before_the_readouts() {
     for width in (900..=1500).step_by(10) {
         for buttons in [170.0, 312.0] {
             for host in ["192.168.178.100", "api.example.com", "nas.local"] {
-                let (left, badge) = (148.0, Badge { host: host.into(), place: "in your network", lead: "Data leaves this PC:" });
+                let (left, badge) = (100.0, Badge { host: host.into(), place: "in your network", lead: "Data leaves this PC:" });
                 let mut out = w.ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width as f32, 72.0))), ..Default::default() }, |root| {
                     let p = root.painter();
                     let (mut right, taken) = (width as f32 - buttons, readouts_width(p, &readouts));

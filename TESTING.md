@@ -175,6 +175,11 @@ and disks, and clicks on it.
 257. The search field and the readouts in the header stay where they are, and as wide as they are,
      while the figures change: each figure has the room of "100%", also while it is a dash,
      and a longer text is cut off there (`tests/header_search_frame.rs`).
+259. The rail has the window's whole height and starts with the T; the header lies beside it and does
+     not say "TMOP" (same test). On Windows TMOP draws the title bar, unless `TMOP_TITLEBAR=native`
+     (`platform::desktop` tests).
+260. Every page has the same space to the rail and to the window's edge, `PAGE_PAD`, and the machine's
+     name in the header stands in line with it. The scroll bar of a page lies in that space (same test).
 
 ## No wall-clock timing, no shared state
 
@@ -378,13 +383,31 @@ display scales of 100, 125, 150 and 200 %.
   they keep their distance and speed when a sample comes late.
 - 245. Over the empty edge of rule 237 the hover readout of a *Performance* graph is a dash with the time
   under the pointer, and the cursor line stands at the pointer. While the edge is empty, all times of
-  the readout count from now. The big numbers, the header and the popout still show the last sample
-  without its age (#426), and so does the readout of a graph that does not glide.
+  the readout count from now.
+- 258. A value of the newest sample is a current one up to the gap limit (twice the update interval
+  and 0.25 s), where the edge of rule 237 empties; the values, not the graph, also get the time the
+  last sample took to read, but at most 2 s of it, so a slow computer at a steady pace marks nothing
+  up to there, and one very slow sample puts nothing off (at one update a second the mark comes at
+  most 6.25 s after the sample, the dash 12.5 s). From then on it stays, faint and with its age ("12 s
+  ago"), and 10 s after the sample, or after twice the gap limit where that is later, it is "—", never
+  0. This holds for the header, *Summary*, *Performance*, *Power*, the tiles above *Processes* and the
+  popout. Marking moves nothing and covers nothing, and the drawing beside a *Performance* graph does
+  not open again for it. The readout of a graph that does not glide counts from now as well. The next
+  sample is current at once. Paused updates are no delay. While no sample comes, one frame is drawn at
+  each change of the age. In the header the age is in the hover text, and the status bar shows it,
+  also after the values are gone, with "No new readings" in place of "healthy". *Summary* then keeps
+  the layout and the levels of the last sample, but says only "No new readings for 30 s.", with
+  neither a check nor "good". Hints such as "No temperature source" go by the last sample. Showing the
+  window from the notification area counts as going on after a pause. Process tables are not marked.
+  Every language says that a value is old: the words are warnings in the text table (`ui::age_words`), and
+  the frame test runs in English and German.
 
 ```sh
 cargo test --locked --lib -- ui::widgets::pixels frames_come a_slow_frame the_app_rests   # rules 232-235
 cargo test --locked --lib -- ui::graph_map::glide a_gliding   # rules 236-238
 cargo test --locked --lib -- over_the_empty_edge   # rule 245
+cargo test --locked --lib -- metrics::age ui::age_words a_still_graph the_app_rests   # rule 258
+cargo test --locked --test old_values_frame   # rule 258
 cargo test --locked --test frame_rate_frame
 ```
 

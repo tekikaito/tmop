@@ -380,7 +380,7 @@ fn arguments_in_another_order_are_meant() {
 fn units_and_signs_stay_with_their_argument() {
     const UNITS: &[&str] = &["%", "\u{b0}", "GB", "MB", "KB", "B", "GHz", "MHz", "W", "Wh", "s", "ms", "min", "h", "d", "m", "x", "\u{d7}", "/", "fps", "FPS", "RPM", "V", "K", "+"];
     // The German has the unit as a word ("Std.", "Min."), or says it in another place.
-    const MEANT: &[&str] = &["frames_per_second", "lasted_minutes", "problems_age_hours", "popout_disk_rates", "alert_minutes", "ago_minutes", "ago_hours", "ago_days", "age_minutes", "del_partly", "elapsed_minutes", "elapsed_both", "engine_minutes_ago", "engine_hours_ago", "said_no_prune", "watched_minutes", "watched_hours", "watched_hours_minutes"];
+    const MEANT: &[&str] = &["frames_per_second", "lasted_minutes", "problems_age_hours", "gone_minutes_warning", "popout_disk_rates", "alert_minutes", "ago_minutes", "ago_hours", "ago_days", "age_minutes", "del_partly", "elapsed_minutes", "elapsed_both", "engine_minutes_ago", "engine_hours_ago", "said_no_prune", "watched_minutes", "watched_hours", "watched_hours_minutes"];
     // What is behind each argument: its unit or sign.
     let behind = |text: &str| -> BTreeSet<(String, String)> {
         let parts = split(text).unwrap();

@@ -323,7 +323,7 @@ fn installed_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette, lang: Lang, s
     }
 
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(tr!(lang, engine_cpus)).font(theme::ui(13.0)).color(pal.text_dim));
         ui.add_enabled(!busy, egui::DragValue::new(&mut app.docker.ui.engine_tab.cpus).range(0..=256)).on_hover_text(tr!(lang, engine_unlimited));
         ui.add_space(8.0);

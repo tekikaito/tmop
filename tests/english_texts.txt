@@ -95,6 +95,7 @@ CPU ALL
 CPU all threads
 CPU single thread
 CPU temp
+CPU temp · # s ago
 Cancel
 Cancelled
 Clear history
@@ -355,7 +356,7 @@ one.made
 one.made\three.made
 other.made
 root.made
-r…made
+ro…made
 two.made
 words.made
 · # B
@@ -379,7 +380,6 @@ words.made
 
 == disk space, dialogs
 # B
-# GB / # GB
 # GB free · click to scan
 # MB
 # days
@@ -586,7 +586,6 @@ System
 System ()
 T:
 TASK MANAGER
-TMOP
 TMOP — Task Manager OverPowered
 Task Manager
 Temperature
@@ -665,7 +664,10 @@ tekikaito/tmop
 /run/b.made
 /run/c.made
 /run/d.made
-/r….made
+/r…a.made
+/r…b.made
+/r…c.made
+/r…d.made
 /var/lib.made
 /var/up.made
 <none>
@@ -1191,6 +1193,321 @@ d.made often.made\nid.made: #
 ? Seen # times · # Mon # · Log.made · F-three.made
 ? Seen # times · # Mon # – # Mon # · Log.made · F-three.made
 
+== old values
+# / # GB
+# / # running
+# GB
+# GB / # GB
+# GB installed
+# GB total
+# GB total physical memory
+# GHz
+# Gb/s
+# KB/s
+# MB
+# MB/s
+# MT/s
+# cores
+# cores · # threads · base # GHz
+# min ago
+# min ago · # GB / # GB
+# min ago · # GHz
+# min ago · Average of all logical processors
+# min ago · Base # GHz
+# min ago · Base # GHz · core #
+# min ago · Critical · # GB free
+# min ago · Critical · # min
+# min ago · Normal
+# min ago · R # MB/s · W # MB/s
+# min ago · —
+# min ago · ↓ # MB/s · ↑ # MB/s
+# process
+# processes
+# processes · #% CPU · # GB
+# reported
+# s ago
+# s ago · # GB / # GB
+# s ago · # GHz
+# s ago · Average of all logical processors
+# s ago · Base # GHz
+# s ago · Base # GHz · core #
+# s ago · Critical · # GB free
+# s ago · Critical · # min
+# s ago · Normal
+# s ago · R # MB/s · W # MB/s
+# s ago · —
+# s ago · ↓ # MB/s · ↑ # MB/s
+# socket
+# thermal zones
+# °C
+# °C at #
+# °C · HWiNFO
+# °C · held
+#% kernel
+#% of link
+#% of memory is in use, so Windows moves data to disk to free some, which makes apps feel slow. This has lasted # min.
+#% · # GHz
+#/s
+#C / #T
+#C / #T · # GHz
+#D
+#D · #%
+#s
+AC
+ACPI: #
+ACTIVE TIME
+APP
+APPS · #
+AVAILABLE
+Access denied
+Active time
+Active time (all physical disks)
+All
+All processes →
+Apps
+Average
+Average of all logical processors
+BACKGROUND PROCESSES · #
+Background
+Base # GHz
+Base speed
+Boost speed
+Busiest engine
+Busiest engine of the busiest adapter (PDH GPU Engine counters)
+CACHED
+CLOCK
+CLOCK HISTORY · # S
+COMMITTED
+CONTAINERS
+CPU
+CPU #%
+CPU DETAILS
+CPU · #S
+CPU —
+CPU ↓
+Cache
+Cached
+Cached # GB
+Cached —
+Clock speed
+Columns
+Committed
+Containers
+Copy
+Cores
+DEDICATED MEMORY
+DESCRIPTION
+DISK
+DISK # (C: D:) · TEMPERATURE
+DISK READ
+DISK WRITE
+Dedicated memory
+Disk
+Disk #%
+Disk activity is also high (#%); with memory this full, Windows may be paging.
+Disk —
+Disks
+Docker
+ENGINES REPORTED
+Enabled
+End studio.made…
+End task
+Engine
+Engines
+Everything looks good.
+FASTEST CORE
+Fast Startup
+Fastest core
+Find what's using a file…
+Free
+Free # B
+Free —
+GB
+GPU
+GPU #%
+GPU ACTIVITY
+GPU —
+Group by app
+H
+HANDLES
+HARD FAULTS
+Hard faults per second
+Hide
+Host
+Host N/A · Engine N/A
+Hottest now
+Hottest sensor
+I
+IN USE
+In use
+In use # GB
+In use —
+Kernel time
+L# cache
+LINK SPEED
+LOGICAL PROCESSORS · LAST # S
+Link speed
+Logical processors
+M
+MADE UP GPU # · GPU (HWINFO)
+MADE UP GPU # · HOT SPOT
+MADE UP GPU # · HOT SPOT (HWINFO)
+MADE UP GPU # · MEMORY (HWINFO)
+MADE UP GPU # · MEMORY JUNCTION
+MADE UP GPU # · MEMORY JUNCTION (HWINFO)
+MADE UP GPU # · MEMORY TEMPERATURE
+MADE UP GPU # · TEMPERATURE
+MB
+MB/s
+MEM · #S
+MEMORY
+Made Up GPU maker's CPU
+Memory
+Memory #%
+Memory (scale # B)
+Memory is almost full.
+Memory —
+NAME
+NET RX
+NET TX
+NETWORK
+Network
+No
+No battery reported
+No containers on this engine.
+No new readings for # min.
+No new readings for # s.
+No plans offered
+No reading
+No resource is under pressure.
+Not reported by this system
+Not responding
+OTHER GPU # · GPU (HWINFO)
+OTHER GPU # · HOT SPOT
+OTHER GPU # · HOT SPOT (HWINFO)
+OTHER GPU # · MEMORY (HWINFO)
+OTHER GPU # · MEMORY JUNCTION
+OTHER GPU # · MEMORY JUNCTION (HWINFO)
+OTHER GPU # · MEMORY TEMPERATURE
+OTHER GPU # · TEMPERATURE
+Other apps
+PAGE FILE
+PAGE FILE IN USE
+PAGES READ
+PER-CORE CLOCK
+PID
+POWER PLAN
+POWER PLANS
+POWER SOURCE
+PROCESSES
+PROCESSOR POWER POLICY
+Peak since start
+Physical cores
+Power & Freq
+Power plan
+Processes
+R # MB/s · W # MB/s
+R — · W —
+READ SPEED
+RECEIVE
+Read
+Receive
+Recorded problems: not read yet ›
+Refresh
+Run new task
+Running
+Runtime
+S
+SEND
+SHARED MEMORY
+SPEED
+STATUS
+STORAGE USED
+SYSTEM HEALTH
+SYSTEM HEALTH · # min ago
+SYSTEM HEALTH · # s ago
+SYSTEM HEALTH · PRESSURE
+SYSTEM HEALTH · PRESSURE · # min ago
+SYSTEM HEALTH · PRESSURE · # s ago
+See studio.made's processes
+Send
+Services
+Show memory users
+Sockets
+Sort processes by CPU →
+Suspend
+Suspended
+TCTL/TDIE
+TEMP
+THERMALS
+THREADS
+TIMELINE
+TOP CONSUMERS
+TOP CPU CONSUMERS · # S
+TZ#
+TZ# # °C
+TZ# · ACPI zone
+Tctl/Tdie # °C
+Tctl/Tdie —
+Temperature
+The active plan is read from powercfg; switch plans in Windows settings.
+Thermals
+This is expected
+Throughput (GetIfTable#, all adapters)
+Total
+Tree view
+UP TIME
+USER NAME
+UTILIZATION
+Usage
+Utilization
+Virtual machine
+Virtualization
+WHAT IS MY PC DOING?
+WHAT IS MY PC DOING? · # min ago
+WHAT IS MY PC DOING? · # s ago
+WHERE THE MEMORY WENT
+WRITE SPEED
+What is my PC doing?
+Windows
+Write
+Zones
+all physical disks
+base # GHz · boost # GHz
+clocks, battery and the active power plan
+eco
+graphs
+grouped
+heatmap
+helper.made
+idle.made
+mail.made
+mail.made started
+now
+old.made exited
+paused · # apps · # processes
+paused · # apps · # processes · sorted by CPU
+previews: last # s
+saver.made
+secret.made
+separate
+studio.made
+studio.made is holding # GB of memory across # processes.
+studio.made is the busiest app right now (#% CPU). No resource is under pressure.
+studio.made is the busiest app, using #% of the processor and # GB of memory.
+studio.made selected
+up.made
+user.made
+°C
+— / # GB
+— CPU · —
+— kernel
+— · HWiNFO
+↑ # MB/s
+↓ # MB/s
+↓ solid · ↑ dashed
+↓# ↑# MB/s
+
 == performance Cpu
 # / # GB
 # GHz
@@ -1610,6 +1927,8 @@ previews: last # s
 
 == popout
 # MB/s
+# min ago
+# s ago
 #/# GB
 Base # GHz
 CPU
@@ -1624,6 +1943,8 @@ TMOP
 TMOP Popout
 TMOP//NEON
 TOP # PROCESSES
+TOP # · # min ago
+TOP # · # s ago
 critical
 elevated
 good
@@ -2076,7 +2397,6 @@ Summary
 System
 System ()
 TASK MANAGER
-TMOP
 TMOP # is available
 TMOP is set to run as administrator (Properties → Compatibility), so Windows refuses to open it from Ctrl+Shift+Esc or the taskbar (“The requested operation requires elevation”).
 TMOP — Task Manager OverPowered
@@ -2404,7 +2724,6 @@ Summary
 System
 System ()
 TASK MANAGER
-TMOP
 TMOP — Task Manager OverPowered
 Task Manager
 Temperature
@@ -2569,7 +2888,6 @@ Summary
 System
 System (English)
 TASK MANAGER
-TMOP
 TMOP — Task Manager OverPowered
 Task Manager
 Temperature
@@ -2697,6 +3015,7 @@ Low-power mode
 Make an editable copy of Nord copy
 Memory
 Memory usage above
+Minimize
 NOTIFICATION AREA
 Network
 Nord copy
@@ -2743,7 +3062,6 @@ Summary
 System
 System ()
 TASK MANAGER
-TMOP
 TMOP — Task Manager OverPowered
 Task Manager
 Temperature
@@ -2805,6 +3123,7 @@ Alerts
 Always on top
 App history  Ctrl+#
 Appearance
+Apps
 Ask before applying Efficiency mode
 Asks the service for its models and then the model a few short, fixed, made-up questions, without a preview. Nothing about this PC is sent; a key, if there is one, goes with the questions. It can take minutes when the model has to be loaded first.
 Assistant
@@ -2817,6 +3136,7 @@ Check for updates when TMOP starts
 Check now
 Classic
 Clock
+Close
 Closing or minimizing the window hides it in the notification area, next to the clock, instead of ending TMOP. Click the icon to show the window again; right-click it for Exit.
 Color keyed graphs
 Compress older history
@@ -2861,6 +3181,7 @@ History multiplier
 How much history is kept. With Compress older history on, the live part on the right of the Performance and Docker graphs tracks the grid # and older time is compressed progressively; with it off the Performance graphs fit the whole history.
 Import
 Import TMOG settings
+Installed Apps
 Inter (default)
 Keep TMOP running in the notification area
 Keep a history of readings
@@ -2873,8 +3194,10 @@ Light
 Low power
 Low-power mode
 Low-power mode is on (Settings > General).\nGraphs: no glide, glow or fill; sampling paused; fewer redraws while the window is in the background. Readings stay exact.
+Maximize
 Memory
 Memory usage above
+Minimize
 Model
 NOTIFICATION AREA
 Names
@@ -2936,7 +3259,6 @@ System
 System ()
 System Info  Ctrl+#
 TASK MANAGER
-TMOP
 TMOP (Task Manager OverPowered)
 TMOP — Task Manager OverPowered
 Task Manager
@@ -3161,7 +3483,6 @@ System
 System ()
 System (English)
 TASK MANAGER
-TMOP
 TMOP never sends the contents of files, command lines or window titles.
 TMOP — Task Manager OverPowered
 Task Manager

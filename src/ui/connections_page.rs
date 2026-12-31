@@ -7,6 +7,7 @@ use super::table::{self, cmp_str, Cell, Col};
 use super::theme::{self, lighten};
 use super::widgets::{self, draw_icon, tinted_card, Icon};
 use super::{App, FrameData};
+use super::age_words::AgeWords as _;
 use crate::i18n::{label, Lang};
 use crate::metrics::Series;
 use crate::pro::connections::{Conn, Proto, Scope};
@@ -86,8 +87,8 @@ impl App {
         let rate_w = widgets::text_width(&p, &rate, theme::light(24.0));
         // The trend takes what the value leaves (none when that is too little to read).
         let spark_w = (r.width() - 40.0 - rate_w).clamp(0.0, 110.0);
-        widgets::text_fit(&p, pos2(r.left() + 16.0, r.top() + 31.0), Align2::LEFT_TOP, &rate, theme::light(24.0), pal.text, r.width() - 32.0 - if spark_w >= 30.0 { spark_w + 8.0 } else { 0.0 });
-        widgets::text_fit(&p, pos2(r.left() + 16.0, r.top() + 62.0), Align2::LEFT_TOP, &format!("\u{2193}{} \u{2191}{}", net.rx().text(format_rate), net.tx().text(format_rate)), theme::mono(11.0), pal.text_faint, r.width() - 32.0);
+        widgets::text_fit(&p, pos2(r.left() + 16.0, r.top() + 31.0), Align2::LEFT_TOP, &rate, theme::light(24.0), fd.value_pal().text, r.width() - 32.0 - if spark_w >= 30.0 { spark_w + 8.0 } else { 0.0 });
+        widgets::text_fit(&p, pos2(r.left() + 16.0, r.top() + 62.0), Align2::LEFT_TOP, &fd.age.before(fd.lang, &format!("\u{2193}{} \u{2191}{}", net.rx().text(format_rate), net.tx().text(format_rate))), theme::mono(11.0), pal.text_faint, r.width() - 32.0);
         let mut trend = Series::new(fd.hist.net_rx.capacity.max(2));
         for (rx, tx) in fd.hist.net_rx.values.iter().zip(&fd.hist.net_tx.values) {
             trend.push(rx + tx);

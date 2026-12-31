@@ -110,7 +110,7 @@ impl Run {
         let smooth = Smooth::default();
         let w = &self.app.settings.window;
         let (gpus_separated, disks_separated) = (w.gpus_separated && self.snap.gpu.adapters.len() >= 2, w.disks_separated && self.snap.disk.drives.len() >= 2);
-        let fd = FrameData { snap: &self.snap, hist: &hist, rows: &[], smooth: &smooth, pal: tmop::ui::theme::DARK, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, lang: self.lang, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated, disks_separated };
+        let fd = FrameData { snap: &self.snap, taken: &self.snap, age: Default::default(), hist: &hist, rows: &[], smooth: &smooth, pal: tmop::ui::theme::DARK, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, lang: self.lang, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated, disks_separated };
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(input, |root| {
             egui::CentralPanel::default().show(root, |ui| app.performance_page(ui, &fd));

@@ -532,6 +532,13 @@ texts! {
     low_power_every(seconds) = "Graphs: no glide, glow or fill; sampling every {seconds} s; fewer redraws while the window is in the background. Readings stay exact.";
     low_power_every_instead(seconds, set) = "Graphs: no glide, glow or fill; sampling every {seconds} s instead of {set} s; fewer redraws while the window is in the background. Readings stay exact.";
     status_healthy = "Native providers healthy";
+    // How old a value is, and that there is none any more (rule 258).
+    @warning old_seconds_warning(seconds) = "{seconds} s ago";
+    @warning old_minutes_warning(minutes) = "{minutes} min ago";
+    @warning gone_seconds_warning(seconds) = "No new readings for {seconds} s.";
+    @warning gone_minutes_warning(minutes) = "No new readings for {minutes} min.";
+    @warning gone_status_warning = "No new readings";
+    @warning last_reading_warning(age) = "Last reading, {age}.";
     processes_unknown = "\u{2014} processes";
     status_generation(number) = "Generation {number}";
     status_uptime(time) = "Up {time}";
@@ -556,6 +563,7 @@ texts! {
     popout_gpu_unified(size) = "{size} GB unified";
     popout_disk_rates(read, write) = "R {read}  W {write}";
     popout_top(rows) = "TOP {rows} PROCESSES";
+    @warning popout_top_old_warning(rows, age) = "TOP {rows} \u{b7} {age}";
     popout_name_opacity(percent) = "popout \u{b7} {percent}%";
     popout_health_unknown = "Health *\u{2014}*";
     popout_health_good = "Health *good*";

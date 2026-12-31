@@ -1,6 +1,7 @@
 //! Benchmarks page: a run card with the live progress, one card per test with its latest
 //! result and trend, and the result history.
 
+use super::age_words::AgeWords as _;
 use crate::i18n::{label, Lang};
 use super::kit::{empty_state, hsplit};
 use super::pro_pages::{mono_input, page_layout, toolbar};
@@ -244,10 +245,11 @@ impl App {
             let elapsed = self.bench_ui.run_start.map(|s| s.elapsed()).unwrap_or_default();
             let current_left = t.budget().mul_f32((1.0 - prog.fraction).clamp(0.0, 1.0));
             let remaining = prog.queue.iter().fold(current_left, |acc, q| acc + q.budget());
+            let cpu_temp = fd.age.after(lang, tr!(lang, bench_cpu_temp));
             let mut items = vec![(tr!(lang, bench_elapsed), clock(elapsed)), (tr!(lang, bench_remaining), format!("~{}", clock(remaining)))];
             // The board's readings only: a GPU's would not be the CPU's.
-            if let Some(c) = fd.snap.thermal.board_max_c() {
-                items.push((tr!(lang, bench_cpu_temp), self.temp(c)));
+            if fd.taken.thermal.board_max_c().is_some() {
+                items.push((cpu_temp.as_str(), fd.snap.thermal.board_max_c().map_or_else(|| crate::metrics::reading::NONE_TEXT.to_string(), |c| self.temp(c))));
             }
             let mut y = inner.top() + 6.0;
             for (k, v) in items {

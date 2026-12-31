@@ -55,6 +55,8 @@ Rules for the texts:
 | Generation | Messung | the number of the sample |
 | Up (status bar) | Betriebszeit |  |
 | held | letzter Wert | a reading that is kept from before; „zuletzt“ behind a figure in a small tile |
+| 12 s ago / 3 min ago (on an old value) | vor 12 s / vor 3 min | in front of the value's line, so it stays when the line is shortened |
+| No new readings | Keine Messwerte | status bar, no longer than "Datenquellen OK"; as a sentence "Seit 30 s keine neuen Messwerte." |
 | DISK | DISK | header and popout only, where "Datenträger" has no room |
 | NET / MEM / POWER | NETZ / RAM / ENERGIE | tiles of the popout |
 | Skin | Skin | stays English |

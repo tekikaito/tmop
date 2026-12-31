@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tmop::assistant::config::{Assistant, Mode, Probe, SavedAddress};
 use tmop::assistant::provider::OutputMode;
+use tmop::metrics::age::Age;
 use tmop::i18n::Lang;
 use tmop::metrics::{DiskDrive, GpuAdapter, History, Snapshot};
 use tmop::pro::bench::{BenchResult, Test};
@@ -123,6 +124,9 @@ fn texts(shapes: &[ClippedShape]) -> Vec<Drawn> {
     out
 }
 
+/// The margin of a page.
+const PAD: i8 = tmop::ui::PAGE_PAD as i8;
+
 struct Run {
     ctx: egui::Context,
     app: App,
@@ -133,6 +137,8 @@ struct Run {
     /// The language of the frame that is drawn, and the page it is of.
     lang: Lang,
     page: String,
+    /// How old the readings of the frames are.
+    age: Age,
     /// The English of each page, see [`english_is_unchanged`].
     english: BTreeMap<String, BTreeSet<String>>,
 }
@@ -215,13 +221,15 @@ impl Run {
     }
 
     fn summary_frame(&mut self, lang: Lang, size: (f32, f32), case: &Case, events: Vec<Event>) -> Vec<Drawn> {
-        let (snap, rows, lasting) = (&case.snap, &case.rows, case.lasting);
+        let (taken, rows, lasting) = (&case.snap, &case.rows, case.lasting);
         let mut hist = History::new(60);
-        (0..3).for_each(|_| hist.push(snap));
+        (0..3).for_each(|_| hist.push(taken));
+        let gone = self.age.is_gone().then(|| taken.without_readings());
+        let snap = gone.as_ref().unwrap_or(taken);
         let smooth = Smooth { cpu: snap.cpu.total_pct, memory: snap.memory.used_pct, disk: snap.disk.active_pct, gpu: snap.gpu.utilization_pct, net: Some(3.0), per_core: snap.cpu.per_core_pct.clone(), ..Default::default() };
         self.app.summary.explain = case.explain;
         self.app.recorder.events = case.events.clone();
-        let fd = FrameData { snap, hist: &hist, rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: case.separate, disks_separated: case.separate };
+        let fd = FrameData { snap, taken, age: self.age, hist: &hist, rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: case.separate, disks_separated: case.separate };
         self.lang = lang;
         self.page(size, events, |app, ui| app.summary_page(ui, &fd))
     }
@@ -233,7 +241,7 @@ impl Run {
         let app = &mut self.app;
         let mut frame = self.ctx.run_ui(input, |root| {
             // The sidebar, the header, the status bar and the margins of the window.
-            let margin = egui::Margin { left: 84 + 8, right: 32, top: 64 + 12, bottom: 30 + 36 };
+            let margin = egui::Margin { left: 84 + PAD, right: PAD, top: 64 + 12, bottom: 30 + 36 };
             egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(margin)).show(root, |ui| draw(app, ui));
         });
         frame.textures_delta.clear();
@@ -250,7 +258,7 @@ impl Run {
         let smooth = Smooth { cpu: snap.cpu.total_pct, memory: snap.memory.used_pct, ..Default::default() };
         let long = Duration::from_secs(200);
         let lasting = Lasting { cpu: long, disk: long, at_level: [long; 4] };
-        let fd = FrameData { snap: &snap, hist: &hist, rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: false, disks_separated: false };
+        let fd = FrameData { snap: &snap, taken: &snap, age: Age::Now, hist: &hist, rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: false, disks_separated: false };
         self.lang = lang;
         self.page(size, events, |app, ui| app.processes_page(ui, &fd))
     }
@@ -514,6 +522,7 @@ fn unmarked(drawn: &[Drawn]) -> BTreeSet<String> {
 }
 
 /// One state of the Summary page.
+#[derive(Clone)]
 struct Case {
     name: &'static str,
     snap: Snapshot,
@@ -870,7 +879,10 @@ fn the_bars(run: &mut Run) {
     run.app.settings.general.low_power = true;
     let mut wrong = Vec::new();
     let mut all = BTreeSet::new();
-    for remote in [false, true] {
+    // With the buttons of TMOP's own title bar and without them.
+    let own_title_bar = run.app.own_title_bar;
+    for (remote, buttons) in [(false, false), (false, true), (true, false), (true, true)] {
+        run.app.own_title_bar = buttons;
         let a = &mut run.app.settings.assistant;
         (a.mode, a.base_url) = if remote { (Mode::Remote, SavedAddress::from_text("https://models.example.com/v1")) } else { (Mode::Off, SavedAddress::None) };
         for (width, _) in SETTINGS_SIZES {
@@ -893,6 +905,7 @@ fn the_bars(run: &mut Run) {
         assert!(all.contains(want), "{want:?} was never drawn: {all:#?}");
     }
     // Tooltips and menus, and the menu behind the dots.
+    run.app.own_title_bar = true;
     run.app.settings.appearance.language = "system".into();
     run.app.system_lang = Lang::Marked;
     let size = (1366.0, 700.0);
@@ -912,6 +925,15 @@ fn the_bars(run: &mut Run) {
     egui::Popup::close_all(&run.ctx);
     let left: BTreeSet<String> = unmarked(&seen).into_iter().filter(|t| !NAMES.contains(&outside(t).as_str())).collect();
     assert_eq!(left, BTreeSet::new(), "not from the table");
+    // The window buttons are lines, neither texts nor icons.
+    for i in 0..3 {
+        run.window(size, vec![Event::PointerMoved(pos2(size.0 - 12.0 - 20.0 - 44.0 * i as f32, 36.0))]);
+        seen.extend(run.settled(size));
+    }
+    for want in ["\u{ab}Minimize\u{bb}", "\u{ab}Maximize\u{bb}", "\u{ab}Close\u{bb}"] {
+        assert!(seen.iter().any(|d| d.text == want), "no tooltip {want}");
+    }
+    run.app.own_title_bar = own_title_bar;
     run.app.system_lang = Lang::En;
     run.app.settings.general.low_power = false;
     run.app.settings.assistant.mode = Mode::Off;
@@ -936,15 +958,16 @@ fn the_popout(run: &mut Run) {
     let mut wrong = Vec::new();
     let mut skins = run.app.catalog.skins.clone();
     skins.push(run.app.current_skin());
-    for case in cases() {
+    for (case, age) in cases().into_iter().flat_map(|c| [Age::Now, Age::Old(12), Age::Old(200), Age::Gone(200)].map(|a| (c.clone(), a))) {
+        let snap = if age.is_gone() { case.snap.without_readings() } else { case.snap.clone() };
         for skin in &skins {
             let mut frame = |lang: Lang| -> Vec<Drawn> {
                 let size = tmop::ui::popout::desired_size(skin);
                 let size = (size.x, size.y);
                 let mut hist = History::new(60);
                 (0..3).for_each(|_| hist.push(&case.snap));
-                let smooth = Smooth { cpu: case.snap.cpu.total_pct, ..Default::default() };
-                let fd = FrameData { snap: &case.snap, hist: &hist, rows: &case.rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: case.lasting, gpus_separated: case.separate, disks_separated: case.separate };
+                let smooth = Smooth { cpu: snap.cpu.total_pct, ..Default::default() };
+                let fd = FrameData { snap: &snap, taken: &case.snap, age, hist: &hist, rows: &case.rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: case.lasting, gpus_separated: case.separate, disks_separated: case.separate };
                 let input = run.input(size, Vec::new());
                 let app = &mut run.app;
                 let mut out = run.ctx.run_ui(input, |root| {
@@ -958,7 +981,7 @@ fn the_popout(run: &mut Run) {
             };
             let size = tmop::ui::popout::desired_size(skin);
             let (en, de, marked) = (frame(Lang::En), frame(Lang::De), frame(Lang::Marked));
-            let what = format!("{}, {}", skin.name, case.name);
+            let what = format!("{}, {}, {age:?}", skin.name, case.name);
             let known = collisions(&en, (size.x, size.y)).len();
             let german = collisions(&de, (size.x, size.y));
             if german.len() > known {
@@ -1186,7 +1209,7 @@ fn the_performance_page(run: &mut Run) {
             // What was clicked does not matter here: each frame shows the same.
             run.app.device = device;
             run.app.settings.window.gpu_activity_expanded = activity;
-            let fd = FrameData { snap, hist: &hist, rows: &rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: separate, disks_separated: separate };
+            let fd = FrameData { snap, taken: snap, age: Age::Now, hist: &hist, rows: &rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: separate, disks_separated: separate };
             run.lang = lang;
             run.page(size, events, |app, ui| app.performance_page(ui, &fd))
         };
@@ -1238,14 +1261,16 @@ fn the_performance_page(run: &mut Run) {
 }
 
 /// The frame a page without a selected device is drawn in: made-up readings, calm.
-fn plain(run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>, snap: &Snapshot, rows: &[ProcessRow], draw: impl FnMut(&mut App, &mut egui::Ui, &FrameData<'_>)) -> Vec<Drawn> {
+fn plain(run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>, taken: &Snapshot, rows: &[ProcessRow], draw: impl FnMut(&mut App, &mut egui::Ui, &FrameData<'_>)) -> Vec<Drawn> {
     let mut draw = draw;
     let mut hist = History::new(60);
-    (0..3).for_each(|_| hist.push(snap));
+    (0..3).for_each(|_| hist.push(taken));
+    let gone = run.age.is_gone().then(|| taken.without_readings());
+    let snap = gone.as_ref().unwrap_or(taken);
     let long = Duration::from_secs(200);
     let lasting = Lasting { cpu: long, disk: long, at_level: [long; 4] };
     let smooth = Smooth { cpu: snap.cpu.total_pct, memory: snap.memory.used_pct, disk: snap.disk.active_pct, gpu: snap.gpu.utilization_pct, net: Some(3.0), clock: snap.cpu.current_mhz.map(|m| m as f32), per_core_mhz: snap.cpu.per_core_mhz.iter().map(|m| *m as f32).collect(), ..Default::default() };
-    let fd = FrameData { snap, hist: &hist, rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: false, disks_separated: false };
+    let fd = FrameData { snap, taken, age: run.age, hist: &hist, rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: false, disks_separated: false };
     run.lang = lang;
     run.page(size, events, |app, ui| draw(app, ui, &fd))
 }
@@ -1356,6 +1381,46 @@ fn the_connections_page(run: &mut Run) {
     finished(wrong, all, &["Verbindungen", "HERGESTELLT", "Abh\u{f6}ren", "DURCHSATZ", "Ungew\u{f6}hnlich:", "Prozess untersuchen \u{2192}", "REMOTEADRESSE", "14 VERB.", "Das Lesen ist fehlgeschlagen: made up"]);
 }
 
+/// Rule 258 in German: when no new sample comes, the pages say so in the language, and it fits where the English does.
+fn old_values(run: &mut Run) {
+    use tmop::ui::Device;
+    let rows = programs();
+    let full = full_snapshot();
+    let of_the_summary: Vec<Case> = cases().into_iter().filter(|c| ["calm", "memory"].contains(&c.name)).flat_map(|c| [false, true].map(|explain| Case { explain, ..c.clone() })).collect();
+    let own = |t: &str| of_a_process(t) || of_performance(t) || t.contains(".made") || t.contains("made up");
+    let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
+    run.app.caps.clocks = true;
+    for age in [Age::Old(12), Age::Old(200), Age::Gone(30), Age::Gone(200)] {
+        run.age = age;
+        for case in &of_the_summary {
+            let what = format!("old values, {age:?}, summary, {}, explained {}", case.name, case.explain);
+            let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| run.summary_frame(lang, size, case, events);
+            Look { what: &what, own: &own, table: false, wrong: &mut wrong, all: &mut all }.at_rest(run, &PAGE_SIZES, &mut frame);
+        }
+        for device in Device::ALL {
+            run.app.device = device;
+            let what = format!("old values, {age:?}, {device:?}");
+            let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| plain(run, lang, size, events, &full, &rows, |app, ui, fd| app.performance_page(ui, fd));
+            Look { what: &what, own: &own, table: false, wrong: &mut wrong, all: &mut all }.at_rest(run, &PAGE_SIZES, &mut frame);
+        }
+        // Not the power plans of this computer.
+        fn power(app: &mut App, ui: &mut egui::Ui, fd: &FrameData<'_>) {
+            load(&mut app.pro.power, &Ok(Default::default()));
+            app.power_page(ui, fd);
+        }
+        type Draw = fn(&mut App, &mut egui::Ui, &FrameData<'_>);
+        for (name, draw) in [("power", power as Draw), ("processes", App::processes_page as Draw)] {
+            let what = format!("old values, {age:?}, {name}");
+            let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| plain(run, lang, size, events, &full, &rows, draw);
+            Look { what: &what, own: &own, table: name == "processes", wrong: &mut wrong, all: &mut all }.at_rest(run, &PAGE_SIZES, &mut frame);
+        }
+    }
+    run.age = Age::Now;
+    // The age is in front, so it stays when the line behind it gives way.
+    wrong.retain(|w| !["vor 12 s \u{b7} ", "vor 3 min \u{b7} "].iter().any(|mark| w.contains(&format!("shortened: \"{mark}"))));
+    finished(wrong, all, &["Seit 30 s keine neuen Messwerte.", "Seit 3 Min. keine neuen Messwerte.", "vor 12 s", "vor 3 min"]);
+}
+
 fn the_power_page(run: &mut Run) {
     use tmop::metrics::cpu_power::{CpuPower, SOURCE_WINDOWS};
     use tmop::pro::power::{describe, Battery, Note, PolicyRow, PolicyValue, PowerInfo, Setting};
@@ -1390,6 +1455,8 @@ fn the_power_page(run: &mut Run) {
         look.at_rest(run, &PAGE_SIZES, &mut frame);
         look.with_the_pointer(run, (1366.0, 1000.0), 1, &mut frame);
     }
+    // On this width the cycles give way beside the capacities, in English when there are more of them.
+    wrong.retain(|w| !(w.contains("(1000.0") && w.contains("shortened: \"41.2 von 47.5 Wh (neu)")));
     finished(wrong, all, &["Energie & Takt", "Netzbetrieb", "Akkubetrieb", "Nie", "TAKTVERLAUF \u{b7} 3 S", "Mittelwert", "41.2 von 47.5 Wh (neu) \u{b7} 312 Zyklen", "AKTIV", "Das Lesen ist fehlgeschlagen: made up"]);
 }
 
@@ -1657,8 +1724,8 @@ fn the_findings_page(run: &mut Run) {
         look.with_the_pointer(run, (1366.0, 1000.0), usize::from(name == "found" && AVAILABLE), &mut frame);
     }
     run.app.pro.findings = Default::default();
-    // On a narrow window two long lines give way; the tooltip has each as a whole.
-    wrong.retain(|w| !(["(900.0", "(1000.0"].iter().any(|n| w.contains(n)) && ["Einmal aufgetreten \u{b7} aufgezeichnet beim n\u{e4}chsten Start", "Laufwerkszustand: 1 Laufwerk gelesen"].iter().any(|l| w.contains(&format!("shortened: \"{l}")))));
+    // On a narrow window three long lines give way; the tooltip has each as a whole.
+    wrong.retain(|w| !(["(900.0", "(1000.0"].iter().any(|n| w.contains(n)) && ["Einmal aufgetreten \u{b7} aufgezeichnet beim n\u{e4}chsten Start", "Laufwerkszustand: 1 Laufwerk gelesen", "Windows-Ereignisprotokoll (System): 900 Eintr\u{e4}ge gelesen \u{b7} teilweise gelesen: keine Antwort"].iter().any(|l| w.contains(&format!("shortened: \"{l}")))));
     // A system without a source says so, whatever was read.
     let here: &[&str] = if AVAILABLE { &["Befunde", "Kritisch", "Fehler", "Ger\u{e4}te (Ger\u{e4}te-Manager): 120 Ger\u{e4}te gelesen, 1 nicht lesbar \u{b7} teilweise gelesen", "Other.made: nicht lesbar: made up", "Im Anwendungsprotokoll steht einmal ein Absturz von \u{201e}app.made\u{201c}", "Ger\u{e4}te (Ger\u{e4}te-Manager): nicht lesbar: Zugriff verweigert"] } else { &["Befunde", "Aufgezeichnete Probleme sind auf diesem System noch nicht verf\u{fc}gbar."] };
     finished(wrong, all, here);
@@ -1699,11 +1766,12 @@ fn the_benchmarks_page(run: &mut Run) {
     let at = |test, message| Progress { running: Some(test), queue: Test::ALL.iter().skip_while(|t| **t != test).skip(1).copied().collect(), fraction: 0.4, live: vec![90.0, 100.0, 95.0], message, cancelled: false };
     let over = |message| Progress { message, ..Default::default() };
     let own = |t: &str| t.contains(".made") || t.contains("made up") || t.split(|c: char| !c.is_alphabetic()).all(|w| matches!(w, "" | "THREAD" | "Benchmarks" | "BENCHMARKS" | "CPU" | "cpu" | "RAM" | "Test" | "TEST" | "Details" | "DETAILS" | "MB" | "GB" | "s" | "ns" | "IOPS" | "Mops" | "M" | "ops" | "K" | "C"));
-    let states = [("empty", None), ("history", None), ("first", Some(at(Test::CpuSingle, Message::Starting))), ("memory", Some(at(Test::MemLatency, Message::Test))), ("last", Some(at(Test::DiskRandom, Message::Test))), ("failed", Some(over(Message::Failed(Some(Test::DiskWrite), "made up".into())))), ("no file", Some(over(Message::Failed(None, "made up".into())))), ("cancelled", Some(over(Message::Cancelled))), ("finished", Some(over(Message::Finished)))];
+    let states = [("empty", None), ("history", None), ("first", Some(at(Test::CpuSingle, Message::Starting))), ("memory", Some(at(Test::MemLatency, Message::Test))), ("last", Some(at(Test::DiskRandom, Message::Test))), ("failed", Some(over(Message::Failed(Some(Test::DiskWrite), "made up".into())))), ("no file", Some(over(Message::Failed(None, "made up".into())))), ("cancelled", Some(over(Message::Cancelled))), ("old", Some(at(Test::MemLatency, Message::Test))), ("finished", Some(over(Message::Finished)))];
     let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
     for (name, progress) in states {
         run.app.bench.history = if name == "empty" { Vec::new() } else { history.clone() };
         run.app.bench.show(progress);
+        run.age = if name == "old" { Age::Old(12) } else { Age::Now };
         let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.benchmarks_page(ui, fd));
         let what = format!("benchmarks, {name}");
         let mut look = Look { what: &what, own: &own, table: true, wrong: &mut wrong, all: &mut all };
@@ -1718,7 +1786,7 @@ fn the_benchmarks_page(run: &mut Run) {
     }
     run.app.bench_ui.table = Default::default();
     run.app.bench.history = Vec::new();
-    finished(wrong, all, &["Benchmarks", "Alle starten", "CPU, ein Thread", "gepuffert", "Abgebrochen", "Der Test ist fehlgeschlagen: made up"]);
+    finished(wrong, all, &["Benchmarks", "Alle starten", "CPU-Temp. \u{b7} vor 12 s", "CPU, ein Thread", "gepuffert", "Abgebrochen", "Der Test ist fehlgeschlagen: made up"]);
 }
 
 /// System Info, App history, Startup apps, Users and Services, with what this system says and what the others do.
@@ -2603,7 +2671,7 @@ fn the_disk_space_page(run: &mut Run, home: &Path) {
         assert!(dialogs.contains(want), "{want:?} was never drawn: {dialogs:#?}");
     }
     // A long description of a row gives way; the tooltip of the row has it as a whole. On a narrow card the size of a drive gives way.
-    const LONG: [&str; 10] = ["Archiv, unver\u{e4}ndert", "1 Element \u{2022} Erst", "2 Elemente \u{2022} Unbedenklich", "Liest Dateien auf diesem PC", "\u{201e}Downloads\u{201c} und Desktop nicht", " Wechselbar", "Alte Versionen von Updates", "Installationsdateien, Archive und", "Gleicher Inhalt; eine Kopie", "Ordner mit App-Daten"];
+    const LONG: [&str; 12] = ["Dateien ab 256 MB", "Unver\u{e4}ndert seit 3 Jahren; wann", "Archiv, unver\u{e4}ndert", "1 Element \u{2022} Erst", "2 Elemente \u{2022} Unbedenklich", "Liest Dateien auf diesem PC", "\u{201e}Downloads\u{201c} und Desktop nicht", " Wechselbar", "Alte Versionen von Updates", "Installationsdateien, Archive und", "Gleicher Inhalt; eine Kopie", "Ordner mit App-Daten"];
     let details = Category::all().iter().map(|&c| tmop::ui::disk_cleanup::category_detail(Lang::De, c, tmop::platform::OS));
     let long: Vec<String> = LONG.into_iter().chain(details).map(|l| format!("shortened: \"{l}")).collect();
     wrong.retain(|w| !long.iter().any(|l| w.contains(l)));
@@ -2616,7 +2684,7 @@ fn the_pages_speak_german() {
     let ctx = egui::Context::default();
     let app = new_app(&ctx);
     assert_eq!(app.lang(), Lang::En, "the default");
-    let mut run = Run { ctx, app, icons: Vec::new(), copied: Vec::new(), lang: Lang::En, page: String::new(), english: BTreeMap::new() };
+    let mut run = Run { ctx, app, icons: Vec::new(), copied: Vec::new(), lang: Lang::En, page: String::new(), age: Age::Now, english: BTreeMap::new() };
     run.settled(SIZES[1]);
     the_setting(&mut run);
     the_sidebar(&mut run);
@@ -2632,6 +2700,7 @@ fn the_pages_speak_german() {
     the_performance_page(&mut run);
     the_connections_page(&mut run);
     the_power_page(&mut run);
+    old_values(&mut run);
     the_recorder_page(&mut run);
     the_findings_page(&mut run);
     the_apps_page(&mut run);

@@ -85,7 +85,7 @@ impl Run {
         let time = Some(self.ctx.input(|i| i.time) + 0.1);
         let input = egui::RawInput { screen_rect: Some(WINDOW), time, max_texture_side: Some(4096), events, ..Default::default() };
         let (snap, hist, smooth) = (Snapshot { seq: self.seq, ..Default::default() }, History::new(60), Smooth::default());
-        let fd = FrameData { snap: &snap, hist: &hist, rows: &self.rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang: tmop::i18n::Lang::En, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+        let fd = FrameData { snap: &snap, taken: &snap, age: Default::default(), hist: &hist, rows: &self.rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang: tmop::i18n::Lang::En, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(input, |root| {
             egui::CentralPanel::default().show(root, |ui| app.processes_page(ui, &fd));
