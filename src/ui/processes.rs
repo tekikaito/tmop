@@ -1199,7 +1199,7 @@ impl App {
         let body = self.page_title(ui, &pal, "Processes", &subtitle);
         let st = theme::status(&pal);
         {
-            let c = pos2(title_area.left() + 12.0 + 1.0 + 4.0, title_area.top() + 44.0 + 8.0);
+            let c = pos2(title_area.left() + 1.0 + 4.0, title_area.top() + 44.0 + 8.0);
             let color = if iv.is_some() { st.ok } else { pal.text_faint };
             if iv.is_some() && fd.bloom > 0.0 {
                 ui.painter().circle_filled(c, 6.0, with_alpha(color, 0.25));
@@ -1739,7 +1739,7 @@ impl App {
 
         let full = ui.max_rect();
         let p = ui.painter().clone();
-        let x0 = full.left() + 12.0;
+        let x0 = full.left();
         let mut y = full.top() + 6.0;
 
         // Breadcrumb.

@@ -786,9 +786,9 @@ impl App {
         let software_gl = self.software_gl;
         let subtitle = format!("saved automatically \u{b7} {} \u{b7} {}", settings::default_path().display(), Page::Settings.shortcut());
         let body = self.page_title(ui, &pal, "Settings", &subtitle);
-        let area = Rect::from_min_max(pos2(body.left() + 12.0, body.top() + 4.0), pos2(body.right(), body.bottom()));
+        let area = Rect::from_min_max(pos2(body.left(), body.top() + 4.0), pos2(body.right(), body.bottom()));
         let nav = Rect::from_min_size(area.min, vec2(NAV_W, area.height()));
-        let column = Rect::from_min_max(pos2(nav.right() + 20.0, area.top()), area.max);
+        let column = Rect::from_min_max(pos2(nav.right() + 20.0, area.top()), pos2(area.right() + super::SCROLL_PAD, area.bottom()));
         let mut changed = false;
         let catalog_names: Vec<(String, String)> = self.catalog.skins.iter().map(|k| (k.id.clone(), k.name.clone())).collect();
         let mut reload_skins = false;
@@ -816,7 +816,7 @@ impl App {
                     .auto_shrink([false, false])
                     .show_029(ui, [false, true], |ui| {
                         // Leave room for the scroll bar so the cards aren't covered by it.
-                        ui.set_max_width(ui.available_width() - 14.0);
+                        ui.set_max_width(ui.available_width() - super::SCROLL_PAD);
                         let s = &mut self.settings;
                         let (pals, pui) = (&mut self.palettes, &mut self.palette_ui);
                         section(ui, &pal, &mut sections, SECTIONS[0], |ui| {

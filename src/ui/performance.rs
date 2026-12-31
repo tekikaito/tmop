@@ -316,10 +316,11 @@ impl App {
             }
             open
         });
-        ui.scope_builder(egui::UiBuilder::new().max_rect(detail), |ui| {
+        let wide = detail.with_max_x(detail.right() + super::SCROLL_PAD);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(wide), |ui| {
             egui::ScrollArea::vertical().id_salt("perf-detail").auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
                 let top = ui.cursor().min;
-                let w = ui.available_width();
+                let w = ui.available_width() - super::SCROLL_PAD;
                 let mut y = top.y;
                 y += self.detail(ui, fd, top.x, y, w, figure, &mut act) + GAP;
                 if self.device == Device::Gpu {
@@ -2476,7 +2477,7 @@ mod tests {
         let facts: Vec<(String, String)> = labels.iter().map(|l| (l.to_string(), "12.3 GB".to_string())).collect();
         // Content width at window width `win`: the rail, the page margins, the device list and
         // its gap, and the card's padding.
-        let card = |win: f32| win - crate::ui::RAIL_W - 40.0 - LIST_W - GAP - 48.0;
+        let card = |win: f32| win - crate::ui::RAIL_W - 2.0 * crate::ui::PAGE_PAD - LIST_W - GAP - 48.0;
         let (mut default, mut wide, mut cell) = (0, 0, Rect::NOTHING);
         ctx.run_ui(egui::RawInput::default(), |root| {
             let p = root.ctx().layer_painter(egui::LayerId::background());
