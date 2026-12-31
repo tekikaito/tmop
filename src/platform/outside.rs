@@ -40,9 +40,15 @@ pub fn allow() {
     ALLOWED.store(true, Ordering::Relaxed);
 }
 
+/// Whether this is the program and no test. A test must not start WSL or Docker on the PC it runs on, so what starts one of
+/// them on its own (a check when TMOP starts, or while a page is drawn) asks here first.
+pub fn is_program() -> bool {
+    ALLOWED.load(Ordering::Relaxed)
+}
+
 /// Does `act` in the program. Elsewhere it writes `request` down and answers `instead`.
 pub fn through<T>(request: Request, instead: T, act: impl FnOnce() -> T) -> T {
-    if ALLOWED.load(Ordering::Relaxed) {
+    if is_program() {
         return act();
     }
     REFUSED.lock().unwrap_or_else(|e| e.into_inner()).push(request);

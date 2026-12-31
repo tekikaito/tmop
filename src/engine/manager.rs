@@ -1744,6 +1744,8 @@ mod tests {
     #[test]
     #[ignore = "real WSL distro: needs the TMOP_ENGINE_* test overrides described above"]
     fn real_setup_from_local_tarball() {
+        #[cfg(windows)]
+        crate::engine::wsl::REAL.store(true, Ordering::Relaxed);
         let ov = Overrides::from_env();
         let dir = ov.data_dir.clone().expect("TMOP_ENGINE_DATA_DIR is set");
         let mut mgr = EngineManager::new(dir.clone(), false, Arc::new(|| {}));
@@ -1763,6 +1765,7 @@ mod tests {
     #[ignore = "real WSL distro: needs the TMOP_ENGINE_* test overrides and a running engine"]
     fn real_setters_on_running_engine() {
         use crate::engine::wsl;
+        wsl::REAL.store(true, Ordering::Relaxed);
         let ov = Overrides::from_env();
         let dir = ov.data_dir.clone().expect("TMOP_ENGINE_DATA_DIR is set");
         let wslconfig = wslconfig_path().expect("TMOP_WSLCONFIG is set");

@@ -258,8 +258,12 @@ fn failure_text(output: &str, status: &str) -> String {
     tail.join("\n")
 }
 
-/// True when `docker compose version` succeeds. The answer is cached for the process lifetime.
+/// True when `docker compose version` succeeds. The answer is cached for the process lifetime. In a test it is false and
+/// nothing is started.
 pub fn compose_available() -> bool {
+    if !crate::platform::outside::is_program() {
+        return false;
+    }
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
         let mut cmd = Command::new("docker");
