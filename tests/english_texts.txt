@@ -112,6 +112,7 @@ Disk sequential write
 Disk sequential write: made up
 Disk test folder
 Elapsed
+FINISHED
 FINISHED ↓
 Finished
 GB/s
@@ -141,6 +142,8 @@ Save table as CSV…
 Starting · # Mops/s so far
 TEST
 TEST PROGRESS
+TEST ↑
+TEST ↓
 The same mix on every logical processor
 Unbuffered # KiB reads at random offsets, queue depth #
 Unbuffered # KiB reads at random offsets, queue depth # · # IOPS so far

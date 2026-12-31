@@ -1480,6 +1480,8 @@ fn files_stay_english(run: &mut Run, home: &Path) {
     run.app.page = Page::Settings;
     run.page.clear();
     let mut files = Vec::new();
+    let alerts = run.app.settings.alerts.clone();
+    (run.app.settings.alerts.cpu_enabled, run.app.settings.alerts.cpu_above, run.app.settings.alerts.temperature_enabled) = (true, 77, true);
     for language in ["en", "de"] {
         run.app.settings.appearance.language = language.into();
         run.app.save_settings();
@@ -1517,6 +1519,8 @@ fn files_stay_english(run: &mut Run, home: &Path) {
         assert!(log.contains("\tfailed: no longer exists\t"), "{log}");
         files.push([settings.replace("\"de\"", "\"en\""), recording, log].map(|t| as_in_the_file(&t)));
     }
+    run.app.settings.alerts = alerts;
+    assert!(files[0][0].contains("cpuEnabled\":true"), "the alerts are in the settings: {}", files[0][0]);
     assert_eq!(files[0], files[1], "the settings, a recording and the log of deletions");
 }
 
@@ -1692,7 +1696,13 @@ fn the_benchmarks_page(run: &mut Run) {
         look.at_rest(run, &PAGE_SIZES, &mut frame);
         look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
     }
+    // Rule 254: the tests sort by their English names, so the rows have one order.
     run.app.bench.show(None);
+    for desc in [false, true] {
+        run.app.bench_ui.table = tmop::ui::table::TableState::sorted_by(1, desc);
+        same_csv(run, ("TEST", "TEST"), &mut |run, lang, size, events| plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.benchmarks_page(ui, fd)));
+    }
+    run.app.bench_ui.table = Default::default();
     run.app.bench.history = Vec::new();
     finished(wrong, all, &["Benchmarks", "Alle starten", "CPU, ein Thread", "gepuffert", "Abgebrochen", "Der Test ist fehlgeschlagen: made up"]);
 }

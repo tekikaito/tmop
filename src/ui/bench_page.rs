@@ -163,7 +163,7 @@ impl App {
                     let mut order: Vec<usize> = (0..hist.len()).collect();
                     st.sort(hist, &mut order, |a, b, col| match col {
                         0 => a.when.cmp(&b.when),
-                        1 => title(lang, a.test).cmp(title(lang, b.test)),
+                        1 => a.test.title().cmp(b.test.title()),
                         2 => cmp_f(a.value, b.value),
                         _ => a.detail.cmp(&b.detail),
                     });
