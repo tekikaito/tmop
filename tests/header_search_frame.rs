@@ -42,7 +42,7 @@ fn texts(shape: &Shape, out: &mut Vec<(String, Rect)>) {
 fn extent(shape: &Shape, clip: Rect, out: &mut Rect) {
     let rect = match shape {
         Shape::Vec(v) => return v.iter().for_each(|s| extent(s, clip, out)),
-        Shape::Text(t) if !t.galley.text().trim().is_empty() => Rect::from_min_size(t.pos, t.galley.size()),
+        Shape::Text(t) if !t.galley.text().trim().is_empty() => t.galley.rect.translate(t.pos.to_vec2()),
         Shape::Rect(r) if r.fill.a() > 0 && (60.0..1320.0 - tmop::ui::RAIL_W).contains(&r.rect.width()) => r.rect,
         _ => return,
     };
