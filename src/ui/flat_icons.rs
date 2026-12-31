@@ -258,6 +258,7 @@ fn glyph(p: &egui::Painter, r: egui::Rect, icon: Icon, c: egui::Color32) -> bool
         | Icon::Close
         | Icon::Chevron
         | Icon::ChevronDown
+        | Icon::ChevronUp
         | Icon::ChevronRight
         | Icon::Play
         | Icon::Pause
