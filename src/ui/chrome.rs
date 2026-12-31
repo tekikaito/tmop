@@ -97,7 +97,7 @@ impl App {
             let cy = full.top() + 16.0 + 20.0;
             // Left: mark, wordmark, machine.
             let mut left = full.left() + 28.0;
-            widgets::logo(&p, pos2(left + 14.0, cy), 28.0, pal.accent);
+            widgets::logo(&p, pos2(left + 14.0, cy), 28.0, pal.accent, pal.text);
             left += 28.0 + 12.0;
             left = widgets::tracked_text(&p, pos2(left, cy), Align2::LEFT_CENTER, "TMOP", theme::semibold(15.0), pal.text, 0.18).right() + 12.0;
             let machine_w = if self.machine.is_empty() { 0.0 } else { widgets::text_width(&p, &self.machine, theme::ui(12.0)) };

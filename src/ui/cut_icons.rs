@@ -1,5 +1,5 @@
 //! The sidebar's icons (#411): solid blocks with slanted cuts, like the T of the program icon. Every icon has one lit
-//! part, a main part and, in most, a dimmed part.
+//! part, a main part and, in most, a dimmed part. The T itself is here too, as the mark next to the program's name.
 //!
 //! The grid is 22 units, one unit per pixel at the sidebar's size, with a margin of about one unit. Cuts run along `x + y = const`.
 use super::widgets::Icon;
@@ -293,6 +293,50 @@ pub(super) fn draw(p: &egui::Painter, r: egui::Rect, icon: Icon, color: Color32,
     p.add(mesh);
 }
 
+/// The T of the program icon: its lit corner, the bar with the stem, and the foot. The points are those of `icon::art` (`PARTS`,
+/// `PARTS_SMALL`), on its grid of 256 units.
+fn mark(small: bool) -> Vec<Piece> {
+    if small {
+        vec![
+            poly(Lit, &[(40.0, 48.0), (84.0, 48.0), (40.0, 92.0)]),
+            poly(Main, &[(112.0, 48.0), (216.0, 48.0), (216.0, 96.0), (160.0, 96.0), (160.0, 128.0), (96.0, 192.0), (96.0, 96.0), (64.0, 96.0)]),
+            poly(Main, &[(104.0, 208.0), (160.0, 152.0), (160.0, 208.0)]),
+        ]
+    } else {
+        vec![
+            poly(Lit, &[(48.0, 54.0), (78.0, 54.0), (48.0, 84.0)]),
+            poly(Main, &[(98.0, 54.0), (208.0, 54.0), (208.0, 102.0), (152.0, 102.0), (152.0, 134.0), (104.0, 182.0), (104.0, 102.0), (50.0, 102.0)]),
+            poly(Main, &[(104.0, 204.0), (152.0, 156.0), (152.0, 204.0)]),
+        ]
+    }
+}
+
+/// The mark for normal and for small sizes.
+static MARK: LazyLock<[Vec<Piece>; 2]> = LazyLock::new(|| [mark(false), mark(true)]);
+
+/// The smallest and the largest coordinates of a drawing.
+fn extent(pieces: &[Piece]) -> (Pt, Pt) {
+    pieces.iter().flat_map(|p| p.contours.iter().flatten()).fold(((f32::MAX, f32::MAX), (f32::MIN, f32::MIN)), |(lo, hi), q| {
+        ((lo.0.min(q.0), lo.1.min(q.1)), (hi.0.max(q.0), hi.1.max(q.1)))
+    })
+}
+
+/// Draws the T, `width` points wide, around `center`: `color` for its body, `lit` for its lit corner. Under 20 physical pixels it
+/// takes the heavier drawing with the wider cuts. Its top left corner is moved to whole pixels.
+pub(super) fn draw_mark(p: &egui::Painter, center: Pos2, width: f32, color: Color32, lit: Color32) {
+    let ppp = p.ctx().pixels_per_point();
+    let pieces = &MARK[usize::from(width * ppp < 20.0)];
+    let (lo, hi) = extent(pieces);
+    let k = width / (hi.0 - lo.0);
+    let corner = center - Vec2::new(hi.0 - lo.0, hi.1 - lo.1) * (k / 2.0);
+    let corner = Pos2::new((corner.x * ppp).round() / ppp, (corner.y * ppp).round() / ppp);
+    let mut mesh = Mesh::default();
+    for piece in pieces {
+        fill(&mut mesh, piece, corner - Vec2::from(lo) * k, k, if piece.tone == Lit { lit } else { color }, 1.0 / ppp);
+    }
+    p.add(mesh);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,6 +419,28 @@ mod tests {
             }
         }
         assert!(flipped.is_empty(), "{}", flipped.join("\n"));
+    }
+
+    /// The mark keeps its width around its centre at every size it is shown in, its triangles cover it once, and softening flips none.
+    #[test]
+    fn the_mark_fills_its_place() {
+        for width in [12.6, 22.0, 31.4] {
+            let c = pos2(100.25, 60.5);
+            let (b, _) = painted_bounds(|p| draw_mark(p, c, width, Color32::GRAY, Color32::WHITE));
+            let b = b.expect("the mark draws something");
+            assert!((b.width() - width).abs() <= 2.0 && (b.center() - c).length() <= 1.0, "{width}: {b:?}");
+            let small = width < 20.0;
+            let pieces = &MARK[usize::from(small)];
+            let (lo, hi) = extent(pieces);
+            let half = 0.5 * (hi.0 - lo.0) / width;
+            for piece in pieces {
+                let q = &piece.contours[0];
+                let soft: Vec<Pt> = q.iter().zip(softening(q)).map(|(q, o)| (q.0 - o.x * half, q.1 - o.y * half)).collect();
+                let size = |pts: &[Pt]| piece.triangles.iter().map(|t| cross(pts[t[0]], pts[t[1]], pts[t[2]])).collect::<Vec<f32>>();
+                assert!(size(&soft).iter().all(|&a| a >= -1e-3), "{width}: a flipped triangle");
+                assert!((size(q).iter().sum::<f32>() - area(q)).abs() < 1.0, "{width}: a gap or an overlap");
+            }
+        }
     }
 
     /// What is painted stays inside its box, up to the shift to whole pixels and the softened edge.
