@@ -66,8 +66,6 @@ pub struct PerfState {
     pub gpu_selected: Option<String>,
     /// The disk shown while they are separated; the first one when this one is gone.
     pub disk_selected: Option<String>,
-    /// The GPU activity section is open.
-    pub gpu_activity: bool,
     pub gpu_overview_table: TableState,
     pub gpu_table: Option<TableState>,
     /// The highest temperature seen since TMOP started (°C) and when (`HH:MM`, local time).
@@ -275,7 +273,7 @@ impl App {
                 let w = ui.available_width();
                 let mut y = top.y;
                 y += self.detail(ui, fd, top.x, y, w, area.width() >= 1100.0, &mut act) + GAP;
-                if self.device == Device::Gpu && self.perf.gpu_activity {
+                if self.device == Device::Gpu {
                     let (h, opened) = self.gpu_activity(ui, fd, top.x, y, w);
                     y += h + GAP;
                     if let Some((pid, created)) = opened {
@@ -412,7 +410,7 @@ impl App {
             let resp = ui.interact(r, ui.scope_id().with(("dev", d.key(), one)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if d == Device::Gpu {
                 kit::context_menu(&resp, |ui| {
-                    if let Some(m) = gpu_menu(ui, fd, self.perf.gpu_activity) {
+                    if let Some(m) = gpu_menu(ui, fd, self.settings.window.gpu_activity_expanded) {
                         *act = Some(Act::GpuMenu(m));
                     }
                 });
@@ -583,7 +581,7 @@ impl App {
                 // Under the card's content, so the plot keeps its hover readout: right-click only.
                 let section = Rect::from_min_size(pos2(x, y), vec2(w, 300.0));
                 kit::context_menu(&ui.interact(section, ui.scope_id().with("gpu-section"), Sense::click()), |ui| {
-                    if let Some(m) = gpu_menu(ui, fd, self.perf.gpu_activity) {
+                    if let Some(m) = gpu_menu(ui, fd, self.settings.window.gpu_activity_expanded) {
                         *act = Some(Act::GpuMenu(m));
                     }
                 });
