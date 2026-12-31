@@ -19,6 +19,8 @@ const SMALLEST: (f32, f32) = (360.0, 168.0);
 const USUAL: (f32, f32) = (380.0, 528.0);
 /// Made-up PIDs, far above any real one.
 const PID: u32 = 900_000_000;
+/// The bar with no app picked.
+const NONE: &str = "Select an app to end it";
 
 /// Private folders for everything the app reads or writes.
 fn private_env() -> TempDir {
@@ -90,6 +92,7 @@ struct Seen {
     ink: Rect,
     whole: Rect,
     cut: bool,
+    color: egui::Color32,
     layer: usize,
 }
 
@@ -100,7 +103,7 @@ fn texts(shape: &Shape, clip: Rect, layer: usize, out: &mut Vec<Seen>) {
             let whole = shape.visual_bounding_rect();
             let ink = whole.intersect(clip);
             if ink.width() > 1.0 && ink.height() > 1.0 {
-                out.push(Seen { text: t.galley.text().to_string(), ink, whole, cut: t.galley.elided, layer });
+                out.push(Seen { text: t.galley.text().to_string(), ink, whole, cut: t.galley.elided, color: t.galley.job.sections[0].format.color, layer });
             }
         }
         _ => {}
@@ -113,6 +116,8 @@ struct Run {
     size: (f32, f32),
     scale: f32,
     what: &'static str,
+    /// Other processes than the usual ones.
+    rows: Option<Vec<ProcessRow>>,
     seq: u64,
     commands: Vec<ViewportCommand>,
 }
@@ -131,7 +136,7 @@ impl Run {
         let shot = tmop::shot::Plan::parse(&["--screenshot=unused.png".to_string(), "--wait=3600".to_string()]).unwrap();
         let launch = Launch { shot, start_page: Some(Page::Processes), compact, ..Default::default() };
         let app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), s, String::new(), launch);
-        Self { ctx, app, size: USUAL, scale: 1.0, what: "all", seq: 1000, commands: Vec::new() }
+        Self { ctx, app, size: USUAL, scale: 1.0, what: "all", rows: None, seq: 1000, commands: Vec::new() }
     }
 
     fn output(&mut self, events: Vec<Event>) -> egui::FullOutput {
@@ -139,7 +144,11 @@ impl Run {
         {
             let mut shared = self.app.sampler.shared.lock().unwrap();
             shared.latest = Arc::new(readings(self.what, self.seq));
-            shared.processes = Arc::new(if self.what == "nothing" { Vec::new() } else { processes(self.what == "long") });
+            shared.processes = Arc::new(match &self.rows {
+                Some(rows) => rows.clone(),
+                None if self.what == "nothing" => Vec::new(),
+                None => processes(self.what == "long"),
+            });
             let mut history = tmop::metrics::History::new(shared.history.capacity());
             history.push(&shared.latest);
             shared.history = Arc::new(history);
@@ -186,6 +195,12 @@ impl Run {
     fn press(&mut self, text: &str) -> Vec<Seen> {
         let seen = self.settled();
         let at = seen.iter().rev().find(|s| s.text == text).unwrap_or_else(|| panic!("no {text:?} in {seen:#?}")).ink.center();
+        self.click(at)
+    }
+
+    /// Clicks the app's row in the list; its name in the bar comes after it.
+    fn pick(&mut self, app: &str) -> Vec<Seen> {
+        let at = self.settled().iter().find(|s| s.text == app).unwrap_or_else(|| panic!("no {app:?}")).ink.center();
         self.click(at)
     }
 
@@ -241,6 +256,9 @@ fn pages(run: &mut Run, wrong: &mut Vec<String>) {
                 here.extend(wanted.iter().filter(|w| !has(&seen, w)).map(|w| format!("missing: {w:?}")));
                 // Only names, the verdict and the last footer may be cut short, never a figure.
                 here.extend(seen.iter().filter(|s| s.cut && s.text.starts_with(|c: char| c.is_ascii_digit() || c == '\u{2265}')).map(|s| format!("cut short: {:?}", s.text)));
+                // The GPU's last reading, not one of now, is faint; every other figure is not.
+                let faint = if theme == "dark" { tmop::ui::theme::DARK } else { tmop::ui::theme::LIGHT }.text_faint;
+                here.extend(["37", "60", "12", "28"].iter().filter(|f| seen.iter().any(|s| s.text == **f && (s.color == faint) != (what == "held" && **f == "28"))).map(|f| format!("held or not: {f}")));
                 if what == "no GPU" && seen.iter().any(|s| s.text.contains("GPU")) {
                     here.push("a GPU is shown".into());
                 }
@@ -262,7 +280,7 @@ fn dialogs(run: &mut Run, wrong: &mut Vec<String>) {
     ] {
         (run.what, run.size) = (what, USUAL);
         run.settled();
-        run.press(app);
+        run.pick(app);
         let seen = run.press("End task");
         if !seen.iter().any(|s| s.text.replace("**", "").contains(title)) {
             wrong.push(format!("{app}: no dialog that says {title:?}: {:?}", seen.iter().map(|s| &s.text).collect::<Vec<_>>()));
@@ -304,8 +322,93 @@ fn dialogs(run: &mut Run, wrong: &mut Vec<String>) {
         assert!(!seen.iter().any(|s| s.text.contains(title) && s.text.contains('?')), "{app}: the dialog is still there");
         run.size = USUAL;
         // The same row again: nothing is picked.
-        run.press(app);
+        assert!(has(&run.pick(app), NONE), "{app} is still picked");
     }
+}
+
+/// The app picked exits: nothing is picked, also when it is started again at once.
+fn exits(run: &mut Run, wrong: &mut Vec<String>) {
+    run.size = USUAL;
+    assert!(has(&run.settled(), NONE));
+    // Once gone it comes back at the end of the calm order, so that is last.
+    for again in [true, false] {
+        let seen = run.pick("Music Player");
+        // In the list and in the bar.
+        if has(&seen, NONE) || seen.iter().filter(|s| s.text == "Music Player").count() != 2 {
+            wrong.push("the app is not picked".into());
+        }
+        let mut rows = processes(false);
+        let at = rows.iter().position(|r| r.name == "app1.made").unwrap();
+        if again {
+            // The same program, and even the same PID.
+            rows[at].create_time += 5000;
+        } else {
+            rows.remove(at);
+        }
+        run.rows = Some(rows);
+        let seen = run.settled();
+        if !has(&seen, NONE) || seen.iter().filter(|s| s.text == "Music Player").count() != usize::from(again) {
+            wrong.push(format!("still picked after its exit (started again: {again})"));
+        }
+        run.rows = None;
+        run.settled();
+    }
+}
+
+/// The page under TMOP's own title bar, from its smallest window on.
+fn own_title_bar(run: &mut Run, wrong: &mut Vec<String>) {
+    run.app.own_title_bar = true;
+    let [w, h] = compact::min_size(true);
+    let [uw, uh] = compact::default_size(true);
+    for (what, size) in ["all", "long"].iter().flat_map(|what| [(w, h), (uw, uh), (900.0, 500.0)].map(|s| (*what, s))) {
+        (run.what, run.size) = (what, size);
+        let seen = run.settled();
+        wrong.extend(misplaced(&seen, size).into_iter().chain(controls_over_each_other(run, f32::INFINITY)).map(|w| format!("own title bar, {what}, {size:?}: {w}")));
+        if !has(&seen, "TMOP") || !has(&seen, "NETWORK") {
+            wrong.push(format!("own title bar, {what}, {size:?}: a part is missing"));
+        }
+        if seen.iter().any(|s| s.text != "TMOP" && s.ink.top() < 30.0) {
+            wrong.push(format!("own title bar, {what}, {size:?}: the page reaches into it"));
+        }
+    }
+    (run.app.own_title_bar, run.what) = (false, "all");
+}
+
+/// Buttons, and other things that take a click, that lie over each other in the last frame or
+/// leave the window, of those that start in its upper `height`. The title bar's drag area is below what is on it.
+fn controls_over_each_other(run: &Run, height: f32) -> Vec<String> {
+    let window = Rect::from_min_size(Pos2::ZERO, run.size.into()).expand(0.5);
+    let drag = egui::Id::unique("tmop-titlebar-drag");
+    let rects: Vec<Rect> = run.ctx.viewport(|v| v.prev_pass.widgets.get_layer(egui::LayerId::background()).filter(|w| w.sense.senses_click() && w.id != drag).map(|w| w.interact_rect).filter(|r| r.is_positive() && r.top() < height).collect());
+    let mut out = Vec::new();
+    for (i, a) in rects.iter().enumerate() {
+        if !window.contains_rect(*a) {
+            out.push(format!("a control leaves the window: {a:?}"));
+        }
+        out.extend(rects[i + 1..].iter().filter(|b| a.shrink(1.0).intersects(b.shrink(1.0))).map(|b| format!("controls over each other: {a:?} and {b:?}")));
+    }
+    out
+}
+
+/// The full view's header with the button to the compact mode, in the smallest window, with and
+/// without TMOP's own title bar.
+fn full_header(run: &mut Run, wrong: &mut Vec<String>) {
+    for (own, width) in [(false, 900.0), (true, 900.0), (false, 1320.0), (true, 1320.0)] {
+        run.app.own_title_bar = own;
+        run.size = (width, 600.0);
+        let seen: Vec<Seen> = run.settled().into_iter().filter(|s| s.ink.top() < 64.0).collect();
+        let name = format!("header at {width}, own title bar {own}");
+        if !has(&seen, "TMOP") {
+            wrong.push(format!("{name}: not drawn"));
+        }
+        wrong.extend(misplaced(&seen, run.size).into_iter().map(|w| format!("{name}: {w}")));
+        let header = run.ctx.viewport(|v| v.prev_pass.widgets.get_layer(egui::LayerId::background()).filter(|w| w.sense.senses_click() && w.interact_rect.bottom() < 64.0).count());
+        if header < if own { 7 } else { 4 } {
+            wrong.push(format!("{name}: only {header} controls"));
+        }
+        wrong.extend(controls_over_each_other(run, 64.0).into_iter().map(|w| format!("{name}: {w}")));
+    }
+    run.app.own_title_bar = false;
 }
 
 /// The recording is shown, also in the smallest window.
@@ -354,8 +457,11 @@ fn the_compact_mode_holds_together() {
     let mut run = Run::new(true);
     pages(&mut run, &mut wrong);
     dialogs(&mut run, &mut wrong);
+    exits(&mut run, &mut wrong);
+    own_title_bar(&mut run, &mut wrong);
     recording(&mut run, &home, &mut wrong);
     switches(&mut run);
+    full_header(&mut run, &mut wrong);
     let wrong: std::collections::BTreeSet<String> = wrong.into_iter().collect();
     assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.into_iter().take(40).collect::<Vec<_>>().join("\n"));
 }

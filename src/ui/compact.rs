@@ -5,11 +5,11 @@
 //! What the page says is what the Summary page says: the verdict, the levels and the app groups
 //! come from the same place ([`App::assess`]).
 
-use super::health::{AppGroup, Level};
-use super::summary::{consumer_cell, consumers_empty, gpu_footer, level_color, ring_color, Verdict};
+use super::health::AppGroup;
+use super::summary::{consumer_cell, consumers_empty, gpu_footer, ring_color, verdict_icon, Verdict};
 use super::theme::{self, with_alpha, Palette};
 use super::widgets::{self, Button, ButtonSize, Icon};
-use super::window_mode::{fit_on_screen, Mode, Spot, FULL_MIN, FULL_SIZE};
+use super::window_mode::{fit_on_screen, Mode, Spot, WindowModes, FULL_MIN, FULL_SIZE};
 use super::{chrome, fmt_hms, kit, placement, titlebar, App, FrameData, Page};
 use crate::metrics::reading::{Total, NONE_TEXT};
 use crate::process::{self, format_bytes, format_rate, Action, ProcessRow};
@@ -60,6 +60,63 @@ pub(super) fn spot(w: &settings::Window, title: bool, mode: Mode, here: Option<W
         Some(fit_on_screen(at, [pixels(size[0] + 16.0), pixels(size[1] + 40.0)], &placement::screens()?))
     });
     Spot { position, size: Some(size) }
+}
+
+/// Puts what is known of `spot` into the settings of `mode`. True when that changed them.
+fn keep_spot(w: &mut settings::Window, mode: Mode, spot: Spot) -> bool {
+    let (position, size) = match mode {
+        Mode::Full => (&mut w.position, &mut w.size),
+        Mode::Compact => (&mut w.compact_position, &mut w.compact_size),
+    };
+    super::store(position, spot.position) | super::store(size, spot.size)
+}
+
+/// The window's last place and size when TMOP closes, also when they had not yet settled (#203).
+pub(super) fn keep_last(w: &mut settings::Window, modes: &WindowModes) -> bool {
+    keep_spot(w, modes.mode(), modes.latest())
+}
+
+/// What the command line says about the first window.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Asked {
+    /// `--window-size=`.
+    pub size: Option<[f32; 2]>,
+    /// `--maximized`.
+    pub maximized: bool,
+    /// `--screenshot=`.
+    pub shot: bool,
+    /// `--popout`: the popout alone, which has its own place and size.
+    pub popout: bool,
+    /// Something that is shown on a page of the full view ([`super::Launch::shows_page`]).
+    pub page: bool,
+}
+
+/// How the first window opens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Start {
+    pub compact: bool,
+    pub maximized: bool,
+    /// Inner size, and the smallest one.
+    pub size: [f32; 2],
+    pub min: [f32; 2],
+    pub position: Option<WindowPos>,
+}
+
+/// The main window opens as it was closed, in the mode used last, unless the command line asks for
+/// something else: a size, the maximized window, a screenshot and a page are for the full view. A
+/// saved place that no screen shows any more is left to the system.
+pub fn start(w: &settings::Window, title: bool, asked: Asked) -> Start {
+    let plain = !asked.popout && asked.size.is_none();
+    let compact = w.compact && plain && !asked.maximized && !asked.shot && !asked.page;
+    let mode = if compact { Mode::Compact } else { Mode::Full };
+    let saved = if plain && !asked.shot { spot(w, title, mode, None) } else { Spot::default() };
+    Start {
+        compact,
+        maximized: asked.maximized || (plain && !compact && w.maximized),
+        size: asked.size.or(saved.size).unwrap_or(FULL_SIZE),
+        min: if compact { min_size(title) } else { FULL_MIN },
+        position: saved.position,
+    }
 }
 
 // ------------------------------------------------------------------ layout
@@ -179,26 +236,40 @@ pub enum End {
 /// ([`AppGroup::root`]), never about the busiest one, which may be any of its children. With
 /// several processes below that one the dialog offers it alone or its whole tree. A process of
 /// the app outside that tree (a second, separate start) is not part of either.
+///
+/// Nothing of the system is ended from here: not an app with any process of it, and not a tree
+/// with one, where only the root can be ended (`windows`: how the system names its own).
 pub fn end_of(g: &AppGroup, rows: &[ProcessRow], me: u32, windows: bool) -> End {
     let Some(root) = rows.get(g.root) else { return End::Off("It has exited.".into()) };
-    if g.system {
+    let of_system = |r: &ProcessRow| process::is_os_process(r) || process::is_system_account(r.user.as_deref()) || r.pid == if windows { 4 } else { 1 };
+    let app: Vec<&ProcessRow> = rows.iter().filter(|r| r.pid != 0 && r.name.to_lowercase() == g.key).collect();
+    if g.system || app.iter().any(|r| of_system(r)) {
         return End::Off(format!("{} is part of the operating system. The Processes page in the full view lists its processes.", g.name));
     }
-    // System, Registry and the like: Windows names no program file for its own core processes.
-    if windows && (root.pid <= 4 || root.path.is_none()) {
+    // Registry, protected programs and the like: Windows names no program file for them.
+    if windows && root.path.is_none() {
         return End::Off(format!("Windows names no program file for {}: it is part of the system or protected by it.", g.name));
     }
     if root.pid == me {
         return End::Off("This is TMOP itself.".into());
     }
-    let tree = process::tree_of(rows, root.pid);
-    if g.count == 1 || tree.len() < 2 {
-        let others = if g.count > 1 { format!(". {} of this app were started on their own and go on", widgets::counted(g.count as u64 - 1, "other process", "other processes")) } else { String::new() };
-        return End::Ask { action: Action::EndTask, row: g.root, tip: format!("End {} ({}). Asks first{others}", root.name, root.pid) };
+    let tree: Vec<&ProcessRow> = process::tree_of(rows, root.pid).into_iter().filter_map(|pid| rows.iter().find(|r| r.pid == pid)).collect();
+    let system = tree.iter().filter(|r| of_system(r)).count();
+    let all = g.count > 1 && tree.len() > 1 && system == 0;
+    let mut tip = format!("End {} ({})", root.name, root.pid);
+    if all {
+        tip += &format!(" alone or with all it started, {}", widgets::counted(tree.len() as u64, "process", "processes"));
     }
-    let outside = rows.iter().filter(|r| r.pid != 0 && r.name.to_lowercase() == g.key && !tree.contains(&r.pid)).count();
-    let outside = if outside > 0 { format!(". {} of this app were started on their own and go on", widgets::counted(outside as u64, "other process", "other processes")) } else { String::new() };
-    End::Ask { action: Action::EndTree, row: g.root, tip: format!("End {} ({}) alone or with all it started, {}. Asks first{outside}", root.name, root.pid, widgets::counted(tree.len() as u64, "process", "processes")) }
+    tip += ". Asks first";
+    if system > 0 {
+        tip += &format!(". What it started stays: {} of that {} to the operating system", widgets::counted(system as u64, "process", "processes"), if system == 1 { "belongs" } else { "belong" });
+    }
+    let outside = app.iter().filter(|r| !tree.iter().any(|t| t.pid == r.pid)).count();
+    if outside > 0 {
+        let (was, its, goes) = if outside == 1 { ("was", "its", "goes") } else { ("were", "their", "go") };
+        tip += &format!(". {} of this app {was} started on {its} own and {goes} on", widgets::counted(outside as u64, "other process", "other processes"));
+    }
+    End::Ask { action: if all { Action::EndTree } else { Action::EndTask }, row: g.root, tip }
 }
 
 /// `groups` (busiest first, in the Summary page's calm order) in the order of `sort`.
@@ -313,22 +384,12 @@ impl App {
             self.settings_dirty = true;
         }
         if keep {
-            self.remember_spot(self.modes.mode(), frame.seen);
+            self.settings_dirty |= keep_spot(&mut self.settings.window, self.modes.mode(), frame.seen);
         }
         self.note_mode();
         if self.modes.moving() {
             ctx.request_repaint();
         }
-    }
-
-    /// Puts what is known of `spot` into the settings of `mode`.
-    pub(super) fn remember_spot(&mut self, mode: Mode, spot: Spot) {
-        let w = &mut self.settings.window;
-        let (position, size) = match mode {
-            Mode::Full => (&mut w.position, &mut w.size),
-            Mode::Compact => (&mut w.compact_position, &mut w.compact_size),
-        };
-        self.settings_dirty |= super::store(position, spot.position) | super::store(size, spot.size);
     }
 
     /// TMOP opens in the mode used last.
@@ -349,7 +410,7 @@ impl App {
         let want = spot(&self.settings.window, self.own_title_bar, to, self.modes.latest().position);
         let last = self.modes.switch(to, want, to == Mode::Full && self.settings.window.maximized);
         if self.shot.is_none() {
-            self.remember_spot(from, last);
+            self.settings_dirty |= keep_spot(&mut self.settings.window, from, last);
         }
         self.note_mode();
     }
@@ -394,7 +455,7 @@ impl App {
         let cy = r.center().y;
         // The dialogs come first: nothing here changes the window under them.
         let idle = !kit::dialog_open(ui.ctx());
-        let color = level_color(&st, v.health.level);
+        let (glyph, color) = verdict_icon(&v.health, pal);
         let left = r.left() + 26.0;
         let recording = self.recorder.is_recording().then(|| fmt_hms(self.recorder.elapsed().unwrap_or_default()));
         let recording_w = recording.as_ref().map_or(0.0, |t| 14.0 + widgets::text_width(&p, t, theme::mono(11.0)) + 8.0);
@@ -437,11 +498,11 @@ impl App {
         }
 
         let icon = Rect::from_center_size(pos2(r.left() + 9.0, cy), vec2(18.0, 18.0));
-        if v.health.level == Level::Good {
-            p.circle_stroke(icon.center(), 8.0, Stroke::new(1.6_f32, color));
-            widgets::draw_icon(&p, Rect::from_center_size(icon.center(), vec2(11.0, 11.0)), Icon::Check, color);
+        if glyph == Icon::Alert {
+            widgets::draw_icon(&p, icon, glyph, color);
         } else {
-            widgets::draw_icon(&p, icon, Icon::Alert, color);
+            p.circle_stroke(icon.center(), 8.0, Stroke::new(1.6_f32, color));
+            widgets::draw_icon(&p, Rect::from_center_size(icon.center(), vec2(11.0, 11.0)), glyph, color);
         }
         let galley = sentence(&p, v, color, pal, room(button_w));
         let text = Rect::from_min_size(pos2(left, cy - galley.size().y / 2.0), galley.size());
@@ -687,11 +748,37 @@ mod tests {
     fn the_system_and_tmop_are_not_ended_from_here() {
         let rows = vec![row(4, 0, "System", 1.0, 1), ProcessRow { path: None, ..row(900_005, 0, "Registry", 1.0, 1) }, row(900_099, 0, "tmop.made", 1.0, 1), row(900_006, 0, "app.made", 1.0, 1)];
         assert_eq!(["system", "registry", "tmop.made", "app.made"].map(|k| asked(&rows, k).is_some()), [false, false, false, true]);
+        // Off Windows a missing path says nothing, and PID 1 started everything.
         let groups = app_groups(&rows, true);
-        let app = AppGroup { system: true, ..groups.iter().find(|g| g.key == "app.made").unwrap().clone() };
-        assert!(matches!(end_of(&app, &rows, 1, false), End::Off(why) if why.contains("operating system")));
-        // Off Windows a missing path says nothing.
-        assert!(matches!(end_of(&AppGroup { system: false, ..groups.iter().find(|g| g.key == "registry").unwrap().clone() }, &rows, 1, false), End::Ask { .. }));
+        assert!(matches!(end_of(groups.iter().find(|g| g.key == "registry").unwrap(), &rows, 900_099, false), End::Ask { .. }));
+        let init = [row(1, 0, "init.made", 1.0, 1), row(900_002, 1, "x.made", 1.0, 1)];
+        assert!(matches!(end_of(&app_groups(&init, true)[0], &init, 900_099, false), End::Off(_)));
+    }
+
+    /// One process of the system in an app is enough, whichever comes first and whatever TMOP could
+    /// read of the others.
+    #[test]
+    fn an_app_with_a_process_of_the_system_is_not_ended() {
+        let os_path = if cfg!(windows) { format!("{}\\System32\\host.exe", crate::platform::system_root().trim_end_matches('\\')) } else if cfg!(target_os = "macos") { "/System/host".into() } else { "/usr/sbin/host".into() };
+        let (os, unread) = (Some(os_path), None);
+        let own = Some("/opt/made/host.exe".to_string());
+        let host = |pid, path: &Option<String>, memory| ProcessRow { path: path.clone(), user: None, ..row(pid, 7, "host.exe", 1.0, memory) };
+        for paths in [[&unread, &os], [&os, &unread], [&own, &os], [&os, &own], [&os, &os]] {
+            for memory in [[1, 50], [50, 1]] {
+                let rows = [host(900_001, paths[0], memory[0]), host(900_002, paths[1], memory[1])];
+                assert_eq!(asked(&rows, "host.exe"), None, "{paths:?} {memory:?}");
+            }
+        }
+        assert!(asked(&[host(900_001, &own, 1), host(900_002, &own, 2)], "host.exe").is_some());
+        // A system account, whatever the path.
+        let account = if cfg!(windows) { r"NT AUTHORITY\SYSTEM" } else { "root" };
+        assert_eq!(asked(&[host(900_001, &own, 9), ProcessRow { user: Some(account.into()), ..host(900_002, &own, 1) }], "host.exe"), None);
+        // One in the tree of another app: that app's own root alone, and it says so.
+        let rows = [row(900_001, 7, "shell.made", 1.0, 50), row(900_002, 900_001, "shell.made", 1.0, 10), ProcessRow { parent_pid: 900_002, ..host(900_003, &os, 1) }];
+        assert_eq!(asked(&rows, "shell.made"), Some((Action::EndTask, 900_001)));
+        let End::Ask { tip, .. } = end_of(&app_groups(&rows, true)[0], &rows, 1, true) else { panic!() };
+        assert!(tip.contains("What it started stays: 1 process of that belongs to the operating system"), "{tip}");
+        assert_eq!(asked(&rows[..2], "shell.made"), Some((Action::EndTree, 900_001)));
     }
 
     #[test]
@@ -727,5 +814,105 @@ mod tests {
         (w.size, w.compact_size) = (Some([1000.0, 700.0]), Some([100.0, 300.0]));
         assert_eq!(spot(&w, false, Mode::Full, None).size, Some([1000.0, 700.0]));
         assert_eq!(spot(&w, false, Mode::Compact, None).size, Some([360.0, 300.0]), "never below the smallest");
+    }
+
+    fn at(x: i32) -> Option<WindowPos> {
+        Some(WindowPos { x, y: 40, scale: 1.0 })
+    }
+
+    fn remembered(compact: bool, maximized: bool) -> settings::Window {
+        settings::Window { compact, maximized, position: at(100), size: Some([1000.0, 700.0]), compact_position: at(200), compact_size: Some([400.0, 500.0]), ..Default::default() }
+    }
+
+    /// What is saved while the window is used, and when TMOP closes, goes to the mode shown.
+    #[test]
+    fn a_place_is_kept_for_its_own_mode() {
+        let spot = Spot { position: at(300), size: Some([950.0, 650.0]) };
+        for mode in [Mode::Full, Mode::Compact] {
+            let mut want = remembered(false, true);
+            if mode == Mode::Full {
+                (want.position, want.size) = (spot.position, spot.size);
+            } else {
+                (want.compact_position, want.compact_size) = (spot.position, spot.size);
+            }
+            let mut w = remembered(false, true);
+            assert!(keep_spot(&mut w, mode, spot) && !keep_spot(&mut w, mode, spot) && !keep_spot(&mut w, mode, Spot::default()));
+            assert_eq!(w, want, "{mode:?}");
+            // At the exit, from what the window last reported.
+            let mut modes = WindowModes::new(mode, None, false, min_size(false));
+            let rect = Rect::from_min_size(pos2(300.0, 40.0), vec2(950.0, 650.0));
+            let info = egui::ViewportInfo { native_pixels_per_point: Some(1.0), outer_rect: Some(rect), inner_rect: Some(rect), ..Default::default() };
+            assert_eq!(modes.frame(&info, 1.0, 0.0, |_| Spot::default()).seen, Spot::default(), "not settled yet");
+            let mut w = remembered(false, true);
+            assert!(keep_last(&mut w, &modes));
+            assert_eq!(w, want, "{mode:?} at the exit");
+        }
+    }
+
+    #[test]
+    fn the_first_window_opens_in_the_mode_used_last() {
+        // Any monitor: whether a place is on one is `placement`'s to say.
+        let on_screen = |p: Option<WindowPos>, s: [f32; 2]| placement::usable(p, s[0]);
+        let full = |maximized| Start { compact: false, maximized, size: [1000.0, 700.0], min: FULL_MIN, position: on_screen(at(100), [1000.0, 700.0]) };
+        let none = Asked::default();
+        assert_eq!(start(&remembered(false, false), false, none), full(false));
+        assert_eq!(start(&remembered(false, true), false, none), full(true));
+        // The full view's maximized state is not the compact window's.
+        let compact = Start { compact: true, maximized: false, size: [400.0, 500.0], min: min_size(false), position: on_screen(at(200), [400.0, 500.0]) };
+        assert_eq!(start(&remembered(true, true), false, none), compact);
+        assert_eq!(start(&remembered(true, false), true, none).min, min_size(true));
+        let fresh = settings::Window { compact: true, ..Default::default() };
+        assert_eq!(start(&fresh, false, none).size, default_size(false));
+        assert_eq!(start(&settings::Window::default(), false, none).size, FULL_SIZE);
+        // What the command line asks for is in the full view.
+        for compact in [false, true] {
+            let w = remembered(compact, false);
+            assert_eq!(start(&w, false, Asked { maximized: true, ..none }), full(true));
+            assert_eq!(start(&w, false, Asked { page: true, ..none }), full(false));
+            let sized = Asked { size: Some([500.0, 400.0]), ..none };
+            let plain = Start { compact: false, maximized: false, size: FULL_SIZE, min: FULL_MIN, position: None };
+            assert_eq!(start(&w, false, sized), Start { size: [500.0, 400.0], ..plain });
+            assert_eq!(start(&w, false, Asked { shot: true, ..none }), plain);
+            assert_eq!(start(&w, false, Asked { popout: true, ..none }), plain);
+        }
+        assert!(!start(&remembered(false, true), false, Asked { popout: true, ..none }).maximized);
+        assert!(!start(&remembered(false, true), false, Asked { size: Some([500.0, 400.0]), ..none }).maximized);
+    }
+
+    #[test]
+    fn what_is_shown_on_a_page_opens_the_full_view() {
+        use crate::ui::Launch;
+        let none = Launch::default;
+        assert!(!none().shows_page() && !Launch { tray: true, record: Some((None, None)), ..none() }.shows_page());
+        let text = || Some("x".to_string());
+        for l in [
+            Launch { start_page: Some(Page::Settings), ..none() },
+            Launch { start_device: text(), ..none() },
+            Launch { bench: Some(Vec::new()), ..none() },
+            Launch { disk_scan: Some("x".into()), ..none() },
+            Launch { docker_terminal: Some(("x".into(), None)), ..none() },
+            Launch { docker_tab: text(), ..none() },
+            Launch { engine_test: text(), ..none() },
+            Launch { settings_section: text(), ..none() },
+        ] {
+            assert!(l.shows_page(), "{l:?}");
+        }
+    }
+
+    /// No check mark while there is no verdict.
+    #[test]
+    fn the_verdicts_icon_is_neutral_without_one() {
+        let health = |snap: &crate::metrics::Snapshot| crate::ui::health::health(snap, &[], Default::default());
+        for pal in [theme::DARK, theme::LIGHT] {
+            let mut s = crate::metrics::Snapshot::default();
+            for seq in [0, 1, 9] {
+                s.seq = seq;
+                assert_eq!(verdict_icon(&health(&s), &pal), (Icon::Dots, pal.text_faint), "sample {seq}");
+            }
+            (s.cpu.total_pct, s.memory.total, s.memory.used_pct) = (Some(20.0), 1 << 30, Some(40.0));
+            assert_eq!(verdict_icon(&health(&s), &pal), (Icon::Check, theme::status(&pal).ok));
+            s.memory.used_pct = Some(95.0);
+            assert_eq!(verdict_icon(&health(&s), &pal).0, Icon::Alert);
+        }
     }
 }

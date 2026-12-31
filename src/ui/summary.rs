@@ -292,11 +292,8 @@ impl App {
         let fracs = [(frac(fd.smooth.cpu_share().bar()), cpu_c), (frac(fd.smooth.memory_share().bar()), mem_c), (frac(fd.smooth.disk_share().bar()), disk_c), (frac(fd.smooth.gpu_share().bar()), gpu_c)];
         let fracs = &fracs[..if gpu { 4 } else { 3 }];
         widgets::rings(&p, pos2(cx, cy), &[52.0 * k, 44.0 * k, 36.0 * k, 28.0 * k], 5.0 * k, fracs, with_alpha(pal.text, 0.07));
-        let (glyph, glyph_c, glyph_s) = match h.level {
-            Level::Good => (Icon::Check, st.ok, 26.0),
-            Level::Elevated => (Icon::Alert, st.warn, 30.0),
-            Level::Critical => (Icon::Alert, st.danger, 30.0),
-        };
+        let (glyph, glyph_c) = verdict_icon(h, &pal);
+        let glyph_s = if glyph == Icon::Alert { 30.0 } else { 26.0 };
         widgets::draw_icon(&p, Rect::from_center_size(pos2(cx, cy), vec2(glyph_s, glyph_s)), glyph, glyph_c);
 
         // Text column.
@@ -1343,6 +1340,17 @@ fn noun(b: Bottleneck) -> &'static str {
         Bottleneck::Cpu => "CPU",
         Bottleneck::Disk => "disk",
     }
+}
+
+/// The verdict's icon and its colour: neutral while there is no verdict ([`Health::judged`]), as a
+/// check mark would say that all is well.
+pub(super) fn verdict_icon(h: &Health, pal: &theme::Palette) -> (Icon, Color32) {
+    let icon = match h.level {
+        _ if !h.judged() => return (Icon::Dots, pal.text_faint),
+        Level::Good => Icon::Check,
+        Level::Elevated | Level::Critical => Icon::Alert,
+    };
+    (icon, level_color(&theme::status(pal), h.level))
 }
 
 /// The colour that says how the verdict is: good, elevated or critical.

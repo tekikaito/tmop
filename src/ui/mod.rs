@@ -517,6 +517,13 @@ pub struct Launch {
     pub background_probed: bool,
 }
 
+impl Launch {
+    /// Whether it asks for something that is shown on a page, so for the full view.
+    pub fn shows_page(&self) -> bool {
+        self.start_page.is_some() || self.start_device.is_some() || self.bench.is_some() || self.disk_scan.is_some() || self.docker_terminal.is_some() || self.docker_tab.is_some() || self.engine_test.is_some() || self.settings_section.is_some()
+    }
+}
+
 /// [`Page::NAV`] minus the pages `caps` does not support, and minus Docker unless `docker`.
 pub fn visible_pages(caps: &Caps, docker: bool) -> Vec<Page> {
     Page::NAV.into_iter().filter(|p| p.supported(caps) && (*p != Page::Docker || docker)).collect()
@@ -1409,7 +1416,7 @@ impl eframe::App for App {
             if self.popout_only {
                 self.settings_dirty |= store(&mut self.settings.popout.position, self.placement.latest().0);
             } else {
-                self.remember_spot(self.modes.mode(), self.modes.latest());
+                self.settings_dirty |= compact::keep_last(&mut self.settings.window, &self.modes);
             }
             if self.popout_open && !self.popout_only {
                 self.settings_dirty |= store(&mut self.settings.popout.position, self.popout_placement.latest().0);
