@@ -379,8 +379,8 @@ display scales of 100, 125, 150 and 200 %.
   "—", never 0. This holds for the header, *Summary*, *Performance*, *Power*, the tiles above
   *Processes* and the popout. Marking moves nothing and covers nothing. The readout of a graph that
   does not glide counts from now as well. The next sample is current at once. Paused updates are no
-  delay. While no sample comes, one frame is drawn at each change of the age. Process tables are not
-  marked.
+  delay. While no sample comes, one frame is drawn at each change of the age. In the header the age is
+  in the hover text, and the status bar shows it. Process tables are not marked.
 
 ```sh
 cargo test --locked --lib -- ui::widgets::pixels frames_come a_slow_frame the_app_rests   # rules 232-235

@@ -12,6 +12,13 @@ use std::time::{Duration, Instant};
 /// The hover of a header readout that is a GPU's last reading (#243, rule 44).
 const HELD_READOUT: &str = "The GPU is idle and read only now and then: this is its last reading.";
 
+/// The hover text of a readout that is not of now, which is drawn faint: a GPU's held reading
+/// (rule 44) or a value that is old (rule 257).
+fn readout_hint(held: bool, age: Age) -> Option<String> {
+    let old = age.mark().map(|m| format!("Last reading, {m}."));
+    old.or_else(|| held.then(|| HELD_READOUT.to_string()))
+}
+
 /// Window width below which the header drops the live readouts.
 const READOUTS_MIN_W: f32 = 1100.0;
 /// How wide the readouts of the header are, with the space after each.
@@ -131,17 +138,14 @@ impl App {
             let badge = super::assistant::badge(&self.settings.assistant);
             let show_readouts = full.width() >= READOUTS_MIN_W && super::assistant::readouts_can_stay(&p, badge.as_ref(), left + 8.0, right, readouts_width(&p, &readouts), 20.0, SEARCH_MIN_W);
             if show_readouts {
-                // Old readouts (rule 257) are faint with their age below them, where nothing else is.
-                if let Some(mark) = age.mark() {
-                    p.text(pos2(right, cy + 10.0), Align2::RIGHT_TOP, mark, theme::mono(10.0), pal.text_faint);
-                }
                 let mut x = right;
                 for (label, value, held) in readouts.iter().rev() {
+                    let hint = readout_hint(*held, age);
                     let vw = widgets::text_width(&p, value, theme::mono_medium(12.0));
                     x -= vw;
-                    let r = p.text(pos2(x, cy), Align2::LEFT_CENTER, value, theme::mono_medium(12.0), if *held || age.is_old() { pal.text_faint } else { pal.text });
-                    if *held {
-                        ui.interact(r, ui.scope_id().with(("readout-held", *label)), Sense::hover()).on_hover_text(HELD_READOUT);
+                    let r = p.text(pos2(x, cy), Align2::LEFT_CENTER, value, theme::mono_medium(12.0), if hint.is_some() { pal.text_faint } else { pal.text });
+                    if let Some(hint) = hint {
+                        ui.interact(r, ui.scope_id().with(("readout-held", *label)), Sense::hover()).on_hover_text(hint);
                     }
                     let lw = widgets::text_width(&p, label, theme::mono(12.0)) + 6.0;
                     x -= lw;
@@ -527,6 +531,17 @@ const ABOUT_PRIVACY_WIDTH: f32 = 260.0;
 mod tests {
     use super::*;
     use crate::ui::flat_icons::painted_bounds;
+
+    /// Rules 44 and 257: a faint readout says why on hover, a current one has nothing to say.
+    #[test]
+    fn a_readout_that_is_not_of_now_says_so() {
+        assert_eq!(readout_hint(false, Age::Now), None);
+        assert_eq!(readout_hint(true, Age::Now).as_deref(), Some(HELD_READOUT));
+        for held in [false, true] {
+            assert_eq!(readout_hint(held, Age::Old(12)).as_deref(), Some("Last reading, 12 s ago."));
+        }
+        assert_eq!(readout_hint(false, Age::Gone(30)), None, "a dash needs no age");
+    }
 
     /// The More menu's last line (#334) does not claim "no network access": TMOP does make some requests.
     #[test]

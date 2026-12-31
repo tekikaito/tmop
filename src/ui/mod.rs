@@ -2440,6 +2440,8 @@ mod tests {
         for _ in 0..5 {
             frame(&mut app, None);
         }
+        // The sample is of now again, not late as made up above, when a frame comes sooner (rule 257).
+        std::sync::Arc::make_mut(&mut app.sampler.shared.lock().unwrap().history).taken = Some(Instant::now());
         let mut still: Vec<_> = (0..15).map(|_| frame(&mut app, None)).collect();
         still.sort();
         let (delay, whole) = still[7];
@@ -2461,9 +2463,9 @@ mod tests {
                 if delay.is_zero() || app.snapshot().1.taken != Some(taken) {
                     return None;
                 }
-                // The header's texts: its bar is 64 px high.
+                // The header's texts (its bar is 64 px high) and the status bar's.
                 let header: Vec<String> = out.shapes.iter().filter_map(|c| match &c.shape {
-                    egui::Shape::Text(t) if t.pos.y < 64.0 => Some(t.galley.text().to_string()),
+                    egui::Shape::Text(t) if t.pos.y < 64.0 || t.pos.y > 800.0 - 40.0 => Some(t.galley.text().to_string()),
                     _ => None,
                 }).collect();
                 Some((header, delay))

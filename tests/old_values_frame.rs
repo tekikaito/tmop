@@ -127,7 +127,7 @@ fn texts(shape: &Shape, clip: Rect, out: &mut Vec<Seen>) {
 
 enum View {
     Page(Page, Device, bool),
-    Popout(tmop::skin::Skin),
+    Popout(Box<tmop::skin::Skin>),
 }
 
 struct Run {
@@ -253,6 +253,6 @@ fn old_values_are_marked_and_then_gone() {
     let mut skins = tmop::skin::built_in();
     skins.push(popout::classic_skin(&tmop::ui::theme::DARK, &Default::default()));
     for skin in skins {
-        run.check(&format!("popout {}", skin.id), &View::Popout(skin), 600.0);
+        run.check(&format!("popout {}", skin.id), &View::Popout(Box::new(skin)), 600.0);
     }
 }
