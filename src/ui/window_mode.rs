@@ -483,6 +483,33 @@ mod tests {
         }
     }
 
+    /// Windows reports the maximized window's size and place a frame before it says "maximized", so
+    /// for that frame they look like the window's own.
+    #[test]
+    fn the_maximized_size_is_never_kept_as_the_normal_one() {
+        let mut s = System::new(1);
+        let full = s.full;
+        s.run(1.0);
+        let maximize = |s: &mut System| {
+            s.maximized = true;
+            let early = ViewportInfo { maximized: Some(false), ..s.info() };
+            s.time += 0.016;
+            s.modes.frame(&early, 1.0, s.time, |_| full);
+            s.run(1.0);
+        };
+        maximize(&mut s);
+        assert_eq!(s.modes.latest(), full, "what an exit saves");
+        s.switch(Mode::Compact);
+        s.run(3.0);
+        assert_eq!(s.full, full);
+        s.switch(Mode::Full);
+        s.run(3.0);
+        assert!(s.maximized);
+        s.maximized = false;
+        s.run(1.0);
+        assert_eq!((s.normal, s.full), ((full.position.unwrap(), full.size.unwrap()), full));
+    }
+
     /// A resize the settle time has not saved yet is kept when the mode changes, for its own mode;
     /// on the way there is nothing to save (TMOP may end at any frame).
     #[test]
