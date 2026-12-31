@@ -2,7 +2,8 @@
 
 use super::theme::{self, Palette};
 use super::widgets::{self, draw_icon, Icon};
-use super::{fmt_clock, fmt_hms, kit, App, Page, HEADER_H, RAIL_W, STATUS_H, TOP_BAR_H};
+use super::{fmt_clock, fmt_hms, kit, App, Page, HEADER_H, PAGE_PAD, RAIL_W, STATUS_H, TOP_BAR_H};
+use crate::metrics::age::Age;
 use crate::metrics::reading::{pct0, NONE_TEXT};
 use crate::metrics::Snapshot;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Key, Rect, Response, Sense, Stroke};
@@ -11,8 +12,18 @@ use std::time::{Duration, Instant};
 /// The hover of a header readout that is a GPU's last reading (#243, rule 44).
 pub(super) const HELD_READOUT: &str = "The GPU is idle and read only now and then: this is its last reading.";
 
-/// Window width below which the header drops the live readouts.
-const READOUTS_MIN_W: f32 = 1100.0;
+/// The status bar's first words while nothing is wrong.
+const HEALTHY: &str = "Native providers healthy";
+
+/// The hover text of a readout that is not of now, which is drawn faint: a GPU's held reading
+/// (rule 44) or a value that is old (rule 258).
+fn readout_hint(held: bool, age: Age) -> Option<String> {
+    let old = age.mark().map(|m| format!("Last reading, {m}."));
+    old.or_else(|| held.then(|| HELD_READOUT.to_string()))
+}
+
+/// Header width below which it drops the live readouts: a window of 1100 px.
+const READOUTS_MIN_W: f32 = 1100.0 - RAIL_W;
 /// The widest text a header readout is meant to say.
 const WIDEST_READOUT: &str = "100%";
 
@@ -39,6 +50,10 @@ pub(super) fn readouts_width(p: &egui::Painter, readouts: &[(&str, String, bool)
 pub(super) const SEARCH_MIN_W: f32 = 140.0;
 const RAIL_ITEM: (f32, f32) = (60.0, 46.0);
 const RAIL_GAP: f32 = 2.0;
+/// The top of the rail, which holds the T; the page list starts below it.
+const RAIL_LOGO_H: f32 = TOP_BAR_H - 8.0;
+/// Centre line of the header's controls, and of the T beside them, below the top edge.
+const HEADER_CY: f32 = 36.0;
 const RAIL_MIN_STEP: f32 = 38.0;
 /// Height of the arrow strips at the ends of a rail list that scrolls.
 const RAIL_ARROW_H: f32 = 16.0;
@@ -99,9 +114,9 @@ fn rail_art(flat: bool, p: &egui::Painter, rect: Rect, icon: Icon, label: &str, 
 }
 
 impl App {
-    /// The 64 px header bar: logo and machine name, global search, live readouts, and the pin,
+    /// The 64 px header bar, right of the rail: machine name, global search, live readouts, and the pin,
     /// theme and overflow buttons. `gpu_shown`: [`super::FrameData::gpu_shown`].
-    pub(super) fn header_bar(&mut self, root: &mut egui::Ui, pal: &Palette, snap: &Snapshot, gpu_shown: bool) {
+    pub(super) fn header_bar(&mut self, root: &mut egui::Ui, pal: &Palette, snap: &Snapshot, gpu_shown: bool, age: Age) {
         let ctx = root.ctx().clone();
         let focus = std::mem::take(&mut self.focus_search);
         let frame = egui::Frame::new();
@@ -111,12 +126,9 @@ impl App {
                 super::titlebar::drag_area(ui, full);
             }
             let p = ui.painter().clone();
-            let cy = full.top() + 16.0 + 20.0;
-            // Left: mark, wordmark, machine.
-            let mut left = full.left() + 28.0;
-            widgets::logo(&p, pos2(left + 14.0, cy), 28.0, pal.accent, pal.text);
-            left += 28.0 + 12.0;
-            left = widgets::tracked_text(&p, pos2(left, cy), Align2::LEFT_CENTER, "TMOP", theme::semibold(15.0), pal.text, 0.18).right() + 12.0;
+            let cy = full.top() + HEADER_CY;
+            // Left: the machine, in line with the left edge of the pages' cards.
+            let mut left = full.left() + PAGE_PAD;
             let machine_w = if self.machine.is_empty() { 0.0 } else { widgets::text_width(&p, &self.machine, theme::ui(12.0)) };
             // Right: buttons, then the readouts.
             let mut right = full.right() - 28.0;
@@ -150,13 +162,14 @@ impl App {
             if show_readouts {
                 let (mut x, slot) = (right, readout_slot(&p));
                 for (label, value, held) in readouts.iter().rev() {
+                    let hint = readout_hint(*held, age);
                     x -= slot;
-                    let color = if *held { pal.text_faint } else { pal.text };
+                    let color = if hint.is_some() { pal.text_faint } else { pal.text };
                     let text = readout_value(&p, value, slot, color);
                     let r = Align2::LEFT_CENTER.anchor_size(pos2(x, cy), text.size());
                     p.galley(r.min, text, color);
-                    if *held {
-                        ui.interact(r, ui.scope_id().with(("readout-held", *label)), Sense::hover()).on_hover_text(HELD_READOUT);
+                    if let Some(hint) = hint {
+                        ui.interact(r, ui.scope_id().with(("readout-held", *label)), Sense::hover()).on_hover_text(hint);
                     }
                     let lw = widgets::text_width(&p, label, theme::mono(12.0)) + 6.0;
                     x -= lw;
@@ -307,12 +320,18 @@ impl App {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
-    /// The 84 px navigation rail: every page, then Settings and the popout toggle at the bottom.
+    /// The 84 px navigation rail over the window's whole height: the T, every page, then Settings and
+    /// the popout toggle at the bottom.
     pub(super) fn rail(&mut self, root: &mut egui::Ui, pal: &Palette) {
         egui::Panel::left("rail").exact_size(RAIL_W).resizable(false).frame(egui::Frame::new()).show_separator_line(false).show(root, |ui| {
-            let full = ui.max_rect();
+            let mut full = ui.max_rect();
+            if self.own_title_bar {
+                super::titlebar::drag_area(ui, Rect::from_min_size(full.min, vec2(full.width(), RAIL_LOGO_H)));
+            }
             let p = ui.painter().clone();
             p.line_segment([pos2(full.right() - 0.5, full.top()), pos2(full.right() - 0.5, full.bottom())], Stroke::new(1.0_f32, pal.sidebar_rule));
+            widgets::logo(&p, pos2(full.center().x - 0.5, full.top() + HEADER_CY), 32.0, pal.accent, pal.text);
+            full.min.y += RAIL_LOGO_H;
             let x = full.left() + (RAIL_W - RAIL_ITEM.0) / 2.0 - 0.5;
             let pages = self.visible_pages();
             // Every entry gets the same pitch: the full size when the window is tall enough, squeezed down to
@@ -397,7 +416,7 @@ impl App {
         (!self.status_seen.0.is_empty() && self.status_seen.1.elapsed() < Duration::from_secs(10)).then(|| self.status_seen.0.clone())
     }
 
-    pub(super) fn status_bar(&mut self, root: &mut egui::Ui, pal: &Palette, snap: &Snapshot) {
+    pub(super) fn status_bar(&mut self, root: &mut egui::Ui, pal: &Palette, snap: &Snapshot, age: Age) {
         // Transient messages fade out after a while; the provider line stays.
         let message = self.fresh_status();
         // A screenshot run shows no address.
@@ -409,7 +428,8 @@ impl App {
             let r = ui.max_rect();
             let p = ui.painter();
             p.line_segment([pos2(r.left(), r.top() + 0.5), pos2(r.right(), r.top() + 0.5)], Stroke::new(1.0_f32, pal.sidebar_rule));
-            let healthy = snap.errors.is_empty();
+            // Without a sample for a while nothing says that all is well (rule 258).
+            let (healthy, gone) = (snap.errors.is_empty() && !age.is_gone(), age.is_gone());
             let dot = if healthy { st.ok } else { st.warn };
             let mut x = r.left() + 16.0;
             p.circle_filled(pos2(x, r.center().y), 3.0, dot);
@@ -427,7 +447,7 @@ impl App {
             }
             let p = ui.painter();
             let mut parts: Vec<(String, Color32)> = vec![
-                (if healthy { "Native providers healthy".to_string() } else { snap.errors[0].clone() }, pal.text_faint),
+                (if gone { "No new readings".to_string() } else if healthy { HEALTHY.to_string() } else { snap.errors[0].clone() }, pal.text_faint),
                 (process_count_text(snap.process_count), pal.text_faint),
             ];
             if let Some(ip) = &self.ip.0 {
@@ -437,6 +457,8 @@ impl App {
             if self.settings.window.uptime_visible {
                 parts.push((format!("Up {}", snap.uptime.map_or_else(|| NONE_TEXT.to_string(), fmt_hms)), pal.text_faint));
             }
+            // After the figures of the sample, so none of them moves (rule 258).
+            parts.extend(age.ago().map(|m| (m, pal.text_faint)));
             if let Some(message) = message {
                 parts.push((message, pal.text));
             }
@@ -448,7 +470,9 @@ impl App {
                     x += 12.0;
                 }
                 let rr = clip.text(pos2(x, r.center().y), Align2::LEFT_CENTER, s, theme::mono(11.0), *c);
-                x += rr.width() + 10.0;
+                // What follows stays where it was.
+                let room = if gone && i == 0 { widgets::text_width(p, HEALTHY, theme::mono(11.0)) } else { 0.0 };
+                x += rr.width().max(room) + 10.0;
             }
             // Recorder transport and clock.
             let rec = self.recorder.is_recording();
@@ -507,7 +531,7 @@ impl App {
     pub fn page_title(&self, ui: &mut egui::Ui, pal: &Palette, title: &str, subtitle: &str) -> Rect {
         let full = ui.max_rect();
         let p = ui.painter();
-        let x = full.left() + 12.0;
+        let x = full.left();
         if subtitle.is_empty() {
             p.text(pos2(x, full.top() + HEADER_H / 2.0), Align2::LEFT_CENTER, title, theme::light(30.0), pal.text);
         } else {
@@ -550,6 +574,17 @@ const ABOUT_PRIVACY_WIDTH: f32 = 260.0;
 mod tests {
     use super::*;
     use crate::ui::flat_icons::painted_bounds;
+
+    /// Rules 44 and 258: a faint readout says why on hover, a current one has nothing to say.
+    #[test]
+    fn a_readout_that_is_not_of_now_says_so() {
+        assert_eq!(readout_hint(false, Age::Now), None);
+        assert_eq!(readout_hint(true, Age::Now).as_deref(), Some(HELD_READOUT));
+        for held in [false, true] {
+            assert_eq!(readout_hint(held, Age::Old(12)).as_deref(), Some("Last reading, 12 s ago."));
+        }
+        assert_eq!(readout_hint(false, Age::Gone(30)), None, "a dash needs no age");
+    }
 
     /// The More menu's last line (#334) does not claim "no network access": TMOP does make some requests.
     #[test]

@@ -340,11 +340,12 @@ fn link_tip(device: Device) -> String {
 }
 
 /// Draws the tile; whether it was clicked.
-fn draw_tile(ui: &egui::Ui, r: Rect, t: &Tile, rings: bool, pal: &Palette) -> bool {
-    let resp = link_card(ui, r, t.device, pal);
+fn draw_tile(ui: &egui::Ui, r: Rect, t: &Tile, rings: bool, fd: &FrameData<'_>) -> bool {
+    let pal = &fd.value_pal();
+    let resp = link_card(ui, r, t.device, &fd.pal);
     let p = ui.painter();
     let shown = if rings {
-        widgets::ring(p, pos2(r.left() + 37.0, r.center().y), 21.0, 5.0, t.frac, t.color, track(pal));
+        widgets::ring(p, pos2(r.left() + 37.0, r.center().y), 21.0, 5.0, t.frac, t.color, track(&fd.pal));
         let (x, w) = (r.left() + 74.0, r.width() - 74.0 - 6.0);
         caption(p, pos2(x, r.top() + 17.0), t.label, pal.text_faint, w);
         value(p, x, r.top() + 51.0, t, 16.0, w, pal);
@@ -359,7 +360,7 @@ fn draw_tile(ui: &egui::Ui, r: Rect, t: &Tile, rings: bool, pal: &Palette) -> bo
         caption(p, pos2(x, r.top() + 16.0), t.label, pal.text_faint, w);
         value(p, x, r.top() + 53.0, t, 14.0, w, pal);
         let bar = Rect::from_min_size(pos2(x, r.top() + 65.0), vec2(w, 5.0));
-        p.rect_filled(bar, 2.0, track(pal));
+        p.rect_filled(bar, 2.0, track(&fd.pal));
         if t.frac > 0.0 {
             p.rect_filled(Rect::from_min_size(bar.min, vec2((w * t.frac).max(3.0), bar.height())), 2.0, t.color);
         }
@@ -367,7 +368,7 @@ fn draw_tile(ui: &egui::Ui, r: Rect, t: &Tile, rings: bool, pal: &Palette) -> bo
     };
     // What there was no room for.
     let unshown = t.footer.first().filter(|f| *f != shown).cloned();
-    let tip: Vec<String> = unshown.into_iter().chain(t.held.then(|| chrome::HELD_READOUT.into())).chain([link_tip(t.device)]).collect();
+    let tip: Vec<String> = unshown.into_iter().chain(fd.age.mark().map(|m| format!("Last reading, {m}."))).chain(t.held.then(|| chrome::HELD_READOUT.into())).chain([link_tip(t.device)]).collect();
     resp.on_hover_text(tip.join("\n")).clicked()
 }
 
@@ -376,8 +377,13 @@ fn sentence(p: &egui::Painter, v: &Verdict, key: Color32, pal: &Palette, w: f32)
     let h = &v.health;
     let (pre, post) = h.headline.split_once(h.emphasis).unwrap_or((h.headline.as_str(), ""));
     let emphasis = &h.headline[pre.len()..h.headline.len() - post.len()];
+    one_line(p, &[(pre, pal.text), (emphasis, key), (post, pal.text)], w)
+}
+
+/// The header's text, shortened to `w`.
+fn one_line(p: &egui::Painter, parts: &[(&str, Color32)], w: f32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::default();
-    for (text, color) in [(pre, pal.text), (emphasis, key), (post, pal.text)] {
+    for &(text, color) in parts {
         job.append(text, 0.0, TextFormat::simple(theme::semibold(13.0), color));
     }
     job.wrap = egui::text::TextWrapping { max_width: w.max(8.0), max_rows: 1, break_anywhere: true, overflow_character: Some('\u{2026}') };
@@ -436,7 +442,7 @@ impl App {
     }
 
     /// The one page of the compact mode.
-    pub(super) fn compact_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
+    pub fn compact_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
         let (v, groups) = self.assess(fd, Instant::now());
         if self.compact.seq != fd.snap.seq {
             self.compact.seq = fd.snap.seq;
@@ -452,10 +458,10 @@ impl App {
             p.text(pos2(bar.left() + 34.0, bar.center().y), Align2::LEFT_CENTER, crate::APP_NAME, theme::ui(12.0), fd.pal.text);
             titlebar::buttons(ui, bar.right() - 6.0, bar.center().y, 26.0, &fd.pal);
         }
-        self.compact_header(ui, &fd.pal, l.header, &v);
+        self.compact_header(ui, fd, l.header, &v);
         let mut open = None;
         for (t, r) in tiles.iter().zip(&l.tiles) {
-            if draw_tile(ui, *r, t, l.rings, &fd.pal) {
+            if draw_tile(ui, *r, t, l.rings, fd) {
                 open = Some(t.device);
             }
         }
@@ -473,19 +479,23 @@ impl App {
     }
 
     /// The verdict, the mark of a running recording, the pin and the way back to the full view.
-    fn compact_header(&mut self, ui: &mut egui::Ui, pal: &Palette, r: Rect, v: &Verdict) {
+    /// While the readings are old or gone it says that in place of the verdict (rule 258).
+    fn compact_header(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>, r: Rect, v: &Verdict) {
+        let pal = &fd.pal;
+        let late = fd.age.mark().map(|m| format!("Last readings {m}.")).or_else(|| fd.age.no_readings());
         let st = theme::status(pal);
         let p = ui.painter().clone();
         let cy = r.center().y;
         // The dialogs come first: nothing here changes the window under them.
         let idle = !kit::dialog_open(ui.ctx());
-        let (glyph, color) = verdict_icon(&v.health, pal);
+        let (glyph, color) = if late.is_some() { (Icon::Dots, pal.text_faint) } else { verdict_icon(&v.health, pal) };
         let left = r.left() + 26.0;
         let recording = self.recorder.is_recording().then(|| fmt_hms(self.recorder.elapsed().unwrap_or_default()));
         let recording_w = recording.as_ref().map_or(0.0, |t| 14.0 + widgets::text_width(&p, t, theme::mono(11.0)) + 8.0);
         let label_w = widgets::text_width(&p, "Full view", theme::semibold(13.0)) + 28.0 + 22.0;
         let pin_w = if self.caps.window_levels { 28.0 + 6.0 } else { 0.0 };
         let room = |button: f32| r.right() - button - 6.0 - pin_w - recording_w - left;
+        // The button stays as it is while the sentence is another one.
         let whole = sentence(&p, v, color, pal, f32::INFINITY).size().x;
         let words = room(label_w) >= whole.min(SENTENCE_W);
         let button_w = if words { label_w } else { 28.0 };
@@ -528,10 +538,13 @@ impl App {
             p.circle_stroke(icon.center(), 8.0, Stroke::new(1.6_f32, color));
             widgets::draw_icon(&p, Rect::from_center_size(icon.center(), vec2(11.0, 11.0)), glyph, color);
         }
-        let galley = sentence(&p, v, color, pal, room(button_w));
+        let galley = match &late {
+            Some(text) => one_line(&p, &[(text, pal.text_dim)], room(button_w)),
+            None => sentence(&p, v, color, pal, room(button_w)),
+        };
         let text = Rect::from_min_size(pos2(left, cy - galley.size().y / 2.0), galley.size());
         p.galley(text.min, galley, pal.text);
-        ui.interact(icon.union(text), ui.scope_id().with("compact-verdict"), Sense::hover()).on_hover_text(format!("{}\n{}", v.health.headline, v.health.detail).trim());
+        ui.interact(icon.union(text), ui.scope_id().with("compact-verdict"), Sense::hover()).on_hover_text(late.unwrap_or_else(|| format!("{}\n{}", v.health.headline, v.health.detail).trim().to_string()));
     }
 
     /// The busiest apps and the bar that ends the one picked.
@@ -663,8 +676,8 @@ fn compact_tiles(fd: &FrameData<'_>, v: &Verdict) -> Vec<Tile> {
 
 /// The network's rates; whether the line was clicked.
 fn network_line(ui: &egui::Ui, r: Rect, fd: &FrameData<'_>) -> bool {
-    let pal = &fd.pal;
-    let resp = link_card(ui, r, Device::Network, pal);
+    let pal = &fd.value_pal();
+    let resp = link_card(ui, r, Device::Network, &fd.pal);
     let p = ui.painter();
     let (cy, font) = (r.center().y, theme::mono_medium(13.0));
     let mut x = r.right() - PAD;

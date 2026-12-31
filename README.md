@@ -555,8 +555,9 @@ only an open TMOP window watches that.
   `--screenshot=<file.png>` and the other options are in `tmop --help`. A screenshot run without
   `--shot-home=` uses a folder of its own for settings and data and removes it at the end.
 - Environment variables:
-  - `TMOP_TITLEBAR` is `tmop` or `native`. On Linux under Wayland it decides who draws the
-    title bar: TMOP or the window manager. Without it, TMOP chooses by what the compositor offers.
+  - `TMOP_TITLEBAR` is `tmop` or `native`. On Windows, and on Linux under Wayland, it decides
+    who draws the title bar: TMOP or the system. Without it, TMOP draws it on Windows, and under
+    Wayland TMOP chooses by what the compositor offers.
   - `TMOP_POPOUT_CORNERS` is `rounded` or `square`. It decides whether the pop-out window has
     transparent rounded corners or fills its whole rectangle.
   - The Docker page reads `DOCKER_HOST` (the engine to use), `DOCKER_CONTEXT` (the context to use)

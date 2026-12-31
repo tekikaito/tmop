@@ -1038,10 +1038,11 @@ fn history_strip(p: &egui::Painter, rect: Rect, fd: &FrameData<'_>, pal: &Palett
         StripTile { label: "Disk", value: disk_v, unit: spaced(disk_u), lines: vec![(&disk, fd.metric("disk"), (0.0, disk.max().max(1024.0 * 1024.0)))], net: false },
         StripTile { label: "Network", value: net_v, unit: spaced(net_u), lines: vec![(&rx, fd.metric("network"), (0.0, net_hi)), (&tx, fd.metric("network"), (0.0, net_hi))], net: true },
     ];
+    let mark = fd.age.mark();
     for (t, StripTile { label, value, unit, lines, net }) in tiles.iter().zip(cells) {
         widgets::tracked_text(p, pos2(t.left() + 14.0, t.top() + 12.0), Align2::LEFT_TOP, &label.to_uppercase(), theme::ui(11.0), pal.text_faint, 0.14);
         let ur = p.text(pos2(t.right() - 14.0, t.top() + 10.0), Align2::RIGHT_TOP, &unit, theme::mono(13.0), pal.text_faint);
-        p.text(pos2(ur.left(), t.top() + 10.0), Align2::RIGHT_TOP, value, theme::mono(13.0), pal.text);
+        p.text(pos2(ur.left(), t.top() + 10.0), Align2::RIGHT_TOP, value, theme::mono(13.0), fd.value_pal().text);
         let graph = Rect::from_min_max(pos2(t.left() + 14.0, t.top() + 34.0), pos2(t.right() - 14.0, t.top() + 82.0));
         let line = Stroke::new(1.0_f32, with_alpha(pal.text, 0.05));
         p.line_segment([pos2(graph.left(), graph.center().y), pos2(graph.right(), graph.center().y)], Stroke::new(1.0_f32, pal.row_rule()));
@@ -1052,7 +1053,9 @@ fn history_strip(p: &egui::Painter, rect: Rect, fd: &FrameData<'_>, pal: &Palett
         widgets::sparkline_timed(p, graph, &lines, 0.15, net, clock);
         let ay = graph.bottom() + 6.0;
         p.text(pos2(graph.left(), ay), Align2::LEFT_TOP, &left, theme::mono(10.0), pal.text_faint);
-        p.text(pos2(graph.center().x, ay), Align2::CENTER_TOP, if net { "\u{2193} solid \u{b7} \u{2191} dashed" } else { mid.as_str() }, theme::mono(10.0), pal.text_faint);
+        // While the values are old, their age (rule 258): shorter than the text it stands in for.
+        let middle = mark.as_deref().unwrap_or(if net { "\u{2193} solid \u{b7} \u{2191} dashed" } else { mid.as_str() });
+        p.text(pos2(graph.center().x, ay), Align2::CENTER_TOP, middle, theme::mono(10.0), pal.text_faint);
         p.text(pos2(graph.right(), ay), Align2::RIGHT_TOP, "now", theme::mono(10.0), pal.text_faint);
     }
 }
@@ -1196,7 +1199,7 @@ impl App {
         let body = self.page_title(ui, &pal, "Processes", &subtitle);
         let st = theme::status(&pal);
         {
-            let c = pos2(title_area.left() + 12.0 + 1.0 + 4.0, title_area.top() + 44.0 + 8.0);
+            let c = pos2(title_area.left() + 1.0 + 4.0, title_area.top() + 44.0 + 8.0);
             let color = if iv.is_some() { st.ok } else { pal.text_faint };
             if iv.is_some() && fd.bloom > 0.0 {
                 ui.painter().circle_filled(c, 6.0, with_alpha(color, 0.25));
@@ -1324,7 +1327,7 @@ impl App {
         // While it has: whether the session dropped events.
         let net_note = net_reason.or_else(|| process::netio::events_lost().note());
         // What the "Power (est.)" column is, and the package power no process was given (#226).
-        let package_w = fd.snap.cpu.power.as_ref().map(|p| p.watts);
+        let package_w = fd.taken.cpu.power.as_ref().map(|p| p.watts);
         let power_note = process::power::header_note(package_w, process::power::unattributed(fd.rows, package_w), fd.snap.cpu.power_idle_w);
         // The columns in the order the user chose (Name stays first, it carries the tree); hidden
         // ones keep their place for when they return. `shown[place]` indexes `ORDER`, and each
@@ -1736,7 +1739,7 @@ impl App {
 
         let full = ui.max_rect();
         let p = ui.painter().clone();
-        let x0 = full.left() + 12.0;
+        let x0 = full.left();
         let mut y = full.top() + 6.0;
 
         // Breadcrumb.
@@ -1818,7 +1821,7 @@ impl App {
         if self.proc.power_known {
             // After the CPU line (#226).
             let at = facts.iter().position(|f| f.0 == "CPU").map_or(facts.len(), |i| i + 1);
-            facts.insert(at, ("Power (est.)", power_fact(r.power_w, fd.snap.cpu.power.as_ref().map(|p| p.watts)), true, None));
+            facts.insert(at, ("Power (est.)", power_fact(r.power_w, fd.taken.cpu.power.as_ref().map(|p| p.watts)), true, None));
         }
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
             egui::ScrollArea::vertical().id_salt("proc-details-scroll").auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
@@ -3893,7 +3896,7 @@ mod tests {
         for _ in 0..2 {
             ctx.run_ui(egui::RawInput::default(), |root| {
                 egui::CentralPanel::default().show(root, |ui| {
-                    let fd = FrameData { snap: &snap, hist: &hist, rows: &[], smooth: &smooth, pal, metric_colors: theme::MetricColors::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: true, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+                    let fd = FrameData { snap: &snap, taken: &snap, age: Default::default(), hist: &hist, rows: &[], smooth: &smooth, pal, metric_colors: theme::MetricColors::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: true, lasting: Default::default(), gpus_separated: false, disks_separated: false };
                     history_strip(ui.painter(), Rect::from_min_size(pos2(10.0, 10.0), vec2(900.0, STRIP_H)), &fd, &pal, Some(Duration::from_secs(1)));
                     history_strip(ui.painter(), Rect::from_min_size(pos2(10.0, 130.0), vec2(900.0, STRIP_H)), &fd, &pal, None);
                     let mut r = row(10, 4, 1, "chrome.exe");

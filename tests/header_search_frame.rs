@@ -1,5 +1,6 @@
 //! The header in the real app, without a window: the search field and the readouts' labels stay
-//! where they are while the figures change (rule 257). The figures are made up.
+//! where they are while the figures change (rule 257), and the pages below it have even margins
+//! (rule 260). The figures are made up.
 //!
 //! One test in a file of its own: it points this process at a scratch folder, a Docker host
 //! nobody listens on and a pipe name of its own, before the app reads any of them.
@@ -34,6 +35,21 @@ fn texts(shape: &Shape, out: &mut Vec<(String, Rect)>) {
         Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
         Shape::Text(t) if t.pos.y < HEADER && !t.galley.text().trim().is_empty() => out.push((t.galley.text().to_string(), Rect::from_min_size(t.pos, t.galley.size()))),
         _ => {}
+    }
+}
+
+/// What a page of a 1320 x 800 window shows: its texts and cards, not the backdrop over the whole page.
+fn extent(shape: &Shape, clip: Rect, out: &mut Rect) {
+    let rect = match shape {
+        Shape::Vec(v) => return v.iter().for_each(|s| extent(s, clip, out)),
+        Shape::Text(t) if !t.galley.text().trim().is_empty() => t.galley.rect.translate(t.pos.to_vec2()),
+        Shape::Rect(r) if r.fill.a() > 0 && (60.0..1320.0 - tmop::ui::RAIL_W).contains(&r.rect.width()) => r.rect,
+        _ => return,
+    };
+    let page = Rect::from_min_max(pos2(tmop::ui::RAIL_W, HEADER), pos2(f32::INFINITY, 800.0 - 60.0));
+    let seen = rect.intersect(clip);
+    if seen.is_positive() && page.contains(seen.center()) {
+        *out = out.union(seen);
     }
 }
 
@@ -87,6 +103,32 @@ fn the_search_field_stays_while_the_figures_change() {
         assert_eq!(hits.len(), 1, "{start:?} once in {seen:?}");
         hits[0]
     };
+    // Rule 259: the rail reaches the top, so the header's texts lie right of it, and none is the name.
+    for own_title_bar in [true, false] {
+        app.own_title_bar = own_title_bar;
+        let seen = header(&ctx, &mut app, 1320.0, [Some(9.0); 4]);
+        assert!(seen.iter().all(|(text, at)| text != "TMOP" && at.left() >= tmop::ui::RAIL_W), "{own_title_bar}: {seen:?}");
+    }
+
+    // Rule 260: every page begins and ends at the same distance from the rail and the window's edge.
+    let mut uneven = Vec::new();
+    let caps = app.caps;
+    for page in Page::NAV.into_iter().chain([Page::Settings]).filter(|p| p.supported(&caps)) {
+        app.page = page;
+        header(&ctx, &mut app, 1320.0, [Some(9.0); 4]);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1320.0, 800.0))), time: Some(ctx.input(|i| i.time) + 1.0), max_texture_side: Some(4096), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut eframe::Frame::_new_kittest()));
+        out.textures_delta.clear();
+        let mut seen = Rect::NOTHING;
+        out.shapes.iter().for_each(|s| extent(&s.shape, s.clip_rect, &mut seen));
+        let (left, right) = (seen.left() - tmop::ui::RAIL_W, 1320.0 - seen.right());
+        if (left - tmop::ui::PAGE_PAD).abs() > 1.5 || (right - tmop::ui::PAGE_PAD).abs() > 1.5 {
+            uneven.push(format!("{page:?}: {left} left, {right} right"));
+        }
+    }
+    assert!(uneven.is_empty(), "{uneven:#?}");
+    app.page = Page::Summary;
+
     let mut wrong = Vec::new();
     // From the narrowest window with readouts to one where the search has its full width.
     for width in [1100.0, 1200.0, 1366.0, 1600.0, 1920.0, 2560.0] {

@@ -1,7 +1,7 @@
 //! Power & Freq page: clocks, CPU package power, battery and the active power plan.
 
 use super::hardware::Iso;
-use super::kit::{empty_state, hsplit, section_card, stat_tile, vsplit, StatTile};
+use super::kit::{empty_state, hsplit, section_card, vsplit, StatTile};
 use super::pro_pages::{fmt_span, list_row, page_layout, swatch_legend, tile_rects, toolbar, RowLook, Swatch};
 use super::theme::{self, with_alpha};
 use super::widgets::{self, draw_graph, tracked_text, Graph, GraphLine, Icon, ScrollArea029 as _};
@@ -52,13 +52,13 @@ impl App {
             if let Some(frac) = bar {
                 clock = clock.bar(frac, pal.accent);
             }
-            tiles.push(clock);
+            tiles.push(clock.aged(fd.age));
             let (value, bar) = fastest_tile(fastest, max);
             let mut core = StatTile::new("Fastest core", value, fastest_sub(fastest.map(|f| f.0), base as u32));
             if let Some(frac) = bar {
                 core = core.bar(frac, st.warn);
             }
-            tiles.push(core);
+            tiles.push(core.aged(fd.age));
         }
         let (scheme, schemes) = crate::pro::power::scheme_words();
         let (value, sub) = scheme_tile(info.as_ref(), error.as_deref(), schemes);
@@ -83,7 +83,7 @@ impl App {
         let (scheme, schemes) = crate::pro::power::scheme_words();
         let (rects, tiles_h) = tile_rects(area, tiles.len(), TILE_W);
         for (i, (r, t)) in rects.iter().zip(tiles).enumerate() {
-            stat_tile(&p, *r, &pal, &t.label, &t.value, &t.sub, t.bar, None);
+            t.show(&p, *r, &pal);
             if let (0, Some(b)) = (i, battery) {
                 // No charge reading: the outline alone, never an empty battery drawn as 0%.
                 battery_icon(&p, Rect::from_min_size(pos2(r.right() - 16.0 - 54.0, r.top() + 14.0), vec2(54.0, 36.0)), pal.text_rail(), st.ok, b.charge().value().map_or(0.0, |c| c as f32 / 100.0));
@@ -110,7 +110,8 @@ impl App {
             }
             let n = fd.smooth.per_core_mhz.len();
             // Without a reported maximum the bars scale to the fastest core seen.
-            let scale = bar_scale(max, &fd.smooth.per_core_mhz);
+            // By the sample as taken, so the card stays when that is too old to show (rule 258).
+            let scale = bar_scale(max, &fd.smooth.per_core_mhz).or_else(|| bar_scale(max, &fd.taken.cpu.per_core_mhz.iter().map(|m| *m as f32).collect::<Vec<_>>()));
             // The title and the right-hand text share the card's width: the long form only where it fits.
             let fits = |s: &str| widgets::text_width(&p, "PER-CORE CLOCK", theme::semibold(11.0)) * 1.3 + widgets::text_width(&p, s, theme::mono(12.0)) + 44.0 + 24.0 <= mid[1].width();
             let right = per_core_header(n, scale, max, fits);
@@ -219,7 +220,7 @@ impl App {
             Some(s) => format!("Clock history \u{b7} {s}"),
             None => "Clock history".into(),
         };
-        let content = section_card(&p, rect, &pal, &title, &fd.smooth.clock().text(crate::metrics::reading::ghz));
+        let content = section_card(&p, rect, &pal, &title, &fd.age.before(&fd.smooth.clock().text(crate::metrics::reading::ghz)));
         let graph = Rect::from_min_max(pos2(content.left() + 38.0, content.top() + 4.0), pos2(content.right(), content.bottom() - 28.0));
         if n < 2 || graph.height() < 20.0 {
             empty_state(&p, content, &pal, "Collecting samples\u{2026}");
@@ -290,11 +291,11 @@ impl App {
             let h = (mhz / (max * 1.25)).clamp(0.0, 1.0) * region.height();
             let bar = Rect::from_min_max(pos2(x, region.bottom() - h), pos2(x + w, region.bottom()));
             p.rect_filled(bar, 1.0, if i == hot { with_alpha(st.warn, 0.9) } else { pal.accent });
-            ui.interact(col, ui.scope_id().with(("core-bar", i)), Sense::hover()).on_hover_text(format!("Core {i}: {:.2} GHz", mhz / 1000.0));
+            ui.interact(col, ui.scope_id().with(("core-bar", i)), Sense::hover()).on_hover_text(fd.age.before(&format!("Core {i}: {}", core_clock(*mhz).text(crate::metrics::reading::ghz))));
         }
         let label = |i: usize| {
             let x = region.left() + i as f32 * (w + gap) + w / 2.0;
-            (x, if i == 0 || i == n - 1 { format!("{i} \u{b7} {:.2}", clocks[i] / 1000.0) } else { i.to_string() })
+            (x, if i == 0 || i == n - 1 { format!("{i} \u{b7} {}", core_clock(clocks[i]).text(|m| format!("{:.2}", m as f32 / 1000.0))) } else { i.to_string() })
         };
         let y = region.bottom() + 12.0;
         for i in (4..n.saturating_sub(1)).step_by(4) {
@@ -386,7 +387,7 @@ fn cpu_power_card(ui: &egui::Ui, rect: Rect, fd: &FrameData<'_>, smooth: bool) {
         (v, u) if u.is_empty() => v,
         (v, u) => format!("{v} {u}"),
     };
-    let content = section_card(&p, rect, &pal, &watts.label("CPU package power"), &right);
+    let content = section_card(&p, rect, &pal, &watts.label("CPU package power"), &fd.age.before(&right));
     ui.interact(rect, ui.scope_id().with("cpu-power-card"), Sense::hover()).on_hover_text(power_tooltip(now));
     let graph = Rect::from_min_max(pos2(content.left() + 38.0, content.top() + 4.0), pos2(content.right(), content.bottom() - 28.0));
     if n < 2 || graph.height() < 20.0 {
@@ -459,6 +460,11 @@ fn fastest_sub(core: Option<usize>, base_mhz: u32) -> String {
     } else {
         parts.join(" \u{b7} ")
     }
+}
+
+/// An eased per-core clock as a reading: 0 is none.
+fn core_clock(mhz: f32) -> Reading<u32> {
+    Reading::measured((mhz > 0.0).then_some(mhz.round() as u32))
 }
 
 /// The MHz the per-core bars are scaled to: the reported maximum, else the fastest core seen;
@@ -749,7 +755,7 @@ mod tests {
             snap.cpu.power = (i % 5 != 2).then(|| CpuPower { watts: 20.0 + i as f32, packages: if i > 8 { vec![(0, 10.0), (1, 10.0 + i as f32)] } else { vec![(0, 20.0 + i as f32)] }, source: SOURCE_WINDOWS });
             hist.push(&snap);
             for (w, h) in [(560.0, 150.0), (300.0, 60.0)] {
-                let fd = FrameData { snap: &snap, hist: &hist, rows: &[], smooth: &smooth, pal, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+                let fd = FrameData { snap: &snap, taken: &snap, age: Default::default(), hist: &hist, rows: &[], smooth: &smooth, pal, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
                 ctx.run_ui(egui::RawInput::default(), |root| {
                     egui::CentralPanel::default().show(root, |ui| cpu_power_card(ui, Rect::from_min_size(pos2(10.0, 10.0), vec2(w, h)), &fd, i % 2 == 0));
                 })

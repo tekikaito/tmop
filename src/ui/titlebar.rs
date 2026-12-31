@@ -1,5 +1,5 @@
-//! TMOP's own window frame, for Wayland compositors that draw no title bar (GNOME; see
-//! [`crate::platform::desktop::own_title_bar`]): the header doubles as the title bar (drag to
+//! TMOP's own window frame, on Windows and for Wayland compositors that draw no title bar (GNOME;
+//! see [`crate::platform::desktop::own_title_bar`]): the header doubles as the title bar (drag to
 //! move, double-click to maximize), window buttons sit at its right end, and the window edges
 //! resize it. Elsewhere the window manager's decorations are used and none of this is drawn.
 
@@ -68,10 +68,10 @@ fn filled(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false))
 }
 
-/// Makes the empty part of the header `rect` the title bar. Register it before the header's
-/// controls so they stay on top of it.
+/// Makes the empty part of `rect` (the header, the top of the rail) the title bar. Register it
+/// before the controls in it so they stay on top of it.
 pub fn drag_area(ui: &mut egui::Ui, rect: Rect) {
-    let resp = ui.interact(rect, Id::unique("tmop-titlebar-drag"), Sense::click_and_drag());
+    let resp = ui.interact(rect, ui.scope_id().with("tmop-titlebar-drag"), Sense::click_and_drag());
     if resp.double_clicked() {
         let maximized = filled(ui.ctx());
         ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!maximized));
@@ -153,14 +153,17 @@ fn draw_glyph(p: &egui::Painter, c: Pos2, kind: WindowButton, maximized: bool, c
     }
 }
 
-/// The window's edges: a 1 px outline (the window has no frame of its own), and the resize
+/// The window's edges: a 1 px outline (where the window has no frame of its own), and the resize
 /// cursor and resize along them. Call it after the panels so its cursor wins.
 pub fn frame(ctx: &egui::Context, pal: &Palette) {
     if filled(ctx) {
         return;
     }
     let screen = ctx.content_rect();
-    ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("tmop-window-edge"))).rect_stroke(screen.shrink(0.5), 0.0, Stroke::new(1.0_f32, pal.sidebar_rule), egui::StrokeKind::Outside);
+    // Windows outlines the window itself, on Windows 11 with round corners.
+    if !cfg!(windows) {
+        ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("tmop-window-edge"))).rect_stroke(screen.shrink(0.5), 0.0, Stroke::new(1.0_f32, pal.sidebar_rule), egui::StrokeKind::Outside);
+    }
     let Some(dir) = ctx.input(|i| i.pointer.hover_pos()).and_then(|pos| resize_direction(screen, pos, EDGE, CORNER)) else { return };
     ctx.set_cursor_icon(cursor(dir));
     if ctx.input(|i| i.pointer.primary_pressed()) {

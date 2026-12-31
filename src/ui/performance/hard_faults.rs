@@ -135,8 +135,8 @@ mod tests {
         assert_eq!(hist.hard_faults.max(), 2500.0);
         assert_eq!(axis_top(hist.hard_faults.max()), 4000.0);
         let smooth = crate::ui::Smooth::default();
-        let fd = FrameData { snap: &snap, hist: &hist, rows: &[], smooth: &smooth, pal, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
-        let pc = PlotCtx { pal: &pal, smooth: true, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: one, phase: 0.0, glide: false, clock: hist.sample_clock() };
+        let fd = FrameData { snap: &snap, taken: &snap, age: Default::default(), hist: &hist, rows: &[], smooth: &smooth, pal, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+        let pc = PlotCtx { pal: &pal, smooth: true, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: one, phase: 0.0, glide: false, clock: hist.sample_clock(), old: None };
         let mut heights = Vec::new();
         for i in 0..3 {
             let mut input = egui::RawInput::default();
@@ -174,7 +174,7 @@ mod tests {
         let smooth = crate::ui::Smooth::default();
         let pal = theme::DARK;
         let fact_of = |snap: &Snapshot, hist: &History| {
-            let fd = FrameData { snap, hist, rows: &[], smooth: &smooth, pal, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+            let fd = FrameData { snap, taken: snap, age: Default::default(), hist, rows: &[], smooth: &smooth, pal, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
             pages_read_fact(&fd)
         };
         let counted = SOURCES.hard_faults.and_then(|s| s.pages_read);

@@ -30,6 +30,8 @@ fn private_env() -> TempDir {
     for name in ["LOCALAPPDATA", "APPDATA", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
         std::env::set_var(name, home.path());
     }
+    // The same on every system; `own_title_bar` and `full_header` look at TMOP's own bar.
+    std::env::set_var("TMOP_TITLEBAR", "native");
     std::env::set_var("DOCKER_CONFIG", home.join("docker"));
     std::env::set_var("DOCKER_HOST", "tcp://127.0.0.1:1");
     std::env::set_var("TMOP_TASKMGR_PIPE", format!("tmop-compact-{}", std::process::id()));
@@ -380,11 +382,11 @@ fn own_title_bar(run: &mut Run, wrong: &mut Vec<String>) {
 }
 
 /// Buttons, and other things that take a click, that lie over each other in the last frame or
-/// leave the window, of those that start in its upper `height`. The title bar's drag area is below what is on it.
+/// leave the window, of those that start in its upper `height`. The title bar's drag areas are below
+/// what is on them; nothing else there is dragged.
 fn controls_over_each_other(run: &Run, height: f32) -> Vec<String> {
     let window = Rect::from_min_size(Pos2::ZERO, run.size.into()).expand(0.5);
-    let drag = egui::Id::unique("tmop-titlebar-drag");
-    let rects: Vec<Rect> = run.ctx.viewport(|v| v.prev_pass.widgets.get_layer(egui::LayerId::background()).filter(|w| w.sense.senses_click() && w.id != drag).map(|w| w.interact_rect).filter(|r| r.is_positive() && r.top() < height).collect());
+    let rects: Vec<Rect> = run.ctx.viewport(|v| v.prev_pass.widgets.get_layer(egui::LayerId::background()).filter(|w| w.sense.senses_click() && !w.sense.senses_drag()).map(|w| w.interact_rect).filter(|r| r.is_positive() && r.top() < height).collect());
     let mut out = Vec::new();
     for (i, a) in rects.iter().enumerate() {
         if !window.contains_rect(*a) {
@@ -403,7 +405,7 @@ fn full_header(run: &mut Run, wrong: &mut Vec<String>) {
         run.size = (width, 600.0);
         let seen: Vec<Seen> = run.settled().into_iter().filter(|s| s.ink.top() < 64.0).collect();
         let name = format!("header at {width}, own title bar {own}");
-        if !has(&seen, "TMOP") {
+        if !has(&seen, "Ctrl K") {
             wrong.push(format!("{name}: not drawn"));
         }
         wrong.extend(misplaced(&seen, run.size).into_iter().map(|w| format!("{name}: {w}")));
