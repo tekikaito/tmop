@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TMOP code signing policy</title>
+<meta name="description" content="How the Windows files of TMOP get their signature, who approves it, and what TMOP sends over the network.">
+<link rel="canonical" href="https://tmop.dev/code-signing-policy.html">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%230b0d12'/><polyline points='4,22 10,22 13,10 18,26 21,16 28,16' fill='none' stroke='%2333e07a' stroke-width='3' stroke-linejoin='round' stroke-linecap='round'/></svg>">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+
+<header class="top">
+  <a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#56dcc4"/><stop offset=".5" stop-color="#8894f7"/><stop offset="1" stop-color="#f5a3b6"/></linearGradient></defs><circle cx="16" cy="16" r="12" fill="none" stroke="url(#lg)" stroke-width="3" stroke-dasharray="58 18" stroke-linecap="round" transform="rotate(-60 16 16)"/><circle cx="16" cy="16" r="4" fill="#f2f5f9"/></svg>TMOP</a>
+  <nav aria-label="Site">
+    <a href="roadmap.html">Roadmap</a>
+    <a href="https://github.com/tekikaito/tmop">GitHub</a>
+    <a class="go" href="index.html#install">Download</a>
+  </nav>
+</header>
+
+<main class="policy">
+
+<h1>Code signing policy</h1>
+
+<p><b>Not in use yet.</b> The Windows files of TMOP are not signed today. This policy applies from the first signed release, once SignPath Foundation has accepted TMOP.</p>
+
+<p>Free code signing provided by <a href="https://about.signpath.io">SignPath.io</a>, certificate by <a href="https://signpath.org">SignPath Foundation</a></p>
+
+<h2>What is signed</h2>
+<ul>
+  <li><code>TMOP.exe</code> for Windows (x64 and ARM64): the plain file, and the same file in each zip.</li>
+  <li>It is built by <a href="https://github.com/tekikaito/tmop/blob/main/.github/workflows/release.yml">GitHub Actions</a> from the <a href="https://github.com/tekikaito/tmop">public source code</a>, at the version tag of the release.</li>
+  <li>The server package also holds two files of Mesa's OpenGL, built by the <a href="https://github.com/pal1000/mesa-dist-win">mesa-dist-win</a> project. They are not signed by TMOP.</li>
+</ul>
+<p>To check a file, right-click it, choose <i>Properties</i> and open <i>Digital Signatures</i>. The signer is <i>SignPath Foundation</i>.</p>
+
+<h2>Team roles</h2>
+<ul>
+  <li>Committers and reviewers: <a href="https://github.com/tekikaito">tekikaito</a></li>
+  <li>Approvers: <a href="https://github.com/tekikaito">tekikaito</a></li>
+</ul>
+<p>Changes from anyone else come in as pull requests and are reviewed before they are merged. Every release is approved by hand before it is signed.</p>
+
+<h2>Privacy policy</h2>
+<p>TMOP has no telemetry. What it sends, when, and how to switch it off is in <a href="https://github.com/tekikaito/tmop#privacy">Privacy</a> in the README. In short:</p>
+<ul>
+  <li><b>GitHub:</b> TMOP asks for a new version of itself only if you turn that on. If you set up TMOP's own Docker engine, TMOP downloads it from GitHub and looks for newer engine versions; you can switch that check off. GitHub's <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">privacy statement</a> applies.</li>
+  <li><b>Assistant:</b> off until you switch it on. It sends data to the model at the address you choose, only when you press <i>Send</i> or <i>Test</i>. The privacy policy of that service applies.</li>
+  <li><b>Docker:</b> TMOP connects to the Docker hosts you add, and an engine downloads the images you ask for. The privacy policy of the registry they come from applies.</li>
+</ul>
+
+<h2>Report a problem</h2>
+<p>If a signed file does something this page rules out, please <a href="https://github.com/tekikaito/tmop/issues">open an issue</a>, or write to SignPath Foundation at <a href="mailto:support@signpath.io">support@signpath.io</a>.</p>
+
+</main>
+
+<footer>
+  <span>TMOP is free and open source under the <a href="https://github.com/tekikaito/tmop/blob/main/LICENSE">GPL-3.0</a>.</span>
+  <nav aria-label="Project">
+    <a href="index.html">Download page</a>
+    <a href="https://github.com/tekikaito/tmop">Source</a>
+    <a href="https://github.com/tekikaito/tmop/releases">Releases</a>
+    <a href="https://github.com/tekikaito/tmop/issues">Report a problem</a>
+  </nav>
+</footer>
+
+</div>
+</body>
+</html>
