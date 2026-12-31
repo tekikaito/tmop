@@ -746,14 +746,41 @@ impl LedStyle {
     }
 }
 
+/// The sizes of a seven-segment display in points, each a whole number of physical pixels. The
+/// segments are filled without antialiasing, so with fractions of a pixel the same digit would
+/// come out wider or narrower depending on where it stands.
+struct SegmentSizes {
+    /// Digit height, digit width, stroke, and the space after a character.
+    h: f32,
+    w: f32,
+    t: f32,
+    gap: f32,
+}
+
+impl SegmentSizes {
+    fn new(h: f32, ppp: f32) -> Self {
+        let px = |v: f32| (v * ppp).round().max(1.0) / ppp;
+        Self { h: px(h), w: px(h * 0.52), t: px((h * 0.13).max(1.5)), gap: px(h * 0.22) }
+    }
+
+    /// From the start of `c` to the start of the next character.
+    fn advance(&self, c: char) -> f32 {
+        self.gap + if c == ':' || c == '.' { self.t } else { self.w }
+    }
+}
+
 /// Seven-segment readout (digits, `:` and `.`) with dim unlit segments, like a stopwatch
 /// LCD. `pos` is the top-left corner, `h` the digit height. Returns the drawn width.
 pub fn seven_segment(painter: &egui::Painter, pos: Pos2, s: &str, h: f32, lit: Color32, unlit: Color32, bloom: f32) -> f32 {
     // Segment bits: a b c d e f g
     const DIGITS: [u8; 10] = [0x7E, 0x30, 0x6D, 0x79, 0x33, 0x5B, 0x5F, 0x70, 0x7F, 0x7B];
-    let w = h * 0.52;
-    let t = (h * 0.13).max(1.5);
-    let gap = h * 0.22;
+    let ppp = painter.pixels_per_point();
+    let sizes = SegmentSizes::new(h, ppp);
+    let SegmentSizes { h, w, t, gap } = sizes;
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let pos = pos2(snap(pos.x), snap(pos.y));
+    // The middle stroke's centre, with the stroke's edges on whole pixels.
+    let middle = snap(pos.y + (h - t) / 2.0) + t / 2.0;
     let mut x = pos.x;
     let seg = |mesh: &mut Mesh, a: Pos2, b: Pos2, c: Color32| {
         // Hexagonal segment from a to b.
@@ -776,7 +803,7 @@ pub fn seven_segment(painter: &egui::Painter, pos: Pos2, s: &str, h: f32, lit: C
         match ch {
             '0'..='9' => {
                 let bits = DIGITS[(ch as u8 - b'0') as usize];
-                let (l, r, tp, m, b) = (x + t / 2.0, x + w - t / 2.0, pos.y + t / 2.0, pos.y + h / 2.0, pos.y + h - t / 2.0);
+                let (l, r, tp, m, b) = (x + t / 2.0, x + w - t / 2.0, pos.y + t / 2.0, middle, pos.y + h - t / 2.0);
                 let segs = [
                     (pos2(l, tp), pos2(r, tp)),
                     (pos2(r, tp), pos2(r, m)),
@@ -801,33 +828,26 @@ pub fn seven_segment(painter: &egui::Painter, pos: Pos2, s: &str, h: f32, lit: C
                         glow.add_triangle(i, i + 2, i + 3);
                     }
                 }
-                x += w + gap;
             }
             ':' => {
-                let cx = x + t * 0.6;
                 for fy in [0.3, 0.72] {
-                    add_rect(&mut mesh, Rect::from_center_size(pos2(cx, pos.y + h * fy), vec2(t, t)), lit);
+                    add_rect(&mut mesh, Rect::from_min_size(pos2(x, snap(pos.y + h * fy - t / 2.0)), vec2(t, t)), lit);
                 }
-                x += t * 1.2 + gap;
             }
-            '.' => {
-                add_rect(&mut mesh, Rect::from_center_size(pos2(x + t * 0.6, pos.y + h - t / 2.0), vec2(t, t)), lit);
-                x += t * 1.2 + gap;
-            }
-            _ => x += w + gap,
+            '.' => add_rect(&mut mesh, Rect::from_min_size(pos2(x, pos.y + h - t), vec2(t, t)), lit),
+            _ => {}
         }
+        x += sizes.advance(ch);
     }
     painter.add(Shape::mesh(glow));
     painter.add(Shape::mesh(mesh));
     x - pos.x - gap
 }
 
-/// Width `seven_segment` will use for `s`.
-pub fn seven_segment_width(s: &str, h: f32) -> f32 {
-    let w = h * 0.52;
-    let t = (h * 0.13).max(1.5);
-    let gap = h * 0.22;
-    s.chars().map(|c| if c == ':' || c == '.' { t * 1.2 + gap } else { w + gap }).sum::<f32>() - gap
+/// Width `seven_segment` will use for `s` at `ppp` physical pixels per point.
+pub fn seven_segment_width(s: &str, h: f32, ppp: f32) -> f32 {
+    let sizes = SegmentSizes::new(h, ppp);
+    s.chars().map(|c| sizes.advance(c)).sum::<f32>() - sizes.gap
 }
 
 fn add_rect(mesh: &mut Mesh, r: Rect, c: Color32) {
@@ -1804,6 +1824,7 @@ pub enum Icon {
     Close,
     Chevron,
     ChevronDown,
+    ChevronUp,
     ChevronRight,
     Play,
     Pause,
@@ -2057,6 +2078,9 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
         }
         Icon::Chevron | Icon::ChevronDown => {
             open(&[(0.2, 0.35), (0.5, 0.65), (0.8, 0.35)]);
+        }
+        Icon::ChevronUp => {
+            open(&[(0.2, 0.65), (0.5, 0.35), (0.8, 0.65)]);
         }
         Icon::ChevronRight => {
             open(&[(0.35, 0.2), (0.65, 0.5), (0.35, 0.8)]);
@@ -2668,7 +2692,7 @@ mod tests {
     fn every_icon_draws() {
         let icons = [
             Icon::Home, Icon::Chart, Icon::List, Icon::Container, Icon::Info, Icon::History, Icon::Power, Icon::User, Icon::Wrench, Icon::Bolt, Icon::Record, Icon::Globe, Icon::Apps, Icon::Driver, Icon::Disk, Icon::Gauge, Icon::Gear,
-            Icon::Popout, Icon::Refresh, Icon::Pulse, Icon::Cpu, Icon::Memory, Icon::Gpu, Icon::Network, Icon::Thermal, Icon::Close, Icon::Chevron, Icon::ChevronDown, Icon::ChevronRight, Icon::Play, Icon::Pause, Icon::Stop,
+            Icon::Popout, Icon::Refresh, Icon::Pulse, Icon::Cpu, Icon::Memory, Icon::Gpu, Icon::Network, Icon::Thermal, Icon::Close, Icon::Chevron, Icon::ChevronDown, Icon::ChevronUp, Icon::ChevronRight, Icon::Play, Icon::Pause, Icon::Stop,
             Icon::Folder, Icon::Warning, Icon::Alert, Icon::Octagon, Icon::Shield, Icon::Search, Icon::Pin, Icon::Moon, Icon::Sun, Icon::Dots, Icon::Copy, Icon::Check, Icon::ArrowRight, Icon::Link,
             Icon::Compact, Icon::Expand,
         ];
@@ -2678,6 +2702,67 @@ mod tests {
                 draw_icon(p, Rect::from_min_size(pos2(10.0 + 30.0 * i as f32, 50.0), vec2(14.0, 14.0)), *icon, pal.text);
             }
         });
+    }
+
+    /// The seven-segment display's pixels, as the program's mesh pipeline fills them (no
+    /// antialiasing: a pixel is on when its centre is inside a triangle), cut into one image per
+    /// character. `at` is the display's corner in pixels.
+    fn segment_cells(text: &str, h: f32, ppp: f32, at: Pos2) -> Vec<Vec<bool>> {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(ppp);
+        let mut out = Vec::new();
+        for _ in 0..2 {
+            let full = ctx.run_ui(egui::RawInput::default(), |root| {
+                seven_segment(root.painter(), at / ppp, text, h, Color32::WHITE, Color32::TRANSPARENT, 0.0);
+            });
+            let meshes: Vec<_> = full.shapes.iter().filter_map(|c| match &c.shape { Shape::Mesh(m) => Some(m.clone()), _ => None }).collect();
+            full.drop_without_applying_deltas();
+            out = meshes;
+        }
+        let mesh = out.into_iter().find(|m| !m.indices.is_empty()).expect("the digits are a mesh");
+        let v: Vec<Pos2> = mesh.vertices.iter().map(|v| (v.pos.to_vec2() * ppp).to_pos2()).collect();
+        let lit: Vec<[Pos2; 3]> = mesh.indices.as_chunks::<3>().0.iter().filter(|t| mesh.vertices[t[0] as usize].color == Color32::WHITE).map(|t| [v[t[0] as usize], v[t[1] as usize], v[t[2] as usize]]).collect();
+        let on = |x: i32, y: i32| {
+            let c = pos2(x as f32 + 0.5, y as f32 + 0.5);
+            lit.iter().any(|t| {
+                let side = |a: Pos2, b: Pos2| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                let s = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
+                s.iter().all(|s| *s >= 0.0) || s.iter().all(|s| *s <= 0.0)
+            })
+        };
+        let (rows, end) = ((at.y as i32 - 2)..(at.y + h * ppp) as i32 + 4, (at.x + seven_segment_width(text, h, ppp) * ppp) as i32 + 4);
+        // Characters are separated by columns without a lit pixel.
+        let mut cells: Vec<Vec<bool>> = Vec::new();
+        let mut open = false;
+        for x in at.x as i32 - 2..end {
+            let col: Vec<bool> = rows.clone().map(|y| on(x, y)).collect();
+            if col.iter().any(|p| *p) {
+                if !open {
+                    cells.push(Vec::new());
+                }
+                cells.last_mut().unwrap().extend(col);
+                open = true;
+            } else {
+                open = false;
+            }
+        }
+        cells
+    }
+
+    /// Every zero of the recorder's clock has the same pixels, at every display scale and wherever
+    /// the display starts.
+    #[test]
+    fn equal_digits_have_equal_pixels() {
+        for ppp in [1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+            for at in [pos2(100.0, 40.0), pos2(100.3, 40.5), pos2(100.7, 40.2)] {
+                let cells = segment_cells("00:00:00.00", 15.0, ppp, at);
+                assert_eq!(cells.len(), 11, "scale {ppp}, start {at:?}: eight digits, two colons and a point");
+                for i in [1, 3, 4, 6, 7, 9, 10] {
+                    assert_eq!(cells[i], cells[0], "scale {ppp}, start {at:?}: character {i} is not the first zero");
+                }
+                assert_eq!(cells[2], cells[5], "scale {ppp}, start {at:?}: the two colons");
+            }
+        }
     }
 
     #[test]

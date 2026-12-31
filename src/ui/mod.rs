@@ -1752,6 +1752,7 @@ impl App {
         };
         let smooth_moving = self.smooth.step(&snap, dt, hf);
         widgets::set_spark_glide(phase, hf && interval.is_some());
+        self.perf.figure.on = hf;
         if self.caps.window_levels && self.applied_top != Some(self.settings.window.always_on_top) {
             let level = if self.settings.window.always_on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
