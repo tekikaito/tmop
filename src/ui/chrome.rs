@@ -458,7 +458,7 @@ impl App {
                 None => "00:00:00.00".to_string(),
             };
             let h = 15.0;
-            let cw = widgets::seven_segment_width(&clock, h);
+            let cw = widgets::seven_segment_width(&clock, h, p.pixels_per_point());
             let lcd = Rect::from_min_size(pos2(r.right() - 14.0 - cw - 14.0, r.center().y - 11.0), vec2(cw + 14.0, 22.0));
             let lcd_pal = pal.lcd();
             p.rect_filled(lcd, 3.0, lcd_pal.bg);

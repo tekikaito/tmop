@@ -344,10 +344,10 @@ texts! {
 
     hero_title = "System health";
     hero_title_pressure = "System health \u{b7} pressure";
-    hero_doing = "What is my PC doing? \u{2192}";
-    hero_show_memory = "Show memory users \u{2192}";
-    hero_show_cpu = "Show CPU users \u{2192}";
-    hero_show_disk = "Show disk users \u{2192}";
+    hero_doing = "What is my PC doing?";
+    hero_show_memory = "Show memory users";
+    hero_show_cpu = "Show CPU users";
+    hero_show_disk = "Show disk users";
     base_clock(clock) = "Base {clock}";
     gpu_asleep = "Asleep";
     gpu_held = "Held";

@@ -3335,13 +3335,13 @@ S
 SYSTEM HEALTH
 SYSTEM HEALTH · PRESSURE
 See studio.made's processes
-Show CPU users →
+Show CPU users
 Show GPUs grouped
 Show GPUs separately
-Show disk users →
+Show disk users
 Show disks grouped
 Show disks separately
-Show memory users →
+Show memory users
 TIMELINE
 TOP CONSUMERS
 Taking the first readings.
@@ -3355,7 +3355,7 @@ VRAM # / # GB · Other GPU #
 View GPU activity
 WHAT IS MY PC DOING?
 WHERE THE MEMORY WENT
-What is my PC doing? →
+What is my PC doing?
 Windows
 helper.made
 mail.made

@@ -243,10 +243,10 @@ lasted_seconds #d1ea = Das dauert seit {time} s an.
 
 hero_title #66d3 = Systemzustand
 hero_title_pressure #d910 = Systemzustand · hohe Last
-hero_doing #e7e4 = Was macht der PC gerade? →
-hero_show_memory #fcfc = Prozesse nach Arbeitsspeicher →
-hero_show_cpu #bc24 = Prozesse nach CPU →
-hero_show_disk #246c = Prozesse nach Datenträgernutzung →
+hero_doing #7255 = Was macht der PC gerade?
+hero_show_memory #74dd = Prozesse nach Arbeitsspeicher
+hero_show_cpu #feea = Prozesse nach CPU
+hero_show_disk #115b = Prozesse nach Datenträgernutzung
 base_clock #f868 = Basistakt {clock}
 gpu_asleep #e2f7 = Im Ruhezustand
 gpu_held #aad5 = Letzter Wert
