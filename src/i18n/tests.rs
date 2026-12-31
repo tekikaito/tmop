@@ -253,7 +253,7 @@ fn the_language_files_have_no_mistakes() {
         "goes_to_bin", "goes_to_bin_later", "dest_bin", "items_moved", "clean_old_downloads_windows_detail", "clean_old_downloads_detail", "clean_dev_artifacts_windows_detail", "clean_dev_artifacts_detail",
         "del_icloud", "del_cloud", "del_bin_off_advice", "del_bin_large_advice", "del_bad_end_advice", "cand_safe",
         "taskmgr_confirm", "taskmgr_confirm_copy", "taskmgr_confirm_admin", "taskmgr_confirm_foreign", "taskmgr_confirm_other", "taskmgr_risk_downloads", "taskmgr_risk_temporary", "taskmgr_risk_removable",
-        "key_in_the_open", "assistant_never_sent", "privacy_numbers_what", "privacy_names_what", "privacy_paths_what", "address_on_this_pc", "badge_leaves", "end_all", "end_only", "svc_stop_button",
+        "key_in_the_open", "assistant_never_sent", "privacy_numbers_what", "privacy_names_what", "privacy_paths_what", "address_on_this_pc", "badge_leaves", "end_all", "end_only", "svc_stop_button", "svc_restart_button", "address_in_your_network", "address_on_the_internet", "updates_source_default", "updates_source_fork", "key_would_be_open", "keep_list_hint",
         "docker_remove_dots", "docker_down_dots", "docker_prune_stopped_dots", "docker_prune_dangling_dots", "docker_prune_unused_dots", "docker_prune_dots", "docker_remove_anonymous", "docker_force", "docker_remove_container", "docker_remove_image", "docker_remove_volume", "docker_remove_network", "docker_down_stack", "docker_remove_volumes", "docker_prune_containers", "docker_prune_dangling", "docker_prune_images", "docker_prune_volumes", "docker_prune_networks", "docker_prune_cache", "docker_prune", "docker_down", "engine_remove_dots",
     ];
     // What only such a text says.

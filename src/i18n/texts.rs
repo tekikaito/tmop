@@ -695,7 +695,7 @@ texts! {
     history_delete = "Delete history";
     @warning history_delete_question = "Delete the whole history?";
     history_folder(path) = "History folder: {path}";
-    keep_list_hint = "From the next scan on, saves what Disk Space, Candidates found, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. TMOP sends it nowhere; an assistant you connect that way can read the list. Off: nothing is saved, and a saved list is deleted.";
+    @warning keep_list_hint = "From the next scan on, saves what Disk Space, Candidates found, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. TMOP sends it nowhere; an assistant you connect that way can read the list. Off: nothing is saved, and a saved list is deleted.";
     keep_list = "Keep the list of clean-up candidates";
     history_disk_limited(size) = "On disk: {size} \u{b7} the size limit, not the days, decides what is kept";
     history_disk_off(size) = "On disk: {size} \u{b7} off, no new lines";
@@ -744,8 +744,8 @@ texts! {
     updates_newest(version) = "TMOP {version} is the newest version.";
     updates_failed(error) = "Update check failed: {error}";
     updates_source = "Update source";
-    updates_source_default(repo) = "The GitHub repository (owner/name) TMOP takes updates from. Empty: {repo}, which this copy was released from. Only enter a fork you trust: TMOP installs what it publishes.";
-    updates_source_fork(repo) = "Updates come from github.com/{repo}. Only enter a fork you trust: TMOP installs what it publishes.";
+    @warning updates_source_default(repo) = "The GitHub repository (owner/name) TMOP takes updates from. Empty: {repo}, which this copy was released from. Only enter a fork you trust: TMOP installs what it publishes.";
+    @warning updates_source_fork(repo) = "Updates come from github.com/{repo}. Only enter a fork you trust: TMOP installs what it publishes.";
     updates_source_bad(repo) = "Not a GitHub repository (owner/name), so updates come from {repo}.";
     update_start_again(error) = "TMOP is updated; start it again to use the new version ({error})";
     update_skip = "Skip this version";
@@ -830,8 +830,8 @@ texts! {
     // ---- Settings, Assistant: the address ---------------------------------------------------------------------------------
 
     @warning address_on_this_pc(host) = "{host} is on this PC. TMOP sends nothing beyond it. A program there can still pass it on, such as Ollama with a cloud model.";
-    address_in_your_network(host) = "{host} is in your network. What is sent there leaves this PC.";
-    address_on_the_internet(host) = "{host} is on the internet. What is sent there leaves this PC.";
+    @warning address_in_your_network(host) = "{host} is in your network. What is sent there leaves this PC.";
+    @warning address_on_the_internet(host) = "{host} is on the internet. What is sent there leaves this PC.";
     address_choose_mode(mode) = "Choose \u{201c}{mode}\u{201d} to use it.";
     address_use(address) = "For a model on this PC use {address}";
     address_query_services = "Services that need one, such as ?api-version= at Azure, do not work with TMOP yet";
@@ -907,7 +907,7 @@ texts! {
     key_none_in_memory_chosen = "As you chose, a key you store is only kept in memory, until TMOP closes. There is none in memory for this address.";
     key_none_in_memory = "TMOP cannot reach a key store now, so it cannot tell whether one has a key. A key you store here is kept in memory, until TMOP closes.";
     key_elsewhere(address) = "The stored key belongs to {address} and is not used for the address above. If this one needs a key, store it here.";
-    key_would_be_open = "This address uses plain http. A key stored here would go over it, and others in your network could read it on the way.";
+    @warning key_would_be_open = "This address uses plain http. A key stored here would go over it, and others in your network could read it on the way.";
 
     // ---- Settings, Assistant: the test ------------------------------------------------------------------------------------
 
@@ -1993,7 +1993,7 @@ texts! {
     @warning svc_launchd_stop_warning = "launchd sends it SIGTERM. launchd may start it again when something asks for it.";
     @warning svc_launchd_restart_warning = "launchd kills the running process and starts it again.";
     @warning svc_stop_button = "Stop service";
-    svc_restart_button = "Restart service";
+    @warning svc_restart_button = "Restart service";
     svc_dependents_reading = "Looking for the services that depend on it\u{2026}";
     svc_dependents_unknown(error) = "The system did not say which services depend on it: {error}";
 

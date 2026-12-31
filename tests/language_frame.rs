@@ -1658,7 +1658,7 @@ fn the_findings_page(run: &mut Run) {
     }
     run.app.pro.findings = Default::default();
     // On a narrow window two long lines give way; the tooltip has each as a whole.
-    wrong.retain(|w| !(["(900.0", "(1000.0"].iter().any(|n| w.contains(n)) && ["Einmal aufgetreten \u{b7} notiert beim n\u{e4}chsten Start", "Laufwerkszustand: 1 Laufwerk gelesen"].iter().any(|l| w.contains(&format!("shortened: \"{l}")))));
+    wrong.retain(|w| !(["(900.0", "(1000.0"].iter().any(|n| w.contains(n)) && ["Einmal aufgetreten \u{b7} aufgezeichnet beim n\u{e4}chsten Start", "Laufwerkszustand: 1 Laufwerk gelesen"].iter().any(|l| w.contains(&format!("shortened: \"{l}")))));
     // A system without a source says so, whatever was read.
     let here: &[&str] = if AVAILABLE { &["Befunde", "Kritisch", "Fehler", "Ger\u{e4}te (Ger\u{e4}te-Manager): 120 Ger\u{e4}te gelesen, 1 nicht lesbar \u{b7} teilweise gelesen", "Other.made: nicht lesbar: made up", "Im Anwendungsprotokoll steht einmal ein Absturz von \u{201e}app.made\u{201c}", "Ger\u{e4}te (Ger\u{e4}te-Manager): nicht lesbar: Zugriff verweigert"] } else { &["Befunde", "Aufgezeichnete Probleme sind auf diesem System noch nicht verf\u{fc}gbar."] };
     finished(wrong, all, here);
@@ -2386,7 +2386,7 @@ fn the_docker_details(run: &mut Run) {
     run.app.docker.ui = Default::default();
     run.app.docker.backend = backend;
     runtime.shutdown_background();
-    finished(wrong, all, &["Zeitstempel", "Statistik", "Netz ein / aus", "Die Statistik wird f\u{fc}r laufende Container angezeigt.", "Sitzung beendet \u{2014} made up", "Neue Sitzung"]);
+    finished(wrong, all, &["Zeitstempel", "Statistik", "Netz ein / aus", "Die Statistik wird f\u{fc}r laufende Container angezeigt.", "Sitzung beendet \u{2013} made up", "Neue Sitzung"]);
 }
 
 /// Disk Space: the folder map with its lists, Clean up, Candidates, and the questions before something is deleted. The scan is

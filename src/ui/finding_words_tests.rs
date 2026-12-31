@@ -86,7 +86,7 @@ fn every_finding_of_every_rule_is_said_in_german() {
         }
     }
     let of = |rule, subject, count| text(Lang::De, &found(rule, subject, count, None));
-    assert_eq!(of(&eventlog::UNEXPECTED_RESTART, "blue screen (stop code 0x0000009f)", 2), "Windows wurde 2-mal mit einem Bluescreen (Stoppcode 0x0000009f) angehalten und neu gestartet");
+    assert_eq!(of(&eventlog::UNEXPECTED_RESTART, "blue screen (stop code 0x0000009f)", 2), "Windows ist 2-mal mit einem Bluescreen (Stoppcode 0x0000009f) abgest\u{fc}rzt und wurde neu gestartet");
     assert_eq!(of(&eventlog::APP_CRASH, "a \"b\".exe", 1), "Im Anwendungsprotokoll steht einmal ein Absturz von \u{201e}a 'b'.exe\u{201c}");
     assert_eq!(of(&eventlog::SERVICE_CRASH, "name.made (per-user)", 3), "Eine Instanz des Benutzerdiensts \u{201e}name.made\u{201c} wurde 3-mal unerwartet beendet");
     assert_eq!(of(&eventlog::DISK_BAD_BLOCK, "Disk 3", 1), "Datentr\u{e4}ger 3 hat einmal einen fehlerhaften Block gemeldet");

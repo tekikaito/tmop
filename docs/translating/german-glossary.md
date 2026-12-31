@@ -76,7 +76,9 @@ Rules for the texts:
 | History | Verlauf |  |
 | Assistant | Assistent |  |
 | Notification area | Infobereich |  |
-| Task Manager | Task-Manager |  |
+| Task Manager | Task-Manager | „Windows-Task-Manager“ |
+| grouped / separate (GPUs, disks) | gruppiert / einzeln |  |
+| built-in (theme, colour) | mitgeliefert |  |
 | Theme | Design |  |
 | System / Dark / Light | System / Dark / Light | the modes stay English: „Zum Dark Mode wechseln“, never „Dunkelmodus“; a palette is described in German: „Dunkle Farbpalette“ |
 | Palette | Farbpalette |  |
@@ -300,7 +302,7 @@ Rules for the texts:
 | Clean-up candidates | Aufräumkandidaten |  |
 | Recorded problems | Aufgezeichnete Probleme |  |
 | read in part | teilweise gelesen |  |
-| Drive health | Laufwerkszustand |  |
+| Drive health | Laufwerkszustand | the drive is „Laufwerk“ there; „Datenträger 0“ stays as a name |
 | Devices (Device Manager) | Geräte (Geräte-Manager) |  |
 | Seen {} times | {}-mal aufgetreten |  |
 | Keep the list of clean-up candidates | Liste der Aufräumkandidaten speichern | Keep = speichern here |
