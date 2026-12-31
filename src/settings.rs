@@ -164,6 +164,9 @@ pub struct Appearance {
     /// Front-facing line icons on the sidebar and the summary cards instead of the isometric ones.
     /// Optional: older files load without it (off).
     pub flat_icons: bool,
+    /// The drawings of a decorated theme ([`crate::ui::decor`]); other themes have none. Optional: older files load
+    /// without it (on).
+    pub decorations: bool,
     pub display_font: String,
     /// `#RRGGBB` accent colour that replaces the palette's own; empty keeps the palette's.
     pub accent: String,
@@ -459,6 +462,7 @@ impl Default for Appearance {
         Self {
             theme: "system".into(),
             flat_icons: false,
+            decorations: true,
             display_font: "Michroma".into(),
             accent: String::new(),
             bloom: true,
@@ -1204,6 +1208,15 @@ mod tests {
         let back = parse(&set.settings.to_json());
         assert!(back.settings.appearance.flat_icons && back.unknown_keys.is_empty(), "{:?}", back.unknown_keys);
         assert_eq!(back.settings, set.settings);
+    }
+
+    /// `appearance.decorations` is new (no migration): on in an older file, and off survives a save and load.
+    #[test]
+    fn decorations_are_on_until_switched_off() {
+        assert!(parse(r#"{"version":1,"appearance":{"theme":"dark"}}"#).settings.appearance.decorations);
+        let off = parse(r#"{"version":1,"appearance":{"decorations":false}}"#);
+        assert!(!off.settings.appearance.decorations && off.unknown_keys.is_empty(), "{:?}", off.unknown_keys);
+        assert_eq!(parse(&off.settings.to_json()).settings, off.settings);
     }
 
     /// `window.processTreeView` is new (no migration): older files load with the tree view off and

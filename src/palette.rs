@@ -80,8 +80,9 @@ impl PaletteFile {
             return Err(PaletteError::Parse("palette id is empty".into()));
         }
         let mut palette = theme::DARK;
-        // The backdrop is not a file role: a palette file is flat `body`.
+        // The backdrop and the drawings are not file roles: a palette file is flat `body`.
         palette.backdrop = None;
+        palette.decor = None;
         palette.dark = doc.dark;
         for key in doc.colors.keys() {
             if palette.role(key).is_none() {
@@ -134,7 +135,7 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// The built-in palettes: Dark, Light, High Contrast, Nord, Solarized Light, and the previous
-/// Dark and Light as Classic Dark and Classic Light.
+/// Dark and Light as Classic Dark and Classic Light; then the decorated ones ([`crate::ui::decor`]).
 pub fn built_in() -> Vec<PaletteFile> {
     [
         ("dark", "Dark", theme::DARK),
@@ -144,6 +145,15 @@ pub fn built_in() -> Vec<PaletteFile> {
         ("solarized-light", "Solarized Light", theme::SOLARIZED_LIGHT),
         ("classic-dark", "Classic Dark", theme::CLASSIC_DARK),
         ("classic-light", "Classic Light", theme::CLASSIC_LIGHT),
+        ("unicorn", "Unicorn", theme::UNICORN),
+        ("starry-night", "Starry Night", theme::STARRY_NIGHT),
+        ("cherry-blossom", "Cherry Blossom", theme::CHERRY_BLOSSOM),
+        ("dragon", "Dragon", theme::DRAGON),
+        ("deep-space", "Deep Space", theme::DEEP_SPACE),
+        ("neon-city", "Neon City", theme::NEON_CITY),
+        ("mountains", "Mountains", theme::MOUNTAINS),
+        ("forest", "Forest", theme::FOREST),
+        ("ocean", "Ocean", theme::OCEAN),
     ]
     .into_iter()
     .map(|(id, name, palette)| PaletteFile { id: id.into(), name: name.into(), palette, source: PaletteSource::BuiltIn })
@@ -206,8 +216,9 @@ impl PaletteCatalog {
     fn add(&mut self, mut p: PaletteFile, id: &str) -> Result<String, PaletteError> {
         use std::io::Write;
         p.id = self.unique_id(&slug(id));
-        // A file has no backdrop; keep the copy the same as what it reads back as.
+        // A file has no backdrop and no drawings; keep the copy the same as what it reads back as.
         p.palette.backdrop = None;
+        p.palette.decor = None;
         let path = self.path_for(&p.id);
         std::fs::create_dir_all(&self.dir).map_err(|e| PaletteError::Io(format!("{}: {e}", self.dir.display())))?;
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| PaletteError::Io(format!("{}: {e}", path.display())))?;
@@ -337,7 +348,7 @@ mod tests {
     #[test]
     fn built_in_palettes_are_readable() {
         let all = built_in();
-        assert_eq!(all.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["dark", "light", "high-contrast", "nord", "solarized-light", "classic-dark", "classic-light"]);
+        assert_eq!(all.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["dark", "light", "high-contrast", "nord", "solarized-light", "classic-dark", "classic-light", "unicorn", "starry-night", "cherry-blossom", "dragon", "deep-space", "neon-city", "mountains", "forest", "ocean"]);
         for p in &all {
             assert!(p.palette.contrast_warnings().is_empty(), "{}: {:?}", p.id, p.palette.contrast_warnings());
             // Hint text is not held to 4.5:1, but must stay legible.
@@ -382,7 +393,7 @@ mod tests {
         let clash = PaletteFile { id: "nord".into(), name: "Not Nord".into(), palette: theme::DARK, source: PaletteSource::BuiltIn };
         std::fs::write(dir.join("clash.tmoptheme"), clash.to_json()).unwrap();
         let mut cat = scan(&dir);
-        assert_eq!(cat.palettes.len(), 7);
+        assert_eq!(cat.palettes.len(), built_in().len());
         assert_eq!(cat.errors.len(), 2);
         assert_eq!(cat.get("nord").unwrap().name, "Nord", "built-ins can't be replaced");
 

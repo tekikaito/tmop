@@ -524,6 +524,11 @@ impl App {
             *act = Some(Act::Refresh);
         }
         ui.allocate_rect(Rect::from_min_size(top, vec2(list.width(), y + DEVICE_FOOTER_H - top.y)), Sense::hover());
+        if let Some(decor) = self.background_decor() {
+            let status = ui.ctx().content_rect().bottom() - super::STATUS_H;
+            let free = Rect::from_min_max(pos2(list.left() - super::PAGE_PAD, y + DEVICE_FOOTER_H + 8.0), pos2(list.right(), status));
+            super::decor::draw(&p.with_clip_rect(free), decor, super::decor::Spot::Side, free);
+        }
     }
 
     // ------------------------------------------------------------------ detail card
