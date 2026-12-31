@@ -1,6 +1,6 @@
 //! Hardware line set: hairline isometric drawings of the machine's parts (CPU, memory module,
 //! drive, graphics card, network module, battery, NPU, mainboard), drawn from the design's SVGs.
-//! The same isometric transform draws the navigation rail icons (see [`super::widgets::draw_icon`]).
+//! The same isometric transform draws some icons of [`super::widgets::draw_icon`].
 
 use super::theme::{with_alpha, Palette};
 use super::widgets;

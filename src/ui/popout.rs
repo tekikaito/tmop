@@ -767,7 +767,7 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opac
     ev
 }
 
-/// Classic: header with the orbit mark, a grid of history tiles, the per-core strip, the health
+/// Classic: header with the TMOP mark, a grid of history tiles, the per-core strip, the health
 /// line and the busiest processes, all in the application's palette (see [`classic_skin`]).
 fn draw_classic(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opacity: f32, fahrenheit: bool, corners: Corners) -> PopoutEvents {
     let mut ev = PopoutEvents::default();
@@ -788,7 +788,7 @@ fn draw_classic(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, 
     // Header: mark, title, opacity, chevron and close.
     let header = Rect::from_min_size(rect.min, vec2(rect.width(), l.header_h - 1.0));
     let hc = header.center().y;
-    widgets::logo(&painter, pos2(header.left() + 20.0, hc), 16.0, accent_ui);
+    widgets::logo(&painter, pos2(header.left() + 20.0, hc), 16.0, accent_ui, p.title);
     let hide_title = skin.header.as_ref().and_then(|h| h.hide_title).unwrap_or(false);
     let mut x = header.left() + 36.0;
     if !hide_title {
