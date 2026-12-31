@@ -2,7 +2,7 @@
 
 use super::theme::{self, Palette};
 use super::widgets::{self, draw_icon, Icon};
-use super::{fmt_clock, fmt_hms, kit, App, Page, HEADER_H, RAIL_W, STATUS_H, TOP_BAR_H};
+use super::{fmt_clock, fmt_hms, kit, App, Page, HEADER_H, PAGE_PAD, RAIL_W, STATUS_H, TOP_BAR_H};
 use crate::metrics::age::Age;
 use crate::metrics::reading::{pct0, NONE_TEXT};
 use crate::metrics::Snapshot;
@@ -22,8 +22,8 @@ fn readout_hint(held: bool, age: Age) -> Option<String> {
     old.or_else(|| held.then(|| HELD_READOUT.to_string()))
 }
 
-/// Window width below which the header drops the live readouts.
-const READOUTS_MIN_W: f32 = 1100.0;
+/// Header width below which it drops the live readouts: a window of 1100 px.
+const READOUTS_MIN_W: f32 = 1100.0 - RAIL_W;
 /// The widest text a header readout is meant to say.
 const WIDEST_READOUT: &str = "100%";
 
@@ -50,6 +50,10 @@ pub(super) fn readouts_width(p: &egui::Painter, readouts: &[(&str, String, bool)
 pub(super) const SEARCH_MIN_W: f32 = 140.0;
 const RAIL_ITEM: (f32, f32) = (60.0, 46.0);
 const RAIL_GAP: f32 = 2.0;
+/// The top of the rail, which holds the T; the page list starts below it.
+const RAIL_LOGO_H: f32 = TOP_BAR_H - 8.0;
+/// Centre line of the header's controls, and of the T beside them, below the top edge.
+const HEADER_CY: f32 = 36.0;
 const RAIL_MIN_STEP: f32 = 38.0;
 /// Height of the arrow strips at the ends of a rail list that scrolls.
 const RAIL_ARROW_H: f32 = 16.0;
@@ -110,7 +114,7 @@ fn rail_art(flat: bool, p: &egui::Painter, rect: Rect, icon: Icon, label: &str, 
 }
 
 impl App {
-    /// The 64 px header bar: logo and machine name, global search, live readouts, and the pin,
+    /// The 64 px header bar, right of the rail: machine name, global search, live readouts, and the pin,
     /// theme and overflow buttons. `gpu_shown`: [`super::FrameData::gpu_shown`].
     pub(super) fn header_bar(&mut self, root: &mut egui::Ui, pal: &Palette, snap: &Snapshot, gpu_shown: bool, age: Age) {
         let ctx = root.ctx().clone();
@@ -122,12 +126,9 @@ impl App {
                 super::titlebar::drag_area(ui, full);
             }
             let p = ui.painter().clone();
-            let cy = full.top() + 16.0 + 20.0;
-            // Left: mark, wordmark, machine.
-            let mut left = full.left() + 28.0;
-            widgets::logo(&p, pos2(left + 14.0, cy), 28.0, pal.accent, pal.text);
-            left += 28.0 + 12.0;
-            left = widgets::tracked_text(&p, pos2(left, cy), Align2::LEFT_CENTER, "TMOP", theme::semibold(15.0), pal.text, 0.18).right() + 12.0;
+            let cy = full.top() + HEADER_CY;
+            // Left: the machine, in line with the left edge of the pages' cards.
+            let mut left = full.left() + PAGE_PAD;
             let machine_w = if self.machine.is_empty() { 0.0 } else { widgets::text_width(&p, &self.machine, theme::ui(12.0)) };
             // Right: buttons, then the readouts.
             let mut right = full.right() - 28.0;
@@ -314,12 +315,18 @@ impl App {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
-    /// The 84 px navigation rail: every page, then Settings and the popout toggle at the bottom.
+    /// The 84 px navigation rail over the window's whole height: the T, every page, then Settings and
+    /// the popout toggle at the bottom.
     pub(super) fn rail(&mut self, root: &mut egui::Ui, pal: &Palette) {
         egui::Panel::left("rail").exact_size(RAIL_W).resizable(false).frame(egui::Frame::new()).show_separator_line(false).show(root, |ui| {
-            let full = ui.max_rect();
+            let mut full = ui.max_rect();
+            if self.own_title_bar {
+                super::titlebar::drag_area(ui, Rect::from_min_size(full.min, vec2(full.width(), RAIL_LOGO_H)));
+            }
             let p = ui.painter().clone();
             p.line_segment([pos2(full.right() - 0.5, full.top()), pos2(full.right() - 0.5, full.bottom())], Stroke::new(1.0_f32, pal.sidebar_rule));
+            widgets::logo(&p, pos2(full.center().x - 0.5, full.top() + HEADER_CY), 32.0, pal.accent, pal.text);
+            full.min.y += RAIL_LOGO_H;
             let x = full.left() + (RAIL_W - RAIL_ITEM.0) / 2.0 - 0.5;
             let pages = self.visible_pages();
             // Every entry gets the same pitch: the full size when the window is tall enough, squeezed down to
@@ -513,7 +520,7 @@ impl App {
     pub fn page_title(&self, ui: &mut egui::Ui, pal: &Palette, title: &str, subtitle: &str) -> Rect {
         let full = ui.max_rect();
         let p = ui.painter();
-        let x = full.left() + 12.0;
+        let x = full.left();
         if subtitle.is_empty() {
             p.text(pos2(x, full.top() + HEADER_H / 2.0), Align2::LEFT_CENTER, title, theme::light(30.0), pal.text);
         } else {

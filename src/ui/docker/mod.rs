@@ -437,16 +437,16 @@ impl App {
 
         // Title block: the cube, the title and under it the state of the engine with a status dot.
         let p = ui.painter().clone();
-        widgets::draw_icon(&p, Rect::from_min_size(pos2(full.left() + 12.0, full.top() + 4.0), vec2(56.0, 56.0)), Icon::Container, pal.text_code());
+        widgets::draw_icon(&p, Rect::from_min_size(pos2(full.left(), full.top() + 4.0), vec2(56.0, 56.0)), Icon::Container, pal.text_code());
         let title_area = Rect::from_min_max(pos2(full.left() + 72.0, full.top()), full.max);
         // The three spaces leave room for the dot and its glow.
         let body = ui.scope_builder(egui::UiBuilder::new().max_rect(title_area), |ui| self.page_title(ui, &pal, "Docker", &format!("   {subtitle}"))).inner;
-        let dot_at = pos2(title_area.left() + 17.0, full.top() + 52.0);
+        let dot_at = pos2(title_area.left() + 5.0, full.top() + 52.0);
         p.circle_filled(dot_at, 9.0, theme::with_alpha(dot, 0.10));
         p.circle_filled(dot_at, 6.5, theme::with_alpha(dot, 0.20));
         p.circle_filled(dot_at, 4.0, dot);
 
-        let area = Rect::from_min_max(pos2(full.left() + 12.0, body.top()), pos2(full.right(), body.bottom()));
+        let area = Rect::from_min_max(pos2(full.left(), body.top()), pos2(full.right(), body.bottom()));
         // The toolbar shares the title row when there is room, else it gets a row of its own.
         let beside = area.width() >= 1560.0;
         let (bar, tabs_top) = if beside {

@@ -751,7 +751,7 @@ mod tests {
     /// shown to its last word, with the longest names.
     #[test]
     fn no_text_loses_its_end_at_the_smallest_window() {
-        let row = 900.0 - crate::ui::RAIL_W - 40.0 - 12.0;
+        let row = 900.0 - crate::ui::RAIL_W - 2.0 * crate::ui::PAGE_PAD;
         let texts = every_text();
         for id in ["TMOP does not know why", "power plan allows", "maximum processor state", "Windows reports a limit", "problem code 55", "rated life", "blue screen", "power button"] {
             assert!(texts.iter().any(|(_, t)| t.contains(id)), "{id} is missing");

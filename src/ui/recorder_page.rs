@@ -71,7 +71,7 @@ impl App {
         let control_row = if two_rows { row(1.0) } else { tools };
         let p = ui.painter().clone();
         {
-            let (x, y) = (body.left() + 13.0, body.top() - super::HEADER_H + 44.0);
+            let (x, y) = (body.left() + 1.0, body.top() - super::HEADER_H + 44.0);
             let on_title_row = tools.bottom() <= body.top();
             let max_w = if on_title_row { tools.left() - x - 16.0 } else { body.right() - x - 8.0 }.max(120.0);
             let mut text_x = x;
