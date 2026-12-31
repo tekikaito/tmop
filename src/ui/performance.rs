@@ -42,6 +42,8 @@ const DEVICE_FOOTER_H: f32 = 48.0;
 const TOP_SPAN_SECS: f32 = 60.0;
 /// Width kept free at the right of the CPU graph for the exploded CPU and its labels.
 const FIGURE_W: f32 = 410.0;
+/// Seconds the exploded device takes to open.
+const FIGURE_OPEN_SECS: f64 = 0.7;
 /// Narrowest tile of the strip of other devices in which a value ("13.7 / 31.1 GB", both network
 /// rates) still fits beside its label; in narrower tiles it goes below it.
 const STRIP_INLINE_MIN_W: f32 = 240.0;
@@ -76,6 +78,38 @@ pub struct PerfState {
     pub gpu_table: Option<TableState>,
     /// The highest temperature seen since TMOP started (°C) and when (`HH:MM`, local time).
     pub thermal_peak: Option<(f32, String)>,
+    /// The opening of the exploded device beside the graph.
+    pub figure: FigureMotion,
+}
+
+/// Opens the exploded device each time the page comes to one: another device, another GPU or disk
+/// on its own, or back from another page.
+#[derive(Default)]
+pub struct FigureMotion {
+    /// Whether it moves at all: with high-frequency visuals, so not in low-power mode or under a
+    /// software renderer. Without, the device is drawn open at once.
+    pub on: bool,
+    /// The device drawn last (with the id of a GPU or disk on its own), and in which frame.
+    shown: Option<((Device, Option<String>), u64)>,
+    /// When it came up (`FrameData::time`).
+    since: f64,
+}
+
+impl FigureMotion {
+    /// How far the figure of `key` is open (0..1) in frame number `frame` at `time`.
+    fn step(&mut self, key: (Device, Option<String>), frame: u64, time: f64) -> f32 {
+        let stays = self.shown.as_ref().is_some_and(|(k, f)| *k == key && frame.saturating_sub(*f) <= 1);
+        if !stays {
+            self.since = time;
+        }
+        self.shown = Some((key, frame));
+        if !self.on {
+            // Switched on later, it does not start to move for a device that is already there.
+            self.since = f64::NEG_INFINITY;
+            return 1.0;
+        }
+        ((time - self.since) / FIGURE_OPEN_SECS).clamp(0.0, 1.0) as f32
+    }
 }
 
 impl PerfState {
@@ -273,12 +307,25 @@ impl App {
             let c = pill.center();
             p.add(Shape::line(vec![pos2(c.x - 5.0, c.y - 2.5), pos2(c.x, c.y + 2.5), pos2(c.x + 5.0, c.y - 2.5)], Stroke::new(1.5_f32, pal.accent)));
         }
+        // How far the exploded device is open; `None` where the window is too narrow for it.
+        let figure = (area.width() >= 1100.0).then(|| {
+            let one = match self.device {
+                Device::Gpu => self.selected_adapter(fd).map(|(_, a)| a.id.clone()),
+                Device::Disk => self.selected_drive(fd).map(|(_, d)| d.id.clone()),
+                _ => None,
+            };
+            let open = self.perf.figure.step((self.device, one), ui.ctx().cumulative_frame_nr(), fd.time);
+            if open < 1.0 {
+                widgets::note_motion();
+            }
+            open
+        });
         ui.scope_builder(egui::UiBuilder::new().max_rect(detail), |ui| {
             egui::ScrollArea::vertical().id_salt("perf-detail").auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
                 let top = ui.cursor().min;
                 let w = ui.available_width();
                 let mut y = top.y;
-                y += self.detail(ui, fd, top.x, y, w, area.width() >= 1100.0, &mut act) + GAP;
+                y += self.detail(ui, fd, top.x, y, w, figure, &mut act) + GAP;
                 if self.device == Device::Gpu {
                     let (h, opened) = self.gpu_activity(ui, fd, top.x, y, w);
                     y += h + GAP;
@@ -486,15 +533,16 @@ impl App {
 
     // ------------------------------------------------------------------ detail card
 
-    /// The selected device's card. Returns its height.
+    /// The selected device's card, with the exploded device `figure` (0..1) open beside the graph.
+    /// Returns its height.
     #[allow(clippy::too_many_arguments)]
-    fn detail(&self, ui: &mut egui::Ui, fd: &FrameData<'_>, x: f32, y: f32, w: f32, figure: bool, act: &mut Option<Act>) -> f32 {
+    fn detail(&self, ui: &mut egui::Ui, fd: &FrameData<'_>, x: f32, y: f32, w: f32, figure: Option<f32>, act: &mut Option<Act>) -> f32 {
         let pal = fd.pal;
         let lang = fd.lang;
         let p = ui.painter().clone();
         let slot = p.add(Shape::Noop);
         let (ix, iw) = (x + 24.0, w - 48.0);
-        let gw = if figure { iw - FIGURE_W } else { iw };
+        let gw = if figure.is_some() { iw - FIGURE_W } else { iw };
         let mut cy = y + 20.0;
         let iv = self.interval();
         let gs = &self.settings.graphs;
@@ -524,13 +572,13 @@ impl App {
                 let lines = [PlotLine::new(&fd.hist.cpu, accent, (0.0, 100.0)), PlotLine::new(&fd.hist.kernel, pal.text_faint, (0.0, 100.0)).dashed(pal.text_faint)];
                 let readout = |age: usize| format!("{} \u{b7} {} \u{b7} {}", pc.ago(age), share_at(&fd.hist.cpu, age), share_at(&fd.hist.kernel, age));
                 let (ph, hover) = plot(ui, &pc, "cpu", ix, cy, gw, 200.0, 36.0, &percent_labels(), &lines, &readout);
-                if figure {
+                if let Some(open) = figure {
                     let temp = s.thermal.cpu.as_ref().map(|c| c.1).or_else(|| s.thermal.board_max_c()).map(|t| self.temp(t)).unwrap_or_else(|| NONE_TEXT.to_string());
                     let die = cores_figure(det.cores, threads, s.cpu.clock().value(), det.l3);
                     let ghz_of = |m: Option<u32>| m.map(|m| format!("{:.2} GHz", m as f32 / 1000.0)).unwrap_or_else(|| NONE_TEXT.to_string());
                     let substrate = tr!(lang, base_and_boost, base = ghz_of(s.cpu.base_mhz), boost = ghz_of(s.cpu.boost_mhz));
                     let socket = sockets_figure(lang, det.sockets);
-                    figure_at(&p, &pal, Exploded::Cpu, ix + gw, cy, 200.0, &[(tr!(lang, temperature_unit), temp), (tr!(lang, cores_title), die), (tr!(lang, clock_speed), substrate), (tr!(lang, sockets_title), socket)]);
+                    figure_at(&p, &pal, Exploded::Cpu, ix + gw, cy, 200.0, &[(tr!(lang, temperature_unit), temp), (tr!(lang, cores_title), die), (tr!(lang, clock_speed), substrate), (tr!(lang, sockets_title), socket)], open);
                 }
                 cy += ph + 10.0;
                 legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[(tr!(lang, cpu_total), accent, false), (tr!(lang, kernel_time), pal.text_faint, true)], hover.as_deref(), ix + gw);
@@ -548,11 +596,11 @@ impl App {
                 let lines = [PlotLine::new(&fd.hist.memory, c, (0.0, 100.0))];
                 let readout = |age: usize| format!("{} \u{b7} {} \u{b7} {}", pc.ago(age), share_at(&fd.hist.memory, age), value_at(&fd.hist.memory_bytes, age).text(|b| format_bytes(b as f64)));
                 let (ph, hover) = plot(ui, &pc, "memory", ix, cy, gw, 200.0, 36.0, &percent_labels(), &lines, &readout);
-                if figure {
+                if let Some(open) = figure {
                     let m = &s.memory;
                     let pair = |a: u64, b: u64| format!("{} / {}", format_bytes(a as f64), format_bytes(b as f64));
                     let labels = [(tr!(lang, in_use), used.text(|u| pair(u, m.total))), (tr!(lang, usage), m.used().text(pct0)), (tr!(lang, cached), bytes(m.cached_bytes())), (tr!(lang, committed), dash_or(m.commit_used.zip(m.commit_limit).map(|(u, l)| pair(u, l))))];
-                    figure_at(&p, &pal, Exploded::Memory, ix + gw, cy, 200.0, &labels);
+                    figure_at(&p, &pal, Exploded::Memory, ix + gw, cy, 200.0, &labels, open);
                 }
                 cy += ph + 10.0;
                 legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[(tr!(lang, in_use), c, false)], hover.as_deref(), ix + gw);
@@ -649,7 +697,7 @@ impl App {
                 let (ph, hover) = plot(ui, &pc, "gpu", ix, cy, gw, 200.0, 36.0, &percent_labels(), &lines, &readout);
                 // Dedicated memory, or unified memory where that is what the GPU has.
                 let memory = gpu_memory_row(lang, unified, (dedicated, ded_total), shared);
-                if figure {
+                if let Some(open) = figure {
                     let top = engines.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|(e, v)| format!("{e} \u{b7} {v:.0}%"));
                     // The temperature where one GPU reports it, else the engine count as before.
                     let last = match gpu_temp.clone() {
@@ -657,7 +705,7 @@ impl App {
                         None => (tr!(lang, engines), dash_or((known && !engines.is_empty()).then(|| tr!(lang, engines_count, count = engines.len().to_string())))),
                     };
                     let labels = [(tr!(lang, utilization), util.text(pct0)), (tr!(lang, busiest_engine), dash_or(top.filter(|_| known))), (memory.0, memory.1.clone()), last];
-                    figure_at(&p, &pal, Exploded::Gpu, ix + gw, cy, 200.0, &labels);
+                    figure_at(&p, &pal, Exploded::Gpu, ix + gw, cy, 200.0, &labels, open);
                 }
                 cy += ph + 10.0;
                 legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[(tr!(lang, utilization), c, false)], hover.as_deref(), ix + gw);
@@ -727,13 +775,13 @@ impl App {
                 let lines = [PlotLine::new(h_active, c, (0.0, 100.0))];
                 let readout = |age: usize| format!("{} \u{b7} {}", pc.ago(age), share_at(h_active, age));
                 let (ph, hover) = plot(ui, &pc, "disk", ix, cy, gw, 150.0, 36.0, &percent_labels(), &lines, &readout);
-                if figure {
+                if let Some(open) = figure {
                     let which = match one {
                         Some((d, _)) => (tr!(lang, device_disk), drive_name(lang, d)),
                         None => (tr!(lang, disks), tr!(lang, all_disks).to_string()),
                     };
                     let labels = [which, (tr!(lang, disk_read), read_r.text(format_rate)), (tr!(lang, disk_write), write_r.text(format_rate)), (tr!(lang, active_time), active.text(|a| format!("{a:.1}%")))];
-                    figure_at(&p, &pal, Exploded::Disk, ix + gw, cy, 194.0, &labels);
+                    figure_at(&p, &pal, Exploded::Disk, ix + gw, cy, 194.0, &labels, open);
                 }
                 cy += ph + 10.0;
                 legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[(tr!(lang, active_time), c, false)], hover.as_deref(), ix + gw);
@@ -782,11 +830,11 @@ impl App {
                 let lines = [PlotLine::new(&fd.hist.net_rx, c, (0.0, m)), PlotLine::new(&fd.hist.net_tx, c, (0.0, m)).dashed(c)];
                 let readout = |age: usize| format!("{} \u{b7} \u{2193} {} \u{b7} \u{2191} {}", pc.ago(age), rate_at(&fd.hist.net_rx, age), rate_at(&fd.hist.net_tx, age));
                 let (ph, hover) = plot(ui, &pc, "network", ix, cy, gw, 200.0, 64.0, &rate_labels(m), &lines, &readout);
-                if figure {
+                if let Some(open) = figure {
                     let n = &s.network;
                     let link = link_speed_text(n.link());
                     let labels = [(tr!(lang, receive), format!("\u{2193} {}", n.rx().text(format_rate))), (tr!(lang, send_rate), format!("\u{2191} {}", n.tx().text(format_rate))), (tr!(lang, utilization), link_use_text(n.utilization())), (tr!(lang, link_speed), link)];
-                    figure_at(&p, &pal, Exploded::Network, ix + gw, cy, 200.0, &labels);
+                    figure_at(&p, &pal, Exploded::Network, ix + gw, cy, 200.0, &labels, open);
                 }
                 cy += ph + 10.0;
                 legend_row(&p, &pal, ix + 64.0, cy + 12.0, &[(tr!(lang, receive), c, false), (tr!(lang, send_rate), c, true)], hover.as_deref(), ix + gw);
@@ -816,7 +864,7 @@ impl App {
                 let readout = |age: usize| format!("{} \u{b7} {}", pc.ago(age), temp_or_none(at(&fd.hist.thermal, age), |t| self.temp(t)));
                 let labels = thermal_axis_labels(self.settings.fahrenheit());
                 let (ph, hover) = plot(ui, &pc, "thermal", ix, cy, gw, 200.0, 36.0, &labels, &lines, &readout);
-                if figure {
+                if let Some(open) = figure {
                     let th = &s.thermal;
                     let zones = th.zones.len();
                     let labels = [
@@ -825,7 +873,7 @@ impl App {
                         ("CPU", dash_or(th.cpu.as_ref().map(|(l, c)| format!("{l} {}", self.temp(*c))))),
                         (tr!(lang, zones), dash_or((zones > 0).then(|| tr!(lang, thermal_zones, n = zones as u64)))),
                     ];
-                    figure_at(&p, &pal, Exploded::Thermal, ix + gw, cy, 200.0, &labels);
+                    figure_at(&p, &pal, Exploded::Thermal, ix + gw, cy, 200.0, &labels, open);
                 }
                 cy += ph + 10.0;
                 legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[(tr!(lang, hottest_sensor), c, false)], hover.as_deref(), ix + gw);
@@ -872,14 +920,14 @@ impl App {
                     format!("{} \u{b7} {cpu} \u{b7} {mem}", still.ago(age))
                 };
                 let (ph, hover) = plot(ui, &still, "docker", ix, cy, gw, 160.0, 36.0, &percent_labels(), &lines, &readout);
-                if figure {
+                if let Some(open) = figure {
                     let labels = [
                         (tr!(lang, containers), tr!(lang, containers_running, running = t.running.to_string(), all = t.containers.to_string())),
                         (tr!(lang, docker_engine), dash_or(engine)),
                         (tr!(lang, docker_runtime), format!("{} CPU \u{b7} {}", cpu_now.text(|v| format!("{v:.1}%")), mem_now.text(|v| format_bytes(v as f64)))),
                         (tr!(lang, docker_host), dash_or(host)),
                     ];
-                    figure_at(&p, &pal, Exploded::Docker, ix + gw, cy, 194.0, &labels);
+                    figure_at(&p, &pal, Exploded::Docker, ix + gw, cy, 194.0, &labels, open);
                 }
                 cy += ph + 10.0;
                 let scale = tr!(lang, memory_scale, size = format_bytes(mem_max as f64));
@@ -1562,14 +1610,15 @@ fn split_unit(s: &str) -> (String, String) {
 
 /// The exploded device right of a graph ending at `gx` (top `y`, `h` tall): a divider, the
 /// drawing fitted to `h - 20` and its layer labels, which keep their column whatever `h` is.
+/// `open`: 0 in one piece, 1 taken apart.
 #[allow(clippy::too_many_arguments)]
-fn figure_at(p: &egui::Painter, pal: &Palette, kind: Exploded, gx: f32, y: f32, h: f32, labels: &[(&str, String); 4]) {
+fn figure_at(p: &egui::Painter, pal: &Palette, kind: Exploded, gx: f32, y: f32, h: f32, labels: &[(&str, String); 4], open: f32) {
     let fx = gx + 28.0;
     p.line_segment([pos2(fx - 14.0, y), pos2(fx - 14.0, y + h)], Stroke::new(1.0_f32, pal.card_stroke));
     let fh = (h - 20.0).min(180.0);
     let fw = fh * 5.0 / 6.0;
     let labels = labels.each_ref().map(|(t, s)| (*t, s.as_str()));
-    hardware::exploded_view(p, Rect::from_min_size(pos2(fx + 150.0 - fw, y + (h - fh) / 2.0), vec2(fw, fh)), kind, pal.text_code(), pal.accent, &labels, FIGURE_W - 28.0 - 150.0 - 18.0 + 16.0, pal);
+    hardware::exploded_view(p, Rect::from_min_size(pos2(fx + 150.0 - fw, y + (h - fh) / 2.0), vec2(fw, fh)), kind, pal.text_code(), pal.accent, &labels, FIGURE_W - 28.0 - 150.0 - 18.0 + 16.0, pal, open);
 }
 
 /// The GPU card's memory row, (label, text) from (used, size) of dedicated and of shared memory:
@@ -1932,6 +1981,29 @@ mod tests {
 
     fn celsius(c: f32) -> String {
         format!("{c:.0} \u{b0}C")
+    }
+
+    /// The exploded device opens when it comes up, once; again for another device, another disk
+    /// on its own, and after another page; and not at all without motion.
+    #[test]
+    fn figure_opens_when_a_device_comes_up() {
+        let disk = |id: &str| (Device::Disk, Some(id.to_string()));
+        let cpu = || (Device::Cpu, None);
+        let mut m = FigureMotion { on: true, ..Default::default() };
+        assert_eq!(m.step(cpu(), 1, 10.0), 0.0);
+        let half = m.step(cpu(), 2, 10.0 + FIGURE_OPEN_SECS / 2.0);
+        assert!((half - 0.5).abs() < 1e-3, "{half}");
+        assert_eq!(m.step(cpu(), 3, 20.0), 1.0);
+        assert_eq!(m.step(cpu(), 3, 20.0), 1.0, "a second pass of the same frame");
+        assert_eq!(m.step(disk("a"), 4, 21.0), 0.0, "another device");
+        assert_eq!(m.step(disk("a"), 5, 22.0), 1.0);
+        assert_eq!(m.step(disk("b"), 6, 23.0), 0.0, "another disk");
+        assert_eq!(m.step(disk("b"), 7, 24.0), 1.0);
+        assert_eq!(m.step(disk("b"), 30, 25.0), 0.0, "back from another page");
+        m.on = false;
+        assert_eq!(m.step(cpu(), 31, 25.1), 1.0, "no motion: open at once");
+        m.on = true;
+        assert_eq!(m.step(cpu(), 32, 25.2), 1.0, "motion switched on does not close it");
     }
 
     /// The figure on each device card (#301): a dash and no unit for no reading (rules 33, 50,
