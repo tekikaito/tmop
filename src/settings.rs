@@ -116,6 +116,9 @@ pub struct Window {
     /// there the column ids are the column titles.
     pub table_column_order: BTreeMap<String, Vec<String>>,
     pub performance_cpus_expanded: bool,
+    /// The "GPU activity" card of the Performance page is open (#217). Optional: older files load
+    /// without it (off).
+    pub gpu_activity_expanded: bool,
     /// Show each GPU on its own instead of the grouped view.
     pub gpus_separated: bool,
     /// The main window was maximized when it was last shown; it opens maximized again.
@@ -438,6 +441,7 @@ impl Default for Window {
             process_table_column_order: Vec::new(),
             table_column_order: BTreeMap::new(),
             performance_cpus_expanded: true,
+            gpu_activity_expanded: false,
             gpus_separated: false,
             maximized: false,
             disks_separated: false,
@@ -1050,6 +1054,20 @@ mod tests {
         assert!(Settings::from_json(r#"{"schemaVersion":12,"alwaysOnTop":"yes"}"#).is_err());
         assert!(Settings::from_json("{}").is_err());
         assert!(Settings::from_json("[]").is_err());
+    }
+
+    /// The GPU activity card is collapsed until opened (#217): a file from before the key loads that
+    /// way with every other value as it was, and the key is known once written.
+    #[test]
+    fn gpu_activity_is_collapsed_until_opened() {
+        assert!(!Settings::default().window.gpu_activity_expanded);
+        let old = parse(r#"{"version":1,"window":{"gpusSeparated":true,"performanceCpusExpanded":false}}"#);
+        assert!(matches!(old.outcome, LoadOutcome::Loaded));
+        assert_eq!(old.settings.window, Window { gpus_separated: true, performance_cpus_expanded: false, ..Window::default() });
+        let set = parse(r#"{"version":1,"window":{"gpuActivityExpanded":true}}"#);
+        assert!(set.unknown_keys.is_empty(), "{:?}", set.unknown_keys);
+        assert_eq!(set.settings.window, Window { gpu_activity_expanded: true, ..Window::default() });
+        assert_eq!(parse(&set.settings.to_json()).settings, set.settings);
     }
 
     /// A key added without a migration: a file written before it loads with the default, and the

@@ -70,6 +70,9 @@
 //!     the line ends at its newest sample and the edge stays empty.
 //! 238. Upright grid lines that glide stand at whole updates of the sample clock: they move with
 //!     the points, and stay where they are when a sample comes.
+//! 245. Over the empty edge of rule 237, more than half an update beyond the newest sample, the
+//!     pointer reads out no sample but a dash, at the pointer. While the edge is empty the readout
+//!     counts its times from now, not from the newest sample.
 //!
 //! Animation is left out of these rules on purpose: an auto-scaled top eases towards its target
 //! over half a second ([`super::widgets::eased`]), so for that half second the line may touch the
@@ -204,6 +207,13 @@ const ROUNDING: f32 = 1e-5;
 pub fn glide_phase(since: f64, step: f64, overdue: bool) -> f32 {
     let phase = ((since - glide_lag(step)) / step) as f32;
     if overdue { phase } else { phase.min(1.0 + hold_until(step)) }
+}
+
+/// Seconds since the newest sample of a gliding graph at `phase`, once its edge is empty (rule 237);
+/// the way back of [`glide_phase`]. `None` while the newest value still stands for the time since.
+pub fn edge_empty(phase: f32, step: f32) -> Option<f32> {
+    let step = step as f64;
+    (phase - 1.0 > hold_until(step) + ROUNDING).then(|| (phase as f64 * step + glide_lag(step)) as f32)
 }
 
 /// Px per update that fits `n` samples across `width`: their time span where `clock` covers

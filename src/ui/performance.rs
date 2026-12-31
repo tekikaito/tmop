@@ -22,6 +22,7 @@ use super::widgets::ScrollArea029 as _;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
+mod view_switch;
 mod hard_faults;
 
 /// Top of the Thermals chart range in degrees C. A multiple of 4, so the quarter-step axis labels
@@ -66,8 +67,6 @@ pub struct PerfState {
     pub gpu_selected: Option<String>,
     /// The disk shown while they are separated; the first one when this one is gone.
     pub disk_selected: Option<String>,
-    /// The GPU activity section is open.
-    pub gpu_activity: bool,
     pub gpu_overview_table: TableState,
     pub gpu_table: Option<TableState>,
     /// The highest temperature seen since TMOP started (°C) and when (`HH:MM`, local time).
@@ -275,7 +274,7 @@ impl App {
                 let w = ui.available_width();
                 let mut y = top.y;
                 y += self.detail(ui, fd, top.x, y, w, area.width() >= 1100.0, &mut act) + GAP;
-                if self.device == Device::Gpu && self.perf.gpu_activity {
+                if self.device == Device::Gpu {
                     let (h, opened) = self.gpu_activity(ui, fd, top.x, y, w);
                     y += h + GAP;
                     if let Some((pid, created)) = opened {
@@ -412,7 +411,7 @@ impl App {
             let resp = ui.interact(r, ui.scope_id().with(("dev", d.key(), one)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if d == Device::Gpu {
                 kit::context_menu(&resp, |ui| {
-                    if let Some(m) = gpu_menu(ui, fd, self.perf.gpu_activity) {
+                    if let Some(m) = gpu_menu(ui, fd, self.settings.window.gpu_activity_expanded) {
                         *act = Some(Act::GpuMenu(m));
                     }
                 });
@@ -491,6 +490,18 @@ impl App {
         let gs = &self.settings.graphs;
         let pc = PlotCtx { pal: &pal, smooth: gs.smooth_curves, bloom: fd.bloom, neutral: !gs.color_keyed, regions: widgets::regions_for(gs.history_multiplier, gs.compressed_time), px_per_update: gs.pixels_per_update.clamp(2, 64) as f32, interval: iv, phase: fd.phase, glide: fd.glide, clock: fd.hist.sample_clock() };
         let s = fd.snap;
+        // The GPU and Disk cards have the "grouped | separate" switch in their head (#217). `head`
+        // leaves the room for it; it is drawn below, over the card's right-click area.
+        let switch = view_switch::offered(self.device, fd);
+        let switch_at = std::cell::Cell::new(None);
+        let head = |p: &egui::Painter, pal: &Palette, x: f32, y: f32, w: f32, h: &Head<'_>| {
+            if switch.is_none() {
+                return head(p, pal, x, y, w, h);
+            }
+            let (height, at) = head_with(p, pal, x, y, w, h, Some(view_switch::widest_side(self.device)));
+            switch_at.set(at);
+            height
+        };
         match self.device {
             Device::Cpu => {
                 let det = self.pro.cpu_details.clone().unwrap_or_default();
@@ -583,7 +594,7 @@ impl App {
                 // Under the card's content, so the plot keeps its hover readout: right-click only.
                 let section = Rect::from_min_size(pos2(x, y), vec2(w, 300.0));
                 kit::context_menu(&ui.interact(section, ui.scope_id().with("gpu-section"), Sense::click()), |ui| {
-                    if let Some(m) = gpu_menu(ui, fd, self.perf.gpu_activity) {
+                    if let Some(m) = gpu_menu(ui, fd, self.settings.window.gpu_activity_expanded) {
                         *act = Some(Act::GpuMenu(m));
                     }
                 });
@@ -874,6 +885,11 @@ impl App {
                     ("Disk write".to_string(), t.blk_write().text(format_rate)),
                 ];
                 cy += dl(&p, &pal, ix, cy, iw, &facts);
+            }
+        }
+        if let Some((separated, at)) = switch.zip(switch_at.get()) {
+            if let Some(a) = view_switch::show(ui, &pal, self.device, separated, at) {
+                *act = Some(a);
             }
         }
         cy += 18.0;
@@ -1211,6 +1227,12 @@ impl App {
 
 /// Title row: name and facts at the left, the big value at the right. Returns its height.
 fn head(p: &egui::Painter, pal: &Palette, x: f32, y: f32, w: f32, h: &Head<'_>) -> f32 {
+    head_with(p, pal, x, y, w, h, None).0
+}
+
+/// [`head`], with room for the [`view_switch`] when `switch` is given: the longest text the card
+/// shows beside its value. Returns the height, and where the switch goes.
+fn head_with(p: &egui::Painter, pal: &Palette, x: f32, y: f32, w: f32, h: &Head<'_>, switch: Option<&str>) -> (f32, Option<Rect>) {
     let (num, unit) = &h.value;
     let right = x + w;
     let mut edge = right;
@@ -1223,10 +1245,11 @@ fn head(p: &egui::Painter, pal: &Palette, x: f32, y: f32, w: f32, h: &Head<'_>) 
         edge = r.left() - 2.0;
     }
     let n = p.text(pos2(edge, y + 41.0), Align2::RIGHT_BOTTOM, num, theme::light(40.0), pal.text);
-    let text_w = (n.left() - x - 16.0).max(80.0);
+    let placed = switch.map(|widest| view_switch::place(p, x, y, w, n.left(), h, widest));
+    let text_w = view_switch::title_width(x, y, n.left(), placed.map(|s| s.0));
     widgets::text_fit(p, pos2(x, y), Align2::LEFT_TOP, h.title, theme::light(20.0), pal.text, text_w);
     widgets::text_fit(p, pos2(x, y + 28.0), Align2::LEFT_TOP, &h.sub, theme::ui(12.0), pal.text_faint, text_w);
-    48.0
+    (placed.map_or(48.0, |s| s.1), placed.map(|s| s.0))
 }
 
 /// How a [`plot`] is set up.
@@ -1255,12 +1278,19 @@ struct PlotCtx<'a> {
 
 impl PlotCtx<'_> {
     /// "-m:ss" for the sample `age` samples back from the newest: by its time where the clock has
-    /// it, else by the update interval.
+    /// it, else by the update interval. Counted from now once the newest one is too old to stand
+    /// for it (rule 245).
     fn ago(&self, age: usize) -> String {
+        let late = self.late().unwrap_or(0.0);
         match self.clock {
-            Some(c) => ago_secs(c.secs(age) as f32),
+            Some(c) => ago_secs(c.secs(age) as f32 + late),
             None => ago(self.interval, age),
         }
+    }
+
+    /// [`graph_map::edge_empty`] of a plot that glides on the clock of its samples.
+    fn late(&self) -> Option<f32> {
+        self.clock.filter(|_| self.glide).and_then(|c| graph_map::edge_empty(self.phase, c.step()))
     }
 }
 
@@ -1323,7 +1353,12 @@ fn plot(ui: &mut egui::Ui, cx: &PlotCtx<'_>, id: &str, x: f32, y: f32, w: f32, h
         // The sample whose point is nearest the pointer, where draw_graph put it this frame
         // (shifted by the glide; by time, or one update apart).
         let at = graph_map::Placement { clock, axis, offset: graph_map::glide_offset(cx.phase, cx.glide, n) };
-        if let Some(graph_map::Hover { age, x: cx }) = graph_map::hover(&at, n, pos.x) {
+        // Updates from the newest sample to the pointer, where the edge is empty (rule 245).
+        let beyond = at.offset - axis.age_at(gr.right() - pos.x);
+        if let (Some(late), Some(c), true) = (cx.late(), clock, n >= 2 && beyond > 0.5) {
+            p.line_segment([pos2(pos.x, gr.top()), pos2(pos.x, gr.bottom())], Stroke::new(1.0_f32, pal.raise(0.3)));
+            text = Some(format!("{} \u{b7} {}", ago_secs(late - beyond * c.step()), NONE_TEXT));
+        } else if let Some(graph_map::Hover { age, x: cx }) = graph_map::hover(&at, n, pos.x) {
             p.line_segment([pos2(cx, gr.top()), pos2(cx, gr.bottom())], Stroke::new(1.0_f32, pal.raise(0.3)));
             for l in lines {
                 // A sample without a reading (NaN) has no point on the trace.
@@ -2164,6 +2199,39 @@ mod tests {
             assert_eq!(text.as_deref(), Some(age), "phase {phase}");
             let drawn = widgets::take_drawn();
             assert!(!drawn.is_empty() && drawn.iter().all(|d| *d == (phase, true)), "{phase}: {drawn:?}");
+        }
+    }
+
+    /// Rule 245: over the empty edge there is no reading, and the times count from now.
+    #[test]
+    fn the_readout_over_the_empty_edge_is_no_reading() {
+        let pal = theme::DARK;
+        let mut h = crate::metrics::History::new(60);
+        for _ in 0..50 {
+            let mut snap = crate::metrics::Snapshot::default();
+            snap.cpu.total_pct = Some(12.0);
+            h.push(&snap);
+        }
+        // The right edge is 1.1 s before now and the pointer 31.4 s before that (564 / 59 px per
+        // update). `since`: how old the newest sample is.
+        for (since, expected) in [
+            // On time: counted from the newest sample, as ever.
+            (1.1, "\u{2212}0:31 \u{b7} 12%"),
+            // The edge is empty, but not yet at the pointer: the sample 7 s before the newest.
+            (25.1, "\u{2212}0:32 \u{b7} 12%"),
+            // At the newest sample, and beyond it.
+            (32.2, "\u{2212}0:32 \u{b7} 12%"),
+            (33.4, "\u{2212}0:32 \u{b7} \u{2014}"),
+            (600.0, "\u{2212}0:32 \u{b7} \u{2014}"),
+        ] {
+            let mut text = None;
+            frames(|ui| {
+                let phase = graph_map::glide_phase(since, 1.0, h.overdue(since, Some(Duration::from_secs(1))));
+                let cx = PlotCtx { pal: &pal, smooth: true, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: Some(Duration::from_secs(1)), phase, glide: true, clock: h.sample_clock() };
+                let lines = [PlotLine::new(&h.cpu, pal.accent, (0.0, 100.0))];
+                text = plot(ui, &cx, "late", 20.0, 20.0, 600.0, 200.0, 36.0, &percent_labels(), &lines, &|age| format!("{} \u{b7} {}", cx.ago(age), share_at(&h.cpu, age))).1;
+            });
+            assert_eq!(text.as_deref(), Some(expected), "{since} s after the newest sample");
         }
     }
 

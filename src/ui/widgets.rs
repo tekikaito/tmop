@@ -1738,18 +1738,9 @@ pub fn icon_box(p: &egui::Painter, rect: Rect, pal: &Palette, icon: Option<Textu
 // Logo and window backdrop
 // ---------------------------------------------------------------------------
 
-/// The TMOP mark: an orbit ring (three quarters of a circle) around a dot.
-pub fn logo(p: &egui::Painter, center: Pos2, size: f32, accent: Color32) {
-    let s = size / 28.0;
-    let start = (-60.0_f32).to_radians();
-    let pts: Vec<Pos2> = (0..=48)
-        .map(|i| {
-            let a = start + std::f32::consts::TAU * 0.75 * i as f32 / 48.0;
-            center + vec2(a.cos(), a.sin()) * 11.0 * s
-        })
-        .collect();
-    p.add(Shape::line(pts, Stroke::new(1.5 * s, accent)));
-    p.circle_filled(center, 4.0 * s, accent);
+/// The TMOP mark: the T of the program icon, without its dark square. `lit` colours the lit corner.
+pub fn logo(p: &egui::Painter, center: Pos2, size: f32, accent: Color32, lit: Color32) {
+    super::cut_icons::draw_mark(p, center, size * 22.0 / 28.0, accent, lit);
 }
 
 /// Paints the window backdrop over `rect`: an elliptical gradient centred above the top left
@@ -2724,7 +2715,7 @@ mod tests {
             let t = tracked_text(p, pos2(20.0, 340.0), Align2::LEFT_TOP, "TMOP", theme::semibold(15.0), pal.text, 0.18);
             let plain = tracked_text(p, pos2(20.0, 340.0), Align2::LEFT_TOP, "TMOP", theme::semibold(15.0), pal.text, 0.0);
             assert!(t.width() > plain.width(), "tracking widens the text");
-            logo(p, pos2(300.0, 300.0), 28.0, pal.accent);
+            logo(p, pos2(300.0, 300.0), 28.0, pal.accent, pal.text);
             fill_radial_backdrop(p, Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0)), pal.accent, pal.body, pal.card);
             // Controls.
             for kind in [ButtonKind::Secondary, ButtonKind::Primary, ButtonKind::Ghost, ButtonKind::Danger, ButtonKind::DangerFill] {

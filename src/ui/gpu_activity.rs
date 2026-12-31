@@ -1,9 +1,8 @@
 //! The GPU context menu and "GPU activity": each GPU's figures and what each process uses of it.
 
 use super::kit;
-use super::performance::PerfState;
 use super::table::{self, Cell, Col, TableState, HEADER_H, ROW_H};
-use super::widgets::{Button, ButtonSize};
+use super::widgets::{self, Icon};
 use super::{App, Device, FrameData, Page};
 use crate::metrics::{GpuAdapter, GpuProcessUsage};
 use crate::metrics::reading::pct0;
@@ -24,6 +23,10 @@ const OVERVIEW_NARROW: [Col; 6] = [Col::text("GPU", 150.0), Col::num("Util.", 52
 const PROCESS_NARROW: [Col; 7] = [Col::text("Process", 92.0), Col::num("PID", 54.0), Col::text("GPU", 52.0), Col::num("Util.", 56.0), Col::text("Engines", 74.0), Col::num("Ded.", 68.0), Col::num("Shared", 68.0)];
 /// Busiest first, as the demanding processes are what the table is opened for.
 const UTILIZATION_COL: usize = 3;
+
+/// Height of the card's header row, and of the whole card while it is collapsed.
+const HEADER_ROW_H: f32 = 40.0;
+const COLLAPSED_H: f32 = 50.0;
 
 /// What the GPU context menu asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,19 +256,20 @@ fn lines_sorted(lines: &[Line<'_>], state: &TableState) -> Vec<usize> {
 ///
 /// - `Separated(on)` ("Show GPUs separately" or "grouped"): the setting, to be saved. The page,
 ///   the device and the selected GPU stay.
-/// - `Activity(true)` ("View GPU activity"): opens the section and goes to it, Performance on
-///   the GPU device.
-/// - `Activity(false)` ("Hide GPU activity"): closes the section and stays where it was asked.
+/// - `Activity(true)` ("View GPU activity"): opens the card and goes to it, Performance on the
+///   GPU device.
+/// - `Activity(false)` ("Hide GPU activity"): collapses the card and stays where it was asked.
 ///
-/// The section being open is not a setting: nothing is saved for it.
-fn apply_menu(m: GpuMenu, window: &mut settings::Window, settings_dirty: &mut bool, perf: &mut PerfState, device: &mut Device, page: &mut Page) {
+/// The card being open is a setting too, to be saved (#217).
+fn apply_menu(m: GpuMenu, window: &mut settings::Window, settings_dirty: &mut bool, device: &mut Device, page: &mut Page) {
     match m {
         GpuMenu::Separated(on) => {
             window.gpus_separated = on;
             *settings_dirty = true;
         }
         GpuMenu::Activity(on) => {
-            perf.gpu_activity = on;
+            window.gpu_activity_expanded = on;
+            *settings_dirty = true;
             if on {
                 *device = Device::Gpu;
                 *page = Page::Performance;
@@ -277,23 +281,24 @@ fn apply_menu(m: GpuMenu, window: &mut settings::Window, settings_dirty: &mut bo
 impl App {
     /// Applies an entry of the GPU context menu ([`apply_menu`]).
     pub fn apply_gpu_menu(&mut self, m: GpuMenu) {
-        apply_menu(m, &mut self.settings.window, &mut self.settings_dirty, &mut self.perf, &mut self.device, &mut self.page);
+        apply_menu(m, &mut self.settings.window, &mut self.settings_dirty, &mut self.device, &mut self.page);
     }
 
-    /// The activity section. Returns its height and the process double-clicked, if any.
+    /// The activity card, only its header row while collapsed. Returns its height and the process
+    /// double-clicked, if any.
     pub fn gpu_activity(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>, x: f32, y: f32, w: f32) -> (f32, Option<(u32, i64)>) {
         let pal = fd.pal;
         let p = ui.painter().clone();
         let s = &fd.snap.gpu;
+        if !self.settings.window.gpu_activity_expanded {
+            self.activity_card(ui, fd, Rect::from_min_size(pos2(x, y), vec2(w, COLLAPSED_H)));
+            return (COLLAPSED_H, None);
+        }
         let supported = self.caps.proc.gpu;
         let overview_h = HEADER_H + s.adapters.len().max(1) as f32 * ROW_H + 2.0;
         let body_h = overview_h + 14.0 + if supported { PROCESS_TABLE_H } else { 56.0 };
         let rect = Rect::from_min_size(pos2(x, y), vec2(w, 40.0 + body_h + 18.0));
-        let c = kit::section_card(&p, rect, &pal, "GPU activity", "");
-        let close = Rect::from_min_size(pos2(rect.right() - 22.0 - 68.0, rect.top() + 10.0), vec2(68.0, 26.0));
-        if kit::row_ui(ui, close, |ui| Button::ghost("Hide").size(ButtonSize::Compact).show(ui, &pal).clicked()) {
-            self.perf.gpu_activity = false;
-        }
+        let c = self.activity_card(ui, fd, rect);
 
         let narrow = c.width() < NARROW_BELOW;
         let index: HashMap<&str, usize> = s.adapters.iter().enumerate().map(|(i, a)| (a.id.as_str(), i)).collect();
@@ -359,6 +364,25 @@ impl App {
             kit::empty_state(&p, below, &pal, "Waiting for GPU activity");
         }
         (rect.height(), opened.and_then(|i| process_opened(lines[i].usage.pid, lines[i].created)))
+    }
+
+    /// The card in `rect` with its title and a chevron, as "Logical processors" has one. A click
+    /// anywhere on the header row opens or collapses it (rule 256). Returns the room for its content.
+    fn activity_card(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>, rect: Rect) -> Rect {
+        let p = ui.painter().clone();
+        let open = self.settings.window.gpu_activity_expanded;
+        let c = kit::section_card(&p, rect, &fd.pal, "GPU activity", "");
+        let row = Rect::from_min_size(rect.min, vec2(rect.width(), if open { HEADER_ROW_H } else { rect.height() }));
+        let resp = ui.interact(row, ui.scope_id().with("gpu-activity-fold"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let fold = Rect::from_center_size(pos2(rect.right() - 32.0, rect.top() + 25.0), vec2(24.0, 24.0));
+        if resp.hovered() {
+            p.rect_filled(fold, 4.0, fd.pal.raise(0.06));
+        }
+        widgets::draw_icon(&p, Rect::from_center_size(fold.center(), vec2(12.0, 12.0)), if open { Icon::ChevronDown } else { Icon::ChevronRight }, fd.pal.text_faint);
+        if resp.clicked() {
+            self.apply_gpu_menu(GpuMenu::Activity(!open));
+        }
+        c
     }
 }
 
@@ -752,23 +776,19 @@ mod tests {
             for (separated, activity, dirty0) in bools.iter().flat_map(|&a| bools.iter().flat_map(move |&b| bools.map(move |c| (a, b, c)))) {
                 for on in bools {
                     for m in [GpuMenu::Separated(on), GpuMenu::Activity(on)] {
-                        let window0 = settings::Window { gpus_separated: separated, disks_separated: true, ..settings::Settings::default().window };
+                        let window0 = settings::Window { gpus_separated: separated, gpu_activity_expanded: activity, disks_separated: true, ..settings::Settings::default().window };
                         let mut window = window0.clone();
-                        let mut perf = PerfState::default();
-                        (perf.gpu_activity, perf.gpu_selected, perf.disk_selected) = (activity, Some("gone".into()), Some("d".into()));
                         let (mut dirty, mut device, mut page) = (dirty0, device0, page0);
-                        apply_menu(m, &mut window, &mut dirty, &mut perf, &mut device, &mut page);
+                        apply_menu(m, &mut window, &mut dirty, &mut device, &mut page);
 
-                        let (want_separated, want_activity, want_dirty, want_device, want_page) = match m {
-                            GpuMenu::Separated(on) => (on, activity, true, device0, page0),
-                            GpuMenu::Activity(true) => (separated, true, dirty0, Device::Gpu, Page::Performance),
-                            GpuMenu::Activity(false) => (separated, false, dirty0, device0, page0),
+                        let (want_separated, want_activity, want_device, want_page) = match m {
+                            GpuMenu::Separated(on) => (on, activity, device0, page0),
+                            GpuMenu::Activity(true) => (separated, true, Device::Gpu, Page::Performance),
+                            GpuMenu::Activity(false) => (separated, false, device0, page0),
                         };
                         let at = format!("{m:?} from {page0:?} {device0:?}, separated {separated}, activity {activity}, dirty {dirty0}");
-                        assert_eq!(window, settings::Window { gpus_separated: want_separated, ..window0 }, "{at}");
-                        assert_eq!((perf.gpu_activity, dirty, device, page), (want_activity, want_dirty, want_device, want_page), "{at}");
-                        assert_eq!((perf.gpu_selected.as_deref(), perf.disk_selected.as_deref()), (Some("gone"), Some("d")), "{at}");
-                        assert!(perf.gpu_table.is_none() && perf.thermal_peak.is_none(), "{at}");
+                        assert_eq!(window, settings::Window { gpus_separated: want_separated, gpu_activity_expanded: want_activity, ..window0 }, "{at}");
+                        assert_eq!((dirty, device, page), (true, want_device, want_page), "{at}");
                     }
                 }
             }

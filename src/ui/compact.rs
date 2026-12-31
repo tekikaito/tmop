@@ -434,7 +434,7 @@ impl App {
             // The header too, where nothing is on it.
             titlebar::drag_area(ui, bar.union(l.header));
             let p = ui.painter();
-            widgets::logo(p, pos2(bar.left() + 20.0, bar.center().y), 16.0, fd.pal.accent);
+            widgets::logo(p, pos2(bar.left() + 20.0, bar.center().y), 16.0, fd.pal.accent, fd.pal.text);
             p.text(pos2(bar.left() + 34.0, bar.center().y), Align2::LEFT_CENTER, crate::APP_NAME, theme::ui(12.0), fd.pal.text);
             titlebar::buttons(ui, bar.right() - 6.0, bar.center().y, 26.0, &fd.pal);
         }
