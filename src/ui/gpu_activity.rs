@@ -344,7 +344,7 @@ impl App {
         let cell = |i: usize, col: usize| {
             let l = &lines[i];
             let text = match col {
-                0 => l.name.clone(),
+                0 => return Cell::new(l.name.clone()).csv(process_name(crate::i18n::PROGRAMS, by_pid.get(&l.usage.pid).map(|r| r.0), l.usage.pid)),
                 1 => l.usage.pid.to_string(),
                 2 => l.gpu.clone(),
                 UTILIZATION_COL => format!("{:.1}%", l.usage.utilization_pct),

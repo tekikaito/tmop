@@ -2398,7 +2398,7 @@ mod tests {
         one.cpu = partial(7.0);
         assert_eq!(sentence_text(&doing_sentence(Lang::De, Some(&one), Some(Bottleneck::Cpu), Read::AllApps, false)), "Mail nutzt mindestens 7% des Prozessors.");
         let labels: Vec<String> = doing_buttons(Lang::De, Some(&one), Level::Critical).into_iter().map(|b| b.0).collect();
-        assert_eq!(labels, ["Prozesse von Mail anzeigen", "Mail beenden\u{2026}", "Das ist beabsichtigt"]);
+        assert_eq!(labels, ["Prozesse von Mail anzeigen", "Mail beenden\u{2026}", "Das ist normal"]);
         assert_eq!(tile_status(Lang::De, Level::Good, true, "\u{2014}", "", Duration::ZERO).0, "Im Ruhezustand");
         assert_eq!(tile_status(Lang::De, Level::Good, false, "\u{2014}", "", Duration::ZERO).0, "Kein Messwert");
         assert_eq!(event_line(Lang::De, &EventKind::Exited, "chrome.exe (1234)").1, "chrome.exe beendet");

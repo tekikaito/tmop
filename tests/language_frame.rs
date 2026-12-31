@@ -7,7 +7,7 @@
 //! of its own, before the app reads any of them.
 
 use eframe::egui::{self, epaint::ClippedShape, pos2, Event, Rect, Shape};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tmop::assistant::config::{Assistant, Mode, Probe, SavedAddress};
@@ -130,6 +130,11 @@ struct Run {
     icons: Vec<(Rect, Rect)>,
     /// What was copied since the last look.
     copied: Vec<String>,
+    /// The language of the frame that is drawn, and the page it is of.
+    lang: Lang,
+    page: String,
+    /// The English of each page, see [`english_is_unchanged`].
+    english: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Run {
@@ -142,14 +147,23 @@ impl Run {
     /// The whole window, after `events`.
     fn window(&mut self, size: (f32, f32), events: Vec<Event>) -> Vec<Drawn> {
         let input = self.input(size, events);
+        self.lang = self.app.lang();
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest()));
         out.textures_delta.clear();
+        if self.app.lang() != self.lang {
+            // The language was changed in this frame: its texts are of both.
+            self.lang = Lang::De;
+        }
         self.take(out)
     }
 
     fn take(&mut self, out: egui::FullOutput) -> Vec<Drawn> {
         self.icons = icons(&out.shapes);
+        if self.lang != Lang::De && !self.page.is_empty() {
+            let texts = texts(&out.shapes).into_iter().map(|d| as_in_the_file(&d.text));
+            self.english.entry(self.page.clone()).or_default().extend(texts.filter(|t| t.chars().any(char::is_alphabetic)));
+        }
         self.copied.extend(out.platform_output.commands.into_iter().filter_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t) } else { None }));
         texts(&out.shapes)
     }
@@ -208,6 +222,7 @@ impl Run {
         self.app.summary.explain = case.explain;
         self.app.recorder.events = case.events.clone();
         let fd = FrameData { snap, hist: &hist, rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: case.separate, disks_separated: case.separate };
+        self.lang = lang;
         self.page(size, events, |app, ui| app.summary_page(ui, &fd))
     }
 
@@ -236,6 +251,7 @@ impl Run {
         let long = Duration::from_secs(200);
         let lasting = Lasting { cpu: long, disk: long, at_level: [long; 4] };
         let fd = FrameData { snap: &snap, hist: &hist, rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: false, disks_separated: false };
+        self.lang = lang;
         self.page(size, events, |app, ui| app.processes_page(ui, &fd))
     }
 
@@ -291,6 +307,7 @@ fn of_a_process(t: &str) -> bool {
 
 /// Rules 228 and 232 on the Processes page: the list in each width, all columns, the details with both tabs, and the menus.
 fn the_processes(run: &mut Run) {
+    run.page = "processes".into();
     let rows = programs();
     let mut wrong = Vec::new();
     let mut all = BTreeSet::new();
@@ -387,6 +404,7 @@ fn the_processes(run: &mut Run) {
 
 /// Rules 228 and 232 on the dialogs of the Processes page. Nothing is confirmed: Escape closes each.
 fn the_process_dialogs(run: &mut Run) {
+    run.page = "processes, dialogs".into();
     run.app.page = Page::Settings;
     let rows = programs();
     let mut wrong = Vec::new();
@@ -600,6 +618,7 @@ fn find<'a>(drawn: &'a [Drawn], text: &str) -> &'a Drawn {
 
 /// Rule 228 on the Summary: each state in each window size.
 fn the_summary(run: &mut Run) {
+    run.page = "summary".into();
     let mut all = BTreeSet::new();
     let mut wrong = Vec::new();
     for case in cases() {
@@ -626,6 +645,7 @@ fn the_summary(run: &mut Run) {
 
 /// Rule 232 on the Summary: the tooltips and the menus of a right click, in the states that differ in what they offer.
 fn the_summary_everywhere(run: &mut Run) {
+    run.page = "summary".into();
     let size = (1366.0, 2000.0);
     let mut wrong = BTreeSet::new();
     for case in cases().iter().filter(|c| ["calm", "calm, separate", "elevated", "memory"].contains(&c.name)) {
@@ -639,6 +659,7 @@ fn the_summary_everywhere(run: &mut Run) {
 
 /// Rule 228 on Settings, Appearance: everything between its heading and the next one.
 fn the_appearance_section(run: &mut Run) {
+    run.page = "settings, appearance".into();
     run.app.page = Page::Settings;
     let mut custom = None;
     let mut wrong = Vec::new();
@@ -701,6 +722,7 @@ fn the_appearance_section(run: &mut Run) {
 
 /// Rules 228 and 232 on all sections of the Settings below Appearance.
 fn the_other_sections(run: &mut Run) {
+    run.page = "settings, other sections".into();
     run.app.page = Page::Settings;
     let mut wrong = Vec::new();
     // What is in the cards from `first` on.
@@ -816,6 +838,7 @@ fn a_name(run: &Run, t: &str) -> bool {
 /// Rules 226 and 231: a table with German titles writes its CSV file with the English names, and a column order saved before
 /// there were languages is still followed.
 fn the_first_table(run: &mut Run) {
+    run.page = "benchmarks".into();
     let size = (1366.0, 1200.0);
     run.app.page = Page::Benchmarks;
     run.app.settings.appearance.language = "de".into();
@@ -841,6 +864,7 @@ fn the_first_table(run: &mut Run) {
 
 /// Rules 228 and 232 on the header and the status bar, in each width: with low-power mode and the notice of the assistant.
 fn the_bars(run: &mut Run) {
+    run.page = "settings, bars".into();
     run.app.page = Page::Settings;
     run.app.settings.general.low_power = true;
     let mut wrong = Vec::new();
@@ -907,6 +931,7 @@ fn bar(d: &Drawn, size: (f32, f32)) -> bool {
 
 /// Rules 228 and 232 on the popout, with every skin TMOP brings: German fits where the skin has room for the English.
 fn the_popout(run: &mut Run) {
+    run.page = "popout".into();
     let mut wrong = Vec::new();
     let mut skins = run.app.catalog.skins.clone();
     skins.push(run.app.current_skin());
@@ -927,6 +952,7 @@ fn the_popout(run: &mut Run) {
                     });
                 });
                 out.textures_delta.clear();
+                run.lang = lang;
                 run.take(out)
             };
             let size = tmop::ui::popout::desired_size(skin);
@@ -950,6 +976,7 @@ fn the_popout(run: &mut Run) {
 
 /// Rule 229: the sidebar in German, and every label within its entry.
 fn the_sidebar(run: &mut Run) {
+    run.page = "settings".into();
     for language in ["en", "de"] {
         run.app.settings.appearance.language = language.into();
         let lang = run.app.lang();
@@ -973,6 +1000,7 @@ fn the_sidebar(run: &mut Run) {
 
 /// Rule 227: the setting decides from the next frame on; an unknown value is English and stays; picking a language writes it.
 fn the_setting(run: &mut Run) {
+    run.page = "settings".into();
     let size = (1200.0, 2400.0);
     run.app.page = Page::Settings;
     for (value, system, want) in [("en", Lang::De, "Settings"), ("de", Lang::En, "Einstellungen"), ("system", Lang::De, "Einstellungen"), ("system", Lang::En, "Settings"), ("zh-CN", Lang::De, "Settings"), ("tlh", Lang::De, "Settings")] {
@@ -1015,6 +1043,7 @@ struct Look<'a> {
 
 impl Look<'_> {
     fn at_rest(&mut self, run: &mut Run, sizes: &[(f32, f32)], frame: &mut Page1<'_>) {
+        run.page = self.what.split(',').next().unwrap().into();
         for &size in sizes {
             let mut settled = |run: &mut Run, lang: Lang| {
                 (0..3).for_each(|_| drop(frame(run, lang, size, Vec::new())));
@@ -1038,6 +1067,7 @@ impl Look<'_> {
     }
 
     fn with_the_pointer(&mut self, run: &mut Run, size: (f32, f32), least: usize, frame: &mut Page1<'_>) {
+        run.page = self.what.split(',').next().unwrap().into();
         let (seen, spoke) = run.everywhere(|run, events| frame(run, Lang::Marked, size, events), Rect::EVERYTHING);
         assert!(spoke >= least, "{}: only {spoke} places had a tooltip or a menu", self.what);
         // A right click on a recording shows its file, which the test only writes down (`tmop::platform::outside`).
@@ -1154,13 +1184,21 @@ fn the_performance_page(run: &mut Run) {
             // What was clicked does not matter here: each frame shows the same.
             run.app.device = device;
             let fd = FrameData { snap, hist: &hist, rows: &rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: separate, disks_separated: separate };
+            run.lang = lang;
             run.page(size, events, |app, ui| app.performance_page(ui, &fd))
         };
-        let what = format!("{name}, {device:?}, separate {separate}");
+        let what = format!("performance {device:?}, {name}, separate {separate}");
         let mut look = Look { what: &what, own: &of_performance, table: false, wrong: &mut wrong, all: &mut all };
         look.at_rest(run, sizes, &mut frame);
         if let Some(least) = least {
             look.with_the_pointer(run, (1366.0, 2000.0), least, &mut frame);
+        }
+        if name == "full" && device == Device::Gpu && !separate {
+            same_csv(run, ("GPU", "GPU"), &mut frame);
+            if run.app.caps.proc.gpu {
+                let csv = same_csv(run, ("PROCESS", "PROZESS"), &mut frame);
+                assert!(csv.contains("Process 77"), "{csv}");
+            }
         }
     };
     const HIGH: [(f32, f32); 6] = [(900.0, 600.0), (900.0, 2600.0), (1000.0, 2600.0), (1200.0, 2600.0), (1366.0, 2600.0), (1920.0, 2600.0)];
@@ -1204,6 +1242,7 @@ fn plain(run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>, snap: 
     let lasting = Lasting { cpu: long, disk: long, at_level: [long; 4] };
     let smooth = Smooth { cpu: snap.cpu.total_pct, memory: snap.memory.used_pct, disk: snap.disk.active_pct, gpu: snap.gpu.utilization_pct, net: Some(3.0), clock: snap.cpu.current_mhz.map(|m| m as f32), per_core_mhz: snap.cpu.per_core_mhz.iter().map(|m| *m as f32).collect(), ..Default::default() };
     let fd = FrameData { snap, hist: &hist, rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: false, disks_separated: false };
+    run.lang = lang;
     run.page(size, events, |app, ui| draw(app, ui, &fd))
 }
 
@@ -1230,6 +1269,36 @@ type Openers = Vec<(String, Box<dyn Fn(&mut Run)>)>;
 
 /// The widths of the window for a page, high enough for all of it, and the smallest window.
 const PAGE_SIZES: [(f32, f32); 6] = [(900.0, 600.0), (900.0, 2000.0), (1000.0, 2000.0), (1200.0, 2000.0), (1366.0, 2000.0), (1920.0, 2000.0)];
+
+/// Rule 226: the table with a first column of these titles, English and German, is copied as the same CSV in both languages.
+fn same_csv(run: &mut Run, titles: (&str, &str), frame: &mut Page1<'_>) -> String {
+    let size = (1920.0, 2000.0);
+    let mut copy = |run: &mut Run, lang: Lang, title: &str, item: &str| {
+        let mut settled = |run: &mut Run| {
+            (0..3).for_each(|_| drop(frame(run, lang, size, Vec::new())));
+            frame(run, lang, size, Vec::new())
+        };
+        let drawn = settled(run);
+        // The last one: a tile above the table may have the same title. The column that sorts has an arrow behind it.
+        let head = drawn.iter().rev().find(|d| d.text.trim_end_matches([' ', '\u{2193}', '\u{2191}']) == title && d.clip.intersects(d.ink)).unwrap_or_else(|| panic!("no column {title}: {drawn:?}")).ink.center();
+        for events in clicking(egui::PointerButton::Secondary, head) {
+            frame(run, lang, size, events);
+        }
+        (0..3).for_each(|_| drop(frame(run, lang, size, Vec::new())));
+        let menu = frame(run, lang, size, Vec::new());
+        run.copied.clear();
+        for events in clicking(egui::PointerButton::Primary, find(&menu, item).ink.center()) {
+            frame(run, lang, size, events);
+        }
+        frame(run, lang, size, Vec::new());
+        run.copied.pop().expect("the table was copied")
+    };
+    let en = copy(run, Lang::En, titles.0, "Copy table as CSV");
+    let de = copy(run, Lang::De, titles.1, "Tabelle als CSV kopieren");
+    assert_eq!(en, de, "the CSV of {}", run.page);
+    assert!(en.lines().count() > 1, "{en}");
+    en
+}
 
 fn finished(wrong: Vec<String>, all: BTreeSet<String>, wanted: &[&str]) {
     assert_eq!(wrong, Vec::<String>::new());
@@ -1260,9 +1329,22 @@ fn the_connections_page(run: &mut Run) {
             if view == 0 {
                 look.with_the_pointer(run, (1366.0, 1000.0), usize::from(name == "many"), &mut frame);
             }
+            if data.as_ref().is_ok_and(|l| !l.is_empty()) && view == 0 {
+                same_csv(run, ("PROCESS", "PROZESS"), &mut frame);
+            }
         }
     }
     run.app.pro.conns_view = 0;
+    for sort in [5, 6] {
+        run.app.pro.conns_table.sort = sort;
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+            load(&mut run.app.pro.conns, &Ok(connections()));
+            plain(run, lang, size, events, &snap, &rows, |app, ui, fd| app.connections_page(ui, fd))
+        };
+        let csv = same_csv(run, ("PROCESS", "PROZESS"), &mut frame);
+        assert!(["Established", "Link-local", "Listening"].iter().all(|w| csv.contains(w)), "{csv}");
+    }
+    run.app.pro.conns_table.sort = 0;
     finished(wrong, all, &["Verbindungen", "HERGESTELLT", "Abh\u{f6}ren", "DURCHSATZ", "Ungew\u{f6}hnlich:", "Prozess untersuchen \u{2192}", "REMOTEADRESSE", "14 VERB.", "Das Lesen ist fehlgeschlagen: made up"]);
 }
 
@@ -1350,10 +1432,160 @@ fn the_recorder_page(run: &mut Run) {
     (run.app.recorder.ring, run.app.recorder.events, run.app.pro.recordings) = Default::default();
     run.app.pro.rec_dir_text.clear();
     run.app.status.clear();
-    finished(wrong, all, &["Flight Recorder", "Ordner \u{f6}ffnen", "Hinweis", "AUFZEICHNUNGEN", "wird geladen \u{2026}", "Wiedergabe schlie\u{df}en", "Fehler beim Aufzeichnen: made up", "Gespeichert: one.made"]);
+    finished(wrong, all, &["Flight Recorder", "Ordner \u{f6}ffnen", "Hinweis", "AUFZEICHNUNGEN", "wird geladen\u{2026}", "Wiedergabe schlie\u{df}en", "Fehler beim Aufzeichnen: made up", "Gespeichert: one.made"]);
 }
 
 /// Nothing the test did would have opened a window, a web page or a dialog, but for the recordings it asked for above.
+/// Rule 227 while TMOP runs: the menu of the icon, a question that is open and the popout speak the new language from the next
+/// frame on. The titles of the windows are the name of the program and of the skin.
+fn the_language_changes_while_tmop_runs(run: &mut Run) {
+    // What is drawn here is written down with its own page.
+    run.page.clear();
+    run.app.page = Page::Settings;
+    let size = (1366.0, 768.0);
+    run.app.settings.popout.skin = "com.tmop.led".into();
+    run.app.set_popout(true);
+    run.app.request(Action::EndTask, programs()[0].clone());
+    for (language, menu, question, close) in [("en", ["Open TMOP", "Exit"], "End studio.made?", "Cancel"), ("de", ["TMOP \u{f6}ffnen", "Beenden"], "studio.made beenden?", "Abbrechen"), ("en", ["Open TMOP", "Exit"], "End studio.made?", "Cancel")] {
+        run.app.settings.appearance.language = language.into();
+        // The app does this in its logic, which has no frame here.
+        let ctx = run.ctx.clone();
+        run.app.window_logic(&ctx);
+        let words = run.app.tray_ui.words();
+        assert_eq!([words.open, words.exit], menu, "{language}");
+        let drawn = run.settled(size);
+        assert!(has(&drawn, question) && has(&drawn, close), "{language}: {:?}", drawn.iter().map(|d| &d.text).collect::<Vec<_>>());
+        let processes = if language == "de" { "PROZESSE" } else { "PROCESSES" };
+        assert!(drawn.iter().any(|d| d.text.starts_with("TOP ") && d.text.ends_with(processes)), "the popout, {language}: {:?}", drawn.iter().map(|d| &d.text).collect::<Vec<_>>());
+    }
+    run.app.set_popout(false);
+    for pressed in [true, false] {
+        run.window(size, vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }]);
+    }
+}
+
+/// Rule 226 for the files TMOP writes while its window is German: the settings, a recording and the log of deletions. What is
+/// deleted here is a file that is not there.
+fn files_stay_english(run: &mut Run, home: &Path) {
+    use tmop::pro::diskdelete::{self, Assessed, Mode, Rules, Target, Verdict};
+    use tmop::ui::disk_delete::PendingDelete;
+    let size = (1366.0, 768.0);
+    run.app.page = Page::Settings;
+    run.page.clear();
+    let mut files = Vec::new();
+    for language in ["en", "de"] {
+        run.app.settings.appearance.language = language.into();
+        run.app.save_settings();
+        let settings = std::fs::read_to_string(tmop::settings::default_path()).unwrap();
+        // A recording of the same samples.
+        let mut rec = std::mem::take(&mut run.app.recorder);
+        let dir = TempDir::new("language-files");
+        rec.dir = dir.path().to_path_buf();
+        run.app.recorder = rec;
+        run.app.recorder.on_sample(&full_snapshot(), &programs());
+        let saved = run.app.recorder.save_flight().unwrap();
+        let recording = std::fs::read_to_string(saved).unwrap();
+        run.app.recorder = Default::default();
+        // The question about a file, and its button.
+        let gone = Target { path: home.join("not-there.made"), size: 1 << 20, is_dir: false, node: None, file: None };
+        assert!(gone.path.starts_with(std::env::temp_dir()) && !gone.path.exists() && diskdelete::default_log().starts_with(home));
+        let _ = std::fs::remove_file(diskdelete::default_log());
+        run.app.pro.del.rules.start(|| Ok(std::sync::Arc::new(Rules::default())));
+        while run.app.pro.del.rules.is_loading() {
+            run.app.pro.del.rules.poll();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let epoch = run.app.pro.disk_epoch();
+        run.app.pro.del.pending = Some(PendingDelete { id: 1, targets: vec![gone.clone()], mode: Mode::Permanent, ack: false, has_bin: true, bin_capped: true, assessed: Some(vec![Assessed { target: gone, verdict: Verdict::Allowed }]), epoch, recycle_only: false, look: Default::default() });
+        let drawn = run.settled(size);
+        run.click(size, find(&drawn, if language == "de" { "Endg\u{fc}ltig l\u{f6}schen" } else { "Delete permanently" }).ink.center());
+        let began = std::time::Instant::now();
+        while run.app.pro.del.result.is_none() {
+            assert!(began.elapsed() < Duration::from_secs(60), "the job did not end");
+            run.window(size, Vec::new());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        run.app.pro.del.result = None;
+        let log = std::fs::read_to_string(diskdelete::default_log()).unwrap();
+        assert!(log.contains("\tfailed: no longer exists\t"), "{log}");
+        files.push([settings.replace("\"de\"", "\"en\""), recording, log].map(|t| as_in_the_file(&t)));
+    }
+    assert_eq!(files[0], files[1], "the settings, a recording and the log of deletions");
+}
+
+/// What the English pages say is what the file in the repository says (rule 233), so no English text changes by accident, as when
+/// a label takes the text of another one. The texts are those drawn above: each page at rest and with the pointer everywhere, the
+/// second in the language with marks, whose words are English. Figures are `#`. Only on Windows, as the pages differ by system.
+fn english_is_unchanged(run: &Run) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/english_texts.txt");
+    let host = tmop::platform::hostname().filter(|h| !h.is_empty()).map(|h| as_in_the_file(&h)).unwrap_or_else(|| "\0".into());
+    let now: BTreeMap<&str, BTreeSet<String>> = run.english.iter().map(|(page, texts)| (page.as_str(), texts.iter().filter(|t| !t.contains(&host)).cloned().collect())).collect();
+    let file = std::fs::read_to_string(&path).unwrap_or_default().replace('\r', "");
+    let (mut then, mut page) = (BTreeMap::<&str, BTreeSet<&str>>::new(), "");
+    for line in file.lines().filter(|l| !l.is_empty() && !l.starts_with("// ")) {
+        match line.strip_prefix("== ") {
+            Some(p) => page = p,
+            None => drop(then.entry(page).or_default().insert(line)),
+        }
+    }
+    let none = (BTreeSet::new(), BTreeSet::new());
+    let pages: BTreeSet<&str> = now.keys().chain(then.keys()).copied().collect();
+    let mut changes = String::new();
+    for page in pages {
+        let (now, then) = (now.get(page).unwrap_or(&none.0), then.get(page).unwrap_or(&none.1));
+        // "? " is before what not every PC or every run shows.
+        let gone = then.iter().filter(|t| !t.starts_with("? ") && !now.contains(**t)).map(|t| format!("- {t}\n"));
+        let new = now.iter().filter(|t| !then.contains(t.as_str()) && !then.contains(format!("? {t}").as_str())).map(|t| format!("+ {t}\n"));
+        let lines: String = gone.chain(new).collect();
+        if !lines.is_empty() {
+            changes += &format!("== {page}\n{lines}");
+        }
+    }
+    if std::env::var_os("TMOP_WRITE_ENGLISH").is_some() {
+        let mut out = String::from("// The English texts TMOP shows on Windows, page by page, as tests/language_frame.rs draws them (TESTING.md, rule 233).\n// TMOP_WRITE_ENGLISH=1 cargo test --test language_frame writes this file. # is a figure; \"? \" is before what not every PC or run shows.\n");
+        for (page, texts) in &now {
+            let maybe = then.get(page).unwrap_or(&none.1).iter().filter(|t| t.starts_with("? ")).copied();
+            let known: BTreeSet<&str> = maybe.clone().map(|t| &t[2..]).collect();
+            out += &format!("\n== {page}\n");
+            texts.iter().map(String::as_str).filter(|t| !known.contains(t)).chain(maybe).for_each(|t| out += &format!("{t}\n"));
+        }
+        std::fs::write(path, out).unwrap();
+        return;
+    }
+    assert!(changes.is_empty(), "the English of these pages changed (- before, + now). If that is meant, TMOP_WRITE_ENGLISH=1 writes tests/english_texts.txt, which goes into the same commit:\n{changes}");
+}
+
+/// A text as [`english_is_unchanged`] writes it down: without marks, on one line, a figure as `#`, a weekday as `Day`, a month as `Mon`, a path as
+/// `PATH`, so nothing of the PC it was written on is in it.
+fn as_in_the_file(text: &str) -> String {
+    let mut whole = text.trim().to_string();
+    while let Some(at) = whole.find(":\\").and_then(|i| i.checked_sub(1)).filter(|&i| whole.as_bytes()[i].is_ascii_alphabetic()) {
+        let end = [" \u{b7} ", "\n", "; ", " (", "\u{bb}"].iter().filter_map(|stop| whole[at..].find(stop)).min().map_or(whole.len(), |n| at + n);
+        whole.replace_range(at..end, "PATH");
+    }
+    let mut out = String::new();
+    for c in whole.chars() {
+        match c {
+            '\u{ab}' | '\u{bb}' => {}
+            '\n' => out.push_str("\\n"),
+            c if c.is_ascii_digit() => {
+                // "1.5", "12:30" and "1,000" are one figure.
+                let after = out.strip_suffix(['.', ':', ',']).filter(|o| o.ends_with('#')).map(str::len);
+                if let Some(len) = after {
+                    out.truncate(len);
+                } else if !out.ends_with('#') {
+                    out.push('#');
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let out = DAYS.iter().fold(out, |t, d| t.replace(&format!("{d} #"), "Day #"));
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    MONTHS.iter().fold(out, |t, m| t.replace(&format!("{m} #"), "Mon #").replace(&format!("# {m}"), "# Mon"))
+}
+
 fn nothing_opened(_: &mut Run) {
     assert_eq!(outside::take(), []);
 }
@@ -1424,6 +1656,9 @@ fn the_apps_page(run: &mut Run) {
         let mut look = Look { what: &what, own: &own, table: true, wrong: &mut wrong, all: &mut all };
         look.at_rest(run, &PAGE_SIZES, &mut frame);
         look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+        if data.as_ref().is_ok_and(|l| !l.is_empty()) {
+            same_csv(run, ("NAME", "NAME"), &mut frame);
+        }
     }
     finished(wrong, all, &["Installierte Apps", "PC (64 Bit)", "HERAUSGEBER", "Keine installierten Apps gefunden", "Das Lesen ist fehlgeschlagen: made up"]);
 }
@@ -1521,6 +1756,9 @@ fn the_inventory_pages(run: &mut Run) {
         let mut look = Look { what: &what, own: &own, table: true, wrong: &mut wrong, all: &mut all };
         look.at_rest(run, &PAGE_SIZES, &mut frame);
         look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+        if name == "full" {
+            same_csv(run, ("NAME", "NAME"), &mut frame);
+        }
     }
     run.app.pro.inv.history.apps.clear();
 
@@ -1541,6 +1779,9 @@ fn the_inventory_pages(run: &mut Run) {
         let mut look = Look { what: &what, own: &page, table: true, wrong: &mut wrong, all: &mut all };
         look.at_rest(run, &PAGE_SIZES, &mut frame);
         look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+        if data.as_ref().is_ok_and(|l| !l.is_empty()) {
+            same_csv(run, ("NAME", "NAME"), &mut frame);
+        }
     }
     (run.app.pro.inv.startup_note, run.app.pro.inv.startup_table.selected) = (None, None);
 
@@ -1552,6 +1793,9 @@ fn the_inventory_pages(run: &mut Run) {
         let mut look = Look { what: &what, own: &own, table: true, wrong: &mut wrong, all: &mut all };
         look.at_rest(run, &PAGE_SIZES, &mut frame);
         look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+        if name != "none" {
+            same_csv(run, ("USER", "BENUTZER"), &mut frame);
+        }
     }
     run.app.caps.proc.session = caps;
 
@@ -1596,11 +1840,15 @@ fn the_inventory_pages(run: &mut Run) {
         let mut look = Look { what: &what, own: &page, table: true, wrong: &mut wrong, all: &mut all };
         look.at_rest(run, &PAGE_SIZES, &mut frame);
         look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+        if data.as_ref().is_ok_and(|l| !l.is_empty()) {
+            same_csv(run, ("NAME", "NAME"), &mut frame);
+        }
     }
     let inv = &mut run.app.pro.inv;
     (inv.svc_note, inv.svc_acting, inv.services_pid, inv.services_table.selected) = (None, None, None, None);
 
     // The questions before a service stops and what is said when something failed. Nothing is pressed.
+    run.page = "services and startup apps, dialogs".into();
     let mut dialogs = BTreeSet::new();
     let asks: [(&str, Action, Answer<Vec<String>>); 5] = [("stop", Action::Stop, Some(Ok(Vec::new()))), ("stop with one", Action::Stop, Some(Ok(vec!["one.made".into()]))), ("restart with two", Action::Restart, Some(Ok(vec!["one.made".into(), "two.made".into()]))), ("reading", Action::Stop, None), ("unknown", Action::Restart, Some(Err("made up".into())))];
     let failures = Action::ALL.map(Some).into_iter().chain([None]);
@@ -1651,7 +1899,7 @@ fn the_inventory_pages(run: &mut Run) {
         assert!(dialogs.contains(want), "{want:?} was never drawn: {dialogs:#?}");
     }
     assert!(dialogs.iter().any(|t| t.starts_with("svc0.made wird beendet. Programme, die den Dienst verwenden")), "{dialogs:#?}");
-    finished(wrong, all, &["Systeminformationen", "Bericht kopieren", "Sicherer Start", "Nicht unterst\u{fc}tzt", "8.0 GB, Treiber 32.0", "App-Verlauf", "ANTEIL AN DER CPU-ZEIT", "Wird erfasst \u{2026}", "Aktiviert", "Registrierung: Benutzer", "Autostart: alle", "Aktiv \u{b7} Konsole", "Dienste \u{b7} kein Fenster", "SITZUNG 1 \u{b7} USER.MADE \u{b7} AKTIVSTE APPS", "WAS MACHT DIESER DIENST?", "Abgeschlossen", "Bei Bedarf", "Das Lesen ist fehlgeschlagen: made up"]);
+    finished(wrong, all, &["Systeminformationen", "Bericht kopieren", "Sicherer Start", "Nicht unterst\u{fc}tzt", "8.0 GB, Treiber 32.0", "App-Verlauf", "ANTEIL AN DER CPU-ZEIT", "Wird erfasst\u{2026}", "Aktiviert", "Registrierung: Benutzer", "Autostart: alle", "Aktiv \u{b7} Konsole", "Dienste \u{b7} kein Fenster", "SITZUNG 1 \u{b7} USER.MADE \u{b7} AKTIVSTE APPS", "WAS MACHT DIESER DIENST?", "Abgeschlossen", "Bei Bedarf", "Das Lesen ist fehlgeschlagen: made up"]);
 }
 
 /// The Drivers page, with the drivers of Windows and the modules and extensions of the others.
@@ -1675,8 +1923,22 @@ fn the_drivers_page(run: &mut Run) {
         let mut look = Look { what: &what, own: &page, table: true, wrong: &mut wrong, all: &mut all };
         look.at_rest(run, &PAGE_SIZES, &mut frame);
         look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+        if data.as_ref().is_ok_and(|l| !l.is_empty()) {
+            same_csv(run, ("NAME", "NAME"), &mut frame);
+        }
     }
     run.app.pro.drivers_table.selected = None;
+    // Whatever column sorts, the rows are in the same order in every language, which the CSV shows.
+    let mixed = Ok(vec![driver(0, "Stopped", "Manual", "Other"), driver(1, "Running", "Boot", "Kernel"), driver(2, "Paused", "Disabled", "File system"), driver(3, "Failed", "Automatic", "Kernel")]);
+    for sort in 0..7 {
+        run.app.pro.drivers_table.sort = sort;
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+            load(&mut run.app.pro.drivers, &mixed);
+            plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.drivers_page(ui, fd))
+        };
+        same_csv(run, ("NAME", "NAME"), &mut frame);
+    }
+    run.app.pro.drivers_table.sort = 0;
     finished(wrong, all, &["DRITTANBIETER", "Deaktiviert", "Dateisystem", "In Verwendung", "Im Kernelbaum", "Pfad kopieren", "Das Lesen ist fehlgeschlagen: made up"]);
 }
 
@@ -1815,6 +2077,7 @@ fn the_disk_space_page(run: &mut Run, home: &Path) {
     run.app.caps.elevate_relaunch = relaunch;
 
     // The questions. Every answer is left open.
+    run.page = "disk space, dialogs".into();
     let target = |i: u64| Target { path: PathBuf::from(format!(r"Q:\gone{i}.made")), size: i << 20, is_dir: false, node: None, file: None };
     let warned = |i| Assessed { target: target(i), verdict: Verdict::Warn(vec!["password database".into(), "in use by app.made".into()]) };
     let blocked = |i| Assessed { target: target(i), verdict: Verdict::Blocked("Windows system folder (resolves to Q:\\up.made)".into()) };
@@ -1883,7 +2146,7 @@ fn the_disk_space_page(run: &mut Run, home: &Path) {
     run.app.page = Page::Settings;
     (run.app.settings.appearance.language, run.app.system_lang) = ("de".into(), Lang::En);
     for want in [
-        "Die Elemente werden endg\u{fc}ltig gel\u{f6}scht. Das l\u{e4}sst sich nicht r\u{fc}ckg\u{e4}ngig machen.", "In den Papierkorb verschieben", "Stattdessen alle endg\u{fc}ltig l\u{f6}schen \u{2026}", "Risiko verstanden", "Wird \u{fc}bersprungen", "Weiter scannen",
+        "Die Elemente werden endg\u{fc}ltig gel\u{f6}scht. Das l\u{e4}sst sich nicht r\u{fc}ckg\u{e4}ngig machen.", "In den Papierkorb verschieben", "Stattdessen alle endg\u{fc}ltig l\u{f6}schen\u{2026}", "Risiko verstanden", "Wird \u{fc}bersprungen", "Weiter scannen",
         "Systemordner von Windows (f\u{fc}hrt zu Q:\\up.made)", "wird endg\u{fc}ltig gel\u{f6}scht", "Existiert nicht mehr",
     ] {
         assert!(dialogs.contains(want), "{want:?} was never drawn: {dialogs:#?}");
@@ -1902,7 +2165,7 @@ fn the_pages_speak_german() {
     let ctx = egui::Context::default();
     let app = new_app(&ctx);
     assert_eq!(app.lang(), Lang::En, "the default");
-    let mut run = Run { ctx, app, icons: Vec::new(), copied: Vec::new() };
+    let mut run = Run { ctx, app, icons: Vec::new(), copied: Vec::new(), lang: Lang::En, page: String::new(), english: BTreeMap::new() };
     run.settled(SIZES[1]);
     the_setting(&mut run);
     the_sidebar(&mut run);
@@ -1925,5 +2188,10 @@ fn the_pages_speak_german() {
     the_inventory_pages(&mut run);
     the_drivers_page(&mut run);
     the_disk_space_page(&mut run, home.path());
+    the_language_changes_while_tmop_runs(&mut run);
+    files_stay_english(&mut run, home.path());
     nothing_opened(&mut run);
+    if cfg!(windows) {
+        english_is_unchanged(&run);
+    }
 }

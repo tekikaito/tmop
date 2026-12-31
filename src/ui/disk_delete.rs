@@ -747,7 +747,7 @@ impl App {
             ui.add_space(10.0);
             egui::ScrollArea::vertical().max_height(300.0).auto_shrink([true, true]).show_029(ui, [false, true], |ui| {
                 for (t, why) in &rep.skipped {
-                    ui.add(egui::Label::new(RichText::new(t.path.display().to_string()).font(theme::mono(12.0)).color(pal.text)).truncate());
+                    ui.add(egui::Label::new(RichText::new(disk_words::skipped_name(lang, &t.path)).font(theme::mono(12.0)).color(pal.text)).truncate());
                     ui.label(RichText::new(reason(lang, why)).font(theme::ui(12.0)).color(pal.text_dim));
                     ui.add_space(2.0);
                 }

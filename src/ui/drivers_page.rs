@@ -240,16 +240,17 @@ pub fn driver_like_page(
         (Rect::from_min_max(rest.min, pos2(rest.right(), rest.bottom() - h - gap)), Rect::from_min_max(pos2(rest.left(), rest.bottom() - h), rest.max))
     };
 
-    // The filter also finds the word "user" or "system" of a Linux unit's scope.
-    let mut order: Vec<usize> = (0..list.len()).filter(|i| only_pid.is_none_or(|p| list[*i].pid == p) && table::matches(&state.filter, &[&list[*i].name, &list[*i].display, &list[*i].company, &list[*i].path, words::word(lang, list[*i].scope())])).collect();
+    // The filter also finds the word "user" or "system" of a Linux unit's scope, as shown and in English.
+    let mut order: Vec<usize> = (0..list.len()).filter(|i| only_pid.is_none_or(|p| list[*i].pid == p) && table::matches(&state.filter, &[&list[*i].name, &list[*i].display, &list[*i].company, &list[*i].path, words::word(lang, list[*i].scope()), list[*i].scope()])).collect();
     let columns = columns(drivers);
     let map = |col: usize| columns.get(col).map_or(Field::Path, |c| c.0);
+    // States and types sort by their English words, so the order is the same in every language.
     state.sort(list, &mut order, |a, b, col| match map(col) {
         Field::Name => cmp_str(&a.name, &b.name),
         Field::Display => cmp_str(&a.display, &b.display),
-        Field::State => words::word(lang, a.state).cmp(words::word(lang, b.state)),
-        Field::Start => words::word(lang, &a.start).cmp(words::word(lang, &b.start)),
-        Field::Kind => words::word(lang, &a.kind).cmp(words::word(lang, &b.kind)),
+        Field::State => a.state.cmp(b.state),
+        Field::Start => a.start.cmp(&b.start),
+        Field::Kind => a.kind.cmp(&b.kind),
         Field::CompanyOrPid => {
             if drivers {
                 cmp_str(&a.company, &b.company)
@@ -259,7 +260,7 @@ pub fn driver_like_page(
         }
         Field::Version => a.version.cmp(&b.version),
         Field::Path => cmp_str(&a.path, &b.path),
-        Field::Scope => words::word(lang, a.scope()).cmp(words::word(lang, b.scope())).then_with(|| cmp_str(&a.name, &b.name)),
+        Field::Scope => a.scope().cmp(b.scope()).then_with(|| cmp_str(&a.name, &b.name)),
     });
     // The status, the start mode and the type are shown whole, whatever the language calls them.
     let word_w = |text: &str| widgets::text_width(&p, text, theme::ui(13.0)) + WORD_FRAME;

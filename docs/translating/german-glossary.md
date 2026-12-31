@@ -11,6 +11,10 @@ Rules for the texts:
   "Löschen fehlgeschlagen: Access is denied."
 - "Speicher" is never used alone, as it can mean both memory ("Arbeitsspeicher") and disk space ("Speicherplatz").
 - Units, PID, CPU, GPU and VRAM stay. "/s" stays, "{} s ago" is "vor {} s".
+- A length of time in a sentence is "Std." and "Min." ("vor 2 Std. 5 Min.", days "Tg." or "Tage"); "h" and "min" stand only in tables, tiles and beside graphs.
+- Figures keep the decimal point on every page ("0.5/s", "41.2 Wh"): there is one way to write numbers, for all languages.
+- "…" follows the word without a space: "Wird gelesen…", "Durchsuchen…".
+- The hint in a filter box is "Filter:" and what it looks at: "Filter: Name, Pfad".
 - "stays English" marks a word that is not translated on purpose.
 - The command line, `--dump`, `--json`, the MCP server, the keys of files and what a model is told are never translated.
 
@@ -92,7 +96,7 @@ Rules for the texts:
 | Compress older history | Älteren Verlauf stauchen |  |
 | Highlight | hervorheben |  |
 | Update source | Updatequelle |  |
-| Release notes / release page | Versionshinweise / Seite der Version |  |
+| Release notes / release page | Versionshinweise / Release-Seite |  |
 | Skip this version / Later | Diese Version überspringen / Später |  |
 | administrator permission | Administratorberechtigung |  |
 | security software | Sicherheitssoftware |  |
@@ -353,7 +357,7 @@ Rules for the texts:
 | Service Control Manager | Dienststeuerungs-Manager |  |
 | Start / Stop / Restart (a service) | Starten / Beenden / Neu starten |  |
 | Running / Stopped / Paused (state of a service) | Wird ausgeführt / Beendet / Angehalten |  |
-| Automatic / Manual / Disabled (start type) | Automatisch / Manuell / Deaktiviert | „Boot“ and „System“ stay |
+| Boot / System / Automatic / Manual / Disabled (start type) | Systemstart / System / Automatisch / Manuell / Deaktiviert |  |
 | Startup apps / startup entry | Autostart / Autostarteintrag |  |
 | Sign-in | Anmeldung |  |
 | Registry | Registrierung |  |
@@ -388,8 +392,14 @@ Rules for the texts:
 | keyring / keychain | Schlüsselbund |  |
 | credentials | Zugangsdaten | the store of Windows is „Anmeldeinformationsspeicher“ |
 | game saves | Spielstände |  |
-| Fixed / Removable / Network / Optical (drive) | Fest / Wechselbar / Netzwerk / Optisch |  |
+| Fixed / Removable / Network / Optical (drive) | Fest / Wechseldatenträger / Netzwerk / Optisch | „Wechselbar“ on a card without room, with the whole word in its tooltip |
 | File types / Largest files (tabs) | Typen / Größte Dateien |  |
 | Modified (a file) | Geändert |  |
 | Compare / Compare again | Vergleichen / Erneut vergleichen |  |
-| the entries of Windows Disk Cleanup | the names German Windows shows |  |
+| password | Kennwort | also in Kennwortdatenbank, Kennwortspeicher; never „Passwort“ |
+| tab | Tab | never „Registerkarte“ |
+| CPU package | CPU-Paket |  |
+| runtime (container) | Laufzeitumgebung |  |
+| cooling policy | Systemkühlungsrichtlinie |  |
+| refusing to delete … | … wird nicht gelöscht |  |
+| the entries of Windows Disk Cleanup | the names German Windows shows | not checked against Windows: `vol_retail`, `vol_indexer`, `vol_internet`, `vol_offline_pages`, `vol_temporary_sync`, `vol_setup_active`, `vol_versions`, `vol_defender`. `vol_reset_logs` is clearer than the name in Windows on purpose |

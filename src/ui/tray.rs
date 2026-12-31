@@ -55,6 +55,8 @@ pub struct TrayUi {
     shortcut_retry: Option<(Shortcut, tray::Retry)>,
     /// Sampling was paused for a while the window was hidden (see `Action::Show`).
     unsampled: bool,
+    /// The words of the icon's menu, also while there is no icon.
+    words: tray::MenuWords,
 }
 
 /// What is said under the shortcut row.
@@ -162,6 +164,7 @@ impl TrayUi {
             other_copy: role.other_copy,
             shortcut_retry: None,
             unsampled: false,
+            words: menu_words(lang),
         };
         if !role.owns_tray {
             return ui;
@@ -199,9 +202,15 @@ impl TrayUi {
 
     /// The words of the icon's menu in `lang`.
     pub fn set_language(&mut self, lang: Lang) {
+        self.words = menu_words(lang);
         if let Some(t) = &mut self.tray {
-            t.set_words(menu_words(lang));
+            t.set_words(self.words);
         }
+    }
+
+    /// The words the icon's menu has now, or would have with an icon.
+    pub fn words(&self) -> tray::MenuWords {
+        self.words
     }
 
     fn set_icon(&mut self, on: bool) -> bool {

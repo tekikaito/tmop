@@ -146,6 +146,29 @@ fn an_outdated_question_is_not_shown() {
     assert_eq!(show(WHOLE, ONE_OTHER, "ask", vec![("name", "x".into())], None), "x l\u{f6}schen?");
 }
 
+/// The same with the real texts: when only the English of a warning changes, its German is not shown, and that of an ordinary
+/// text is.
+#[test]
+fn no_real_warning_outlives_its_english() {
+    let file = Lang::De.file().unwrap();
+    let mut seen = 0;
+    for e in TABLE {
+        let changed: Vec<&'static str> = e.english.iter().map(|t| &*format!("{t} Now it says more.").leak()).collect();
+        let table = [Entry { key: e.key, args: e.args, english: changed.leak(), warning: e.warning }];
+        let lines: String = file.lines().filter(|l| l.split([' ', '.', '=']).next() == Some(e.key)).map(|l| format!("{l}\n")).collect();
+        let c = Catalog::read(&lines, &table, Lang::De.forms());
+        assert_eq!(c.problems, [], "{}", e.key);
+        assert_eq!((c.forms_of(0).is_none(), c.outdated.len(), c.changed.len()), if e.warning { (true, 1, 0) } else { (false, 0, 1) }, "{}", e.key);
+        if e.warning {
+            // What the page shows then: the new English.
+            let shown = template(Lang::De, Some(&c), &table[0], 0, (e.english.len() == 2).then_some(2));
+            assert!(shown.ends_with("Now it says more."), "{}: {shown}", e.key);
+            seen += 1;
+        }
+    }
+    assert!(seen > 60, "only {seen} warnings");
+}
+
 #[test]
 fn a_language_can_have_one_form() {
     let c = Catalog::read(&stamped("things.other = {n} {app}"), T, &[Form::Other]);
@@ -225,6 +248,15 @@ fn texts_of_both_languages() {
 #[test]
 fn the_language_files_have_no_mistakes() {
     const GERMAN_GAPS: &[&str] = &[];
+    // Texts somebody decides by before something is deleted, ended or replaced, whose names say something else.
+    const WARNINGS: &[&str] = &[
+        "goes_to_bin", "goes_to_bin_later", "dest_bin", "items_moved", "clean_old_downloads_windows_detail", "clean_old_downloads_detail", "clean_dev_artifacts_windows_detail", "clean_dev_artifacts_detail",
+        "del_icloud", "del_cloud", "del_bin_off_advice", "del_bin_large_advice", "del_bad_end_advice", "cand_safe",
+        "taskmgr_confirm", "taskmgr_confirm_copy", "taskmgr_confirm_admin", "taskmgr_confirm_foreign", "taskmgr_confirm_other", "taskmgr_risk_downloads", "taskmgr_risk_temporary", "taskmgr_risk_removable",
+        "key_in_the_open", "end_all", "end_only", "svc_stop_button",
+    ];
+    // What only such a text says.
+    const SAYS: &[&str] = &["permanently", "for good", "cannot be undone", "is lost", "permanent delete", "can be restored", "goes to the recycle bin", "goes to the trash", "go to the {bin} and", "moved to the {bin}", "removes it from", "removes them", "safe to remove", "if it is deleted", "before moving or deleting", "this replaces"];
     let mut keys = BTreeSet::new();
     for e in TABLE {
         assert!(keys.insert(e.key), "{} is there twice", e.key);
@@ -237,16 +269,17 @@ fn the_language_files_have_no_mistakes() {
             assert!(marks(&parts).is_some() && marks(&parts) == marks(&split(e.english[0]).unwrap()), "{}: one part is highlighted, or none", e.key);
         }
         assert_eq!(e.english.len() == 2, e.args.last() == Some(&"n"), "{}: a count is named n", e.key);
-        // Rule 225: a question or warning is one by its name, and what asks or warns before something is lost has such a name.
-        let named = e.key.ends_with("_question") || e.key.ends_with("_warning");
-        assert_eq!(e.warning, named, "{}: @warning belongs to the names that end in _question or _warning", e.key);
+        // Rule 225: a question or warning is one by its name or is in the list, and what asks or warns before something is lost is one.
+        let named = e.key.ends_with("_question") || e.key.ends_with("_warning") || WARNINGS.contains(&e.key);
+        assert_eq!(e.warning, named, "{}: @warning belongs to the names that end in _question or _warning, and to the ones in WARNINGS", e.key);
         let deletes = |t: &str| {
             let t = t.to_lowercase();
             let verb = ["delete", "remove", "move", "clean up", "end", "stop", "prune", "discard"].iter().any(|v| t.split(|c: char| !c.is_alphabetic()).any(|w| *v == w) || (v.contains(' ') && t.contains(v)));
-            (t.ends_with('?') && verb) || ["permanently", "for good", "cannot be undone", "is lost"].iter().any(|w| t.contains(w))
+            (t.ends_with('?') && verb) || SAYS.iter().any(|w| t.contains(w))
         };
-        assert!(named || !e.english.iter().any(|t| deletes(t)), "{} asks or warns before something is lost: name it _question or _warning and mark it", e.key);
+        assert!(named || !e.english.iter().any(|t| deletes(t)), "{} asks or warns before something is lost: name it _question or _warning, or put it into WARNINGS, and mark it", e.key);
     }
+    assert!(WARNINGS.iter().all(|w| keys.contains(w)), "one in WARNINGS is gone");
     for lang in Lang::ALL {
         let Some(file) = lang.file() else { continue };
         let c = Catalog::read(file, TABLE, lang.forms());
@@ -332,6 +365,38 @@ fn arguments_in_another_order_are_meant() {
     assert_eq!(found, MEANT);
 }
 
+/// What stands right behind an argument belongs to it: "{percent}%" is no figure without its sign, and "{size} GB" has a unit. So
+/// a sign, a unit and a bracket behind an argument in English are behind it in German, too, or the text is written down here.
+#[test]
+fn units_and_signs_stay_with_their_argument() {
+    const UNITS: &[&str] = &["%", "\u{b0}", "GB", "MB", "KB", "B", "GHz", "MHz", "W", "Wh", "s", "ms", "min", "h", "d", "m", "x", "\u{d7}", "/", "fps", "FPS", "RPM", "V", "K", "+"];
+    // The German has the unit as a word ("Std.", "Min."), or says it in another place.
+    const MEANT: &[&str] = &["frames_per_second", "lasted_minutes", "problems_age_hours", "popout_disk_rates", "alert_minutes", "ago_minutes", "ago_hours", "ago_days", "age_minutes", "del_partly"];
+    // What is behind each argument: its unit or sign.
+    let behind = |text: &str| -> BTreeSet<(String, String)> {
+        let parts = split(text).unwrap();
+        let mut out = BTreeSet::new();
+        for (i, p) in parts.iter().enumerate() {
+            let Part::Arg(name) = p else { continue };
+            let Some(Part::Words(next)) = parts.get(i + 1) else { continue };
+            let word: String = next.trim_start_matches(' ').chars().take_while(|c| !c.is_whitespace() && !",.;:)\u{201c}\u{201d}".contains(*c)).collect();
+            if UNITS.contains(&word.as_str()) || next.starts_with(['%', '\u{b0}', '/', ')', '\u{d7}']) {
+                out.insert((name.to_string(), if next.starts_with(')') { ")".into() } else if next.starts_with('%') { "%".into() } else { word }));
+            }
+        }
+        out
+    };
+    let c = Catalog::read(Lang::De.file().unwrap(), TABLE, Lang::De.forms());
+    let mut found = Vec::new();
+    for (i, e) in TABLE.iter().enumerate() {
+        let forms = c.forms_of(i).unwrap_or_default();
+        if forms.iter().zip(e.english).any(|(de, en)| behind(de) != behind(en)) {
+            found.push(e.key);
+        }
+    }
+    assert_eq!(found, MEANT);
+}
+
 #[test]
 fn the_language_of_the_setting() {
     for (value, want) in [("en", Lang::En), ("de", Lang::De), ("zh-CN", Lang::En), ("DE", Lang::En), ("", Lang::En), ("klingon", Lang::En)] {
@@ -409,4 +474,9 @@ fn only_the_pages_use_the_texts() {
         }
     }
     assert!(seen > 100 && uses > 3, "{seen} files, {uses} with texts");
+    // What is asked of a model is put together here and in src/assistant/, without a language to put it in.
+    for file in ["ui/assistant/asking.rs", "ui/assistant/state.rs"] {
+        let text = std::fs::read_to_string(src.join(file)).unwrap();
+        assert!(!text.contains("tr!(") && !text.contains(".lang()") && !text.contains("lang:"), "{file} asks the model: it stays English");
+    }
 }

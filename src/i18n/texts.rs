@@ -491,10 +491,10 @@ texts! {
     clean_delivery_optimization_detail = "Update files cached for sharing with other PCs; Windows fetches them again";
     @warning clean_recycle_bin_windows_warning = "Permanently removes everything in the Recycle Bin (handled by Windows)";
     @warning clean_recycle_bin_warning = "Permanently removes everything in your Trash; Trash folders on other drives are left alone";
-    clean_old_downloads_windows_detail = "Goes to the Recycle Bin; needs a scan that covers your Downloads folder";
-    clean_old_downloads_detail = "Goes to the Trash; needs a scan that covers your Downloads folder";
-    clean_dev_artifacts_windows_detail = "node_modules, Rust target, Gradle/npm/pip/Yarn caches; goes to the Recycle Bin; needs a scan";
-    clean_dev_artifacts_detail = "node_modules, Rust target, __pycache__, Gradle/npm/pip/Yarn caches; goes to the Trash; needs a scan";
+    @warning clean_old_downloads_windows_detail = "Goes to the Recycle Bin; needs a scan that covers your Downloads folder";
+    @warning clean_old_downloads_detail = "Goes to the Trash; needs a scan that covers your Downloads folder";
+    @warning clean_dev_artifacts_windows_detail = "node_modules, Rust target, Gradle/npm/pip/Yarn caches; goes to the Recycle Bin; needs a scan";
+    @warning clean_dev_artifacts_detail = "node_modules, Rust target, __pycache__, Gradle/npm/pip/Yarn caches; goes to the Trash; needs a scan";
 
     // ---- Header -----------------------------------------------------------------------------------------------------------
 
@@ -779,9 +779,9 @@ texts! {
     taskmgr_not_ours = "another program replaces Task Manager, so TMOP left it alone";
     no_permission = "administrator permission was not given";
     taskmgr_not_started(error) = "Could not start Windows Task Manager: {error}";
-    taskmgr_risk_downloads = "This copy of TMOP is in your Downloads folder. If it is deleted, moved or unplugged, Ctrl+Shift+Esc opens nothing until Windows Task Manager is restored.";
-    taskmgr_risk_temporary = "This copy of TMOP is in a temporary folder. If it is deleted, moved or unplugged, Ctrl+Shift+Esc opens nothing until Windows Task Manager is restored.";
-    taskmgr_risk_removable = "This copy of TMOP is in a removable drive. If it is deleted, moved or unplugged, Ctrl+Shift+Esc opens nothing until Windows Task Manager is restored.";
+    @warning taskmgr_risk_downloads = "This copy of TMOP is in your Downloads folder. If it is deleted, moved or unplugged, Ctrl+Shift+Esc opens nothing until Windows Task Manager is restored.";
+    @warning taskmgr_risk_temporary = "This copy of TMOP is in a temporary folder. If it is deleted, moved or unplugged, Ctrl+Shift+Esc opens nothing until Windows Task Manager is restored.";
+    @warning taskmgr_risk_removable = "This copy of TMOP is in a removable drive. If it is deleted, moved or unplugged, Ctrl+Shift+Esc opens nothing until Windows Task Manager is restored.";
     taskmgr_gone(path) = "Ctrl+Shift+Esc is set to open TMOP at {path}, which no longer exists, so no task manager opens.";
     @warning taskmgr_replace_question = "Open TMOP instead of *Windows Task Manager*?";
     fix_it = "Fix it";
@@ -795,11 +795,11 @@ texts! {
     taskmgr_other_gone(path) = "Task Manager is set to open {path}, which no longer exists.";
     taskmgr_foreign(command) = "Another program replaces Task Manager: {command}";
     admin_flag_remove = "Stop running TMOP as administrator";
-    taskmgr_confirm = "Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe will open TMOP instead of Windows Task Manager, for every user on this PC. Windows will ask for administrator permission.";
-    taskmgr_confirm_copy(path) = "This copy is registered: {path}\nBefore moving or deleting it, turn this off again (or run TMOP.exe --restore-taskmgr).";
-    taskmgr_confirm_admin = "TMOP is set to run as administrator (Properties \u{2192} Compatibility). Windows cannot start such a program from Ctrl+Shift+Esc or the taskbar, so this setting is removed. You can still right-click TMOP and choose Run as administrator.";
-    taskmgr_confirm_foreign(command) = "This replaces the program that currently opens instead of Task Manager: {command}";
-    taskmgr_confirm_other(path) = "This replaces the other TMOP copy at {path}.";
+    @warning taskmgr_confirm = "Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe will open TMOP instead of Windows Task Manager, for every user on this PC. Windows will ask for administrator permission.";
+    @warning taskmgr_confirm_copy(path) = "This copy is registered: {path}\nBefore moving or deleting it, turn this off again (or run TMOP.exe --restore-taskmgr).";
+    @warning taskmgr_confirm_admin = "TMOP is set to run as administrator (Properties \u{2192} Compatibility). Windows cannot start such a program from Ctrl+Shift+Esc or the taskbar, so this setting is removed. You can still right-click TMOP and choose Run as administrator.";
+    @warning taskmgr_confirm_foreign(command) = "This replaces the program that currently opens instead of Task Manager: {command}";
+    @warning taskmgr_confirm_other(path) = "This replaces the other TMOP copy at {path}.";
     continue_ = "Continue";
 
     // ---- The notification of an alert -------------------------------------------------------------------------------------
@@ -808,6 +808,7 @@ texts! {
     alert_memory_high = "Memory usage high";
     alert_temperature_high = "Temperature high";
     alert_above(limit, time) = "Above {limit} for {time}.";
+    alert_minutes(n_minutes) = "{n_minutes} min";
     alert_hottest(sensor, temperature, source) = "Hottest: {sensor} {temperature} ({source})";
     alert_busiest(name, value) = "Busiest: {name} ({value})";
 
@@ -891,7 +892,7 @@ texts! {
     key_not_removed(error) = "The key was not removed. {error}.";
     key_not_read(error) = "The key could not be read. {error}.";
     key_not_known(error) = "It is not known whether there is a key for this address. {error}.";
-    key_in_the_open = "The key goes over plain http, so others in your network can read it on the way. An address with https:// avoids that.";
+    @warning key_in_the_open = "The key goes over plain http, so others in your network can read it on the way. An address with https:// avoids that.";
     key_blocks_sending = "Nothing is sent there while there is a key.";
     key_asking = "Asking the key store. It may want you to unlock it.";
     key_storing = "Storing the key. The key store may want you to unlock it.";
@@ -1162,7 +1163,7 @@ texts! {
     rights_administrator = "administrator";
     rights_root = "root";
     @warning end_tree_question(app)[n] = "End {app} and all *{n} process*?" | "End {app} and all *{n} processes*?";
-    end_all[n] = "End all {n} process" | "End all {n} processes";
+    @warning end_all[n] = "End all {n} process" | "End all {n} processes";
     @warning efficiency_mode_question(name) = "Turn on efficiency mode for {name}?";
     @warning idle_priority_question(name) = "Turn on idle priority for {name}?";
     @warning background_priority_question(name) = "Turn on background priority for {name}?";
@@ -1188,7 +1189,7 @@ texts! {
     frees_about = "Frees about";
     open_windows = "Open windows";
     system_processes = "System processes";
-    end_only(name, pid) = "End only {name} ({pid})";
+    @warning end_only(name, pid) = "End only {name} ({pid})";
     @warning end_task_question(name) = "End *{name}*?";
     @warning end_task_warning(name, pid) = "{name} (PID {pid}) is closed at once. Unsaved data in it is lost.";
     end_process(name) = "End {name}";
@@ -1270,6 +1271,7 @@ texts! {
     base_and_boost(base, boost) = "base {base} \u{b7} boost {boost}";
     cores_title = "Cores";
     clock_speed = "Clock speed";
+    cpu_speed = "Speed";
     sockets_title = "Sockets";
     cpu_total = "Total";
     kernel_time = "Kernel time";
@@ -1978,7 +1980,7 @@ texts! {
     @warning svc_systemd_warning = "systemd also stops the units that require this one.";
     @warning svc_launchd_stop_warning = "launchd sends it SIGTERM. launchd may start it again when something asks for it.";
     @warning svc_launchd_restart_warning = "launchd kills the running process and starts it again.";
-    svc_stop_button = "Stop service";
+    @warning svc_stop_button = "Stop service";
     svc_restart_button = "Restart service";
     svc_dependents_reading = "Looking for the services that depend on it\u{2026}";
     svc_dependents_unknown(error) = "The system did not say which services depend on it: {error}";
@@ -2095,6 +2097,7 @@ texts! {
     volume_click(free) = "{free} free \u{b7} click to scan";
     volume_fixed = "Fixed";
     volume_removable = "Removable";
+    volume_removable_short = "Removable";
     volume_network = "Network";
     volume_optical = "Optical";
     volume_ram = "RAM disk";
@@ -2118,8 +2121,8 @@ texts! {
     show_in_file_manager = "Show in file manager";
     delete_off(system) = "Deleting is not available on {system} yet";
     delete_off_long(system) = "Deleting is not available on {system} yet: the safety checks that protect system and personal folders are still being built.";
-    goes_to_bin(bin) = "Items go to the {bin} and can be restored.";
-    goes_to_bin_later(bin) = "Items go to the {bin} and can be restored. Space is freed when the bin is emptied.";
+    @warning goes_to_bin(bin) = "Items go to the {bin} and can be restored.";
+    @warning goes_to_bin_later(bin) = "Items go to the {bin} and can be restored. Space is freed when the bin is emptied.";
     @warning goes_to_bin_large_warning(bin, system) = "Items go to the {bin}, but large items may be deleted permanently by {system}.";
     @warning goes_without_bin_warning(bin) = "Items with no {bin} on their volume are skipped and left where they are; nothing is deleted permanently.";
     @warning goes_for_good_warning = "Items are deleted permanently. This cannot be undone.";
@@ -2150,7 +2153,7 @@ texts! {
     @warning only_for_good_warning(bin) = "Items without a {bin} can only be deleted for good.";
     @warning delete_all_instead_warning = "Delete all permanently instead\u{2026}";
     items_skipped = "Some items were *skipped*";
-    items_moved(size, bin)[n] = "{n} item ({size}) moved to the {bin}; space is freed when the bin is emptied" | "{n} items ({size}) moved to the {bin}; space is freed when the bin is emptied";
+    @warning items_moved(size, bin)[n] = "{n} item ({size}) moved to the {bin}; space is freed when the bin is emptied" | "{n} items ({size}) moved to the {bin}; space is freed when the bin is emptied";
 
     // ---- Disk Space: Clean up ---------------------------------------------------------------------------------------------
 
@@ -2158,7 +2161,7 @@ texts! {
     @warning dest_emptied_windows_warning = "emptied by Windows, permanent";
     @warning dest_emptied_warning = "emptied, permanent";
     @warning dest_bin_large_warning(bin, system) = "moved to the {bin}; large items may be deleted permanently by {system}";
-    dest_bin(bin) = "moved to the {bin}";
+    @warning dest_bin(bin) = "moved to the {bin}";
     @warning dest_deleted_warning = "deleted permanently";
     @warning dest_disk_cleanup_warning = "removed by Windows Disk Cleanup (not recoverable)";
     clean_measuring = "Measuring\u{2026}";
@@ -2250,8 +2253,8 @@ texts! {
     del_flatpak = "Flatpak application data";
     del_snap = "Snap application data";
     del_messages = "Messages history";
-    del_icloud = "iCloud Drive: deleting removes it from all your devices";
-    del_cloud = "cloud-synced files: deleting removes them everywhere";
+    @warning del_icloud = "iCloud Drive: deleting removes it from all your devices";
+    @warning del_cloud = "cloud-synced files: deleting removes them everywhere";
     del_browser = "browser profile (passwords, history)";
     del_mail_profile = "mail profile";
     del_changed_folder = "it is now a folder (changed since the scan); scan again";
@@ -2262,8 +2265,56 @@ texts! {
     del_denied = "access denied";
     del_bin_failed = "could not be moved to the Recycle Bin";
     del_bin_off = "the Recycle Bin is turned off for this drive";
-    del_bin_off_advice = "the Recycle Bin is turned off for this drive; use permanent delete";
-    del_bin_large_advice = "too large for the Recycle Bin; use permanent delete";
+    @warning del_bin_off_advice = "the Recycle Bin is turned off for this drive; use permanent delete";
+    @warning del_bin_large_advice = "too large for the Recycle Bin; use permanent delete";
+    del_refused_root = "refusing to delete a drive root";
+    del_refused_unix_root = "refusing to delete the root, a relative path or a path with '..'";
+    del_update_cache = "Windows Update download cache; Windows re-downloads what it needs";
+    del_in_use_other = "in use by another process";
+    del_bad_end = "the name ends with a dot or space";
+    @warning del_bad_end_advice = "the name ends with a dot or space; use permanent delete";
+    del_no_bin_drive = "this drive has no Recycle Bin (network or removable drive, or the bin is turned off)";
+    del_path_changed = "the path changed while it was checked; nothing was moved";
+    del_bin_policy = "a policy sets the size of the Recycle Bin";
+    del_bin_own = "this folder has Recycle Bin settings of its own";
+    del_no_name = "the path has no file name";
+    del_relative = "the path is relative";
+    del_no_parent = "the path has no parent";
+    del_name_not_utf = "the name is not valid UTF-8";
+    del_refused_relative = "refusing a relative path or a path with '..'";
+    del_many_links = "too many links in the path";
+    del_timed_out = "timed out";
+    del_not_run = "not run";
+    del_needs_admin = "needs administrator";
+    del_no_system_bin(bin) = "there is no {bin} on this system";
+    del_bin_unreached(bin) = "could not reach the {bin}";
+    del_bin_finder(bin) = "TMOP does not empty the {bin}; use the Finder";
+    del_no_home_bin(bin) = "no home folder of this account, so no {bin}";
+    del_mount_bin(bin) = "it is a mount point, which cannot go to the {bin}";
+    del_is_bin(bin) = "that is the {bin} itself or holds it";
+    del_other_system(bin) = "it is on another file system than its {bin}; nothing was moved";
+    del_no_free_name(bin) = "no free name in the {bin}";
+    del_bin_not_emptied(bin, system) = "emptying the {bin} is not available on {system} yet";
+    del_not_on_system(system) = "deleting is not available on {system} yet";
+    del_bin_unwritten(bin, error) = "could not write to the {bin}: {error}";
+    del_foreign_bin(path, bin) = "{path} is not a folder of yours, so this volume has no {bin} you can use";
+    del_volume_unwritable(path, bin) = "{path} is read-only or not writable, so this volume has no {bin}";
+    del_volume_network(path, bin) = "{path} is a network volume, which has no {bin}";
+    del_volume_read_only(path, bin) = "{path} is read-only, so it has no {bin}";
+    del_not_folder_kept(path) = "{path} is not a folder; nothing was removed";
+    del_not_folder(path) = "{path} is not a folder";
+    del_not_created(path, error) = "could not create {path}: {error}";
+    del_link_owner(path) = "the path goes through a link owned by another user ({path}); nothing was changed";
+    del_link_changed(path) = "the link {path} changed while it was read; nothing was changed";
+    del_partly(count, why) = "partly deleted ({count} items removed): {why}";
+    del_one_left(why) = "1 item could not be removed: {why}";
+    del_some_left(count, why) = "{count} items could not be removed, e.g. {why}";
+    del_nothing_deleted(why) = "{why}; nothing was deleted";
+    del_is_mount(path) = "it is a mount point ({path})";
+    del_other_mount(path) = "{path} is another file system or mount";
+    del_in_other_home(path, home) = "{path} is in another user's home folder ({home})";
+    del_deep_open(count) = "folders are nested more than {count} levels deep, more than the limit on open files allows";
+    del_deep(count) = "folders are nested more than {count} levels deep";
     del_bin_settings = "this drive's Recycle Bin settings could not be read";
     del_bin_limit = "the size limit of this drive's Recycle Bin is not known";
     del_bin_volume = "it is on a volume without a drive letter of its own, whose Recycle Bin limit is not known";
@@ -2304,6 +2355,7 @@ texts! {
     del_no_bin(bin, why) = "can't go to the {bin}: {why}";
     @warning del_bin_unsure_warning(why) = "{why}, so it could be deleted for good; nothing was removed";
     del_no_room(bin) = "would not fit into the {bin}; nothing was removed";
+    skipped_handler(name) = "Windows Disk Cleanup: {name}";
     del_holds_install_folder(app) = "contains the install folder of {app}";
     del_install_folder(app) = "install folder of {app}";
     del_service_image(name) = "image of service/driver {name}";
@@ -2381,7 +2433,7 @@ texts! {
 
     // ---- Disk Space: Candidates -------------------------------------------------------------------------------------------
 
-    cand_safe = "Safe to remove";
+    @warning cand_safe = "Safe to remove";
     cand_check = "Check first";
     cand_decide = "Your decision";
     cand_leftovers = "Possible leftovers";

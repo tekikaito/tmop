@@ -41,7 +41,7 @@ impl App {
         let mut refresh = false;
         toolbar(ui, tools, |ui| {
             refresh = widgets::button(ui, tr!(lang, refresh), &pal, Some(Icon::Refresh)).clicked();
-            widgets::search_box(ui, &mut self.pro.apps_table.filter, tr!(lang, apps_filter), 240.0, &pal);
+            widgets::search_box(ui, &mut self.pro.apps_table.filter, tr!(lang, apps_filter), 290.0, &pal);
         });
         if refresh || (self.pro.apps.get().is_none() && !self.pro.apps.is_loading()) {
             self.pro.apps.start(crate::pro::apps::read);
@@ -71,9 +71,9 @@ impl App {
             return;
         }
         let st_table = &self.pro.apps_table;
-        let mut order: Vec<usize> = (0..apps.len()).filter(|i| table::matches(&st_table.filter, &[&apps[*i].name, &apps[*i].publisher, &apps[*i].version, if windows { "" } else { scope_text(lang, apps[*i].scope) }])).collect();
+        let mut order: Vec<usize> = (0..apps.len()).filter(|i| table::matches(&st_table.filter, &[&apps[*i].name, &apps[*i].publisher, &apps[*i].version, if windows { "" } else { scope_text(lang, apps[*i].scope) }, if windows { "" } else { apps[*i].scope }])).collect();
         st_table.sort(apps, &mut order, |a, b, col| app_order(a, b, col, st_table.desc));
-        let cols = [Col::text("Name", 320.0).titled(label::col_name), Col::text("Publisher", 220.0).titled(label::apps_publisher), Col::text("Version", 130.0).titled(label::apps_version), Col::text("Installed", 100.0).titled(label::apps_installed), Col::num("Size", 90.0).titled(label::size), if windows { Col::text("Scope", 130.0).titled(label::apps_scope) } else { Col::text("Source", 130.0).titled(label::apps_source) }, Col::text("Location", 300.0).titled(label::apps_location)];
+        let cols = [Col::text("Name", 320.0).titled(label::col_name), Col::text("Publisher", 220.0).titled(label::apps_publisher), Col::text("Version", 130.0).titled(label::apps_version), Col::text("Installed", 124.0).rigid().titled(label::apps_installed), Col::num("Size", 90.0).titled(label::size), if windows { Col::text("Scope", 130.0).titled(label::apps_scope) } else { Col::text("Source", 130.0).titled(label::apps_source) }, Col::text("Location", 300.0).titled(label::apps_location)];
         let key = |i: usize| format!("{}|{}", apps[i].key, apps[i].scope);
         let cell = |i: usize, col: usize| -> Cell {
             let a = &apps[i];

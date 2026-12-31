@@ -14,7 +14,7 @@ pub fn notice_text(lang: Lang, n: &Notice) -> (String, String) {
     let degrees = |c: f32| if n.fahrenheit { format!("{:.0}\u{b0}F", c * 9.0 / 5.0 + 32.0) } else { format!("{c:.0}\u{b0}C") };
     let limit = if n.metric == Metric::Temperature { degrees(n.limit) } else { format!("{:.0}%", n.limit) };
     let seconds = n.hold.as_secs();
-    let time = if seconds >= 60 && seconds.is_multiple_of(60) { format!("{} min", seconds / 60) } else { format!("{seconds} s") };
+    let time = if seconds >= 60 && seconds.is_multiple_of(60) { tr!(lang, alert_minutes, n_minutes = (seconds / 60).to_string()) } else { format!("{seconds} s") };
     let mut text = tr!(lang, alert_above, limit = limit, time = time);
     // Each is a sentence of its own.
     if let Some(h) = &n.hottest {
@@ -40,7 +40,7 @@ mod tests {
     fn the_text_names_the_limit_the_time_and_the_busiest() {
         let cpu = Notice { busiest: Some(("chrome.exe".into(), "45%".into())), ..notice(Metric::Cpu, 60) };
         assert_eq!(notice_text(Lang::En, &cpu), ("CPU usage high".into(), "Above 90% for 1 min. Busiest: chrome.exe (45%)".into()));
-        assert_eq!(notice_text(Lang::De, &cpu), ("Hohe CPU-Auslastung".into(), "Seit 1 min \u{fc}ber 90%. Am aktivsten: chrome.exe (45%)".into()));
+        assert_eq!(notice_text(Lang::De, &cpu), ("Hohe CPU-Auslastung".into(), "Seit 1 Min. \u{fc}ber 90%. Am aktivsten: chrome.exe (45%)".into()));
         assert_eq!(notice_text(Lang::En, &notice(Metric::Memory, 90)), ("Memory usage high".into(), "Above 90% for 90 s.".into()));
         assert_eq!(notice_text(Lang::En, &notice(Metric::Memory, 120)).1, "Above 90% for 2 min.");
     }

@@ -1021,7 +1021,10 @@ fn user_rows(rows: &[ProcessRow], full: bool) -> Vec<UserRow> {
         e.io = e.io.sum(Total::of_reading(r.disk()));
         e.apps += r.has_window as usize;
     }
-    by.into_values().collect()
+    // Rows that are equal in the column that sorts keep their places from one frame to the next.
+    let mut list: Vec<UserRow> = by.into_values().collect();
+    list.sort_by(|a, b| (&a.user, a.session).cmp(&(&b.user, b.session)));
+    list
 }
 
 /// One application of a session in the session card.

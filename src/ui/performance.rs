@@ -971,7 +971,7 @@ impl App {
         let facts: Vec<(String, String)> = [
             // The current clock only: without a live one a dash, and the base clock under its own
             // name below (#243, rule 38).
-            self.caps.clocks.then(|| (tr!(lang, clock_speed).to_string(), s.cpu.clock().text(ghz))),
+            self.caps.clocks.then(|| (tr!(lang, cpu_speed).to_string(), s.cpu.clock().text(ghz))),
             self.caps.thermal.then(|| (tr!(lang, cpu_temp).to_string(), s.thermal.cpu.as_ref().map(|c| c.1).or_else(|| s.thermal.board_max_c()).map(|t| self.temp(t)).unwrap_or_else(|| NONE_TEXT.into()))),
             // No counts in the placeholder before the first sample: "\u{2014}", never 0 (#243, rule 51).
             Some((tr!(lang, nav_processes).to_string(), Reading::measured(s.process_count).text(|n| n.to_string()))),

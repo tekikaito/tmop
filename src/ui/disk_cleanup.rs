@@ -872,6 +872,14 @@ fn purge_vols(vols: &[Handler], drive: &str, report: &mut Report) {
         log_entry(&format!("cleanmgr:{}", v.id), v.size, &Err("started".into()));
     }
     let (done, failure) = volcache::purge(drive, &ids);
+    add_purged(vols, &done, failure, report, &log_entry);
+}
+
+/// Writes a line of the log: label, size, result.
+type LogEntry<'a> = dyn Fn(&str, u64, &Result<(), String>) + 'a;
+
+/// What the helper answered for each of `vols`: a line for the log, and the outcome in `report`.
+fn add_purged(vols: &[Handler], done: &[Handler], failure: Option<String>, report: &mut Report, log: &LogEntry<'_>) {
     for v in vols {
         let d = done.iter().find(|d| d.id.eq_ignore_ascii_case(&v.id));
         // What the helper measured at purge time (0 = nothing was left); the queried size only when it did not answer.
@@ -883,10 +891,10 @@ fn purge_vols(vols: &[Handler], drive: &str, report: &mut Report) {
             Some(d) => d.error.clone().map_or(Ok(()), Err),
             None => Err(failure.clone().unwrap_or_else(|| "not run".into())),
         };
-        log_entry(&format!("cleanmgr:{}", v.id), before, &res);
+        log(&format!("cleanmgr:{}", v.id), before, &res);
         match res {
             Ok(()) => report.freed += before,
-            Err(e) => report.skipped.push((Target { path: PathBuf::from(format!("Windows Disk Cleanup: {}", v.name)), size: before, is_dir: false, node: None, file: None }, e)),
+            Err(e) => report.skipped.push((Target { path: PathBuf::from(format!("{}{}", disk_words::HANDLER, v.name)), size: before, is_dir: false, node: None, file: None }, e)),
         }
     }
 }
@@ -899,6 +907,20 @@ pub(super) fn in_use_skipped_text(lang: Lang, skipped: u64, cap: impl std::fmt::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rule 226: `deletions.log` names an entry of Windows Disk Cleanup by its id and gives the English reason, whatever the page calls it.
+    #[test]
+    fn the_log_names_a_handler_by_its_id() {
+        let handler = |id: &str, error: Option<&str>| Handler { id: id.into(), name: "Thumbnails".into(), size: 7, error: error.map(String::from), ..Default::default() };
+        let vols = [handler("Thumbnail Cache", None), handler("Setup Log Files", None), handler("Gone", None)];
+        let done = [handler("thumbnail cache", None), handler("Setup Log Files", Some("timed out"))];
+        let lines = std::cell::RefCell::new(Vec::new());
+        let mut report = Report::default();
+        add_purged(&vols, &done, None, &mut report, &|label, size, res| lines.borrow_mut().push(diskdelete::log_line("then", Mode::Permanent, size, res, std::path::Path::new(label))));
+        assert_eq!(lines.into_inner(), ["then\tpermanent\t7\tok\tcleanmgr:Thumbnail Cache", "then\tpermanent\t7\tfailed: timed out\tcleanmgr:Setup Log Files", "then\tpermanent\t7\tfailed: not run\tcleanmgr:Gone"]);
+        assert_eq!(report.freed, 7);
+        assert_eq!(disk_words::skipped_name(Lang::De, &report.skipped[0].0.path), "Datentr\u{e4}gerbereinigung: Miniaturansichten");
+    }
     use crate::platform::elevation_word;
     use crate::pro::cleanup::CleanItem;
 

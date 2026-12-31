@@ -194,6 +194,16 @@ pub fn win_key_down() -> bool {
 mod tests {
     use super::*;
 
+    /// The entries of a menu that is there get the new words. No icon is made: the menu is never shown.
+    #[test]
+    fn a_menu_that_is_there_follows_the_language() {
+        let entry = |id, text| MenuItem::with_id(id, text, true, None);
+        let old = MenuWords::default();
+        let mut t = Tray { icon: None, words: old, entries: Some([entry(OPEN_ID, old.open), entry(EXIT_ID, old.exit)]), hotkeys: None, registered: None, events: channel().1 };
+        t.set_words(MenuWords { open: "made up", exit: "words" });
+        assert_eq!(t.entries.as_ref().unwrap().each_ref().map(|e| e.text()), ["made up", "words"]);
+    }
+
     /// Windows gives a combination to one window only: the second registration is refused with
     /// the "taken" message, and works once the first lets go. An odd combination nobody uses,
     /// held for a moment. It registers a real global shortcut, so like the other tests that

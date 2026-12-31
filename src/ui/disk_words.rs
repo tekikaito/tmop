@@ -50,10 +50,11 @@ pub(super) fn ago(lang: Lang, now: std::time::SystemTime, then: std::time::Syste
     }
 }
 
-/// What a drive is, on the card of one without a name.
-pub(super) fn volume_kind(lang: Lang, english: &'static str) -> &'static str {
+/// What a drive is, on the card of one without a name. `short` where the whole word has no room.
+pub(super) fn volume_kind(lang: Lang, english: &'static str, short: bool) -> &'static str {
     match english {
         "Fixed" => tr!(lang, volume_fixed),
+        "Removable" if short => tr!(lang, volume_removable_short),
         "Removable" => tr!(lang, volume_removable),
         "Network" => tr!(lang, volume_network),
         "Optical" => tr!(lang, volume_optical),
@@ -161,8 +162,115 @@ pub(super) fn reason(lang: Lang, english: &str) -> String {
         return tr!(lang, del_bind_mount, path = path);
     }
     // What the last look at a candidate says, or an answer of the system.
-    super::candidate_words::last_look(lang, english).unwrap_or_else(|| english.into())
+    super::candidate_words::last_look(lang, english).or_else(|| failure(lang, english)).unwrap_or_else(|| english.into())
 }
+
+/// Why deleting an item, or emptying the bin, did not work: what TMOP itself says. An answer of the system in it stays.
+fn failure(lang: Lang, english: &str) -> Option<String> {
+    let word = crate::platform::trash_word();
+    let between = |before: &str, after: &str| english.strip_prefix(before).and_then(|t| t.strip_suffix(after));
+    if english == format!("there is no {word} on this system") {
+        return Some(tr!(lang, del_no_system_bin, bin = bin(lang)));
+    }
+    if english == format!("could not reach the {word}") {
+        return Some(tr!(lang, del_bin_unreached, bin = bin(lang)));
+    }
+    if english == format!("TMOP does not empty the {word}; use the Finder") {
+        return Some(tr!(lang, del_bin_finder, bin = bin(lang)));
+    }
+    if english == format!("no home folder of this account, so no {word}") {
+        return Some(tr!(lang, del_no_home_bin, bin = bin(lang)));
+    }
+    if english == format!("it is a mount point, which cannot go to the {word}") {
+        return Some(tr!(lang, del_mount_bin, bin = bin(lang)));
+    }
+    if english == format!("that is the {word} itself or holds it") {
+        return Some(tr!(lang, del_is_bin, bin = bin(lang)));
+    }
+    if english == format!("it is on another file system than its {word}; nothing was moved") {
+        return Some(tr!(lang, del_other_system, bin = bin(lang)));
+    }
+    if english == format!("no free name in the {word}") {
+        return Some(tr!(lang, del_no_free_name, bin = bin(lang)));
+    }
+    if let Some(system) = between(&format!("emptying the {word} is not available on "), " yet") {
+        return Some(tr!(lang, del_bin_not_emptied, bin = bin(lang), system = system));
+    }
+    if let Some(system) = between("deleting is not available on ", " yet") {
+        return Some(tr!(lang, del_not_on_system, system = system));
+    }
+    if let Some(error) = between(&format!("could not write to the {word}: "), "") {
+        return Some(tr!(lang, del_bin_unwritten, bin = bin(lang), error = reason(lang, error)));
+    }
+    if let Some(path) = between("", &format!(" is not a folder of yours, so this volume has no {word} you can use")) {
+        return Some(tr!(lang, del_foreign_bin, path = path, bin = bin(lang)));
+    }
+    if let Some(path) = between("", &format!(" is read-only or not writable, so this volume has no {word}")) {
+        return Some(tr!(lang, del_volume_unwritable, path = path, bin = bin(lang)));
+    }
+    if let Some(path) = between("", &format!(" is a network volume, which has no {word}")) {
+        return Some(tr!(lang, del_volume_network, path = path, bin = bin(lang)));
+    }
+    if let Some(path) = between("", &format!(" is read-only, so it has no {word}")) {
+        return Some(tr!(lang, del_volume_read_only, path = path, bin = bin(lang)));
+    }
+    if let Some(path) = between("", " is not a folder; nothing was removed") {
+        return Some(tr!(lang, del_not_folder_kept, path = path));
+    }
+    if let Some(path) = between("", " is not a folder") {
+        return Some(tr!(lang, del_not_folder, path = path));
+    }
+    if let Some((path, error)) = between("could not create ", "").and_then(|t| t.split_once(": ")) {
+        return Some(tr!(lang, del_not_created, path = path, error = reason(lang, error)));
+    }
+    if let Some(path) = between("the path goes through a link owned by another user (", "); nothing was changed") {
+        return Some(tr!(lang, del_link_owner, path = path));
+    }
+    if let Some(path) = between("the link ", " changed while it was read; nothing was changed") {
+        return Some(tr!(lang, del_link_changed, path = path));
+    }
+    if let Some((count, why)) = between("partly deleted (", "").and_then(|t| t.split_once(" items removed): ")) {
+        return Some(tr!(lang, del_partly, count = count, why = reason(lang, why)));
+    }
+    if let Some(why) = between("1 item could not be removed: ", "") {
+        return Some(tr!(lang, del_one_left, why = reason(lang, why)));
+    }
+    if let Some((count, why)) = between("", "").and_then(|t| t.split_once(" items could not be removed, e.g. ")) {
+        return Some(tr!(lang, del_some_left, count = count, why = reason(lang, why)));
+    }
+    if let Some(why) = between("", "; nothing was deleted") {
+        return Some(tr!(lang, del_nothing_deleted, why = reason(lang, why)));
+    }
+    if let Some(path) = between("it is a mount point (", ")") {
+        return Some(tr!(lang, del_is_mount, path = path));
+    }
+    if let Some(path) = between("", " is another file system or mount") {
+        return Some(tr!(lang, del_other_mount, path = path));
+    }
+    if let Some((path, home)) = between("", ")").and_then(|t| t.split_once(" is in another user's home folder (")) {
+        return Some(tr!(lang, del_in_other_home, path = path, home = home));
+    }
+    if let Some(count) = between("folders are nested more than ", " levels deep, more than the limit on open files allows") {
+        return Some(tr!(lang, del_deep_open, count = count));
+    }
+    if let Some(count) = between("folders are nested more than ", " levels deep") {
+        return Some(tr!(lang, del_deep, count = count));
+    }
+    None
+}
+
+/// The name of an entry in the list of what was skipped: a path, the bin, or an entry of Windows Disk Cleanup.
+pub(super) fn skipped_name(lang: Lang, path: &std::path::Path) -> String {
+    let shown = path.display().to_string();
+    match shown.strip_prefix(HANDLER) {
+        Some(name) => tr!(lang, skipped_handler, name = handler(lang, name)),
+        None if shown == crate::platform::trash_word() => bin(lang).into(),
+        None => shown,
+    }
+}
+
+/// Before the name of an entry of Windows Disk Cleanup, where a path is expected.
+pub(super) const HANDLER: &str = "Windows Disk Cleanup: ";
 
 /// The name or the description of a handler of Windows Disk Cleanup ([`crate::pro::volcache::english`]). Windows names the others itself.
 pub(super) fn handler(lang: Lang, english: &str) -> &str {
@@ -333,6 +441,25 @@ fn fixed(lang: Lang, english: &str) -> Option<&'static str> {
         "could not be moved to the Recycle Bin" => tr!(lang, del_bin_failed),
         "the Recycle Bin is turned off for this drive" => tr!(lang, del_bin_off),
         "the Recycle Bin is turned off for this drive; use permanent delete" => tr!(lang, del_bin_off_advice),
+        "Windows Update download cache; Windows re-downloads what it needs" => tr!(lang, del_update_cache),
+        "in use by another process" => tr!(lang, del_in_use_other),
+        "the name ends with a dot or space" => tr!(lang, del_bad_end),
+        "the name ends with a dot or space; use permanent delete" => tr!(lang, del_bad_end_advice),
+        "this drive has no Recycle Bin (network or removable drive, or the bin is turned off)" => tr!(lang, del_no_bin_drive),
+        "the path changed while it was checked; nothing was moved" => tr!(lang, del_path_changed),
+        "a policy sets the size of the Recycle Bin" => tr!(lang, del_bin_policy),
+        "this folder has Recycle Bin settings of its own" => tr!(lang, del_bin_own),
+        "the path has no file name" => tr!(lang, del_no_name),
+        "the path is relative" => tr!(lang, del_relative),
+        "the path has no parent" => tr!(lang, del_no_parent),
+        "the name is not valid UTF-8" => tr!(lang, del_name_not_utf),
+        "refusing a relative path or a path with '..'" => tr!(lang, del_refused_relative),
+        "too many links in the path" => tr!(lang, del_many_links),
+        "timed out" => tr!(lang, del_timed_out),
+        "not run" => tr!(lang, del_not_run),
+        "needs administrator" => tr!(lang, del_needs_admin),
+        "refusing to delete a drive root" => tr!(lang, del_refused_root),
+        "refusing to delete the root, a relative path or a path with '..'" => tr!(lang, del_refused_unix_root),
         "too large for the Recycle Bin; use permanent delete" => tr!(lang, del_bin_large_advice),
         "this drive's Recycle Bin settings could not be read" => tr!(lang, del_bin_settings),
         "the size limit of this drive's Recycle Bin is not known" => tr!(lang, del_bin_limit),
@@ -387,6 +514,65 @@ mod tests {
             listed += 1;
         }
         assert!(listed > 30, "only {listed} entries were found");
+    }
+
+    /// Every sentence in the code that decides and deletes is a reason with a text, or written down here as something else, so a new
+    /// one is found however it is made.
+    #[test]
+    fn no_sentence_of_the_rules_is_without_a_text() {
+        const NO_REASON: &[&str] = &[
+            // Where Windows and programs keep things.
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList", "Saved Games", "saved games", "my games", "package cache", "guest profile", "profile ", "user data", "program files", "program files (x86)", "system volume information", "Google Drive",
+            "Library/Application Support", "Library/Group Containers", "Library/Mobile Documents", "Library/Saved Application State", "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox",
+            // Parts of a reason that is put together; the whole ones are in the tests around this one.
+            "the Windows folder", "the Users folder", "Program Files", "a user profile", "a user AppData folder", "contains {what}", "contains your {why}", "{name} (PID {pid})", ", ", "file or link", "resolves to", "link to", "bind mount of", "{r} ({how} {p})", "{how} {p}", "{r} (resolves to {})",
+            "it is now a {} (changed since the scan); scan again", "it is a", "contains a", "; use permanent delete", "{}: {why}", "{what} ({e})",
+            // Which lists of the system could not be read, which stands in a text of the page.
+            "the configuration of {unread} service{s} or driver{s}", "startup entries ({e})", "startup entries",
+            // The log, the start of another TMOP and the record of an item in the Trash.
+            "failed: {e}", r"{} --page=disk-space --disk-root=\", "only available on Windows", "[Trash Info]", r"[Trash Info]\nPath={}\nDeletionDate={y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}\n",
+        ];
+        let word = crate::platform::trash_word();
+        let sources = [
+            include_str!("../pro/diskdelete.rs"),
+            include_str!("../pro/diskdelete/unix.rs"),
+            include_str!("../pro/diskdelete/anchored.rs"),
+            include_str!("../pro/trash.rs"),
+        ];
+        let (mut seen, mut other, mut without) = (0, std::collections::BTreeSet::new(), Vec::new());
+        for source in sources {
+            let code = source.split("mod tests").next().unwrap();
+            for line in code.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                for text in line.split('"').skip(1).step_by(2).filter(|t| t.contains(' ')) {
+                    if NO_REASON.contains(&text) {
+                        other.insert(text);
+                        continue;
+                    }
+                    // The places filled in: names, or the word for the bin at one of them.
+                    let pieces: Vec<&str> = text.split('{').enumerate().map(|(i, p)| if i == 0 { p } else { p.split_once('}').map_or(p, |(_, rest)| rest) }).collect();
+                    let filled = |at: Option<usize>| pieces.iter().enumerate().fold(String::new(), |all, (i, p)| if i == 0 { p.to_string() } else { format!("{all}{}{p}", if at == Some(i) { word } else { "x" }) });
+                    let said = |why: String| marked(&reason(Lang::Marked, &why)) && reason(Lang::En, &why) == why;
+                    if (0..pieces.len()).any(|at| said(filled((at > 0).then_some(at)))) {
+                        seen += 1;
+                    } else {
+                        without.push(text);
+                    }
+                }
+            }
+        }
+        assert!(without.is_empty(), "no text for {without:#?}");
+        assert!(seen > 120, "only {seen} reasons were found");
+        assert_eq!(other.len(), NO_REASON.len(), "one is not in the sources any more");
+    }
+
+    /// The entries that are no paths have their name in the language.
+    #[test]
+    fn what_was_skipped_has_a_name() {
+        let name = |lang, path: &str| skipped_name(lang, std::path::Path::new(path));
+        let known = format!("{HANDLER}Thumbnails");
+        assert_eq!([name(Lang::En, &known), name(Lang::De, &known)], ["Windows Disk Cleanup: Thumbnails", "Datentr\u{e4}gerbereinigung: Miniaturansichten"]);
+        assert_eq!([name(Lang::En, crate::platform::trash_word()), name(Lang::De, crate::platform::trash_word())], [crate::platform::trash_word(), "Papierkorb"]);
+        assert_eq!(name(Lang::De, "a.made"), "a.made");
     }
 
     /// The reasons that name a program, a folder or another reason.
@@ -452,8 +638,8 @@ mod tests {
         assert_eq!([Os::Windows, Os::MacOs, Os::Linux].map(|os| show_in(Lang::En, os)), ["Show in Explorer", "Show in Finder", "Show in file manager"]);
         assert_eq!(bin(Lang::En), crate::platform::trash_word());
         for kind in ["Fixed", "Removable", "Network", "Optical", "RAM disk"] {
-            assert_eq!(volume_kind(Lang::En, kind), kind);
-            assert!(marked(volume_kind(Lang::Marked, kind)));
+            assert_eq!([false, true].map(|short| volume_kind(Lang::En, kind, short)), [kind; 2]);
+            assert!(marked(volume_kind(Lang::Marked, kind, false)));
         }
     }
 }

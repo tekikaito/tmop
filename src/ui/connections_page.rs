@@ -133,7 +133,7 @@ impl App {
                     4 => c.is_established() && c.scope() == Scope::Internet,
                     _ => true,
                 };
-                keep && table::matches(&st_table.filter, &[&name_of(c.pid), &c.local_text(), &c.remote_text(), state_text(lang, c), &c.pid.to_string()])
+                keep && table::matches(&st_table.filter, &[&name_of(c.pid), &c.local_text(), &c.remote_text(), state_text(lang, c), c.state_name(), &c.pid.to_string()])
             })
             .collect();
         st_table.sort(&conns, &mut order, |a, b, col| match col {
@@ -142,8 +142,9 @@ impl App {
             2 => a.proto.cmp(&b.proto),
             3 => a.local.cmp(&b.local).then(a.local_port.cmp(&b.local_port)),
             4 => a.remote.cmp(&b.remote).then(a.remote_port.cmp(&b.remote_port)),
-            5 => state_text(lang, a).cmp(state_text(lang, b)),
-            _ => scope_name(lang, a.scope()).cmp(scope_name(lang, b.scope())),
+            // By the English words, so the order is the same in every language.
+            5 => a.state_name().cmp(b.state_name()),
+            _ => a.scope().name().cmp(b.scope().name()),
         });
         if conns.is_empty() {
             empty_state(&p, table_rect, &pal, &self.pro.conns.error().map_or(tr!(lang, reading_connections).to_string(), |e| tr!(lang, read_failed, error = e)));

@@ -1124,7 +1124,7 @@ mod tests {
         let good = de(&snap(40.0, 20.0, 5.0), mail(false), LONG);
         assert_eq!((good.0.as_str(), good.1.as_str(), good.2.as_str()), ("Alles in Ordnung.", "in Ordnung", "Mail ist gerade die aktivste App (18% CPU). Keine Ressource ist stark ausgelastet."));
         let lasting = Lasting { at_level: [SECS(120), SECS(30), SECS(5), SECS(0)], ..LONG };
-        assert_eq!(de(&snap(40.0, 99.0, 5.0), mail(true), lasting).2, "Der Prozessor ist zu 99% ausgelastet. Mail ist gerade die aktivste App (mindestens 18% CPU). Das dauert seit 2 min an.");
+        assert_eq!(de(&snap(40.0, 99.0, 5.0), mail(true), lasting).2, "Der Prozessor ist zu 99% ausgelastet. Mail ist gerade die aktivste App (mindestens 18% CPU). Das dauert seit 2 Min. an.");
         let full = de(&snap(95.0, 20.0, 5.0), None, lasting);
         assert_eq!((full.0.as_str(), full.1.as_str()), ("Der Arbeitsspeicher ist fast voll.", "fast voll"));
         assert!(full.2.starts_with("95% des Arbeitsspeichers sind belegt.") && full.2.ends_with("Das dauert seit 30 s an."), "{}", full.2);

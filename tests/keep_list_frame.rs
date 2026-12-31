@@ -164,7 +164,14 @@ fn the_app_follows_the_switch_for_the_list_of_candidates() {
     app.settings.read_only = false;
 
     stored(true);
+    // The page is German, the list is for programs and stays English (rule 226).
+    app.settings.appearance.language = "de".into();
     the_page_writes_what_it_worked_out(&ctx, &mut app, &home.join("films"));
+    let written = std::fs::read_to_string(&list).unwrap();
+    let c = tmop::i18n::Catalog::read(tmop::i18n::Lang::De.file().unwrap(), tmop::i18n::TABLE, tmop::i18n::Lang::De.forms());
+    let german: Vec<&str> = tmop::i18n::TABLE.iter().enumerate().filter(|(_, e)| e.args.is_empty()).filter_map(|(i, e)| c.forms_of(i).map(|t| (t[0].as_str(), e.english[0]))).filter(|(de, en)| de.contains(' ') && de != en).map(|(de, _)| de).collect();
+    assert!(german.len() > 500 && !german.iter().any(|t| written.contains(t)) && !written.contains("ge\u{e4}ndert"), "{written}");
+    assert!(written.contains("Not changed for"), "{written}");
 
     drop(app);
     let _ = std::fs::remove_dir_all(home);

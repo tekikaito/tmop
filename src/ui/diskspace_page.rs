@@ -115,7 +115,10 @@ impl App {
             for (i, v) in vols.iter().take(shown).enumerate() {
                 let r = Rect::from_min_size(pos2(area.left() + (i % cols) as f32 * (w + 12.0), y + (i / cols) as f32 * (VOLUME_H + 12.0)), vec2(w, VOLUME_H));
                 let resp = ui.interact(r, ui.scope_id().with(("vol", &v.root)), Sense::click());
-                volume_card(&p, r, &pal, lang, v, active == Some(i), resp.hovered());
+                let resp = match volume_card(&p, r, &pal, lang, v, active == Some(i), resp.hovered()) {
+                    Some(kind) => resp.on_hover_text(kind),
+                    None => resp,
+                };
                 if resp.clicked() && !progress.running {
                     self.pro.disk_root = v.root.clone();
                     start_scan = Some(v.root.clone());
@@ -709,7 +712,8 @@ fn breadcrumb(ui: &mut egui::Ui, rect: Rect, pal: &Palette, t: &Tree, cursor: u3
 
 /// A volume card: drive icon, "C: label · size", used / total, a usage bar and the free space.
 /// The scanned volume is washed in the accent colour, a nearly full one is red.
-fn volume_card(p: &egui::Painter, r: Rect, pal: &Palette, lang: Lang, v: &Volume, active: bool, hovered: bool) {
+/// Gives what the drive is when the card has only room for a shorter word.
+fn volume_card(p: &egui::Painter, r: Rect, pal: &Palette, lang: Lang, v: &Volume, active: bool, hovered: bool) -> Option<&'static str> {
     let st = theme::status(pal);
     let frac = v.used_fraction();
     let full = frac > 0.9;
@@ -729,9 +733,17 @@ fn volume_card(p: &egui::Painter, r: Rect, pal: &Palette, lang: Lang, v: &Volume
     // "C:" in Medium, then what it is and how big, with used / total at the right when there is room.
     let used = format!("{} / {}", format_bytes(v.used() as f64), format_bytes(v.total as f64));
     let root = clip.text(pos2(x0, r.top() + 22.0), Align2::LEFT_CENTER, v.root.trim_end_matches('\\'), theme::semibold(13.0), pal.text);
-    let desc = format!(" {} \u{b7} {}", if v.label.is_empty() { disk_words::volume_kind(lang, v.kind) } else { v.label.as_str() }, format_bytes(v.total as f64));
+    let about = |what: &str| format!(" {what} \u{b7} {}", format_bytes(v.total as f64));
     let used_w = widgets::text_width(p, &used, theme::mono(11.0));
     let room = x1 - root.right();
+    let mut desc = about(if v.label.is_empty() { disk_words::volume_kind(lang, v.kind, false) } else { v.label.as_str() });
+    let (whole, short) = (disk_words::volume_kind(lang, v.kind, false), disk_words::volume_kind(lang, v.kind, true));
+    // Beside the figures at the right when they fit beside its first 120 points, as below.
+    let beside = if room > 120.0 + used_w + 12.0 { room - used_w - 12.0 } else { room };
+    let shortened = v.label.is_empty() && short != whole && widgets::text_width(p, &desc, theme::ui(13.0)) > beside;
+    if shortened {
+        desc = about(short);
+    }
     let show_used = room > widgets::text_width(p, &desc, theme::ui(13.0)).min(120.0) + used_w + 12.0;
     widgets::text_fit(&clip, pos2(root.right(), r.top() + 22.0), Align2::LEFT_CENTER, &desc, theme::ui(13.0), pal.text_faint, if show_used { room - used_w - 12.0 } else { room });
     if show_used {
@@ -748,6 +760,7 @@ fn volume_card(p: &egui::Painter, r: Rect, pal: &Palette, lang: Lang, v: &Volume
         (tr!(lang, volume_click, free = free), pal.text_faint)
     };
     widgets::text_fit(&clip, pos2(x0, r.top() + 56.0), Align2::LEFT_CENTER, &sub, theme::ui(12.0), sub_color, x1 - x0);
+    shortened.then_some(whole)
 }
 
 /// Why folders were unreadable and what helps, off Windows (where the admin banner says it).

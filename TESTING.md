@@ -726,17 +726,21 @@ notification area, the menu of a table's header, all sections of the *Settings*,
 - **Rule 225, a translation is not outdated unseen.** Each translation carries a fingerprint of the English text it was made
   from. When the English text changes, a test names the text and the new fingerprint, until somebody has looked at the
   translation; the program goes on showing it. A warning, or a question before something is lost, carries the whole English text
-  instead, and when that has changed the program shows the English one. Such a text has a name that ends in `_question` or
-  `_warning` and the mark `@warning`; a test requires both, also of a text that by its words is one.
+  instead, and when that has changed the program shows the English one. Such a text has the mark `@warning` and
+  a name that ends in `_question` or `_warning`, or it is in a list in the test (`WARNINGS`), like the button that ends all processes; a
+  test requires this also of a text that by its words is one.
 - **Rule 226, what programs read stays English.** The command line, `--dump`, `--json`, the MCP server, the keys of files, CSV
   headers, log lines and what a model is told. Only `src/ui/` may use the texts, and there not `csv.rs`, which a test of the
-  source files checks. The language is a value that is passed on, not a global. A page names English by the reason for it:
+  source files checks. A table is copied and saved with the same CSV in every language, which a test does with each table that has one, and so are the
+  settings, a recording, `deletions.log` and the list of candidates. The language is a value that is passed on, not a global. A page names English by the reason for it:
   `i18n::PROGRAMS` for what programs read, `i18n::NOT_YET` for what is still to be translated.
-- **Rule 227, the language is a choice.** `appearance.language` is `en`, `de`, `zh-CN` or `system`. Without it TMOP is
+- **Rule 227, the language is a choice, also while TMOP runs.** `appearance.language` is `en`, `de`, `zh-CN` or `system`. Without it TMOP is
   English, so an update changes nothing. `system` takes the first language of the system that TMOP has. Chinese in traditional
   characters (`zh-TW`, `zh-Hant-HK`) is not `zh-CN`. On Linux `LANGUAGE` counts only together with a locale, as for other
   programs: `LANGUAGE=de` without `LANG` is English. An unknown value is English and stays in the file, and so does
-  `zh-CN`, which has no texts yet.
+  `zh-CN`, which has no texts yet. After a change everything that is drawn from data has the new language in the next frame: the
+  pages, open questions, the popout and the menu of the icon. A finished sentence keeps its language until it is replaced or
+  closed: the message in the status bar, the message of the palettes, and the first line of the list of what was not deleted.
 - **Rule 228, a translated page shows no English and keeps its layout.** At each window size tested, the German page is compared with
   the English one: a text in both is a figure, a name or a word both languages have. No text is drawn over another one or cut
   off, and no icon is drawn over a text.
@@ -755,6 +759,13 @@ notification area, the menu of a table's header, all sections of the *Settings*,
 - **Rule 232, everything a translated page says comes from the table.** In a language only the tests have, each text is put
   between «». The test points at every text and icon of the page and right-clicks it: what has no marks in the page, a tooltip or a
   menu is a figure or a name. The items of an open drop-down list are not looked at.
+- **Rule 233, no English text changes by accident.** `tests/english_texts.txt` has the English texts of each page as drawn on Windows,
+  with the tooltips and menus. When a page shows another text, or no longer shows one, the test names the page and both
+  texts. A change that is meant updates the file in the same commit: `TMOP_WRITE_ENGLISH=1 cargo test --test language_frame` writes it.
+  A line that starts with `? ` is a text that not every PC or run shows. The texts are a set for each page, so two labels of a page that
+  change places are not found, and neither is a text that only Linux or macOS shows, an open drop-down list, or the Docker page.
+- **Rule 234, states and types sort the same way in every language.** States, start types, types and scopes sort by their English word, names
+  by what is shown. The filter finds such a word as shown and in English.
 
 `tests/language_frame.rs` runs the real app without a window, with made-up readings and folders of its own.
 `tests/language_output.rs` runs the built program with German settings.

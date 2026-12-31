@@ -1,0 +1,3011 @@
+// The English texts TMOP shows on Windows, page by page, as tests/language_frame.rs draws them (TESTING.md, rule 233).
+// TMOP_WRITE_ENGLISH=1 cargo test --test language_frame writes this file. # is a figure; "? " is before what not every PC or run shows.
+
+== app history
+# CPU
+# GB
+# MB
+# applications
+# total
+App history
+BUSIEST
+CPU TIME
+CPU TIME ↓
+Collecting…
+Copy table as CSV
+Filter by name
+I/O
+IMAGE PATH
+LAUNCHES
+Move left
+Move right
+NAME
+OBSERVED
+PATH
+PEAK MEMORY
+RUNNING
+Reset
+SHARE OF CPU TIME
+Save table as CSV…
+app#.made
+app#.made #%
+others #%
+read + written by apps
+resource use since TMOP started · Ctrl+#
+since TMOP started
+— total
+
+== apps
+# GB
+# per-user, # #-bit
+APPS
+Application
+Copy table as CSV
+Desktop entry
+Distinct publishers
+Filter by name, publisher or version
+Flatpak (user)
+INSTALLED
+Installed Apps
+LARGEST
+LOCATION
+Machine (#-bit)
+Move left
+Move right
+NAME ↑
+No installed apps were found
+PATH
+PUBLISHER
+PUBLISHERS
+REPORTED SIZE
+Refresh
+SCOPE
+SIZE
+Save table as CSV…
+Snap
+Sum of EstimatedSize
+User
+VERSION
+app#.made
+dpkg
+from the Uninstall registry keys
+from the Uninstall registry keys · # entries
+made up
+maker.made
+
+== benchmarks
+# GB/s
+# IOPS
+# MB/s
+# MiB block copies (read + write traffic)
+# Mops/s
+# ns
+# results · Ctrl+#
+# °C
+Benchmarks
+Best # GB/s
+Best # IOPS
+Best # MB/s
+Best # MB/s\nLatest: buffered: this file system refuses direct I/O, so the OS cache may inflate the result
+Best # Mops/s
+Best # ns
+CPU
+CPU # THREAD
+CPU ALL
+CPU all threads
+CPU single thread
+CPU temp
+Cancel
+Cancelled
+Clear history
+Copy table as CSV
+DETAILS
+DISK
+DISK #K RANDOM
+DISK READ
+DISK WRITE
+Dependent random loads across # MiB
+Dependent random loads across # MiB · # ns so far
+Disk random #K read
+Disk sequential read
+Disk sequential write
+Disk sequential write: made up
+Disk test folder
+Elapsed
+FINISHED ↓
+Finished
+GB/s
+IOPS
+Integer and floating-point mix on one thread
+Last test
+MB/s
+MEM BANDWIDTH
+MEM LATENCY
+MEMORY
+Memory bandwidth
+Memory latency
+Mops/s
+Move left
+Move right
+Next: CPU all threads, Memory bandwidth, Memory latency, Disk sequential write, Disk sequential read, Disk random #K read
+Next: Disk sequential write, Disk sequential read, Disk random #K read
+No results yet
+QUEUE
+RESULT
+Remaining
+Run
+Run all
+Run all tests, or a single test from its card. Each test is time-bounded and can be cancelled.
+Running…
+Save table as CSV…
+Starting · # Mops/s so far
+TEST
+TEST PROGRESS
+The same mix on every logical processor
+Unbuffered # KiB reads at random offsets, queue depth #
+Unbuffered # KiB reads at random offsets, queue depth # · # IOPS so far
+Unbuffered # MiB reads of that file
+Unbuffered # MiB writes to a temporary file
+buffered
+detail.made
+done
+folder.made
+last run # · +#%
+made up
+ns
+queued
+running
+running # of # · Ctrl+#
+test # of #
+
+== connections
+# CONN
+# MB/s
+# to the internet
+All
+Close wait
+Closed
+Connections
+Copy table as CSV
+ESTABLISHED
+Established
+Filter by process, address, port or state
+Inspect process →
+Internet
+LAN
+LISTENING
+LOCAL ADDRESS
+Link-local
+Listening
+Local
+Loopback
+Move left
+Move right
+Open UDP endpoints
+PID
+PROCESS
+PROCESS ↑
+PROCESSES
+PROTOCOL
+REMOTE ADDRESS
+Reading connection tables…
+Refresh
+SCOPE
+SCOPE ↑
+STATE
+STATE ↑
+Save table as CSV…
+TCP
+TCP + UDP tables
+TCP + UDP tables · # endpoints
+TCP + UDP tables · # endpoints · refreshed # s ago
+TCP ports accepting connections
+TCPv#
+THROUGHPUT
+UDP
+Unusual:
+With established connections
+[fe#::#]:#
+made up
+mail.made
+mail.made holds # connections to # external endpoints — most apps use #–#.
+studio.made
+↓# MB/s ↑# MB/s
+
+== disk space
+# B
+# GB / # GB
+# GB free
+# GB free · click to scan
+# KB
+# KB · #%
+# MB
+# categories
+# folder could not be read
+# item
+# item • Check first • Not looked at: hidden files (#), files under # MB
+# items
+# items found, but protected
+# items • # need administrator
+# items • Safe to remove / Your decision • # folders could not be read
+# selected • # B
+# selected • # KB
+.made  (# files)
+Analyze
+App data folders that no installed app points to, unchanged for # months; they may still hold data
+Archive not changed for # months; check that you have what you need from it
+Archived and queued error reports
+Browser caches
+CLEAN UP
+CLEAN-UP CANDIDATES
+Candidates
+Check first
+Clean up
+Clean up selected…
+Click a folder to zoom in · right-click for the folder menu
+Compare
+Copy path
+Crash dumps
+Crash dumps, minidumps and MEMORY.DMP
+Delete permanently
+Delete permanently…
+Delivery Optimization cache
+Developer artifacts
+Disk Space
+Downloaded update files Windows can fetch again; locked files are skipped
+Downloads older than # days
+Duplicate files
+Edge, Chrome and Firefox cache folders only; never profiles, passwords or history
+Empty Recycle Bin
+Everything is checked against the same safety rules as manual deletes
+Explorer thumbnail and icon caches; files Explorer is using are skipped
+FOLDER
+FOLDER MAP
+FOLDER MAP · NONE.MADE
+FOLDER MAP · PATH
+FOLDER MAP · ROOT.MADE
+FOUND
+FOUND IN TOTAL
+File types
+Files
+Files and folders in your temp folder that were not touched for a day
+Files apps stored in temporary folders that are older than # days.
+Files of # MB or more outside program and app data folders
+Fixed · # GB
+Folders
+Goes to the Recycle Bin; needs a scan that covers your Downloads folder
+Include subfolders
+Large files not changed for a year
+Largest files
+MODIFIED
+Move selected to Recycle Bin…
+Move to Recycle Bin
+NAME
+Network · # GB
+No files directly in this folder
+No files in this folder
+No files in this folder or below
+No sub-folders
+Not available: made up
+Not changed for # years; when it was last opened is not known. The delete check warns: password database
+Not compared yet
+Not running as administrator: slower scan, some folders unreadable, protected files can't be deleted.
+Nothing found
+Nothing is ticked for you. Tick what you want to remove
+Nothing selected
+Nothing to offer
+Old installers and archives
+Old versions of updates that are no longer needed; removing them prevents uninstalling updates.
+PATH
+PATH\n# KB  •  # file
+PATH\n# KB  •  # files
+PATH\n# KB\nModified #-#-# #
+Permanently removes everything in the Recycle Bin (handled by Windows)
+Pick a drive above or enter a folder, then Scan
+Possible leftovers
+Q:
+R:
+Reads the files on this PC; nothing of their contents is stored or sent
+Refresh
+Removable · # GB
+Restart as administrator
+Run a scan first
+S:
+SELECTED
+SIZE ↓
+Safe to remove
+Same content; one copy always stays. Freed space can be less on file systems that share blocks
+Scan
+Scan PATH
+Scanned PATH
+Scanned PATH · # files
+Scanned PATH · # files · # folders · # KB
+Scanned PATH · # files · # folders · # KB · # s
+Scanned PATH · # files · # folders · # KB · # s · Ctrl+#
+Setup file for app.made, version #. Version # is installed already (compared by name and version, not by publisher)
+Setup files, archives and disk images in Downloads and on the Desktop
+Show in Explorer
+T:
+Temporary files
+The candidates come from a scan. Pick a drive above or Scan
+The installed apps could not be read: made up
+The system temp folder
+This folder is empty
+Thumbnail cache
+Up to the # largest files in this folder and below
+Update files cached for sharing with other PCs; Windows fetches them again
+User temp files older than # h
+WINDOWS DISK CLEANUP
+Windows Error Reporting
+Windows Update Cleanup
+Windows Update downloads
+Windows temp
+Your decision
+across # categories
+drive.made · # GB
+file#.made
+just now
+made up\nTMOP's own categories are shown instead.
+needs administrator
+no home folder
+node_modules, Rust target, Gradle/npm/pip/Yarn caches; goes to the Recycle Bin; needs a scan
+none.made
+one.made
+one.made\three.made
+other.made
+parallel · # s
+parallel · # s · # MB freed
+root.made
+two.made
+words.made
+· # B
+· # KB
+■ # GB free · almost full
+? Building the folder map…
+? Reading folder…
+? Scanning… # files · # folders · # B · # s
+? Scanning… # files · # folders · # KB · # s
+? Sorting # files…
+? Stop scan
+
+== disk space, dialogs
+# B
+# GB / # GB
+# GB free · click to scan
+# MB
+# days
+# folder could not be read
+# fps
+# item • # MB
+# items
+# items found, but protected
+# processes
+# s
+# · x#_#
+#× history
+A faded popout stays out of the way of the desktop behind it, and comes back to full strength while the pointer is over it.
+A model at another address
+A model on this PC
+ALERTS
+AMD Ryzen and Intel. Needs the PawnIO driver (pawnio.eu) and TMOP running as administrator. Some anti-cheat software objects to PawnIO; if a game does, switching this off may not be enough, as the driver stays installed.
+APPEARANCE
+ASSISTANT
+About
+Accent colour
+Alerts
+Always on top
+Analyze
+App data folders that no installed app points to, unchanged for # months; they may still hold data
+Appearance
+Apps
+Ask before applying Efficiency mode
+Assistant
+Background opacity
+Background transparency (experimental)
+Bench
+Bloom level
+Browser caches
+CLEAN-UP CANDIDATES
+CPU
+CPU temperature through PawnIO
+CPU usage above
+Cancel
+Candidates
+Check for updates when TMOP starts
+Check now
+Checking safety…
+Checking what can go to the Recycle Bin…
+Checking…
+Classic
+Clean up
+Clock
+Close
+Closing or minimizing the window hides it in the notification area, next to the clock, instead of ending TMOP. Click the icon to show the window again; right-click it for Exit.
+Color keyed graphs
+Compare
+Compress older history
+Connect.
+Crash dumps
+Ctrl K
+Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe open TMOP for every user on this PC. To undo it without TMOP, see the README or run TMOP.exe --restore-taskmgr.
+DESKTOP · user
+DISK
+Dark
+Days to keep
+Default start page
+Delete # item permanently?
+Delete # items permanently?
+Delete all permanently instead…
+Delete history
+Delete permanently
+Deleted for good
+Delivery Optimization cache
+Developer artifacts
+Disk
+Disk Space
+Display font
+Docker
+Don't ask again
+Downloads older than # days
+Drivers
+Duplicate
+Duplicate files
+Edit
+Empty Recycle Bin
+English
+Export
+FOUND
+Files of # MB or more outside program and app data folders
+Fixed · # GB
+Free and open source · GPL-# · fonts: Inter, JetBrains Mono, Michroma (SIL OFL)
+From the next scan on, saves what Disk Space, Candidates found, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. TMOP sends it nowhere; an assistant you connect that way can read the list. Off: nothing is saved, and a saved list is deleted.
+Front-facing sidebar and summary icons
+Full strength on mouse over
+GENERAL
+GOES TO
+GPU
+GRAPHS
+General
+Generation #
+Graphs
+HISTORY
+Headings, names and large values: page titles, device and process names, and the Classic popout's title. Other text stays Inter.
+Hide the Docker page
+High frequency visuals
+Highlight duration
+Highlight new and exited processes
+History
+History multiplier
+How much history is kept. With Compress older history on, the live part on the right of the Performance and Docker graphs tracks the grid # and older time is compressed progressively; with it off the Performance graphs fit the whole history.
+I know what I'm doing
+ITEMS
+Import
+Import TMOG settings
+Inter (default)
+Items are deleted permanently. This cannot be undone.
+Items go to the Recycle Bin and can be restored.
+Items go to the Recycle Bin, but large items may be deleted permanently by Windows.
+Items the Recycle Bin may not keep are skipped and left where they are.
+Items with no Recycle Bin on their volume are skipped and left where they are; nothing is deleted permanently.
+Items without a Recycle Bin can only be deleted for good.
+Keep TMOP running in the notification area
+Keep a history of readings
+Keep scanning
+Keep the list of clean-up candidates
+Kernel
+Language
+Large files not changed for a year
+Lets the desktop show through the window's background: turn this on, then lower Background opacity below # %. Experimental on Windows: it may not work with every graphics driver. If the window becomes unusable, run tmop --opaque: a running TMOP turns opaque at once.
+Light
+Low-power mode
+Memory
+Memory usage above
+Move # item to the Recycle Bin?
+Move # items to the Recycle Bin?
+Move selected to Recycle Bin…
+Move to Recycle Bin
+NOTIFICATION AREA
+Native providers healthy
+Network
+Network · # GB
+None
+Not compared yet
+Not running as administrator: slower scan, some folders unreadable, protected files can't be deleted.
+Nothing found
+Nothing is ticked for you. Tick what you want to remove
+Nothing selected
+Nothing to offer
+Notification area
+OTHER OPTIONS
+Off
+Off by default. When TMOP starts, and while it keeps running (also in the notification area), at most once a day it asks GitHub for the newest release and shows what's new. Nothing else is sent.
+Old installers and archives
+On disk: # B
+One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
+Open TMOP instead of Windows Task Manager
+Open settings folder
+Other options
+PATH
+Palette
+Paused
+PawnIO modules: LGPL-#-or-later, licence and source in assets/pawnio at github.com/tekikaito/tmop
+Per core CPU statistics
+Perform.
+Pixels per update
+Popout
+Popout opacity
+Popout skin
+Possible leftovers
+Power
+Processes
+Processes page: a process that starts shows in green, one that exits stays a moment in red.
+Q:
+R:
+RAM
+Reads the files on this PC; nothing of their contents is stored or sent
+Real-time update speed
+Recorder
+Recycle Bin
+Reload skins and palettes
+Removable · # GB
+Reset
+Restart as administrator
+Restore Windows Task Manager
+S:
+SELECTED
+SIZE
+SKINS AND FILES
+Same content; one copy always stays. Freed space can be less on file systems that share blocks
+Scan
+Scanned PATH
+Scanned PATH · # files · # folders · # KB
+Scanned PATH · # files · # folders · # KB · # s
+Search processes by name, PID, user, description
+Services
+Settings
+Setup files, archives and disk images in Downloads and on the Desktop
+Show TMOP in reports
+Show full account name
+Show up time in the status bar
+Skins and files
+Smooth graph curves
+Smooth graph motion and meters between data updates. Turn off to redraw only when new data arrives, minimizing CPU use.
+Some items were skipped
+Startup
+Stop Disk Space scans without asking
+Stop scan
+Stop the Disk Space scan?
+Summary
+System
+System ()
+T:
+TASK MANAGER
+TMOP
+TMOP — Task Manager OverPowered
+Task Manager
+Temperature
+Temperature above
+Temporary files
+The results found so far are kept.
+Theme
+Thermals
+Thumbnail cache
+Up #
+Use
+Use dashed lines on summary graphs
+Users
+Uses less CPU and GPU: graphs without glide, glow or fill, updates at most once a second, fewer redraws in the background. Your other settings stay as they are.
+Visual bloom
+WARNINGS
+WINDOW MANAGEMENT
+What is not translated yet is shown in English. The command line, exported files and log lines are always English.
+Will be skipped
+Window management
+Windows Error Reporting
+Windows Update Cleanup
+Windows Update downloads
+Windows system folder (resolves to PATH
+Windows system folder (resolves to PATH)
+Windows temp
+With Compress older history on, each data update advances the Performance and Docker graphs by this many pixels; traces glide smoothly between updates.
+deleted permanently
+drive.made · # GB
+emptied by Windows, permanent
+made up
+moved to the Recycle Bin
+moved to the Recycle Bin; large items may be deleted permanently by Windows
+no longer exists
+other.made
+password database • in use by app.made
+removed by Windows Disk Cleanup (not recoverable)
+saved automatically
+saved automatically · PATH · Ctrl+,
+tekikaito/tmop
+°C
+°F
+■ # GB free · almost full
+
+== drivers
+# disabled
+Automatic
+Boot
+Boot, system or automatic
+Built in
+COMPANY
+COMPANY ↑
+Copy path
+Copy table as CSV
+DESCRIPTION
+DESCRIPTION ↑
+Disabled
+Driver#.made
+Drivers
+Extension
+Failed
+File system
+Filter by name, company or path
+IMAGE PATH
+In tree
+In use
+Kernel
+Loaded
+Loading
+Manual
+Move left
+Move right
+NAME
+NAME ↑
+Not signed by Microsoft (company name)
+Open file location
+Other
+Out of tree
+PATH
+Paused
+Proprietary
+RUNNING
+Reading the Service Control Manager…
+Refresh
+Running
+START
+START AT BOOT
+START ↑
+STATUS
+STATUS ↑
+STOPPED
+Save table as CSV…
+Select a driver to see its file.
+Staging
+Stopped
+System
+THIRD PARTY
+TYPE
+TYPE ↑
+Unloading
+Unused
+VERSION
+VERSION ↑
+drv#.made
+kernel drivers from the Service Control Manager
+kernel drivers from the Service Control Manager · # entries
+made up
+maker.made
+maker.made · # · Boot start
+maker.made · # · Disabled start
+maker.made · # · In use start
+maker.made · # · Manual start
+maker.made · # · System start
+maker.made · # · Unused start
+of # drivers
+up.made
+
+== findings
+As of the read at # · Log.made · F-two.made
+Critical
+Devices (Device Manager): not readable
+Devices (Device Manager): read # devices, # could not be read · read in part
+Drive health: read # drive
+Error
+Findings
+Info
+Last # days · # findings
+Last # days · # findings · # source read in part
+Last # days · # findings · # source read in part · # source not read
+Last # days · # findings · # source read in part · # source not read · # other warning or error not judged
+Last # days · # findings · # source read in part · # source not read · # other warning or error not judged · read at # Mon #
+Last # days · # findings · # sources read in part
+Last # days · # findings · # sources read in part · # sources not read
+Last # days · # findings · # sources read in part · # sources not read · # other warnings and errors not judged
+Last # days · # findings · # sources read in part · # sources not read · # other warnings and errors not judged · read at # Mon #
+Last # days · No source could be read
+Last # days · No source could be read · read at # Mon #
+Last # days · None of the problems TMOP looks for
+Last # days · None of the problems TMOP looks for · read at # Mon #
+Log.made: not readable: made up
+Log.made: read # record
+Log.made: read # records (stopped at the limit, older records were not read) · # other warning or error not judged · read in part
+Log.made: read # records, # could not be decoded (stopped at the limit, older records were not read) · # other warnings and errors not judged · read in part
+No source could be read, so TMOP cannot say whether there were problems.
+None of the problems TMOP looks for were found in what could be read.\nSome sources were read only in part or not at all (see above), so there may be more.\n# other warning or error in the log was not judged.
+None of the problems TMOP looks for were found.
+Other.made: not readable: made up
+Refresh
+Seen # times · recorded at the next start each time, # Mon # – # Mon # · Log.made · F-one.made · any program can write such a record
+Seen once · recorded at the next start, # Mon # · Log.made · F-one.made · any program can write such a record
+Third.made: not available on this system yet
+a.made finding.made
+a.made finding.made\nid.made: #
+b.made finding.made
+b.made finding.made\nid.made: #
+c.made state.made
+c.made state.made\nid.made: #
+d.made often.made
+d.made often.made\nid.made: #
+? Seen # times · # Mon # · Log.made · F-three.made
+? Seen # times · # Mon # – # Mon # · Log.made · F-three.made
+
+== performance Cpu
+# / # GB
+# GHz
+# cores · # threads
+# cores · # threads · base # GHz
+# running
+# socket
+# °C
+#% kernel
+#% · # GHz
+#C / #T
+#C / #T · # GHz
+Base speed
+Boost speed
+CPU
+CPU DETAILS
+Clock speed
+Cores
+DISK
+DOCKER
+Disk
+Disk # (C: D:)
+Docker
+Enabled
+Fast Startup
+Fastest core
+GPU
+GPU # · Made Up GPU #
+GPU # · Other GPU #
+HANDLES
+Hide GPU activity
+Hide the processors
+Kernel time
+L# cache
+LOGICAL PROCESSORS · LAST # S
+LOGICAL PROCESSORS · LAST HISTORY
+Logical processors
+MEMORY
+Made Up GPU maker's CPU
+Memory
+NETWORK
+Network
+No
+PROCESSES
+Physical cores
+Power plan
+Refresh
+SPEED
+Show GPUs separately
+Show disks separately
+Sockets
+Sort processes by CPU →
+TEMP
+THERMALS
+THREADS
+TOP CPU CONSUMERS · # S
+Temperature
+Thermals
+Total
+UP TIME
+Virtual machine
+Virtualization
+base # GHz · boost # GHz
+base — · boost —
+graphs
+heatmap
+now
+previews: last # s
+secret.made
+up.made
+— kernel
+↓# ↑# MB/s
+
+== performance Disk
+# / # GB
+# GB / # GB
+# KB/s
+# MB/s
+# running
+# °C
+#% · # GHz
+ACTIVE TIME
+Active time
+Active time (all physical disks)
+CPU
+DISK # (C: D:) · TEMPERATURE
+DOCKER
+Disk
+Disk #
+Disk # (C: D:)
+Disks
+Docker
+FIRMWARE
+GPU
+GPU # · Made Up GPU #
+GPU # · Other GPU #
+Hide GPU activity
+MEMORY
+Made Up GPU disk
+Memory
+NETWORK
+Network
+R # KB/s · W # MB/s
+R # MB/s · W # MB/s
+R — · W —
+READ SPEED
+Read
+Refresh
+STORAGE USED
+Show GPUs separately
+Show disks separately
+TEMPERATURE
+THERMALS
+Thermals
+WRITE SPEED
+Write
+all physical disks
+now
+previews: last # s
+↓# ↑# MB/s
+
+== performance Docker
+# / # GB
+# / # running
+# KB/s
+# running
+# °C
+#% · # GHz
+CONTAINERS
+CPU
+CPU #%   Mem # GB
+Containers
+DISK
+DISK READ
+DISK WRITE
+Disk
+Disk # (C: D:)
+Docker
+Engine
+GPU
+GPU # · Made Up GPU #
+GPU # · Other GPU #
+Hide GPU activity
+Host
+Host local · Engine N/A
+MEMORY
+Memory
+Memory (scale # B)
+NET RX
+NET TX
+NETWORK
+Network
+Refresh
+Runtime
+Show GPUs separately
+Show disks separately
+THERMALS
+Thermals
+Up # hours
+c#.made
+created
+dead
+exited
+local
+paused
+previews: last # s
+removing
+restarting
+running
+unknown
+— CPU · —
+↓# ↑# MB/s
+
+== performance Gpu
+# / # GB
+# GB
+# GB / # GB
+# MHz
+# W
+# reported
+# running
+# °C
+# °C · HWiNFO
+# °C · held
+#% · # GHz
+#D
+#D #% · Copy #%
+#D · #%
+Asleep: TMOP does not wake it to read it, so it has no reading now.
+Busiest engine
+Busiest engine of the busiest adapter (PDH GPU Engine counters)
+Busiest engine of this GPU
+CLOCK
+CPU
+Copy
+Copy table as CSV
+DED.
+DEDICATED
+DEDICATED MEMORY
+DISK
+DOCKER
+Dedicated memory
+Disk
+Disk # (C: D:)
+Docker
+ENGINES
+ENGINES REPORTED
+Engines
+GPU
+GPU # · Made Up GPU #
+GPU # · Other GPU #
+GPU ACTIVITY
+GPU ↑
+HOT SPOT
+Hide
+Hide GPU activity
+Intel GPU usage counts the programs TMOP may read. Programs of other users are not included.
+MADE UP GPU # · HOT SPOT
+MADE UP GPU # · MEMORY JUNCTION
+MADE UP GPU # · MEMORY TEMPERATURE
+MADE UP GPU # · TEMPERATURE
+MEMORY
+MEMORY JUNCTION
+MEMORY TEMPERATURE
+Memory
+Move left
+Move right
+NETWORK
+Network
+No GPU Engine performance counters were reported.
+OTHER GPU # · HOT SPOT
+OTHER GPU # · MEMORY JUNCTION
+OTHER GPU # · MEMORY TEMPERATURE
+OTHER GPU # · TEMPERATURE
+PID
+POWER
+PROCESS
+Process #
+Refresh
+SHARED
+SHARED MEMORY
+Save table as CSV…
+Show GPUs separately
+Show disks separately
+TEMP
+TEMPERATURE
+THERMALS
+Temperature
+Thermals
+UNIFIED MEMORY
+UTIL.
+UTIL. ↓
+UTILIZATION
+UTILIZATION ↓
+Unified memory
+Utilization
+Waiting for GPU activity
+now
+previews: last # s
+↓# ↑# MB/s
+
+== performance Memory
+# / # GB
+# GB
+# GB / # GB
+# GB total physical memory
+# MT/s
+# running
+# °C
+#% · # GHz
+#/s
+A hard fault is a page a program needed that was no longer in memory, so Windows read it back from disk (the page file or the program's own files). Many at once mean memory is short. Counted as disk reads per second (one read can bring in several pages), the figure Performance Monitor shows as Memory\Page Reads/sec.
+AVAILABLE
+CACHED
+COMMITTED
+CPU
+Cached
+Cached # GB
+Cached —
+Committed
+DISK
+DOCKER
+Disk
+Disk # (C: D:)
+Docker
+Free # B
+Free —
+GPU
+GPU # · Made Up GPU #
+GPU # · Other GPU #
+HARD FAULTS
+Hard faults per second
+Hide GPU activity
+IN USE
+In use
+In use # GB
+In use —
+Memory
+NETWORK
+Network
+PAGE FILE
+PAGE FILE IN USE
+PAGES READ
+Pages Windows read back from disk per second to resolve hard faults (one disk read usually brings in several), the figure Performance Monitor shows as Memory\Pages Input/sec.
+Refresh
+SPEED
+Show GPUs separately
+Show disks separately
+THERMALS
+The cache as the system reports it. Part of it is memory in use, so it can be larger than the cached part of the bar.
+Thermals
+Usage
+now
+previews: last # s
+↓# ↑# MB/s
+
+== performance Network
+# / # GB
+# Gb/s
+# KB/s
+# MB/s
+# running
+# °C
+#% of link
+#% · # GHz
+CPU
+DISK
+DOCKER
+Disk
+Disk # (C: D:)
+Docker
+GPU
+GPU # · Made Up GPU #
+GPU # · Other GPU #
+Hide GPU activity
+LINK SPEED
+Link speed
+MB/s
+MEMORY
+Memory
+Network
+RECEIVE
+Receive
+Refresh
+SEND
+Send
+Show GPUs separately
+Show disks separately
+THERMALS
+Thermals
+Throughput (GetIfTable#, all adapters)
+UTILIZATION
+Utilization
+now
+previews: last # s
+↑ # MB/s
+↓ # MB/s
+↓# ↑# MB/s
+
+== performance Thermal
+# / # GB
+# running
+# thermal zone
+# thermal zones
+# °C
+# °C at #
+# °C · held
+#% · # GHz
+ACPI thermal zones (firmware sensors, not the CPU package)
+ACPI: #
+CPU
+DISK
+DISK # (C: D:) · TEMPERATURE
+DOCKER
+Disk
+Disk # (C: D:)
+Docker
+GPU
+GPU # °C · held
+GPU # · Made Up GPU #
+GPU # · Other GPU #
+GPU · HWiNFO · held
+Hide GPU activity
+Hottest now
+Hottest sensor
+MADE UP GPU # · GPU (HWINFO)
+MADE UP GPU # · HOT SPOT (HWINFO)
+MADE UP GPU # · MEMORY (HWINFO)
+MADE UP GPU # · MEMORY JUNCTION (HWINFO)
+MEMORY
+Memory
+NETWORK
+Network
+No temperature source available. For CPU temperature, see PawnIO in Settings → General, or HWiNFO's Shared Memory Support.
+OTHER GPU # · GPU (HWINFO)
+OTHER GPU # · HOT SPOT (HWINFO)
+OTHER GPU # · MEMORY (HWINFO)
+OTHER GPU # · MEMORY JUNCTION (HWINFO)
+Peak since start
+Refresh
+Show GPUs separately
+Show disks separately
+TCTL/TDIE
+TZ#
+TZ# # °C
+TZ# · ACPI zone
+Tctl/Tdie # °C
+Thermals
+Zones
+now
+previews: last # s
+°C
+↓# ↑# MB/s
+
+== popout
+# MB/s
+#/# GB
+Base # GHz
+CPU
+DISK
+GPU
+Health
+MEM
+NET
+R # MB/s  W # MB/s
+TEMP
+TMOP
+TMOP Popout
+TMOP//NEON
+TOP # PROCESSES
+critical
+elevated
+good
+helper.made
+mail.made
+popout · #%
+studio.made
+· studio.made busiest
+↓# MB/s ↑# MB/s
+
+== power
+# GHz
+# W
+# cores
+# h # min left (est.)
+# min
+# of # Wh design · # cycle
+# of # Wh design · # cycles
+# plan installed
+# plans installed
+#% (efficiency)
+#% (performance)
+AC
+ACTIVE
+Active
+Aggressive
+An estimate of the power the CPU package draws: the processor's own model (RAPL), as Windows' processor driver reports it. Not measured at the wall or the power supply.
+Average
+Average of all logical processors
+BATTERY
+BATTERY HEALTH (EST.)
+Base # GHz
+Base # GHz · core #
+CLOCK
+CLOCK HISTORY · # S
+CPU PACKAGE POWER (EST.)
+CURRENT
+Calm.made
+Charging # W
+Discharging
+Discharging # W
+Disk sleep after
+Display sleep after
+Efficient aggressive
+Energy performance preference
+FASTEST CORE
+Fast.made
+Fastest core
+Fully charged
+Governor
+Low Power Mode
+Maximum frequency
+Maximum processor state
+Minimum frequency
+Minimum processor state
+Never
+No battery reported
+No plans offered
+Not reported by this system
+ON BATTERY
+On battery
+PER-CORE CLOCK
+PLUGGED IN
+POWER PLAN
+POWER PLANS
+POWER SOURCE
+PROCESSOR POWER POLICY
+Package (W)
+Passive
+Performance boost
+Performance boost mode
+Plugged in
+Power & Freq
+Power Nap
+Profiles from power-profiles-daemon; switch them in the desktop's power settings or with powerprofilesctl.
+Profiles from the ACPI platform profile; switch them in the desktop's power settings or with powerprofilesctl.
+Read from pmset; change these in System Settings → Battery (or Energy).
+Read from sysfs. No power profiles are offered (power-profiles-daemon is not running).
+Refresh
+SETTING
+Scaling driver
+Sleep after
+Source: Windows energy meter (RAPL)
+System cooling policy
+The active plan is read from powercfg; switch plans in Windows settings.
+Wake for network access
+clocks, battery and the active power plan
+full in # min (est.)
+made up
+
+== processes
+# GB
+# GB (peak # GB)
+# KB/s
+# MB/s
+# W
+# process · #% CPU · # GB
+# process · #% CPU · # GB · # W (est.)
+# processes · #% CPU · # GB
+# · # handles
+#s
+/ secret.made /
+/ up.made /
+ABOUT THIS PROCESS
+APPS · #
+ARCHITECTURE
+Access denied
+All
+App
+App · runs as user.made
+Apps
+Architecture
+BACKGROUND PROCESSES · #
+Background
+COMMAND
+COMMAND LINE
+COMMIT SIZE
+CPU
+CPU TIME
+CPU · #S
+CPU ↓
+Close wait
+Closed
+Columns
+Commit
+Copy
+Copy table as CSV
+Create dump file
+DESCRIPTION
+DISK
+DISK READ
+DISK WRITE
+Del
+Efficiency mode
+Efficiency mode: turn off
+End task
+End task tree…
+Enter
+Established
+Find what's using a file…
+GB
+GPU
+Go to services
+Group by app
+H
+HANDLES
+I
+IMAGE PATH
+Internet
+LAN
+LOCAL ADDRESS
+Link-local
+Listening
+Local
+Loopback
+M
+MB/s
+MEM · #S
+MEMORY
+Move left
+Move right
+NAME
+NETWORK
+NETWORK CONNECTIONS
+Network
+Network tab →
+No description
+No network connections
+No network connections for this process
+Normal
+Not responding
+Open
+Open file location
+PAGE FAULTS
+PARENT PID
+PATH
+PEAK MEMORY
+PID
+PID #
+PORT
+POWER (EST.)
+PRIORITY
+PROTOCOL
+PROTOCOL ↑
+Page faults
+Parent
+Power (est.)
+Priority
+Processes
+Properties
+REMOTE
+REMOTE ADDRESS
+RESOURCES · LAST #S
+Refresh
+Resume
+Run new task
+Running
+S
+SCOPE
+SESSION
+STATE
+STATUS
+Save table as CSV…
+Search online
+Services
+Session
+Set affinity…
+Set priority
+Started
+Status
+Summary
+Suspend
+Suspended
+TCP
+TCPv#
+THREADS
+Threads
+Tree view
+Type
+UDP
+USER NAME
+View details
+Windows
+Working set
+[fe#::#]:#
+eco
+fe#::#
+helper.made
+idle.made
+idle.made selected
+idle.made · PID #
+mail.made
+mail.made selected
+mail.made · PID #
+now
+paused · # apps · # processes
+paused · # apps · # processes · sorted by CPU
+saver.made
+saver.made selected
+saver.made · PID #
+secret.made
+secret.made selected
+secret.made · # process
+secret.made · PID #
+studio.made
+studio.made selected
+studio.made · PID #
+up.made
+up.made --quiet
+up.made · # process
+up.made · # processes
+user.made
+x#
+— · # handles
+‹ Processes
+↓ solid · ↑ dashed
+⇧ Del
+
+== processes, dialogs
+# GB · #% CPU
+# days
+# fps
+# processes
+# programs have up.made open:
+# s
+# window
+# · x#_#
+#× history
+A faded popout stays out of the way of the desktop behind it, and comes back to full strength while the pointer is over it.
+A model at another address
+A model on this PC
+ALERTS
+AMD Ryzen and Intel. Needs the PawnIO driver (pawnio.eu) and TMOP running as administrator. Some anti-cheat software objects to PawnIO; if a game does, switching this off may not be enough, as the driver stays installed.
+APPEARANCE
+ASSISTANT
+About
+Accent colour
+Access denied: run TMOP as administrator to check this file.
+Alerts
+All processors
+Always on top
+Appearance
+Apps
+Ask before applying Efficiency mode
+Assistant
+Background opacity
+Background transparency (experimental)
+Bloom level
+Browse…
+CPU
+CPU #
+CPU temperature through PawnIO
+CPU usage above
+Cancel
+Check for updates when TMOP starts
+Check now
+Choose the logical processors up.made (PID #) may run on. Programs it starts later inherit the choice.
+Classic
+Clock
+Close
+Closing or minimizing the window hides it in the notification area, next to the clock, instead of ending TMOP. Click the icon to show the window again; right-click it for Exit.
+Color keyed graphs
+Compress older history
+Connect.
+Continue
+Ctrl K
+Ctrl+Shift+Esc is set to open TMOP at PATH
+Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe open TMOP for every user on this PC. To undo it without TMOP, see the README or run TMOP.exe --restore-taskmgr.
+Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe will open TMOP instead of Windows Task Manager, for every user on this PC. Windows will ask for administrator permission.
+DESKTOP · user
+DISK
+Dark
+Days to keep
+Default start page
+Delete history
+Disk
+Dismiss
+Display font
+Docker
+Drivers
+Dump of up.made saved
+Duplicate
+Edit
+End all # process
+End only studio.made (#)
+End studio.made
+End studio.made?
+End task
+End up.made and all # process?
+English
+Every up.made window closes at once. Unsaved data in those processes is lost.
+Export
+FREES ABOUT
+Find what's using a file
+Fix it
+Free and open source · GPL-# · fonts: Inter, JetBrains Mono, Michroma (SIL OFL)
+From the next scan on, saves what Disk Space, Candidates found, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. TMOP sends it nowhere; an assistant you connect that way can read the list. Off: nothing is saved, and a saved list is deleted.
+Front-facing sidebar and summary icons
+Full strength on mouse over
+GENERAL
+GPU
+GRAPHS
+General
+Generation #
+Graphs
+HISTORY
+Headings, names and large values: page titles, device and process names, and the Classic popout's title. Other text stays Inter.
+Hide the Docker page
+High frequency visuals
+Highlight duration
+Highlight new and exited processes
+History
+History multiplier
+How much history is kept. With Compress older history on, the live part on the right of the Performance and Docker graphs tracks the grid # and older time is compressed progressively; with it off the Performance graphs fit the whole history.
+Import
+Import TMOG settings
+Inter (default)
+It lowers its priority and may make it less responsive.
+Keep TMOP running in the notification area
+Keep a history of readings
+Keep the list of clean-up candidates
+Kernel
+Language
+Later
+Lets the desktop show through the window's background: turn this on, then lower Background opacity below # %. Experimental on Windows: it may not work with every graphics driver. If the window becomes unusable, run tmop --opaque: a running TMOP turns opaque at once.
+Light
+Low-power mode
+Memory
+Memory usage above
+NOTIFICATION AREA
+Native providers healthy
+Network
+No program has this file open.
+None affected
+Notification area
+OK
+OPEN WINDOWS
+OTHER OPTIONS
+Off
+Off by default. When TMOP starts, and while it keeps running (also in the notification area), at most once a day it asks GitHub for the newest release and shows what's new. Nothing else is sent.
+On disk: # B
+One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
+Open TMOP instead of Windows Task Manager
+Open TMOP instead of Windows Task Manager?
+Open settings folder
+Open the release page
+Other options
+PATH\n\nIt holds the whole memory of the process, so treat it as private.
+PID #
+Palette
+Path of a file
+Paused
+PawnIO modules: LGPL-#-or-later, licence and source in assets/pawnio at github.com/tekikaito/tmop
+Per core CPU statistics
+Perform.
+Pick a file to see which programs have it open, for when a file cannot be moved, renamed or deleted.
+Pixels per update
+Popout
+Popout opacity
+Popout skin
+Power
+Processes
+Processes page: a process that starts shows in green, one that exits stays a moment in red.
+Program or file
+RAM
+Real-time update speed
+Realtime priority can make the system unresponsive. Continue?
+Recorder
+Reload skins and palettes
+Reset
+Restore Windows Task Manager
+Retry as administrator
+Run as administrator
+Run new task
+SKINS AND FILES
+SYSTEM PROCESSES
+Search
+Search processes by name, PID, user, description
+Services
+Set affinity
+Settings
+Show TMOP in reports
+Show full account name
+Show in Processes
+Show in folder
+Show up time in the status bar
+Skins and files
+Skip this version
+Smooth graph curves
+Smooth graph motion and meters between data updates. Turn off to redraw only when new data arrives, minimizing CPU use.
+Startup
+Stop Disk Space scans without asking
+Stop running TMOP as administrator
+Summary
+System
+System ()
+TASK MANAGER
+TMOP
+TMOP # is available
+TMOP is set to run as administrator (Properties → Compatibility), so Windows refuses to open it from Ctrl+Shift+Esc or the taskbar (“The requested operation requires elevation”).
+TMOP — Task Manager OverPowered
+Task Manager
+Temperature
+Temperature above
+The update failed: up.made
+Theme
+Thermals
+This copy is registered: PATH\nBefore moving or deleting it, turn this off again (or run TMOP.exe --restore-taskmgr).
+This release has no notes.
+This replaces the other TMOP copy at PATH
+This replaces the program that currently opens instead of Task Manager: other.made
+Try again
+Turn on efficiency mode for studio.made?
+Type the name of a program, folder, document or Internet address, and Windows opens it for you.
+Up #
+Update now
+Use
+Use dashed lines on summary graphs
+Use this copy
+Users
+Uses less CPU and GPU: graphs without glide, glow or fill, updates at most once a second, fewer redraws in the background. Your other settings stay as they are.
+Visual bloom
+WINDOW MANAGEMENT
+What is not translated yet is shown in English. The command line, exported files and log lines are always English.
+Window management
+Windows could not check this file (error #).
+With Compress older history on, each data update advances the Performance and Docker graphs by this many pixels; traces glide smoothly between updates.
+You have TMOP #. What's new:
+ended
+gone.made
+notes.made
+saved automatically
+saved automatically · PATH · Ctrl+,
+studio.made
+studio.made (PID #) is closed at once. Unsaved data in it is lost.
+studio.made needs administrator rights
+studio.made: Access denied. Retry as administrator asks for a password (pkexec) and runs only this one action.
+tekikaito/tmop
+°C
+°F
+
+== recorder
+# KB
+# · CPU #% · RAM #% · Disk #% · GPU #% · mail.made
+# · click to play back
+CPU
+Cancel
+Click to play back, right-click to show in Explorer
+Close playback
+Collecting samples…
+Default
+Disk
+Exit
+FLIGHT RECORDER
+FLIGHT RECORDER · LAST # S
+Flight Recorder
+Folder
+GPU
+Hover for details · click a recording to play it back
+Loading two.made…
+Memory
+No recordings in this folder yet
+Not recording · # samples in the flight ring
+Note
+Open folder
+PLAYBACK ONE.MADE
+PLAYBACK TWO.MADE
+PROCESS EVENTS
+Process event
+Process starts and exits appear here
+RECORDINGS
+Recording saved: one.made (# samples)
+Recording started: one.made
+Right-click shows the file in Explorer.
+Save flight recorder (#)
+Saved one.made
+Start
+Stop after
+TMOP was hidden and paused; process starts and exits in that time are not listed
+Until stopped
+loading…
+made up
+mail.made (#)
+old.made (#)
+one.made
+two.made
+● Start recording
+
+== services
+# disabled
+# services · Service Control Manager
+# services · Service Control Manager · Ctrl+#
+# services · Service Control Manager · Restarting svc#.made…
+# services · Service Control Manager · Restarting svc#.made… · Ctrl+#
+# services · Service Control Manager · Stop: made up; svc#.made now reads as running · Ctrl+#
+# services · Service Control Manager · svc#.made now reads as exited · Ctrl+#
+# services · Service Control Manager · svc#.made now reads as running · Ctrl+#
+#% CPU · # GB · # MB/s
+Agent
+Alias
+At load
+Automatic
+Boot, system or automatic
+Continuing
+Copy name
+Copy table as CSV
+D-Bus
+DISPLAY NAME
+Daemon
+Disabled
+Enabled
+Exited
+Failed
+Filter by name or path
+IMAGE PATH
+Image path
+Job
+Loaded
+Maintenance
+Manual
+Masked
+Move left
+Move right
+NAME ↑
+Needs administrator
+Needs root
+No description provided by the service.
+No job file: TMOP does not know which launchd domain it is in
+Not active
+Not loaded
+Not running
+On demand
+One-shot
+Open file location
+Other
+Own process
+PATH
+PID
+PID #  ×
+Process
+RUNNING
+Reading the Service Control Manager…
+Refresh
+Reloading
+Resources
+Restart
+Running
+Running in svchost groups
+SHARED HOSTS
+START
+START AT BOOT
+STATUS
+STOPPED
+Save table as CSV…
+Select a service first
+Select a service in the list.
+Service Control Manager · Ctrl+#
+Service#.made
+Services
+Shared process
+Showing the services of this process; click to show all
+Start
+Static
+Stop
+Stopped
+Stopping
+TYPE
+Transient
+Unit file: /up.made. Documentation: man.made.
+Unknown
+WHAT DOES THIS SERVICE DO?
+made up
+of # services
+studio.made (#)
+svc#.made
+
+== services and startup apps, dialogs
+# days
+# fps
+# processes
+# s
+# · x#_#
+#× history
+A faded popout stays out of the way of the desktop behind it, and comes back to full strength while the pointer is over it.
+A model at another address
+A model on this PC
+ALERTS
+AMD Ryzen and Intel. Needs the PawnIO driver (pawnio.eu) and TMOP running as administrator. Some anti-cheat software objects to PawnIO; if a game does, switching this off may not be enough, as the driver stays installed.
+APPEARANCE
+ASSISTANT
+About
+Accent colour
+Alerts
+Always on top
+Appearance
+Apps
+Ask before applying Efficiency mode
+Assistant
+Background opacity
+Background transparency (experimental)
+Bloom level
+CPU
+CPU temperature through PawnIO
+CPU usage above
+Cancel
+Check for updates when TMOP starts
+Check now
+Classic
+Clock
+Close
+Closing or minimizing the window hides it in the notification area, next to the clock, instead of ending TMOP. Click the icon to show the window again; right-click it for Exit.
+Color keyed graphs
+Compress older history
+Connect.
+Could not disable entry#.made
+Could not enable entry#.made
+Could not restart svc#.made
+Could not start svc#.made
+Could not stop svc#.made
+Could not switch the entry
+Ctrl K
+Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe open TMOP for every user on this PC. To undo it without TMOP, see the README or run TMOP.exe --restore-taskmgr.
+DESKTOP · user
+DISK
+Dark
+Days to keep
+Default start page
+Delete history
+Disk
+Display font
+Docker
+Drivers
+Duplicate
+Edit
+English
+Export
+Free and open source · GPL-# · fonts: Inter, JetBrains Mono, Michroma (SIL OFL)
+From the next scan on, saves what Disk Space, Candidates found, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. TMOP sends it nowhere; an assistant you connect that way can read the list. Off: nothing is saved, and a saved list is deleted.
+Front-facing sidebar and summary icons
+Full strength on mouse over
+GENERAL
+GPU
+GRAPHS
+General
+Generation #
+Graphs
+HISTORY
+Headings, names and large values: page titles, device and process names, and the Classic popout's title. Other text stays Inter.
+Hide the Docker page
+High frequency visuals
+Highlight duration
+Highlight new and exited processes
+History
+History multiplier
+How much history is kept. With Compress older history on, the live part on the right of the Performance and Docker graphs tracks the grid # and older time is compressed progressively; with it off the Performance graphs fit the whole history.
+Import
+Import TMOG settings
+Inter (default)
+Keep TMOP running in the notification area
+Keep a history of readings
+Keep the list of clean-up candidates
+Kernel
+Language
+Lets the desktop show through the window's background: turn this on, then lower Background opacity below # %. Experimental on Windows: it may not work with every graphics driver. If the window becomes unusable, run tmop --opaque: a running TMOP turns opaque at once.
+Light
+Looking for the services that depend on it…
+Low-power mode
+Memory
+Memory usage above
+NOTIFICATION AREA
+Native providers healthy
+Network
+Notification area
+OTHER OPTIONS
+Off
+Off by default. When TMOP starts, and while it keeps running (also in the notification area), at most once a day it asks GitHub for the newest release and shows what's new. Nothing else is sent.
+On disk: # B
+One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
+Open TMOP instead of Windows Task Manager
+Open settings folder
+Other options
+Palette
+Paused
+PawnIO modules: LGPL-#-or-later, licence and source in assets/pawnio at github.com/tekikaito/tmop
+Per core CPU statistics
+Perform.
+Pixels per update
+Popout
+Popout opacity
+Popout skin
+Power
+Processes
+Processes page: a process that starts shows in green, one that exits stays a moment in red.
+RAM
+Real-time update speed
+Recorder
+Reload skins and palettes
+Reset
+Restart Service#.made?
+Restart service
+Restore Windows Task Manager
+SKINS AND FILES
+Search processes by name, PID, user, description
+Services
+Settings
+Show TMOP in reports
+Show full account name
+Show up time in the status bar
+Skins and files
+Smooth graph curves
+Smooth graph motion and meters between data updates. Turn off to redraw only when new data arrives, minimizing CPU use.
+Startup
+Stop Disk Space scans without asking
+Stop Service#.made?
+Stop service
+Summary
+System
+System ()
+TASK MANAGER
+TMOP
+TMOP — Task Manager OverPowered
+Task Manager
+Temperature
+Temperature above
+The service action failed
+The system did not say which services depend on it: made up
+Theme
+Thermals
+Up #
+Use
+Use dashed lines on summary graphs
+Users
+Uses less CPU and GPU: graphs without glide, glow or fill, updates at most once a second, fewer redraws in the background. Your other settings stay as they are.
+Visual bloom
+WINDOW MANAGEMENT
+What is not translated yet is shown in English. The command line, exported files and log lines are always English.
+Window management
+With Compress older history on, each data update advances the Performance and Docker graphs by this many pixels; traces glide smoothly between updates.
+made up
+saved automatically
+saved automatically · PATH · Ctrl+,
+svc#.made is stopped and started again.
+svc#.made is stopped and started again. These running services depend on it and stop first: one.made, two.made. They are started again afterwards.
+svc#.made is stopped. Programs that use it lose it until it is started again.
+svc#.made is stopped. Programs that use it lose it until it is started again. This running service depends on it and stops first: one.made.
+tekikaito/tmop
+°C
+°F
+
+== settings
+# days
+# fps
+# s
+# · x#_#
+#B#CFF
+#C#A#FF
+#C#AA#
+#E#ECF#
+#EEAD#
+#F#B#B
+#F#D#F
+#FB#FF
+#FFB#C#
+#× history
+A faded popout stays out of the way of the desktop behind it, and comes back to full strength while the pointer is over it.
+A model at another address
+A model on this PC
+ALERTS
+AMD Ryzen and Intel. Needs the PawnIO driver (pawnio.eu) and TMOP running as administrator. Some anti-cheat software objects to PawnIO; if a game does, switching this off may not be enough, as the driver stays installed.
+APPEARANCE
+ASSISTANT
+About
+Accent colour
+Alerts
+Always on top
+Appearance
+Apps
+Ask before applying Efficiency mode
+Assistant
+Background opacity
+Background transparency (experimental)
+Bench
+Bloom level
+CPU temperature through PawnIO
+CPU usage above
+Check for updates when TMOP starts
+Check now
+Classic
+Clock
+Closing or minimizing the window hides it in the notification area, next to the clock, instead of ending TMOP. Click the icon to show the window again; right-click it for Exit.
+Color keyed graphs
+Colours that identify each metric in graphs, sparklines, meters and the popout.
+Compress older history
+Connect.
+Ctrl K
+Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe open TMOP for every user on this PC. To undo it without TMOP, see the README or run TMOP.exe --restore-taskmgr.
+DESKTOP · user
+Dark
+Dark (system)
+Days to keep
+Default start page
+Delete history
+Deutsch
+Disk
+Display font
+Docker
+Drivers
+Duplicate
+Edit
+English
+Export
+Free and open source · GPL-# · fonts: Inter, JetBrains Mono, Michroma (SIL OFL)
+From the next scan on, saves what Disk Space, Candidates found, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. TMOP sends it nowhere; an assistant you connect that way can read the list. Off: nothing is saved, and a saved list is deleted.
+Front-facing sidebar and summary icons
+Full strength on mouse over
+GENERAL
+GRAPHS
+General
+Graphs
+HISTORY
+Headings, names and large values: page titles, device and process names, and the Classic popout's title. Other text stays Inter.
+Hide the Docker page
+High frequency visuals
+Highlight duration
+Highlight new and exited processes
+History
+History multiplier
+How much history is kept. With Compress older history on, the live part on the right of the Performance and Docker graphs tracks the grid # and older time is compressed progressively; with it off the Performance graphs fit the whole history.
+Import
+Import TMOG settings
+Inter (default)
+Keep TMOP running in the notification area
+Keep a history of readings
+Keep the list of clean-up candidates
+Kernel
+Language
+Lets the desktop show through the window's background: turn this on, then lower Background opacity below # %. Experimental on Windows: it may not work with every graphics driver. If the window becomes unusable, run tmop --opaque: a running TMOP turns opaque at once.
+Light
+Low-power mode
+Memory
+Memory usage above
+NOTIFICATION AREA
+Network
+Notification area
+OTHER OPTIONS
+Off
+Off by default. When TMOP starts, and while it keeps running (also in the notification area), at most once a day it asks GitHub for the newest release and shows what's new. Nothing else is sent.
+On disk: # B
+One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
+Open TMOP instead of Windows Task Manager
+Open settings folder
+Other options
+Palette
+Paused
+PawnIO modules: LGPL-#-or-later, licence and source in assets/pawnio at github.com/tekikaito/tmop
+Per core CPU statistics
+Perform.
+Pixels per update
+Popout
+Popout opacity
+Popout skin
+Power
+Processes
+Processes page: a process that starts shows in green, one that exits stays a moment in red.
+Real-time update speed
+Recorder
+Reload skins and palettes
+Reset
+Restore Windows Task Manager
+SKINS AND FILES
+Search processes by name, PID, user, description
+Services
+Settings
+Show TMOP in reports
+Show full account name
+Show up time in the status bar
+Skins and files
+Smooth graph curves
+Smooth graph motion and meters between data updates. Turn off to redraw only when new data arrives, minimizing CPU use.
+Startup
+Stop Disk Space scans without asking
+Summary
+System
+System (English)
+TASK MANAGER
+TMOP
+TMOP — Task Manager OverPowered
+Task Manager
+Temperature
+Temperature above
+Theme
+Thermals
+Use
+Use dashed lines on summary graphs
+Users
+Uses less CPU and GPU: graphs without glide, glow or fill, updates at most once a second, fewer redraws in the background. Your other settings stay as they are.
+Visual bloom
+WINDOW MANAGEMENT
+What is not translated yet is shown in English. The command line, exported files and log lines are always English.
+Window management
+With Compress older history on, each data update advances the Performance and Docker graphs by this many pixels; traces glide smoothly between updates.
+saved automatically
+tekikaito/tmop
+°C
+°F
+? # processes
+? CPU
+? DISK
+? GPU
+? Generation #
+? Native providers healthy
+? RAM
+? Up #
+? Up —
+? — processes
+
+== settings, appearance
+# days
+# fps
+# s
+# · x#_#
+#B#CFF
+#C#A#FF
+#C#AA#
+#E#ECF#
+#EEAD#
+#F#B#B
+#F#D#F
+#FB#FF
+#FFB#C#
+#× history
+A faded popout stays out of the way of the desktop behind it, and comes back to full strength while the pointer is over it.
+A model at another address
+A model on this PC
+ALERTS
+AMD Ryzen and Intel. Needs the PawnIO driver (pawnio.eu) and TMOP running as administrator. Some anti-cheat software objects to PawnIO; if a game does, switching this off may not be enough, as the driver stays installed.
+APPEARANCE
+ASSISTANT
+About
+Accent colour
+Alerts
+Always on top
+Appearance
+Apps
+Ask before applying Efficiency mode
+Assistant
+Background opacity
+Background transparency (experimental)
+Bench
+Bloom level
+Built-in palettes are read-only; duplicate one to edit it.
+CPU temperature through PawnIO
+CPU usage above
+Check for updates when TMOP starts
+Check now
+Classic
+Clock
+Closing or minimizing the window hides it in the notification area, next to the clock, instead of ending TMOP. Click the icon to show the window again; right-click it for Exit.
+Color keyed graphs
+Colours that identify each metric in graphs, sparklines, meters and the popout.
+Compress older history
+Connect.
+Ctrl K
+Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe open TMOP for every user on this PC. To undo it without TMOP, see the README or run TMOP.exe --restore-taskmgr.
+DESKTOP · user
+Dark
+Dark (system)
+Days to keep
+Default start page
+Delete
+Delete history
+Disk
+Display font
+Docker
+Drivers
+Duplicate
+Edit
+English
+Export
+Free and open source · GPL-# · fonts: Inter, JetBrains Mono, Michroma (SIL OFL)
+From the next scan on, saves what Disk Space, Candidates found, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. TMOP sends it nowhere; an assistant you connect that way can read the list. Off: nothing is saved, and a saved list is deleted.
+Front-facing sidebar and summary icons
+Full strength on mouse over
+GENERAL
+GRAPHS
+General
+Graphs
+HISTORY
+Headings, names and large values: page titles, device and process names, and the Classic popout's title. Other text stays Inter.
+Hide the Docker page
+High frequency visuals
+Highlight duration
+Highlight new and exited processes
+History
+History multiplier
+How much history is kept. With Compress older history on, the live part on the right of the Performance and Docker graphs tracks the grid # and older time is compressed progressively; with it off the Performance graphs fit the whole history.
+Import
+Import TMOG settings
+Inter (default)
+Keep TMOP running in the notification area
+Keep a history of readings
+Keep the list of clean-up candidates
+Kernel
+Language
+Lets the desktop show through the window's background: turn this on, then lower Background opacity below # %. Experimental on Windows: it may not work with every graphics driver. If the window becomes unusable, run tmop --opaque: a running TMOP turns opaque at once.
+Light
+Low-power mode
+Make an editable copy of Dark
+Make an editable copy of Nord copy
+Memory
+Memory usage above
+NOTIFICATION AREA
+Network
+Nord copy
+Notification area
+OTHER OPTIONS
+Off
+Off by default. When TMOP starts, and while it keeps running (also in the notification area), at most once a day it asks GitHub for the newest release and shows what's new. Nothing else is sent.
+On disk: # B
+One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
+Open TMOP instead of Windows Task Manager
+Open settings folder
+Other options
+Palette
+Paused
+PawnIO modules: LGPL-#-or-later, licence and source in assets/pawnio at github.com/tekikaito/tmop
+Per core CPU statistics
+Perform.
+Pixels per update
+Popout
+Popout opacity
+Popout skin
+Power
+Processes
+Processes page: a process that starts shows in green, one that exits stays a moment in red.
+Real-time update speed
+Recorder
+Reload skins and palettes
+Rename
+Reset
+Restore Windows Task Manager
+SKINS AND FILES
+Save Dark as a .tmoptheme file
+Save Nord copy as a .tmoptheme file
+Search processes by name, PID, user, description
+Services
+Settings
+Show TMOP in reports
+Show full account name
+Show up time in the status bar
+Skins and files
+Smooth graph curves
+Smooth graph motion and meters between data updates. Turn off to redraw only when new data arrives, minimizing CPU use.
+Startup
+Stop Disk Space scans without asking
+Summary
+System
+System ()
+TASK MANAGER
+TMOP
+TMOP — Task Manager OverPowered
+Task Manager
+Temperature
+Temperature above
+Theme
+Thermals
+This palette
+Use
+Use dashed lines on summary graphs
+Users
+Uses less CPU and GPU: graphs without glide, glow or fill, updates at most once a second, fewer redraws in the background. Your other settings stay as they are.
+Visual bloom
+WINDOW MANAGEMENT
+What is not translated yet is shown in English. The command line, exported files and log lines are always English.
+Window management
+With Compress older history on, each data update advances the Performance and Docker graphs by this many pixels; traces glide smoothly between updates.
+saved automatically
+saved automatically · PATH · Ctrl+,
+tekikaito/tmop
+°C
+°F
+? # processes
+? CPU
+? DISK
+? GPU
+? Generation #
+? Native providers healthy
+? RAM
+? Up #
+? Up —
+? — processes
+
+== settings, bars
+# days
+# fps
+# s
+# · x#_#
+#× history
+A faded popout stays out of the way of the desktop behind it, and comes back to full strength while the pointer is over it.
+A model at another address
+A model on this PC
+A skinnable system monitor for Windows.
+ALERTS
+AMD Ryzen and Intel. Needs the PawnIO driver (pawnio.eu) and TMOP running as administrator. Some anti-cheat software objects to PawnIO; if a game does, switching this off may not be enough, as the driver stays installed.
+APPEARANCE
+ASSISTANT
+About
+Accent colour
+Address
+Alerts
+Always on top
+App history  Ctrl+#
+Appearance
+Ask before applying Efficiency mode
+Asks the service for its models and then the model a few short, fixed, made-up questions, without a preview. Nothing about this PC is sent; a key, if there is one, goes with the questions. It can take minutes when the model has to be loaded first.
+Assistant
+Background opacity
+Background transparency (experimental)
+Bloom level
+CPU temperature through PawnIO
+CPU usage above
+Check for updates when TMOP starts
+Check now
+Classic
+Clock
+Closing or minimizing the window hides it in the notification area, next to the clock, instead of ending TMOP. Click the icon to show the window again; right-click it for Exit.
+Color keyed graphs
+Compress older history
+Connect.
+Connections
+Ctrl K
+Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe open TMOP for every user on this PC. To undo it without TMOP, see the README or run TMOP.exe --restore-taskmgr.
+DESKTOP · user
+Dark
+Dark (system)
+Data leaves this PC: models.example.com
+Data leaves this PC: models.example.com, on the internet. This stays while the assistant uses this address. Click to change it.
+Days to keep
+Default start page
+Delete history
+Disk
+Display font
+Docker
+Duplicate
+Edit
+English
+Exit
+Export
+F#
+Find what's using a file…
+Flight Recorder
+Free and open source · GPL-# · fonts: Inter, JetBrains Mono, Michroma (SIL OFL)
+From the next scan on, saves what Disk Space, Candidates found, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. TMOP sends it nowhere; an assistant you connect that way can read the list. Off: nothing is saved, and a saved list is deleted.
+Front-facing sidebar and summary icons
+Full strength on mouse over
+GENERAL
+GRAPHS
+General
+Graphs
+HISTORY
+Headings, names and large values: page titles, device and process names, and the Classic popout's title. Other text stays Inter.
+Hide the Docker page
+High frequency visuals
+Highlight duration
+Highlight new and exited processes
+History
+History multiplier
+How much history is kept. With Compress older history on, the live part on the right of the Performance and Docker graphs tracks the grid # and older time is compressed progressively; with it off the Performance graphs fit the whole history.
+Import
+Import TMOG settings
+Inter (default)
+Keep TMOP running in the notification area
+Keep a history of readings
+Keep the list of clean-up candidates
+Kernel
+Key
+Language
+Lets the desktop show through the window's background: turn this on, then lower Background opacity below # %. Experimental on Windows: it may not work with every graphics driver. If the window becomes unusable, run tmop --opaque: a running TMOP turns opaque at once.
+Light
+Low power
+Low-power mode
+Low-power mode is on (Settings > General).\nGraphs: no glide, glow or fill; sampling paused; fewer redraws while the window is in the background. Readings stay exact.
+Memory
+Memory usage above
+Model
+NOTIFICATION AREA
+Names
+Network
+No telemetry, no licensing. TMOP sends data to a model only when you switch on the assistant and press Send (or Test).
+Notification area
+Numbers
+OTHER OPTIONS
+Off
+Off by default. When TMOP starts, and while it keeps running (also in the notification area), at most once a day it asks GitHub for the newest release and shows what's new. Nothing else is sent.
+On disk: # B
+One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
+Open TMOP instead of Windows Task Manager
+Open Windows Task Manager
+Open settings folder
+Open the popout
+Other options
+Palette
+Paths
+Paused
+PawnIO modules: LGPL-#-or-later, licence and source in assets/pawnio at github.com/tekikaito/tmop
+Per core CPU statistics
+Perform.
+Performance  Ctrl+#
+Pixels per update
+Popout
+Popout opacity
+Popout skin
+Popout: Off
+Power
+Power & Freq
+Processes
+Processes  Ctrl+#
+Processes page: a process that starts shows in green, one that exits stays a moment in red.
+Real-time update speed
+Recorder
+Refresh now
+Reload skins and palettes
+Reset
+Restore Windows Task Manager
+SKINS AND FILES
+Search processes by name, PID, user, description
+Services
+Services  Ctrl+#
+Settings
+Settings  Ctrl+,
+Show TMOP in reports
+Show full account name
+Show up time in the status bar
+Skins and files
+Smooth graph curves
+Smooth graph motion and meters between data updates. Turn off to redraw only when new data arrives, minimizing CPU use.
+Start recording to the recordings folder
+Startup
+Startup apps  Ctrl+#
+Stop Disk Space scans without asking
+Stop recording
+Summary
+Summary  Ctrl+#
+Switch to the built-in light theme (your palette stays available in Settings)
+System
+System ()
+System Info  Ctrl+#
+TASK MANAGER
+TMOP
+TMOP (Task Manager OverPowered)
+TMOP — Task Manager OverPowered
+Task Manager
+Temperature
+Temperature above
+Test
+Theme
+Thermals
+Use
+Use dashed lines on summary graphs
+Users
+Users  Ctrl+#
+Uses less CPU and GPU: graphs without glide, glow or fill, updates at most once a second, fewer redraws in the background. Your other settings stay as they are.
+Visual bloom
+WINDOW MANAGEMENT
+What is not translated yet is shown in English. The command line, exported files and log lines are always English.
+What may be sent
+Window management
+With Compress older history on, each data update advances the Performance and Docker graphs by this many pixels; traces glide smoothly between updates.
+on the internet
+qwen#b
+saved automatically
+saved automatically · PATH · Ctrl+,
+tekikaito/tmop
+°C
+°F
+? # processes
+? CPU
+? DISK
+? GPU
+? Generation #
+? Native providers healthy
+? RAM
+? Up #
+? Up —
+? — processes
+
+== settings, other sections
+# days
+# fps
+# is in your network. What is sent there leaves this PC.
+# s
+# skins · # palettes
+# · x#_#
+#B#CFF
+#C#A#FF
+#C#AA#
+#E#ECF#
+#EEAD#
+#F#B#B
+#F#D#F
+#FB#FF
+#FFB#C#
+#× history
+A desktop notification when a value stays above its limit for the time given, then not again until it has dropped well below the limit and at most every # minutes. TMOP checks in the background, also while its window is minimized.
+A faded popout stays out of the way of the desktop behind it, and comes back to full strength while the pointer is over it.
+A key for this address is in the key store of this system.
+A model at another address
+A model on this PC
+ALERTS
+AMD Ryzen and Intel. Needs the PawnIO driver (pawnio.eu) and TMOP running as administrator. Some anti-cheat software objects to PawnIO; if a game does, switching this off may not be enough, as the driver stays installed.
+APPEARANCE
+ASSISTANT
+About
+Accent colour
+Address
+Alerts
+Always on top
+Appearance
+Apps
+Ask before applying Efficiency mode
+Asking the key store. It may want you to unlock it.
+Asks the service for its models and then the model a few short, fixed, made-up questions, without a preview. Nothing about this PC is sent; a key, if there is one, goes with the questions. It can take minutes when the model has to be loaded first.
+Assistant
+Back to the built-in colour
+Background opacity
+Background transparency (experimental)
+Bench
+Bloom level
+CPU temperature through PawnIO
+CPU usage above
+Check for updates when TMOP starts
+Check now
+Classic
+Clock
+Closing or minimizing the window hides it in the notification area, next to the clock, instead of ending TMOP. Click the icon to show the window again; right-click it for Exit.
+Color Keyed Graphs is off: graphs and sparklines use a single blue and these colours aren't used.
+Color keyed graphs
+Colours that identify each metric in graphs, sparklines, meters and the popout.
+Compress older history
+Connect.
+Ctrl K
+Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe open TMOP for every user on this PC. To undo it without TMOP, see the README or run TMOP.exe --restore-taskmgr.
+DESKTOP · user
+Dark
+Data leaves this PC: #
+Data leaves this PC: #, in your network.
+Days to keep
+Default start page
+Delete history
+Disk
+Display font
+Docker
+Drivers
+Duplicate
+Edit
+English
+Experimental. Asks a model of your choice. TMOP brings no model and no key, and sends nothing to a model while this is off. When it is on and tested, two pages have a button to ask it: Disk Space, Candidates (explain the clean-up candidates) and Findings (a diagnosis). Before a question is sent you see what is sent, and the model can change nothing.
+Export
+Fast — #/sec
+Fills in the usual address of the program. Some set-ups of the llama.cpp server use the port #.
+Free and open source · GPL-# · fonts: Inter, JetBrains Mono, Michroma (SIL OFL)
+From the next scan on, saves what Disk Space, Candidates found, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. TMOP sends it nowhere; an assistant you connect that way can read the list. Off: nothing is saved, and a saved list is deleted.
+Front-facing sidebar and summary icons
+Full strength on mouse over
+GENERAL
+GRAPHS
+General
+Graphs
+HISTORY
+Headings, names and large values: page titles, device and process names, and the Classic popout's title. Other text stays Inter.
+Hex colour, such as #EEAD# or #eead#
+Hide the Docker page
+High frequency visuals
+Highlight duration
+Highlight new and exited processes
+History
+History folder: PATH
+History multiplier
+How much history is kept. With Compress older history on, the live part on the right of the Performance and Docker graphs tracks the grid # and older time is compressed progressively; with it off the Performance graphs fit the whole history.
+Import
+Import TMOG settings
+Inter (default)
+Keep TMOP running in the notification area
+Keep a history of readings
+Keep the list of clean-up candidates
+Kernel
+Key
+Known from tests, last result # days ago: the model answers, it can use tools, and it answers in JSON with a schema.
+LM Studio
+Language
+Lets the desktop show through the window's background: turn this on, then lower Background opacity below # %. Experimental on Windows: it may not work with every graphics driver. If the window becomes unusable, run tmop --opaque: a running TMOP turns opaque at once.
+Light
+Low-power mode
+Low-power mode also comes on by itself while this computer runs on its battery, and goes off again on mains power.
+Memory
+Memory usage above
+Model
+NOTIFICATION AREA
+Names
+Names: adds the names of programs, services, devices and drives, and of other files the ending; paths are left out.
+Network
+No key is stored for this address. Many models on a PC need none.
+No telemetry, no licensing. TMOP sends data to a model only when you switch on the assistant and press Send (or Test).
+Normal — #/sec
+Not a GitHub repository (owner/name), so updates come from tekikaito/tmop.
+Not possible now. The key store is still busy.
+Nothing is known from a test yet.
+Notification area
+Numbers
+Numbers: measurements, times and counts; no name of any kind.
+OTHER OPTIONS
+Off
+Off by default. When TMOP starts, and while it keeps running (also in the notification area), at most once a day it asks GitHub for the newest release and shows what's new. Nothing else is sent.
+Ollama
+On disk: # B
+One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
+Open TMOP instead of Windows Task Manager
+Open settings folder
+Other options
+Palette
+Palettes: PATH
+Paths
+Paths: adds paths. The profile folders of other people on this computer are replaced only in findings: elsewhere, such as in the path of a program they run, their names can show.
+Paused
+PawnIO modules: LGPL-#-or-later, licence and source in assets/pawnio at github.com/tekikaito/tmop
+Per core CPU statistics
+Perform.
+Pixels per update
+Popout
+Popout opacity
+Popout skin
+Power
+Processes
+Processes page: a process that starts shows in green, one that exits stays a moment in red.
+Program
+Project on GitHub
+Real-time update speed
+Recorder
+Recordings: PATH
+Release notes
+Reload skins and palettes
+Remove
+Report a problem
+Reset
+Restore Windows Task Manager
+SKINS AND FILES
+Search processes by name, PID, user, description
+Services
+Settings
+Settings file: PATH
+Show TMOP in reports
+Show full account name
+Show up time in the status bar
+Skin folders: PATH; PATH; PATH
+Skins and files
+Smooth graph curves
+Smooth graph motion and meters between data updates. Turn off to redraw only when new data arrives, minimizing CPU use.
+Star TMOP on GitHub
+Startup
+Stop Disk Space scans without asking
+Store
+Storing the key. The key store may want you to unlock it.
+Summary
+System
+System ()
+System (English)
+TASK MANAGER
+TMOP
+TMOP never sends the contents of files, command lines or window titles.
+TMOP — Task Manager OverPowered
+Task Manager
+Task Manager currently opens another copy of TMOP: PATH
+Temperature
+Temperature above
+Test
+The GitHub repository (owner/name) TMOP takes updates from. Empty: tekikaito/tmop, which this copy was released from. Only enter a fork you trust: TMOP installs what it publishes.
+The key goes over plain http, so others in your network can read it on the way. An address with https:// avoids that.
+Theme
+Thermals
+This address uses plain http. A key stored here would go over it, and others in your network could read it on the way.
+Turn on automatically on battery
+Update source
+Update speed is Paused, so no samples arrive and no alert can fire. Choose another speed under General.
+Updates come from github.com/someone/fork. Only enter a fork you trust: TMOP installs what it publishes.
+Use
+Use dashed lines on summary graphs
+Users
+Uses less CPU and GPU: graphs without glide, glow or fill, updates at most once a second, fewer redraws in the background. Your other settings stay as they are.
+Visual bloom
+WINDOW MANAGEMENT
+What is not translated yet is shown in English. The command line, exported files and log lines are always English.
+What may be sent
+Window management
+With Compress older history on, each data update advances the Performance and Docker graphs by this many pixels; traces glide smoothly between updates.
+for
+http://#/v#
+http://localhost:#/v#
+https://github.com/tekikaito/tmop
+https://github.com/tekikaito/tmop/issues/new/choose
+https://github.com/tekikaito/tmop/releases/tag/v#
+in your network
+llama.cpp server
+localhost is on this PC. TMOP sends nothing beyond it. A program there can still pass it on, such as Ollama with a cloud model.
+no repository
+qwen#b
+s
+saved automatically
+saved automatically · PATH · Ctrl+,
+someone/fork
+tekikaito/tmop
+°C
+°F
+? # processes
+? CPU
+? DISK
+? GPU
+? Generation #
+? Native providers healthy
+? RAM
+? Up #
+? Up —
+? — processes
+
+== startup apps
+# entries · last boot Day #
+# entries · last boot Day # · entry#.made disabled, from the next sign-in
+# entries · last boot Day # · entry#.made disabled, from the next sign-in · Ctrl+#
+# entries · last boot Day # · entry#.made enabled, from the next sign-in · Ctrl+#
+# entries · last boot Day # · entry#.made is no longer listed
+# entries · last boot Day # · entry#.made is no longer listed · Ctrl+#
+# entries · last boot Day # · entry#.made still reads as enabled · Ctrl+#
+Autostart: all users
+Autostart: current user
+COMMAND
+Copy table as CSV
+DISABLED
+Disable
+Disabled
+ENABLED
+Enable
+Enable / Disable
+Enabled
+Filter by name or command
+LOCATION
+Launch agent: all users
+Launch agent: current user
+Launch daemon: system
+Move left
+Move right
+NAME ↑
+PUBLISHER
+REGISTRY
+Reading startup entries…
+Refresh
+Registry: all users
+Registry: all users (#-bit)
+Registry: current user
+Run keys
+STARTUP FOLDERS
+STATUS
+Save table as CSV…
+Select an entry first
+Shortcuts in Startup
+Startup apps
+Startup folder: all users
+Startup folder: current user
+TMOP cannot switch this kind of entry
+The all-users file turns itself off; TMOP does not override it
+Turned off in Windows settings
+entry#.made
+last boot Day #
+last boot Day # · entry#.made still reads as disabled
+last boot Day # · entry#.made still reads as disabled · Ctrl+#
+made up
+maker.made
+of # startup entries
+systemd: current user
+up.made --quiet
+
+== summary
+# GB
+# GB / # GB
+# GB installed
+# MB
+# MB/s
+# process
+# processes
+#% of memory is in use, so Windows moves data to disk to free some, which makes apps feel slow. This has lasted # min.
+#% of memory is in use. studio.made is the busiest app right now (#% CPU).
+APP
+All processes →
+Base # GHz
+CPU
+CPU #%
+CPU is under heavy load.
+CPU —
+Cache
+Critical · # GB free
+Critical · # min
+DISK
+DISK #
+Disk #%
+Disk activity is also high (#%); with memory this full, Windows may be paging.
+Disk is saturated.
+Disk —
+Elevated · # min
+End studio.made…
+Everything looks good.
+Free
+GB
+GPU
+GPU #
+GPU #%
+H
+Hide
+M
+MB
+MB/s
+MEMORY
+Memory #%
+Memory is almost full.
+Memory is getting full.
+Memory looks good.
+Memory —
+NETWORK
+No resource is under pressure.
+Normal
+Other apps
+Problems Windows recorded (disk and file system errors, crashes, unexpected shutdowns), devices with a problem, a CPU held below its limit and drive health
+Process starts and exits appear here
+R # KB/s · W # MB/s
+R # MB/s · W # MB/s
+R — · W —
+Reading the processes…
+Recorded problems: not read yet ›
+S
+SYSTEM HEALTH
+SYSTEM HEALTH · PRESSURE
+See studio.made's processes
+Show CPU users →
+Show GPUs grouped
+Show GPUs separately
+Show disk users →
+Show disks grouped
+Show disks separately
+Show memory users →
+TIMELINE
+TOP CONSUMERS
+Taking the first readings.
+The CPU and the disk have no reading.
+The disk is active #% of the time, so anything waiting for it feels slow. This has lasted # min.
+The memory, the CPU and the disk are measured from the next sample on.
+The processor is at #%. studio.made is the busiest app right now (#% CPU). This has lasted # min.
+This is expected
+VRAM # / # GB · Made Up GPU #
+VRAM # / # GB · Other GPU #
+View GPU activity
+WHAT IS MY PC DOING?
+WHERE THE MEMORY WENT
+What is my PC doing? →
+Windows
+helper.made
+mail.made
+mail.made started
+old.made exited
+studio.made
+studio.made is holding # GB of memory across # processes.
+studio.made is reading and writing # MB/s across # processes.
+studio.made is the busiest app right now (#% CPU). No resource is under pressure.
+studio.made is the busiest app right now (#% CPU). The CPU and the disk have no reading.
+studio.made is the busiest app, using #% of the processor and # GB of memory.
+studio.made is using #% of the processor across # processes.
+↓ # MB/s · ↑ # MB/s
+
+== system info
+# GB
+# GB installed
+# GB, driver #
+# GHz.made
+# GPU cores
+# threads
+#.made
+Architecture
+BIOS
+BIOS date
+Computer name
+Copy report
+DEVICE
+DISPLAY ADAPTERS
+Desktop
+Domain / workgroup
+Edition
+Firmware
+Firmware version
+HARDWARE
+Identifier
+Installed memory
+Installed on
+Kernel
+Logical processors
+MEMORY
+Made Up GPU maker's CPU
+Manufacturer
+Maximum speed
+Memory speed
+Model
+Motherboard
+OPERATING SYSTEM
+OS build
+On
+PATH
+PROCESSOR
+PROCESSOR AND MEMORY
+Physical cores
+Processor
+Rated speed
+Refresh
+Registered owner
+Secure Boot
+System Info
+System root
+Time zone
+UP TIME
+Unknown
+Unsupported
+Up time
+User
+Version
+WINDOWS
+bios.made
+board.made
+build
+build 
+build #
+chip.made
+cpu.made
+desk.made
+driver #
+gpu.made
+group.made
+id.made
+made up
+maker.made
+model.made
+os.made
+os.made #
+pc.made
+pc.made · last boot Day #
+pc.made · read # · Ctrl+#
+user.made
+x#
+zone.made
+
+== users
+# GB
+# MB/s
+# accounts · Ctrl+#
+# sessions · Ctrl+#
+# with windows
+#% · # GB
+ACCOUNTS
+Accounts with app windows
+Accounts with processes
+Active · console
+BUSIEST
+Background · no window
+CPU
+CPU · #S
+CPU ↓
+Copy table as CSV
+DISK
+Distinct account / session pairs
+MEMORY
+MEMORY ↓
+Move left
+Move right
+PROCESSES
+Refresh
+SERVICE.MADE · TOP APPS
+SESSION
+SESSION # · SERVICE.MADE · TOP APPS
+SESSION # · USER.MADE · TOP APPS
+SESSION # · — · TOP APPS
+SIGNED IN
+STATUS
+Save table as CSV…
+Services · no window
+Sessions with app windows
+USER
+USER.MADE · TOP APPS
+Users
+secret.made
+service.made
+up.made
+user.made
+— · TOP APPS
