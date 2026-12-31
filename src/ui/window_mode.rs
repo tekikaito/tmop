@@ -8,9 +8,14 @@
 //! asked (a tiling window manager, a smaller screen) is not remembered either: only what changes
 //! after that is.
 //!
+//! What was asked before a change of mode may also take effect after it, and look like an arrival or
+//! like something the person did. So where something could still be under way, the window counts as
+//! arrived only once it has stayed there for a while ([`HOLD`]).
+//!
 //! Maximized belongs to the full view. Maximizing the compact window opens the full view
 //! maximized; its normal size is then set when it is un-maximized, as the system would go back to
-//! the compact one. Full screen counts as maximized, and is left before a change of mode.
+//! the compact one. Full screen counts as maximized, and is left before a change of mode. On macOS
+//! nothing says that a window was zoomed, so its zoom button is off in the compact mode.
 
 use super::placement::{command_position, current_position, current_size, native_scale, Placement};
 use super::MaximizedMemory;
@@ -28,6 +33,8 @@ const LEAVE_LIMIT: f64 = 3.0;
 const ASK_AGAIN: f64 = 0.25;
 /// How long the window may take to reach its size and place.
 const ARRIVE_LIMIT: f64 = 1.5;
+/// How long it must have stayed there when something asked earlier may still take effect.
+const HOLD: f64 = 0.8;
 /// How long a window must be seen un-maximized before its normal size is set.
 const RESTORED: f64 = 0.1;
 
@@ -55,13 +62,31 @@ pub struct Frame {
     pub maximized: Option<bool>,
 }
 
+/// Where the window is sent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Trip {
+    want: Spot,
+    /// Maximize it when it is there.
+    maximize: bool,
+    /// Something asked before may still take effect.
+    unsure: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
     Settled,
     /// Waits for the window to be neither maximized nor full screen (`asked`: since when).
-    Leave { want: Spot, maximize: bool, asked: Option<f64> },
-    /// The size and place were asked for at `since`.
-    Arrive { want: Spot, maximize: bool, since: f64, again: bool },
+    Leave { trip: Trip, asked: Option<f64> },
+    /// The size and place were asked for at `since`; the window has them since `there`.
+    Arrive { trip: Trip, since: f64, again: bool, there: Option<f64> },
+}
+
+/// The window as one frame sees it.
+#[derive(Clone, Copy)]
+struct Now<'a> {
+    info: &'a ViewportInfo,
+    ppp: f32,
+    time: f64,
 }
 
 /// Which mode the window is in, and what of it is remembered.
@@ -80,6 +105,9 @@ pub struct WindowModes {
     /// with counts, which follows the monitor by itself.
     min_sent: Option<f32>,
     compact_min: [f32; 2],
+    /// Nothing reports a zoomed window ([`Self::zoom_button`]).
+    zoom_unseen: bool,
+    zoom_off: bool,
 }
 
 /// Maximized or full screen.
@@ -91,7 +119,7 @@ impl WindowModes {
     /// The window as it was created: in `mode`, at `restore` (see [`Placement::new`]), `maximized`
     /// when that was asked for. `compact_min`: the smallest inner size of the compact mode.
     pub fn new(mode: Mode, restore: Option<WindowPos>, maximized: bool, compact_min: [f32; 2]) -> Self {
-        Self { mode, step: Step::Settled, placement: Placement::new(restore), maximized: MaximizedMemory::new(maximized), refused: Spot::default(), borrowed: None, min_sent: None, compact_min }
+        Self { mode, step: Step::Settled, placement: Placement::new(restore), maximized: MaximizedMemory::new(maximized), refused: Spot::default(), borrowed: None, min_sent: None, compact_min, zoom_unseen: cfg!(target_os = "macos"), zoom_off: false }
     }
 
     pub fn mode(&self) -> Mode {
@@ -104,9 +132,10 @@ impl WindowModes {
     }
 
     /// Whether the compact page is drawn in a window of `size` (points at zoom 1). On the way to
-    /// the full view it stays until there is room: the pages need the full view's smallest size.
+    /// the full view, also from maximized, it stays until there is room: the pages need the full
+    /// view's smallest size.
     pub fn draws_compact(&self, size: Vec2) -> bool {
-        self.mode == Mode::Compact || (self.step != Step::Settled && (size.x < FULL_MIN[0] - 1.0 || size.y < FULL_MIN[1] - 1.0))
+        self.mode == Mode::Compact || (self.moving() && (size.x < FULL_MIN[0] - 1.0 || size.y < FULL_MIN[1] - 1.0))
     }
 
     /// Changes to mode `to`, whose window belongs at `want`; `maximize` it when it is there.
@@ -117,7 +146,9 @@ impl WindowModes {
         }
         let last = self.latest();
         self.mode = to;
-        self.step = Step::Leave { want, maximize, asked: None };
+        // The last move is not over, was not done in time, or the window is still to be maximized.
+        let unsure = self.moving() || self.refused != Spot::default() || self.maximized.waiting;
+        self.step = Step::Leave { trip: Trip { want, maximize, unsure }, asked: None };
         self.placement = Placement::default();
         self.maximized = MaximizedMemory::new(maximize);
         self.refused = Spot::default();
@@ -126,9 +157,9 @@ impl WindowModes {
     }
 
     /// The last size and place seen of the mode shown, settled or not; nothing while the window
-    /// is on its way or has the other mode's normal size.
+    /// is on its way, or has not been seen in its own size since it was maximized in the compact mode.
     pub fn latest(&self) -> Spot {
-        if self.step != Step::Settled || self.borrowed.is_some() {
+        if self.step != Step::Settled {
             return Spot::default();
         }
         let (position, size) = self.placement.latest();
@@ -155,54 +186,82 @@ impl WindowModes {
             }
             return out;
         }
+        let now = Now { info, ppp, time };
         match self.step {
-            Step::Leave { want, maximize, asked } => match asked {
+            Step::Leave { trip, asked } => match asked {
                 None if filled(info) => {
                     out.commands = vec![ViewportCommand::Fullscreen(false), ViewportCommand::Maximized(false)];
-                    self.step = Step::Leave { want, maximize, asked: Some(time) };
+                    self.step = Step::Leave { trip, asked: Some(time) };
                 }
                 Some(since) if filled(info) && time - since < LEAVE_LIMIT => {}
-                _ => self.send(want, maximize, false, info, ppp, time, &mut out),
-            },
-            Step::Arrive { want, maximize, since, again } => {
-                let size = current_size(info, ppp);
-                let position = current_position(info, ppp);
-                let sized = near_size(want.size, size);
-                // Where no place is reported (Wayland) there is none to wait for.
-                let placed = near_position(want.position, position);
-                if (sized && placed) || filled(info) || time - since >= ARRIVE_LIMIT {
-                    if !filled(info) {
-                        self.refused = Spot { position: position.filter(|_| !placed), size: size.filter(|_| !sized) };
-                        if maximize {
-                            out.commands.push(ViewportCommand::Maximized(true));
-                        }
-                    }
-                    self.step = Step::Settled;
-                } else if !again && time - since >= ASK_AGAIN {
-                    self.send(want, maximize, true, info, ppp, since, &mut out);
+                _ => {
+                    self.send(&trip, now, &mut out);
+                    self.step = Step::Arrive { trip, since: time, again: false, there: None };
                 }
-            }
-            Step::Settled => self.settled(info, ppp, time, spot, &mut out),
+            },
+            Step::Arrive { trip, since, again, there } => self.arrive(trip, since, again, there, now, &mut out),
+            Step::Settled => self.settled(now, spot, &mut out),
         }
+        self.zoom_button(&mut out);
         out
     }
 
-    /// Sends the window to `want`. The size goes first: a move to a monitor with another scale
-    /// keeps the size in points.
-    #[allow(clippy::too_many_arguments)]
-    fn send(&mut self, want: Spot, maximize: bool, again: bool, info: &ViewportInfo, ppp: f32, since: f64, out: &mut Frame) {
-        out.commands.push(self.minimum(info, ppp));
-        self.min_sent = Some(ppp);
-        if let Some(size) = want.size {
-            out.commands.push(ViewportCommand::InnerSize(points(size, info, ppp)));
+    fn arrive(&mut self, trip: Trip, since: f64, again: bool, there: Option<f64>, now: Now<'_>, out: &mut Frame) {
+        let Now { info, ppp, time } = now;
+        if filled(info) {
+            // Maximized by something asked before: that is left once more. Else by the person.
+            self.step = if trip.unsure { Step::Leave { trip: Trip { unsure: false, ..trip }, asked: None } } else { Step::Settled };
+            return;
         }
-        if let Some(p) = &want.position {
-            out.commands.push(ViewportCommand::OuterPosition(command_position(p, ppp)));
+        let size = current_size(info, ppp);
+        let position = current_position(info, ppp);
+        let sized = near_size(trip.want.size, size);
+        // Where no place is reported (Wayland) there is none to wait for.
+        let placed = near_position(trip.want.position, position);
+        let there = (sized && placed).then(|| there.unwrap_or(time));
+        let hold = if trip.unsure { HOLD } else { 0.0 };
+        if there.is_some_and(|t| time - t >= hold) || (there.is_none() && time - since >= ARRIVE_LIMIT) {
+            self.refused = Spot { position: position.filter(|_| !placed), size: size.filter(|_| !sized) };
+            if trip.maximize {
+                out.commands.push(ViewportCommand::Maximized(true));
+            }
+            self.step = Step::Settled;
+            return;
         }
-        self.step = Step::Arrive { want, maximize, since, again };
+        let ask = there.is_none() && !again && time - since >= ASK_AGAIN;
+        if ask {
+            self.send(&trip, now, out);
+        }
+        self.step = Step::Arrive { trip, since, again: again || ask, there };
     }
 
-    fn settled(&mut self, info: &ViewportInfo, ppp: f32, time: f64, spot: impl FnOnce(Mode) -> Spot, out: &mut Frame) {
+    /// Sends the window to where `trip` goes. The size goes first: a move to a monitor with another
+    /// scale keeps the size in points.
+    fn send(&mut self, trip: &Trip, now: Now<'_>, out: &mut Frame) {
+        let Now { info, ppp, .. } = now;
+        out.commands.push(self.minimum(info, ppp));
+        self.min_sent = Some(ppp);
+        if let Some(size) = trip.want.size {
+            out.commands.push(ViewportCommand::InnerSize(points(size, info, ppp)));
+        }
+        if let Some(p) = &trip.want.position {
+            out.commands.push(ViewportCommand::OuterPosition(command_position(p, ppp)));
+        }
+    }
+
+    /// Off in the compact mode where a zoomed window does not say so: its size would be taken for
+    /// the compact one.
+    fn zoom_button(&mut self, out: &mut Frame) {
+        let off = self.zoom_unseen && self.mode == Mode::Compact;
+        if off != self.zoom_off {
+            self.zoom_off = off;
+            // Before a command that maximizes.
+            out.commands.insert(0, ViewportCommand::EnableButtons { close: true, minimized: true, maximize: !off });
+        }
+    }
+
+    fn settled(&mut self, now: Now<'_>, spot: impl FnOnce(Mode) -> Spot, out: &mut Frame) {
+        let Now { info, ppp, time } = now;
         if self.mode == Mode::Compact && filled(info) {
             self.mode = Mode::Full;
             self.placement = Placement::default();
@@ -219,7 +278,9 @@ impl WindowModes {
                 let since = free.unwrap_or(time);
                 if time - since >= RESTORED {
                     self.borrowed = None;
-                    self.send(spot(Mode::Full), false, false, info, ppp, time, out);
+                    let trip = Trip { want: spot(Mode::Full), maximize: false, unsure: false };
+                    self.send(&trip, now, out);
+                    self.step = Step::Arrive { trip, since: time, again: false, there: None };
                 } else {
                     self.borrowed = Some(Some(since));
                 }
@@ -308,6 +369,7 @@ mod tests {
         maximized: bool,
         fullscreen: bool,
         min: [f32; 2],
+        zoom_button: bool,
         /// A tiling window manager: sizes and places are not taken.
         tiled: bool,
         delay: usize,
@@ -327,6 +389,7 @@ mod tests {
                 maximized: false,
                 fullscreen: false,
                 min: FULL_MIN,
+                zoom_button: true,
                 tiled: false,
                 delay,
                 queue: Vec::new(),
@@ -364,6 +427,7 @@ mod tests {
                 }
                 ViewportCommand::OuterPosition(p) if !self.tiled => (self.normal.0.x, self.normal.0.y) = (p.x as i32, p.y as i32),
                 ViewportCommand::InnerSize(_) | ViewportCommand::OuterPosition(_) => {}
+                ViewportCommand::EnableButtons { maximize, .. } => self.zoom_button = maximize,
                 other => panic!("not expected: {other:?}"),
             }
         }
@@ -445,6 +509,62 @@ mod tests {
             s.run(3.0);
             assert_eq!((s.full.size, s.compact), (Some([1000.0, 700.0]), compact), "delay {delay}");
             assert_eq!(s.normal.1, [1000.0, 700.0]);
+        }
+    }
+
+    /// Any switches at any pace, with answers up to half a second late: at no frame does an exit
+    /// save one mode's size or place as the other's, and the window ends where its mode belongs.
+    #[test]
+    fn late_answers_are_not_taken_for_an_arrival() {
+        let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+        let mut random = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for run in 0..1500 {
+            let mut s = System::new(random(31) as usize);
+            s.run(1.0);
+            let max = random(3) == 0;
+            if max {
+                s.maximized = true;
+                s.run(1.0);
+            }
+            let (full, compact, delay) = (s.full, s.compact, s.delay);
+            for step in 0..random(6) + 1 {
+                let to = if s.modes.mode() == Mode::Full { Mode::Compact } else { Mode::Full };
+                s.switch(to);
+                for frame in 0..random(90) {
+                    s.frame();
+                    let (last, own) = (s.modes.latest(), if s.modes.mode() == Mode::Full { full } else { compact });
+                    assert!(last.size.is_none_or(|v| Some(v) == own.size) && last.position.is_none_or(|v| Some(v) == own.position), "run {run}, delay {delay}, switch {step}, frame {frame}: {last:?}");
+                    assert_eq!((s.full, s.compact, s.full_maximized, s.modes.mode()), (full, compact, max, to), "run {run}, delay {delay}, switch {step}, frame {frame}");
+                }
+            }
+            s.run(8.0);
+            let (at, big) = if s.modes.mode() == Mode::Full { (full, max) } else { (compact, false) };
+            assert_eq!((s.full, s.compact, s.full_maximized), (full, compact, max), "run {run}, delay {delay}");
+            assert_eq!((s.normal, s.maximized), ((at.position.unwrap(), at.size.unwrap()), big), "run {run}, delay {delay}");
+        }
+    }
+
+    /// Where nothing reports a zoomed window (macOS) its button is off in the compact mode, also
+    /// when TMOP starts in it, and on again in the full view.
+    #[test]
+    fn the_zoom_button_is_off_while_compact_on_macos() {
+        for unseen in [false, true] {
+            let mut s = System::new(1);
+            s.modes.zoom_unseen = unseen;
+            s.run(1.0);
+            assert!(s.zoom_button);
+            for (to, on) in [(Mode::Compact, !unseen), (Mode::Full, true), (Mode::Compact, !unseen)] {
+                s.switch(to);
+                s.run(0.1);
+                assert_eq!(s.zoom_button, on, "{to:?}");
+            }
+            let mut m = WindowModes { zoom_unseen: unseen, ..WindowModes::new(Mode::Compact, None, false, COMPACT_MIN) };
+            assert_eq!(m.frame(&s.info(), 1.0, 0.0, |_| Spot::default()).commands.len(), usize::from(unseen));
         }
     }
 
@@ -559,6 +679,23 @@ mod tests {
         assert!(s.modes.draws_compact(vec2(380.0, 528.0)) && !s.modes.draws_compact(vec2(900.0, 600.0)));
         s.run(3.0);
         assert!(!s.modes.draws_compact(vec2(1320.0, 860.0)));
+        // The compact window maximized and back: no page of the full view in the compact size.
+        s.switch(Mode::Compact);
+        s.run(3.0);
+        s.maximized = true;
+        s.run(1.0);
+        assert!(!s.modes.draws_compact(vec2(2560.0, 1400.0)));
+        // The system may go back to the old rectangle, below the new smallest size.
+        (s.maximized, s.normal.1) = (false, [380.0, 528.0]);
+        let mut small = 0;
+        while s.normal.1[0] < FULL_MIN[0] {
+            s.frame();
+            assert!(s.modes.draws_compact(vec2(380.0, 528.0)), "frame {small}");
+            small += 1;
+        }
+        assert!(small > 5 && small < 60, "{small} frames");
+        s.run(1.0);
+        assert_eq!(s.normal.1, [1320.0, 860.0]);
     }
 
     #[test]
