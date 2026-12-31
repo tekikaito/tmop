@@ -2,7 +2,8 @@
 //! set-up. Opened from the Engine tab; [`show`] draws it each frame from `dialogs::show`.
 
 use crate::i18n::Piece;
-use super::{engine_tab, wizards, DockerState};
+use crate::tr;
+use super::{engine_tab, wizards, words, DockerState};
 use crate::docker::backend::NoticeKind;
 use crate::engine::manager::WslCheck;
 use crate::ui::theme;
@@ -24,7 +25,7 @@ pub struct EngineWizard {
 
 /// Opens the wizard. The WSL check runs on the next frame, once per opening.
 pub fn open(docker: &mut DockerState) {
-    let status = docker.engine.status();
+    let status = docker.engine_status();
     let w = &mut docker.ui.engine_wizard;
     w.open = true;
     w.checked = false;
@@ -38,10 +39,13 @@ pub fn show(app: &mut App, ctx: &egui::Context, fd: &FrameData<'_>) {
     }
     if !app.docker.ui.engine_wizard.checked {
         app.docker.ui.engine_wizard.checked = true;
-        app.docker.engine.check_wsl();
+        // A status that was handed in has its answer already.
+        if app.docker.ui.engine_status.is_none() {
+            app.docker.engine.check_wsl();
+        }
     }
-    let pal = fd.pal;
-    let status = app.docker.engine.status();
+    let (pal, lang) = (fd.pal, fd.lang);
+    let status = app.docker.engine_status();
     let mut close = false;
     let mut setup: Option<PathBuf> = None;
     let mut failure: Option<String> = None;
@@ -50,32 +54,32 @@ pub fn show(app: &mut App, ctx: &egui::Context, fd: &FrameData<'_>) {
             ui,
             &pal,
             Some((Icon::Container, pal.accent)),
-            &[Piece::words("Set up TMOP engine")],
-            &format!("Installs a small Linux system with Docker, run by WSL 2. About 140 MB is downloaded from github.com/{}.", crate::engine::RELEASE_REPO),
+            &[Piece::words(tr!(lang, engine_wizard))],
+            &tr!(lang, engine_wizard_lead, place = format!("github.com/{}", crate::engine::RELEASE_REPO)),
         );
         ui.add_space(12.0);
         let w = &mut app.docker.ui.engine_wizard;
         ui.label(
-            RichText::new("Containers, images and volumes are stored in the data folder below, which must be empty or a previous engine folder. Choose another drive if C: is small.")
+            RichText::new(tr!(lang, engine_folder_hint))
                 .font(theme::ui(12.5))
                 .color(pal.text_dim),
         );
         ui.add_space(6.0);
-        engine_tab::wsl_line(ui, &pal, &status.wsl);
+        engine_tab::wsl_line(ui, &pal, lang, &status.wsl);
         if status.wsl == WslCheck::Missing {
             ui.horizontal(|ui| {
-                if widgets::button(ui, "Install WSL...", &pal, None).clicked() {
+                if widgets::button(ui, tr!(lang, engine_install_wsl), &pal, None).clicked() {
                     failure = app.docker.engine.install_wsl().err();
                 }
-                ui.label(RichText::new("Windows asks for permission; restart your PC when it finishes.").font(theme::ui(12.0)).color(pal.text_faint));
+                ui.label(RichText::new(tr!(lang, engine_wsl_restart)).font(theme::ui(12.0)).color(pal.text_faint));
             });
         }
 
         ui.add_space(8.0);
-        wizards::label(ui, "Data folder", &pal);
+        wizards::label(ui, tr!(lang, engine_folder), &pal);
         ui.horizontal(|ui| {
             ui.add(wizards::single(&mut w.data_dir, "", 400.0));
-            if widgets::button(ui, "Browse...", &pal, None).clicked() {
+            if widgets::button(ui, tr!(lang, docker_browse), &pal, None).clicked() {
                 let mut dialog = rfd::FileDialog::new();
                 if !w.data_dir.trim().is_empty() {
                     dialog = dialog.set_directory(w.data_dir.trim());
@@ -88,14 +92,14 @@ pub fn show(app: &mut App, ctx: &egui::Context, fd: &FrameData<'_>) {
 
         let wsl_ready = matches!(status.wsl, WslCheck::Ready { .. });
         let ready = wsl_ready && !status.busy && !w.data_dir.trim().is_empty();
-        match wizards::footer(ui, &pal, &[(ButtonKind::Ghost, "Cancel", true), (ButtonKind::Primary, "Set up", ready)]) {
+        match wizards::footer(ui, &pal, &[(ButtonKind::Ghost, tr!(lang, cancel), true), (ButtonKind::Primary, tr!(lang, engine_set_up), ready)]) {
             Some(0) => close = true,
             Some(_) => setup = Some(PathBuf::from(w.data_dir.trim())),
             None => {}
         }
     });
     if let Some(e) = failure {
-        app.docker.ui.toast(NoticeKind::Error, e);
+        app.docker.ui.toast(NoticeKind::Error, words::said(lang, &e));
     }
     if let Some(dir) = setup {
         // The engine's context becomes the active one once the engine runs (see `App::engine_poll`).

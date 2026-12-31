@@ -331,7 +331,7 @@ impl App {
             self.tray_ui.unsampled |= interval.is_none();
             self.set_sample_interval(interval);
             // Container alerts go out as they come, not as a burst of toasts at the next Show.
-            self.docker.notify_while_hidden();
+            self.docker.notify_while_hidden(self.lang());
         }
     }
 

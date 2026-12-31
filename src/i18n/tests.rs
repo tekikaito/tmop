@@ -254,6 +254,7 @@ fn the_language_files_have_no_mistakes() {
         "del_icloud", "del_cloud", "del_bin_off_advice", "del_bin_large_advice", "del_bad_end_advice", "cand_safe",
         "taskmgr_confirm", "taskmgr_confirm_copy", "taskmgr_confirm_admin", "taskmgr_confirm_foreign", "taskmgr_confirm_other", "taskmgr_risk_downloads", "taskmgr_risk_temporary", "taskmgr_risk_removable",
         "key_in_the_open", "assistant_never_sent", "privacy_numbers_what", "privacy_names_what", "privacy_paths_what", "address_on_this_pc", "badge_leaves", "end_all", "end_only", "svc_stop_button",
+        "docker_remove_dots", "docker_down_dots", "docker_prune_stopped_dots", "docker_prune_dangling_dots", "docker_prune_unused_dots", "docker_prune_dots", "docker_remove_anonymous", "docker_force", "docker_remove_container", "docker_remove_image", "docker_remove_volume", "docker_remove_network", "docker_down_stack", "docker_remove_volumes", "docker_prune_containers", "docker_prune_dangling", "docker_prune_images", "docker_prune_volumes", "docker_prune_networks", "docker_prune_cache", "docker_prune", "docker_down", "engine_remove_dots",
     ];
     // What only such a text says.
     const SAYS: &[&str] = &["permanently", "for good", "cannot be undone", "is lost", "permanent delete", "can be restored", "goes to the recycle bin", "goes to the trash", "go to the {bin} and", "moved to the {bin}", "removes it from", "removes them", "safe to remove", "if it is deleted", "before moving or deleting", "this replaces"];
@@ -351,8 +352,8 @@ fn german_keeps_to_its_glossary() {
 /// both languages sees. So a German text with its arguments in another order than the English one is written down here.
 #[test]
 fn arguments_in_another_order_are_meant() {
-    // "belegt mit 3 Prozessen 2 GB Arbeitsspeicher": the number of processes comes first.
-    const MEANT: &[&str] = &["doing_memory_across", "doing_cpu_across", "doing_disk_across", "alert_above"];
+    // "belegt mit 3 Prozessen 2 GB Arbeitsspeicher": the number of processes comes first. "Images: 3 entfernt": what was removed.
+    const MEANT: &[&str] = &["doing_memory_across", "doing_cpu_across", "doing_disk_across", "alert_above", "said_pruned_size", "said_pruned"];
     let order = |t: &str| split(t).unwrap().into_iter().filter_map(|p| if let Part::Arg(a) = p { Some(a.to_string()) } else { None }).collect::<Vec<_>>();
     let c = Catalog::read(Lang::De.file().unwrap(), TABLE, Lang::De.forms());
     let mut found = Vec::new();
@@ -371,7 +372,7 @@ fn arguments_in_another_order_are_meant() {
 fn units_and_signs_stay_with_their_argument() {
     const UNITS: &[&str] = &["%", "\u{b0}", "GB", "MB", "KB", "B", "GHz", "MHz", "W", "Wh", "s", "ms", "min", "h", "d", "m", "x", "\u{d7}", "/", "fps", "FPS", "RPM", "V", "K", "+"];
     // The German has the unit as a word ("Std.", "Min."), or says it in another place.
-    const MEANT: &[&str] = &["frames_per_second", "lasted_minutes", "problems_age_hours", "popout_disk_rates", "alert_minutes", "ago_minutes", "ago_hours", "ago_days", "age_minutes", "del_partly", "elapsed_minutes", "elapsed_both"];
+    const MEANT: &[&str] = &["frames_per_second", "lasted_minutes", "problems_age_hours", "popout_disk_rates", "alert_minutes", "ago_minutes", "ago_hours", "ago_days", "age_minutes", "del_partly", "elapsed_minutes", "elapsed_both", "engine_minutes_ago", "engine_hours_ago", "said_no_prune"];
     // What is behind each argument: its unit or sign.
     let behind = |text: &str| -> BTreeSet<(String, String)> {
         let parts = split(text).unwrap();

@@ -5,8 +5,9 @@
 //! [`WizardState::open`]; [`show`] draws the open wizard each frame. Engine work runs as
 //! [`Task`]s on the worker runtime and is collected by [`step`] once per frame.
 
-use crate::i18n::Piece;
-use super::{DockerState, DockerUi};
+use crate::i18n::{Lang, Piece};
+use crate::tr;
+use super::{words, DockerState, DockerUi};
 use crate::docker::backend::{Command, Engine, NoticeKind, Task};
 use crate::docker::context::{default_contexts, Context, Endpoint};
 use crate::docker::files;
@@ -27,8 +28,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Hits requested per search.
 const SEARCH_LIMIT: u32 = 25;
+/// An error of a form is kept as the backend says it, in English, and shown with [`words::said`].
 const NOT_CONNECTED: &str = "Not connected to a Docker engine";
-const READ_ONLY: &str = "This host is read-only";
 
 /// Which wizard is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +116,8 @@ pub struct ComposeForm {
     /// Output of the last or running `compose up`.
     pub output: String,
     pub result: Option<Result<(), String>>,
+    /// The answer of [`stack::compose_available`], for a test: it must not start docker.
+    pub available: Option<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -126,7 +129,27 @@ pub struct VolumeForm {
     pub export_name: String,
     pub import: Slot<Task<Result<(), String>>>,
     pub import_name: String,
-    pub status: Option<String>,
+    pub status: Option<VolumeStatus>,
+}
+
+/// How the last export or import ended.
+#[derive(Debug)]
+pub enum VolumeStatus {
+    /// This volume, and the bytes of its archive.
+    Exported(String, u64),
+    Imported(String),
+    /// As the backend says it.
+    Failed(String),
+}
+
+impl VolumeStatus {
+    fn text(&self, lang: Lang) -> String {
+        match self {
+            VolumeStatus::Exported(name, bytes) => tr!(lang, docker_exported, name = name, size = format_bytes(*bytes)),
+            VolumeStatus::Imported(name) => tr!(lang, docker_imported, name = name),
+            VolumeStatus::Failed(e) => words::said(lang, e),
+        }
+    }
 }
 
 /// Toasts and page changes produced while collecting tasks, applied after the state is updated.
@@ -139,28 +162,28 @@ struct Out {
 
 /// Draws the open wizard, if any. Called from `dialogs::show` each frame.
 pub fn show(app: &mut App, ctx: &egui::Context, fd: &FrameData<'_>) {
-    step(&mut app.docker);
+    let (pal, lang) = (fd.pal, fd.lang);
+    step(&mut app.docker, lang);
     let Some(open) = app.docker.ui.dialogs.wizards.open.clone() else { return };
-    let pal = fd.pal;
     let busy = busy(&app.docker.ui.dialogs.wizards, &open);
     let (title, lead) = match &open {
-        Wizard::PullImage => ("Pull image", "Pull an image by name, or search the registry through the engine."),
-        Wizard::RunImage { .. } => ("Run image", "Create and start a container from an image."),
-        Wizard::AddHost => ("Add Docker host", "Connect to another Docker engine over SSH or TCP."),
-        Wizard::ComposeUp { .. } => ("Compose up", "Start the services of a compose file on the active host."),
-        Wizard::ExportVolume { .. } => ("Export volume", "Save the contents of a volume as a .tar archive."),
-        Wizard::ImportVolume { .. } => ("Import volume", "Unpack a .tar archive into a volume."),
+        Wizard::PullImage => (tr!(lang, docker_pull_image), tr!(lang, docker_pull_lead)),
+        Wizard::RunImage { .. } => (tr!(lang, docker_run_image), tr!(lang, docker_run_lead)),
+        Wizard::AddHost => (tr!(lang, docker_host_title), tr!(lang, docker_host_lead)),
+        Wizard::ComposeUp { .. } => (tr!(lang, docker_compose_title), tr!(lang, docker_compose_lead)),
+        Wizard::ExportVolume { .. } => (tr!(lang, docker_export_title), tr!(lang, docker_export_lead)),
+        Wizard::ImportVolume { .. } => (tr!(lang, docker_import_title), tr!(lang, docker_import_lead)),
     };
     kit::dialog(ctx, "docker-wizard", |ui| {
         kit::dialog_header(ui, &pal, Some((Icon::Container, pal.accent)), &[Piece::words(title)], lead);
         ui.add_space(14.0);
         match &open {
-            Wizard::PullImage => pull_body(app, ui, &pal),
-            Wizard::RunImage { .. } => run_body(app, ui, &pal),
-            Wizard::AddHost => host_body(app, ui, &pal),
-            Wizard::ComposeUp { .. } => compose_body(app, ui, &pal),
-            Wizard::ExportVolume { .. } => export_body(app, ui, &pal),
-            Wizard::ImportVolume { .. } => import_body(app, ui, &pal),
+            Wizard::PullImage => pull_body(app, ui, &pal, lang),
+            Wizard::RunImage { .. } => run_body(app, ui, &pal, lang),
+            Wizard::AddHost => host_body(app, ui, &pal, lang),
+            Wizard::ComposeUp { .. } => compose_body(app, ui, &pal, lang),
+            Wizard::ExportVolume { .. } => export_body(app, ui, &pal, lang),
+            Wizard::ImportVolume { .. } => import_body(app, ui, &pal, lang),
         }
     });
     let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -215,7 +238,7 @@ fn busy(w: &WizardState, open: &Wizard) -> bool {
 
 /// Once per frame, before drawing: resets the form of a newly opened wizard, then collects
 /// finished tasks and the output of a running compose.
-fn step(docker: &mut DockerState) {
+fn step(docker: &mut DockerState, lang: Lang) {
     let backend = docker.backend.as_ref();
     let ui: &mut DockerUi = &mut docker.ui;
     let mut out = Out::default();
@@ -224,10 +247,10 @@ fn step(docker: &mut DockerState) {
         w.shown = w.open.clone();
         open_form(w, &ui.snap.stacks);
     }
-    poll_pull(w, &mut out);
-    poll_run(w, &mut out);
-    poll_compose(w, &mut out);
-    poll_volume(w, &mut out);
+    poll_pull(w, &mut out, lang);
+    poll_run(w, &mut out, lang);
+    poll_compose(w, &mut out, lang);
+    poll_volume(w, &mut out, lang);
     if out.refresh {
         if let Some(b) = backend {
             b.send(Command::Refresh);
@@ -296,16 +319,16 @@ fn take_done<A: Send + 'static>(slot: &mut Slot<Task<Result<A, String>>>) -> Opt
     None
 }
 
-fn poll_pull(w: &mut WizardState, out: &mut Out) {
+fn poll_pull(w: &mut WizardState, out: &mut Out, lang: Lang) {
     let f = &mut w.pull;
     if let Some(r) = take_done(&mut f.pull) {
         match r {
             Ok(()) => {
-                out.toasts.push((NoticeKind::Success, format!("Pulled {}", f.pulling)));
+                out.toasts.push((NoticeKind::Success, tr!(lang, docker_pulled, image = &f.pulling)));
                 out.refresh = true;
             }
             Err(e) => {
-                out.toasts.push((NoticeKind::Error, format!("Pull failed: {e}")));
+                out.toasts.push((NoticeKind::Error, tr!(lang, docker_pull_failed, error = words::said(lang, &e))));
                 f.error = Some(e);
             }
         }
@@ -325,34 +348,34 @@ fn poll_pull(w: &mut WizardState, out: &mut Out) {
     }
 }
 
-fn poll_run(w: &mut WizardState, out: &mut Out) {
+fn poll_run(w: &mut WizardState, out: &mut Out, lang: Lang) {
     match take_done(&mut w.run.task) {
         Some(Ok(id)) => {
             let typed = w.run.spec.name.trim().to_string();
             let name = if typed.is_empty() { short_id(&id) } else { typed };
-            out.toasts.push((NoticeKind::Success, format!("Started {name}")));
+            out.toasts.push((NoticeKind::Success, tr!(lang, said_started, what = name)));
             out.refresh = true;
             out.select = Some(id);
             w.run.error = None;
             w.open = None;
         }
         Some(Err(e)) => {
-            out.toasts.push((NoticeKind::Error, format!("Run failed: {e}")));
+            out.toasts.push((NoticeKind::Error, tr!(lang, docker_run_failed, error = words::said(lang, &e))));
             w.run.error = Some(e);
         }
         None => {}
     }
 }
 
-fn poll_compose(w: &mut WizardState, out: &mut Out) {
+fn poll_compose(w: &mut WizardState, out: &mut Out, lang: Lang) {
     let f = &mut w.compose;
     let Some(run) = f.run.0.as_ref() else { return };
     f.output = lock(&run.output).clone();
     let finished = lock(&run.result).clone();
     if let Some(res) = finished {
         match &res {
-            Ok(()) => out.toasts.push((NoticeKind::Success, "Compose up finished".into())),
-            Err(_) => out.toasts.push((NoticeKind::Error, "Compose up failed".into())),
+            Ok(()) => out.toasts.push((NoticeKind::Success, tr!(lang, docker_compose_done).into())),
+            Err(_) => out.toasts.push((NoticeKind::Error, tr!(lang, docker_compose_failed).into())),
         }
         f.result = Some(res);
         f.run.0 = None;
@@ -360,32 +383,32 @@ fn poll_compose(w: &mut WizardState, out: &mut Out) {
     }
 }
 
-fn poll_volume(w: &mut WizardState, out: &mut Out) {
+fn poll_volume(w: &mut WizardState, out: &mut Out, lang: Lang) {
     let f = &mut w.volume;
     if let Some(r) = take_done(&mut f.export) {
         match r {
             Ok(bytes) => {
-                let text = format!("Exported {} ({})", f.export_name, format_bytes(bytes));
-                out.toasts.push((NoticeKind::Success, text.clone()));
-                f.status = Some(text);
+                let done = VolumeStatus::Exported(f.export_name.clone(), bytes);
+                out.toasts.push((NoticeKind::Success, done.text(lang)));
+                f.status = Some(done);
             }
             Err(e) => {
-                out.toasts.push((NoticeKind::Error, format!("Export failed: {e}")));
-                f.status = Some(e);
+                out.toasts.push((NoticeKind::Error, tr!(lang, docker_export_failed, error = words::said(lang, &e))));
+                f.status = Some(VolumeStatus::Failed(e));
             }
         }
     }
     if let Some(r) = take_done(&mut f.import) {
         match r {
             Ok(()) => {
-                let text = format!("Imported into {}", f.import_name);
-                out.toasts.push((NoticeKind::Success, text.clone()));
+                let done = VolumeStatus::Imported(f.import_name.clone());
+                out.toasts.push((NoticeKind::Success, done.text(lang)));
                 out.refresh = true;
-                f.status = Some(text);
+                f.status = Some(done);
             }
             Err(e) => {
-                out.toasts.push((NoticeKind::Error, format!("Import failed: {e}")));
-                f.status = Some(e);
+                out.toasts.push((NoticeKind::Error, tr!(lang, docker_import_failed, error = words::said(lang, &e))));
+                f.status = Some(VolumeStatus::Failed(e));
             }
         }
     }
@@ -444,12 +467,16 @@ fn multi<'a>(text: &'a mut String, hint: &'a str, width: f32) -> impl egui::Widg
 
 /// Small button that is clicked only when `enabled`.
 pub(super) fn enabled_button(ui: &mut egui::Ui, label: &str, pal: &Palette, enabled: bool) -> bool {
+    // The inner `Ui` starts no new row by itself.
+    if ui.layout().main_wrap() && widgets::text_width(ui.painter(), label, theme::semibold(13.0)) + 28.0 > ui.available_size_before_wrap().x {
+        ui.end_row();
+    }
     let clicked = ui.add_enabled_ui(enabled, |ui| Button::new(label).size(ButtonSize::Small).show(ui, pal).clicked()).inner;
     clicked && enabled
 }
 
 /// Progress of a pull: bar or spinner, status line and layer count.
-fn progress_view(ui: &mut egui::Ui, progress: &Mutex<PullProgress>, pal: &Palette) {
+fn progress_view(ui: &mut egui::Ui, progress: &Mutex<PullProgress>, pal: &Palette, lang: Lang) {
     let p = lock(progress).clone();
     match p.fraction() {
         Some(fraction) => {
@@ -460,11 +487,11 @@ fn progress_view(ui: &mut egui::Ui, progress: &Mutex<PullProgress>, pal: &Palett
         }
     }
     if !p.status.is_empty() {
-        label(ui, &p.status, pal);
+        label(ui, &words::pull_status(lang, &p.status), pal);
     }
     if !p.layers.is_empty() {
         let done = p.layers_done();
-        label(ui, &format!("Layers {done} of {}", p.layers.len()), pal);
+        label(ui, &tr!(lang, docker_layers, done = done.to_string(), all = p.layers.len().to_string()), pal);
     }
 }
 
@@ -478,7 +505,7 @@ enum PullAction {
     Run(String),
 }
 
-fn pull_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
+fn pull_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette, lang: Lang) {
     let engine = engine(app);
     let f = &mut app.docker.ui.dialogs.wizards.pull;
     let pulling = f.pull.0.is_some();
@@ -486,21 +513,21 @@ fn pull_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
     let mut action = None;
 
     ui.horizontal(|ui| {
-        label(ui, "Image", pal);
+        label(ui, tr!(lang, docker_col_image), pal);
         ui.add(single(&mut f.image, "nginx:latest", 380.0));
-        if enabled_button(ui, "Pull", pal, !pulling && !f.image.trim().is_empty()) {
+        if enabled_button(ui, tr!(lang, docker_pull), pal, !pulling && !f.image.trim().is_empty()) {
             action = Some(PullAction::Pull(f.image.clone()));
         }
     });
     if pulling {
-        progress_view(ui, &f.progress, pal);
+        progress_view(ui, &f.progress, pal, lang);
     }
     ui.add_space(10.0);
-    ui.label(RichText::new("Search").font(theme::semibold(14.0)).color(pal.text));
+    ui.label(RichText::new(tr!(lang, search)).font(theme::semibold(14.0)).color(pal.text));
     ui.horizontal(|ui| {
-        label(ui, "Term", pal);
+        label(ui, tr!(lang, docker_term), pal);
         ui.add(single(&mut f.term, "busybox", 380.0));
-        if enabled_button(ui, "Search", pal, !searching && !f.term.trim().is_empty()) {
+        if enabled_button(ui, tr!(lang, search), pal, !searching && !f.term.trim().is_empty()) {
             action = Some(PullAction::Search(f.term.clone()));
         }
         if searching {
@@ -508,30 +535,30 @@ fn pull_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
         }
     });
     if let Some(e) = &f.error {
-        note(ui, e, pal);
+        note(ui, &words::said(lang, e), pal);
     }
     let hits = f.hits.clone();
     if hits.is_empty() && f.searched && !searching {
-        label(ui, "No images found.", pal);
+        label(ui, tr!(lang, docker_no_hits), pal);
     }
     if !hits.is_empty() {
         egui::ScrollArea::vertical().id_salt("pull-hits").max_height(260.0).auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
             egui::Grid::new("pull-hit-grid").num_columns(5).spacing([14.0, 6.0]).striped(true).show(ui, |ui| {
-                for head in ["Name", "Stars", "Official", "Description", ""] {
+                for head in [tr!(lang, col_name), tr!(lang, docker_stars), tr!(lang, docker_official), tr!(lang, col_description), ""] {
                     label(ui, head, pal);
                 }
                 ui.end_row();
                 for h in &hits {
                     text(ui, &h.name, pal);
                     text(ui, &h.stars.map_or_else(|| NONE_TEXT.to_string(), |s| s.to_string()), pal);
-                    text(ui, if h.official { "yes" } else { "" }, pal);
+                    text(ui, if h.official { tr!(lang, docker_fact_yes) } else { "" }, pal);
                     ui.label(RichText::new(clip(&h.description, 50)).font(theme::ui(12.5)).color(pal.text_dim))
                         .on_hover_text(h.description.as_str());
                     ui.horizontal(|ui| {
-                        if enabled_button(ui, "Pull", pal, !pulling) {
+                        if enabled_button(ui, tr!(lang, docker_pull), pal, !pulling) {
                             action = Some(PullAction::Pull(h.name.clone()));
                         }
-                        if enabled_button(ui, "Run...", pal, true) {
+                        if enabled_button(ui, tr!(lang, docker_run_dots), pal, true) {
                             action = Some(PullAction::Run(h.name.clone()));
                         }
                     });
@@ -541,7 +568,7 @@ fn pull_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
         });
     }
 
-    if footer(ui, pal, &[(ButtonKind::Ghost, "Close", !pulling && !searching)]).is_some() {
+    if footer(ui, pal, &[(ButtonKind::Ghost, tr!(lang, close), !pulling && !searching)]).is_some() {
         app.docker.ui.dialogs.wizards.open = None;
     }
     match action {
@@ -589,7 +616,7 @@ fn start_search(f: &mut PullForm, engine: Option<&Engine>, term: String) {
 // Run
 // ---------------------------------------------------------------------------
 
-fn run_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
+fn run_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette, lang: Lang) {
     let engine = engine(app);
     let connected = engine.is_some();
     let read_only = engine.as_ref().map(|e| e.read_only).unwrap_or(false);
@@ -600,63 +627,63 @@ fn run_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
     let mut close = false;
 
     egui::Grid::new("run-form").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-        label(ui, "Image", pal);
+        label(ui, tr!(lang, docker_col_image), pal);
         ui.add(single(&mut f.spec.image, "nginx:latest", 420.0));
         ui.end_row();
 
-        label(ui, "Name", pal);
-        ui.add(single(&mut f.spec.name, "optional", 420.0));
+        label(ui, tr!(lang, col_name), pal);
+        ui.add(single(&mut f.spec.name, tr!(lang, docker_optional), 420.0));
         ui.end_row();
 
-        label(ui, "Ports", pal);
-        ui.add(multi(&mut f.spec.ports, "8080:80 per line", 420.0));
+        label(ui, tr!(lang, docker_col_ports), pal);
+        ui.add(multi(&mut f.spec.ports, tr!(lang, docker_ports_hint), 420.0));
         ui.end_row();
 
-        label(ui, "Environment", pal);
-        ui.add(multi(&mut f.spec.env, "KEY=VALUE per line", 420.0));
+        label(ui, tr!(lang, docker_environment), pal);
+        ui.add(multi(&mut f.spec.env, tr!(lang, docker_environment_hint), 420.0));
         ui.end_row();
 
-        label(ui, "Volumes", pal);
-        ui.add(multi(&mut f.spec.volumes, "name-or-path:/container/path[:ro] per line", 420.0));
+        label(ui, tr!(lang, docker_volumes), pal);
+        ui.add(multi(&mut f.spec.volumes, tr!(lang, docker_volumes_hint), 420.0));
         ui.end_row();
 
-        label(ui, "Restart policy", pal);
-        egui::ComboBox::from_id_salt("run-restart").width(200.0).selected_text(theme::button_text(f.spec.restart.label())).show_ui(ui, |ui| {
+        label(ui, tr!(lang, docker_restart_policy), pal);
+        egui::ComboBox::from_id_salt("run-restart").width(200.0).selected_text(theme::button_text(words::restart(f.spec.restart).show(lang))).show_ui(ui, |ui| {
             for r in Restart::ALL {
-                ui.selectable_value(&mut f.spec.restart, r, theme::button_text(r.label()));
+                ui.selectable_value(&mut f.spec.restart, r, theme::button_text(words::restart(r).show(lang)));
             }
         });
         ui.end_row();
 
-        label(ui, "Command", pal);
-        ui.add(single(&mut f.spec.command, "optional, e.g. sleep 60", 420.0));
+        label(ui, tr!(lang, col_command), pal);
+        ui.add(single(&mut f.spec.command, tr!(lang, docker_command_hint), 420.0));
         ui.end_row();
 
-        label(ui, "Extra options", pal);
-        ui.add(single(&mut f.spec.extra, "docker run style flags, e.g. --network host", 420.0));
+        label(ui, tr!(lang, docker_extra), pal);
+        ui.add(single(&mut f.spec.extra, tr!(lang, docker_extra_hint), 420.0));
         ui.end_row();
     });
     ui.horizontal(|ui| {
         widgets::toggle(ui, &mut f.spec.pull, pal);
-        text(ui, "Pull image if missing", pal);
+        text(ui, tr!(lang, docker_pull_missing), pal);
     });
     ui.add_space(6.0);
     if let Some(e) = &check {
-        note(ui, e, pal);
+        note(ui, &words::said(lang, e), pal);
     }
     if let Some(e) = &f.error {
-        note(ui, e, pal);
+        note(ui, &words::said(lang, e), pal);
     }
     if read_only {
-        note(ui, READ_ONLY, pal);
+        note(ui, tr!(lang, docker_why_read_only), pal);
     } else if !connected {
-        note(ui, NOT_CONNECTED, pal);
+        note(ui, tr!(lang, docker_no_engine), pal);
     }
     if running {
-        progress_view(ui, &f.progress, pal);
+        progress_view(ui, &f.progress, pal, lang);
     }
     let can_run = check.is_none() && !running && connected && !read_only;
-    match footer(ui, pal, &[(ButtonKind::Ghost, "Close", !running), (ButtonKind::Primary, "Run", can_run)]) {
+    match footer(ui, pal, &[(ButtonKind::Ghost, tr!(lang, close), !running), (ButtonKind::Primary, tr!(lang, docker_run), can_run)]) {
         Some(0) => close = true,
         Some(_) => start = true,
         None => {}
@@ -688,20 +715,20 @@ fn start_run(f: &mut RunForm, engine: Option<&Engine>) {
 // ---------------------------------------------------------------------------
 
 /// The Docker host string for the form, or the reason it is invalid.
-fn host_string(f: &HostForm, names: &[String]) -> Result<String, String> {
+fn host_string(lang: Lang, f: &HostForm, names: &[String]) -> Result<String, String> {
     let name = f.name.trim();
     if name.is_empty() {
-        return Err("Name is required".into());
+        return Err(tr!(lang, docker_name_missing).into());
     }
     if names.iter().any(|n| n == name) {
-        return Err(format!("A Docker context named {name} exists"));
+        return Err(tr!(lang, docker_name_taken, name = name));
     }
     let host = f.host.trim();
     if host.is_empty() {
-        return Err("Host is required".into());
+        return Err(tr!(lang, docker_host_missing).into());
     }
     if f.tcp && host.contains('@') {
-        return Err("TCP hosts take server:port; use SSH for user@server".into());
+        return Err(tr!(lang, docker_host_tcp).into());
     }
     let port = f.port.trim();
     let port = if port.is_empty() {
@@ -709,59 +736,62 @@ fn host_string(f: &HostForm, names: &[String]) -> Result<String, String> {
     } else {
         match port.parse::<u16>() {
             Ok(p) if p > 0 => Some(p),
-            _ => return Err("Port must be a number from 1 to 65535".into()),
+            _ => return Err(tr!(lang, docker_port_wrong).into()),
         }
     };
     if port.is_some() && host.contains(':') {
-        return Err("Give the port in Host or in Port, not both".into());
+        return Err(tr!(lang, docker_port_twice).into());
     }
     let scheme = if f.tcp { "tcp" } else { "ssh" };
     let mut s = format!("{scheme}://{host}");
     if let Some(p) = port {
         s.push_str(&format!(":{p}"));
     }
-    Endpoint::parse(&s).map(|_| s)
+    match Endpoint::parse(&s) {
+        Ok(_) => Ok(s),
+        Err(e) => Err(words::said(lang, &e)),
+    }
 }
 
-fn host_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
+fn host_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette, lang: Lang) {
     let mut names: Vec<String> = app.docker.contexts.iter().map(|c| c.name.clone()).collect();
     names.extend(app.settings.docker.hosts.iter().map(|h| h.name.clone()));
     let existing = app.settings.docker.hosts.clone();
     let f = &mut app.docker.ui.dialogs.wizards.host;
-    let check = host_string(f, &names);
+    let check = host_string(lang, f, &names);
     let mut remove: Option<String> = None;
     let mut save = false;
     let mut close = false;
 
     egui::Grid::new("host-form").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-        label(ui, "Name", pal);
+        label(ui, tr!(lang, col_name), pal);
         ui.add(single(&mut f.name, "work-server", 340.0));
         ui.end_row();
 
-        label(ui, "Type", pal);
+        label(ui, tr!(lang, fact_type), pal);
         ui.horizontal(|ui| {
             ui.selectable_value(&mut f.tcp, false, theme::button_text("SSH"));
             ui.selectable_value(&mut f.tcp, true, theme::button_text("TCP"));
         });
         ui.end_row();
 
-        label(ui, "Host", pal);
+        label(ui, tr!(lang, docker_host), pal);
         let hint = if f.tcp { "server:2375" } else { "user@server" };
         ui.add(single(&mut f.host, hint, 340.0));
         ui.end_row();
 
-        label(ui, "Port", pal);
-        ui.add(single(&mut f.port, "optional", 90.0));
+        label(ui, tr!(lang, conn_port), pal);
+        ui.add(single(&mut f.port, tr!(lang, docker_optional), 90.0));
         ui.end_row();
 
-        label(ui, "Description", pal);
-        ui.add(single(&mut f.description, "optional", 340.0));
+        label(ui, tr!(lang, col_description), pal);
+        ui.add(single(&mut f.description, tr!(lang, docker_optional), 340.0));
         ui.end_row();
     });
     ui.add_space(4.0);
     ui.label(
         RichText::new(
-            "SSH uses your ssh keys or agent; passwords are never stored. TLS for TCP hosts is not supported in this build.",
+            tr!(lang, docker_host_keys),
         )
         .font(theme::ui(12.0))
         .color(pal.text_faint),
@@ -774,20 +804,20 @@ fn host_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
     }
 
     ui.add_space(10.0);
-    ui.label(RichText::new("TMOP hosts").font(theme::semibold(14.0)).color(pal.text));
+    ui.label(RichText::new(tr!(lang, docker_own_hosts)).font(theme::semibold(14.0)).color(pal.text));
     if existing.is_empty() {
-        label(ui, "No hosts added yet. Hosts added here are kept in TMOP's settings, not in the Docker CLI configuration.", pal);
+        label(ui, tr!(lang, docker_own_hosts_none), pal);
     }
     for h in &existing {
         ui.horizontal(|ui| {
             text(ui, &h.name, pal);
             ui.label(RichText::new(&h.host).font(theme::mono(12.0)).color(pal.text_dim));
-            if Button::danger("Remove").size(ButtonSize::Compact).show(ui, pal).clicked() {
+            if Button::danger(tr!(lang, remove)).size(ButtonSize::Compact).show(ui, pal).clicked() {
                 remove = Some(h.name.clone());
             }
         });
     }
-    match footer(ui, pal, &[(ButtonKind::Ghost, "Close", true), (ButtonKind::Primary, "Add host", check.is_ok())]) {
+    match footer(ui, pal, &[(ButtonKind::Ghost, tr!(lang, close), true), (ButtonKind::Primary, tr!(lang, docker_add_host), check.is_ok())]) {
         Some(0) => close = true,
         Some(_) => save = true,
         None => {}
@@ -800,7 +830,7 @@ fn host_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
             *f = HostForm::default();
             app.settings.docker.hosts.push(DockerHost { name: name.clone(), host, description });
             apply_hosts(app);
-            app.docker.ui.toast(NoticeKind::Success, format!("Added host {name}"));
+            app.docker.ui.toast(NoticeKind::Success, tr!(lang, docker_host_added, name = name));
             app.docker.ui.dialogs.wizards.open = None;
         }
     }
@@ -839,20 +869,21 @@ fn remove_host(app: &mut App, name: &str) {
         }
         app.settings.docker.active_context = fallback;
     }
-    app.docker.ui.toast(NoticeKind::Info, format!("Removed host {name}"));
+    let lang = app.lang();
+    app.docker.ui.toast(NoticeKind::Info, tr!(lang, docker_host_removed, name = name));
 }
 
 // ---------------------------------------------------------------------------
 // Compose up
 // ---------------------------------------------------------------------------
 
-fn compose_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
+fn compose_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette, lang: Lang) {
     let engine = engine(app);
     let connected = engine.is_some();
     let read_only = engine.as_ref().map(|e| e.read_only).unwrap_or(false);
     let context = engine.as_ref().map(|e| e.context.clone()).unwrap_or_default();
     let tmop_host = app.settings.docker.hosts.iter().any(|h| h.name == context);
-    let available = stack::compose_available();
+    let available = app.docker.ui.dialogs.wizards.compose.available.unwrap_or_else(stack::compose_available);
     let f = &mut app.docker.ui.dialogs.wizards.compose;
     let running = f.run.0.is_some();
     let file_ok = Path::new(f.path.trim()).is_file();
@@ -862,37 +893,37 @@ fn compose_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
     let mut close = false;
 
     egui::Grid::new("compose-form").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-        label(ui, "Compose file", pal);
+        label(ui, tr!(lang, docker_col_compose), pal);
         ui.horizontal(|ui| {
             ui.add(single(&mut f.path, "docker-compose.yml", 330.0));
-            if enabled_button(ui, "Browse...", pal, !running) {
+            if enabled_button(ui, tr!(lang, docker_browse), pal, !running) {
                 browse = true;
             }
         });
         ui.end_row();
 
-        label(ui, "Project", pal);
-        ui.add(single(&mut f.project, "folder name", 330.0));
+        label(ui, tr!(lang, docker_project), pal);
+        ui.add(single(&mut f.project, tr!(lang, docker_project_hint), 330.0));
         ui.end_row();
 
-        label(ui, "Host", pal);
-        let host = if connected { context.clone() } else { "not connected".to_string() };
+        label(ui, tr!(lang, docker_host), pal);
+        let host = if connected { context.clone() } else { tr!(lang, docker_host_none).to_string() };
         text(ui, &host, pal);
         ui.end_row();
     });
     if !available {
-        note(ui, "The docker CLI with the compose plugin was not found.", pal);
+        note(ui, tr!(lang, docker_no_compose), pal);
     }
     if tmop_host {
-        note(ui, "TMOP hosts are not Docker CLI contexts, so compose up cannot target them.", pal);
+        note(ui, tr!(lang, docker_compose_own_host), pal);
     }
     if read_only {
-        note(ui, READ_ONLY, pal);
+        note(ui, tr!(lang, docker_why_read_only), pal);
     }
     if running {
         ui.horizontal(|ui| {
             ui.spinner();
-            label(ui, "Running...", pal);
+            label(ui, tr!(lang, docker_compose_running), pal);
         });
     }
     if running || !f.output.is_empty() {
@@ -908,12 +939,12 @@ fn compose_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
             });
     }
     match &f.result {
-        Some(Ok(())) => text(ui, "Up finished.", pal),
-        Some(Err(e)) => note(ui, e, pal),
+        Some(Ok(())) => text(ui, tr!(lang, docker_up_done), pal),
+        Some(Err(e)) => note(ui, &words::said(lang, e), pal),
         None => {}
     }
     let can_up = available && file_ok && !running && connected && !read_only && !tmop_host;
-    match footer(ui, pal, &[(ButtonKind::Ghost, "Close", !running), (ButtonKind::Secondary, "Open in editor", file_ok), (ButtonKind::Primary, "Up", can_up)]) {
+    match footer(ui, pal, &[(ButtonKind::Ghost, tr!(lang, close), !running), (ButtonKind::Secondary, tr!(lang, docker_open_editor), file_ok), (ButtonKind::Primary, tr!(lang, docker_up), can_up)]) {
         Some(0) => close = true,
         Some(1) => open_editor = true,
         Some(_) => up = true,
@@ -961,7 +992,7 @@ fn start_compose(f: &mut ComposeForm, engine: Option<&Engine>) {
 // Export and import volumes
 // ---------------------------------------------------------------------------
 
-fn export_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
+fn export_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette, lang: Lang) {
     let engine = engine(app);
     let connected = engine.is_some();
     let f = &mut app.docker.ui.dialogs.wizards.volume;
@@ -970,29 +1001,29 @@ fn export_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
     let mut close = false;
 
     ui.horizontal(|ui| {
-        label(ui, "Volume", pal);
+        label(ui, tr!(lang, docker_volume), pal);
         ui.label(RichText::new(&f.volume).font(theme::semibold(13.0)).color(pal.text));
     });
     ui.label(
-        RichText::new("The contents of the volume are saved to a .tar archive.").font(theme::ui(12.0)).color(pal.text_faint),
+        RichText::new(tr!(lang, docker_export_note)).font(theme::ui(12.0)).color(pal.text_faint),
     );
     ui.add_space(6.0);
     if running {
         ui.horizontal(|ui| {
             ui.spinner();
-            label(ui, "Exporting...", pal);
+            label(ui, tr!(lang, docker_exporting), pal);
         });
     }
     if !connected {
-        note(ui, NOT_CONNECTED, pal);
+        note(ui, tr!(lang, docker_no_engine), pal);
     }
     if let Some(s) = &f.status {
-        text(ui, s, pal);
+        text(ui, &s.text(lang), pal);
     }
-    match footer(ui, pal, &[(ButtonKind::Ghost, "Close", !running), (ButtonKind::Primary, "Choose file and export...", connected && !running)]) {
+    match footer(ui, pal, &[(ButtonKind::Ghost, tr!(lang, close), !running), (ButtonKind::Primary, tr!(lang, docker_export_choose), connected && !running)]) {
         Some(0) => close = true,
         Some(_) => {
-            dest = kit::ask_for_file(|| rfd::FileDialog::new().set_file_name(format!("{}.tar", f.volume)).add_filter("Tar archive", &["tar"]).save_file());
+            dest = kit::ask_for_file(|| rfd::FileDialog::new().set_file_name(format!("{}.tar", f.volume)).add_filter(tr!(lang, docker_tar), &["tar"]).save_file());
         }
         None => {}
     }
@@ -1007,7 +1038,7 @@ fn export_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
 fn spawn_export(f: &mut VolumeForm, engine: Option<&Engine>, dest: PathBuf) {
     f.status = None;
     let Some(engine) = engine else {
-        f.status = Some(NOT_CONNECTED.into());
+        f.status = Some(VolumeStatus::Failed(NOT_CONNECTED.into()));
         return;
     };
     let docker = engine.docker.clone();
@@ -1016,7 +1047,7 @@ fn spawn_export(f: &mut VolumeForm, engine: Option<&Engine>, dest: PathBuf) {
     f.export.0 = Some(Task::spawn(&engine.runtime, async move { files::export_volume(&docker, &volume, &dest).await }));
 }
 
-fn import_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
+fn import_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette, lang: Lang) {
     let engine = engine(app);
     let connected = engine.is_some();
     let read_only = engine.as_ref().map(|e| e.read_only).unwrap_or(false);
@@ -1027,46 +1058,46 @@ fn import_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
     let mut close = false;
 
     egui::Grid::new("import-form").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-        label(ui, "Archive", pal);
+        label(ui, tr!(lang, docker_archive), pal);
         ui.horizontal(|ui| {
-            let shown = f.file.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "no file chosen".into());
+            let shown = f.file.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| tr!(lang, docker_no_file).into());
             ui.label(RichText::new(clip(&shown, 44)).font(theme::ui(13.0)).color(pal.text));
-            if enabled_button(ui, "Choose file...", pal, !running) {
+            if enabled_button(ui, tr!(lang, docker_choose_file), pal, !running) {
                 browse = true;
             }
         });
         ui.end_row();
 
-        label(ui, "Volume", pal);
-        ui.add(single(&mut f.volume, "volume name", 300.0));
+        label(ui, tr!(lang, docker_volume), pal);
+        ui.add(single(&mut f.volume, tr!(lang, docker_volume_name), 300.0));
         ui.end_row();
     });
     ui.add_space(4.0);
-    note(ui, "Files in the archive overwrite files with the same name in the volume.", pal);
+    note(ui, tr!(lang, docker_import_warning), pal);
     if read_only {
-        note(ui, READ_ONLY, pal);
+        note(ui, tr!(lang, docker_why_read_only), pal);
     } else if !connected {
-        note(ui, NOT_CONNECTED, pal);
+        note(ui, tr!(lang, docker_no_engine), pal);
     }
     ui.add_space(6.0);
     if running {
         ui.horizontal(|ui| {
             ui.spinner();
-            label(ui, "Importing...", pal);
+            label(ui, tr!(lang, docker_importing), pal);
         });
     }
     if let Some(s) = &f.status {
-        text(ui, s, pal);
+        text(ui, &s.text(lang), pal);
     }
     let can = connected && !read_only && !running && f.file.is_some() && !f.volume.trim().is_empty();
-    match footer(ui, pal, &[(ButtonKind::Ghost, "Close", !running), (ButtonKind::Primary, "Import", can)]) {
+    match footer(ui, pal, &[(ButtonKind::Ghost, tr!(lang, close), !running), (ButtonKind::Primary, tr!(lang, palette_import), can)]) {
         Some(0) => close = true,
         Some(_) => start = true,
         None => {}
     }
 
     if browse {
-        if let Some(p) = kit::ask_for_file(|| rfd::FileDialog::new().add_filter("Tar archive", &["tar"]).pick_file()) {
+        if let Some(p) = kit::ask_for_file(|| rfd::FileDialog::new().add_filter(tr!(lang, docker_tar), &["tar"]).pick_file()) {
             f.file = Some(p);
         }
     }
@@ -1081,7 +1112,7 @@ fn import_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette) {
 fn spawn_import(f: &mut VolumeForm, engine: Option<&Engine>) {
     f.status = None;
     let Some(engine) = engine else {
-        f.status = Some(NOT_CONNECTED.into());
+        f.status = Some(VolumeStatus::Failed(NOT_CONNECTED.into()));
         return;
     };
     let Some(file) = f.file.clone() else { return };

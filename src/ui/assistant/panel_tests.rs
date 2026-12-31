@@ -10,7 +10,7 @@ use crate::assistant::ask::tests::{candidates, level_of, recorded, says};
 use crate::assistant::ask::Subject;
 use crate::assistant::config::{Mode, SavedAddress};
 use crate::assistant::provider::{Incoming, NetError};
-use crate::pro::candidates::saved::tests::scan;
+use crate::pro::candidates::saved::{tests::scan, Compared};
 use crate::snapshot::Privacy;
 use eframe::egui::Rect;
 use serde_json::{json, Value};
@@ -414,6 +414,9 @@ fn the_panels_speak_the_language_of_the_page() {
         let texts = frame_in(Lang::Marked, &w, p, kind, vec![]).0;
         texts.into_iter().map(|(t, _)| t).filter(|t| !t.starts_with("POST ") && !a_finding(t) && outside(t).split_whitespace().any(|w| !["TMOP:", "B", "api.example.com,"].contains(&w) && w.chars().any(char::is_alphabetic))).collect()
     };
+    // The names of the test's own candidates, on every system.
+    let Subject::Cleanup { groups, compared: Some(Compared::Done(same)), .. } = candidates() else { panic!() };
+    let files: Vec<String> = groups.iter().chain([&same]).flat_map(|g| &g.items).map(|c| c.path.display().to_string()).collect();
     for kind in Kind::ALL {
         for (address, thinks) in [(HERE, false), (NET, true), (LAN, false)] {
             let mut p = tested(address, Net { waits: false, ..Default::default() });
@@ -432,7 +435,7 @@ fn the_panels_speak_the_language_of_the_page() {
             assert_eq!(own(&mut p, kind), [""; 0], "{kind:?} {address}: while it waits");
             p.settle();
             assert!(matches!(p.u.panel(kind).unwrap().stage, Stage::Answered { .. }), "{:?}", p.u);
-            assert_eq!(own(&mut p, kind).into_iter().filter(|t| !t.starts_with("MODEL") && !t.starts_with("D:\\")).collect::<Vec<_>>(), [""; 0], "{kind:?} {address}: the answer");
+            assert_eq!(own(&mut p, kind).into_iter().filter(|t| !t.starts_with("MODEL") && !files.contains(t)).collect::<Vec<_>>(), [""; 0], "{kind:?} {address}: the answer");
             p.a.privacy = Privacy::Paths;
             p.open(subject(kind), 1);
             p.u.send(&p.a, kind, 1);

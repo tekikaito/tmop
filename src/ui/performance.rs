@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 mod hard_faults;
-mod words;
+pub(super) mod words;
 
 /// Top of the Thermals chart range in degrees C. A multiple of 4, so the quarter-step axis labels
 /// are whole numbers (0, 30, 60, 90, 120), and above any plausible reading.

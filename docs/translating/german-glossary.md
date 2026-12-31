@@ -403,3 +403,19 @@ Rules for the texts:
 | cooling policy | Systemkühlungsrichtlinie |  |
 | refusing to delete … | … wird nicht gelöscht |  |
 | the entries of Windows Disk Cleanup | the names German Windows shows | not checked against Windows: `vol_retail`, `vol_indexer`, `vol_internet`, `vol_offline_pages`, `vol_temporary_sync`, `vol_setup_active`, `vol_versions`, `vol_defender`. `vol_reset_logs` is clearer than the name in Windows on purpose |
+| Prune (unused objects) | Unbenutzte entfernen | of containers: Beendete entfernen |
+| dangling (image) | verwaist |  |
+| Pull (an image) | Herunterladen |  |
+| Compose up | Compose up | stays English; the menu entry is „Mit Compose-Datei starten“ |
+| Down (a stack) | Beenden und entfernen |  |
+| Kill (a container) | Sofort beenden |  |
+| Pause / Resume (a container) | Anhalten / Fortsetzen |  |
+| Inspect | Details |  |
+| Stats | Statistik |  |
+| Logs, Exec | Logs, Exec | stay English |
+| Container, Image, Volume, Stack, Host, Engine | the same | nouns of German; the plurals are Container, Images, Volumes, Stacks, Hosts, Engines |
+| Net rx / tx | Netz ein / aus |  |
+| Block read / write | Lesen / Schreiben |  |
+| Mode (of a file) | Rechte |  |
+| restart policy | Neustartrichtlinie |  |
+| Endpoint | Endpunkt |  |

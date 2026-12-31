@@ -1717,7 +1717,7 @@ impl App {
         self.shortcuts(ctx);
         self.icons.poll(ctx);
         self.engine_poll();
-        self.docker.poll(self.page == Page::Docker);
+        self.docker.poll(self.page == Page::Docker, self.lang());
         self.docker.refresh_snap();
         self.refresh_docker_perf();
         if (self.page == Page::Docker && !self.docker_visible()) || !self.page.supported(&self.caps) {

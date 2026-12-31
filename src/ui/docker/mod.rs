@@ -19,6 +19,7 @@ pub mod local_tab;
 pub mod tables;
 pub mod terminal_tab;
 pub mod wizards;
+mod words;
 
 use super::kit;
 use super::table::TableState;
@@ -32,7 +33,9 @@ use crate::docker::model::{Container, EngineInfo, EngineStatus, Image, Network, 
 use crate::docker::notify;
 use crate::engine::manager::{self, EngineManager, Phase};
 use crate::engine::Overrides;
+use crate::i18n::Lang;
 use crate::settings::Settings;
+use crate::tr;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, Id, Layout, Order, Rect, RichText, Sense};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -117,6 +120,8 @@ pub struct DockerUi {
     pub dialogs: dialogs::DialogState,
     pub engine_tab: engine_tab::EngineTabState,
     pub engine_wizard: engine_wizard::EngineWizard,
+    /// What the page shows of TMOP's engine instead of the manager's status: for a test, which must not ask WSL.
+    pub engine_status: Option<manager::Status>,
     /// The Local Docker tab (Linux, macOS) in the Engine tab's place.
     pub local_tab: local_tab::LocalTabState,
     pub last_list_seq: u64,
@@ -185,6 +190,11 @@ impl DockerState {
         }
     }
 
+    /// TMOP's engine as the page shows it.
+    fn engine_status(&self) -> manager::Status {
+        self.ui.engine_status.clone().unwrap_or_else(|| self.engine.status())
+    }
+
     /// The worker handle, when one is running.
     pub fn backend(&self) -> Option<&Backend> {
         self.backend.as_ref()
@@ -214,13 +224,13 @@ impl DockerState {
     /// run): container alerts go out as desktop notifications as they come, a few at most at a
     /// time ([`hidden_notifications`]), and not as in-app toasts, which nobody sees and which
     /// would all come out at the next Show. With notifications off they are dropped.
-    pub fn notify_while_hidden(&mut self) {
+    pub fn notify_while_hidden(&mut self, lang: Lang) {
         let Some(b) = &self.backend else { return };
         let alerts: Vec<_> = lock(&b.shared).alerts.drain(..).collect();
         if alerts.is_empty() || !self.notify_enabled {
             return;
         }
-        let texts = hidden_notifications(alerts.iter().map(notify::alert_text).collect());
+        let texts = hidden_notifications(lang, alerts.iter().map(|a| words::alert(lang, a)).collect());
         // The toast calls block for a moment, so they run off the UI thread.
         std::thread::spawn(move || {
             for (title, body) in texts {
@@ -231,8 +241,8 @@ impl DockerState {
 
     /// Once per frame: caches the engine status, moves notices into toasts, shows alerts as
     /// toasts and desktop notifications, drops expired toasts, and tells the worker when the
-    /// page is open.
-    pub fn poll(&mut self, page_open: bool) {
+    /// page is open. A toast says what was going on in `lang` and keeps it.
+    pub fn poll(&mut self, page_open: bool, lang: Lang) {
         let Some(b) = &self.backend else { return };
         let alerts: Vec<_> = {
             let mut s = lock(&b.shared);
@@ -240,13 +250,13 @@ impl DockerState {
             // A connection proves Docker is there for the rest of the session.
             self.installed |= s.status == EngineStatus::Connected;
             while let Some(n) = s.notices.pop_front() {
-                self.ui.toasts.push(Toast { kind: n.kind, text: n.text, at: Instant::now() });
+                self.ui.toasts.push(Toast { kind: n.kind, text: words::said(lang, &n.text), at: Instant::now() });
             }
             s.alerts.drain(..).collect()
         };
         for alert in alerts {
-            let (title, body) = notify::alert_text(&alert);
-            self.ui.toast(NoticeKind::Info, format!("{title}: {body}"));
+            let (title, body) = words::alert(lang, &alert);
+            self.ui.toast(NoticeKind::Info, tr!(lang, docker_alert, title = title.as_str(), text = body.as_str()));
             if self.notify_enabled {
                 // The toast call blocks for a moment, so it runs off the UI thread.
                 std::thread::spawn(move || {
@@ -256,7 +266,7 @@ impl DockerState {
         }
         // Off Windows a missing notify-send (or a blocked osascript) is said once.
         if let Some(e) = notify::take_first_failure().filter(|_| !cfg!(windows)) {
-            self.ui.toast(NoticeKind::Error, format!("No desktop notification: {e}"));
+            self.ui.toast(NoticeKind::Error, tr!(lang, docker_no_notification, error = e));
         }
         let excess = self.ui.toasts.len().saturating_sub(MAX_TOASTS);
         self.ui.toasts.drain(..excess);
@@ -373,9 +383,10 @@ impl App {
     /// Once per frame, before [`DockerState::poll`]: engine toasts, context list refresh, and the
     /// switch to the engine's context once a setup started from the wizard is running.
     pub fn engine_poll(&mut self) {
+        let lang = self.lang();
         for event in self.docker.engine.poll() {
             match event {
-                manager::Event::Toast { kind, text } => self.docker.ui.toast(kind, text),
+                manager::Event::Toast { kind, text } => self.docker.ui.toast(kind, words::said(lang, &text)),
                 manager::Event::ContextsChanged => {
                     let contexts = wizards::merged_contexts(&self.settings);
                     if let Some(b) = &self.docker.backend {
@@ -429,11 +440,11 @@ impl App {
     /// The Docker page: title block and toolbar, the tabs, and the selected tab's table with the
     /// detail aside beside it (below it on narrow windows).
     pub fn docker_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         self.docker.refresh_snap();
         let active = self.active_name();
         let full = ui.max_rect();
-        let (subtitle, dot) = self.engine_line(&active, &pal);
+        let (subtitle, dot) = self.engine_line(&active, &pal, lang);
 
         // Title block: the cube, the title and under it the state of the engine with a status dot.
         let p = ui.painter().clone();
@@ -454,12 +465,12 @@ impl App {
         } else {
             (Rect::from_min_size(pos2(area.left(), body.top() - 4.0), vec2(area.width(), 36.0)), body.top() + 40.0)
         };
-        self.docker_toolbar(ui, bar, &pal, &active);
+        self.docker_toolbar(ui, bar, &pal, lang, &active);
 
         let tabs = Rect::from_min_size(pos2(area.left(), tabs_top), vec2(area.width(), 36.0));
         // Below this width the six tabs and the switches no longer fit in one row.
         let stacked = area.width() < 1000.0;
-        self.tab_strip(ui, tabs, &pal, &active, stacked);
+        self.tab_strip(ui, tabs, &pal, lang, &active, stacked);
         let content = Rect::from_min_max(pos2(area.left(), tabs.bottom() + if stacked { SWITCH_ROW_H } else { 0.0 } + 14.0), area.max);
         if self.docker.ui.tab == Tab::Engine {
             // The engine tab has no detail aside, so its content takes the whole width. Off
@@ -498,28 +509,28 @@ impl App {
     }
 
     /// The state of the engine for the title block: the line under the title and the colour of its dot.
-    fn engine_line(&self, active: &str, pal: &Palette) -> (String, Color32) {
+    fn engine_line(&self, active: &str, pal: &Palette, lang: Lang) -> (String, Color32) {
         let snap = &self.docker.ui.snap;
         let st = theme::status(pal);
         match snap.status {
             EngineStatus::Connected => {
                 let host = self.docker.contexts.iter().find(|c| c.name == active).map(|c| c.host_label()).unwrap_or_else(|| active.to_string());
                 let text = match snap.info.as_ref() {
-                    Some(i) => format!("Connected \u{b7} Docker {} ({}/{}) \u{b7} host {host}", i.server_version, i.os_type, i.arch),
-                    None => format!("Connected \u{b7} host {host}"),
+                    Some(i) => tr!(lang, docker_connected, version = &i.server_version, os = &i.os_type, arch = &i.arch, host = host),
+                    None => tr!(lang, docker_connected_to, host = host),
                 };
                 (text, st.ok)
             }
             EngineStatus::Unreachable => match &snap.error {
-                Some(e) => (format!("Engine not reachable \u{b7} {}", short(e, 80)), st.warn),
-                None => ("Engine not reachable".to_string(), st.warn),
+                Some(e) => (tr!(lang, docker_unreachable_why, error = short(&words::said(lang, e), 80)), st.warn),
+                None => (tr!(lang, docker_unreachable).to_string(), st.warn),
             },
-            EngineStatus::Connecting | EngineStatus::Unknown => ("Connecting\u{2026}".to_string(), pal.text_faint),
+            EngineStatus::Connecting | EngineStatus::Unknown => (tr!(lang, docker_connecting).to_string(), pal.text_faint),
         }
     }
 
     /// Host picker, filter, Refresh, Run container and Add host.
-    fn docker_toolbar(&mut self, ui: &mut egui::Ui, rect: Rect, pal: &Palette, active: &str) {
+    fn docker_toolbar(&mut self, ui: &mut egui::Ui, rect: Rect, pal: &Palette, lang: Lang, active: &str) {
         let mut switch_to: Option<String> = None;
         let mut refresh = false;
         let mut add_host = false;
@@ -529,18 +540,21 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             // Right to left: the first widget added sits at the right edge.
-            if Button::ghost("Add host\u{2026}").show(ui, pal).clicked() {
+            if Button::ghost(tr!(lang, docker_add_host_button)).show(ui, pal).clicked() {
                 add_host = true;
             }
-            if Button::primary("Run container\u{2026}").show(ui, pal).clicked() {
+            if Button::primary(tr!(lang, docker_run_container)).show(ui, pal).clicked() {
                 run = true;
             }
-            if widgets::button(ui, "Refresh", pal, Some(Icon::Refresh)).clicked() {
+            if widgets::button(ui, tr!(lang, refresh), pal, Some(Icon::Refresh)).clicked() {
                 refresh = true;
             }
-            widgets::search_box(ui, filter, "Filter", 150.0, pal);
+            widgets::search_box(ui, filter, tr!(lang, docker_filter), 150.0, pal);
             let shown = contexts.iter().find(|c| c.name == active).map(context_label).unwrap_or_else(|| active.to_string());
-            egui::ComboBox::from_id_salt("docker-host").width(220.0).selected_text(theme::button_text(shown)).show_ui(ui, |ui| {
+            let title = tr!(lang, docker_host);
+            // Beside longer buttons the list gives way, not its title.
+            let room = ui.available_width() - widgets::text_width(ui.painter(), title, theme::ui(12.0)) - 8.0;
+            egui::ComboBox::from_id_salt("docker-host").width(room.clamp(120.0, 220.0)).selected_text(theme::button_text(shown)).show_ui(ui, |ui| {
                 for c in contexts {
                     let is_active = c.name == active;
                     if ui.selectable_label(is_active, theme::button_text(context_label(c))).clicked() && !is_active {
@@ -548,7 +562,7 @@ impl App {
                     }
                 }
             });
-            ui.label(RichText::new("Host").font(theme::ui(12.0)).color(pal.text_faint));
+            ui.label(RichText::new(title).font(theme::ui(12.0)).color(pal.text_faint));
         });
 
         if let Some(name) = switch_to {
@@ -581,7 +595,7 @@ impl App {
 
     /// Read-only and Notifications switches of the active context, and the count of notifications
     /// on screen.
-    fn switches(&mut self, ui: &mut egui::Ui, rect: Rect, pal: &Palette, active: &str) {
+    fn switches(&mut self, ui: &mut egui::Ui, rect: Rect, pal: &Palette, lang: Lang, active: &str) {
         let entry = self.settings.docker.contexts.get(active).cloned().unwrap_or_default();
         let (mut ro, mut notif) = (entry.read_only, entry.notifications);
         let mut ro_changed = false;
@@ -599,14 +613,14 @@ impl App {
                     notif = n;
                     notif_changed = true;
                 }
-                ui.label(RichText::new("Notifications").font(theme::ui(12.0)).color(pal.text_faint));
+                ui.label(RichText::new(tr!(lang, docker_notifications)).font(theme::ui(12.0)).color(pal.text_faint));
                 ui.add_space(10.0);
                 let mut r = ro;
                 if widgets::toggle(ui, &mut r, pal).changed() {
                     ro = r;
                     ro_changed = true;
                 }
-                ui.label(RichText::new("Read-only").font(theme::ui(12.0)).color(pal.text_faint));
+                ui.label(RichText::new(tr!(lang, docker_read_only)).font(theme::ui(12.0)).color(pal.text_faint));
             });
         });
         if ro_changed || notif_changed {
@@ -635,16 +649,17 @@ impl App {
 
     /// Tabs with counts, and the switches on the right.
     /// With `stacked` the switches get a row of their own under the tabs.
-    fn tab_strip(&mut self, ui: &mut egui::Ui, rect: Rect, pal: &Palette, active: &str, stacked: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn tab_strip(&mut self, ui: &mut egui::Ui, rect: Rect, pal: &Palette, lang: Lang, active: &str, stacked: bool) {
         let snap = &self.docker.ui.snap;
         let tabs: [(&str, Option<usize>); 6] = [
-            ("Containers", Some(snap.containers.len())),
-            ("Stacks", Some(snap.stacks.len())),
-            ("Images", Some(snap.images.len())),
-            ("Volumes", Some(snap.volumes.len())),
-            ("Networks", Some(snap.networks.len())),
+            (tr!(lang, containers), Some(snap.containers.len())),
+            (tr!(lang, docker_stacks), Some(snap.stacks.len())),
+            (tr!(lang, docker_images), Some(snap.images.len())),
+            (tr!(lang, docker_volumes), Some(snap.volumes.len())),
+            (tr!(lang, docker_networks), Some(snap.networks.len())),
             // TMOP's engine (WSL) exists on Windows only; elsewhere the slot is the Local Docker panel.
-            (if self.caps.engine { "Engine" } else { "Local Docker" }, None),
+            (if self.caps.engine { tr!(lang, docker_engine) } else { tr!(lang, docker_local) }, None),
         ];
         const ORDER: [Tab; 6] = [Tab::Containers, Tab::Stacks, Tab::Images, Tab::Volumes, Tab::Networks, Tab::Engine];
         let current = self.docker.ui.tab;
@@ -654,7 +669,7 @@ impl App {
         }
         let top = if stacked { rect.bottom() + 6.0 } else { rect.top() };
         let switches_rect = Rect::from_min_max(pos2(rect.right() - 320.0, top), pos2(rect.right(), top + 34.0));
-        self.switches(ui, switches_rect, pal, active);
+        self.switches(ui, switches_rect, pal, lang, active);
     }
 
     /// Bottom-right stack of toasts. Click a toast to dismiss it.
@@ -710,30 +725,32 @@ const HIDDEN_NOTIFICATIONS: usize = 3;
 
 /// The desktop notifications (title, body) for `alerts` that came in together while the window
 /// is hidden: each one while there are few, else the first ones and a count of the others.
-fn hidden_notifications(mut alerts: Vec<(String, String)>) -> Vec<(String, String)> {
+fn hidden_notifications(lang: Lang, mut alerts: Vec<(String, String)>) -> Vec<(String, String)> {
     if alerts.len() <= HIDDEN_NOTIFICATIONS {
         return alerts;
     }
     let rest = alerts.len() - (HIDDEN_NOTIFICATIONS - 1);
     alerts.truncate(HIDDEN_NOTIFICATIONS - 1);
-    alerts.push((format!("{rest} more container alerts"), "Open TMOP's Docker page to see the containers.".into()));
+    alerts.push((tr!(lang, docker_more_alerts, n = rest as u64), tr!(lang, docker_more_alerts_text).into()));
     alerts
 }
 
 #[cfg(test)]
-mod hidden_tests {
+mod tests {
     use super::*;
 
     #[test]
     fn hidden_alerts_are_not_a_burst() {
         let alert = |i: usize| (format!("t{i}"), format!("b{i}"));
-        assert!(hidden_notifications(Vec::new()).is_empty());
+        assert!(hidden_notifications(Lang::En, Vec::new()).is_empty());
         let three: Vec<_> = (0..3).map(alert).collect();
-        assert_eq!(hidden_notifications(three.clone()), three);
-        let many = hidden_notifications((0..10).map(alert).collect());
+        assert_eq!(hidden_notifications(Lang::En, three.clone()), three);
+        let many = hidden_notifications(Lang::En, (0..10).map(alert).collect());
         assert_eq!(many.len(), HIDDEN_NOTIFICATIONS);
         assert_eq!(many[..2], [alert(0), alert(1)]);
         assert_eq!(many[2].0, "8 more container alerts");
+        let german = hidden_notifications(Lang::De, (0..10).map(alert).collect());
+        assert_eq!(german[2], ("8 weitere Container-Warnungen".into(), "Die Docker-Seite von TMOP zeigt die Container.".into()));
     }
 }
 

@@ -1950,6 +1950,421 @@ fn the_drivers_page(run: &mut Run) {
     finished(wrong, all, &["DRITTANBIETER", "Deaktiviert", "Dateisystem", "In Verwendung", "Im Kernelbaum", "Pfad kopieren", "Das Lesen ist fehlgeschlagen: made up"]);
 }
 
+/// Words of the Docker page that German has too, and what an engine says itself.
+fn of_docker(t: &str) -> bool {
+    const SAME: &[&str] = &[
+        "container", "containers", "stack", "stacks", "kernel", "podman", "colima", "rootless", "busybox", "nginx", "image", "images", "volume", "volumes", "ports", "port", "host", "engine", "name", "status", "id", "ids", "tag", "tags", "link", "log", "logs", "exec", "terminal", "swarm", "cpus", "gateways", "ipv6", "version", "repository", "compose", "up", "tcp", "ssh", "optional", "docker", "tmop", "client",
+        "cpu", "ram", "pids", "stdout", "stderr", "shell", "api", "wsl", "tar", "mb", "gb", "kb", "b", "s", "in", "all", "default", "https", "github", "com", "io",
+        // The engine's own: states of a container in its words, kinds of events, drivers, a digest.
+        "local", "bridge", "overlay2", "linux", "x86", "active", "hours", "healthy", "none", "latest", "sha256", "udp", "test", "drwxr", "rwxr", "made", "xr", "rw", "r", "x",
+    ];
+    // What to type, and examples of names in empty fields.
+    const LITERAL: &[&str] = &["sudo systemctl enable --now docker", "brew install colima docker && colima start", "systemctl --user start podman.socket", tmop::docker::local::DOCKER_GROUP_FIX, "docker-compose.yml", "work-server", "user@server"];
+    LITERAL.contains(&t) || t.contains(".made") || t.contains("made up") || t.contains('\\') || t.split(|c: char| !c.is_alphanumeric()).all(|w| w.chars().all(|c| c.is_ascii_digit()) || SAME.contains(&w.to_lowercase().as_str()))
+}
+
+/// Objects of an engine nobody runs: containers in every state, a stack in each condition, images with and without a tag.
+fn docker_objects() -> tmop::ui::docker::Snap {
+    use tmop::docker::backend::EngineEvent;
+    use tmop::docker::model::{stacks_from, Container, ContainerState, EngineInfo, EngineStatus, Image, Network, PortMapping, StatsSample, Totals, Volume};
+    let now = tmop::ui::docker::now_unix();
+    let states = [ContainerState::Running, ContainerState::Exited, ContainerState::Paused, ContainerState::Restarting, ContainerState::Created, ContainerState::Removing, ContainerState::Dead, ContainerState::Unknown];
+    let ages = [5, 60, 600, 3600, 9000, 86_400, 400_000, 0];
+    let containers: Vec<Container> = states
+        .into_iter()
+        .zip(ages)
+        .enumerate()
+        .map(|(i, (state, age))| Container {
+            id: format!("c{i}.made"),
+            short_id: format!("c{i}.made"),
+            name: format!("app{i}.made"),
+            image: "image.made:latest".into(),
+            state,
+            status: if i == 1 { String::new() } else { "Up 2 hours (healthy)".into() },
+            created: (i != 7).then_some(now - age),
+            ports: vec![PortMapping { ip: "0.0.0.0".into(), private_port: 80, public_port: Some(8080), proto: "tcp".into() }],
+            stack: Some(if i < 3 { "web.made" } else { "stopped.made" }.into()),
+            service: Some(format!("service{i}.made")),
+            compose_file: Some(r"C:\made\compose.yml".into()),
+            compose_dir: Some(r"C:\made".into()),
+            ..Default::default()
+        })
+        .collect();
+    let image = |i: u64, tag: &str, dangling| Image { id: format!("sha256:{i}"), short_id: format!("{i}{i}{i}{i}"), repo_tags: vec![tag.into()], created: now - 90_000 * i as i64, size: i * GB, containers: i as i64 - 1, dangling, ..Default::default() };
+    let volume = |name: &str| Volume { name: name.into(), driver: "local".into(), mountpoint: "/var/up.made".into(), scope: "local".into(), size: Some(GB), ref_count: Some(1), stack: Some("web.made".into()), ..Default::default() };
+    let network = |name: &str, internal| Network { id: format!("{name}-id"), short_id: "n1.made".into(), name: name.into(), driver: "bridge".into(), scope: "local".into(), internal, attachable: !internal, subnets: vec!["172.17.0.0/16".into()], gateways: vec!["172.17.0.1".into()], containers: vec!["app0.made".into()], ..Default::default() };
+    let event = |s: u64| EngineEvent { at: std::time::Instant::now() - Duration::from_secs(s), kind: "container.made".into(), action: "start.made".into(), actor: "app0.made".into() };
+    let sample = StatsSample { cpu_pct: Some(4.0), mem_used: Some(GB), mem_limit: Some(4 * GB), mem_pct: Some(25.0), net_rx_bps: Some(1e6), net_tx_bps: Some(1e6), blk_read_bps: Some(1e6), blk_write_bps: Some(1e6), pids: Some(7), read: None };
+    tmop::ui::docker::Snap {
+        stacks: stacks_from(&containers),
+        containers,
+        images: vec![image(1, "image.made:latest", false), image(2, "<none>:<none>", true)],
+        volumes: vec![volume("data.made"), volume("other.made")],
+        networks: vec![network("bridge", false), network("net.made", true)],
+        stats_last: [("c0.made".to_string(), sample)].into_iter().collect(),
+        totals: Totals { containers: 8, running: 1, ..Default::default() },
+        status: EngineStatus::Connected,
+        info: Some(EngineInfo {
+            name: "engine.made".into(),
+            server_version: "29.0".into(),
+            api_version: "1.50".into(),
+            os: "Linux.made".into(),
+            os_type: "linux".into(),
+            arch: "x86_64".into(),
+            kernel: "6.6.made".into(),
+            cpus: Some(8),
+            mem_total: Some(16 * GB),
+            containers: Some(8),
+            containers_running: Some(1),
+            containers_paused: Some(1),
+            containers_stopped: Some(6),
+            images: Some(2),
+            driver: "overlay2".into(),
+            docker_root: "/var/lib.made".into(),
+            cgroup_version: "2".into(),
+            swarm: "active".into(),
+            warnings: vec!["warning.made".into()],
+            ..Default::default()
+        }),
+        active: "local".into(),
+        busy: [("c1.made", "Starting"), ("c2.made", "Resuming"), ("sha256:2", "Removing"), ("other.made", "Removing"), ("net.made-id", "Removing")].map(|(k, v)| (k.to_string(), v.to_string())).into_iter().collect(),
+        events: vec![event(5), event(300), event(9000)],
+        last_list_at: Some(std::time::Instant::now()),
+        ..Default::default()
+    }
+}
+
+/// The Docker page (rule 252) with the objects of an engine nobody runs: every table with and without a selection, the questions
+/// before something is removed, the dialogs, TMOP's engine and Local Docker. The page has no connection here, and what would
+/// start docker or wsl.exe is handed in.
+fn the_docker_page(run: &mut Run) {
+    use tmop::docker::backend::{ContainerAction, PruneKind};
+    use tmop::docker::local::{Candidate, Kind, Reach};
+    use tmop::docker::model::EngineStatus;
+    use tmop::docker::run::SearchHit;
+    use tmop::docker::stack::StackAction;
+    use tmop::engine::manager::{Phase, Progress, Status as Engine, WslCheck};
+    use tmop::ui::docker::dialogs::{request, PendingAction};
+    use tmop::ui::docker::{local_tab::LocalTabState, wizards::Wizard, DockerUi, Snap, Tab};
+    let readings = full_snapshot();
+    let backend = run.app.docker.backend.take();
+    let (contexts, engine_offered) = (run.app.docker.contexts.clone(), run.app.caps.engine);
+    let objects = docker_objects();
+    let engine = |phase| Engine { phase, context_name: "context.made".into(), data_dir: r"C:\made\engine".into(), wsl: WslCheck::Ready { version: "2.4.13".into() }, ..Default::default() };
+    let installed = |phase| Engine { installed_version: Some("v0.29.0".into()), update_available: Some("v0.30.0".into()), relay_running: phase == Phase::Running, ..engine(phase) };
+    let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
+    let fresh = |snap: &Snap, tab: Tab| DockerUi { tab, snap: snap.clone(), engine_status: Some(engine(Phase::NotInstalled)), ..Default::default() };
+    let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| plain(run, lang, size, events, &readings, &[], |app, ui, fd| app.docker_page(ui, fd));
+    // A dialog lies over the page: what the page says without it is left out.
+    let mut behind: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut over = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+        let page = behind.entry(format!("{lang:?} {size:?} {:?} {:?}", run.app.docker.ui.tab, run.app.docker.ui.engine_status.as_ref().map(|s| &s.wsl))).or_insert_with(|| {
+            let open = std::mem::take(&mut run.app.docker.ui.dialogs);
+            let set_up = std::mem::take(&mut run.app.docker.ui.engine_wizard.open);
+            let texts = (0..3).map(|_| frame_of(&readings)(run, lang, size, Vec::new())).next_back().unwrap();
+            run.app.docker.ui.dialogs = open;
+            run.app.docker.ui.engine_wizard.open = set_up;
+            texts.into_iter().map(|d| d.text).collect()
+        });
+        let mut drawn = frame_of(&readings)(run, lang, size, events);
+        drawn.retain(|d| !page.contains(&d.text));
+        run.icons.clear();
+        drawn
+    };
+    let mut look = |run: &mut Run, name: &str, table: bool, sizes: &[(f32, f32)], pointer: Option<usize>, all: &mut BTreeSet<String>| {
+        let what = format!("docker, {name}");
+        let mut look = Look { what: &what, own: &of_docker, table, wrong: &mut wrong, all };
+        if ["dialog", "question", "engine set-up"].iter().any(|d| name.starts_with(d)) {
+            return look.at_rest(run, sizes, &mut over);
+        }
+        look.at_rest(run, sizes, &mut frame);
+        if let Some(least) = pointer {
+            look.with_the_pointer(run, (1366.0, 1000.0), least, &mut frame);
+        }
+    };
+    let tables = [Tab::Containers, Tab::Stacks, Tab::Images, Tab::Volumes, Tab::Networks];
+    let select = |ui: &mut DockerUi, i: usize| {
+        ui.containers.selected = ui.snap.containers.get(i).map(|c| c.id.clone());
+        ui.stacks.selected = ui.snap.stacks.get(i).map(|s| s.name.clone());
+        ui.images.selected = ui.snap.images.get(i).map(|x| x.id.clone());
+        ui.volumes.selected = ui.snap.volumes.get(i).map(|v| v.name.clone());
+        ui.networks.selected = ui.snap.networks.get(i).map(|n| n.id.clone());
+    };
+    for tab in tables {
+        run.app.docker.ui = fresh(&objects, tab);
+        look(run, &format!("{tab:?}"), true, &PAGE_SIZES, Some(1), &mut all);
+        for i in [0, 1] {
+            run.app.docker.ui = fresh(&objects, tab);
+            select(&mut run.app.docker.ui, i);
+            look(run, &format!("{tab:?} with row {i}"), true, &PAGE_SIZES, (i == 0).then_some(1), &mut all);
+        }
+    }
+    // Rule 226: every table copies in German what it does in English, and the order of the rows is that of the English words.
+    let mut csv = String::new();
+    for (tab, en, de) in [(Tab::Containers, "STATE", "STATUS"), (Tab::Stacks, "NAME", "NAME"), (Tab::Images, "SIZE", "GR\u{d6}SSE"), (Tab::Volumes, "DRIVER", "TREIBER"), (Tab::Networks, "SCOPE", "BEREICH")] {
+        for (col, desc) in [(0, false), (1, true)] {
+            run.app.docker.ui = fresh(&objects, tab);
+            let ui = &mut run.app.docker.ui;
+            let table = match tab {
+                Tab::Containers => &mut ui.containers,
+                Tab::Stacks => &mut ui.stacks,
+                Tab::Images => &mut ui.images,
+                Tab::Volumes => &mut ui.volumes,
+                _ => &mut ui.networks,
+            };
+            *table = tmop::ui::table::TableState::sorted_by(col, desc);
+            csv += &same_csv(run, (en, de), &mut frame_of(&readings));
+        }
+    }
+    for word in ["app1.made (Starting...)", "Running", "Exited", "1 minute ago", "<none> (Removing...)"] {
+        assert!(csv.to_lowercase().contains(&word.to_lowercase()), "{word}: {csv}");
+    }
+    // The filter finds the word on the page and the one of the engine.
+    for (lang, word) in [(Lang::De, "Angehalten"), (Lang::De, "paused"), (Lang::En, "Paused")] {
+        run.app.docker.ui = fresh(&objects, Tab::Containers);
+        run.app.docker.ui.filter = word.into();
+        let drawn = (0..3).map(|_| frame_of(&readings)(run, lang, (1920.0, 1000.0), Vec::new())).next_back().unwrap();
+        assert!(!has(&drawn, "app0.made") && drawn.iter().any(|d| d.text.starts_with("app2.made")), "{word} in {lang:?}");
+    }
+    // Nothing there, no match, no engine.
+    let mut states: Vec<(&str, Snap, &str)> = vec![("empty", Snap { status: EngineStatus::Connected, ..Default::default() }, ""), ("no match", objects.clone(), "nothing.made"), ("connecting", Snap { status: EngineStatus::Connecting, ..Default::default() }, "")];
+    states.push(("unreachable", Snap { status: EngineStatus::Unreachable, error: Some("the engine did not answer within 5 seconds".into()), ..Default::default() }, ""));
+    states.push(("no reason", Snap { status: EngineStatus::Unreachable, ..Default::default() }, ""));
+    states.push(("read-only", Snap { read_only: true, busy: Default::default(), ..objects.clone() }, ""));
+    for (name, snap, filter) in states {
+        for tab in tables {
+            run.app.docker.ui = fresh(&snap, tab);
+            run.app.docker.ui.filter = filter.into();
+            select(&mut run.app.docker.ui, 0);
+            look(run, &format!("{tab:?}, {name}"), true, &[(1366.0, 1000.0)], None, &mut all);
+        }
+    }
+    // The questions. Nothing is confirmed here, and a page without a connection has nobody to send it to.
+    let of = |name: &str| (format!("{name}-id"), name.to_string());
+    let (id, name) = ("c0.made".to_string(), "app0.made".to_string());
+    let mut questions = vec![
+        PendingAction::Container { id, name, action: ContainerAction::Remove { force: false, volumes: false } },
+        PendingAction::Container { id: "c1.made".into(), name: "app1.made".into(), action: ContainerAction::Remove { force: false, volumes: false } },
+        PendingAction::Image { id: of("image.made").0, name: of("image.made").1 },
+        PendingAction::Volume { name: "data.made".into() },
+        PendingAction::Network { id: of("net.made").0, name: of("net.made").1 },
+        PendingAction::Stack { name: "web.made".into(), action: StackAction::Down { volumes: false } },
+    ];
+    questions.extend([PruneKind::Containers, PruneKind::Images, PruneKind::ImagesAll, PruneKind::Volumes, PruneKind::Networks, PruneKind::BuildCache].map(PendingAction::Prune));
+    for q in questions {
+        run.app.docker.ui = fresh(&objects, Tab::Containers);
+        let name = format!("question {q:?}");
+        request(&mut run.app, q);
+        assert!(run.app.docker.ui.dialogs.confirm.is_some(), "{name}");
+        look(run, &name, true, &[(900.0, 600.0), (1366.0, 1000.0)], None, &mut all);
+        assert!(run.app.docker.ui.dialogs.confirm.is_some(), "{name} was answered");
+    }
+    // The dialogs with their steps.
+    let compose = Wizard::ComposeUp { stack: Some("web.made".into()) };
+    let wizards = [Wizard::PullImage, Wizard::RunImage { image: "image.made".into() }, Wizard::AddHost, compose, Wizard::ExportVolume { volume: "data.made".into() }, Wizard::ImportVolume { volume: None }];
+    for (i, wizard) in wizards.into_iter().enumerate() {
+        for filled in [false, true] {
+            run.app.docker.ui = fresh(&objects, Tab::Containers);
+            run.app.docker.ui.dialogs.wizards.open = Some(wizard.clone());
+            // TMOP asks docker for its compose plugin when this dialog is drawn: the answer is given here.
+            run.app.docker.ui.dialogs.wizards.compose.available = Some(filled);
+            // The form is emptied when the dialog opens.
+            frame_of(&readings)(run, Lang::En, (1366.0, 1000.0), Vec::new());
+            if filled {
+                let w = &mut run.app.docker.ui.dialogs.wizards;
+                w.pull.hits = vec![SearchHit { name: "image.made".into(), description: "about.made".into(), stars: Some(7), official: true, automated: false }];
+                w.pull.error = Some("Image is required".into());
+                w.run.spec.ports = "x.made".into();
+                w.run.error = Some("Image not found locally: image.made".into());
+                (w.host.name, w.host.host, w.host.port) = ("host.made".into(), "me@server.made".into(), "0".into());
+                (w.compose.output, w.compose.result) = ("up.made".into(), Some(Err("docker compose exited with 1".into())));
+            } else if i == 0 {
+                run.app.docker.ui.dialogs.wizards.pull.searched = true;
+            }
+            look(run, &format!("dialog {i}, filled {filled}"), true, &[(900.0, 700.0), (1366.0, 1000.0)], None, &mut all);
+        }
+    }
+    let bare = Snap { status: EngineStatus::Connected, ..Default::default() };
+    // TMOP's engine, on every system: what it is, its steps, its settings and the question before it is removed.
+    run.app.caps.engine = true;
+    let step = |step: &str, total| Some(Progress { step: step.into(), done: 1 << 20, total });
+    let mut engines = vec![
+        ("not on this system", engine(Phase::Unsupported)),
+        ("checking", Engine { wsl: WslCheck::Unknown, ..engine(Phase::NotInstalled) }),
+        ("no WSL", Engine { wsl: WslCheck::Missing, error: Some("TMOP engine is not installed".into()), ..engine(Phase::NotInstalled) }),
+        ("old WSL", Engine { wsl: WslCheck::Outdated("WSL is too old; update it from Windows Update or the Microsoft Store".into()), ..engine(Phase::NotInstalled) }),
+        ("downloading", Engine { progress: step("Downloading engine (1 of 140 MB)", 140 << 20), busy: true, ..engine(Phase::Installing) }),
+        ("running", installed(Phase::Running)),
+        ("stopped", Engine { ports_local_only: true, ..installed(Phase::Stopped) }),
+        ("failed", Engine { error: Some("the relay did not start; see relay.log in the engine data folder".into()), ..installed(Phase::Failed) }),
+    ];
+    engines.extend([Phase::Updating, Phase::Removing, Phase::Starting, Phase::Stopping].map(|p| ("at work", engine(p))));
+    for (i, (name, status)) in engines.into_iter().enumerate() {
+        run.app.docker.ui = fresh(if i % 2 == 0 { &objects } else { &bare }, Tab::Engine);
+        run.app.docker.ui.engine_tab.confirm_remove = name == "running";
+        run.app.docker.ui.engine_status = Some(status);
+        let sizes: &[(f32, f32)] = if name == "running" { &PAGE_SIZES[1..] } else { &[(900.0, 1400.0), (1366.0, 1400.0)] };
+        look(run, &format!("engine {name} {i}"), false, sizes, (name == "stopped").then_some(0), &mut all);
+    }
+    for wsl in [WslCheck::Ready { version: "2.4.13".into() }, WslCheck::Missing] {
+        run.app.docker.ui = fresh(&bare, Tab::Engine);
+        run.app.docker.ui.engine_status = Some(Engine { wsl: wsl.clone(), ..engine(Phase::NotInstalled) });
+        tmop::ui::docker::engine_wizard::open(&mut run.app.docker);
+        look(run, &format!("engine set-up, {wsl:?}"), false, &[(900.0, 700.0), (1366.0, 1000.0)], None, &mut all);
+        assert!(run.app.docker.ui.engine_wizard.open);
+    }
+    // Local Docker, in the place of the engine on Linux and macOS.
+    run.app.caps.engine = false;
+    let found = |kind, path: &str, reach| (Candidate { kind, path: path.into() }, reach);
+    let sockets = || vec![found(Kind::Docker, "/run/a.made", Reach::Denied), found(Kind::Podman, "/run/b.made", Reach::Refused), found(Kind::Colima, "/run/c.made", Reach::Open), found(Kind::Rootless, "/run/d.made", Reach::Failed("the engine did not answer within 5 seconds".into()))];
+    let unreachable = Snap { status: EngineStatus::Unreachable, error: Some("no Docker socket at /run/a.made: is Docker running?".into()), active: "local".into(), ..Default::default() };
+    let locals = [("connected", &objects, Some(sockets())), ("no engine", &unreachable, Some(Vec::new())), ("looking", &unreachable, None), ("denied", &unreachable, Some(sockets().drain(..1).collect())), ("stopped", &unreachable, Some(sockets().drain(1..2).collect())), ("another", &unreachable, Some(sockets()))];
+    for (name, snap, found) in locals {
+        run.app.docker.ui = fresh(snap, Tab::Engine);
+        run.app.docker.ui.local_tab = LocalTabState::with(found);
+        look(run, &format!("local, {name}"), false, &[(900.0, 1400.0), (1366.0, 1000.0), (1920.0, 1000.0)], None, &mut all);
+    }
+    run.app.caps.engine = engine_offered;
+    run.app.docker.ui = Default::default();
+    (run.app.docker.backend, run.app.docker.contexts) = (backend, contexts);
+    run.app.settings_dirty = false;
+    finished(
+        wrong,
+        all,
+        &[
+            "Container app0.made entfernen?", "Die Daten darin gehen verloren.", "Volume data.made entfernen?", "Zum Best\u{e4}tigen den Namen des Volumes eingeben", "Entfernt alle beendeten Container auf local.", "Image herunterladen", "Docker-Host hinzuf\u{fc}gen", "app1.made (Wird gestartet\u{2026})",
+            "vor 1 Minute", "   Engine nicht erreichbar \u{b7} Die Engine hat nicht innerhalb von 5 Sekunden geantwortet", "Engine wird heruntergeladen (1 von 140 MB)", "TMOP-Engine einrichten", "SOCKETS AUF DIESEM COMPUTER", "WSL ist nicht installiert", "1 aktiv, 1 angehalten, 6 beendet", "Dateien im Archiv \u{fc}berschreiben gleichnamige Dateien im Volume.",
+        ],
+    );
+}
+
+/// The Docker page alone, as [`Look`] draws it.
+fn frame_of(readings: &Snapshot) -> impl FnMut(&mut Run, Lang, (f32, f32), Vec<Event>) -> Vec<Drawn> + '_ {
+    |run, lang, size, events| plain(run, lang, size, events, readings, &[], |app, ui, fd| app.docker_page(ui, fd))
+}
+
+/// An engine of the test's own on this PC: it answers with one file, one line of a log and empty facts, and knows nothing else.
+fn made_up_engine() -> std::net::SocketAddr {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            std::thread::spawn(move || {
+                let (mut request, mut buf) = (Vec::new(), [0; 4096]);
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(n) if n > 0 => request.extend_from_slice(&buf[..n]),
+                        _ => return,
+                    }
+                }
+                let line = String::from_utf8_lossy(&request).lines().next().unwrap_or_default().to_string();
+                let (status, kind, body) = if line.contains("/archive") {
+                    ("200 OK", "application/x-tar", archive())
+                } else if line.contains("/logs") {
+                    let text = b"2026-12-31T10:00:00.000000000Z line.made\n";
+                    ("200 OK", "application/vnd.docker.multiplexed-stream", [&[1, 0, 0, 0, 0, 0, 0, text.len() as u8], text.as_slice()].concat())
+                } else if line.contains("/json") {
+                    ("200 OK", "application/json", b"{\"Id\": \"up.made\"}".to_vec())
+                } else {
+                    ("404 Not Found", "application/json", b"{\"message\": \"made up\"}".to_vec())
+                };
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(&body);
+            });
+        }
+    });
+    address
+}
+
+/// A folder with a file and a folder in it, as the engine sends it.
+fn archive() -> Vec<u8> {
+    let mut out = tar::Builder::new(Vec::new());
+    for (path, dir, size) in [("./", true, 0), ("./file.made", false, 3), ("./folder.made/", true, 0)] {
+        let mut head = tar::Header::new_gnu();
+        head.set_entry_type(if dir { tar::EntryType::Directory } else { tar::EntryType::Regular });
+        head.set_size(size);
+        head.set_mode(0o755);
+        head.set_mtime(1_800_000_000);
+        out.append_data(&mut head, path, &b"abc"[..size as usize]).unwrap();
+    }
+    out.into_inner().unwrap()
+}
+
+/// The tabs of a selected container, with the engine of [`made_up_engine`] behind them: logs, details, statistics, files, terminal.
+fn the_docker_details(run: &mut Run) {
+    use tmop::docker::backend::{Arrival, Backend, ContainerStats, Engine, Shared};
+    use tmop::docker::exec::ExecOptions;
+    use tmop::docker::model::StatsSample;
+    use tmop::engine::manager::Status as OwnEngine;
+    use tmop::ui::docker::{DockerUi, Tab};
+    let readings = full_snapshot();
+    let backend = run.app.docker.backend.take();
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let docker = bollard::Docker::connect_with_http(&made_up_engine().to_string(), 10, bollard::API_DEFAULT_VERSION).unwrap();
+    let engine = Engine { docker, runtime: runtime.handle().clone(), context: "local".into(), read_only: false };
+    let objects = docker_objects();
+    let mut stats = ContainerStats::default();
+    stats.tracked = true;
+    let clock = tmop::metrics::sample_time::now().as_secs_f64();
+    for i in 0..4 {
+        let sample = StatsSample { read: Some(1_800_000_000.0 + i as f64), ..objects.stats_last["c0.made"] };
+        // The last one comes far in the future, so the stream does not stall while the test draws.
+        stats.push(sample, Arrival { preread: (i > 0).then_some(1_799_999_999.0 + i as f64), fresh: i == 0, local: clock + if i == 3 { 1e6 } else { i as f64 } }, std::time::Instant::now());
+    }
+    let shared = Shared {
+        status: objects.status,
+        active: objects.active.clone(),
+        info: objects.info.clone(),
+        containers: objects.containers.clone(),
+        volumes: objects.volumes.clone(),
+        stacks: objects.stacks.clone(),
+        last_list_at: objects.last_list_at,
+        stats: [("c0.made".to_string(), stats)].into_iter().collect(),
+        list_seq: 1,
+        stats_seq: 1,
+        ..Default::default()
+    };
+    run.app.docker.backend = Some(Backend::without_worker(shared, engine.clone()));
+    let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
+    // The list of files scrolls sideways in the aside: this column begins at its edge.
+    let own = |t: &str| of_docker(t) || t == "RECHTE";
+    // c0 runs, c1 has ended: its files come out of an archive, and a terminal cannot be opened.
+    for (container, tab, there) in [("c0.made", "Logs", "line.made"), ("c0.made", "Inspect", "up.made"), ("c0.made", "Stats", "Net rx"), ("c1.made", "Stats", "Stats are shown for running containers."), ("c1.made", "Files", "file.made"), ("c1.made", "Terminal", "No terminal session - click New session to open a shell in the container"), ("c0.made", "Terminal", "Session ended \u{2014} ")] {
+        run.app.docker.ui = DockerUi { tab: Tab::Containers, engine_status: Some(OwnEngine::default()), ..Default::default() };
+        run.app.docker.ui.containers.selected = Some(container.into());
+        if there.starts_with("Session") {
+            run.app.docker.ui.detail.terminals.open(&engine, &run.ctx, container, ExecOptions::default(), (80, 24)).unwrap();
+        }
+        let size = (1366.0, 1000.0);
+        let mut frame = frame_of(&readings);
+        let first = (0..4).map(|_| frame(run, Lang::En, size, Vec::new())).next_back().unwrap();
+        let at = first.iter().rev().find(|d| d.text == tab).unwrap_or_else(|| panic!("no tab {tab}: {first:?}")).ink.center();
+        for events in clicking(egui::PointerButton::Primary, at) {
+            frame(run, Lang::En, size, events);
+        }
+        // What the engine answers comes a little later.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !frame(run, Lang::En, size, Vec::new()).iter().any(|d| d.text.contains(there)) {
+            assert!(std::time::Instant::now() < deadline, "{container}, {tab}: {there:?} was not drawn: {:?}", frame(run, Lang::En, size, Vec::new()));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let what = format!("docker, {tab} of {container}");
+        let mut look = Look { what: &what, own: &own, table: true, wrong: &mut wrong, all: &mut all };
+        look.at_rest(run, &PAGE_SIZES, &mut frame);
+        look.with_the_pointer(run, size, 0, &mut frame);
+        if tab == "Files" {
+            let csv = same_csv(run, ("MODE", "RECHTE"), &mut frame);
+            assert!(csv.contains("folder.made/"), "{csv}");
+        }
+    }
+    run.app.docker.ui = Default::default();
+    run.app.docker.backend = backend;
+    runtime.shutdown_background();
+    finished(wrong, all, &["Zeitstempel", "Statistik", "Netz ein / aus", "Die Statistik wird f\u{fc}r laufende Container angezeigt.", "Sitzung beendet \u{2014} made up", "Neue Sitzung"]);
+}
+
 /// Disk Space: the folder map with its lists, Clean up, Candidates, and the questions before something is deleted. The scan is
 /// one of a small folder of this test, all other files are made up, and nothing is pressed: no file is deleted.
 fn the_disk_space_page(run: &mut Run, home: &Path) {
@@ -2199,6 +2614,8 @@ fn the_pages_speak_german() {
     the_benchmarks_page(&mut run);
     the_inventory_pages(&mut run);
     the_drivers_page(&mut run);
+    the_docker_page(&mut run);
+    the_docker_details(&mut run);
     the_disk_space_page(&mut run, home.path());
     the_language_changes_while_tmop_runs(&mut run);
     files_stay_english(&mut run, home.path());

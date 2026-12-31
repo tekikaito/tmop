@@ -632,6 +632,418 @@ tekikaito/tmop
 ? Scanned PATH · # files · # folders · # KB · # s
 ? Scanned PATH · # files · # folders · # KB · # s · Ctrl+#
 
+== docker
+# (API #)
+# / # MB
+# = unlimited
+# B
+# GB
+# GB / # GB
+# KB/s
+# KB/s / # KB/s
+# day ago
+# days ago
+# h ago
+# hour ago
+# hours ago
+# lines (# dropped), # shown
+# min ago
+# minute ago
+# minutes ago
+# per line
+# running of #
+# running, # paused, # stopped
+# s ago
+# · # GB
+#->#/tcp
+#.made
+-rwxr-xr-x
+/run/a.made
+/run/b.made
+/run/c.made
+/run/d.made
+/r….made
+/var/lib.made
+/var/up.made
+<none>
+<none> (Removing...)
+AGE
+API version
+Add Docker host
+Add host
+Add host…
+Advanced
+All
+Allow in firewall...
+Also remove anonymous volumes
+Also remove volumes
+Apply
+Architecture
+Archive
+Attachable
+Block read
+Block read / write
+Block write
+Browse...
+COMMAND
+COMPOSE FILE
+CONTAINERS
+CPU
+CPU %
+CPUs
+Cancel
+Cgroup version
+Check for engine updates on start
+Checking WSL...
+Choose file and export...
+Choose file...
+Clear
+Close
+Colima
+Colima answers on /run/c.made. Pick a host that uses it in the Host list, or start TMOP with this variable set:
+Command
+Compose file
+Compose up
+Connect to another Docker engine over SSH or TCP.
+Connected
+Connected · Docker # (linux/x#_#)
+Connected · Docker # (linux/x#_#) · host local
+Connected · host #
+Connecting...
+Connecting…
+Container is not running
+Containers
+Containers, images and volumes are stored in the data folder below, which must be empty or a previous engine folder. Choose another drive if C: is small.
+Context
+Copy
+Copy table as CSV
+Create and start a container from an image.
+Created
+DOCKER_HOST=unix:///run/c.made
+DRIVER
+DRIVER ↓
+Dangling
+Data folder
+Description
+Docker
+Docker (rootless)
+Docker root
+Down
+Down stack
+Down...
+Download...
+Downloading engine (# of # MB)
+Driver
+ENGINE
+Endpoint
+Engine
+Engine facts appear once it answers
+Engine not reachable
+Engine not reachable · no Docker socket at /run/a.made: is Docker running?
+Engine not reachable · the engine did not answer within # seconds
+Engine not reachable\nStart Docker Desktop or pick another host.
+Engine v# - running - relay running - context `context.made`
+Engine v# - stopped - relay not running - context `context.made`
+Environment
+Exec
+Export volume
+Export...
+Extra options
+Files
+Files in the archive overwrite files with the same name in the volume.
+Filter
+Force
+Gateways
+Host
+Host: local
+ID
+ID ↓
+IMAGE
+IPv#
+Id
+Image
+Image is required
+Image not found locally: image.made
+Images
+Import
+Import volume
+Import...
+Inspect
+Install WSL...
+Installs a small Linux system with Docker, run by WSL #. About # MB is downloaded from github.com/tekikaito/tmop.
+Installs the docker command into PATH
+Internal
+Invalid port mapping: x.made
+Its data is lost.
+KEY=VALUE per line
+Keep
+Kernel
+Kind
+LINK
+LOCAL DOCKER
+Linux.made
+Loading...
+Local Docker
+Logs
+Looking…
+MEMORY
+MODE
+MODIFIED
+MOUNTPOINT
+Memory
+Memory %
+Memory (GB)
+Move left
+Move right
+NAME
+NAME ↑
+NET RX / TX
+Name
+Net rx
+Net tx
+Network rx / tx
+Networks
+Never
+New session
+No Compose stacks
+No Docker engine was found. Install Docker Engine (docs.docker.com/engine/install) or Podman with your package manager, then start it:
+No compose file on this machine
+No containers
+No engine information
+No events yet
+No hosts added yet. Hosts added here are kept in TMOP's settings, not in the Docker CLI configuration.
+No images
+No images found.
+No matches for the filter
+No networks
+No terminal session - click New session to open a shell in the container
+No volumes
+None of the usual Docker sockets exists
+Not connected to a Docker engine
+Not running
+Notifications
+OS
+Off: containers' published ports are reachable from your network. Windows asks once for permission to allow them through the firewall.
+Official
+Open compose file
+Open data folder
+Open in editor
+PATH
+PIDs
+PORTS
+Pause
+Paused
+Platform
+Podman
+Podman is installed but not running. Start it:
+Port
+Port must be a number from # to #
+Ports
+Project
+Prune
+Prune build cache
+Prune containers
+Prune dangling images
+Prune dangling...
+Prune networks
+Prune stopped...
+Prune unused images
+Prune unused...
+Prune volumes
+Prune...
+Publish ports on this PC only
+Pull
+Pull an image by name, or search the registry through the engine.
+Pull image
+Pull image if missing
+Pull image...
+RECENT EVENTS
+REPOSITORY:TAG
+REPOSITORY:TAG ↑
+RUNNING
+Read-only
+Refresh
+Remove
+Remove container
+Remove container app#.made?
+Remove engine...
+Remove image
+Remove image image.made?
+Remove network
+Remove network net.made?
+Remove volume
+Remove volume data.made?
+Remove...
+Removes all images not used by a container on local.
+Removes all networks not used by a container on local.
+Removes all stopped containers on local.
+Removes all volumes not used by a container on local. Their data is lost.
+Removes dangling images (untagged and unused) on local.
+Removes the build cache on local.
+Removing...
+Restart
+Restart policy
+Run
+Run Docker without Docker Desktop. TMOP downloads a small Linux system (about # MB) from GitHub and runs it in WSL #.
+Run container…
+Run image
+Run image...
+Run...
+SCOPE
+SERVICES
+SERVICES ↓
+SIZE
+SOCKETS ON THIS MACHINE
+SSH
+SSH uses your ssh keys or agent; passwords are never stored. TLS for TCP hosts is not supported in this build.
+STACK
+STATE
+STATE ↓
+SUBNETS
+Save as...
+Save table as CSV…
+Save the contents of a volume as a .tar archive.
+Scope
+Search
+Select a container for logs, inspect, stats and files.
+Select a network to see its details.
+Select a stack for its merged logs.
+Select a volume to browse its files.
+Select an image to run or remove it.
+Server version
+Session ended — made up
+Set up
+Set up TMOP engine
+Set up engine...
+Shell #
+Size
+Stack
+Stacks
+Stars
+Start
+Start engine at login
+Start the services of a compose file on the active host.
+Starting...
+State
+Stats
+Stats are shown for running containers.
+Stop
+Stop and remove the containers and networks of stack web.made?
+Stopping...
+Storage driver
+Subnets
+Swarm
+TCP
+TMOP ENGINE
+TMOP engine is not installed
+TMOP hosts
+TMOP's own engine is available on Windows only.
+Tags
+Term
+Terminal
+The container is running and will be killed.
+The contents of the volume are saved to a .tar archive.
+The docker CLI with the compose plugin was not found.
+The engine answers. Containers, stacks, images, volumes and networks are in the other tabs.
+This object is busy
+This removes the engine, its data folder and all containers, images and volumes stored in it. The `context.made` Docker context, the PATH entry and the autostart entry are removed too.
+Timestamps
+Type
+Type the volume name to confirm
+USED BY
+Unpack a .tar archive into a volume.
+Unpause
+Up
+Up from compose file...
+Update to v#
+Updating...
+Upload...
+Use TMOP as default Docker
+Version
+Volume
+Volumes
+WHAT TO DO
+WORKING DIR
+WSL # found
+WSL is not installed
+WSL is too old; update it from Windows Update or the Microsoft Store
+Windows asks for permission; restart your PC when it finishes.
+Your user may not open /run/a.made. Check the socket's owner and permissions.
+about.made
+active
+answers
+app#.made
+app#.made (Resuming...)
+app#.made (Starting...)
+bridge
+busybox
+c#.made · image.made:latest · exited
+c#.made · image.made:latest · up # hours (healthy)
+container.made
+created
+data.made
+dead
+default - #
+docker compose exited with #
+docker run style flags, e.g. --network host
+docker-compose.yml
+drwxr-xr-x
+engine.made
+exited
+file.made
+folder.made/
+host.made
+image.made
+image.made:latest
+just now
+line.made
+linux/x#_#
+local
+made
+me@server.made
+n#.made · bridge · local
+name-or-path:/container/path[:ro] per line
+net.made
+net.made (Removing...)
+nginx:latest
+no
+no Docker socket at /run/a.made: is Docker running?
+no file chosen
+not connected
+nothing.made
+optional
+optional, e.g. sleep #
+other.made
+other.made (Removing...)
+overlay#
+paused
+permission denied
+removing
+restarting
+running
+stack · # services · #/# running
+start.made
+stderr
+stdout
+stopped.made
+sudo systemctl enable --now docker
+systemctl --user start podman.socket
+the engine did not answer within # seconds
+the relay did not start; see relay.log in the engine data folder
+unknown
+up
+up.made
+user@server
+volume name
+volume · local
+warning.made
+web.made
+work-server
+x#_#
+x.made
+yes
+{\n  "Id": "up.made"\n}
+
 == drivers
 # disabled
 Automatic

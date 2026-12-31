@@ -4,15 +4,16 @@
 //! Engine work runs as [`Task`]s on the worker runtime and log follows as [`LogSession`]s.
 //! Both are stopped or cancelled when the selection changes or the engine goes away.
 
-use crate::i18n::NOT_YET;
+use crate::i18n::{label, Label, Lang};
+use crate::tr;
 use super::terminal_tab::{body_rect, terminal_tab, TerminalSessions};
 use super::tables::{self, Act, Intent};
-use super::{now_unix, DockerUi, Snap, Tab};
+use super::{now_unix, words, DockerUi, Snap, Tab};
 use crate::docker::backend::{err_text, Backend, Engine, NoticeKind, Task, STATS_STEP};
 use crate::docker::exec::ExecOptions;
 use crate::docker::files::{self, Entry, Target, VolumeBrowser};
 use crate::docker::logs::{self, LogBuffer, LogSession, Stream, DEFAULT_TAIL};
-use crate::docker::model::{format_age, format_bytes, Container, EngineStatus, StatsSample};
+use crate::docker::model::{format_bytes, Container, EngineStatus, StatsSample};
 use crate::metrics::{Clock, Series, Stamp};
 use crate::metrics::reading::NONE_TEXT;
 use crate::ui::graph_map;
@@ -44,7 +45,13 @@ const FILES_BUTTONS_W: f32 = 420.0;
 /// Refresh rate while an engine task runs and its result is not yet shown.
 const POLL_EVERY: Duration = Duration::from_millis(100);
 
-const FILES_COLS: [Col; 5] = [Col::text("Name", 300.0), Col::num("Size", 90.0), Col::text("Mode", 110.0), Col::text("Modified", 150.0), Col::text("Link", 200.0)];
+const FILES_COLS: [Col; 5] = [
+    Col::text("Name", 300.0).titled(label::col_name),
+    Col::num("Size", 90.0).titled(label::size),
+    Col::text("Mode", 110.0).titled(label::docker_file_mode),
+    Col::text("Modified", 150.0).titled(label::col_modified),
+    Col::text("Link", 200.0).titled(label::docker_file_link),
+];
 
 pub(super) type Toasts = Vec<(NoticeKind, String)>;
 
@@ -60,13 +67,13 @@ pub enum DetailTab {
 }
 
 impl DetailTab {
-    fn label(self) -> &'static str {
+    fn label(self) -> Label {
         match self {
-            DetailTab::Logs => "Logs",
-            DetailTab::Inspect => "Inspect",
-            DetailTab::Stats => "Stats",
-            DetailTab::Files => "Files",
-            DetailTab::Terminal => "Terminal",
+            DetailTab::Logs => label::docker_tab_logs,
+            DetailTab::Inspect => label::docker_tab_inspect,
+            DetailTab::Stats => label::docker_tab_stats,
+            DetailTab::Files => label::tab_files,
+            DetailTab::Terminal => label::docker_tab_terminal,
         }
     }
 }
@@ -247,9 +254,9 @@ impl FilesState {
 
 /// One button of the aside.
 struct Btn {
-    label: &'static str,
+    label: Label,
     /// Why it cannot be used right now; `None` means enabled.
-    reason: Option<&'static str>,
+    reason: Option<Label>,
     danger: bool,
     /// Starts a new group of actions (a wider gap before it).
     gap: bool,
@@ -273,8 +280,8 @@ struct Lay {
 const BTN_H: f32 = 32.0;
 const BTN_GAP: f32 = 6.0;
 
-fn btn_width(p: &egui::Painter, b: &Btn) -> f32 {
-    widgets::text_width(p, b.label, theme::semibold(13.0)) + 28.0
+fn btn_width(p: &egui::Painter, lang: Lang, b: &Btn) -> f32 {
+    widgets::text_width(p, b.label.show(lang), theme::semibold(13.0)) + 28.0
 }
 
 /// The aside's buttons for the current tab and subject: the tab's actions (nothing but the ones
@@ -297,14 +304,14 @@ fn aside_buttons(d: &DockerUi, subject: &Subject) -> Vec<Btn> {
                 out.push(Btn { label: verb.label(), reason, danger: verb.is_danger(), gap: std::mem::take(&mut gap), action: intent.map(BtnAction::Intent) });
                 if matches!(subject, Subject::Container(_)) && matches!(verb, tables::Verb::Pause | tables::Verb::Unpause) {
                     let exec = if !running {
-                        Some("Container is not running")
+                        Some(label::docker_why_container)
                     } else if snap.read_only {
-                        Some("Context is read-only")
+                        Some(label::docker_why_context)
                     } else {
                         None
                     };
-                    out.push(Btn { label: "Exec", reason: exec, danger: false, gap: false, action: Some(BtnAction::Tab(DetailTab::Terminal)) });
-                    out.push(Btn { label: "Files", reason: None, danger: false, gap: false, action: Some(BtnAction::Tab(DetailTab::Files)) });
+                    out.push(Btn { label: label::docker_exec, reason: exec, danger: false, gap: false, action: Some(BtnAction::Tab(DetailTab::Terminal)) });
+                    out.push(Btn { label: label::tab_files, reason: None, danger: false, gap: false, action: Some(BtnAction::Tab(DetailTab::Files)) });
                 }
             }
         }
@@ -314,9 +321,9 @@ fn aside_buttons(d: &DockerUi, subject: &Subject) -> Vec<Btn> {
 
 /// Lays the aside out inside `inner`: the head (when there is an object), the buttons (in the
 /// head row when they fit beside the name, else in rows below it), the detail tabs and the pane.
-fn layout(p: &egui::Painter, inner: Rect, btns: &[Btn], titled: bool, tabs: bool) -> Lay {
+fn layout(p: &egui::Painter, lang: Lang, inner: Rect, btns: &[Btn], titled: bool, tabs: bool) -> Lay {
     let head = Rect::from_min_size(inner.min, vec2(inner.width(), if titled { 46.0 } else { 0.0 }));
-    let widths: Vec<f32> = btns.iter().map(|b| btn_width(p, b)).collect();
+    let widths: Vec<f32> = btns.iter().map(|b| btn_width(p, lang, b)).collect();
     let single_row = widths.iter().sum::<f32>() + BTN_GAP * btns.len() as f32 + 10.0 * btns.iter().filter(|b| b.gap).count() as f32;
     let (buttons, below) = if titled && !btns.is_empty() && single_row + 260.0 <= inner.width() {
         // Right-aligned in the head row.
@@ -368,7 +375,7 @@ fn pane_of(content: Rect, tab: Option<DetailTab>) -> Rect {
 /// Draws the detail aside in `rect`: the selected object's name and actions, the detail tabs and
 /// the selected tab. Without a selection it offers the actions that need no row.
 pub fn detail_area(app: &mut App, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<'_>) {
-    let pal = fd.pal;
+    let (pal, lang) = (fd.pal, fd.lang);
     let p = ui.painter().clone();
     widgets::card(&p, rect, &pal);
     let inner = rect.shrink2(vec2(20.0, 16.0));
@@ -388,12 +395,12 @@ pub fn detail_area(app: &mut App, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<
         app.docker.ui.tab = Tab::Containers;
         // The session opens at the size its terminal body will have, so the first frame does not resize it.
         let subject = Subject::Container(id.clone());
-        let lay = layout(&p, inner, &aside_buttons(&app.docker.ui, &subject), true, true);
+        let lay = layout(&p, lang, inner, &aside_buttons(&app.docker.ui, &subject), true, true);
         let grid = grid_for(ui, body_rect(pane_of(lay.content, Some(DetailTab::Terminal))));
         open_terminal(app, ui, &id, options, grid);
     }
     if let Some(name) = app.docker.ui.detail.terminals.drop_unmatched(&app.docker.ui.snap.containers, loaded) {
-        app.docker.ui.toast(NoticeKind::Error, format!("Container {name} not found for the terminal request"));
+        app.docker.ui.toast(NoticeKind::Error, tr!(lang, docker_no_terminal_container, name = name));
     }
     app.docker.ui.detail.terminals.pump();
 
@@ -402,17 +409,17 @@ pub fn detail_area(app: &mut App, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<
     let engine = app.docker.backend().and_then(|b| b.engine());
     let btns = aside_buttons(&app.docker.ui, &subject);
     let allowed = subject.tabs();
-    let lay = layout(&p, inner, &btns, subject != Subject::None, !allowed.is_empty());
+    let lay = layout(&p, lang, inner, &btns, subject != Subject::None, !allowed.is_empty());
 
     // Buttons first, so a click is handled even when the pane below has nothing to show.
     let mut clicked_btn: Option<usize> = None;
     for (i, (b, r)) in btns.iter().zip(&lay.buttons).enumerate() {
         ui.scope_builder(egui::UiBuilder::new().max_rect(*r), |ui| {
-            let button = if b.danger { Button::danger(b.label) } else { Button::new(b.label) }.size(ButtonSize::Small);
+            let button = if b.danger { Button::danger(b.label.show(lang)) } else { Button::new(b.label.show(lang)) }.size(ButtonSize::Small);
             let resp = ui.add_enabled_ui(b.reason.is_none(), |ui| button.show(ui, &pal)).inner;
             match b.reason {
-                Some(text) => {
-                    resp.on_disabled_hover_text(text);
+                Some(why) => {
+                    resp.on_disabled_hover_text(why.show(lang));
                 }
                 None => {
                     if resp.clicked() {
@@ -434,7 +441,7 @@ pub fn detail_area(app: &mut App, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<
     if subject == Subject::None {
         app.docker.ui.detail.terminals.set_visible(None);
         app.docker.ui.detail.close(engine.as_ref());
-        kit::empty_state(&p, lay.content, &pal, hint(page_tab));
+        kit::empty_state(&p, lay.content, &pal, hint(lang, page_tab));
         return;
     }
 
@@ -442,7 +449,7 @@ pub fn detail_area(app: &mut App, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<
         Subject::Stack(name) => stack_members(&app.docker.ui.snap.containers, name),
         _ => Vec::new(),
     };
-    let (title, sub) = describe(&subject, &app.docker.ui.snap);
+    let (title, sub) = describe(lang, &subject, &app.docker.ui.snap);
     let running = match &subject {
         Subject::Container(id) => app.docker.ui.snap.containers.iter().any(|c| &c.id == id && c.state.is_running()),
         _ => false,
@@ -469,10 +476,10 @@ pub fn detail_area(app: &mut App, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<
     let tab = if allowed.contains(&state.tab) { Some(state.tab) } else { allowed.first().copied() };
     let tab = match (tab, lay.tabs) {
         (Some(current), Some(band)) => {
-            let labels: Vec<(&str, Option<usize>)> = allowed.iter().map(|t| (t.label(), None)).collect();
+            let labels: Vec<(&str, Option<usize>)> = allowed.iter().map(|t| (t.label().show(lang), None)).collect();
             let selected = allowed.iter().position(|t| *t == current).unwrap_or(0);
             let clicked = widgets::tab_bar(ui, band, &pal, &labels, selected, None);
-            mark_tabs(&p, band, &pal, allowed, marked);
+            mark_tabs(&p, band, &pal, lang, allowed, marked);
             let tab = clicked.map(|i| allowed[i]).unwrap_or(current);
             state.tab = tab;
             Some(tab)
@@ -489,14 +496,14 @@ pub fn detail_area(app: &mut App, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<
         // Objects without detail tabs show their facts.
         state.terminals.set_visible(None);
         state.close(engine.as_ref());
-        let items = facts(&subject, &app.docker.ui.snap);
+        let items = facts(lang, &subject, &app.docker.ui.snap);
         kit::kv_grid(&p, pane, &pal, &items, 110.0, 24.0);
         return;
     };
     let Some(engine) = engine else {
         state.terminals.set_visible(None);
         state.close(None);
-        kit::empty_state(&p, content, &pal, "Engine not reachable");
+        kit::empty_state(&p, content, &pal, tr!(lang, docker_unreachable));
         return;
     };
 
@@ -508,10 +515,10 @@ pub fn detail_area(app: &mut App, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<
     state.terminals.set_visible(shown_terminal);
 
     match tab {
-        DetailTab::Logs => logs_tab(&mut state.logs, &engine, &subject, &members, &title, &ctx, ui, pane, &pal, &mut toasts),
+        DetailTab::Logs => logs_tab(&mut state.logs, &engine, &subject, &members, &title, &ctx, ui, pane, &pal, lang, &mut toasts),
         DetailTab::Inspect => {
             if let Subject::Container(id) = &subject {
-                inspect_tab(&mut state.inspect, &engine, id, ui, pane, &pal, &mut toasts);
+                inspect_tab(&mut state.inspect, &engine, id, ui, pane, &pal, lang, &mut toasts);
             }
         }
         DetailTab::Stats => {
@@ -521,10 +528,10 @@ pub fn detail_area(app: &mut App, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<
             };
             stats_tab(app, ui, pane, fd, running, sample, graphs);
         }
-        DetailTab::Files => files_tab(&mut state.files, &engine, &subject, running, read_only, &mut app.icons, ui, pane, &pal, &mut toasts),
+        DetailTab::Files => files_tab(&mut state.files, &engine, &subject, running, read_only, &mut app.icons, ui, pane, &pal, lang, &mut toasts),
         DetailTab::Terminal => {
             if let Subject::Container(id) = &subject {
-                terminal_tab(&mut state.terminals, &engine, id, &title, running, read_only, &ctx, ui, pane, &pal, &mut toasts);
+                terminal_tab(&mut state.terminals, &engine, id, &title, running, read_only, &ctx, ui, pane, &pal, lang, &mut toasts);
             }
         }
     }
@@ -535,11 +542,11 @@ pub fn detail_area(app: &mut App, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<
 }
 
 /// A green dot on the tabs that have a live session.
-fn mark_tabs(p: &egui::Painter, band: Rect, pal: &Palette, tabs: &[DetailTab], marked: &[DetailTab]) {
+fn mark_tabs(p: &egui::Painter, band: Rect, pal: &Palette, lang: Lang, tabs: &[DetailTab], marked: &[DetailTab]) {
     let mut x = band.left();
     for t in tabs {
         // Same widths as `widgets::tab_bar`, which sizes every tab for the Medium weight.
-        let w = widgets::text_width(p, t.label(), theme::semibold(13.0)) + 28.0;
+        let w = widgets::text_width(p, t.label().show(lang), theme::semibold(13.0)) + 28.0;
         if marked.contains(t) {
             p.circle_filled(pos2(x + w - 8.0, band.top() + 10.0), 3.0, pal.ok);
         }
@@ -549,12 +556,13 @@ fn mark_tabs(p: &egui::Painter, band: Rect, pal: &Palette, tabs: &[DetailTab], m
 
 /// Opens a terminal session of `grid` cells for a container chosen by the start-up request; errors become toasts.
 fn open_terminal(app: &mut App, ui: &egui::Ui, id: &str, options: ExecOptions, grid: (usize, usize)) {
+    let lang = app.lang();
     let Some(engine) = app.docker.backend().and_then(|b| b.engine()) else {
-        app.docker.ui.toast(NoticeKind::Error, "Engine not reachable");
+        app.docker.ui.toast(NoticeKind::Error, tr!(lang, docker_unreachable));
         return;
     };
     if let Err(e) = app.docker.ui.detail.terminals.open(&engine, ui.ctx(), id, options, grid) {
-        app.docker.ui.toast(NoticeKind::Error, e);
+        app.docker.ui.toast(NoticeKind::Error, words::said(lang, &e));
     }
 }
 
@@ -587,13 +595,13 @@ fn subject_of(ui: &DockerUi) -> Subject {
 }
 
 /// Text shown when no object is selected.
-fn hint(tab: Tab) -> &'static str {
+fn hint(lang: Lang, tab: Tab) -> &'static str {
     match tab {
-        Tab::Containers => "Select a container for logs, inspect, stats and files.",
-        Tab::Stacks => "Select a stack for its merged logs.",
-        Tab::Volumes => "Select a volume to browse its files.",
-        Tab::Images => "Select an image to run or remove it.",
-        Tab::Networks => "Select a network to see its details.",
+        Tab::Containers => tr!(lang, docker_hint_containers),
+        Tab::Stacks => tr!(lang, docker_hint_stacks),
+        Tab::Volumes => tr!(lang, docker_hint_volumes),
+        Tab::Images => tr!(lang, docker_hint_images),
+        Tab::Networks => tr!(lang, docker_hint_networks),
         Tab::Engine => "",
     }
 }
@@ -610,13 +618,13 @@ fn stack_members(containers: &[Container], name: &str) -> Vec<(String, String)> 
 }
 
 /// Head text: the name, then a dim line with the identity and state of the object.
-fn describe(subject: &Subject, snap: &Snap) -> (String, String) {
+fn describe(lang: Lang, subject: &Subject, snap: &Snap) -> (String, String) {
     match subject {
         Subject::Container(id) => match snap.containers.iter().find(|c| &c.id == id) {
             Some(c) => {
                 // "Up 3 days (healthy)" reads as "up 3 days (healthy)" after the image.
                 let status = if c.status.is_empty() {
-                    c.state.label().to_string()
+                    words::state(lang, c.state).to_string()
                 } else {
                     let mut chars = c.status.chars();
                     chars.next().map(|f| f.to_lowercase().collect::<String>() + chars.as_str()).unwrap_or_default()
@@ -626,12 +634,12 @@ fn describe(subject: &Subject, snap: &Snap) -> (String, String) {
             None => (String::new(), String::new()),
         },
         Subject::Stack(name) => match snap.stacks.iter().find(|s| &s.name == name) {
-            Some(s) => (name.clone(), format!("stack \u{b7} {} \u{b7} {}/{} running", services_text(s.services.len()), s.running, s.total)),
-            None => (name.clone(), "stack".into()),
+            Some(s) => (name.clone(), tr!(lang, docker_a_stack, services = services_text(lang, s.services.len()), running = s.running.to_string(), all = s.total.to_string())),
+            None => (name.clone(), tr!(lang, docker_stack_only).into()),
         },
         Subject::Volume(name) => {
             let driver = snap.volumes.iter().find(|v| &v.name == name).map(|v| v.driver.clone()).unwrap_or_default();
-            (name.clone(), format!("volume \u{b7} {driver}"))
+            (name.clone(), tr!(lang, docker_a_volume, driver = driver))
         }
         Subject::Image(id) => match snap.images.iter().find(|i| &i.id == id) {
             Some(i) => (i.display_name(), format!("{} \u{b7} {}", i.short_id, format_bytes(i.size))),
@@ -646,8 +654,8 @@ fn describe(subject: &Subject, snap: &Snap) -> (String, String) {
 }
 
 /// The facts of an image or network, for the pane of an object without detail tabs.
-fn facts(subject: &Subject, snap: &Snap) -> Vec<(String, String, bool, Option<Color32>)> {
-    let yes_no = |b: bool| if b { "yes" } else { "no" }.to_string();
+fn facts(lang: Lang, subject: &Subject, snap: &Snap) -> Vec<(String, String, bool, Option<Color32>)> {
+    let yes_no = |b: bool| if b { tr!(lang, docker_fact_yes) } else { tr!(lang, docker_fact_no) }.to_string();
     let or_dash = |s: String| if s.is_empty() { "-".to_string() } else { s };
     let row = |k: &str, v: String| (k.to_string(), v, true, None);
     match subject {
@@ -658,12 +666,12 @@ fn facts(subject: &Subject, snap: &Snap) -> Vec<(String, String, bool, Option<Co
             .map(|i| {
                 let tags: Vec<&str> = i.repo_tags.iter().map(String::as_str).filter(|t| *t != "<none>:<none>").collect();
                 vec![
-                    row("Id", i.short_id.clone()),
-                    row("Tags", or_dash(tags.join(", "))),
-                    row("Size", format_bytes(i.size)),
-                    row("Containers", i.container_count().text(|n| n.to_string())),
-                    row("Created", format_age(i.created, now_unix())),
-                    row("Dangling", yes_no(i.dangling)),
+                    row(tr!(lang, docker_col_id), i.short_id.clone()),
+                    row(tr!(lang, docker_fact_tags), or_dash(tags.join(", "))),
+                    row(tr!(lang, size), format_bytes(i.size)),
+                    row(tr!(lang, containers), i.container_count().text(|n| n.to_string())),
+                    row(tr!(lang, docker_fact_created), words::age(lang, i.created, now_unix())),
+                    row(tr!(lang, docker_fact_dangling), yes_no(i.dangling)),
                 ]
             })
             .unwrap_or_default(),
@@ -673,15 +681,15 @@ fn facts(subject: &Subject, snap: &Snap) -> Vec<(String, String, bool, Option<Co
             .find(|n| &n.id == id)
             .map(|n| {
                 vec![
-                    row("Driver", n.driver.clone()),
-                    row("Scope", n.scope.clone()),
-                    row("Subnets", or_dash(n.subnets.join(", "))),
-                    row("Gateways", or_dash(n.gateways.join(", "))),
-                    row("Internal", yes_no(n.internal)),
-                    row("Attachable", yes_no(n.attachable)),
+                    row(tr!(lang, docker_col_driver), n.driver.clone()),
+                    row(tr!(lang, docker_col_scope), n.scope.clone()),
+                    row(tr!(lang, docker_col_subnets), or_dash(n.subnets.join(", "))),
+                    row(tr!(lang, docker_fact_gateways), or_dash(n.gateways.join(", "))),
+                    row(tr!(lang, docker_fact_internal), yes_no(n.internal)),
+                    row(tr!(lang, docker_fact_attachable), yes_no(n.attachable)),
                     row("IPv6", yes_no(n.ipv6)),
-                    row("Containers", or_dash(n.containers.join(", "))),
-                    row("Stack", or_dash(n.stack.clone().unwrap_or_default())),
+                    row(tr!(lang, containers), or_dash(n.containers.join(", "))),
+                    row(tr!(lang, docker_col_stack), or_dash(n.stack.clone().unwrap_or_default())),
                 ]
             })
             .unwrap_or_default(),
@@ -720,6 +728,7 @@ fn logs_tab(
     ui: &mut egui::Ui,
     rect: Rect,
     pal: &Palette,
+    lang: Lang,
     toasts: &mut Toasts,
 ) {
     let key = match subject {
@@ -758,21 +767,21 @@ fn logs_tab(
     let mut buttons = |ui: &mut egui::Ui| {
         ui.add_space(8.0);
         widgets::toggle(ui, timestamps, pal);
-        ui.label(RichText::new("Timestamps").font(theme::ui(13.0)).color(pal.text_dim));
-        if Button::new(if *paused { "Resume" } else { "Pause" }).size(ButtonSize::Small).show(ui, pal).clicked() {
+        ui.label(RichText::new(tr!(lang, docker_log_times)).font(theme::ui(13.0)).color(pal.text_dim));
+        if Button::new(if *paused { tr!(lang, docker_log_resume) } else { tr!(lang, docker_pause) }).size(ButtonSize::Small).show(ui, pal).clicked() {
             *paused = !*paused;
         }
-        if Button::new("Clear").size(ButtonSize::Small).show(ui, pal).clicked() {
+        if Button::new(tr!(lang, docker_log_clear)).size(ButtonSize::Small).show(ui, pal).clicked() {
             clear = true;
         }
-        if Button::new("Save as...").size(ButtonSize::Small).show(ui, pal).clicked() {
+        if Button::new(tr!(lang, docker_save_as)).size(ButtonSize::Small).show(ui, pal).clicked() {
             save = true;
         }
     };
     kit::row_ui(ui, bars[0], |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        widgets::search_box(ui, query, "Filter", filter_w, pal);
-        if let Some(i) = widgets::segmented(ui, &["All", "stdout", "stderr"], stream, pal, false) {
+        widgets::search_box(ui, query, tr!(lang, docker_filter), filter_w, pal);
+        if let Some(i) = widgets::segmented(ui, &[tr!(lang, view_all), "stdout", "stderr"], stream, pal, false) {
             *only = [None, Some(Stream::Stdout), Some(Stream::Stderr)][i];
         }
         if !narrow {
@@ -793,11 +802,11 @@ fn logs_tab(
     }
     if save {
         if let Some(s) = &state.session {
-            if let Some(path) = kit::ask_for_file(|| rfd::FileDialog::new().set_file_name(format!("{name}.log")).add_filter("Log", &["log", "txt"]).save_file()) {
+            if let Some(path) = kit::ask_for_file(|| rfd::FileDialog::new().set_file_name(format!("{name}.log")).add_filter(tr!(lang, docker_log_file), &["log", "txt"]).save_file()) {
                 let buf = lock(&s.buffer);
                 match logs::save(&buf, &path, &state.query, state.only, state.timestamps, !s.sources.is_empty()) {
-                    Ok(n) => toasts.push((NoticeKind::Success, format!("Saved {n} lines to {}", path.display()))),
-                    Err(e) => toasts.push((NoticeKind::Error, format!("Save failed: {e}"))),
+                    Ok(n) => toasts.push((NoticeKind::Success, tr!(lang, docker_log_saved, n = n as u64, path = path.display().to_string()))),
+                    Err(e) => toasts.push((NoticeKind::Error, tr!(lang, docker_save_failed, error = e.to_string()))),
                 }
             }
         }
@@ -837,12 +846,12 @@ fn logs_tab(
     p.text(
         pos2(split[2].left(), split[2].center().y),
         Align2::LEFT_CENTER,
-        format!("{total_len} lines ({dropped} dropped), {} shown", rows.len()),
+        tr!(lang, docker_log_lines, all = total_len.to_string(), dropped = dropped.to_string(), shown = rows.len().to_string()),
         theme::ui(12.0),
         pal.text_faint,
     );
     if let Some(e) = error {
-        p.text(pos2(split[2].right(), split[2].center().y), Align2::RIGHT_CENTER, e, theme::ui(12.0), pal.warn);
+        p.text(pos2(split[2].right(), split[2].center().y), Align2::RIGHT_CENTER, words::said(lang, &e), theme::ui(12.0), pal.warn);
     }
 }
 
@@ -905,7 +914,7 @@ fn spawn_inspect(engine: &Engine, id: &str) -> Task<Result<String, String>> {
 
 /// Inspect tab: the container's inspect output as pretty JSON.
 #[allow(clippy::too_many_arguments)]
-fn inspect_tab(state: &mut InspectState, engine: &Engine, id: &str, ui: &mut egui::Ui, rect: Rect, pal: &Palette, toasts: &mut Toasts) {
+fn inspect_tab(state: &mut InspectState, engine: &Engine, id: &str, ui: &mut egui::Ui, rect: Rect, pal: &Palette, lang: Lang, toasts: &mut Toasts) {
     let mut start = false;
     if state.key != id {
         cancel(&mut state.task);
@@ -933,17 +942,17 @@ fn inspect_tab(state: &mut InspectState, engine: &Engine, id: &str, ui: &mut egu
     let mut copy = false;
     kit::row_ui(ui, split[0], |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        if widgets::button(ui, "Refresh", pal, Some(Icon::Refresh)).clicked() {
+        if widgets::button(ui, tr!(lang, refresh), pal, Some(Icon::Refresh)).clicked() {
             refresh = true;
         }
-        if widgets::button(ui, "Copy", pal, None).clicked() {
+        if widgets::button(ui, tr!(lang, copy), pal, None).clicked() {
             copy = true;
         }
     });
     if copy {
         if let Some(text) = &state.text {
             ui.ctx().copy_text(text.clone());
-            toasts.push((NoticeKind::Success, "Copied the inspect output".to_string()));
+            toasts.push((NoticeKind::Success, tr!(lang, docker_inspect_copied).to_string()));
         }
     }
     if (start || refresh) && state.task.is_none() {
@@ -960,9 +969,9 @@ fn inspect_tab(state: &mut InspectState, engine: &Engine, id: &str, ui: &mut egu
                 ui.add(egui::Label::new(RichText::new(text.as_str()).font(theme::mono(11.5)).color(pal.text_code())));
             });
         } else if let Some(e) = &state.error {
-            ui.painter().text(pos2(body.left() + 4.0, body.top() + 8.0), Align2::LEFT_TOP, e, theme::ui(12.5), pal.warn);
+            ui.painter().text(pos2(body.left() + 4.0, body.top() + 8.0), Align2::LEFT_TOP, words::said(lang, e), theme::ui(12.5), pal.warn);
         } else {
-            kit::empty_state(ui.painter(), body, pal, "Loading...");
+            kit::empty_state(ui.painter(), body, pal, tr!(lang, docker_loading));
         }
     });
 }
@@ -991,10 +1000,10 @@ fn stats_graphs(state: &mut StatsState, backend: Option<&Backend>, id: &str) -> 
 
 /// Stats tab: key/value figures on the left, four history graphs on the right.
 fn stats_tab(app: &App, ui: &egui::Ui, rect: Rect, fd: &FrameData<'_>, running: bool, sample: Option<StatsSample>, graphs: Option<Arc<StatsGraphs>>) {
-    let pal = fd.pal;
+    let (pal, lang) = (fd.pal, fd.lang);
     let p = ui.painter().clone();
     let (Some(s), true) = (sample, running) else {
-        let text = if running { "Waiting for the first sample." } else { "Stats are shown for running containers." };
+        let text = if running { tr!(lang, docker_stats_waiting) } else { tr!(lang, docker_stats_stopped) };
         kit::empty_state(&p, rect, &pal, text);
         return;
     };
@@ -1003,12 +1012,12 @@ fn stats_tab(app: &App, ui: &egui::Ui, rect: Rect, fd: &FrameData<'_>, running: 
     let pct = |v: f32| format!("{v:.1} %");
     let items: Vec<(String, String, bool, Option<egui::Color32>)> = vec![
         ("CPU".to_string(), s.cpu().text(pct)),
-        ("Memory".to_string(), format!("{} / {}", s.mem_used().text(format_bytes), s.mem_limit().text(format_bytes))),
-        ("Memory %".to_string(), s.mem_pct().text(pct)),
-        ("Net rx".to_string(), s.net_rx().text(format_rate)),
-        ("Net tx".to_string(), s.net_tx().text(format_rate)),
-        ("Block read".to_string(), s.blk_read().text(format_rate)),
-        ("Block write".to_string(), s.blk_write().text(format_rate)),
+        (tr!(lang, strip_memory).to_string(), format!("{} / {}", s.mem_used().text(format_bytes), s.mem_limit().text(format_bytes))),
+        (tr!(lang, docker_memory_percent).to_string(), s.mem_pct().text(pct)),
+        (tr!(lang, docker_net_rx).to_string(), s.net_rx().text(format_rate)),
+        (tr!(lang, docker_net_tx).to_string(), s.net_tx().text(format_rate)),
+        (tr!(lang, docker_block_read).to_string(), s.blk_read().text(format_rate)),
+        (tr!(lang, docker_block_write).to_string(), s.blk_write().text(format_rate)),
         ("PIDs".to_string(), s.pids().text(|v| v.to_string())),
     ]
     .into_iter()
@@ -1026,7 +1035,7 @@ fn stats_tab(app: &App, ui: &egui::Ui, rect: Rect, fd: &FrameData<'_>, running: 
     kit::kv_grid(&p, left, &pal, &items, 96.0, 22.0);
 
     let Some(g) = graphs else {
-        kit::empty_state(&p, right, &pal, "Waiting for the first sample.");
+        kit::empty_state(&p, right, &pal, tr!(lang, docker_stats_waiting));
         return;
     };
     let rows = kit::vsplit(right, &[-1.0, -1.0], 14.0);
@@ -1041,9 +1050,9 @@ fn stats_tab(app: &App, ui: &egui::Ui, rect: Rect, fd: &FrameData<'_>, running: 
     let rate_now = |s: &Series, live: bool| now(s).filter(|_| live).map_or_else(|| NONE_TEXT.to_string(), |v| format_rate(v as f64));
     let clock = g.clock();
     let cpu = [GraphLine { series: &g.cpu, color: fd.metric("cpu"), range: (0.0, 100.0) }];
-    graph_cell(app, ui, top[0], fd, "CPU %", &pct_now(&g.cpu, s.cpu().value().is_some()), cpu.into(), clock);
+    graph_cell(app, ui, top[0], fd, tr!(lang, docker_col_cpu), &pct_now(&g.cpu, s.cpu().value().is_some()), cpu.into(), clock);
     let mem = [GraphLine { series: &g.mem, color: fd.metric("memory"), range: (0.0, 100.0) }];
-    graph_cell(app, ui, top[1], fd, "Memory %", &pct_now(&g.mem, s.mem_pct().value().is_some()), mem.into(), clock);
+    graph_cell(app, ui, top[1], fd, tr!(lang, docker_memory_percent), &pct_now(&g.mem, s.mem_pct().value().is_some()), mem.into(), clock);
 
     let net_max = graph_map::peak(&g.rx.values, 0.0).max(graph_map::peak(&g.tx.values, 0.0)).max(1024.0);
     let net_color = fd.metric("network");
@@ -1051,7 +1060,7 @@ fn stats_tab(app: &App, ui: &egui::Ui, rect: Rect, fd: &FrameData<'_>, running: 
         GraphLine { series: &g.rx, color: net_color, range: (0.0, net_max) },
         GraphLine { series: &g.tx, color: theme::lighten(net_color, 0.35), range: (0.0, net_max) },
     ];
-    graph_cell(app, ui, bottom[0], fd, "Network rx / tx", &format!("{} / {}", rate_now(&g.rx, s.net_rx().value().is_some()), rate_now(&g.tx, s.net_tx().value().is_some())), net.into(), clock);
+    graph_cell(app, ui, bottom[0], fd, tr!(lang, docker_graph_net), &format!("{} / {}", rate_now(&g.rx, s.net_rx().value().is_some()), rate_now(&g.tx, s.net_tx().value().is_some())), net.into(), clock);
 
     let disk_max = graph_map::peak(&g.read.values, 0.0).max(graph_map::peak(&g.write.values, 0.0)).max(1024.0);
     let disk_color = fd.metric("disk");
@@ -1059,15 +1068,22 @@ fn stats_tab(app: &App, ui: &egui::Ui, rect: Rect, fd: &FrameData<'_>, running: 
         GraphLine { series: &g.read, color: disk_color, range: (0.0, disk_max) },
         GraphLine { series: &g.write, color: theme::lighten(disk_color, 0.35), range: (0.0, disk_max) },
     ];
-    graph_cell(app, ui, bottom[1], fd, "Block read / write", &format!("{} / {}", rate_now(&g.read, s.blk_read().value().is_some()), rate_now(&g.write, s.blk_write().value().is_some())), disk.into(), clock);
+    graph_cell(app, ui, bottom[1], fd, tr!(lang, docker_graph_block), &format!("{} / {}", rate_now(&g.read, s.blk_read().value().is_some()), rate_now(&g.write, s.blk_write().value().is_some())), disk.into(), clock);
 }
 
 /// One graph with a title and the current value above it.
 #[allow(clippy::too_many_arguments)]
 fn graph_cell(app: &App, ui: &egui::Ui, rect: Rect, fd: &FrameData<'_>, title: &str, value: &str, lines: Vec<GraphLine<'_>>, clock: Option<Clock<'_>>) {
+    // In the smallest window the figures take all the height; a graph with none cannot be drawn.
+    if rect.height() < 40.0 {
+        return;
+    }
     let p = ui.painter().clone();
-    p.text(pos2(rect.left(), rect.top()), Align2::LEFT_TOP, title, theme::ui(12.0), fd.pal.text_dim);
-    p.text(pos2(rect.right(), rect.top()), Align2::RIGHT_TOP, value, theme::mono(12.0), fd.pal.text);
+    let named = p.text(pos2(rect.left(), rect.top()), Align2::LEFT_TOP, title, theme::ui(12.0), fd.pal.text_dim);
+    // The figures of the container say the value too, so it gives way.
+    if named.right() + 8.0 + widgets::text_width(&p, value, theme::mono(12.0)) <= rect.right() {
+        p.text(pos2(rect.right(), rect.top()), Align2::RIGHT_TOP, value, theme::mono(12.0), fd.pal.text);
+    }
     let area = Rect::from_min_max(pos2(rect.left(), rect.top() + 18.0), rect.max);
     // The stats arrive from the engine on their own clock: not moved by the sampler's phase, and
     // placed by when the engine took each sample (#256), with a gap where samples are missing.
@@ -1108,6 +1124,7 @@ fn files_tab(
     ui: &mut egui::Ui,
     rect: Rect,
     pal: &Palette,
+    lang: Lang,
     toasts: &mut Toasts,
 ) {
     let key = match subject {
@@ -1151,7 +1168,7 @@ fn files_tab(
         state.want_list = true;
         match res {
             Ok(msg) => toasts.push((NoticeKind::Success, msg)),
-            Err(e) => toasts.push((NoticeKind::Error, e)),
+            Err(e) => toasts.push((NoticeKind::Error, words::said(lang, &e))),
         }
     }
 
@@ -1222,20 +1239,20 @@ fn files_tab(
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.add_enabled_ui(idle && !read_only, |ui| {
-                if widgets::button(ui, "Upload...", pal, None).clicked() {
+                if widgets::button(ui, tr!(lang, docker_upload), pal, None).clicked() {
                     upload = true;
                 }
             });
             ui.add_enabled_ui(idle && has_selection, |ui| {
-                if widgets::button(ui, "Download...", pal, None).clicked() {
+                if widgets::button(ui, tr!(lang, docker_download), pal, None).clicked() {
                     download = true;
                 }
             });
-            if widgets::button(ui, "Refresh", pal, Some(Icon::Refresh)).clicked() {
+            if widgets::button(ui, tr!(lang, refresh), pal, Some(Icon::Refresh)).clicked() {
                 refresh = true;
             }
             ui.add_enabled_ui(path != "/", |ui| {
-                if widgets::button(ui, "Up", pal, None).clicked() {
+                if widgets::button(ui, tr!(lang, docker_folder_up), pal, None).clicked() {
                     up = true;
                 }
             });
@@ -1249,11 +1266,11 @@ fn files_tab(
     }
 
     let status = if let Some(e) = &state.error {
-        Some(e.clone())
+        Some(words::said(lang, e))
     } else if transfer_busy {
-        Some("Working...".to_string())
+        Some(tr!(lang, docker_working).to_string())
     } else if state.task.is_some() || state.opening.is_some() {
-        Some("Loading...".to_string())
+        Some(tr!(lang, docker_loading).to_string())
     } else {
         None
     };
@@ -1268,7 +1285,7 @@ fn files_tab(
             if let Some(dir) = kit::ask_for_file(|| rfd::FileDialog::new().pick_folder()) {
                 let docker = engine.docker.clone();
                 state.transfer = Some(Task::spawn(&engine.runtime, async move {
-                    files::download(&docker, &target, &sel, &dir).await.map(|p: PathBuf| format!("Downloaded to {}", p.display()))
+                    files::download(&docker, &target, &sel, &dir).await.map(|p: PathBuf| tr!(lang, docker_downloaded, path = p.display().to_string()))
                 }));
             }
         }
@@ -1280,7 +1297,7 @@ fn files_tab(
                 let dest = path.clone();
                 let name = local.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 state.transfer = Some(Task::spawn(&engine.runtime, async move {
-                    files::upload(&docker, &target, &local, &dest).await.map(|_| format!("Uploaded {name} to {dest}"))
+                    files::upload(&docker, &target, &local, &dest).await.map(|_| tr!(lang, docker_uploaded, name = name, path = dest))
                 }));
             }
         }
@@ -1311,10 +1328,10 @@ fn files_tab(
         }
     };
     if entries.is_empty() {
-        let text = if state.task.is_some() || state.opening.is_some() { "Loading..." } else { "Empty directory" };
+        let text = if state.task.is_some() || state.opening.is_some() { tr!(lang, docker_loading) } else { tr!(lang, docker_folder_empty) };
         kit::empty_state(ui.painter(), split[2], pal, text);
     } else {
-        let activated = table::show(ui, split[2], "docker-detail-files", pal, NOT_YET, &FILES_COLS, &order, &mut state.table, &key_of, &cell_of, icons);
+        let activated = table::show(ui, split[2], "docker-detail-files", pal, lang, &FILES_COLS, &order, &mut state.table, &key_of, &cell_of, icons);
         if let Some(i) = activated {
             let e = &entries[i];
             if e.is_dir {
@@ -1334,8 +1351,8 @@ fn files_tab(
 }
 
 /// "1 service", "N services" (#322): a stack's subtitle.
-fn services_text(n: usize) -> String {
-    widgets::counted(n as u64, "service", "services")
+fn services_text(lang: Lang, n: usize) -> String {
+    tr!(lang, docker_stack_services, n = n as u64)
 }
 
 #[cfg(test)]
@@ -1344,7 +1361,7 @@ mod tests {
 
     #[test]
     fn stack_services_words() {
-        assert_eq!([0, 1, 2].map(services_text), ["0 services", "1 service", "2 services"]);
+        assert_eq!([0, 1, 2].map(|n| services_text(Lang::En, n)), ["0 services", "1 service", "2 services"]);
     }
 
     /// A file without a size, mode or time lists after every entry with one in both directions
@@ -1392,7 +1409,7 @@ mod tests {
         theme::install_fonts(&ctx, None);
         let d = DockerUi::default();
         let btns = aside_buttons(&d, &Subject::None);
-        assert_eq!(btns.iter().map(|b| b.label).collect::<Vec<_>>(), vec!["Run image...", "Prune stopped..."]);
+        assert_eq!(btns.iter().map(|b| b.label.show(Lang::En)).collect::<Vec<_>>(), vec!["Run image...", "Prune stopped..."]);
         assert!(btns.iter().all(|b| b.reason.is_none()));
         for _ in 0..2 {
             ctx.run_ui(egui::RawInput::default(), |root| {
@@ -1401,7 +1418,7 @@ mod tests {
                     for width in [260.0, 700.0, 1200.0] {
                         let inner = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 500.0));
                         for titled in [false, true] {
-                            let lay = layout(&p, inner, &btns, titled, titled);
+                            let lay = layout(&p, Lang::En, inner, &btns, titled, titled);
                             assert!(lay.content.top() <= lay.content.bottom() && lay.content.bottom() <= inner.bottom());
                             for r in &lay.buttons {
                                 assert!(r.left() >= inner.left() - 0.5 && r.right() <= inner.right() + 0.5, "{width}: {r:?}");

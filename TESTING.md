@@ -801,7 +801,7 @@ The English texts stand in the code, in the table of `src/i18n/texts.rs`. Every 
 into the program: `src/i18n/de.txt`. `src/i18n/file.rs` reads such a file. The German words are in
 `docs/translating/german-glossary.md`. German so far: the sidebar, the header and the status bar, the popout, the menu of the icon in the
 notification area, the menu of a table's header, all sections of the *Settings*, the notifications of the alerts, the *Summary* page, the
-*Processes* page with its details, menus and dialogs, the *Performance* page with *GPU activity*, the *Connections* page, the *Power & Freq* page, the *Flight Recorder* page, the *Findings* page without the findings themselves, the *Installed Apps* page, the *Benchmarks* page, the *System Info*, *App history*, *Startup apps*, *Users* and *Services* pages with the questions before a service is stopped, the *Drivers* page, and the *Disk Space* page with *Clean up*, *Candidates* and the questions before something is deleted, and the assistant's panels on *Findings* and *Candidates* without what is sent to the model and what it answers.
+*Processes* page with its details, menus and dialogs, the *Performance* page with *GPU activity*, the *Connections* page, the *Power & Freq* page, the *Flight Recorder* page, the *Findings* page without the findings themselves, the *Installed Apps* page, the *Benchmarks* page, the *System Info*, *App history*, *Startup apps*, *Users* and *Services* pages with the questions before a service is stopped, the *Drivers* page, and the *Disk Space* page with *Clean up*, *Candidates* and the questions before something is deleted, the assistant's panels on *Findings* and *Candidates* without what is sent to the model and what it answers, and the *Docker* page without what the engine, a container or Compose says itself.
 
 - **Rule 223, a text is a whole sentence.** Every language has its own sentence with its own order of the arguments and its
   own plural forms; nothing is glued from parts. Entries that each stand for themselves may be listed side by side, divided by a dot
@@ -851,11 +851,13 @@ notification area, the menu of a table's header, all sections of the *Settings*,
   with the tooltips and menus. When a page shows another text, or no longer shows one, the test names the page and both
   texts. A change that is meant updates the file in the same commit: `TMOP_WRITE_ENGLISH=1 cargo test --test language_frame` writes it.
   A line that starts with `? ` is a text that not every PC or run shows, like what differs with administrator rights. The texts are a set for each page, so two labels of a page that
-  change places are not found, and neither is a text that only Linux or macOS shows, an open drop-down list, or the Docker page.
+  change places are not found, and neither is a text that only Linux or macOS shows, or an open drop-down list.
 - **Rule 254, states and types sort the same way in every language.** States, start types, types and scopes sort by their English word, names
   by what is shown. The filter finds such a word as shown and in English.
 
-`tests/language_frame.rs` runs the real app without a window, with made-up readings and folders of its own.
+`tests/language_frame.rs` runs the real app without a window, with made-up readings and folders of its own. The Docker page gets made-up
+objects, and the details of a container a small HTTP server of the test. No test but the `docker_*` ones and those marked `#[ignore]` starts docker or `wsl.exe`:
+`engine::wsl` and `docker::stack` refuse outside the program itself (`platform::outside::is_program`), and a test checks it for `wsl.exe`.
 `tests/language_output.rs` runs the built program with German settings.
 
 ```sh

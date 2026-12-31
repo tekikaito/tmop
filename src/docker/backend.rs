@@ -667,6 +667,20 @@ impl Backend {
         Backend { shared, tx, inner }
     }
 
+    /// A backend that shows `shared` with this connection and has no worker: for a test, which connects to no engine. Commands
+    /// go nowhere.
+    pub fn without_worker(shared: Shared, engine: Engine) -> Backend {
+        let shared = Arc::new(Mutex::new(shared));
+        let inner = Arc::new(Inner {
+            shared: Arc::clone(&shared),
+            engine: Arc::new(Mutex::new(Some(engine))),
+            on_change: Arc::new(|| {}),
+            requested_stops: Mutex::new(HashMap::new()),
+            gen: AtomicU64::new(0),
+        });
+        Backend { shared, tx: mpsc::unbounded_channel().0, inner }
+    }
+
     /// Queues a command for the worker.
     pub fn send(&self, cmd: Command) {
         let _ = self.tx.send(cmd);

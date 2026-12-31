@@ -134,7 +134,7 @@ pub(super) fn gpu_note(lang: Lang, gpu: &GpuSample) -> Option<&str> {
     Some(if gpu.adapters.iter().any(|a| a.partial) { tr!(lang, gpu_partial_note) } else { note })
 }
 
-pub(super) fn container_state(lang: Lang, state: ContainerState) -> &'static str {
+pub(in crate::ui) fn container_state(lang: Lang, state: ContainerState) -> &'static str {
     match state {
         ContainerState::Unknown => tr!(lang, container_unknown),
         ContainerState::Created => tr!(lang, container_created),
