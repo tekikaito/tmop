@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The artifact configuration to enter on signpath.io (#436); nothing in this repository reads it.
+     The release workflow sends one zip per architecture with only TMOP.exe in it. SignPath
+     Foundation wants the product name and version of a signed file set and checked. Both come from
+     the version resource that build.rs gives TMOP.exe: the product name TMOP, and as product
+     version the one in Cargo.toml, such as 1.2.3, which the workflow passes as the parameter. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="TMOP.exe" product-name="TMOP" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

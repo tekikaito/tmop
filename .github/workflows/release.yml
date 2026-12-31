@@ -12,6 +12,10 @@ on:
         description: 'Dry run: version used in the asset names (default: v + the Cargo.toml version)'
         required: false
         default: ''
+      signing_policy:
+        description: 'Dry run: SignPath signing policy to try, such as test-signing (default: not signed)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -28,6 +32,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      # Empty: the Windows files are not signed.
+      signing_policy: ${{ steps.signing.outputs.policy }}
+      version: ${{ steps.signing.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
@@ -44,6 +51,36 @@ jobs:
             exit 1
           }
           "tag=$tag" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+
+      # Signing the Windows files with SignPath (#436, docs/code-signing-policy.html) needs all of:
+      #   secret    SIGNPATH_API_TOKEN
+      #   variables SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG, SIGNPATH_SIGNING_POLICY
+      # With one missing, nothing is signed and the release is built as without this step. A dry
+      # run is signed only when it names a policy.
+      - name: Signing on or off
+        id: signing
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          HAS_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+          ORGANIZATION: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          POLICY: ${{ github.event_name == 'push' && vars.SIGNPATH_SIGNING_POLICY || inputs.signing_policy }}
+        run: |
+          missing=()
+          [ "$HAS_TOKEN" = true ] || missing+=("secret SIGNPATH_API_TOKEN")
+          [ -n "$ORGANIZATION" ] || missing+=("variable SIGNPATH_ORGANIZATION_ID")
+          [ -n "$PROJECT" ] || missing+=("variable SIGNPATH_PROJECT_SLUG")
+          [ -n "$POLICY" ] || missing+=("signing policy")
+          if [ ${#missing[@]} -eq 0 ]; then
+            echo "The Windows files are signed with the policy $POLICY."
+            echo "policy=$POLICY" >> "$GITHUB_OUTPUT"
+            echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          else
+            # Some set and some not on a release looks like a mistake, so that one is a warning.
+            mark=
+            if [ "$GITHUB_EVENT_NAME" = push ] && [ ${#missing[@]} -lt 4 ]; then mark='::warning::'; fi
+            printf "${mark}The Windows files are not signed. Not set: %s\n" "${missing[@]}"
+          fi
 
   build:
     name: Build ${{ matrix.name }}
@@ -66,7 +103,9 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      # Not for a signed build: that one is built from source alone, without files of earlier runs.
       - uses: Swatinem/rust-cache@v2
+        if: needs.meta.outputs.signing_policy == ''
         with:
           key: release-${{ matrix.target }}
 
@@ -76,6 +115,48 @@ jobs:
 
       - name: Build
         run: cargo build --locked --release --target ${{ matrix.target }}
+
+      # TMOP.exe is signed before anything is packed, so the zips, the bare exe and every checksum
+      # below (and with them the Scoop and winget manifests) are those of the signed file.
+      - name: Upload the unsigned TMOP.exe
+        id: unsigned
+        if: needs.meta.outputs.signing_policy != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-${{ matrix.name }}
+          path: target/${{ matrix.target }}/release/TMOP.exe
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+      # Waits up to four hours for the approval on signpath.io, one for each architecture. A
+      # refusal or no answer fails the job, and no release is created. Pinned to a commit (v3.3)
+      # because it gets the token.
+      - name: Sign TMOP.exe
+        if: needs.meta.outputs.signing_policy != ''
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ needs.meta.outputs.signing_policy }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 14400
+          output-artifact-directory: signed
+          # For packaging/windows/signpath-artifact-configuration.xml.
+          parameters: |
+            version: ${{ toJSON(needs.meta.outputs.version) }}
+
+      # Removed first: cargo hard-links this file to the one in deps, which a plain copy would change.
+      - name: Take the signed TMOP.exe
+        if: needs.meta.outputs.signing_policy != ''
+        shell: pwsh
+        run: |
+          $exe = "target\${{ matrix.target }}\release\TMOP.exe"
+          if (-not (Test-Path signed\TMOP.exe)) { Write-Error "SignPath returned no TMOP.exe"; exit 1 }
+          Remove-Item $exe
+          Copy-Item signed\TMOP.exe $exe
 
       - name: Package
         shell: pwsh
@@ -126,6 +207,14 @@ jobs:
           $zip = "TMOP-windows-x64-server.zip"
           Copy-Item "dist\$name.zip" "dist\$zip"
           "$hash  $zip" | Out-File -Encoding ascii "dist\$zip.sha256"
+
+      # On Windows, because only Windows can say whether it trusts the signature. The release job
+      # checks again that the files it publishes hold this same TMOP.exe. A dry run may use
+      # a test certificate, which Windows does not trust.
+      - name: Check the signatures
+        if: needs.meta.outputs.signing_policy != ''
+        shell: pwsh
+        run: packaging\windows\check-signatures.ps1 -Dist dist -AnySigner:$${{ github.event_name != 'push' }}
 
       - uses: actions/upload-artifact@v7
         with:
@@ -326,6 +415,8 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+          # A signed run also has the unsigned TMOP.exe as an artifact, which is not for the release.
+          pattern: ${{ needs.meta.outputs.signing_policy != '' && '{windows,linux,macos,engine}-*' || '' }}
 
       # The app pins its engine download to its own version, and the download page and install
       # scripts use the version-less names from releases/latest, so every file must be there.
@@ -362,15 +453,27 @@ jobs:
           fi
           exit $status
 
+      # The checksums were checked against the files above; this checks that every Windows file
+      # holds one and the same signed TMOP.exe for its architecture.
+      - name: Check that the Windows files are the signed ones
+        if: needs.meta.outputs.signing_policy != ''
+        run: python3 packaging/windows/check-release-files.py dist "${{ needs.meta.outputs.tag }}"
+
       - name: Create release
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
+          SIGNING_POLICY: ${{ needs.meta.outputs.signing_policy }}
         run: |
+          # SignPath Foundation asks for a link to the policy on the release page of signed files.
+          notes=()
+          if [ -n "$SIGNING_POLICY" ]; then
+            notes=(--notes "[Code signing policy](https://tmop.dev/code-signing-policy.html)")
+          fi
           gh release create "${{ github.ref_name }}" dist/* \
             --repo "${{ github.repository }}" \
             --title "TMOP ${{ github.ref_name }}" \
-            --generate-notes \
+            --generate-notes "${notes[@]}" \
             --verify-tag
 
       # The Homebrew cask (brew install tekikaito/tmop/tmop). Always written and checked; published

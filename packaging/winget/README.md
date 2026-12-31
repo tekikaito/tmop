@@ -116,8 +116,11 @@ Things in TMOP that can trip heuristics (read from the source):
 
 - **The exe is not code-signed.** SmartScreen reputation of the download URL (GitHub releases) and
   of an unsigned, rarely-downloaded exe is low, and Windows shows "Windows protected your PC" on a
-  by-hand download (README says so). winget downloads do not carry the web mark, but the
-  validation scanners still see an unsigned 20 MB Rust exe.
+  by-hand download (README says so). winget marks what it downloads from its own source as coming
+  from the trusted zone, not the internet
+  ([DownloadFlow.cpp](https://github.com/microsoft/winget-cli/blob/master/src/AppInstallerCLICore/Workflows/DownloadFlow.cpp)),
+  so I expect no such window there; I have not tried it. The validation scanners still see an
+  unsigned 20 MB Rust exe.
 - **It can replace Task Manager.** `src/taskmgr.rs`: when the user turns it on, TMOP (through an
   elevated copy of itself, `--set-taskmgr-replacement=on`) writes the `Debugger` value under
   `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe`,
@@ -135,8 +138,13 @@ Things in TMOP that can trip heuristics (read from the source):
 If validation reports a Defender/AV detection, submit the zip to
 [Microsoft Defender file submission](https://www.microsoft.com/wdsi/filesubmission) as a false
 positive with the PR URL and ask a moderator to re-run with `@wingetbot run` (procedure from
-Validation.md). Code signing the release (for example with Azure Trusted Signing or SignPath for
-open source) would remove most of the risk; it is the real fix.
+Validation.md). Signing the release may lower this risk, but it does not rule out a detection. The
+release workflow is prepared for signing by SignPath Foundation
+([#436](https://github.com/tekikaito/tmop/issues/436),
+[code signing policy](https://tmop.dev/code-signing-policy.html)); until that is switched on, the
+releases stay unsigned. Nothing changes here then: `TMOP.exe` is signed before the zips are packed,
+so the `.sha256` files hold the hashes of the signed zips. Azure Artifact Signing (formerly Trusted
+Signing) is not open to individual developers in the EU.
 
 Also note: winget-installed TMOP lives in a package folder, and TMOP's own *Update now* replaces
 `TMOP.exe` in place, which winget does not know about (`winget upgrade` still compares against the
