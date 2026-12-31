@@ -913,6 +913,10 @@ pub struct History {
     last_interval: Option<Duration>,
     /// A GPU was listed or read in some sample of this session ([`History::gpu_shown`]).
     gpu_seen: bool,
+    /// When the newest sample was taken, on the clock the frames run on (the stamps count the time
+    /// asleep, `Instant` may not). Graphs move by it (rule 236), whenever a frame first sees the
+    /// sample. `None` for a history filled some other way.
+    pub taken: Option<Instant>,
 }
 
 /// When a sample of a [`History`] was taken: seconds on the sampler's monotonic clock, and
@@ -925,7 +929,7 @@ pub struct Stamp {
 
 /// Slack on top of twice the interval before a pause between samples counts as a gap: a busy
 /// machine can delay a sample by a few hundred ms without breaking the trace.
-const GAP_MARGIN: f64 = 0.25;
+pub const GAP_MARGIN: f64 = 0.25;
 
 /// Whether `dt` seconds between two samples is a gap rather than the sampling rate: more than
 /// twice the slower of the intervals in force at the two samples (plus [`GAP_MARGIN`]). After a
@@ -969,6 +973,11 @@ impl<'a> Clock<'a> {
 
     fn newest(&self) -> f64 {
         self.times.back().map_or(0.0, |s| s.t)
+    }
+
+    /// The time of the newest sample in updates, from a point that stays the same as samples come.
+    pub fn newest_update(&self) -> f64 {
+        self.newest() * self.per_sec
     }
 
     /// Seconds from the sample `age` samples back to the newest one (the oldest beyond).
@@ -1123,6 +1132,7 @@ impl History {
             step: 0.0,
             last_interval: None,
             gpu_seen: false,
+            taken: None,
         }
     }
 
@@ -1144,6 +1154,12 @@ impl History {
         Clock::new(&self.times, self.step)
     }
 
+    /// Whether a sample that comes now, `since` seconds after the newest one, comes after a gap
+    /// ([`is_gap`]): the newest value then no longer stands for the time since.
+    pub fn overdue(&self, since: f64, interval: Option<Duration>) -> bool {
+        is_gap(since, self.last_interval, interval)
+    }
+
     /// Adds a sample one second after the previous one (tests and previews).
     pub fn push(&mut self, snap: &Snapshot) {
         let t = self.times.back().map_or(0.0, |s| s.t + 1.0);
@@ -1159,6 +1175,7 @@ impl History {
             self.times.pop_front();
         }
         self.times.push_back(Stamp { t, gap });
+        self.taken = None;
         self.last_interval = interval;
         if let Some(iv) = interval {
             self.step = iv.as_secs_f32();
@@ -1487,7 +1504,9 @@ impl Sampler {
                             if let Ok(mut g) = shared.lock() {
                                 // Copy-on-write: clones only if a frame still holds the old one.
                                 let interval = (ms > 0).then(|| Duration::from_millis(ms));
-                                Arc::make_mut(&mut g.history).push_at(&snap, at, interval);
+                                let history = Arc::make_mut(&mut g.history);
+                                history.push_at(&snap, at, interval);
+                                history.taken = Some(taken);
                                 g.latest = snap.clone();
                                 g.processes = procs.clone();
                             }

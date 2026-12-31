@@ -12,8 +12,8 @@
 //!     clock where the clock covers the series (one update apart only without one). Later samples
 //!     never sit left of earlier ones, and on uncompressed time x is proportional to the age: equal
 //!     times, equal distances, whatever the indices.
-//! 25. The newest sample sits at the right edge, moved only by the glide (`offset`, under one
-//!     update). A sample older than the window lies left of the left edge and is clipped by the
+//! 25. The newest sample sits at the right edge, moved only by the glide (`offset`, rules
+//!     236-238). A sample older than the window lies left of the left edge and is clipped by the
 //!     painter, never squeezed in; of those only the first is kept, so the line enters the frame.
 //! 26. A gap in the clock (a pause, a sleep, a stretch a ring was not extended in) and a sample
 //!     without a reading (NaN) end a run: no segment joins two runs. NaN is never drawn, and never
@@ -60,13 +60,25 @@
 //!     a gap narrower than a pixel may not show), and the points drawn are bounded by the width,
 //!     not by the length of the recording.
 //!
+//! **Graphs that glide** (#419)
+//! 236. The right edge shows the time one update and [`glide_lag`] before now, on the clock the
+//!     samples are stamped with, so every point moves left at the same speed all the time: a
+//!     sample that comes late, early or right after another one changes neither where the older
+//!     ones are nor how fast they move.
+//! 237. While the next sample is late the line is held at the newest value up to the edge, until
+//!     a sample that came now would come after a gap ([`crate::metrics::is_gap`]); from then on
+//!     the line ends at its newest sample and the edge stays empty.
+//! 238. Upright grid lines that glide stand at whole updates of the sample clock: they move with
+//!     the points, and stay where they are when a sample comes.
+//!
 //! Animation is left out of these rules on purpose: an auto-scaled top eases towards its target
 //! over half a second ([`super::widgets::eased`]), so for that half second the line may touch the
 //! top; the target obeys rule 30.
 
-use crate::metrics::{Clock, Stamp};
+use crate::metrics::{Clock, History, Stamp, GAP_MARGIN};
 use eframe::egui::{pos2, Pos2, Rect};
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 /// Smallest px per update a graph is drawn at: a long history squeezed into a small sparkline
 /// stays complete (the point vector is still only a few thousand entries).
@@ -162,11 +174,36 @@ impl YScale {
 }
 
 /// Where the newest sample sits in updates past the right edge's time (the glide): with `glide`
-/// (and two samples to glide between) it starts one update beyond the edge and scrolls in as
-/// `phase` goes from 0 to 1; without, the whole trace moves left by `phase`.
+/// (and two samples to glide between) it scrolls in from beyond the edge and reaches it as
+/// `phase` ([`glide_phase`]) reaches 1; without, the whole trace moves left by `phase`.
 pub fn glide_offset(phase: f32, glide: bool, n: usize) -> f32 {
-    let shift = phase.clamp(0.0, 1.0);
-    if glide && n >= 2 { shift - 1.0 } else { shift }
+    if glide && n >= 2 { phase - 1.0 } else { phase.clamp(0.0, 1.0) }
+}
+
+/// How many seconds more than one update of `step` seconds a gliding graph is behind (rule 236):
+/// time for a sample to be taken late, read and drawn before the right edge needs it.
+pub fn glide_lag(step: f64) -> f64 {
+    LAG.min(step * 0.25)
+}
+const LAG: f64 = 0.1;
+
+/// The offset up to which the newest value is held to the edge (rule 237), for updates of `step`
+/// seconds: the gap limit of a sample that is late.
+fn hold_until(step: f64) -> f32 {
+    (1.0 + (GAP_MARGIN - glide_lag(step)) / step) as f32
+}
+
+/// An offset held at [`hold_until`] comes back from its phase this much larger at most, in updates.
+const ROUNDING: f32 = 1e-5;
+
+/// How far a gliding graph has moved since its newest sample was taken, `since` seconds ago, in
+/// updates of `step` seconds (rule 236): below 0 while the sample before it is still coming in,
+/// 1 when the newest is at the edge. `overdue`: [`crate::metrics::History::overdue`]. A sample
+/// that is not, though later than the updates so far (the user has just chosen a slower rate), is
+/// waited for with the value held.
+pub fn glide_phase(since: f64, step: f64, overdue: bool) -> f32 {
+    let phase = ((since - glide_lag(step)) / step) as f32;
+    if overdue { phase } else { phase.min(1.0 + hold_until(step)) }
 }
 
 /// Px per update that fits `n` samples across `width`: their time span where `clock` covers
@@ -175,6 +212,15 @@ pub fn fit_px(width: f32, n: usize, clock: Option<Clock<'_>>) -> f32 {
     let n = n.max(2);
     let span = clock.filter(|c| c.covers(n)).map(|c| c.age(n - 1)).filter(|a| *a > 0.0).unwrap_or((n - 1) as f32);
     width / span
+}
+
+/// [`glide_phase`] of a frame at `now` that draws `hist`, sampled every `interval`. `seen`: when
+/// a frame first had its newest sample, for a history that does not know when it was taken.
+pub fn phase_at(hist: &History, interval: Duration, seen: Instant, now: Instant) -> f32 {
+    let since = now.saturating_duration_since(hist.taken.unwrap_or(seen)).as_secs_f64();
+    // In updates of the newest sample's rate, the unit the graphs are drawn in.
+    let step = if hist.step > 0.0 { hist.step as f64 } else { interval.as_secs_f64() };
+    glide_phase(since, step, hist.overdue(since, Some(interval)))
 }
 
 /// How the samples of one line are placed.
@@ -321,7 +367,9 @@ fn trace_with(out: &mut Trace, values: &VecDeque<f32>, at: &Placement<'_>, rect:
         return;
     }
     raw_runs(out, values, at, rect.left() - at.axis.p, |v| scale.y(v, rect));
-    let ends_at_newest = values.back().is_some_and(|v| !v.is_nan());
+    // Past the gap limit the newest value is not the current one any more (rule 237).
+    let step = at.clock.filter(|c| c.covers(values.len())).map_or(1.0, |c| c.step() as f64);
+    let ends_at_newest = values.back().is_some_and(|v| !v.is_nan()) && at.offset <= hold_until(step) + ROUNDING;
     let y_clamp = (rect.top(), rect.bottom());
     let mut from = 0;
     for i in 0..out.bounds.len() {
@@ -337,8 +385,9 @@ fn trace_with(out: &mut Trace, values: &VecDeque<f32>, at: &Placement<'_>, rect:
         let current = i == 0 && ends_at_newest;
         // Only the run that reaches the newest sample is held to the right edge, so the trace
         // always meets the marker.
-        if current && newest.x < rect.right() - 0.5 {
-            out.run.push(pos2(rect.right(), newest.y));
+        let held = (current && newest.x < rect.right() - 0.5).then_some(pos2(rect.right(), newest.y));
+        if out.run.len() == 1 {
+            out.run.extend(held);
         }
         let start = out.pts.len();
         if out.run.len() > 1 {
@@ -347,6 +396,8 @@ fn trace_with(out: &mut Trace, values: &VecDeque<f32>, at: &Placement<'_>, rect:
             } else {
                 out.pts.extend_from_slice(&out.run);
             }
+            // After the smoothing, so the curve before it keeps its shape as the hold begins.
+            out.pts.extend(held.filter(|h| out.pts[out.pts.len() - 1].x < h.x));
             cut_at_x(&mut out.pts, start, rect.right());
             if out.pts.len() - start >= 2 {
                 out.runs.push(Run { start, end: out.pts.len(), dot: false, current });
@@ -627,6 +678,8 @@ pub(crate) fn raw_runs_of(values: &VecDeque<f32>, at: &Placement<'_>, x_min: f32
     t.bounds.iter().map(|&to| std::mem::replace(&mut from, to)..to).map(|r| t.raw[r].to_vec()).collect()
 }
 
+#[cfg(test)]
+mod glide;
 #[cfg(test)]
 mod props;
 

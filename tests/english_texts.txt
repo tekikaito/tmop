@@ -318,9 +318,7 @@ Same content; one copy always stays. Freed space can be less on file systems tha
 Scan
 Scan PATH
 Scanned PATH
-Scanned PATH · # files
 Scanned PATH · # files · # folders · # KB
-Scanned PATH · # files · # folders · # KB · # s
 Scanned PATH · # files · # folders · # KB · # s · Ctrl+#
 Setup file for app.made, version #. Version # is installed already (compared by name and version, not by publisher)
 Setup files, archives and disk images in Downloads and on the Desktop
@@ -353,8 +351,6 @@ none.made
 one.made
 one.made\three.made
 other.made
-parallel · # s
-parallel · # s · # MB freed
 root.made
 r…made
 two.made
@@ -363,11 +359,19 @@ words.made
 · # KB
 ■ # GB free · almost full
 ? Building the folder map…
+? MFT · # s
+? MFT · # s · # MB freed
+? Reading MFT #%
 ? Reading folder…
+? Scanned PATH · # files
+? Scanned PATH · # files · # folders
+? Scanned PATH · # files · # folders · # KB · # s
 ? Scanning… # files · # folders · # B · # s
 ? Scanning… # files · # folders · # KB · # s
 ? Sorting # files…
 ? Stop scan
+? parallel · # s
+? parallel · # s · # MB freed
 
 == disk space, dialogs
 # B
@@ -551,7 +555,6 @@ Reload skins and palettes
 Removable · # GB
 Reset
 Restart as administrator
-Restore Windows Task Manager
 S:
 SELECTED
 SIZE
@@ -559,8 +562,6 @@ SKINS AND FILES
 Same content; one copy always stays. Freed space can be less on file systems that share blocks
 Scan
 Scanned PATH
-Scanned PATH · # files · # folders · # KB
-Scanned PATH · # files · # folders · # KB · # s
 Search processes by name, PID, user, description
 Services
 Settings
@@ -625,6 +626,10 @@ tekikaito/tmop
 °C
 °F
 ■ # GB free · almost full
+? Restore Windows Task Manager
+? Scanned PATH · # files · # folders · # KB
+? Scanned PATH · # files · # folders · # KB · # s
+? Scanned PATH · # files · # folders · # KB · # s · Ctrl+#
 
 == drivers
 # disabled
@@ -1010,7 +1015,6 @@ previews: last # s
 # GB
 # GB / # GB
 # GB total physical memory
-# MT/s
 # running
 # °C
 #% · # GHz
@@ -1049,7 +1053,6 @@ PAGE FILE IN USE
 PAGES READ
 Pages Windows read back from disk per second to resolve hard faults (one disk read usually brings in several), the figure Performance Monitor shows as Memory\Pages Input/sec.
 Refresh
-SPEED
 Show GPUs separately
 Show disks separately
 THERMALS
@@ -1059,6 +1062,8 @@ Usage
 now
 previews: last # s
 ↓# ↑# MB/s
+? # MT/s
+? SPEED
 
 == performance Network
 # / # GB
@@ -1669,6 +1674,7 @@ studio.made: Access denied. Retry as administrator asks for a password (pkexec) 
 tekikaito/tmop
 °C
 °F
+? TMOP runs as administrator, so the new task will too.
 
 == recorder
 # KB
@@ -1753,8 +1759,6 @@ Masked
 Move left
 Move right
 NAME ↑
-Needs administrator
-Needs root
 No description provided by the service.
 No job file: TMOP does not know which launchd domain it is in
 Not active
@@ -1804,6 +1808,14 @@ made up
 of # services
 studio.made (#)
 svc#.made
+? Already active
+? Already running
+? Its start type is Disabled
+? Needs administrator
+? Needs root
+? The service does not accept Stop
+? The system reports an unknown state
+? Wait until it has finished starting or stopping
 
 == services and startup apps, dialogs
 # days
@@ -1929,7 +1941,6 @@ Reload skins and palettes
 Reset
 Restart Service#.made?
 Restart service
-Restore Windows Task Manager
 SKINS AND FILES
 Search processes by name, PID, user, description
 Services
@@ -1977,6 +1988,7 @@ svc#.made is stopped. Programs that use it lose it until it is started again. Th
 tekikaito/tmop
 °C
 °F
+? Restore Windows Task Manager
 
 == settings
 # days
@@ -2027,7 +2039,6 @@ Ctrl K
 Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe open TMOP for every user on this PC. To undo it without TMOP, see the README or run TMOP.exe --restore-taskmgr.
 DESKTOP · user
 Dark
-Dark (system)
 Days to keep
 Default start page
 Delete history
@@ -2097,7 +2108,6 @@ Real-time update speed
 Recorder
 Reload skins and palettes
 Reset
-Restore Windows Task Manager
 SKINS AND FILES
 Search processes by name, PID, user, description
 Services
@@ -2137,12 +2147,16 @@ tekikaito/tmop
 ? # processes
 ? CPU
 ? DISK
+? Dark (system)
 ? GPU
 ? Generation #
+? Light (system)
 ? Native providers healthy
 ? RAM
+? Restore Windows Task Manager
 ? Up #
 ? Up —
+? saved automatically · PATH · Ctrl+,
 ? — processes
 
 == settings, appearance
@@ -2195,7 +2209,6 @@ Ctrl K
 Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe open TMOP for every user on this PC. To undo it without TMOP, see the README or run TMOP.exe --restore-taskmgr.
 DESKTOP · user
 Dark
-Dark (system)
 Days to keep
 Default start page
 Delete
@@ -2236,7 +2249,6 @@ Language
 Lets the desktop show through the window's background: turn this on, then lower Background opacity below # %. Experimental on Windows: it may not work with every graphics driver. If the window becomes unusable, run tmop --opaque: a running TMOP turns opaque at once.
 Light
 Low-power mode
-Make an editable copy of Dark
 Make an editable copy of Nord copy
 Memory
 Memory usage above
@@ -2269,9 +2281,7 @@ Recorder
 Reload skins and palettes
 Rename
 Reset
-Restore Windows Task Manager
 SKINS AND FILES
-Save Dark as a .tmoptheme file
 Save Nord copy as a .tmoptheme file
 Search processes by name, PID, user, description
 Services
@@ -2313,12 +2323,20 @@ tekikaito/tmop
 ? # processes
 ? CPU
 ? DISK
+? Dark (system)
 ? GPU
 ? Generation #
+? Light (system)
+? Make an editable copy of Dark
+? Make an editable copy of Light
 ? Native providers healthy
 ? RAM
+? Restore Windows Task Manager
+? Save Dark as a .tmoptheme file
+? Save Light as a .tmoptheme file
 ? Up #
 ? Up —
+? saved automatically · PATH
 ? — processes
 
 == settings, bars
@@ -2363,7 +2381,6 @@ Ctrl K
 Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe open TMOP for every user on this PC. To undo it without TMOP, see the README or run TMOP.exe --restore-taskmgr.
 DESKTOP · user
 Dark
-Dark (system)
 Data leaves this PC: models.example.com
 Data leaves this PC: models.example.com, on the internet. This stays while the assistant uses this address. Click to change it.
 Days to keep
@@ -2426,7 +2443,6 @@ Off by default. When TMOP starts, and while it keeps running (also in the notifi
 On disk: # B
 One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
 Open TMOP instead of Windows Task Manager
-Open Windows Task Manager
 Open settings folder
 Open the popout
 Other options
@@ -2452,7 +2468,6 @@ Recorder
 Refresh now
 Reload skins and palettes
 Reset
-Restore Windows Task Manager
 SKINS AND FILES
 Search processes by name, PID, user, description
 Services
@@ -2472,7 +2487,6 @@ Stop Disk Space scans without asking
 Stop recording
 Summary
 Summary  Ctrl+#
-Switch to the built-in light theme (your palette stays available in Settings)
 System
 System ()
 System Info  Ctrl+#
@@ -2507,12 +2521,19 @@ tekikaito/tmop
 ? # processes
 ? CPU
 ? DISK
+? Dark (system)
 ? GPU
 ? Generation #
+? Light (system)
 ? Native providers healthy
+? Open Windows Task Manager
 ? RAM
+? Restore Windows Task Manager
+? Switch to the built-in dark theme (your palette stays available in Settings)
+? Switch to the built-in light theme (your palette stays available in Settings)
 ? Up #
 ? Up —
+? saved automatically · PATH
 ? — processes
 
 == settings, other sections
@@ -2673,7 +2694,6 @@ Reload skins and palettes
 Remove
 Report a problem
 Reset
-Restore Windows Task Manager
 SKINS AND FILES
 Search processes by name, PID, user, description
 Services
@@ -2700,7 +2720,6 @@ TMOP
 TMOP never sends the contents of files, command lines or window titles.
 TMOP — Task Manager OverPowered
 Task Manager
-Task Manager currently opens another copy of TMOP: PATH
 Temperature
 Temperature above
 Test
@@ -2748,8 +2767,11 @@ tekikaito/tmop
 ? Generation #
 ? Native providers healthy
 ? RAM
+? Restore Windows Task Manager
+? Task Manager currently opens another copy of TMOP: PATH
 ? Up #
 ? Up —
+? saved automatically · PATH
 ? — processes
 
 == startup apps

@@ -2150,6 +2150,32 @@ mod tests {
         assert_eq!(texts.get(1).map(String::as_str), Some("\u{2212}1:02 \u{b7} 18"), "without times: 31 samples back, counted at 2 s");
     }
 
+    /// Rule 236: the plot moves by the frame's phase as it is, also below 0 and beyond 1, and the
+    /// readout names the sample drawn under the pointer then.
+    #[test]
+    fn the_plot_and_its_readout_move_with_the_frame() {
+        let pal = theme::DARK;
+        let one = Some(Duration::from_secs(1));
+        let mut h = crate::metrics::History::new(60);
+        for _ in 0..50 {
+            h.push(&crate::metrics::Snapshot::default());
+        }
+        // The pointer is 300 px left of the right edge, 31.4 updates of 564 / 59 px; the newest
+        // sample is 1.2 updates beyond the edge, half an update beyond it, and 1.1 left of it.
+        for (phase, age) in [(-0.2, "33"), (0.5, "32"), (2.1, "30")] {
+            let mut text = None;
+            let _ = widgets::take_drawn();
+            frames(|ui| {
+                let cx = PlotCtx { pal: &pal, lang: crate::i18n::Lang::En, smooth: true, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: one, phase, glide: true, clock: h.sample_clock() };
+                let lines = [PlotLine::new(&h.cpu, pal.accent, (0.0, 100.0))];
+                text = plot(ui, &cx, "glide", 20.0, 20.0, 600.0, 200.0, 36.0, &percent_labels(), &lines, &|age| age.to_string()).1;
+            });
+            assert_eq!(text.as_deref(), Some(age), "phase {phase}");
+            let drawn = widgets::take_drawn();
+            assert!(!drawn.is_empty() && drawn.iter().all(|d| *d == (phase, true)), "{phase}: {drawn:?}");
+        }
+    }
+
     #[test]
     fn the_shared_parts_draw_and_read_out_on_hover() {
         let pal = theme::DARK;

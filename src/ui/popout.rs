@@ -1186,6 +1186,38 @@ mod tests {
         }
     }
 
+    /// Rule 236: the graphs of a skin with graph meters move by the frame's phase as it is, also
+    /// below 0 and beyond 1.
+    #[test]
+    fn graph_meters_move_with_the_frame() {
+        let pal = theme::DARK;
+        let skin = crate::skin::built_in().into_iter().find(|s| s.id != "classic" && s.meter_style() == MeterStyle::Graph);
+        // Classic draws its own; any skin whose meters are graphs draws these.
+        let mut skin = skin.unwrap_or_else(|| crate::skin::built_in().remove(0));
+        skin.meters.get_or_insert_default().style = Some(MeterStyle::Graph);
+        let ctx = egui::Context::default();
+        pal.apply(&ctx);
+        theme::install_fonts(&ctx, None);
+        let (mut hist, smooth) = (crate::metrics::History::new(60), crate::ui::Smooth::default());
+        let snap = crate::metrics::Snapshot::default();
+        for _ in 0..30 {
+            hist.push(&snap);
+        }
+        let mut icons = IconCache::new(&ctx);
+        let size = desired_size(&skin);
+        for phase in [-0.2, 0.5, 2.1] {
+            let _ = widgets::take_drawn();
+            ctx.run_ui(egui::RawInput::default(), |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let fd = FrameData { snap: &snap, hist: &hist, rows: &[], smooth: &smooth, pal, lang: crate::i18n::Lang::En, metric_colors: MetricColors::default(), bloom: 0.0, phase, glide: true, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+                    draw(ui, Rect::from_min_size(pos2(0.0, 0.0), size), &skin, &fd, 0.85, false, Corners::Square, &mut Textures::default(), &mut icons);
+                });
+            }).drop_without_applying_deltas();
+            let drawn = widgets::take_drawn();
+            assert!(!drawn.is_empty() && drawn.iter().all(|d| *d == (phase, true)), "{phase}: {drawn:?}");
+        }
+    }
+
     /// Classic draws its header, tiles, health line and list inside the window size it asks for.
     #[test]
     fn classic_fits_its_window() {

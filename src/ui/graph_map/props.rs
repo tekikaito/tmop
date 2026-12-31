@@ -71,8 +71,10 @@ fn view() -> impl Strategy<Value = View> {
     let rect = (-300.0..300.0f32, -300.0..300.0f32, 4.0..900.0f32, 4.0..300.0f32).prop_map(|(x, y, w, h)| Rect::from_min_size(pos2(x, y), egui::vec2(w, h)));
     let p = prop_oneof![2 => Just(MIN_PX_PER_UPDATE), 6 => 0.02..40.0f32];
     let scale = prop_oneof![6 => Just((0.0, 100.0)), 2 => (-100.0..100.0f32, 0.0..400.0f32).prop_map(|(lo, span)| (lo, lo + span)), 1 => Just((5.0, 5.0)), 1 => Just((10.0, 0.0))];
-    (rect, p, 1..5u32, prop_oneof![Just(0.0f32), 0.0..1.0f32], any::<bool>(), any::<bool>(), scale)
-        .prop_map(|(rect, p, regions, phase, glide, smooth, scale)| View { rect, p, regions, phase, glide, smooth, scale: YScale::new(scale) })
+    // A graph that glides starts below 0 and goes past 1 while a sample is late (rules 236, 237).
+    let phase = prop_oneof![1 => Just((0.0f32, false)), 2 => (0.0..1.0f32).prop_map(|p| (p, false)), 3 => (-0.25..3.0f32).prop_map(|p| (p, true))];
+    (rect, p, 1..5u32, phase, any::<bool>(), scale)
+        .prop_map(|(rect, p, regions, (phase, glide), smooth, scale)| View { rect, p, regions, phase, glide, smooth, scale: YScale::new(scale) })
 }
 
 use eframe::egui;
@@ -182,6 +184,41 @@ proptest! {
                 let want_x = v.rect.right() - (secs as f32 / h.step + at.offset) * v.p;
                 prop_assert!(close(pt.x, want_x, 1e-4), "rule 24: proportional to time");
             }
+        }
+    }
+
+    /// Rule 236 for any samples: between two moments every point moves left by the time between
+    /// them, whatever came in the meantime (`later`: how long after they were taken and `seen`).
+    #[test]
+    fn a_gliding_graph_moves_with_time_alone(gaps in prop::collection::vec(1..4000u64, 3..40), split in 1..39usize, ms in prop_oneof![Just(250u64), Just(500), Just(1000), Just(5000)], wait in 0..3000u64, later in 0..3000u64, p in 0.1..40.0f32) {
+        let interval = Duration::from_millis(ms);
+        let split = split.min(gaps.len() - 1).max(2);
+        let start = std::time::Instant::now();
+        let taken: Vec<u64> = gaps.iter().scan(0, |t, g| { *t += g; Some(*t) }).collect();
+        let axis = TimeAxis::new(320.0, 1e6, p, 1);
+        // The x of the first samples as a frame at `now` draws them with `n` samples taken.
+        let place = |n: usize, now: u64| {
+            let mut h = History::new(64);
+            for (i, t) in taken[..n].iter().enumerate() {
+                let mut snap = Snapshot::default();
+                snap.cpu.total_pct = Some(i as f32);
+                h.push_at(&snap, *t as f64 / 1000.0, Some(interval));
+                h.taken = Some(start + Duration::from_millis(*t));
+            }
+            let since = (now - taken[n - 1]) as f64 / 1000.0;
+            let phase = phase_at(&h, interval, start, start + Duration::from_millis(now));
+            // Held longer than an update is late only when the rate changes, which it does not here.
+            assert!(h.overdue(since, Some(interval)) == (since > 2.0 * ms as f64 / 1000.0 + 0.25));
+            let at = Placement { clock: h.sample_clock(), axis, offset: glide_offset(phase, true, n) };
+            let xs: Vec<f32> = raw_runs_of(&h.cpu.values, &at, f32::NEG_INFINITY, |v| v).into_iter().flatten().filter(|q| q.y < split as f32).map(|q| q.x).collect();
+            xs
+        };
+        let (a, b) = (taken[split - 1] + wait, taken[taken.len() - 1].max(taken[split - 1] + wait) + later);
+        let (before, after) = (place(split, a), place(taken.len(), b));
+        let want = (b - a) as f32 / ms as f32 * p;
+        prop_assert_eq!(before.len(), split);
+        for (x, y) in before.iter().zip(&after) {
+            prop_assert!((x - y - want).abs() < 0.01 + 1e-5 * want, "rule 236: {} to {} is {} and not {}", x, y, x - y, want);
         }
     }
 
@@ -471,6 +508,41 @@ impl Source for FixedSource {
 use crate::metrics::common::{net_delta, tick_delta_pct, NetMark, Ticks};
 use crate::metrics::{Sampler, Source};
 use crate::process::format_rate;
+
+/// A source whose readings take 60 ms, and when it was asked for the time and for each reading.
+struct SlowSource(std::time::Instant, std::sync::mpsc::Sender<std::time::Instant>);
+
+impl Source for SlowSource {
+    fn now(&mut self) -> Duration {
+        self.0.elapsed()
+    }
+    fn collect(&mut self) -> (Snapshot, Vec<crate::process::ProcessRow>) {
+        let _ = self.1.send(std::time::Instant::now());
+        std::thread::sleep(Duration::from_millis(60));
+        (Snapshot::default(), Vec::new())
+    }
+}
+
+/// Rule 236: a sample is stamped, on both clocks, before it is read and not once it is there.
+#[test]
+fn a_sample_is_taken_when_its_reading_starts() {
+    let t0 = std::time::Instant::now();
+    let (tx, asked) = std::sync::mpsc::channel();
+    let (tx_done, done) = std::sync::mpsc::channel();
+    let sampler = Sampler::start_with(Some(Duration::from_millis(200)), 64, move || SlowSource(t0, tx), move |_, _| {
+        let _ = tx_done.send(());
+    });
+    let first = asked.recv_timeout(Duration::from_secs(20)).unwrap();
+    done.recv_timeout(Duration::from_secs(20)).unwrap();
+    let hist = sampler.shared.lock().expect("the sampler's lock").history.clone();
+    // A slow machine may be a sample further on; it was still stamped before it was read.
+    let n = hist.times.len();
+    let began = (1..n).fold(first, |_, _| asked.recv_timeout(Duration::from_secs(20)).unwrap());
+    let taken = hist.taken.expect("the sampler says when");
+    assert!(taken <= began, "taken {:?} after the reading began", taken - began);
+    // The stamps count from the sampler's start, after `t0`.
+    assert!(hist.times[n - 1].t <= (began - t0).as_secs_f64(), "{:?}", hist.times);
+}
 
 /// Rule 32: fixed readings through the real sampler and history to points and text. Eight
 /// samples 125 ms apart with a pause of one second after the fourth; CPU from tick counters,

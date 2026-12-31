@@ -604,9 +604,12 @@ exactly what you had. Readings are as exact as before, and the alerts keep worki
 flight recorder recording keeps its full rate. A paused TMOP stays paused. While TMOP is hidden
 in the notification area, it samples every 5 seconds, as before.
 
-On one Windows desktop (no battery), TMOP's own CPU use fell from roughly 5-9 % of one core to
-about 1 %. These are rough figures from two 30-second runs per page, not a promise for your
-computer. The battery option has been tested by unit tests only, not on a real laptop.
+On one Windows desktop (no battery), TMOP's own CPU use was about 1 % of one core in this mode.
+This is a rough figure from two 30-second runs per page, not a promise for your computer. Outside
+the mode it is several times that: moving graphs are drawn at the frame rate set in *Settings*
+(60 a second at first), also while another window is in front of TMOP. A lower rate, or *High
+frequency visuals: Off*, costs less. The battery option has been tested by unit tests only, not on a
+real laptop.
 
 The system graphs (Summary, Performance, Power, the popout, the screensaver, the history strip
 on the Processes page and the network trend on the Connections page), the per-process CPU and
