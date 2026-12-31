@@ -209,7 +209,13 @@ impl App {
         let Some(t) = prog.running else {
             empty_state(p, rect, &pal, "Run all tests, or a single test from its card. Each test is time-bounded and can be cancelled.");
             if !prog.message.is_empty() {
-                p.text(pos2(rect.center().x, rect.center().y + 24.0), Align2::CENTER_CENTER, &prog.message, theme::mono(12.0), pal.text_faint);
+                // A failure with the path of the folder is long: it wraps inside the card.
+                let mut job = egui::text::LayoutJob::simple(prog.message.clone(), theme::mono(12.0), pal.text_faint, (rect.width() - 44.0).max(120.0));
+                job.halign = egui::Align::Center;
+                job.wrap.max_rows = 3;
+                let galley = p.layout_job(job);
+                let line = galley.rows.first().map_or(0.0, |r| r.height());
+                p.galley(pos2(rect.center().x, rect.center().y + 24.0 - line / 2.0), galley, pal.text_faint);
             }
             return;
         };

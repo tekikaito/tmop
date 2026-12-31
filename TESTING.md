@@ -136,6 +136,16 @@ anything over a file made by hard link (`create_file`), while it could still be 
 Tests in `platform::outside` and `process`, and `tests/missing_recording_frame.rs`, which right-clicks
 a recording in the app without a window.
 
+## The smallest window and a failed benchmark (#427)
+
+242. In the smallest window TMOP allows (900 by 600, `with_min_inner_size`) and at 1366 by 768,
+     no two texts of *Disk Space* and *Services* lie over each other, and what stands below the
+     first view is reached by the wheel (`tests/small_window_frame.rs`).
+243. Beside its side panel at 1366 the *Services* table does not scroll sideways. The test uses the
+     columns of the system it runs on (`tests/small_window_frame.rs`).
+244. What failed in a benchmark run is still said on the run card after the run, until the next one
+     (`pro::bench`).
+
 ## No wall-clock timing, no shared state
 
 A test in the gating run must pass on a busy machine, beside the other tests (cargo runs them on
