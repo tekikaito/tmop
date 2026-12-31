@@ -179,6 +179,8 @@ test in `ui::power_page`.
      become of the tree, and no others (`ui::process_actions`).
 251. Without a verdict (the first readings, or nothing could be read) the verdict's icon is neutral,
      not a check mark (`ui::compact`, `ui::health`).
+252. A click on a reading of the compact page (CPU, memory, disk, GPU, network) opens its view of
+     Performance in the full view, but not while a dialog is open (`tests/compact_frame.rs`).
 
 ## The switch and the activity card on Performance (#217)
 

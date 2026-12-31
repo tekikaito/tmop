@@ -12,7 +12,8 @@ use tmop::metrics::{GpuAdapter, GpuRead, Snapshot};
 use tmop::process::ProcessRow;
 use tmop::settings::Settings;
 use tmop::testenv::TempDir;
-use tmop::ui::{compact, App, Launch, Page};
+use tmop::ui::window_mode::Mode;
+use tmop::ui::{compact, App, Device, Launch, Page};
 
 /// The smallest window, and the one with a list.
 const SMALLEST: (f32, f32) = (360.0, 168.0);
@@ -450,6 +451,39 @@ fn switches(run: &mut Run) {
     assert!(!run.app.settings.window.compact && run.app.page != Page::Summary, "a shortcut to a page opens it in the full view");
 }
 
+/// A click on a reading opens its view of Performance in the full view, at both layouts; not while
+/// a dialog is open.
+fn tiles_open_performance(run: &mut Run) {
+    run.what = "all";
+    for size in [USUAL, SMALLEST] {
+        let l = compact::layout(Rect::from_min_size(Pos2::ZERO, size.into()), run.app.own_title_bar, 4);
+        let devices = [Device::Cpu, Device::Memory, Device::Disk, Device::Gpu, Device::Network];
+        for (device, rect) in devices.into_iter().zip(l.tiles.iter().chain([&l.network])) {
+            (run.app.page, run.app.device) = (Page::Summary, if device == Device::Cpu { Device::Gpu } else { Device::Cpu });
+            run.app.set_window_mode(Mode::Compact);
+            run.size = size;
+            assert!(!has(&run.settled(), "Ctrl K"));
+            run.click(rect.center());
+            assert!(!run.app.settings.window.compact, "{device:?} at {size:?} leads to the full view");
+            assert_eq!((run.app.page, run.app.device), (Page::Performance, device), "{size:?}");
+            run.size = (1320.0, 860.0);
+            assert!(has(&run.settled(), "Ctrl K"));
+        }
+    }
+    run.app.page = Page::Summary;
+    run.app.set_window_mode(Mode::Compact);
+    run.size = USUAL;
+    run.pick("Mail");
+    assert!(has(&run.press("End task"), "Cancel"));
+    let l = compact::layout(Rect::from_min_size(Pos2::ZERO, USUAL.into()), run.app.own_title_bar, 4);
+    run.click(l.tiles[0].left_top() + vec2(4.0, 4.0));
+    assert!(run.app.settings.window.compact && run.app.page == Page::Summary, "the dialog comes first");
+    run.press("Cancel");
+    run.app.set_window_mode(Mode::Full);
+    run.size = (1320.0, 860.0);
+    run.settled();
+}
+
 #[test]
 fn the_compact_mode_holds_together() {
     let home = private_env();
@@ -461,6 +495,7 @@ fn the_compact_mode_holds_together() {
     own_title_bar(&mut run, &mut wrong);
     recording(&mut run, &home, &mut wrong);
     switches(&mut run);
+    tiles_open_performance(&mut run);
     full_header(&mut run, &mut wrong);
     let wrong: std::collections::BTreeSet<String> = wrong.into_iter().collect();
     assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.into_iter().take(40).collect::<Vec<_>>().join("\n"));

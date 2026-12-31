@@ -10,7 +10,7 @@ use super::summary::{consumer_cell, consumers_empty, gpu_footer, ring_color, ver
 use super::theme::{self, with_alpha, Palette};
 use super::widgets::{self, Button, ButtonSize, Icon};
 use super::window_mode::{fit_on_screen, Mode, Spot, WindowModes, FULL_MIN, FULL_SIZE};
-use super::{chrome, fmt_hms, kit, placement, titlebar, App, FrameData, Page};
+use super::{chrome, fmt_hms, kit, placement, titlebar, App, Device, FrameData, Page};
 use crate::metrics::reading::{Total, NONE_TEXT};
 use crate::process::{self, format_bytes, format_rate, Action, ProcessRow};
 use crate::settings::{self, WindowPos};
@@ -285,6 +285,8 @@ pub fn sorted(groups: &[AppGroup], sort: SortBy) -> Vec<&AppGroup> {
 
 /// One resource.
 struct Tile {
+    /// Its view on Performance, which a click opens.
+    device: Device,
     label: &'static str,
     /// Number and unit.
     value: (String, String),
@@ -322,9 +324,25 @@ fn track(pal: &Palette) -> Color32 {
     with_alpha(pal.text, if pal.dark { 0.1 } else { 0.3 })
 }
 
-fn draw_tile(ui: &egui::Ui, r: Rect, t: &Tile, rings: bool, pal: &Palette) {
+/// A card that opens a view of Performance: the wash under the pointer, and the click.
+fn link_card(ui: &egui::Ui, r: Rect, device: Device, pal: &Palette) -> egui::Response {
+    let resp = ui.interact(r, ui.scope_id().with(("compact-tile", device.key())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    widgets::card(ui.painter(), r, pal);
+    if resp.hovered() {
+        ui.painter().rect_filled(r.shrink(1.0), 9.0, pal.raise(0.04));
+    }
+    resp
+}
+
+/// What the tooltip of such a card ends with.
+fn link_tip(device: Device) -> String {
+    format!("Click to open {} on Performance in the full view", device.title())
+}
+
+/// Draws the tile; whether it was clicked.
+fn draw_tile(ui: &egui::Ui, r: Rect, t: &Tile, rings: bool, pal: &Palette) -> bool {
+    let resp = link_card(ui, r, t.device, pal);
     let p = ui.painter();
-    widgets::card(p, r, pal);
     let shown = if rings {
         widgets::ring(p, pos2(r.left() + 37.0, r.center().y), 21.0, 5.0, t.frac, t.color, track(pal));
         let (x, w) = (r.left() + 74.0, r.width() - 74.0 - 6.0);
@@ -348,13 +366,9 @@ fn draw_tile(ui: &egui::Ui, r: Rect, t: &Tile, rings: bool, pal: &Palette) {
         ""
     };
     // What there was no room for.
-    let mut tip = t.footer.first().filter(|f| *f != shown).cloned().unwrap_or_default();
-    if t.held {
-        tip = [tip, chrome::HELD_READOUT.into()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
-    }
-    if !tip.is_empty() {
-        ui.interact(r, ui.scope_id().with(("compact-tile", t.label)), Sense::hover()).on_hover_text(tip);
-    }
+    let unshown = t.footer.first().filter(|f| *f != shown).cloned();
+    let tip: Vec<String> = unshown.into_iter().chain(t.held.then(|| chrome::HELD_READOUT.into())).chain([link_tip(t.device)]).collect();
+    resp.on_hover_text(tip.join("\n")).clicked()
 }
 
 /// The verdict's headline in one line, its key word in `key`.
@@ -439,10 +453,20 @@ impl App {
             titlebar::buttons(ui, bar.right() - 6.0, bar.center().y, 26.0, &fd.pal);
         }
         self.compact_header(ui, &fd.pal, l.header, &v);
+        let mut open = None;
         for (t, r) in tiles.iter().zip(&l.tiles) {
-            draw_tile(ui, *r, t, l.rings, &fd.pal);
+            if draw_tile(ui, *r, t, l.rings, &fd.pal) {
+                open = Some(t.device);
+            }
         }
-        network_line(ui.painter(), l.network, fd);
+        if network_line(ui, l.network, fd) {
+            open = Some(Device::Network);
+        }
+        // A dialog comes first: nothing here changes the window under it.
+        if let Some(device) = open.filter(|_| !kit::dialog_open(ui.ctx())) {
+            self.device = device;
+            self.open_page(Page::Performance);
+        }
         if let Some(list) = &l.list {
             self.compact_list(ui, fd, list, &groups);
         }
@@ -620,26 +644,28 @@ fn compact_tiles(fd: &FrameData<'_>, v: &Verdict) -> Vec<Tile> {
     let (s, st) = (fd.snap, theme::status(&fd.pal));
     let frac = |f: f32| (f / 100.0).clamp(0.0, 1.0);
     let number = |r: crate::metrics::reading::Reading<f32>| r.text_unit(|v| format!("{v:.0}"), "%");
-    let tile = |label, share: crate::metrics::reading::Reading<f32>, color, level, footer| Tile { label, value: number(share), frac: frac(share.bar()), color: ring_color(&st, color, level), footer, held: false };
+    let tile = |device: Device, share: crate::metrics::reading::Reading<f32>, color, level, footer| Tile { device, label: device.title(), value: number(share), frac: frac(share.bar()), color: ring_color(&st, color, level), footer, held: false };
     let in_use = s.memory.in_use();
     let memory = in_use.value().zip(s.memory.total_bytes().value()).map(|(u, t)| super::performance::bytes_pair(u, t));
     let mut tiles = vec![
-        tile("CPU", fd.smooth.cpu_share(), fd.pal.accent, v.levels[0], vec![super::speed_text(s.cpu.clock(), s.cpu.base_mhz).unwrap_or_else(|| NONE_TEXT.into())]),
-        tile("Memory", fd.smooth.memory_share(), fd.metric("memory"), v.levels[1], memory.into_iter().chain([in_use.text(|b| format_bytes(b as f64))]).collect()),
-        tile("Disk", fd.smooth.disk_share(), fd.metric("disk"), v.levels[2], vec![Total::of_reading(s.disk.read()).sum(Total::of_reading(s.disk.write())).text(format_rate)]),
+        tile(Device::Cpu, fd.smooth.cpu_share(), fd.pal.accent, v.levels[0], vec![super::speed_text(s.cpu.clock(), s.cpu.base_mhz).unwrap_or_else(|| NONE_TEXT.into())]),
+        tile(Device::Memory, fd.smooth.memory_share(), fd.metric("memory"), v.levels[1], memory.into_iter().chain([in_use.text(|b| format_bytes(b as f64))]).collect()),
+        tile(Device::Disk, fd.smooth.disk_share(), fd.metric("disk"), v.levels[2], vec![Total::of_reading(s.disk.read()).sum(Total::of_reading(s.disk.write())).text(format_rate)]),
     ];
     // No GPU at all: no tile, rather than a dash (#243, rule 42).
     if fd.gpu_shown() {
         let used = s.gpu.dedicated_used.filter(|_| !s.gpu.unified()).map(|b| format!("VRAM {}", format_bytes(b as f64)));
-        let gpu = tile("GPU", fd.smooth.gpu_share(), fd.metric("gpu"), v.levels[3], [gpu_footer(&s.gpu)].into_iter().chain(used).collect());
+        let gpu = tile(Device::Gpu, fd.smooth.gpu_share(), fd.metric("gpu"), v.levels[3], [gpu_footer(&s.gpu)].into_iter().chain(used).collect());
         tiles.push(Tile { held: s.gpu.utilization_held(), ..gpu });
     }
     tiles
 }
 
-fn network_line(p: &egui::Painter, r: Rect, fd: &FrameData<'_>) {
+/// The network's rates; whether the line was clicked.
+fn network_line(ui: &egui::Ui, r: Rect, fd: &FrameData<'_>) -> bool {
     let pal = &fd.pal;
-    widgets::card(p, r, pal);
+    let resp = link_card(ui, r, Device::Network, pal);
+    let p = ui.painter();
     let (cy, font) = (r.center().y, theme::mono_medium(13.0));
     let mut x = r.right() - PAD;
     for (arrow, rate) in [("\u{2191}", fd.snap.network.tx()), ("\u{2193}", fd.snap.network.rx())] {
@@ -647,6 +673,7 @@ fn network_line(p: &egui::Painter, r: Rect, fd: &FrameData<'_>) {
         x = p.text(pos2(x, cy), Align2::RIGHT_CENTER, arrow, font.clone(), pal.text_dim).left() - 14.0;
     }
     caption(p, pos2(r.left() + PAD, cy), "Network", pal.text_faint, x - r.left() - PAD);
+    resp.on_hover_text(link_tip(Device::Network)).clicked()
 }
 
 #[cfg(test)]
