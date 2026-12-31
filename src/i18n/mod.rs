@@ -313,6 +313,65 @@ fn fill(lang: Lang, template: &str, args: Vec<(&'static str, String)>) -> Vec<Pi
     out
 }
 
+/// A sentence that TMOP itself made in English for programs too, said in `lang`: the first of `ids` whose English it is, with
+/// the arguments cut out of it. `arg` gives an argument of this name in the language, or as it is. `None` when none of them fits: then the
+/// page shows the English as a whole. Specific texts go before general ones ("Could not remove image {name}" before "Could
+/// not remove {name}").
+pub fn said_in_english(lang: Lang, english: &str, ids: &[Id], arg: impl Fn(&str, &str) -> String) -> Option<String> {
+    ids.iter().find_map(|&id| again(lang, id as usize, english, &arg))
+}
+
+/// [`said_in_english`] for the text at `index`.
+fn again(lang: Lang, index: usize, english: &str, arg: &dyn Fn(&str, &str) -> String) -> Option<String> {
+    let entry = &TABLE[index];
+    entry.english.iter().enumerate().find_map(|(form, text)| {
+        let parts: Vec<file::Part> = file::split(text)?.into_iter().filter(|p| !matches!(p, file::Part::Mark)).collect();
+        let mut found = Vec::new();
+        if !cut_out(&parts, english, &mut found) {
+            return None;
+        }
+        let value = |name: &str| found.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
+        let count = match (entry.english.len() > 1, value("n")) {
+            (false, _) => None,
+            // The text for 1 can do without the number.
+            (true, None) => Some(1),
+            (true, Some(n)) => Some(n.parse::<u64>().ok().filter(|c| c.to_string() == n)?),
+        };
+        if count.is_some_and(|n| usize::from(Lang::En.form(n) != Form::One) != form) {
+            return None;
+        }
+        let args = entry.args.iter().map(|&a| {
+            let v = value(a).unwrap_or("1");
+            (a, if count.is_some() && a == "n" { v.into() } else { arg(a, v) })
+        });
+        Some(joined(fill(lang, template(lang, lang.catalog(), entry, index, count), args.collect())))
+    })
+}
+
+/// The arguments of `parts` in `text`, each as short as it can be. An argument that is there twice is the same both times.
+fn cut_out<'a>(parts: &[file::Part<'a>], text: &'a str, found: &mut Vec<(&'a str, &'a str)>) -> bool {
+    match parts {
+        [] => text.is_empty(),
+        [file::Part::Words(w), rest @ ..] => text.strip_prefix(w).is_some_and(|t| cut_out(rest, t, found)),
+        [file::Part::Mark, rest @ ..] => cut_out(rest, text, found),
+        [file::Part::Arg(name), rest @ ..] => {
+            let ends = text.char_indices().skip(1).map(|(i, _)| i).chain((!text.is_empty()).then_some(text.len()));
+            for end in ends {
+                let value = &text[..end];
+                if found.iter().any(|(n, v)| n == name && *v != value) {
+                    continue;
+                }
+                found.push((name, value));
+                if cut_out(rest, &text[end..], found) {
+                    return true;
+                }
+                found.pop();
+            }
+            false
+        }
+    }
+}
+
 /// A text of the interface in a language: `tr!(lang, doing_end, app = name)`. The arguments go by name, in any order. A
 /// count is a `u64`, everything else is text. A `&'static str` for a text without arguments, else a `String`.
 #[macro_export]

@@ -195,8 +195,7 @@ fn one_request_at_a_time() {
     p.u.send(&p.a, Kind::Cleanup, 1);
     p.until(|p| p.requests() == 1);
     let running = words::Running::Question(Kind::Cleanup);
-    let said = words::running_text(crate::i18n::Lang::En, running).to_string();
-    assert_eq!((p.u.may_send(&p.a, Kind::Findings, 1), p.u.may_test(&p.a)), (Err(said), Err(words::CannotTest::Running(running))));
+    assert_eq!((p.u.may_send(&p.a, Kind::Findings, 1), p.u.may_test(&p.a)), (Err(NotNow::Running(running)), Err(words::CannotTest::Running(running))));
     p.u.send(&p.a, Kind::Findings, 1);
     p.u.start_test(&p.a);
     let calls = p.calls.load(SeqCst);
@@ -213,7 +212,7 @@ fn one_request_at_a_time() {
     assert_eq!(p.u.may_send(&p.a, Kind::Findings, 1), Ok(()));
     // The other way round: while the test runs.
     p.u.start_test(&p.a);
-    assert_eq!(p.u.may_send(&p.a, Kind::Findings, 1), Err(panel_words::STILL_TESTING.into()));
+    assert_eq!(p.u.may_send(&p.a, Kind::Findings, 1), Err(NotNow::Testing));
     p.u.send(&p.a, Kind::Findings, 1);
     assert!(matches!(p.stage(Kind::Findings), Stage::Ready(_)));
     p.u.cancel_test();
@@ -347,7 +346,7 @@ fn nothing_is_sent_while_the_page_reads_again() {
     let mut p = tested(HERE, Net::default());
     p.open(recorded(Span::Day), 1);
     p.u.send(&p.a, Kind::Findings, None);
-    assert!(p.u.may_send(&p.a, Kind::Findings, None).unwrap_err().contains("reading"));
+    assert_eq!(p.u.may_send(&p.a, Kind::Findings, None), Err(NotNow::PageReads));
     p.settle();
     assert!(matches!(p.stage(Kind::Findings), Stage::Ready(_)) && p.requests() == 0);
 }

@@ -253,7 +253,7 @@ fn the_language_files_have_no_mistakes() {
         "goes_to_bin", "goes_to_bin_later", "dest_bin", "items_moved", "clean_old_downloads_windows_detail", "clean_old_downloads_detail", "clean_dev_artifacts_windows_detail", "clean_dev_artifacts_detail",
         "del_icloud", "del_cloud", "del_bin_off_advice", "del_bin_large_advice", "del_bad_end_advice", "cand_safe",
         "taskmgr_confirm", "taskmgr_confirm_copy", "taskmgr_confirm_admin", "taskmgr_confirm_foreign", "taskmgr_confirm_other", "taskmgr_risk_downloads", "taskmgr_risk_temporary", "taskmgr_risk_removable",
-        "key_in_the_open", "end_all", "end_only", "svc_stop_button",
+        "key_in_the_open", "assistant_never_sent", "privacy_numbers_what", "privacy_names_what", "privacy_paths_what", "address_on_this_pc", "badge_leaves", "end_all", "end_only", "svc_stop_button",
     ];
     // What only such a text says.
     const SAYS: &[&str] = &["permanently", "for good", "cannot be undone", "is lost", "permanent delete", "can be restored", "goes to the recycle bin", "goes to the trash", "go to the {bin} and", "moved to the {bin}", "removes it from", "removes them", "safe to remove", "if it is deleted", "before moving or deleting", "this replaces"];
@@ -371,7 +371,7 @@ fn arguments_in_another_order_are_meant() {
 fn units_and_signs_stay_with_their_argument() {
     const UNITS: &[&str] = &["%", "\u{b0}", "GB", "MB", "KB", "B", "GHz", "MHz", "W", "Wh", "s", "ms", "min", "h", "d", "m", "x", "\u{d7}", "/", "fps", "FPS", "RPM", "V", "K", "+"];
     // The German has the unit as a word ("Std.", "Min."), or says it in another place.
-    const MEANT: &[&str] = &["frames_per_second", "lasted_minutes", "problems_age_hours", "popout_disk_rates", "alert_minutes", "ago_minutes", "ago_hours", "ago_days", "age_minutes", "del_partly"];
+    const MEANT: &[&str] = &["frames_per_second", "lasted_minutes", "problems_age_hours", "popout_disk_rates", "alert_minutes", "ago_minutes", "ago_hours", "ago_days", "age_minutes", "del_partly", "elapsed_minutes", "elapsed_both"];
     // What is behind each argument: its unit or sign.
     let behind = |text: &str| -> BTreeSet<(String, String)> {
         let parts = split(text).unwrap();
@@ -395,6 +395,26 @@ fn units_and_signs_stay_with_their_argument() {
         }
     }
     assert_eq!(found, MEANT);
+}
+
+/// A sentence of the backend is found again among the texts: in English it stays as it is, whatever its arguments are.
+#[test]
+fn an_english_sentence_is_found_again() {
+    let as_it_is = |_: &str, v: &str| v.to_string();
+    for (i, e) in TABLE.iter().enumerate() {
+        for n in [0, 1, 2, 1500] {
+            let args = || e.args.iter().map(|&a| (a, if a == "n" { n.to_string() } else { format!("a {a}: \u{e4} (1). {{x}}") })).collect::<Vec<_>>();
+            let count = (e.english.len() > 1).then_some(n);
+            let english = joined(fill(Lang::En, template(Lang::En, None, e, i, count), args()));
+            assert_eq!(again(Lang::En, i, &english, &as_it_is).as_deref(), Some(&*english), "{}", e.key);
+            assert!(again(Lang::Marked, i, &english, &as_it_is).is_some_and(|t| t.starts_with('\u{ab}')), "{}", e.key);
+        }
+    }
+    assert_eq!(said_in_english(Lang::De, "2 folders could not be read in this scan", &[Id::copy, Id::gap_folders], as_it_is).as_deref(), Some("2 Ordner waren in diesem Scan nicht lesbar"));
+    // Another sentence, a wrong count, and one that only begins like it.
+    for other in ["", "2 folders", "1 folders could not be read in this scan", "2 folder could not be read in this scan", "2 folders could not be read in this scan.", "x folders could not be read in this scan"] {
+        assert_eq!(said_in_english(Lang::De, other, &[Id::copy, Id::gap_folders], as_it_is), None, "{other}");
+    }
 }
 
 #[test]

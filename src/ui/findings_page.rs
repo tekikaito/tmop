@@ -162,7 +162,7 @@ fn state_text(lang: Lang, state: &SourceState) -> String {
 }
 
 /// The word of a severity's badge.
-fn severity_label(lang: Lang, s: Severity) -> &'static str {
+pub(super) fn severity_label(lang: Lang, s: Severity) -> &'static str {
     match s {
         Severity::Info => tr!(lang, severity_info),
         Severity::Warning => tr!(lang, severity_warning_word),
@@ -430,14 +430,14 @@ impl App {
         let sub = subtitle(lang, polled(&mut self.pro.findings, now), offset);
         let body = self.page_title(ui, &pal, tr!(lang, nav_findings), &sub);
         // While the assistant is off its button has no width and draws nothing (rule 208).
-        let button_w = assistant::button_width(ui.painter(), &self.settings.assistant, &self.assistant_ui, Kind::Findings);
+        let button_w = assistant::button_width(ui.painter(), lang, &self.settings.assistant, &self.assistant_ui, Kind::Findings);
         let (tools, area) = page_layout(body, TOOLBAR_W + if button_w > 0.0 { 8.0 + button_w } else { 0.0 });
         let mut refresh = false;
         let mut ask = false;
         let can = can_diagnose(lang, self.pro.findings.ok().is_some(), self.pro.findings.is_loading());
         toolbar(ui, tools, |ui| {
             refresh = widgets::button(ui, tr!(lang, refresh), &pal, Some(Icon::Refresh)).clicked();
-            ask = assistant::button(ui, &pal, &self.settings.assistant, &mut self.assistant_ui, Kind::Findings, can);
+            ask = assistant::button(ui, &pal, lang, &self.settings.assistant, &mut self.assistant_ui, Kind::Findings, can);
         });
         if ask {
             self.act_on_panel(Act::Ask(Span::default()));
@@ -452,7 +452,7 @@ impl App {
             let version = read_version(self.pro.findings.ok(), self.pro.findings.is_loading());
             widgets::card(ui.painter(), area, &pal);
             let mut act = Act::Nothing;
-            ui.scope_builder(egui::UiBuilder::new().max_rect(area.shrink2(vec2(22.0, 16.0))), |ui| act = assistant::panel(ui, &pal, &self.settings.assistant, &mut self.assistant_ui, Kind::Findings, version, offset));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(area.shrink2(vec2(22.0, 16.0))), |ui| act = assistant::panel(ui, &pal, lang, &self.settings.assistant, &mut self.assistant_ui, Kind::Findings, version, offset));
             self.act_on_panel(act);
             return;
         }

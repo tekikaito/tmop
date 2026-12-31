@@ -2,9 +2,7 @@
 //! request, waits for *Send* with it, and sends it ([`ask::run`]). There is at most one request at a time in the whole
 //! program, that of the test included. No panel and no thread exists while the assistant is off.
 
-use crate::i18n::NOT_YET;
-use super::words::{self, Running};
-use super::super::panel_words;
+use super::words::Running;
 use super::*;
 use crate::assistant::ask::{self, Checked, Kind, Sheet, Span, Stop, Subject, World};
 use crate::snapshot::{Identity, Unreadable};
@@ -55,6 +53,16 @@ pub enum Stopped {
     Cancelled,
     /// The thread ended without a word.
     Lost,
+}
+
+/// Why *Send* cannot be pressed now. The panel has the words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotNow {
+    PageReads,
+    NothingReady,
+    Testing,
+    KeyStoreBusy,
+    Running(Running),
 }
 
 pub enum Stage {
@@ -329,19 +337,19 @@ impl AssistantUi {
 
     /// Whether *Send* can be pressed, or why not. Looked at again by [`AssistantUi::send`].
     /// `version`: the list the page has, `None` while it is made again.
-    pub fn may_send(&self, settings: &Assistant, kind: Kind, version: impl Into<Option<u64>>) -> Result<(), String> {
-        let Some(version) = version.into() else { return Err("The page is reading its sources again.".into()) };
+    pub fn may_send(&self, settings: &Assistant, kind: Kind, version: impl Into<Option<u64>>) -> Result<(), NotNow> {
+        let Some(version) = version.into() else { return Err(NotNow::PageReads) };
         let ready = |p: &&Panel| matches!(&p.stage, Stage::Ready(s) if s.asks.is_ok()) && p.settings == *settings && p.is_of(version);
         if !matches!(settings.effective(), Effective::On(_)) || self.panel(kind).filter(ready).is_none() {
-            return Err("There is nothing ready to be sent.".into());
+            return Err(NotNow::NothingReady);
         }
         if self.testing() {
-            return Err(panel_words::STILL_TESTING.into());
+            return Err(NotNow::Testing);
         }
         if self.keys.job.is_some() {
-            return Err("The key store is still busy.".into());
+            return Err(NotNow::KeyStoreBusy);
         }
-        self.panels.running().map_or(Ok(()), |r| Err(words::running_text(NOT_YET, r).into()))
+        self.panels.running().map_or(Ok(()), |r| Err(NotNow::Running(r)))
     }
 
     /// Sends what the panel shows, when the settings and the list are still those it was made with (rule 212).

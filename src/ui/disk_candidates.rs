@@ -489,7 +489,7 @@ impl App {
         let version = list_version(epoch, &c.dupes);
         if self.assistant_ui.panel_shown(&self.settings.assistant, Kind::Cleanup) {
             let mut act = Act::Nothing;
-            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| act = assistant::panel(ui, &pal, &self.settings.assistant, &mut self.assistant_ui, Kind::Cleanup, Some(version), 0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| act = assistant::panel(ui, &pal, lang, &self.settings.assistant, &mut self.assistant_ui, Kind::Cleanup, Some(version), 0));
             match act {
                 Act::Ask(_) => self.ask_about_candidates(progress, tree, epoch, version),
                 Act::Settings => self.open_assistant_settings(),
@@ -528,9 +528,9 @@ impl App {
         let mut ask = false;
         // While the assistant is off its button draws nothing (rule 208).
         let can = can_explain(lang, c.groups_for == Some(epoch) && !c.groups.is_loading(), found_n);
-        let w = assistant::button_width(&p, &self.settings.assistant, &self.assistant_ui, Kind::Cleanup);
+        let w = assistant::button_width(&p, lang, &self.settings.assistant, &self.assistant_ui, Kind::Cleanup);
         let at = Rect::from_min_size(pos2(content.right() - w, rect.top() + 7.0), vec2(w, 28.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| ask = assistant::button(ui, &pal, &self.settings.assistant, &mut self.assistant_ui, Kind::Cleanup, can));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| ask = assistant::button(ui, &pal, lang, &self.settings.assistant, &mut self.assistant_ui, Kind::Cleanup, can));
 
         let mut sel = StatTile::new(tr!(lang, clean_selected), format_bytes(sel_bytes as f64), if targets.is_empty() { tr!(lang, clean_none_selected).into() } else { items_text(lang, targets.len()) });
         if found > 0 {

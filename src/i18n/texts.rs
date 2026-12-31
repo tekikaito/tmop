@@ -516,7 +516,7 @@ texts! {
     menu_about(system) = "A skinnable system monitor for {system}.";
     about_privacy = "No telemetry, no licensing. TMOP sends data to a model only when you switch on the assistant and press Send (or Test).";
     exit = "Exit";
-    badge_leaves = "Data leaves this PC:";
+    @warning badge_leaves = "Data leaves this PC:";
     place_this_pc = "on this PC";
     place_your_network = "in your network";
     place_internet = "on the internet";
@@ -815,21 +815,21 @@ texts! {
     // ---- Settings, Assistant: the rows ------------------------------------------------------------------------------------
 
     assistant_intro = "Experimental. Asks a model of your choice. TMOP brings no model and no key, and sends nothing to a model while this is off. When it is on and tested, two pages have a button to ask it: Disk Space, Candidates (explain the clean-up candidates) and Findings (a diagnosis). Before a question is sent you see what is sent, and the model can change nothing.";
-    assistant_never_sent = "TMOP never sends the contents of files, command lines or window titles.";
+    @warning assistant_never_sent = "TMOP never sends the contents of files, command lines or window titles.";
     assistant_presets_hint = "Fills in the usual address of the program. Some set-ups of the llama.cpp server use the port 8080.";
     assistant_test_hint = "Asks the service for its models and then the model a few short, fixed, made-up questions, without a preview. Nothing about this PC is sent; a key, if there is one, goes with the questions. It can take minutes when the model has to be loaded first.";
     assistant_local = "A model on this PC";
     assistant_remote = "A model at another address";
     privacy_numbers = "Numbers";
-    privacy_numbers_what = "measurements, times and counts; no name of any kind";
+    @warning privacy_numbers_what = "measurements, times and counts; no name of any kind";
     privacy_names = "Names";
-    privacy_names_what = "adds the names of programs, services, devices and drives, and of other files the ending; paths are left out";
+    @warning privacy_names_what = "adds the names of programs, services, devices and drives, and of other files the ending; paths are left out";
     privacy_paths = "Paths";
-    privacy_paths_what = "adds paths. The profile folders of other people on this computer are replaced only in findings: elsewhere, such as in the path of a program they run, their names can show";
+    @warning privacy_paths_what = "adds paths. The profile folders of other people on this computer are replaced only in findings: elsewhere, such as in the path of a program they run, their names can show";
 
     // ---- Settings, Assistant: the address ---------------------------------------------------------------------------------
 
-    address_on_this_pc(host) = "{host} is on this PC. TMOP sends nothing beyond it. A program there can still pass it on, such as Ollama with a cloud model.";
+    @warning address_on_this_pc(host) = "{host} is on this PC. TMOP sends nothing beyond it. A program there can still pass it on, such as Ollama with a cloud model.";
     address_in_your_network(host) = "{host} is in your network. What is sent there leaves this PC.";
     address_on_the_internet(host) = "{host} is on the internet. What is sent there leaves this PC.";
     address_choose_mode(mode) = "Choose \u{201c}{mode}\u{201d} to use it.";
@@ -2546,4 +2546,138 @@ texts! {
     cand_progress(done, total, read)[n] = "Comparing {done} of {total} files \u{2022} {read} read \u{2022} {n} set so far" | "Comparing {done} of {total} files \u{2022} {read} read \u{2022} {n} sets so far";
     cand_selected(size)[n] = "{n} item selected \u{2022} {size}" | "{n} items selected \u{2022} {size}";
     cand_kept_out[n] = "{n} item left out: the kept copy of a duplicate is in it" | "{n} items left out: the kept copy of a duplicate is in them";
+
+    // ---- The assistant's panels on Candidates and Findings ---------------------------------------------------------------
+
+    panel_explain = "Explain these candidates";
+    panel_diagnose = "Diagnose these findings";
+    panel_button_explain = "Explain with the assistant";
+    panel_button_diagnose = "Diagnose with the assistant";
+    panel_button_asking = "Assistant is answering\u{2026}";
+    panel_button_answer = "Show the model's answer";
+    @warning panel_button_warning = "Shows what would be sent to the model you set up. Nothing is sent before you press Send.";
+    panel_back = "Back to the list";
+    panel_send = "Send";
+    panel_ask_again = "Ask again";
+    panel_open_settings = "Open the settings";
+    panel_prepare_again = "Prepare again";
+    @warning panel_what_is_sent_question = "What is sent?";
+    @warning panel_what_was_sent_question = "What was sent?";
+    // Why the question cannot be sent now.
+    panel_page_reads = "The page is reading its sources again.";
+    panel_nothing_ready = "There is nothing ready to be sent.";
+    panel_still_testing = "The test in Settings, Assistant is still running. TMOP asks the model one thing at a time.";
+    // Before anything is sent.
+    @warning panel_preparing_warning = "Preparing the question. Nothing is sent yet. The key store may want you to unlock it.";
+    @warning panel_nothing_sent_warning = "Nothing has been sent yet.";
+    panel_last_day = "Last 24 hours";
+    panel_last_week = "Last 7 days";
+    panel_range_day(time) = "What was recorded in the 24 hours before the read at {time}, and how devices and drives were at that read.";
+    panel_range_week(time) = "What was recorded in the 7 days before the read at {time}, and how devices and drives were at that read.";
+    panel_model(model) = "Model: {model}";
+    @warning panel_may_be_sent_warning(level, what) = "What may be sent: {level} ({what}).";
+    panel_all_candidates[n] = "The one candidate is in the request." | "All {n} candidates are in the request.";
+    panel_all_findings[n] = "The one finding is in the request." | "All {n} findings are in the request.";
+    panel_some_candidates(sent, all) = "{sent} of {all} candidates are in the request, the largest first.";
+    panel_one_candidate(all) = "1 of {all} candidates is in the request, the largest first.";
+    panel_some_findings(sent, all) = "{sent} of {all} findings are in the request, the worst first.";
+    panel_one_finding(all) = "1 of {all} findings is in the request, the worst first.";
+    panel_left_out(limit)[n] = "{n} is left out: TMOP keeps a request below {limit} characters, because many models on a PC cannot read more." | "{n} are left out: TMOP keeps a request below {limit} characters, because many models on a PC cannot read more.";
+    panel_shortened[n] = "{n} of them is sent without the longest texts, for the same reason." | "{n} of them are sent without the longest texts, for the same reason.";
+    panel_sources_shortened[n] = "Why {n} source could not be read in full is too long and not in the request." | "Why {n} sources could not be read in full is too long and not in the request.";
+    @warning panel_key_goes_warning = "Your key for this address goes with it. In what is shown here it is hidden.";
+    panel_thinks(tokens) = "In its test this model thought before it answered, although TMOP asked it not to. Thinking counts towards the {tokens} tokens an answer may have, so there may be none left for the answer.";
+    panel_no_room(limit) = "Nothing can be sent: not even one entry fits below the {limit} characters of a request.";
+    panel_only_numbers = "Nothing can be sent: at the level Numbers the list of candidates is left out. Another level can be chosen in Settings, Assistant.";
+    panel_no_candidate = "There is no candidate to ask about.";
+    panel_no_finding = "There is no finding to ask about.";
+    panel_patience(time) = "An answer can take minutes. TMOP waits at most {time}.";
+    panel_waiting(model, time) = "Waiting for the answer of {model}: {time}";
+    panel_may_leave = "You can leave this page meanwhile.";
+    elapsed_seconds(seconds) = "{seconds} s";
+    elapsed_minutes(minutes) = "{minutes} min";
+    elapsed_both(minutes, seconds) = "{minutes} min {seconds} s";
+    // What a read of the findings allows to say when there is none: the sentences of tools::findings.
+    read_nothing = "No source could be read, so nothing is known about problems of this computer.";
+    read_none_found = "None of the problems TMOP looks for was found in this time range; it does not look for every problem.";
+    read_none_in_part = "Nothing was found in what was read, which does not mean that there are no problems.";
+    read_after_range[n] = "{n} problem is dated after the end of this range and left out." | "{n} problems are dated after the end of this range and left out.";
+    read_not_read(all)[n] = "{n} of {all} sources was not read." | "{n} of {all} sources were not read.";
+    read_in_part(all)[n] = "{n} of {all} sources was read only in part." | "{n} of {all} sources were read only in part.";
+    read_short(all)[n] = "{n} of {all} sources does not cover the whole range." | "{n} of {all} sources do not cover the whole range.";
+    // What TMOP could not read or did not look at.
+    @warning panel_not_all_candidates_warning(what) = "TMOP did not look at everything, so there can be more candidates than these. {what}.";
+    @warning panel_not_all_findings_warning = "TMOP could not read everything, so there can be problems that are not listed here:";
+    gap_folders[n] = "{n} folder could not be read in this scan" | "{n} folders could not be read in this scan";
+    gap_scan_unknown = "nothing is known of the scan";
+    gap_not_compared = "not compared";
+    gap_comparison_stopped = "comparison stopped";
+    gap_comparison_failed = "comparison failed";
+    gap_not_available = "not available on this system";
+    gap_in_part = "not everything was looked at";
+    gap_in_part_because(what) = "not everything was looked at ({what})";
+    gap_gone[n] = "{n} candidate of the list on this page is not there any more, so TMOP left it out." | "{n} candidates of the list on this page are not there any more, so TMOP left them out.";
+    gap_not_checked[n] = "Of {n} candidate TMOP could not find out whether it is still there." | "Of {n} candidates TMOP could not find out whether they are still there.";
+    gap_range = "does not cover the whole time range";
+    // The answer.
+    @warning panel_from_a_model_warning = "Answer from a model. It can be wrong.";
+    @warning panel_look_yourself_warning = "It ticked nothing and changed no level. Look at each file yourself before you remove it.";
+    @warning panel_recorded_under_warning = "What TMOP recorded stands under each statement. The model changed nothing on this PC.";
+    @warning panel_from_warning(model, host, time, level) = "From {model} at {host}, after {time}. What could be sent: {level}.";
+    panel_older_candidates = "The list of candidates has changed since. This answer is about the list as it was.";
+    panel_older_findings = "The sources were read again since. This answer is about the earlier read.";
+    panel_own_summary(size, levels)[n] = "TMOP's own count of what was asked about: {n} candidate, {size} in all (a file in two groups counts twice). By TMOP's level: {levels}." | "TMOP's own count of what was asked about: {n} candidates, {size} in all (a file in two groups counts twice). By TMOP's level: {levels}.";
+    panel_level_count(count, level) = "{count} \u{201c}{level}\u{201d}";
+    @warning panel_check_warns_warning = "TMOP's delete check warns about it";
+    panel_remove_it = "remove it";
+    panel_check_it = "check it first";
+    panel_keep_it = "keep it";
+    panel_suggests(word) = "The model suggests: {word}.";
+    @warning panel_set_back_warning(word) = "The model's suggestion was not one that TMOP allows here. TMOP set it back, and this holds: {word}.";
+    panel_explanation_dropped = "Its explanation is not shown, because it goes with that suggestion.";
+    panel_no_explanation = "There is no explanation that TMOP can show.";
+    panel_sure_low = "How sure the model says it is: low, or it did not say";
+    panel_sure_medium = "How sure the model says it is: medium";
+    panel_sure_high = "How sure the model says it is: high";
+    panel_recorded = "TMOP recorded:";
+    panel_show_finding = "Show it in the list";
+    panel_can_mean = "What the findings can mean";
+    panel_can_do = "What you can do next";
+    panel_not_measured = "What the model says was not measured";
+    @warning panel_general_warning = "General advice, not based on a reading.";
+    @warning panel_models_words_warning = "The model's own words, not a reading of TMOP:";
+    // Which texts of the answer are not shown; {count} stands for texts.
+    panel_not_shown(why)[n] = "{n} text of the answer is not shown: {why}." | "{n} texts of the answer are not shown: {why}.";
+    dropped_not_sent(count) = "{count} about a candidate that was not sent, or about one for the second time";
+    dropped_not_allowed(count) = "{count} with a suggestion that TMOP does not allow";
+    dropped_figure(count) = "{count} with a figure that TMOP did not send for it";
+    dropped_number(count) = "{count} with a number that TMOP did not send for it";
+    dropped_summary(count) = "{count} the model's summary, in place of which TMOP writes its own line";
+    dropped_no_evidence(count) = "{count} without a finding that was sent as evidence";
+    dropped_no_words(count) = "{count} without words, or more than TMOP shows";
+    dropped_others(count) = "{count} next steps or notes that name something TMOP did not send, or have no words";
+    dropped_too_many(count) = "{count} next steps or notes more than TMOP asks for";
+    panel_not_explained[n] = "The answer says nothing usable about {n} candidate of the request." | "The answer says nothing usable about {n} candidates of the request.";
+    @warning panel_no_statement_warning = "There is no statement about the findings that TMOP can show. That does not mean that all is well.";
+    // No answer.
+    panel_settings_changed = "The settings of the assistant or its key were changed, so what was prepared here is out of date.";
+    panel_list_changed = "The list on this page has changed, so what was prepared here is out of date.";
+    panel_moved = "Another address or model was set while the request ran. TMOP cancelled it and shows nothing of its answer.";
+    panel_cancelled = "Cancelled.";
+    panel_lost = "It ended without a result.";
+    @warning panel_sent_nothing_warning = "Nothing was sent.";
+    @warning panel_not_sent_warning = "The question was not sent.";
+    @warning panel_maybe_sent_warning = "The question may have reached the model already.";
+    @warning panel_was_sent_warning = "The question had been sent.";
+    panel_cut_off(tokens) = "The answer reached the limit of {tokens} tokens before its end, so TMOP shows nothing of it.";
+    panel_cut_off_thought = "The model thought before it answered, and that counts too.";
+    panel_token_limit = "The limit is maxTokens in the settings file. A model that does not think needs less.";
+    panel_not_tested = "This model has not been tested at this address. Run the test first: Settings, Assistant, Test.";
+    panel_test_failed = "In its last test this model gave no answer. Run the test again: Settings, Assistant, Test.";
+    panel_no_identity = "TMOP could not read the name of the user or of this PC, so it cannot leave them out of the texts. At the level Numbers, in Settings, Assistant, no names are sent.";
+    panel_no_list = "TMOP could not put the list together in the form it passes on.";
+    panel_nothing_to_send = "There was nothing to send.";
+    panel_wait(time) = "The service asks to wait {time} before the next try.";
+    panel_filtered = "The service ended the answer with its content filter, so TMOP shows nothing of it.";
+    panel_not_checkable = "The model gave no answer that TMOP can check, so TMOP shows nothing of it. Another try, or another model, can help.";
 }

@@ -5,7 +5,7 @@
 #[path = "asking.rs"]
 mod asking;
 
-pub use asking::{Panel, Stage, Stopped};
+pub use asking::{NotNow, Panel, Stage, Stopped};
 
 use super::words::{self, CannotTest, Ended, Has, Memory, StepState, Work};
 use crate::assistant::address::Address;
