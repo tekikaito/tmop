@@ -298,9 +298,9 @@ impl App {
         let scrolled = ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
             egui::ScrollArea::vertical().id_salt("perf-list").auto_shrink([false, false]).show_029(ui, [false, true], |ui| self.device_list(ui, list, fd, &mut act))
         });
-        // More cards below the edge: a small arrow says the list scrolls.
+        // More cards below the edge: a small arrow says the list scrolls. The page's space at the end is none.
         let out = scrolled.inner;
-        if out.state.clamped_offset().y + out.inner_rect.height() < out.content_size.y - 1.0 {
+        if out.state.clamped_offset().y + out.inner_rect.height() < out.content_size.y - super::PAGE_PAD - 1.0 {
             let pal = fd.pal;
             let pill = Rect::from_center_size(pos2(list.center().x, list.bottom() - 12.0), vec2(34.0, 18.0));
             let p = ui.painter();

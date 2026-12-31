@@ -171,7 +171,12 @@ fn the_search_field_stays_while_the_figures_change() {
         for turn in [20_000.0, -45.0, -45.0] {
             nearest = nearest.min(bar - wheel(&ctx, &mut app, size, turn));
         }
-        let end = bar - wheel(&ctx, &mut app, size, -20_000.0);
+        let mut end = bar - wheel(&ctx, &mut app, size, -20_000.0);
+        // System Info's cards lie in two columns, and the computer's rows decide which one is longer:
+        // the page ends with the longer one, which need not be the one under the wheel.
+        if page == Page::SystemInfo {
+            end = bar - page_frame(&ctx, &mut app, size, Vec::new()).0.bottom();
+        }
         // Back to the top, for what follows.
         wheel(&ctx, &mut app, size, 20_000.0);
         if (end - tmop::ui::PAGE_PAD).abs() > 1.5 || scrolls.contains(&page) && nearest > 1.0 {

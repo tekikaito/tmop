@@ -594,8 +594,9 @@ fn collisions(drawn: &[Drawn], size: (f32, f32)) -> BTreeSet<String> {
             out.insert(format!("cut: {:?}", a.text));
         }
         for b in &seen[i + 1..] {
+            // Only what is seen: a page that scrolls goes on behind the status bar's edge, cut off by its clip (rule 261).
             // The same text twice is one: a link is drawn again while the pointer is on it.
-            if a.ink.shrink(1.0).intersects(b.ink.shrink(1.0)) && a.text != b.text {
+            if a.ink.intersect(a.clip).shrink(1.0).intersects(b.ink.intersect(b.clip).shrink(1.0)) && a.text != b.text {
                 out.insert(format!("over each other: {:?} and {:?}", a.text, b.text));
             }
         }
