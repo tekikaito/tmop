@@ -18,16 +18,17 @@ const NOW = [
   { issue: 398, title: 'TMOP in other languages', state: 'being built',
     text: 'English and German first. After that one language at a time, starting with Simplified Chinese.',
     short: 'English and German first, then one language at a time, starting with Simplified Chinese.' },
+  { issue: 441, title: 'A smaller window and a compact view', state: 'being built',
+    text: 'Make the window smaller than today and still see the most important things at a glance.',
+    short: 'The most important things at a glance in a small window.' },
 ];
 const NEXT = [
-  { issue: 441, title: 'A smaller window and a compact view', text: 'Make the window smaller than today and still see the most important things at a glance.' },
   { issue: 436, title: 'Signed Windows files', text: 'Sign TMOP.exe, so that Windows shows who it is from. Applied for; not decided yet.' },
   { issue: 395, title: 'The assistant can look things up', text: 'While it answers, the model may ask TMOP for more detail. It can only read; it changes nothing on your computer.' },
 ];
 const LATER = [
   { issue: 343, title: 'Assistant: follow-up questions, Linux and macOS sources, a restore list', text: 'Ask again about an answer, and get findings on Linux and macOS too.' },
   { issue: 220, title: 'Show when the CPU is being held back', text: 'A sign on the Performance page when the processor is throttled.' },
-  { issue: 217, title: 'Graphics cards and disks easier to find', text: 'Make the separate cards for each graphics card and disk, and the GPU activity, easier to reach.' },
   { issue: 246, title: "Nightly comparison with the system's own tools", text: "Check TMOP's values every night against what the operating system itself reports." },
 ];
 
@@ -122,7 +123,7 @@ const INDEX = file('docs/index.html');
 let index = readFileSync(INDEX, 'utf8');
 const take = re => { const m = re.exec(index); if (!m) throw new Error('docs/index.html: not found: ' + re); return m[0]; };
 const icon = take(/<link rel="icon"[^\n]*/);
-const mark = take(/<svg viewBox="0 0 32 32" aria-hidden="true">.*?<\/svg>/);
+const mark = take(/<svg viewBox="[^"]*" aria-hidden="true">.*?<\/svg>/);
 const about = 'What is being built for TMOP, what comes after it, and every release so far.';
 
 const page = `<!doctype html>
