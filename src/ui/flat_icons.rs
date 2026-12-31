@@ -276,7 +276,9 @@ fn glyph(p: &egui::Painter, r: egui::Rect, icon: Icon, c: egui::Color32) -> bool
         | Icon::Copy
         | Icon::Check
         | Icon::ArrowRight
-        | Icon::Link => {
+        | Icon::Link
+        | Icon::Compact
+        | Icon::Expand => {
             draw_icon(p, r, icon, c);
             return false;
         }

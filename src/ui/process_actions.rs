@@ -5,7 +5,8 @@ use super::theme::{self, Palette};
 use super::widgets::{self, Icon};
 use super::{kit, App};
 use crate::metrics::reading::Total;
-use crate::process::{self, format_bytes, Action, Priority, ProcessRow, Signal};
+use crate::process::actions::{self, Sys};
+use crate::process::{self, format_bytes, Action, Priority, ProcCaps, ProcessRow, Signal};
 use eframe::egui::{self, Color32};
 use kit::DialogButton;
 
@@ -22,12 +23,64 @@ pub(super) enum Confirm {
     Elevate,
 }
 
-/// An action waiting for the user's answer to `question`.
-pub(super) struct Pending {
+/// An action and what it acts on.
+pub(super) struct Job {
     pub(super) action: Action,
     pub(super) row: ProcessRow,
+    /// The processes (PID and start time) [`Action::EndTree`] ends, children first: the ones the
+    /// dialog counted. It ends no others, also not one the tree got while the dialog was open, and
+    /// goes on without those that have exited since.
+    only: Vec<(u32, i64)>,
+}
+
+impl Job {
+    fn one(action: Action, row: ProcessRow) -> Self {
+        Self { action, row, only: Vec::new() }
+    }
+
+    fn run(&self, sys: &impl Sys, caps: &ProcCaps, rows: &[ProcessRow]) -> Result<String, String> {
+        match self.action {
+            Action::EndTree => actions::end_listed(sys, &self.only, rows),
+            action => actions::run_with(sys, caps, action, &self.row, rows),
+        }
+    }
+
+    /// The same as administrator (Linux).
+    fn run_elevated(&self, rows: &[ProcessRow]) -> Result<String, String> {
+        process::elevated::run(self.action, &self.row, &actions::still_there(&self.only, rows))
+    }
+}
+
+/// A job waiting for the user's answer to `question`.
+pub(super) struct Pending {
+    pub(super) job: Job,
     pub(super) question: String,
     pub(super) kind: Confirm,
+}
+
+/// The job for `action` on `row`, and what to ask before it, if anything.
+fn ask(action: Action, row: ProcessRow, rows: &[ProcessRow], confirm_efficiency: bool) -> (Job, Option<(String, Confirm)>) {
+    let mut job = Job::one(action, row);
+    let row = &job.row;
+    let question = match action {
+        Action::EndTask => Some((format!("Force quit {} ({})? Unsaved data will be lost.", row.name, row.pid), Confirm::EndTask)),
+        Action::EndTree => {
+            let pids = process::tree_of(rows, row.pid);
+            let members: Vec<ProcessRow> = pids.iter().filter_map(|p| rows.iter().find(|r| r.pid == *p)).cloned().collect();
+            let members = if members.is_empty() { vec![row.clone()] } else { members };
+            let question = format!("End the process tree of {} ({})? All descendant processes will also be asked to end.", row.name, row.pid);
+            job.only = members.iter().map(|m| (m.pid, m.create_time)).collect();
+            Some((question, Confirm::EndTree { members }))
+        }
+        // The signals that end a process by default ask first, each with what it means.
+        Action::Signal(s) => s.meaning().map(|m| (format!("Send {} to {} ({})? {m}", s.name(), row.name, row.pid), Confirm::Signal(s))),
+        Action::Efficiency(true) if confirm_efficiency => {
+            Some((format!("Turn on {} for {}? It lowers its priority and may make it less responsive.", process::efficiency_word().to_lowercase(), row.name), Confirm::Efficiency))
+        }
+        Action::SetPriority(Priority::Realtime) => Some(("Realtime priority can make the system unresponsive. Continue?".into(), Confirm::Realtime)),
+        _ => None,
+    };
+    (job, question)
 }
 
 /// How the user answered the dialog.
@@ -59,53 +112,36 @@ fn split_question(q: &str) -> (&str, &str) {
 
 impl App {
     pub fn request(&mut self, action: Action, row: ProcessRow) {
-        let question = match action {
-            Action::EndTask => Some((format!("Force quit {} ({})? Unsaved data will be lost.", row.name, row.pid), Confirm::EndTask)),
-            Action::EndTree => {
-                let rows = self.snapshot().2;
-                let pids = process::tree_of(&rows, row.pid);
-                let members: Vec<ProcessRow> = pids.iter().filter_map(|p| rows.iter().find(|r| r.pid == *p)).cloned().collect();
-                let members = if members.is_empty() { vec![row.clone()] } else { members };
-                Some((format!("End the process tree of {} ({})? All descendant processes will also be asked to end.", row.name, row.pid), Confirm::EndTree { members }))
-            }
-            // The signals that end a process by default ask first, each with what it means.
-            Action::Signal(s) => s.meaning().map(|m| (format!("Send {} to {} ({})? {m}", s.name(), row.name, row.pid), Confirm::Signal(s))),
-            Action::Efficiency(true) if self.settings.general.confirm_efficiency_mode => {
-                Some((format!("Turn on {} for {}? It lowers its priority and may make it less responsive.", process::efficiency_word().to_lowercase(), row.name), Confirm::Efficiency))
-            }
-            Action::SetPriority(Priority::Realtime) => Some(("Realtime priority can make the system unresponsive. Continue?".into(), Confirm::Realtime)),
-            _ => None,
-        };
-        match question {
-            Some((question, kind)) => self.pending = Some(Pending { action, row, question, kind }),
-            None => self.execute(action, &row),
+        match ask(action, row, &self.snapshot().2, self.settings.general.confirm_efficiency_mode) {
+            (job, Some((question, kind))) => self.pending = Some(Pending { job, question, kind }),
+            (job, None) => self.execute(job),
         }
     }
 
-    pub(super) fn execute(&mut self, action: Action, row: &ProcessRow) {
-        let rows = self.snapshot().2;
-        self.status = match process::actions::run(action, row, &rows) {
+    fn execute(&mut self, job: Job) {
+        let name = &job.row.name;
+        self.status = match job.run(&actions::Native, &process::caps(), &self.snapshot().2) {
             Ok(m) => m,
-            Err(e) if process::elevated::offered(action, &e) => {
-                let question = format!("{}: {e}", row.name);
-                self.pending = Some(Pending { action, row: row.clone(), question: question.clone(), kind: Confirm::Elevate });
+            Err(e) if process::elevated::offered(job.action, &e) => {
+                let question = format!("{name}: {e}");
+                self.pending = Some(Pending { job, question: question.clone(), kind: Confirm::Elevate });
                 question
             }
-            Err(e) => format!("{}: {e}", row.name),
+            Err(e) => format!("{name}: {e}"),
         };
         self.sampler.refresh();
     }
 
-    /// Runs `action` as administrator on a worker thread (the system asks for the password); the
+    /// Runs `job` as administrator on a worker thread (the system asks for the password); the
     /// outcome lands in the status line through [`App::poll_elevated`].
-    fn execute_elevated(&mut self, ctx: &egui::Context, action: Action, row: ProcessRow) {
+    fn execute_elevated(&mut self, ctx: &egui::Context, job: Job) {
         let rows = self.snapshot().2;
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new().name("tmop-elevated".into()).spawn(move || {
-            let text = match process::elevated::run(action, &row, &rows) {
+            let text = match job.run_elevated(&rows) {
                 Ok(m) => m,
-                Err(e) => format!("{}: {e}", row.name),
+                Err(e) => format!("{}: {e}", job.row.name),
             };
             let _ = tx.send(text);
             ctx.request_repaint();
@@ -210,7 +246,7 @@ impl App {
         let st = theme::status(pal);
         let logical = self.snapshot().0.cpu.logical_count;
         let mut answer = None;
-        let row = &p.row;
+        let row = &p.job.row;
         let app = app_label(row);
         // What ending frees, from the figures TMOP could read: a lower bound ("≥") when some
         // member has none, a dash when none has (#243, rules 46 and 47).
@@ -311,9 +347,9 @@ impl App {
             let p = self.pending.take().expect("pending");
             match a {
                 Answer::Cancel => {}
-                Answer::Confirm if matches!(p.kind, Confirm::Elevate) => self.execute_elevated(ctx, p.action, p.row),
-                Answer::Confirm => self.execute(p.action, &p.row),
-                Answer::OnlyRoot => self.execute(Action::EndTask, &p.row),
+                Answer::Confirm if matches!(p.kind, Confirm::Elevate) => self.execute_elevated(ctx, p.job),
+                Answer::Confirm => self.execute(p.job),
+                Answer::OnlyRoot => self.execute(Job::one(Action::EndTask, p.job.row)),
             }
         }
     }
@@ -322,12 +358,46 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::fake::FakeSys;
 
     /// The end-tree dialog's counts (#322): one is singular, 0 and 2 plural.
     #[test]
     fn end_tree_counts_words() {
         assert_eq!([0, 1, 2].map(|n| end_tree_title("Foo", n)), ["End Foo and all **0 processes**?", "End Foo and all **1 process**?", "End Foo and all **2 processes**?"]);
         assert_eq!([0, 1, 2].map(end_all_text), ["End all 0 processes", "End all 1 process", "End all 2 processes"]);
+    }
+
+    /// "End all" ends the processes the dialog counted and still finds, whatever has become of the
+    /// tree: no child that came while it was open, no new process with a PID of one that is gone,
+    /// and also those below a process that has exited.
+    #[test]
+    fn end_all_ends_what_the_dialog_counted() {
+        let row = |pid, parent_pid, create_time| ProcessRow { pid, parent_pid, create_time, name: "a.made".into(), ..Default::default() };
+        let before = [row(900_001, 7, 10), row(900_002, 900_001, 20), row(900_003, 900_002, 30), row(900_004, 900_001, 40)];
+        let run = |now: &[ProcessRow]| {
+            let (job, asked) = ask(Action::EndTree, before[0].clone(), &before, false);
+            assert!(matches!(asked, Some((_, Confirm::EndTree { members })) if members.len() == 4));
+            let sys = FakeSys::default();
+            let said = job.run(&sys, &process::caps(), now);
+            let elevated: Vec<u32> = actions::still_there(&job.only, now).iter().map(|r| r.pid).collect();
+            assert_eq!(elevated.len(), sys.calls().len());
+            (said, sys.calls())
+        };
+        let all = ["terminate 900003@30", "terminate 900002@20", "terminate 900004@40", "terminate 900001@10"];
+        assert_eq!(run(&before), (Ok("Ended 4 process(es)".into()), all.map(String::from).to_vec()));
+        // The root has exited, then one in the middle.
+        assert_eq!(run(&before[1..]), (Ok("Ended 3 process(es)".into()), all[..3].iter().map(|s| s.to_string()).collect()));
+        let now = [before[0].clone(), before[2].clone(), before[3].clone()];
+        assert_eq!(run(&now), (Ok("Ended 3 process(es)".into()), vec![all[0].into(), all[2].into(), all[3].into()]));
+        // One came, and one PID is another process now.
+        let now = [before[0].clone(), row(900_002, 900_001, 99), row(900_005, 900_001, 50)];
+        assert_eq!(run(&now), (Ok("Ended 1 process(es)".into()), vec![all[3].into()]));
+        assert_eq!(run(&[row(900_005, 7, 50)]), (Err("the processes have already exited".into()), vec![]));
+        // A refusal is said, and the others are still asked.
+        let (job, _) = ask(Action::EndTree, before[0].clone(), &before, false);
+        let sys = FakeSys { fail: vec![900_002], ..Default::default() };
+        assert_eq!(job.run(&sys, &process::caps(), &before), Err("900002: Access denied".into()));
+        assert_eq!(sys.calls().len(), 4);
     }
 
     #[test]

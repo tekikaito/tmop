@@ -30,7 +30,7 @@ pub fn builder_position(saved: &WindowPos, zoom: f32) -> Pos2 {
 
 /// The monitor's own pixels per point, without egui's zoom (Ctrl+Plus/Minus), which is not
 /// remembered: a saved position and size must not depend on it.
-fn native_scale(info: &ViewportInfo, pixels_per_point: f32) -> f32 {
+pub(super) fn native_scale(info: &ViewportInfo, pixels_per_point: f32) -> f32 {
     info.native_pixels_per_point.filter(|s| *s > 0.0).unwrap_or(pixels_per_point)
 }
 
@@ -125,10 +125,17 @@ impl Placement {
             // Else no position yet (minimized, or a system that does not report one): it is
             // checked on a later frame, and the size still counts meanwhile.
         }
+        // Windows reports the maximized size and place a frame before it says "maximized": what has
+        // not settled by then may be those, and is not the window's own.
+        if info.maximized == Some(true) || info.fullscreen == Some(true) {
+            self.pos.drop_unsettled();
+            self.size.drop_unsettled();
+        }
         Frame { move_to: None, position: self.pos.observe(now, time), size: self.size.observe(current_size(info, pixels_per_point), time) }
     }
 
-    /// The last position and size seen, settled or not (for the last save at exit).
+    /// The last position and size seen, settled or not (for the last save at exit). While the
+    /// window is maximized or full screen: the last settled ones.
     pub fn latest(&self) -> (Option<WindowPos>, Option<[f32; 2]>) {
         (self.pos.seen.map(|(v, _)| v), self.size.seen.map(|(v, _)| v))
     }
@@ -138,11 +145,12 @@ impl Placement {
 #[derive(Debug)]
 struct Settle<T> {
     seen: Option<(T, f64)>,
+    settled: Option<(T, f64)>,
 }
 
 impl<T> Default for Settle<T> {
     fn default() -> Self {
-        Self { seen: None }
+        Self { seen: None, settled: None }
     }
 }
 
@@ -150,12 +158,22 @@ impl<T: Copy + PartialEq> Settle<T> {
     fn observe(&mut self, value: Option<T>, time: f64) -> Option<T> {
         let value = value?;
         match self.seen {
-            Some((v, since)) if v == value => (time - since >= SETTLE).then_some(value),
+            Some((v, since)) if v == value => {
+                if time - since < SETTLE {
+                    return None;
+                }
+                self.settled = self.seen;
+                Some(value)
+            }
             _ => {
                 self.seen = Some((value, time));
                 None
             }
         }
+    }
+
+    fn drop_unsettled(&mut self) {
+        self.seen = self.settled;
     }
 }
 

@@ -33,7 +33,7 @@
 use std::io::{self, BufWriter, Write};
 use tmop::metrics::Collector;
 use tmop::settings;
-use tmop::ui::{placement, App, Launch, Page};
+use tmop::ui::{compact, placement, App, Launch, Page};
 
 /// Exit code for a command that prints to stdout. A reader that closes the pipe early
 /// (`| head -1`, `| grep -q`) is a normal end, not an error; `println!` would panic on it (#78).
@@ -382,6 +382,7 @@ fn main() -> eframe::Result<()> {
         tray: args.iter().any(|a| a == tmop::tray::FLAG || a == tmop::tray::FLAG_ALIAS),
         replacing: false,
         restore: None,
+        compact: false,
         transparent_window: false,
         background_blocked: None,
         background_probed: false,
@@ -418,14 +419,16 @@ fn main() -> eframe::Result<()> {
     if let Some(skin) = value(&["--popout-skin="]) {
         settings.popout.skin = skin;
     }
-    let maximized = args.iter().any(|a| a == "--maximized") || (!popout_only && size.is_none() && settings.window.maximized);
+    let title_bar = !popout_only && tmop::platform::desktop::own_title_bar();
+    let asked = compact::Asked { size, maximized: args.iter().any(|a| a == "--maximized"), shot: launch.shot.is_some(), popout: popout_only, page: launch.shows_page() };
+    let window = compact::start(&settings.window, title_bar, asked);
+    launch.compact = window.compact;
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title(format!("{} \u{2013} {}", tmop::APP_NAME, tmop::APP_LONG_NAME))
         .with_app_id(tmop::APP_ID)
-        .with_inner_size(size.unwrap_or([1320.0, 860.0]))
-        // The main window opens as it was closed, unless a size is asked for; the pop-out alone
-        // has its own fixed size.
-        .with_maximized(maximized);
+        .with_inner_size(window.size)
+        // The pop-out alone has its own fixed size.
+        .with_maximized(window.maximized);
     if let Some(plan) = &launch.shot {
         settings.appearance.theme = plan.theme.clone();
         settings.popout.mode = "off".into();
@@ -441,13 +444,13 @@ fn main() -> eframe::Result<()> {
     }
     // Windows, or a Wayland compositor without server-side decorations (GNOME): TMOP's header is
     // the title bar. Windows still snaps the window and gives it its shadow (winit keeps the styles).
-    if !popout_only && tmop::platform::desktop::own_title_bar() {
+    if title_bar {
         viewport = viewport.with_decorations(false);
     }
     // The main window's minimum only: macOS enforces it on any window, and it made the `--popout`
     // window 900x600 there.
     if !popout_only {
-        viewport = viewport.with_min_inner_size([900.0, 600.0]);
+        viewport = viewport.with_min_inner_size(window.min);
     }
     let mut popout_width = 0.0;
     if popout_only {
@@ -462,23 +465,16 @@ fn main() -> eframe::Result<()> {
             .with_resizable(false)
             .with_always_on_top();
     }
-    // Where and how large the window was (#203), unless a size is asked for or a screenshot is
-    // taken. A saved place that no screen shows any more is left to the system.
+    // Where the window was (#203), unless a size is asked for or a screenshot is taken. A saved
+    // place that no screen shows any more is left to the system.
     if size.is_none() && launch.shot.is_none() {
-        let restore = if popout_only {
-            placement::usable(settings.popout.position, popout_width)
-        } else {
-            if let Some(s) = settings.window.size.filter(|s| s[0] > 0.0 && s[1] > 0.0) {
-                viewport = viewport.with_inner_size(s);
-            }
-            placement::usable(settings.window.position, settings.window.size.map_or(1320.0, |s| s[0]))
-        };
+        let restore = if popout_only { placement::usable(settings.popout.position, popout_width) } else { window.position };
         if let Some(p) = &restore {
             // The main window is created before any zoom applies.
             viewport = viewport.with_position(placement::builder_position(p, 1.0));
         }
         // A maximized window is not moved onto the pixel: that would end the maximized state.
-        launch.restore = restore.filter(|_| !maximized);
+        launch.restore = restore.filter(|_| !window.maximized);
     }
     // The main window's background opacity (#291): see `tmop::platform::transparency`.
     use tmop::platform::transparency::{self as tp, After, Start};

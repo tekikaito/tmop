@@ -6,6 +6,7 @@ pub mod apps_page;
 pub mod assistant;
 pub mod bench_page;
 pub mod chrome;
+pub mod compact;
 pub mod connections_page;
 pub mod csv;
 mod cut_icons;
@@ -47,6 +48,7 @@ pub mod titlebar;
 pub mod tray;
 pub mod updates;
 pub mod widgets;
+pub mod window_mode;
 
 use crate::docker::model::EngineStatus;
 use crate::metrics::age::Age;
@@ -544,6 +546,8 @@ pub struct Launch {
     /// The saved position the first window was created at, for its first frame to check
     /// ([`placement::Placement`]); `None` when there is none or the window opens maximized.
     pub restore: Option<settings::WindowPos>,
+    /// The main window was created for the compact mode (#441).
+    pub compact: bool,
     /// The main window was created see-through (#291, [`crate::platform::transparency::Start`]).
     pub transparent_window: bool,
     /// Why the background stays opaque although the settings ask for transparency, as known
@@ -551,6 +555,13 @@ pub struct Launch {
     pub background_blocked: Option<crate::platform::transparency::Blocked>,
     /// The session was asked for `background_blocked` (only a start that wanted transparency asks).
     pub background_probed: bool,
+}
+
+impl Launch {
+    /// Whether it asks for something that is shown on a page, so for the full view.
+    pub fn shows_page(&self) -> bool {
+        self.start_page.is_some() || self.start_device.is_some() || self.bench.is_some() || self.disk_scan.is_some() || self.docker_terminal.is_some() || self.docker_tab.is_some() || self.engine_test.is_some() || self.settings_section.is_some()
+    }
 }
 
 /// [`Page::NAV`] minus the pages `caps` does not support, and minus Docker unless `docker`.
@@ -605,9 +616,13 @@ pub struct App {
     pub settings_dirty: bool,
     /// The person flipped `candidates.keepList` here and that is not saved yet.
     pub keep_list_switched: bool,
-    /// What of the window's maximized state is remembered, see [`MaximizedMemory`].
-    maximized_memory: MaximizedMemory,
-    /// Where the first window (the main window, or the popout of `--popout`) is (#203).
+    /// The main window's mode, and what of its place, size and maximized state is remembered
+    /// (#203, #441).
+    modes: window_mode::WindowModes,
+    /// The compact page is the one drawn.
+    compact_shown: bool,
+    compact: compact::State,
+    /// Where the popout of `--popout` is (#203).
     placement: placement::Placement,
     /// The same for the popout next to the main window, while it is open.
     popout_placement: placement::Placement,
@@ -794,6 +809,12 @@ impl App {
         let alert_cfg = std::sync::Arc::new(std::sync::Mutex::new(crate::alerts::Config::from_settings(&settings.alerts, settings.fahrenheit())));
         let alerts_hook = crate::alerts::hook(alert_cfg.clone());
         let mut settings = settings;
+        let own_title_bar = !popout_only && crate::platform::desktop::own_title_bar();
+        // The mode used last is the one TMOP now starts in, also when an argument picked it.
+        let mode_changed = !popout_only && launch.shot.is_none() && settings.window.compact != launch.compact;
+        settings.window.compact = if popout_only { settings.window.compact } else { launch.compact };
+        let mode = if launch.compact { window_mode::Mode::Compact } else { window_mode::Mode::Full };
+        let modes = window_mode::WindowModes::new(mode, launch.restore, settings_maximized && !launch.compact, compact::min_size(own_title_bar));
         let history = crate::history::Handle::start(&mut settings.history);
         let history_hook = history.hook();
         let start_interval = crate::lowpower::interval(settings.update_speed().interval(), settings.general.low_power, false);
@@ -854,9 +875,11 @@ impl App {
             pressure: health::Pressure::default(),
             perf: performance::PerfState::default(),
             settings,
-            settings_dirty: false,
+            settings_dirty: mode_changed,
             keep_list_switched: false,
-            maximized_memory: MaximizedMemory::new(settings_maximized),
+            modes,
+            compact_shown: launch.compact,
+            compact: compact::State::default(),
             placement: placement::Placement::new(launch.restore),
             popout_placement: placement::Placement::default(),
             popout_spawn: None,
@@ -886,7 +909,7 @@ impl App {
             status,
             applied_top: None,
             system_dark: dark_light_system(cc.egui_ctx.system_theme()),
-            own_title_bar: !popout_only && crate::platform::desktop::own_title_bar(),
+            own_title_bar,
             applied_pal: None,
             display_font,
             system_fonts,
@@ -1078,7 +1101,7 @@ impl App {
     /// The background of this frame: [`Palette::background`] at the opacity drawn, with the
     /// Summary page's pressure cue.
     pub fn background_now(&self, pal: &Palette) -> theme::Background {
-        pal.background(self.background_opacity(), background_pressure(self.page, self.background.summary_pressure))
+        pal.background(self.background_opacity(), !self.compact_shown && background_pressure(self.page, self.background.summary_pressure))
     }
 
     /// After the background controls changed: asks the session what it lacks the first time
@@ -1141,10 +1164,12 @@ impl App {
             }
         });
         if Self::search_shortcut(ctx) {
+            // The search is in the full view.
             self.focus_search = true;
+            self.set_window_mode(window_mode::Mode::Full);
         }
         if let Some(p) = go {
-            self.page = p;
+            self.open_page(p);
         }
     }
 
@@ -1199,7 +1224,7 @@ impl App {
         }
         let close = ctx.show_viewport_immediate(ViewportId::from_hash_of("tmop-popout"), builder, |ui, _class| {
             let c = self.popout_ui(ui, fd, &skin);
-            if track_window(ui.ctx(), &mut self.popout_placement, &mut self.settings.popout.position, None) {
+            if track_window(ui.ctx(), &mut self.popout_placement, &mut self.settings.popout.position) {
                 self.settings_dirty = true;
             }
             c || ui.input(|i| i.viewport().close_requested())
@@ -1414,7 +1439,7 @@ impl eframe::App for App {
             // Wakes a TMOP that is hidden and paused (nothing else would) for the next look.
             ctx.request_repaint_after(updates::LOOK_EVERY);
             self.updates_poll(ctx);
-            let on_page = self.page == Page::Settings;
+            let on_page = self.page == Page::Settings && !self.compact_shown;
             self.assistant_ui.tick(&mut self.settings, on_page, self.tray_ui.vis.hidden, settings::default_path, &mut self.settings_dirty);
             if self.assistant_ui.busy() {
                 ctx.request_repaint_after(Duration::from_millis(100));
@@ -1436,9 +1461,11 @@ impl eframe::App for App {
         self.assistant_ui.end(&mut self.settings.assistant, Duration::from_secs(1), &mut self.settings_dirty);
         // The windows' last places, also when they had not yet settled (#203).
         if self.shot.is_none() {
-            let (pos, size) = self.placement.latest();
-            let (pos_slot, size_slot) = if self.popout_only { (&mut self.settings.popout.position, None) } else { (&mut self.settings.window.position, Some(&mut self.settings.window.size)) };
-            self.settings_dirty |= store(pos_slot, pos) | size_slot.is_some_and(|slot| store(slot, size));
+            if self.popout_only {
+                self.settings_dirty |= store(&mut self.settings.popout.position, self.placement.latest().0);
+            } else {
+                self.settings_dirty |= compact::keep_last(&mut self.settings.window, &self.modes);
+            }
             if self.popout_open && !self.popout_only {
                 self.settings_dirty |= store(&mut self.settings.popout.position, self.popout_placement.latest().0);
             }
@@ -1500,15 +1527,14 @@ fn store<T: PartialEq>(slot: &mut Option<T>, value: Option<T>) -> bool {
     }
 }
 
-/// One frame of `placement` for the window of `ctx`'s viewport (#203): moves the window onto its
-/// saved pixel once, and writes a settled position into `pos` and a settled size into `size`.
-/// True when one of them changed.
-fn track_window(ctx: &egui::Context, placement: &mut placement::Placement, pos: &mut Option<settings::WindowPos>, size: Option<&mut Option<[f32; 2]>>) -> bool {
+/// One frame of `placement` for a popout, the window of `ctx`'s viewport (#203): moves the window
+/// onto its saved pixel once, and writes a settled position into `pos`. True when it changed.
+fn track_window(ctx: &egui::Context, placement: &mut placement::Placement, pos: &mut Option<settings::WindowPos>) -> bool {
     let frame = ctx.input(|i| placement.frame(i.viewport(), i.pixels_per_point(), i.time));
     if let Some(p) = frame.move_to {
         ctx.send_viewport_cmd(ViewportCommand::OuterPosition(p));
     }
-    store(pos, frame.position) | size.is_some_and(|slot| store(slot, frame.size))
+    store(pos, frame.position)
 }
 
 /// OpenGL's `GL_RENDERER` for the window, e.g. `llvmpipe (LLVM 21.1.0, 256 bits)`.
@@ -1736,7 +1762,8 @@ impl App {
         self.shortcuts(ctx);
         self.icons.poll(ctx);
         self.engine_poll();
-        self.docker.poll(self.page == Page::Docker);
+        let mut compact = !self.popout_only && self.modes.draws_compact(ctx.content_rect().size() * ctx.zoom_factor());
+        self.docker.poll(self.page == Page::Docker && !compact);
         self.docker.refresh_snap();
         self.refresh_docker_perf();
         if (self.page == Page::Docker && !self.docker_visible()) || !self.page.supported(&self.caps) {
@@ -1792,10 +1819,10 @@ impl App {
         let gpus_separated = self.settings.window.gpus_separated && snap.gpu.adapters.len() >= 2;
         let disks_separated = self.settings.window.disks_separated && snap.disk.drives.len() >= 2;
         // Only where it is shown: elsewhere a hybrid laptop's discrete GPU stays free to power down.
-        crate::metrics::set_gpu_detail(gpu_detail_shown(gpus_separated, self.settings.window.gpu_activity_expanded, self.page, self.device));
+        crate::metrics::set_gpu_detail(!compact && gpu_detail_shown(gpus_separated, self.settings.window.gpu_activity_expanded, self.page, self.device));
         // The drives are asked for their temperature only while the Disk or Thermals view lists it:
         // not for the popout alone, nor while hidden in the notification area with the popout open.
-        crate::metrics::drive_temp::set_wanted(drive_temps_shown(self.popout_only, self.tray_ui.vis.hidden, self.page, self.device));
+        crate::metrics::drive_temp::set_wanted(!compact && drive_temps_shown(self.popout_only, self.tray_ui.vis.hidden, self.page, self.device));
         let fd = FrameData { snap: &snap, taken: &taken, age, hist: &hist, rows: &rows, smooth: &smooth, pal, metric_colors: self.metric_colors(), bloom: self.bloom(), phase, glide: hf && interval.is_some(), time: ctx.input(|i| i.time), show_self: self.settings.general.show_self_in_reports, lasting, gpus_separated, disks_separated };
 
         if self.popout_only {
@@ -1803,7 +1830,7 @@ impl App {
             if self.popout_ui(root, &fd, &skin) {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
-            if self.shot.is_none() && track_window(ctx, &mut self.placement, &mut self.settings.popout.position, None) {
+            if self.shot.is_none() && track_window(ctx, &mut self.placement, &mut self.settings.popout.position) {
                 self.settings_dirty = true;
             }
         } else if self.tray_ui.vis.hidden {
@@ -1812,24 +1839,15 @@ impl App {
                 self.popout_viewport(ctx, &fd);
             }
         } else {
-            if self.page != Page::Settings {
+            if self.page != Page::Settings || compact {
                 self.tray_ui.end_capture(&self.settings.tray);
             }
-            // Remembered for the next start (window.maximized). A minimized window keeps what
-            // it was before.
-            let (maximized, minimized, time) = ctx.input(|i| (i.viewport().maximized, i.viewport().minimized, i.time));
-            if !minimized.unwrap_or(false) {
-                if let Some(maximized) = self.maximized_memory.observe(maximized, time) {
-                    if maximized != self.settings.window.maximized {
-                        self.settings.window.maximized = maximized;
-                        self.settings_dirty = true;
-                    }
-                }
-            }
-            // And where it was, and how large, while neither maximized nor minimized (#203).
-            if self.shot.is_none() && track_window(ctx, &mut self.placement, &mut self.settings.window.position, Some(&mut self.settings.window.size)) {
-                self.settings_dirty = true;
-            }
+            // Remembered for the next start: whether it is maximized, and where it was and how
+            // large while neither maximized nor minimized (#203), for each mode (#441).
+            self.track_window_mode(ctx, self.shot.is_none());
+            compact = self.modes.draws_compact(ctx.content_rect().size() * ctx.zoom_factor());
+            self.compact_shown = compact;
+            kit::fit_dialogs(ctx, compact);
             self.replace_poll(ctx);
             // Keeps the lowest place of the frame for what goes under text (#352).
             let ground = ground::Ground::begin(ctx, &pal, opacity);
@@ -1837,17 +1855,21 @@ impl App {
             if let Some([hi, mid, edge]) = background.backdrop {
                 widgets::fill_radial_backdrop(&ctx.layer_painter(egui::LayerId::background()), ctx.content_rect(), hi, mid, edge);
             }
-            // The rail first: it has the window's whole height, the header and the status bar lie beside it.
-            self.rail(root, &pal);
-            self.header_bar(root, &pal, &snap, fd.gpu_shown(), age);
-            self.replace_banner(root, &pal);
-            self.status_bar(root, &pal, &snap, age);
+            if !compact {
+                // The rail first: it has the window's whole height, the header and the status bar lie beside it.
+                self.rail(root, &pal);
+                self.header_bar(root, &pal, &snap, fd.gpu_shown(), age);
+                self.replace_banner(root, &pal);
+                self.status_bar(root, &pal, &snap, age);
+            }
             if self.own_title_bar {
                 titlebar::frame(ctx, &pal);
             }
             let page_area = root.available_rect_before_wrap();
-            let frame = egui::Frame::new().inner_margin(egui::Margin { left: PAGE_PAD as i8, right: PAGE_PAD as i8, top: 12, bottom: PAGE_PAD as i8 });
+            let margin = if compact { egui::Margin::ZERO } else { egui::Margin { left: PAGE_PAD as i8, right: PAGE_PAD as i8, top: 12, bottom: PAGE_PAD as i8 } };
+            let frame = egui::Frame::new().inner_margin(margin);
             egui::CentralPanel::default().frame(frame).show(root, |ui| match self.page {
+                _ if compact => self.compact_page(ui, &fd),
                 Page::Summary => self.summary_page(ui, &fd),
                 Page::Performance => self.performance_page(ui, &fd),
                 Page::Processes => self.processes_page(ui, &fd),
@@ -1880,7 +1902,10 @@ impl App {
             self.replace_dialog(ctx, &pal);
             self.updates_dialog(ctx, &pal);
             self.disk_delete_dialogs(ctx, &pal);
-            self.draw_toasts(ctx);
+            // Docker's messages would cover the compact page; its alerts are desktop notifications too.
+            if !compact {
+                self.draw_toasts(ctx);
+            }
             if self.popout_open {
                 self.popout_viewport(ctx, &fd);
             }
@@ -1903,7 +1928,7 @@ impl App {
         }
         // The network counters run while the Processes table shows their column (a popout-only
         // TMOP has no table).
-        crate::process::netio::set_wanted(!self.popout_only && !self.tray_ui.vis.hidden && self.caps.proc.network && self.column_visible(Column::Network));
+        crate::process::netio::set_wanted(!self.popout_only && !self.tray_ui.vis.hidden && !compact && self.caps.proc.network && self.column_visible(Column::Network));
         // What a part of a page had to tell the user (a file manager that would not open).
         if let Some(message) = kit::take_report(ctx) {
             self.status = message;
@@ -1922,7 +1947,8 @@ impl App {
         // next frame comes with the next sample (the sampler asks for it), with input, with an
         // animation of egui's own, or with this heartbeat at the latest (status messages that
         // time out, clocks while sampling is paused).
-        if self.recorder.is_recording() {
+        // The compact page shows its time in whole seconds.
+        if self.recorder.is_recording() && !compact {
             widgets::note_motion();
         }
         let fps = self.settings.appearance.frame_rate.clamp(10, 240) as f32;

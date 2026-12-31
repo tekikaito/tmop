@@ -231,7 +231,7 @@ impl App {
             match tray::request_event(&message) {
                 Some(Event::SecondStart) => {
                     if let Some(page) = tray::requested_page(&message) {
-                        self.page = Page::from_id_on(page, &self.caps);
+                        self.open_page(Page::from_id_on(page, &self.caps));
                     }
                     events.push(Event::SecondStart);
                 }
