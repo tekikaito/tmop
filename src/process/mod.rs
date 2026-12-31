@@ -1272,7 +1272,7 @@ mod tests {
     /// Rule 239 for the actions of a process: a program file that is gone is said, and nothing is asked of the system.
     #[test]
     fn a_program_file_that_is_gone_is_not_asked_for() {
-        use crate::platform::outside::{take, Request};
+        use crate::platform::outside::{tests::written_down, Request};
         let dir = crate::testenv::TempDir::new("gone-program");
         let gone = dir.join("gone.exe").display().to_string();
         let row = ProcessRow { pid: 0, name: "gone.exe".into(), path: Some(gone.clone()), ..Default::default() };
@@ -1281,7 +1281,7 @@ mod tests {
         assert_eq!(actions::run(Action::OpenFileLocation, &row, &[]), Err(missing.clone()));
         #[cfg(windows)]
         assert_eq!(actions::run(Action::Properties, &row, &[]), Err(missing));
-        let seen = take();
+        let seen = written_down();
         assert!(!seen.contains(&Request::Reveal(gone.clone().into())) && !seen.contains(&Request::Properties(gone)), "{seen:?}");
     }
 
