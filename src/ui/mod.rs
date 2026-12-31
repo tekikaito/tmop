@@ -402,7 +402,12 @@ impl Smooth {
         settle_share(&mut self.gpu, s.gpu.utilization().value());
         settle_share(&mut self.memory, s.memory.used().value());
         settle_opt(&mut self.clock, s.cpu.clock().value().map(|m| m as f32), SETTLED_MHZ);
-        settle(&mut self.thermal, s.thermal.max_c().unwrap_or(0.0), SETTLED);
+        // No temperature (0) is not a number to ease from or to.
+        let hottest = s.thermal.max_c().unwrap_or(0.0);
+        if hottest == 0.0 || self.thermal == 0.0 {
+            self.thermal = hottest;
+        }
+        settle(&mut self.thermal, hottest, SETTLED);
         if self.per_core_mhz.len() != s.cpu.per_core_mhz.len() {
             self.per_core_mhz = s.cpu.per_core_mhz.iter().map(|m| *m as f32).collect();
         }
@@ -475,6 +480,11 @@ impl FrameData<'_> {
     /// The palette for values of the sample: its text is faint while they are old (rule 258).
     pub fn value_pal(&self) -> Palette {
         value_pal(&self.pal, self.age)
+    }
+
+    /// Time since boot, for when that was: the sample's and its age, as the boot does not change.
+    pub fn since_boot(&self) -> Option<Duration> {
+        self.taken.uptime.map(|u| u + Duration::from_secs(self.age.secs().unwrap_or(0)))
     }
 
     /// The colour of metric `key` (`cpu`, `memory`, ...; see [`MetricColors`]). A built-in colour
@@ -1386,6 +1396,9 @@ impl eframe::App for App {
         self.battery.set_wanted(self.settings.general.low_power_on_battery);
         if !(self.tray_ui.vis.hidden && !self.popout_open) {
             self.set_sample_interval(self.interval());
+        } else {
+            // Nothing is shown and samples are few: showing the window goes on as after a pause.
+            self.resumed_at = None;
         }
         if !self.popout_only {
             self.window_logic(ctx);
@@ -2191,18 +2204,19 @@ mod tests {
         s.disk.active_pct = Some(50.0);
         s.network.utilization_pct = Some(20.0);
         s.gpu.utilization_pct = Some(10.0);
+        s.thermal.cpu = Some(("Package".into(), 73.0));
         let mut sm = Smooth::default();
         sm.step(&s, dt, false);
         assert_eq!(sm.clock().text(crate::metrics::reading::ghz), "4.80 GHz");
         let none = Snapshot::default();
         assert!(!sm.step(&none, dt, true), "no reading holds no frames");
-        assert_eq!((sm.clock, sm.disk, sm.net, sm.gpu), (None, None, None, None));
+        assert_eq!((sm.clock, sm.disk, sm.net, sm.gpu, sm.thermal), (None, None, None, None, 0.0));
         for r in [sm.disk_share(), sm.net_share(), sm.gpu_share()] {
             assert_eq!((r.text(crate::metrics::reading::pct0), r.bar()), ("\u{2014}".to_string(), 0.0));
         }
         assert_eq!(sm.clock().text(crate::metrics::reading::ghz), "\u{2014}");
         sm.step(&s, dt, true);
-        assert_eq!((sm.clock, sm.disk, sm.net, sm.gpu), (Some(4800.0), Some(50.0), Some(20.0), Some(10.0)), "no easing from no reading");
+        assert_eq!((sm.clock, sm.disk, sm.net, sm.gpu, sm.thermal), (Some(4800.0), Some(50.0), Some(20.0), Some(10.0), 73.0), "no easing from no reading");
     }
 
     /// Every eased value holds the frames while it moves, alone: the popout's meters show
@@ -2221,6 +2235,7 @@ mod tests {
             s.memory.used_pct = Some(0.0);
             s.network.utilization_pct = Some(0.0);
             s.gpu.utilization_pct = Some(0.0);
+            s.thermal.zones = vec![("zone".into(), 40.0)];
             s
         };
         type Change = (&'static str, fn(&mut Snapshot));
@@ -2456,7 +2471,12 @@ mod tests {
                 std::sync::Arc::make_mut(&mut app.sampler.shared.lock().unwrap().history).taken = Some(taken);
                 let time = Some(ctx.input(|i| i.time) + 0.1);
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), time, max_texture_side: Some(4096), ..Default::default() };
-                let mut out = ctx.run_ui(input, |ui| app.draw_frame(ui, None));
+                let mut worked = Duration::ZERO;
+                let mut out = ctx.run_ui(input, |ui| {
+                    let started = Instant::now();
+                    app.draw_frame(ui, None);
+                    worked = started.elapsed();
+                });
                 out.textures_delta.clear();
                 let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
                 // Again when a sample came in between, or egui wants a frame at once.
@@ -2468,23 +2488,32 @@ mod tests {
                     egui::Shape::Text(t) if t.pos.y < 64.0 || t.pos.y > 800.0 - 40.0 => Some(t.galley.text().to_string()),
                     _ => None,
                 }).collect();
-                Some((header, delay))
+                Some((header, delay, delay + worked))
             }).expect("a frame without a new sample")
         };
         let has = |texts: &[String], what: &str| texts.iter().any(|t| t == what);
-        let (header, delay) = late(&mut app, ms(100));
+        let (header, _, whole) = late(&mut app, ms(100));
         assert!(!header.iter().any(|t| t.ends_with(" ago")) && has(&header, "CPU"), "on time: {header:?}");
-        assert!(delay > ms(300), "nothing changes soon: {delay:?}");
-        let (header, delay) = late(&mut app, ms(5850));
-        assert!(has(&header, "5 s ago") && !has(&header, NONE_TEXT), "old: {header:?}");
-        assert!(delay <= ms(160), "the next frame comes when the age changes: {delay:?}");
-        let (header, delay) = late(&mut app, ms(30_000));
-        assert!(has(&header, NONE_TEXT) && !header.iter().any(|t| t.ends_with(" ago") || t.ends_with('%')), "gone: {header:?}");
-        assert!(delay > ms(300), "nothing changes any more: {delay:?}");
+        assert!(whole >= crate::lowpower::HEARTBEAT, "nothing changes soon: {whole:?}");
+        // 0.3 s before the age changes, much sooner than the heartbeat. Again on a computer so slow
+        // that the frame came after the change.
+        let soon = (0..50).map(|_| late(&mut app, ms(5700))).find(|(texts, _, whole)| {
+            assert!(texts.iter().any(|t| t.ends_with(" s ago")) && !has(texts, NONE_TEXT), "old: {texts:?}");
+            *whole < ms(450)
+        });
+        assert!(soon.is_some_and(|(texts, ..)| has(&texts, "5 s ago")), "the next frame comes when the age changes");
+        let (header, ..) = late(&mut app, ms(300_000));
+        assert!(has(&header, NONE_TEXT) && !header.iter().any(|t| t.ends_with('%')), "gone: {header:?}");
+        assert!(has(&header, "5 min ago") && has(&header, "No new readings") && !header.iter().any(|t| t.contains("healthy")), "the status bar: {header:?}");
         app.settings.general.update_speed = "paused".into();
         late(&mut app, ms(100));
-        let (header, _) = late(&mut app, ms(30_000));
+        let (header, ..) = late(&mut app, ms(30_000));
         assert!(!has(&header, NONE_TEXT) && !header.iter().any(|t| t.ends_with(" ago")), "paused: {header:?}");
+        // Hidden in the notification area samples are few: showing the window counts as going on.
+        app.resumed_at = Some(Instant::now());
+        app.tray_ui.vis.hidden = true;
+        eframe::App::logic(&mut app, &ctx, &mut eframe::Frame::_new_kittest());
+        assert!(app.resumed_at.is_none(), "hidden");
     }
 
     #[test]

@@ -110,7 +110,8 @@ impl App {
             }
             let n = fd.smooth.per_core_mhz.len();
             // Without a reported maximum the bars scale to the fastest core seen.
-            let scale = bar_scale(max, &fd.smooth.per_core_mhz);
+            // By the sample as taken, so the card stays when that is too old to show (rule 258).
+            let scale = bar_scale(max, &fd.smooth.per_core_mhz).or_else(|| bar_scale(max, &fd.taken.cpu.per_core_mhz.iter().map(|m| *m as f32).collect::<Vec<_>>()));
             // The title and the right-hand text share the card's width: the long form only where it fits.
             let fits = |s: &str| widgets::text_width(&p, "PER-CORE CLOCK", theme::semibold(11.0)) * 1.3 + widgets::text_width(&p, s, theme::mono(12.0)) + 44.0 + 24.0 <= mid[1].width();
             let right = per_core_header(n, scale, max, fits);

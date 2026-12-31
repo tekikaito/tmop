@@ -444,7 +444,7 @@ impl App {
             // The placeholder before the first sample has no counts: "—", never "0 threads" (#243, rule 51).
             StatTile::new("Processor", if s.cpu.logical_count > 0 { threads_text(s.cpu.logical_count) } else { NONE_TEXT.to_string() }, if s.cpu.name.is_empty() { get(keys::CPU_MEM, keys::PROCESSOR) } else { s.cpu.name.clone() }).bar(fd.smooth.cpu_share().bar() / 100.0, pal.accent),
             StatTile::new("Memory", s.memory.total_bytes().text(|b| format_bytes(b as f64)), if installed.is_empty() { String::new() } else { format!("{installed} installed") }).bar(fd.smooth.memory_share().bar() / 100.0, theme::darken_for(&pal, theme::INDIGO)),
-            StatTile::new("Up time", s.uptime.map_or_else(|| NONE_TEXT.to_string(), super::fmt_hms), subtitle(&[computer, s.uptime.map(|u| format!("last boot {}", boot_label(crate::platform::local_time(), u))).unwrap_or_default()])).aged(fd.age),
+            StatTile::new("Up time", s.uptime.map_or_else(|| NONE_TEXT.to_string(), super::fmt_hms), subtitle(&[computer, fd.since_boot().map(|u| format!("last boot {}", boot_label(crate::platform::local_time(), u))).unwrap_or_default()])).aged(fd.age),
         ];
 
         // Cards flow into as many columns as fit, each below the shortest so far.
@@ -595,7 +595,7 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         let count = inv.startup.ok().map(|l| entries_text(l.len())).unwrap_or_default();
-        let boot = fd.snap.uptime.map(|u| format!("last boot {}", boot_label(crate::platform::local_time(), u))).unwrap_or_default();
+        let boot = fd.since_boot().map(|u| format!("last boot {}", boot_label(crate::platform::local_time(), u))).unwrap_or_default();
         let note = inv.startup_note.clone().unwrap_or_default();
         let privileged = crate::platform::is_elevated();
         let selected: Option<StartupApp> = inv.startup.ok().and_then(|l| l.iter().find(|a| Some(startup_key(a)) == inv.startup_table.selected).cloned());

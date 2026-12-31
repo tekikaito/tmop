@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 /// The hover of a header readout that is a GPU's last reading (#243, rule 44).
 const HELD_READOUT: &str = "The GPU is idle and read only now and then: this is its last reading.";
 
+/// The status bar's first words while nothing is wrong.
+const HEALTHY: &str = "Native providers healthy";
+
 /// The hover text of a readout that is not of now, which is drawn faint: a GPU's held reading
 /// (rule 44) or a value that is old (rule 258).
 fn readout_hint(held: bool, age: Age) -> Option<String> {
@@ -407,7 +410,8 @@ impl App {
             let r = ui.max_rect();
             let p = ui.painter();
             p.line_segment([pos2(r.left(), r.top() + 0.5), pos2(r.right(), r.top() + 0.5)], Stroke::new(1.0_f32, pal.sidebar_rule));
-            let healthy = snap.errors.is_empty();
+            // Without a sample for a while nothing says that all is well (rule 258).
+            let (healthy, gone) = (snap.errors.is_empty() && !age.is_gone(), age.is_gone());
             let dot = if healthy { st.ok } else { st.warn };
             let mut x = r.left() + 16.0;
             p.circle_filled(pos2(x, r.center().y), 3.0, dot);
@@ -425,7 +429,7 @@ impl App {
             }
             let p = ui.painter();
             let mut parts: Vec<(String, Color32)> = vec![
-                (if healthy { "Native providers healthy".to_string() } else { snap.errors[0].clone() }, pal.text_faint),
+                (if gone { "No new readings".to_string() } else if healthy { HEALTHY.to_string() } else { snap.errors[0].clone() }, pal.text_faint),
                 (process_count_text(snap.process_count), pal.text_faint),
             ];
             if let Some(ip) = &self.ip.0 {
@@ -436,7 +440,7 @@ impl App {
                 parts.push((format!("Up {}", snap.uptime.map_or_else(|| NONE_TEXT.to_string(), fmt_hms)), pal.text_faint));
             }
             // After the figures of the sample, so none of them moves (rule 258).
-            parts.extend(age.mark().map(|m| (m, pal.text_faint)));
+            parts.extend(age.ago().map(|m| (m, pal.text_faint)));
             if !self.status_seen.0.is_empty() && self.status_seen.1.elapsed() < Duration::from_secs(10) {
                 parts.push((self.status_seen.0.clone(), pal.text));
             }
@@ -448,7 +452,9 @@ impl App {
                     x += 12.0;
                 }
                 let rr = clip.text(pos2(x, r.center().y), Align2::LEFT_CENTER, s, theme::mono(11.0), *c);
-                x += rr.width() + 10.0;
+                // What follows stays where it was.
+                let room = if gone && i == 0 { widgets::text_width(p, HEALTHY, theme::mono(11.0)) } else { 0.0 };
+                x += rr.width().max(room) + 10.0;
             }
             // Recorder transport and clock.
             let rec = self.recorder.is_recording();

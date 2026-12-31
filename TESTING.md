@@ -380,13 +380,18 @@ display scales of 100, 125, 150 and 200 %.
   under the pointer, and the cursor line stands at the pointer. While the edge is empty, all times of
   the readout count from now.
 - 258. A value of the newest sample is a current one up to the gap limit (twice the update interval
-  and 0.25 s), where the edge of rule 237 empties. From then on it stays, faint and with its age
+  and 0.25 s), where the edge of rule 237 empties; the values, not the graph, also get the time the
+  last sample took to read, so a slow computer at a steady pace marks nothing. From then on it stays, faint and with its age
   ("12 s ago"), and 10 s after the sample, or after twice the gap limit where that is later, it is
   "—", never 0. This holds for the header, *Summary*, *Performance*, *Power*, the tiles above
   *Processes* and the popout. Marking moves nothing and covers nothing. The readout of a graph that
   does not glide counts from now as well. The next sample is current at once. Paused updates are no
   delay. While no sample comes, one frame is drawn at each change of the age. In the header the age is
-  in the hover text, and the status bar shows it. Process tables are not marked.
+  in the hover text, and the status bar shows it, also after the values are gone, with "No new
+  readings" in place of "healthy". *Summary* then keeps the layout and the levels of the last sample,
+  but says only "No new readings for 30 s.", with neither a check nor "good". Hints such as "No
+  temperature source" go by the last sample. Showing the window from the notification area counts as
+  going on after a pause. Process tables are not marked.
 
 ```sh
 cargo test --locked --lib -- ui::widgets::pixels frames_come a_slow_frame the_app_rests   # rules 232-235

@@ -1,7 +1,7 @@
 //! How old the newest sample is when a frame shows it (#426, rule 258): of now, old and marked as
 //! such, or too old to be a current value at all.
 
-use super::{gap_limit, History, Snapshot};
+use super::{gap_limit, GpuRead, History, Snapshot};
 use std::time::{Duration, Instant};
 
 /// Seconds after the newest sample at which its values become "\u{2014}" ([`Age::Gone`]); with a slow
@@ -27,6 +27,16 @@ fn dash_after(limit: f64) -> f64 {
     DASH_AFTER.max(2.0 * limit)
 }
 
+/// `secs` as it is written: "45 s", from two minutes on "3 min".
+fn span(secs: u64) -> String {
+    if secs < 120 { format!("{secs} s") } else { format!("{} min", secs / 60) }
+}
+
+/// Seconds until [`span`] of an age of `since` seconds changes.
+fn until_next(since: f64) -> f64 {
+    if since < 120.0 { 1.0 - since.fract() } else { 60.0 - since % 60.0 }
+}
+
 impl Age {
     /// The age of a sample taken `since` seconds ago, late since `late` seconds (shorter than
     /// `since` when updates were resumed only then), and the seconds until it changes. `limit`: the
@@ -37,18 +47,25 @@ impl Age {
         if late <= limit {
             (Age::Now, Some(limit - late))
         } else if late <= gone {
-            (Age::Old(since as u64), Some((gone - late).min(1.0 - since.fract())))
+            (Age::Old(since as u64), Some((gone - late).min(until_next(since))))
         } else {
-            (Age::Gone(since as u64), None)
+            (Age::Gone(since as u64), Some(until_next(since)))
         }
     }
 
     /// "12 s ago" for a value that is marked as old.
     pub fn mark(self) -> Option<String> {
-        match self {
-            Age::Old(secs) => Some(format!("{secs} s ago")),
-            Age::Now | Age::Gone(_) => None,
-        }
+        self.is_old().then(|| self.ago()).flatten()
+    }
+
+    /// The same also for one that is gone, for the places that say when the last sample was.
+    pub fn ago(self) -> Option<String> {
+        self.secs().map(|s| format!("{} ago", span(s)))
+    }
+
+    /// "No new readings for 30 s." in place of a statement made from readings that are gone.
+    pub fn no_readings(self) -> Option<String> {
+        self.secs().filter(|_| self.is_gone()).map(|s| format!("No new readings for {}.", span(s)))
     }
 
     pub fn is_old(self) -> bool {
@@ -65,6 +82,11 @@ impl Age {
             Age::Now => None,
             Age::Old(s) | Age::Gone(s) => Some(s),
         }
+    }
+
+    /// `title` with the mark after it.
+    pub fn after(self, title: &str) -> String {
+        self.mark().map_or_else(|| title.to_string(), |m| format!("{title} \u{b7} {m}"))
     }
 
     /// `text` with the mark in front, as "Held \u{b7} " goes in front of a held reading (rule 44).
@@ -85,7 +107,11 @@ impl History {
         let Some((taken, interval)) = self.taken.zip(interval) else { return (Age::Now, None) };
         let since = |t: Instant| now.saturating_duration_since(t).as_secs_f64();
         let late = since(resumed.map_or(taken, |r| r.max(taken)));
-        let (age, next) = Age::at(since(taken), late, gap_limit(self.last_interval, Some(interval)));
+        // A sample counts from the start of its reading, so the work of reading one is part of its
+        // age, and of the time to the next where it takes longer than the interval. Both are allowed
+        // for: on a slow computer every sample would be marked otherwise.
+        let limit = gap_limit(self.last_interval, Some(interval.max(self.collecting))).map(|l| l + self.collecting.as_secs_f64());
+        let (age, next) = Age::at(since(taken), late, limit);
         // A little later than the change, so that the frame is past it.
         (age, next.map(|s| Duration::from_secs_f64(s + 0.01)))
     }
@@ -123,8 +149,10 @@ impl Snapshot {
             (a.utilization_pct, a.dedicated_used, a.shared_used, a.temperature_c, a.power_w, a.clock_mhz) = (None, None, None, None, None, None);
             a.engines.iter_mut().for_each(|e| e.1 = f32::NAN);
             a.temps.iter_mut().for_each(|t| t.c = f32::NAN);
-            // Neither held nor asleep: nothing is known of it now.
-            a.read = Default::default();
+            // Not held any more; one asleep had no figures anyway.
+            if a.read != GpuRead::Asleep {
+                a.read = GpuRead::Now;
+            }
         }
         let t = &mut s.thermal;
         t.zones.iter_mut().chain(&mut t.cpu).for_each(|z| z.1 = f32::NAN);
@@ -207,6 +235,39 @@ mod tests {
         assert_eq!(History::new(8).age(every, None, t0 + secs(99.0)), (Age::Now, None));
     }
 
+    /// Samples that take `work` to read come at a steady pace on a slow computer: none is marked,
+    /// however long it takes. When they stop, the mark comes.
+    #[test]
+    fn a_slow_computer_at_a_steady_pace_marks_nothing() {
+        let t0 = Instant::now();
+        for every in [0.25, 0.5, 1.0] {
+            for work in [0.0, 0.1, 0.375, 0.4, 0.7, 1.2, 3.0, 8.0] {
+                let mut h = sampled(t0, Some(secs(every)));
+                h.collecting = secs(work);
+                // On screen until the next one, taken after `every` or `work`, has been read too.
+                let shown = f64::max(every, work) + work;
+                for i in 0..=100 {
+                    let at = work + (shown - work) * f64::from(i) / 100.0;
+                    assert_eq!(h.age(Some(secs(every)), None, t0 + secs(at)).0, Age::Now, "{every} s, {work} s of work: {at} s");
+                }
+                let limit = 2.0 * f64::max(every, work) + 0.25 + work;
+                assert_eq!(h.age(Some(secs(every)), None, t0 + secs(limit - 0.01)).0, Age::Now, "{every} s, {work} s of work");
+                assert!(h.age(Some(secs(every)), None, t0 + secs(limit + 0.01)).0.is_old(), "{every} s, {work} s of work");
+                // The graph's edge keeps its own limit.
+                assert!(h.overdue(2.0 * every + 0.26, Some(secs(every))));
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_time_is_said_in_minutes() {
+        assert_eq!(Age::Gone(119).ago().as_deref(), Some("119 s ago"));
+        assert_eq!(Age::Gone(120).ago().as_deref(), Some("2 min ago"));
+        assert_eq!(Age::Gone(30).no_readings().as_deref(), Some("No new readings for 30 s."));
+        assert_eq!((Age::Old(5).no_readings(), Age::Gone(30).mark(), Age::Now.ago()), (None, None, None));
+        assert!((until_next(130.0) - 50.0).abs() < 1e-9 && (until_next(9.75) - 0.25).abs() < 1e-9);
+    }
+
     /// Going from change to change draws every state, with about one frame a second.
     #[test]
     fn one_frame_at_each_change() {
@@ -217,12 +278,15 @@ mod tests {
         loop {
             let (age, next) = h.age(every, None, at);
             seen.push(age);
-            let Some(next) = next else { break };
+            let next = next.expect("the age goes on");
+            if age == Age::Gone(12) {
+                break;
+            }
             assert_eq!(h.age(every, None, at + next - secs(0.02)).0, age, "nothing changes before");
             at += next;
         }
         let old = (1..10).map(Age::Old);
-        assert_eq!(seen, [Age::Now].into_iter().chain(old).chain([Age::Gone(10)]).collect::<Vec<_>>());
+        assert_eq!(seen, [Age::Now].into_iter().chain(old).chain([10, 11, 12].map(Age::Gone)).collect::<Vec<_>>());
     }
 
     #[test]

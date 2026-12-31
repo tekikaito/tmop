@@ -885,7 +885,7 @@ fn draw_classic(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, 
     for (text, color, f) in [("Health ", p.secondary, health_f.clone()), (word, level_color, theme::semibold(12.0))] {
         tx = painter.text(pos2(tx, cy), Align2::LEFT_CENTER, text, f, color).right();
     }
-    if let Some(busiest) = &verdict.busiest {
+    if let Some(busiest) = verdict.busiest.as_ref().filter(|_| !fd.age.is_gone()) {
         widgets::text_fit(&painter, pos2(tx, cy), Align2::LEFT_CENTER, &format!(" \u{b7} {busiest} busiest"), health_f, p.secondary, (rect.right() - 12.0 - tx).max(20.0));
     }
     y += CLASSIC_HEALTH_H;

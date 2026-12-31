@@ -10,12 +10,14 @@ use tmop::metrics::age::Age;
 use tmop::metrics::cpu_power::CpuPower;
 use tmop::metrics::drive_temp::DriveTemp;
 use tmop::metrics::{DiskDrive, GpuAdapter, GpuTemp, GpuTempKind, GpuThermal, History, Snapshot};
+use tmop::process::ProcessRow;
 use tmop::settings::Settings;
 use tmop::testenv::TempDir;
 use tmop::ui::{popout, App, Device, FrameData, Launch, Page, Smooth};
 
-/// Every made-up measurement prints with this figure, and nothing else does.
-const MARKED: &str = "73";
+/// Every made-up measurement prints with one of these figures (the second where the memory is almost
+/// full), and nothing else does.
+const MARKED: [&str; 2] = ["73", "93"];
 
 fn private_env() -> TempDir {
     let home = TempDir::new("old-values");
@@ -79,6 +81,12 @@ fn made_up() -> Snapshot {
     s
 }
 
+/// A process list; its figures (61) are not those of the sample.
+fn rows() -> Vec<ProcessRow> {
+    let row = |pid, name: &str, cpu: f32| ProcessRow { pid, create_time: i64::from(pid), name: name.into(), has_window: true, cpu_pct: Some(cpu), private_working_set: Some(61 << 30), ..Default::default() };
+    vec![row(100, "busy.made", 61.0), row(200, "calm.made", 6.1)]
+}
+
 /// The eased values once they have come to rest at `s`.
 fn at_rest(s: &Snapshot) -> Smooth {
     Smooth {
@@ -134,6 +142,7 @@ struct Run {
     ctx: egui::Context,
     app: App,
     icons: tmop::ui::icons::IconCache,
+    taken: Snapshot,
 }
 
 impl Run {
@@ -152,11 +161,11 @@ impl Run {
         let launch = Launch { shot, start_page: Some(Page::Performance), ..Default::default() };
         let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), s, String::new(), launch);
         (app.caps.clocks, app.caps.thermal, app.caps.gpu_engines) = (true, true, true);
-        Self { icons: tmop::ui::icons::IconCache::new(&ctx), ctx, app }
+        Self { icons: tmop::ui::icons::IconCache::new(&ctx), ctx, app, taken: made_up() }
     }
 
     fn draw(&mut self, view: &View, width: f32, age: Age) -> Vec<Seen> {
-        let taken = made_up();
+        let (taken, rows) = (self.taken.clone(), rows());
         let snap = if age.is_gone() { taken.without_readings() } else { taken.clone() };
         let smooth = at_rest(&snap);
         let mut hist = History::new(60);
@@ -168,7 +177,7 @@ impl Run {
         for _ in 0..5 {
             let time = Some(self.ctx.input(|i| i.time) + 0.5);
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 2400.0))), time, max_texture_side: Some(4096), ..Default::default() };
-            let fd = FrameData { snap: &snap, taken: &taken, age, hist: &hist, rows: &[], smooth: &smooth, pal: tmop::ui::theme::DARK, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: separated, disks_separated: separated };
+            let fd = FrameData { snap: &snap, taken: &taken, age, hist: &hist, rows: &rows, smooth: &smooth, pal: tmop::ui::theme::DARK, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: separated, disks_separated: separated };
             let (app, icons) = (&mut self.app, &mut self.icons);
             let mut out = self.ctx.run_ui(input, |root| {
                 egui::CentralPanel::default().show(root, |ui| match view {
@@ -211,22 +220,31 @@ impl Run {
             assert!(now.iter().any(|n| n.text == o.text && n.at.min.distance(o.at.min) < 0.1), "{what}: {o:?} is new or has moved");
         }
         // The values are drawn differently from the same values of now.
-        let color = |seen: &[Seen], text: &str| seen.iter().find(|s| s.text == text).map(|s| s.color);
-        for v in ["73", "73%"] {
-            if let Some((n, o)) = color(&now, v).zip(color(&old, v)) {
-                assert_ne!(n, o, "{what}: {v} looks like a value of now");
+        // A figure that is always faint cannot be fainter; the mark is all that tells.
+        let faint = tmop::ui::theme::DARK.text_faint;
+        for n in now.iter().filter(|n| ["73", "73%"].contains(&n.text.as_str()) && n.color != faint) {
+            for o in old.iter().filter(|o| o.text == n.text && o.at.min.distance(n.at.min) < 0.1) {
+                assert_ne!(n.color, o.color, "{what}: {o:?} looks like a value of now");
             }
         }
 
         // Gone: no old value, none as zero, and what is not a value stays where it was.
         let gone = self.draw(view, width, Age::Gone(30));
         for g in &gone {
-            assert!(!g.text.contains(MARKED) && !g.text.contains("NaN"), "{what}: {g:?} is an old value");
+            assert!(!MARKED.iter().any(|m| g.text.contains(m)) && !g.text.contains("NaN"), "{what}: {g:?} is an old value");
             assert!(!["0", "0%", "0 B/s", "0 B", "0.00 GHz", "0 \u{b0}C"].contains(&g.text.as_str()) || now.iter().any(|n| n.text == g.text && n.at == g.at), "{what}: {g:?} shows a value as zero");
         }
-        let label = |s: &&Seen| s.text.chars().all(|c| c.is_ascii_uppercase() || c == ' ') && s.text.len() > 3;
+        let label = |s: &&Seen| s.text.chars().all(|c| c.is_ascii_uppercase() || c == ' ' || c == '?') && s.text.len() > 3;
         for n in now.iter().filter(label) {
             assert!(gone.iter().any(|g| g.text == n.text && g.at.min.distance(n.at.min) < 0.1), "{what}: {n:?} has moved or left");
+        }
+
+        // Nothing is said of now from what was read before.
+        for claim in ["right now", "good", "almost full", "Critical", "is holding", "is the busiest", "of memory is in use", "No temperature source", "does not report"] {
+            assert!(!gone.iter().any(|g| g.text.contains(claim)), "{what}: {claim:?} in {gone:?}");
+        }
+        if matches!(view, View::Page(Page::Summary, ..)) {
+            assert!(gone.iter().any(|g| g.text == "No new readings for 30 s."), "{what}: {gone:?}");
         }
 
         // The next sample: as before.
@@ -250,6 +268,27 @@ fn old_values_are_marked_and_then_gone() {
             run.check(&format!("{}, separate", d.title()), &View::Page(Page::Performance, d, true), width);
         }
     }
+    run.app.perf.core_view = tmop::ui::performance::CoreView::Heatmap;
+    run.check("CPU, heatmap", &View::Page(Page::Performance, Device::Cpu, false), 1300.0);
+    // The explanation opened by hand, then the page under pressure, which shows it by itself.
+    run.app.summary.explain = true;
+    for width in [780.0, 1000.0, 1300.0, 1800.0] {
+        run.check("Summary, explained", &View::Page(Page::Summary, Device::Cpu, false), width);
+    }
+    run.app.summary.explain = false;
+    (run.taken.memory.available, run.taken.memory.used_pct) = (7 << 30, Some(93.0));
+    for width in [780.0, 1000.0, 1300.0, 1800.0] {
+        run.check("Summary under pressure", &View::Page(Page::Summary, Device::Cpu, false), width);
+    }
+    // Only a CPU temperature, and no maximum clock.
+    run.taken = made_up();
+    run.taken.cpu.max_mhz = None;
+    (run.taken.thermal.zones, run.taken.thermal.gpu) = (Vec::new(), Vec::new());
+    run.taken.disk.drives.iter_mut().for_each(|d| d.temperature = None);
+    run.taken.gpu.adapters.clear();
+    run.check("only a CPU temperature", &View::Page(Page::Performance, Device::Thermal, false), 1300.0);
+    run.check("no maximum clock", &View::Page(Page::PowerFreq, Device::Cpu, false), 1300.0);
+    run.taken = made_up();
     let mut skins = tmop::skin::built_in();
     skins.push(popout::classic_skin(&tmop::ui::theme::DARK, &Default::default()));
     for skin in skins {

@@ -666,10 +666,15 @@ impl App {
                 cy += ph + 10.0;
                 legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[("Utilization", c, false)], hover.as_deref(), ix + gw);
                 cy += 30.0;
-                if let Some(note) = read.and_then(GpuRead::note) {
-                    // Asleep or held: what the figures are (#243, rule 44).
-                    cy += widgets::text_wrapped(&p, pos2(ix, cy), note, theme::ui(12.0), pal.text_faint, iw, 3).height() + 8.0;
-                } else if !known && !fd.age.is_gone() {
+                // By the sample as taken: its line keeps its room when the figures are gone (rule 258).
+                let was = one.and_then(|(i, _)| fd.taken.gpu.adapters.get(i));
+                let was_known = was.map_or(fd.taken.gpu.known(), |a| a.utilization().value().is_some());
+                let was_read = was.map_or(fd.taken.gpu.not_read_now(), |a| Some(a.read));
+                if let Some(note) = was_read.and_then(GpuRead::note) {
+                    // Asleep or held: what the figures are (#243, rule 44). Not said of figures that are gone.
+                    let color = if read.and_then(GpuRead::note) == Some(note) { pal.text_faint } else { Color32::TRANSPARENT };
+                    cy += widgets::text_wrapped(&p, pos2(ix, cy), note, theme::ui(12.0), color, iw, 3).height() + 8.0;
+                } else if !was_known {
                     p.text(pos2(ix, cy), Align2::LEFT_TOP, SOURCES.no_gpu, theme::ui(12.0), theme::status(&pal).warn);
                     cy += 22.0;
                 } else if let Some(note) = s.gpu.note.as_deref().filter(|_| one.is_none_or(|(_, a)| a.partial)) {
@@ -685,8 +690,9 @@ impl App {
                 let mut facts = vec![("Utilization".to_string(), util.text(|v| format!("{v:.1}%"))), (memory.0.to_string(), memory.1)];
                 // Shared memory only where the system reports it (Windows, amdgpu): a dash would
                 // read as "none". Unified memory is the row above.
-                if let Some(text) = gpu_memory(shared.0, shared.1).filter(|_| !unified) {
-                    facts.push(("Shared memory".to_string(), text));
+                let was_shared = was.map_or((fd.taken.gpu.shared_used, fd.taken.gpu.shared_total), |a| (a.shared_used, a.shared_total));
+                if gpu_memory(was_shared.0, was_shared.1).is_some() && !unified {
+                    facts.push(("Shared memory".to_string(), dash_or(gpu_memory(shared.0, shared.1))));
                 }
                 if self.caps.gpu_engines {
                     let count = (known || !engines.is_empty()).then(|| engines.len().to_string());
@@ -836,7 +842,7 @@ impl App {
                 cy += 30.0;
                 let drives: Vec<&DiskDrive> = s.disk.drives.iter().collect();
                 let drive_temps = drive_temp_facts(&drives, true, |t| self.temp(t));
-                if s.thermal.max_c().is_none() && s.thermal.gpu.is_empty() && drive_temps.is_empty() {
+                if fd.taken.thermal.max_c().is_none() && s.thermal.gpu.is_empty() && drive_temps.is_empty() {
                     // Wraps inside the card (the hint is long); more than three lines end in an ellipsis.
                     let hint = format!("No temperature source available. {}.", SOURCES.thermal_hint);
                     cy += widgets::text_wrapped(&p, pos2(ix, cy), &hint, theme::ui(12.0), theme::status(&pal).warn, iw, 3).height() + 8.0;
@@ -1069,9 +1075,11 @@ impl App {
                         p.text(cell.right_top() + vec2(-6.0, 4.0), Align2::RIGHT_TOP, pct.text(pct0), theme::mono(11.0), fd.value_pal().text_dim);
                     }
                     CoreView::Heatmap => {
+                        // An old share (rule 258) is a weaker colour under faint text.
+                        let f = if fd.age.is_old() { f * 0.3 } else { f };
                         p.rect_filled(cell, 4.0, mix(pal.well(), pal.accent, f));
                         p.rect_stroke(cell, 4.0, Stroke::new(1.0_f32, pal.row_rule()), egui::StrokeKind::Outside);
-                        let ink = if f > 0.55 { pal.body } else { pal.text };
+                        let ink = if f > 0.55 { pal.body } else { fd.value_pal().text };
                         p.text(cell.center(), Align2::CENTER_CENTER, pct.text(pct0), theme::mono(11.0), ink);
                     }
                 }

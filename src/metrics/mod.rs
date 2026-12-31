@@ -918,6 +918,8 @@ pub struct History {
     /// asleep, `Instant` may not). Graphs move by it (rule 236), whenever a frame first sees the
     /// sample. `None` for a history filled some other way.
     pub taken: Option<Instant>,
+    /// How long it took from `taken` until the newest sample was published.
+    pub collecting: Duration,
 }
 
 /// When a sample of a [`History`] was taken: seconds on the sampler's monotonic clock, and
@@ -1137,6 +1139,7 @@ impl History {
             last_interval: None,
             gpu_seen: false,
             taken: None,
+            collecting: Duration::ZERO,
         }
     }
 
@@ -1511,6 +1514,7 @@ impl Sampler {
                                 let history = Arc::make_mut(&mut g.history);
                                 history.push_at(&snap, at, interval);
                                 history.taken = Some(taken);
+                                history.collecting = taken.elapsed();
                                 g.latest = snap.clone();
                                 g.processes = procs.clone();
                             }
