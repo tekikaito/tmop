@@ -666,11 +666,15 @@ pub fn show_with_menu(
     let mut reorder_ui = HeaderReorder::new(cols.len(), PINNED, !saved.is_empty()).with_csv();
     // Right after a move the columns keep the widths they had, by key.
     let relayout = take_relayout(ui.ctx(), table_id);
-    let mut widths = fit_widths(cols, inner.width());
+    // What the columns get is less than the box: the lines between them and the scroll bar of the
+    // rows take their share. Without that a table that was fitted still scrolled sideways (#427).
+    let around = cols.len().saturating_sub(1) as f32 * ui.visuals().table_resize_stroke().width + ui.spacing().scroll.allocated_width();
+    let room = inner.width() - around;
+    let mut widths = fit_widths(cols, room);
     // Columns shrunk below their title get it back, but not at the price of a sideways scroll the table can do without.
     let with_titles: Vec<f32> = widths.iter().zip(&title_widths).map(|(w, title)| w.max(*title)).collect();
     let needs = |w: &[f32]| w.split_last().map_or(0.0, |(last, rest)| rest.iter().sum::<f32>() + last.min(120.0));
-    if needs(&with_titles) <= inner.width() || needs(&widths) > inner.width() {
+    if needs(&with_titles) <= room || needs(&widths) > room {
         widths = with_titles;
     }
     for (w, c) in widths.iter_mut().zip(cols) {

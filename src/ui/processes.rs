@@ -2049,7 +2049,7 @@ impl App {
             return;
         }
         let st = theme::status(pal);
-        let cols = [Col::text("Protocol", 116.0).titled(label::conn_protocol), Col::text("Local address", 250.0).titled(label::conn_local_address), Col::text("Remote address", 270.0).titled(label::conn_remote_address), Col::text("State", 140.0).titled(label::conn_state), Col::text("Scope", 120.0).titled(label::conn_scope)];
+        let cols = [Col::text("Protocol", 100.0).titled(label::conn_protocol).rigid(), Col::text("Local address", 250.0).titled(label::conn_local_address), Col::text("Remote address", 270.0).titled(label::conn_remote_address), Col::text("State", 140.0).titled(label::conn_state), Col::text("Scope", 120.0).titled(label::conn_scope)];
         let mut order: Vec<usize> = (0..conns.len()).collect();
         self.proc.conns_table.sort(conns, &mut order, |a, b, col| match col {
             0 => a.proto.cmp(&b.proto),

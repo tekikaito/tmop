@@ -637,7 +637,7 @@ impl App {
             3 => words::location(lang, &a.location).cmp(words::location(lang, &b.location)),
             _ => cmp_str(&a.command, &b.command),
         });
-        let cols = [Col::text("Name", 240.0).titled(label::col_name), Col::text("Publisher", 220.0).titled(label::apps_publisher), Col::text("Status", 110.0).rigid().titled(label::col_status), Col::text("Location", 220.0).titled(label::apps_location), Col::text("Command", 500.0).titled(label::col_command)];
+        let cols = [Col::text("Name", 240.0).titled(label::col_name), Col::text("Publisher", 220.0).titled(label::apps_publisher), Col::text("Status", 110.0).rigid().titled(label::col_status), Col::text("Location", 236.0).titled(label::apps_location), Col::text("Command", 500.0).titled(label::col_command)];
         let windir = std::env::var("windir").unwrap_or_default().to_lowercase();
         let key = |i: usize| startup_key(&list[i]);
         let cell = |i: usize, col: usize| -> Cell {

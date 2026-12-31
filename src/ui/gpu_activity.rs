@@ -24,7 +24,7 @@ const NARROW_BELOW: f32 = 700.0;
 /// For a detail area too small for the above (down to the minimum window): short titles, and the
 /// figures that must stay readable keep their room.
 const OVERVIEW_NARROW: [Col; 6] = [Col::text("GPU", 150.0), Col::num("Util.", 52.0).titled(label::gpu_col_load), Col::num("Memory", 80.0).titled(label::gpu_col_memory), Col::num("Temp", 56.0).titled(label::gpu_col_temp), Col::num("Power", 52.0).titled(label::gpu_col_power), Col::num("Clock", 72.0).titled(label::metric_clock)];
-const PROCESS_NARROW: [Col; 7] = [Col::text("Process", 92.0).titled(label::process_title), Col::num("PID", 54.0), Col::text("GPU", 52.0), Col::num("Util.", 56.0).titled(label::gpu_col_load), Col::text("Engines", 74.0).titled(label::engines), Col::num("Ded.", 68.0).titled(label::gpu_col_dedicated_short), Col::num("Shared", 68.0).titled(label::gpu_col_shared_short)];
+const PROCESS_NARROW: [Col; 7] = [Col::text("Process", 104.0).titled(label::process_title), Col::num("PID", 54.0), Col::text("GPU", 52.0), Col::num("Util.", 56.0).titled(label::gpu_col_load), Col::text("Engines", 74.0).titled(label::engines), Col::num("Ded.", 68.0).titled(label::gpu_col_dedicated_short), Col::num("Shared", 68.0).titled(label::gpu_col_shared_short)];
 /// Busiest first, as the demanding processes are what the table is opened for.
 const UTILIZATION_COL: usize = 3;
 

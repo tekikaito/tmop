@@ -1561,7 +1561,8 @@ fn english_is_unchanged(run: &Run) {
 /// A text as [`english_is_unchanged`] writes it down: without marks, on one line, a figure as `#`, a weekday as `Day`, a month as `Mon`, a path as
 /// `PATH`, so nothing of the PC it was written on is in it.
 fn as_in_the_file(text: &str) -> String {
-    let mut whole = text.trim().to_string();
+    // How a path is cut in its middle depends on its length: "C:\u{2026}made".
+    let mut whole = text.trim().replace(":\u{2026}", ":\\\u{2026}");
     while let Some(at) = whole.find(":\\").and_then(|i| i.checked_sub(1)).filter(|&i| whole.as_bytes()[i].is_ascii_alphabetic()) {
         let end = [" \u{b7} ", "\n", "; ", " (", "\u{bb}"].iter().filter_map(|stop| whole[at..].find(stop)).min().map_or(whole.len(), |n| at + n);
         whole.replace_range(at..end, "PATH");
@@ -1966,6 +1967,10 @@ fn the_disk_space_page(run: &mut Run, home: &Path) {
     let vol = |root: &str, label: &str, kind, free| Volume { root: root.into(), label: label.into(), fs: "NTFS".into(), kind, total: 100 << 30, free };
     let vols = Ok(vec![vol("Q:\\", "", "Fixed", 50 << 30), vol("R:\\", "drive.made", "Fixed", 1 << 30), vol("S:\\", "", "Removable", 50 << 30), vol("T:\\", "", "Network", 2 << 30)]);
     let own = |t: &str| {
+        // A name cut in its middle: "r\u{2026}made".
+        if t.contains("\u{2026}made") || t.contains("\u{2026}.made") {
+            return true;
+        }
         t.contains(".made") || t.contains("made up") || t.split(|c: char| !c.is_alphanumeric()).all(|w| {
             w.chars().all(|c| c.is_ascii_digit() || c == 's') || matches!(w, "GB" | "MB" | "KB" | "B" | "Ctrl" | "MFT" | "NTFS" | "Q" | "R" | "S" | "T" | "C" | "Name" | "NAME" | "BranchCache" | "Microsoft" | "Defender" | "Antivirus" | "parallel" | "Shader" | "SHA")
         })
