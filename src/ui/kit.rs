@@ -8,6 +8,19 @@ use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, Layout, Rect, Sense
 
 pub const GAP: f32 = 10.0;
 
+/// `area` carried on to the status bar: where a page scrolls, so that nothing is cut off above the
+/// bar (rule 261). Its content comes from [`page_content`].
+pub fn to_status_bar(area: Rect) -> Rect {
+    area.with_max_y(area.bottom() + super::PAGE_PAD)
+}
+
+/// Takes `size` from `top` for a page's content in a scroll area from [`to_status_bar`], and the
+/// page's space to the status bar below it. As high as the page, it does not scroll.
+pub fn page_content(ui: &mut egui::Ui, top: egui::Pos2, size: egui::Vec2) -> Rect {
+    ui.allocate_rect(Rect::from_min_size(top, size + vec2(0.0, super::PAGE_PAD)), Sense::hover());
+    Rect::from_min_size(top, size)
+}
+
 /// Splits `rect` horizontally into parts proportional to `weights`.
 pub fn hsplit(rect: Rect, weights: &[f32], gap: f32) -> Vec<Rect> {
     let total: f32 = weights.iter().sum::<f32>().max(1e-6);

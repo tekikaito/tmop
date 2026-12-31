@@ -172,12 +172,12 @@ impl App {
         self.background.summary_pressure = v.pressure;
         if let Some([hi, mid, edge]) = super::summary_backdrop(&pal, self.background_opacity(), v.pressure) {
             // The page paints its own, warmer backdrop over the whole panel (margins included).
-            let panel = egui::Rect::from_min_max(area.min - vec2(super::PAGE_PAD, 12.0), area.max + vec2(super::PAGE_PAD, 36.0));
+            let panel = egui::Rect::from_min_max(area.min - vec2(super::PAGE_PAD, 12.0), area.max + vec2(super::PAGE_PAD, super::PAGE_PAD));
             widgets::fill_radial_backdrop(ui.painter(), panel, hi, mid, edge);
         }
         let n_rows = ((area.height() - 540.0) / CONSUMER_ROW_H).floor().clamp(4.0, 6.0) as usize;
         let mut go = None;
-        let wide = area.with_max_x(area.right() + super::SCROLL_PAD);
+        let wide = kit::to_status_bar(area).with_max_x(area.right() + super::SCROLL_PAD);
         ui.scope_builder(egui::UiBuilder::new().max_rect(wide), |ui| {
             egui::ScrollArea::vertical().id_salt("summary-scroll").auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
                 let top = ui.cursor().min;
@@ -194,7 +194,7 @@ impl App {
                     y += self.resource_cards(ui, fd, top.x, y, w, &v, &mut go) + GAP_Y;
                 }
                 y += self.consumers_row(ui, fd, top.x, y, w, &groups, n_rows, &mut go);
-                ui.allocate_rect(Rect::from_min_size(top, vec2(w, y - top.y)), Sense::hover());
+                kit::page_content(ui, top, vec2(w, y - top.y));
             });
         });
         self.go(go, fd, now);

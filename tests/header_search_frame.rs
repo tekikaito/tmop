@@ -1,11 +1,11 @@
 //! The header in the real app, without a window: the search field and the readouts' labels stay
 //! where they are while the figures change (rule 257), and the pages below it have even margins
-//! (rule 260). The figures are made up.
+//! (rule 260) and reach the status bar (rule 261). The figures are made up.
 //!
 //! One test in a file of its own: it points this process at a scratch folder, a Docker host
 //! nobody listens on and a pipe name of its own, before the app reads any of them.
 
-use eframe::egui::{self, pos2, vec2, Rect, Shape};
+use eframe::egui::{self, pos2, vec2, Event, Rect, Shape, Vec2};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tmop::metrics::{DiskDrive, GpuAdapter, Snapshot};
@@ -16,6 +16,8 @@ use tmop::ui::{App, Launch, Page};
 const LABELS: [&str; 4] = ["CPU", "RAM", "DISK", "GPU"];
 /// The header's height: what lies below belongs to the page.
 const HEADER: f32 = 72.0;
+/// Where the wheel turns: over the part of a page that scrolls, right of any list beside it.
+const WHEEL_X: f32 = 600.0;
 
 /// Private folders for everything the app reads or writes.
 fn private_env() -> TempDir {
@@ -38,19 +40,49 @@ fn texts(shape: &Shape, out: &mut Vec<(String, Rect)>) {
     }
 }
 
-/// What a page of a 1320 x 800 window shows: its texts and cards, not the backdrop over the whole page.
-fn extent(shape: &Shape, clip: Rect, out: &mut Rect) {
+/// What a page of a window of `size` shows: its texts and cards, not the backdrop over the whole page.
+/// `under`: the lower end of what is at [`WHEEL_X`].
+fn extent(shape: &Shape, clip: Rect, size: Vec2, out: &mut Rect, under: &mut f32) {
     let rect = match shape {
-        Shape::Vec(v) => return v.iter().for_each(|s| extent(s, clip, out)),
+        Shape::Vec(v) => return v.iter().for_each(|s| extent(s, clip, size, out, under)),
         Shape::Text(t) if !t.galley.text().trim().is_empty() => t.galley.rect.translate(t.pos.to_vec2()),
-        Shape::Rect(r) if r.fill.a() > 0 && (60.0..1320.0 - tmop::ui::RAIL_W).contains(&r.rect.width()) => r.rect,
+        Shape::Rect(r) if r.fill.a() > 0 && (60.0..size.x - tmop::ui::RAIL_W).contains(&r.rect.width()) => r.rect,
         _ => return,
     };
-    let page = Rect::from_min_max(pos2(tmop::ui::RAIL_W, HEADER), pos2(f32::INFINITY, 800.0 - 60.0));
+    let page = Rect::from_min_max(pos2(tmop::ui::RAIL_W, HEADER), pos2(f32::INFINITY, size.y - tmop::ui::STATUS_H));
     let seen = rect.intersect(clip);
     if seen.is_positive() && page.contains(seen.center()) {
         *out = out.union(seen);
+        if seen.x_range().contains(WHEEL_X) {
+            *under = under.max(seen.bottom());
+        }
     }
+}
+
+/// One frame of a window of `size`: where the page's texts and cards are, and where those at
+/// [`WHEEL_X`] end.
+fn page_frame(ctx: &egui::Context, app: &mut App, size: Vec2, events: Vec<Event>) -> (Rect, f32) {
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)), time: Some(ctx.input(|i| i.time) + 1.0), max_texture_side: Some(4096), events, ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest()));
+    out.textures_delta.clear();
+    let (mut seen, mut under) = (Rect::NOTHING, 0.0);
+    out.shapes.iter().for_each(|s| extent(&s.shape, s.clip_rect, size, &mut seen, &mut under));
+    (seen, under)
+}
+
+/// Turns the wheel over the page, and gives where what lies under the pointer ends once at rest.
+fn wheel(ctx: &egui::Context, app: &mut App, size: Vec2, y: f32) -> f32 {
+    // The second place is for pages whose tools take two rows.
+    for at in [pos2(WHEEL_X, 230.0), pos2(WHEEL_X, 330.0)] {
+        let turn = Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, y), modifiers: egui::Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel };
+        page_frame(ctx, app, size, vec![Event::PointerMoved(at)]);
+        page_frame(ctx, app, size, vec![turn]);
+        for _ in 0..8 {
+            page_frame(ctx, app, size, Vec::new());
+        }
+    }
+    page_frame(ctx, app, size, vec![Event::PointerGone]);
+    page_frame(ctx, app, size, Vec::new()).1
 }
 
 /// The header's texts with CPU, RAM, disk and GPU at `figures` (`None`: no reading).
@@ -116,17 +148,35 @@ fn the_search_field_stays_while_the_figures_change() {
     for page in Page::NAV.into_iter().chain([Page::Settings]).filter(|p| p.supported(&caps)) {
         app.page = page;
         header(&ctx, &mut app, 1320.0, [Some(9.0); 4]);
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1320.0, 800.0))), time: Some(ctx.input(|i| i.time) + 1.0), max_texture_side: Some(4096), ..Default::default() };
-        let mut out = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut eframe::Frame::_new_kittest()));
-        out.textures_delta.clear();
-        let mut seen = Rect::NOTHING;
-        out.shapes.iter().for_each(|s| extent(&s.shape, s.clip_rect, &mut seen));
+        let (seen, _) = page_frame(&ctx, &mut app, vec2(1320.0, 800.0), Vec::new());
         let (left, right) = (seen.left() - tmop::ui::RAIL_W, 1320.0 - seen.right());
         if (left - tmop::ui::PAGE_PAD).abs() > 1.5 || (right - tmop::ui::PAGE_PAD).abs() > 1.5 {
             uneven.push(format!("{page:?}: {left} left, {right} right"));
         }
     }
     assert!(uneven.is_empty(), "{uneven:#?}");
+
+    // Rule 261: below, a page ends at that distance from the status bar, and one that scrolls is cut
+    // off by the bar itself, not above it.
+    let mut short = Vec::new();
+    let scrolls = [Page::Summary, Page::Performance, Page::SystemInfo, Page::PowerFreq, Page::FlightRecorder, Page::DiskSpace, Page::Benchmarks, Page::Settings];
+    let size = vec2(900.0, 600.0);
+    let bar = size.y - tmop::ui::STATUS_H;
+    // Docker is hidden here, and Summary stands in for it.
+    for page in Page::NAV.into_iter().chain([Page::Settings]).filter(|p| p.supported(&caps) && *p != Page::Docker) {
+        app.page = page;
+        let mut nearest = f32::INFINITY;
+        for turn in [20_000.0, -45.0, -45.0] {
+            nearest = nearest.min(bar - wheel(&ctx, &mut app, size, turn));
+        }
+        let end = bar - wheel(&ctx, &mut app, size, -20_000.0);
+        // Back to the top, for what follows.
+        wheel(&ctx, &mut app, size, 20_000.0);
+        if (end - tmop::ui::PAGE_PAD).abs() > 1.5 || scrolls.contains(&page) && nearest > 1.0 {
+            short.push(format!("{page:?}: {end} at its end, {nearest} while scrolling"));
+        }
+    }
+    assert!(short.is_empty(), "{short:#?}");
     app.page = Page::Summary;
 
     let mut wrong = Vec::new();

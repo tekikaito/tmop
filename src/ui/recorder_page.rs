@@ -166,9 +166,9 @@ impl App {
         let content_h = area.height().max(GRAPH_MIN_H + CARD_GAP + LOW_MIN_H);
         let mut close_playback = false;
         let mut click = None;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(area).id_salt("recorder-scroll"), |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(kit::to_status_bar(area)).id_salt("recorder-scroll"), |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
-                let (area, _) = ui.allocate_exact_size(vec2(area.width(), content_h), Sense::hover());
+                let area = kit::page_content(ui, ui.cursor().min, vec2(area.width(), content_h));
                 let low_h = (area.height() * 0.36).clamp(LOW_MIN_H, 250.0);
                 let rows = vsplit(area, &[-1.0, low_h], CARD_GAP);
                 close_playback = self.flight_graph(ui, rows[0], fd);
