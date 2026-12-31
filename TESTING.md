@@ -1542,6 +1542,10 @@ Windows uses WinHTTP, Linux and macOS the program `curl`. Each test starts its o
 (one on `::1`) with a port the system chooses and an answer written by hand; no test sends anything elsewhere.
 The same tests run on every system against that system's code. What decides them is an event at the
 server or the kind of error, not a measured time.
+The test for "nobody there" asks at a port that is bound and not listened on; on Linux a test goes through the
+whole range of client ports to see that no connection to such a port reaches itself, as one to a port that only a
+client holds can (#442). A test server that serves more than one request says `Connection: close`: WinHTTP keeps a
+connection for the next request, also one of another session, which is lost when the server closes just then.
 
 - **Rule 140, a request goes out as it is.** Method, address, headers and body arrive unchanged (all byte
   values, up to 256 KB and once 1.2 MB). Only `Host`, `Content-Length` and WinHTTP's `Connection` are added. The

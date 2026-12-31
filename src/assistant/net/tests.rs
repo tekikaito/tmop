@@ -125,8 +125,10 @@ fn serve(mut stream: TcpStream, tell: &Sender<Seen>, tell_raw: &Sender<Vec<u8>>,
     while matches!(stream.read(&mut part), Ok(1..)) {}
 }
 
+/// Says that the server closes, as [`serve`] does: WinHTTP keeps a connection for the next request, also for one
+/// of another session, and that one would be lost if the close comes just then (#442).
 fn ok(body: &[u8]) -> Vec<u8> {
-    let mut all = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+    let mut all = format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
     all.extend_from_slice(body);
     all
 }
@@ -252,6 +254,20 @@ fn the_preview_and_the_network_have_the_same_headers() {
             assert_eq!(seen.headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name)).count(), 1, "{name} twice");
         }
         assert_eq!(seen.body, shown.body);
+    }
+}
+
+/// The server closes a moment after its answer, so the next request is there before the close.
+#[test]
+fn a_second_request_does_not_meet_the_close_after_the_first() {
+    let Some(net) = net(WAIT) else { return };
+    let server = Server::new(|s| {
+        let _ = s.write_all(&ok(b"{}"));
+        thread::sleep(Duration::from_millis(300));
+    });
+    for _ in 0..2 {
+        net.send(&post(server.url("/v1"), b"{}").done(), &Cancel::new()).expect("an answer");
+        server.one_request();
     }
 }
 
@@ -753,13 +769,35 @@ fn a_length_that_is_no_number_is_no_answer() {
     }
 }
 
+/// An address of this PC at which nobody listens, and the socket that keeps its port taken. The socket is bound
+/// and no more. The client's end of a connection would not do: Linux gives the port of such a socket out again
+/// for a connection to another address, so one to that very port can get it for its own end and then talks to
+/// itself (#442). It does not do so with a port that was bound.
+fn nobody() -> (SocketAddr, tokio::net::TcpSocket) {
+    let taken = tokio::net::TcpSocket::new_v4().unwrap();
+    taken.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    (taken.local_addr().unwrap(), taken)
+}
+
 #[test]
 fn nobody_there_is_no_connection() {
     let Some(net) = net(WAIT) else { return };
-    // The client's end of a connection: its port is taken for as long as it is open, by nobody who listens.
+    let (addr, _taken) = nobody();
+    assert_eq!(net.send(&get(format!("http://{addr}/")).done(), &Cancel::new()), Err(NetError::NoConnection));
+}
+
+/// Linux tries the ports for the client's end one after the other, so this many connections to one address go
+/// through its whole range (28,232 ports by default) more than once.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_connection_to_nobody_never_reaches_itself() {
+    let reached = |addr: SocketAddr| (0..200_000).any(|_| TcpStream::connect(addr).is_ok());
+    let (addr, _taken) = nobody();
+    assert!(!reached(addr), "connected to itself");
+    // One to the client's end of a connection does, so the range was gone through.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let taken = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    assert_eq!(net.send(&get(format!("http://{}/", taken.local_addr().unwrap())).done(), &Cancel::new()), Err(NetError::NoConnection));
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    assert!(reached(client.local_addr().unwrap()), "no connection reached itself, so this test shows nothing");
 }
 
 // --- rule 149: curl -----------------------------------------------------------------------------
