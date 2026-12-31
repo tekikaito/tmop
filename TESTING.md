@@ -357,10 +357,15 @@ display scales of 100, 125, 150 and 200 %.
   is gone.
 - 238. In a graph that glides, the upright grid lines stand at whole updates of the sample clock, so
   they keep their distance and speed when a sample comes late.
+- 245. Over the empty edge of rule 237 the hover readout of a *Performance* graph is a dash with the time
+  under the pointer, and the cursor line stands at the pointer. While the edge is empty, all times of
+  the readout count from now. The big numbers, the header and the popout still show the last sample
+  without its age (#426), and so does the readout of a graph that does not glide.
 
 ```sh
 cargo test --locked --lib -- ui::widgets::pixels frames_come a_slow_frame the_app_rests   # rules 232-235
 cargo test --locked --lib -- ui::graph_map::glide a_gliding   # rules 236-238
+cargo test --locked --lib -- over_the_empty_edge   # rule 245
 cargo test --locked --test frame_rate_frame
 ```
 
