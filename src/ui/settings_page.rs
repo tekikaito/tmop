@@ -239,6 +239,22 @@ fn small_button(ui: &mut egui::Ui, pal: &Palette, label: &str) -> egui::Response
     Button::new(label).size(ButtonSize::Small).show(ui, pal)
 }
 
+/// One palette in the picker: its name, and its background with its accent and card colours. Returns whether it was picked.
+fn palette_choice(ui: &mut egui::Ui, p: &PaletteFile, theme_id: &mut String) -> bool {
+    ui.spacing_mut().interact_size.y = 28.0;
+    let r = ui.add_sized([ui.available_width(), 28.0], egui::Button::selectable(*theme_id == p.id, theme::button_text(&p.name)).right_text(" "));
+    let at = Rect::from_center_size(pos2(r.rect.right() - 24.0, r.rect.center().y), vec2(32.0, 16.0));
+    let c = &p.palette;
+    ui.painter().rect(at, 4.0, c.body, Stroke::new(1.0, c.control_stroke), egui::StrokeKind::Inside);
+    ui.painter().circle_filled(at.center() - vec2(6.0, 0.0), 4.0, c.accent);
+    ui.painter().circle(at.center() + vec2(6.0, 0.0), 4.0, c.card, Stroke::new(1.0, c.text_faint));
+    let changed = r.clicked() && *theme_id != p.id;
+    if changed {
+        *theme_id = p.id.clone();
+    }
+    changed
+}
+
 /// Theme, palette and the buttons next to it, and the palette editor. `current` is the id of
 /// the palette in use. Returns whether settings changed.
 fn palette_controls(ui: &mut egui::Ui, pal: &Palette, s: &mut Settings, pals: &mut PaletteCatalog, pui: &mut PaletteUi, current: &str) -> bool {
@@ -305,17 +321,23 @@ fn palette_controls(ui: &mut egui::Ui, pal: &Palette, s: &mut Settings, pals: &m
             }
         };
         egui::ComboBox::from_id_salt("theme").width(200.0).selected_text(theme::button_text(selected)).height(520.0).show_ui(ui, |ui| {
-            let mut last = 0;
-            for p in &pals.palettes {
-                // The groups follow each other in the list: plain, decorated, the user's own.
-                let group = if !p.is_built_in() { 2 } else { usize::from(p.palette.decor.is_some()) };
-                if group != last {
-                    ui.separator();
-                    ui.label(RichText::new(["", "With drawings", "Your palettes"][group]).font(theme::ui(11.0)).color(pal.text_faint));
-                    last = group;
+            // Side by side, so that the list stays short: the plain ones and the user's own, and those with drawings.
+            let plain: Vec<&PaletteFile> = pals.palettes.iter().filter(|p| p.is_built_in() && p.palette.decor.is_none()).collect();
+            let drawings: Vec<&PaletteFile> = pals.palettes.iter().filter(|p| p.palette.decor.is_some()).collect();
+            let own: Vec<&PaletteFile> = pals.palettes.iter().filter(|p| !p.is_built_in()).collect();
+            ui.horizontal_top(|ui| {
+                for groups in [&[("Plain", plain), ("Your palettes", own)][..], &[("With drawings", drawings)]] {
+                    ui.vertical(|ui| {
+                        ui.set_width(196.0);
+                        for (title, list) in groups.iter().filter(|g| !g.1.is_empty()) {
+                            ui.label(RichText::new(*title).font(theme::ui(11.0)).color(pal.text_dim));
+                            for p in list {
+                                picked |= palette_choice(ui, p, &mut s.appearance.theme);
+                            }
+                        }
+                    });
                 }
-                picked |= ui.selectable_value(&mut s.appearance.theme, p.id.clone(), theme::button_text(&p.name)).changed();
-            }
+            });
         });
     });
     if picked {

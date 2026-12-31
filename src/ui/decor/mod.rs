@@ -299,7 +299,7 @@ fn scale(size: Vec2, free: Rect) -> Option<f32> {
 pub(super) fn draw(p: &egui::Painter, decor: Decor, spot: Spot, free: Rect) {
     let Some((_, _, scenes)) = SCENES.iter().find(|(d, s, _)| (*d, *s) == (decor, spot)) else { return };
     // Every scene of the spot, or none: with their widths added up they do not meet.
-    let wide = scenes.iter().filter(|s| s.side != Side::Tiled).map(|s| s.size.x).sum::<f32>().max(1.0);
+    let wide = scenes.iter().filter(|s| s.side != Side::Tiled).map(|s| s.size.x).sum::<f32>().max(200.0);
     let high = scenes.iter().map(|s| s.size.y).fold(0.0, f32::max);
     if !p.is_visible() || !free.is_finite() {
         return;
@@ -337,4 +337,58 @@ pub(super) fn draw(p: &egui::Painter, decor: Decor, spot: Spot, free: Rect) {
         }
     }
     p.add(mesh);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOM: Rect = Rect { min: pos2(40.0, 30.0), max: pos2(1240.0, 260.0) };
+
+    fn drawn(decor: Decor, spot: Spot, free: Rect) -> Vec<egui::epaint::ClippedShape> {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 860.0))), ..Default::default() }, |ui| draw(ui.painter(), decor, spot, free));
+        out.textures_delta.clear();
+        out.shapes
+    }
+
+    /// Every theme with drawings has its own, and something for every place.
+    #[test]
+    fn every_theme_draws_in_every_place() {
+        let themes = crate::palette::built_in();
+        for decor in DECORS {
+            assert_eq!(themes.iter().filter(|p| p.palette.decor == Some(decor)).count(), 1, "{decor:?}");
+            for spot in SPOTS {
+                assert!(!build(decor, spot).is_empty(), "{decor:?} {spot:?}");
+                assert!(!drawn(decor, spot, ROOM).is_empty(), "{decor:?} {spot:?}");
+            }
+        }
+    }
+
+    /// Drawings stay in the free rectangle, and keep away where they would have to be too small.
+    #[test]
+    fn drawings_stay_in_their_place_or_away() {
+        for (decor, spot) in DECORS.into_iter().flat_map(|d| SPOTS.map(|s| (d, s))) {
+            for (w, h) in [(1200.0, 230.0), (300.0, 120.0), (240.0, 60.0), (160.0, 180.0), (90.0, 90.0), (1200.0, 20.0), (30.0, 230.0), (0.0, 0.0), (-50.0, -8.0)] {
+                let free = Rect::from_min_size(ROOM.min, vec2(w, h));
+                let shapes = drawn(decor, spot, free);
+                assert!(shapes.iter().all(|s| free.contains_rect(s.clip_rect)), "{decor:?} {spot:?} {free:?}");
+                if w.min(h) < 40.0 {
+                    assert!(shapes.is_empty(), "{decor:?} {spot:?} {free:?}");
+                }
+            }
+        }
+    }
+
+    /// A colour from the settings goes before the theme's.
+    #[test]
+    fn chosen_metric_colors_win() {
+        for theme in crate::palette::built_in() {
+            let Some(decor) = theme.palette.decor else { continue };
+            let chosen = MetricColors::default().or(&[("gpu", rgb(0x123456))]);
+            let both = decor.metric_colors(&theme.palette, chosen);
+            assert_eq!(both.get("gpu"), rgb(0x123456), "{}", theme.id);
+            assert_eq!(both.get("cpu"), theme.palette.accent, "{}", theme.id);
+        }
+    }
 }

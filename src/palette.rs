@@ -420,6 +420,23 @@ mod tests {
         assert!(cat.delete("dark").is_err());
     }
 
+    /// The drawings belong to the built-in theme (#460): a copy and a file hold its colours only.
+    #[test]
+    fn a_copy_of_a_theme_has_no_drawings() {
+        let (home, dir) = temp_dir("no-drawings");
+        for theme in built_in().iter().filter(|p| p.palette.decor.is_some()) {
+            let mut cat = scan(&dir);
+            let plain = Palette { decor: None, backdrop: None, ..theme.palette };
+            let copy = cat.duplicate(&theme.id).unwrap();
+            assert_eq!(cat.get(&copy).unwrap().palette, plain, "{}", theme.id);
+            let file = home.join("one.tmoptheme");
+            export(theme, &file).unwrap();
+            let read = cat.import(&file).unwrap();
+            assert_eq!(cat.get(&read).unwrap().palette, plain, "{}", theme.id);
+            std::fs::remove_file(&file).unwrap();
+        }
+    }
+
     #[test]
     fn import_never_overwrites() {
         let (_tmp, dir) = temp_dir("import");
@@ -440,6 +457,6 @@ mod tests {
         assert_eq!(cat.import(&src.join("odd.tmoptheme")).unwrap(), "my-theme-..-x");
         std::fs::write(src.join("bad.tmoptheme"), "{\"format\":1}").unwrap();
         assert!(matches!(cat.import(&src.join("bad.tmoptheme")), Err(PaletteError::Parse(_))));
-        assert_eq!(scan(&dir).palettes.len(), 10);
+        assert_eq!(scan(&dir).palettes.len(), built_in().len() + 3);
     }
 }

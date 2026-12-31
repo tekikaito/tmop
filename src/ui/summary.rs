@@ -2545,7 +2545,7 @@ mod tests {
     /// the chevron like any symbol. The quiet ones never take the fill of the one to press under pressure.
     #[test]
     fn page_buttons_read_in_every_theme() {
-        for (name, pal) in [("dark", theme::DARK), ("light", theme::LIGHT), ("classic dark", theme::CLASSIC_DARK), ("classic light", theme::CLASSIC_LIGHT), ("high contrast", theme::HIGH_CONTRAST), ("nord", theme::NORD), ("solarized light", theme::SOLARIZED_LIGHT)] {
+        for (name, pal) in crate::palette::built_in().into_iter().map(|p| (p.name, p.palette)) {
             for strength in 0..3 {
                 for primary in [false, true] {
                     let c = page_button_colors(&pal, primary, strength);

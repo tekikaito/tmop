@@ -1156,12 +1156,12 @@ mod tests {
         s.assistant = Assistant::from_value(&serde_json::json!({"mode": "remote", "baseUrl": "https://api.example.com/v1", "model": "m"}));
         let Value::Object(new) = serde_json::from_str::<Value>(&s.to_json()).unwrap() else { panic!() };
         assert_eq!(new["version"], 1, "no version bump: an older build would open the file read-only");
-        const NEW: [&str; 3] = ["backgroundOpacity", "backgroundTransparency", "backgroundTransparencyFailed"];
+        const NEW: [&str; 4] = ["backgroundOpacity", "backgroundTransparency", "backgroundTransparencyFailed", "decorations"];
         let mut old_view = new.clone();
         assert!(old_view.remove("assistant").is_some(), "a section of its own, which an older build drops as a whole");
         let appearance = old_view.get_mut("appearance").and_then(Value::as_object_mut).unwrap();
         for k in NEW {
-            assert!(appearance.remove(k).is_some(), "{k}");
+            assert!(appearance.shift_remove(k).is_some(), "{k}");
         }
         // The appearance keys of 0.25.x (settings.rs is unchanged since v0.25.2 but for #291).
         let keys: Vec<&str> = appearance.keys().map(String::as_str).collect();

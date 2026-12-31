@@ -207,6 +207,11 @@ and disks, and clicks on it.
      name in the header stands in line with it. The scroll bar of a page lies in that space (same test).
 261. Below, a page ends at that distance from the status bar. A page that scrolls runs on to the bar
      and has the space at the end of its content, so that nothing is cut off above the bar (same test).
+262. A theme's drawings (#460) lie only where the page leaves room: never under a text at any of seven
+     window sizes, not at all where they would be too small, while the health card reports pressure,
+     with "Decorations" off, or (outside the card) with a see-through background. A theme without
+     drawings, a copy and an exported file have none (`tests/decor_frame.rs`, `ui::decor` and
+     `palette` tests).
 
 ## No wall-clock timing, no shared state
 

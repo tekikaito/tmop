@@ -369,7 +369,7 @@ pub const UNICORN: Palette = Palette {
     led_bg: rgb(0x3A1B45),
     led_dim: rgb(0x5A2C60),
     led_lit: rgb(0xFF8CC4),
-    ok: rgb(0x1B7350),
+    ok: rgb(0x1A704E),
     warn: rgb(0x93520F),
     control: rgb(0xFFFFFF),
     control_stroke: rgb(0xEBC4DC),
@@ -1634,7 +1634,7 @@ mod tests {
     fn heat_caps_of_the_built_in_palettes() {
         let caps: Vec<(String, u8)> = crate::palette::built_in().into_iter().map(|p| (p.id, p.palette.heat_cap())).collect();
         let caps: Vec<(&str, u8)> = caps.iter().map(|(id, c)| (id.as_str(), *c)).collect();
-        assert_eq!(caps, [("dark", 10), ("light", 46), ("high-contrast", 15), ("nord", 1), ("solarized-light", 46), ("classic-dark", 19), ("classic-light", 46)]);
+        assert_eq!(caps, [("dark", 10), ("light", 46), ("high-contrast", 15), ("nord", 1), ("solarized-light", 46), ("classic-dark", 19), ("classic-light", 46), ("unicorn", 46), ("starry-night", 19), ("cherry-blossom", 46), ("dragon", 19), ("deep-space", 12), ("neon-city", 9), ("mountains", 46), ("forest", 10), ("ocean", 46)]);
     }
 
     /// An extreme accent of a palette file, and a heat that is no share at all, stay in range.
