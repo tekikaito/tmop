@@ -30,7 +30,7 @@ pub fn builder_position(saved: &WindowPos, zoom: f32) -> Pos2 {
 
 /// The monitor's own pixels per point, without egui's zoom (Ctrl+Plus/Minus), which is not
 /// remembered: a saved position and size must not depend on it.
-fn native_scale(info: &ViewportInfo, pixels_per_point: f32) -> f32 {
+pub(super) fn native_scale(info: &ViewportInfo, pixels_per_point: f32) -> f32 {
     info.native_pixels_per_point.filter(|s| *s > 0.0).unwrap_or(pixels_per_point)
 }
 

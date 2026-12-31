@@ -46,6 +46,7 @@ pub mod titlebar;
 pub mod tray;
 pub mod updates;
 pub mod widgets;
+pub mod window_mode;
 
 use crate::docker::model::EngineStatus;
 use crate::metrics::reading::Reading;
