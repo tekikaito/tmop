@@ -7,8 +7,8 @@
 //! nobody listens on and a pipe name of its own, before the app reads any of them.
 
 use eframe::egui::{self, pos2, vec2, Event, Key, Pos2, Rect, Shape, ViewportCommand, ViewportId};
-use std::sync::Arc;
-use tmop::metrics::{GpuAdapter, GpuRead, Snapshot};
+use std::sync::{Arc, Mutex};
+use tmop::metrics::{GpuAdapter, GpuRead, History, Shared, Snapshot};
 use tmop::process::ProcessRow;
 use tmop::settings::Settings;
 use tmop::testenv::TempDir;
@@ -136,7 +136,11 @@ impl Run {
         // A screenshot run (none is taken this early) has no tray icon and no shortcut.
         let shot = tmop::shot::Plan::parse(&["--screenshot=unused.png".to_string(), "--wait=3600".to_string()]).unwrap();
         let launch = Launch { shot, start_page: Some(Page::Processes), compact, ..Default::default() };
-        let app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), s, String::new(), launch);
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), s, String::new(), launch);
+        // The sampler thread keeps its own store: its first sample, or one after "End task", would
+        // otherwise replace the made-up readings between two frames.
+        let empty = Shared { latest: Default::default(), history: Arc::new(History::new(600)), processes: Default::default() };
+        app.sampler.shared = Arc::new(Mutex::new(empty));
         Self { ctx, app, size: USUAL, scale: 1.0, what: "all", rows: None, seq: 1000, commands: Vec::new() }
     }
 
@@ -150,7 +154,7 @@ impl Run {
                 None if self.what == "nothing" => Vec::new(),
                 None => processes(self.what == "long"),
             });
-            let mut history = tmop::metrics::History::new(shared.history.capacity());
+            let mut history = History::new(shared.history.capacity());
             history.push(&shared.latest);
             shared.history = Arc::new(history);
         }
