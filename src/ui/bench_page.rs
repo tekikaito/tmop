@@ -236,10 +236,11 @@ impl App {
             let elapsed = self.bench_ui.run_start.map(|s| s.elapsed()).unwrap_or_default();
             let current_left = t.budget().mul_f32((1.0 - prog.fraction).clamp(0.0, 1.0));
             let remaining = prog.queue.iter().fold(current_left, |acc, q| acc + q.budget());
+            let label = fd.age.mark().map_or_else(|| "CPU temp".to_string(), |m| format!("CPU temp \u{b7} {m}"));
             let mut items = vec![("Elapsed", clock(elapsed)), ("Remaining", format!("~{}", clock(remaining)))];
             // The board's readings only: a GPU's would not be the CPU's.
-            if let Some(c) = fd.snap.thermal.board_max_c() {
-                items.push(("CPU temp", self.temp(c)));
+            if fd.taken.thermal.board_max_c().is_some() {
+                items.push((&label, fd.snap.thermal.board_max_c().map_or_else(|| crate::metrics::reading::NONE_TEXT.to_string(), |c| self.temp(c))));
             }
             let mut y = inner.top() + 6.0;
             for (k, v) in items {

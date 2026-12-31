@@ -3,6 +3,7 @@
 use super::theme::{self, Palette};
 use super::widgets::{self, draw_icon, Icon};
 use super::{fmt_clock, fmt_hms, kit, App, Page, HEADER_H, RAIL_W, STATUS_H, TOP_BAR_H};
+use crate::metrics::age::Age;
 use crate::metrics::reading::{pct0, NONE_TEXT};
 use crate::metrics::Snapshot;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Key, Rect, Response, Sense, Stroke};
@@ -10,6 +11,16 @@ use std::time::{Duration, Instant};
 
 /// The hover of a header readout that is a GPU's last reading (#243, rule 44).
 const HELD_READOUT: &str = "The GPU is idle and read only now and then: this is its last reading.";
+
+/// The status bar's first words while nothing is wrong.
+const HEALTHY: &str = "Native providers healthy";
+
+/// The hover text of a readout that is not of now, which is drawn faint: a GPU's held reading
+/// (rule 44) or a value that is old (rule 258).
+fn readout_hint(held: bool, age: Age) -> Option<String> {
+    let old = age.mark().map(|m| format!("Last reading, {m}."));
+    old.or_else(|| held.then(|| HELD_READOUT.to_string()))
+}
 
 /// Window width below which the header drops the live readouts.
 const READOUTS_MIN_W: f32 = 1100.0;
@@ -101,7 +112,7 @@ fn rail_art(flat: bool, p: &egui::Painter, rect: Rect, icon: Icon, label: &str, 
 impl App {
     /// The 64 px header bar: logo and machine name, global search, live readouts, and the pin,
     /// theme and overflow buttons. `gpu_shown`: [`super::FrameData::gpu_shown`].
-    pub(super) fn header_bar(&mut self, root: &mut egui::Ui, pal: &Palette, snap: &Snapshot, gpu_shown: bool) {
+    pub(super) fn header_bar(&mut self, root: &mut egui::Ui, pal: &Palette, snap: &Snapshot, gpu_shown: bool, age: Age) {
         let ctx = root.ctx().clone();
         let focus = std::mem::take(&mut self.focus_search);
         let frame = egui::Frame::new();
@@ -149,13 +160,14 @@ impl App {
             if show_readouts {
                 let (mut x, slot) = (right, readout_slot(&p));
                 for (label, value, held) in readouts.iter().rev() {
+                    let hint = readout_hint(*held, age);
                     x -= slot;
-                    let color = if *held { pal.text_faint } else { pal.text };
+                    let color = if hint.is_some() { pal.text_faint } else { pal.text };
                     let text = readout_value(&p, value, slot, color);
                     let r = Align2::LEFT_CENTER.anchor_size(pos2(x, cy), text.size());
                     p.galley(r.min, text, color);
-                    if *held {
-                        ui.interact(r, ui.scope_id().with(("readout-held", *label)), Sense::hover()).on_hover_text(HELD_READOUT);
+                    if let Some(hint) = hint {
+                        ui.interact(r, ui.scope_id().with(("readout-held", *label)), Sense::hover()).on_hover_text(hint);
                     }
                     let lw = widgets::text_width(&p, label, theme::mono(12.0)) + 6.0;
                     x -= lw;
@@ -384,7 +396,7 @@ impl App {
         });
     }
 
-    pub(super) fn status_bar(&mut self, root: &mut egui::Ui, pal: &Palette, snap: &Snapshot) {
+    pub(super) fn status_bar(&mut self, root: &mut egui::Ui, pal: &Palette, snap: &Snapshot, age: Age) {
         // Transient messages fade out after a while; the provider line stays.
         if self.status != self.status_seen.0 {
             self.status_seen = (self.status.clone(), Instant::now());
@@ -398,7 +410,8 @@ impl App {
             let r = ui.max_rect();
             let p = ui.painter();
             p.line_segment([pos2(r.left(), r.top() + 0.5), pos2(r.right(), r.top() + 0.5)], Stroke::new(1.0_f32, pal.sidebar_rule));
-            let healthy = snap.errors.is_empty();
+            // Without a sample for a while nothing says that all is well (rule 258).
+            let (healthy, gone) = (snap.errors.is_empty() && !age.is_gone(), age.is_gone());
             let dot = if healthy { st.ok } else { st.warn };
             let mut x = r.left() + 16.0;
             p.circle_filled(pos2(x, r.center().y), 3.0, dot);
@@ -416,7 +429,7 @@ impl App {
             }
             let p = ui.painter();
             let mut parts: Vec<(String, Color32)> = vec![
-                (if healthy { "Native providers healthy".to_string() } else { snap.errors[0].clone() }, pal.text_faint),
+                (if gone { "No new readings".to_string() } else if healthy { HEALTHY.to_string() } else { snap.errors[0].clone() }, pal.text_faint),
                 (process_count_text(snap.process_count), pal.text_faint),
             ];
             if let Some(ip) = &self.ip.0 {
@@ -426,6 +439,8 @@ impl App {
             if self.settings.window.uptime_visible {
                 parts.push((format!("Up {}", snap.uptime.map_or_else(|| NONE_TEXT.to_string(), fmt_hms)), pal.text_faint));
             }
+            // After the figures of the sample, so none of them moves (rule 258).
+            parts.extend(age.ago().map(|m| (m, pal.text_faint)));
             if !self.status_seen.0.is_empty() && self.status_seen.1.elapsed() < Duration::from_secs(10) {
                 parts.push((self.status_seen.0.clone(), pal.text));
             }
@@ -437,7 +452,9 @@ impl App {
                     x += 12.0;
                 }
                 let rr = clip.text(pos2(x, r.center().y), Align2::LEFT_CENTER, s, theme::mono(11.0), *c);
-                x += rr.width() + 10.0;
+                // What follows stays where it was.
+                let room = if gone && i == 0 { widgets::text_width(p, HEALTHY, theme::mono(11.0)) } else { 0.0 };
+                x += rr.width().max(room) + 10.0;
             }
             // Recorder transport and clock.
             let rec = self.recorder.is_recording();
@@ -539,6 +556,17 @@ const ABOUT_PRIVACY_WIDTH: f32 = 260.0;
 mod tests {
     use super::*;
     use crate::ui::flat_icons::painted_bounds;
+
+    /// Rules 44 and 258: a faint readout says why on hover, a current one has nothing to say.
+    #[test]
+    fn a_readout_that_is_not_of_now_says_so() {
+        assert_eq!(readout_hint(false, Age::Now), None);
+        assert_eq!(readout_hint(true, Age::Now).as_deref(), Some(HELD_READOUT));
+        for held in [false, true] {
+            assert_eq!(readout_hint(held, Age::Old(12)).as_deref(), Some("Last reading, 12 s ago."));
+        }
+        assert_eq!(readout_hint(false, Age::Gone(30)), None, "a dash needs no age");
+    }
 
     /// The More menu's last line (#334) does not claim "no network access": TMOP does make some requests.
     #[test]
