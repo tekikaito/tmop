@@ -624,6 +624,8 @@ pub struct App {
     pub font_list: settings_page::FontList,
     last_seq: u64,
     last_sample_at: Instant,
+    /// When the next frame is asked for.
+    pacer: Pacer,
     /// When the sample last taken was taken, on the rates' clock (`Snapshot::rate_secs`): App
     /// history counts a sample over the time since the last one this window saw ([`app_span`]).
     last_sample_t: Option<f64>,
@@ -849,6 +851,7 @@ impl App {
             font_list: settings_page::FontList::default(),
             last_seq: 0,
             last_sample_at: Instant::now(),
+            pacer: Pacer::new(),
             sample_interval: None,
             last_sample_t: None,
             battery,
@@ -1372,38 +1375,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        // Hidden in the notification area: eframe 0.38 runs no `ui` (and paints nothing) for a
-        // hidden window unless a viewport of it (the popout) is shown; then draw only that and
-        // ask for no repaint (see `ui::tray`).
-        if self.tray_ui.vis.hidden && !self.popout_open {
-            return;
-        }
-        // The shown window is painted after this pass (#291).
-        self.background_pass(crate::platform::transparency::pass_kind(self.tray_ui.vis.hidden, false, true));
-        let t_update = Instant::now();
-        self.update_inner(ui);
-        if let Some(run) = &mut self.shot {
-            run.step(ui.ctx());
-        }
-        if let Some(p) = &mut self.profile {
-            p.frames += 1;
-            p.busy += t_update.elapsed();
-            p.frame_cpu += frame.info().cpu_usage.unwrap_or(0.0) as f64;
-            p.paced += u64::from(self.paced);
-            for c in ui.ctx().repaint_causes() {
-                *p.causes.entry(format!("{c:?}")).or_default() += 1;
-            }
-            // A measurement-only window state (TMOP_PROFILE_WINDOW), once, after the first seconds.
-            if let Some(cmd) = p.window.take_due(p.started.elapsed()) {
-                ui.ctx().send_viewport_cmd(cmd);
-            }
-            if p.since.elapsed() >= Duration::from_secs(2) {
-                let page = if self.popout_only { "popout" } else { self.page.id() };
-                let line = p.line(page);
-                let _ = std::fs::OpenOptions::new().create(true).append(true).open(&p.path).and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
-                p.reset();
-            }
-        }
+        self.draw_frame(ui, frame.info().cpu_usage);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1425,6 +1397,46 @@ impl eframe::App for App {
         }
         if self.settings_dirty {
             self.save_settings();
+        }
+    }
+}
+
+impl App {
+    /// One frame of the window. `last_cost`: what the frame before cost, in seconds
+    /// (`eframe::IntegrationInfo::cpu_usage`, which a test cannot set).
+    fn draw_frame(&mut self, ui: &mut egui::Ui, last_cost: Option<f32>) {
+        // Hidden in the notification area: eframe 0.38 runs no `ui` (and paints nothing) for a
+        // hidden window unless a viewport of it (the popout) is shown; then draw only that and
+        // ask for no repaint (see `ui::tray`).
+        if self.tray_ui.vis.hidden && !self.popout_open {
+            return;
+        }
+        // The shown window is painted after this pass (#291).
+        self.background_pass(crate::platform::transparency::pass_kind(self.tray_ui.vis.hidden, false, true));
+        let t_update = Instant::now();
+        self.pacer.start(last_cost);
+        self.update_inner(ui);
+        if let Some(run) = &mut self.shot {
+            run.step(ui.ctx());
+        }
+        if let Some(p) = &mut self.profile {
+            p.frames += 1;
+            p.busy += t_update.elapsed();
+            p.frame_cpu += last_cost.unwrap_or(0.0) as f64;
+            p.paced += u64::from(self.paced);
+            for c in ui.ctx().repaint_causes() {
+                *p.causes.entry(format!("{c:?}")).or_default() += 1;
+            }
+            // A measurement-only window state (TMOP_PROFILE_WINDOW), once, after the first seconds.
+            if let Some(cmd) = p.window.take_due(p.started.elapsed()) {
+                ui.ctx().send_viewport_cmd(cmd);
+            }
+            if p.since.elapsed() >= Duration::from_secs(2) {
+                let page = if self.popout_only { "popout" } else { self.page.id() };
+                let line = p.line(page);
+                let _ = std::fs::OpenOptions::new().create(true).append(true).open(&p.path).and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+                p.reset();
+            }
         }
     }
 }
@@ -1700,7 +1712,7 @@ impl App {
         widgets::set_plain(!crate::lowpower::fills(low));
         let hf = crate::lowpower::glide(high_frequency(self.settings.appearance.high_frequency_visuals, self.software_gl), low);
         let phase = match interval {
-            Some(iv) if hf => (now.duration_since(self.last_sample_at).as_secs_f32() / iv.as_secs_f32()).clamp(0.0, 1.0),
+            Some(iv) if hf => graph_map::phase_at(&hist, iv, self.last_sample_at, now),
             _ => 0.0,
         };
         let smooth_moving = self.smooth.step(&snap, dt, hf);
@@ -1839,11 +1851,8 @@ impl App {
         if self.settings_dirty {
             self.save_settings();
         }
-        // Frame pacing. egui shortens every delay by its predicted frame time, which would
-        // double the rate (or pin it to the monitor's refresh), so add that back to get the
-        // configured appearance.frameRate.
-        // At that rate only while something moves on its own (#194): a gliding graph, an eased
-        // readout still on its way, a pulse or a running clock (`widgets::note_motion`). Else the
+        // Frame pacing ([`Pacer`]): at the configured appearance.frameRate only while something
+        // moves on its own (#194): a gliding graph, an eased readout still on its way, a pulse or a running clock (`widgets::note_motion`). Else the
         // next frame comes with the next sample (the sampler asks for it), with input, with an
         // animation of egui's own, or with this heartbeat at the latest (status messages that
         // time out, clocks while sampling is paused).
@@ -1855,9 +1864,46 @@ impl App {
         self.paced = hf && (drawn_motion || smooth_moving);
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         let wait = if self.paced { Duration::from_secs_f32(1.0 / fps) } else { crate::lowpower::heartbeat(low, focused) };
-        let predicted = ctx.input(|i| i.predicted_dt).clamp(0.0, 0.1);
-        ctx.request_repaint_after(wait + Duration::from_secs_f32(predicted));
+        self.pacer.request(ctx, wait);
     }
+}
+
+/// Asks for frames at an even rate (rule 234). A frame is due one interval after the one before
+/// started, so its own work is part of the interval and not added to it. egui passes the delay on
+/// as it is: up to 0.29 it took its predicted frame time off, and adding that back made every wait
+/// 1/60 s too long afterwards, under 30 frames a second at a setting of 60 (#419).
+struct Pacer {
+    started: Instant,
+    /// What each of the last two frames cost, drawing included and without waiting for the
+    /// monitor (`eframe::IntegrationInfo::cpu_usage`), newest first.
+    cost: [Duration; 2],
+}
+
+impl Pacer {
+    fn new() -> Self {
+        Self { started: Instant::now(), cost: [Duration::ZERO; 2] }
+    }
+
+    /// A frame starts; `last_cost`: what the one before cost, in seconds.
+    fn start(&mut self, last_cost: Option<f32>) {
+        self.started = Instant::now();
+        self.cost = [Duration::try_from_secs_f32(last_cost.unwrap_or(0.0)).unwrap_or_default(), self.cost[0]];
+    }
+
+    /// Asks for the next frame, `every` after this one started.
+    fn request(&self, ctx: &egui::Context, every: Duration) {
+        // The smaller of two costs: one slow frame (a page opened) says nothing about the next.
+        ctx.request_repaint_after(frame_delay(every, self.started.elapsed(), self.cost[0].min(self.cost[1])));
+    }
+}
+
+/// How long after now the next frame is due: `every` after this one started, `spent` ago. `cost`:
+/// what a whole frame takes, the part still to come (drawing it) included. After the frame there is
+/// always a rest of a quarter of its cost, so a computer that cannot keep up draws fewer frames
+/// instead of running flat out.
+fn frame_delay(every: Duration, spent: Duration, cost: Duration) -> Duration {
+    let cost = cost.max(spent);
+    every.max(cost + cost / 4).saturating_sub(spent).max(Duration::from_millis(1))
 }
 
 /// °C as °F.
@@ -2161,6 +2207,182 @@ mod tests {
         assert_eq!(ProfileWindow::parse("hidden").take_due(Duration::from_secs(5)), Some(ViewportCommand::Visible(false)));
         let mut n = ProfileWindow::parse("");
         assert_eq!((n.take_due(Duration::from_secs(5)), n.state()), (None, "normal"));
+    }
+
+    /// The next frame is due one interval after this one started (#419, rule 234), with a rest of
+    /// a quarter of what a frame costs at the least.
+    #[test]
+    fn frames_come_at_the_configured_rate() {
+        let ms = Duration::from_millis;
+        assert_eq!(frame_delay(ms(20), ms(0), ms(0)), ms(20));
+        assert_eq!(frame_delay(ms(20), ms(6), ms(8)), ms(14), "the frame's own work is part of the interval");
+        assert_eq!(frame_delay(ms(1), ms(0), ms(0)), ms(1));
+        // 20 ms of work at 60 a second: drawing it takes 5 more, then 5 of rest; 40 a second.
+        assert_eq!(frame_delay(ms(16), ms(15), ms(20)), ms(10));
+        for spent in [1, 5, 16, 17, 40, 300] {
+            for cost in [0, 3, 16, 20, 80, 400] {
+                let (delay, whole) = (frame_delay(ms(16), ms(spent), ms(cost)), ms(spent.max(cost)));
+                assert!(ms(spent) + delay >= whole + whole / 4, "{spent} of {cost} ms spent: no rest in {delay:?}");
+            }
+        }
+    }
+
+    /// What egui is asked for: the delay as worked out, unchanged (0.29 took a predicted frame
+    /// time off; should a version do so again, this says it), and longer after slow frames only.
+    #[test]
+    fn a_slow_frame_is_followed_by_a_rest() {
+        let ctx = egui::Context::default();
+        let mut pacer = Pacer::new();
+        let mut frame = |cost: Option<f32>, work: Duration, every: Duration| {
+            let mut spent = Duration::ZERO;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                pacer.start(cost);
+                std::thread::sleep(work);
+                pacer.request(ui.ctx(), every);
+                spent = pacer.started.elapsed();
+            });
+            out.textures_delta.clear();
+            (out.viewport_output[&egui::ViewportId::ROOT].repaint_delay, spent)
+        };
+        let ms = Duration::from_millis;
+        // A new context asks for frames at once, on its own.
+        for _ in 0..3 {
+            frame(None, ms(0), ms(500));
+        }
+        let (delay, spent) = frame(None, ms(20), ms(200));
+        assert!(delay <= ms(180) && delay + spent >= ms(200), "{delay:?} after {spent:?}");
+        let (delay, spent) = frame(None, ms(20), ms(16));
+        assert!(delay >= ms(5) && delay <= spent / 4, "{delay:?} after {spent:?}");
+        // One frame that cost 400 ms does not hold up the next one, two do.
+        let (delay, _) = frame(Some(0.4), ms(0), ms(16));
+        assert!(delay <= ms(16), "{delay:?}");
+        let (delay, spent) = frame(Some(0.4), ms(0), ms(16));
+        assert!(delay + spent >= ms(499), "{delay:?}");
+    }
+
+    /// Set for the child process of the next test.
+    const FRAME_CHILD: &str = "TMOP_TEST_FRAME_CHILD";
+
+    /// The delays the whole app asks for (rule 234): after frames that cost much, a rest that
+    /// grows with the cost handed to [`App::draw_frame`]; while nothing moves, the heartbeat.
+    ///
+    /// Runs in a process of its own, with private folders, a Docker host nobody listens on and a
+    /// pipe name of its own, set before the app reads any of them.
+    #[test]
+    fn the_app_rests_after_slow_frames_and_waits_for_the_heartbeat() {
+        if std::env::var_os(FRAME_CHILD).is_none() {
+            let home = crate::testenv::TempDir::new("frame-rest");
+            let name = "ui::tests::the_app_rests_after_slow_frames_and_waits_for_the_heartbeat";
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args([name, "--exact", "--nocapture"]).env(FRAME_CHILD, "1");
+            for folder in ["LOCALAPPDATA", "APPDATA", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "DOCKER_CONFIG"] {
+                child.env(folder, home.path());
+            }
+            child.env("DOCKER_HOST", "tcp://127.0.0.1:1").env_remove("DOCKER_CONTEXT").env("TMOP_TASKMGR_PIPE", format!("tmop-frame-rest-{}", std::process::id()));
+            let out = child.output().unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        let ms = Duration::from_millis;
+        let mut s = Settings::default();
+        s.general.update_speed = "medium".into();
+        s.general.check_for_updates = false;
+        s.docker.hide_page = true;
+        s.docker.engine_update_check = false;
+        s.popout.mode = "off".into();
+        s.appearance.frame_rate = 60;
+        // Started as a screenshot run, which has no tray icon and no shortcut. Its look every
+        // 50 ms would hide the app's own wait, so it ends here.
+        let shot = crate::shot::Plan::parse(&["--screenshot=unused.png".to_string(), "--wait=3600".to_string()]).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), s, String::new(), Launch { shot, start_page: Some(Page::Performance), ..Default::default() });
+        app.shot = None;
+
+        // The next frame after which egui asks for none at once (a sample came, a first frame),
+        // when the frames before cost `cost`: its delay, and that with the app's own work.
+        let frame = |app: &mut App, cost: Option<f32>| {
+            let start = Instant::now();
+            loop {
+                assert!(start.elapsed() < Duration::from_secs(30), "no frame with a delay");
+                let time = Some(ctx.input(|i| i.time) + 0.1);
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), time, max_texture_side: Some(4096), ..Default::default() };
+                let mut worked = Duration::ZERO;
+                let mut out = ctx.run_ui(input, |ui| {
+                    let started = Instant::now();
+                    app.draw_frame(ui, cost);
+                    worked = started.elapsed();
+                });
+                out.textures_delta.clear();
+                let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                if !delay.is_zero() {
+                    return (delay, delay + worked);
+                }
+            }
+        };
+        // The first samples, and whatever fades in at the start.
+        let ready = Instant::now();
+        while ready.elapsed() < Duration::from_secs(2) {
+            frame(&mut app, None);
+        }
+
+        // A graph glides. Frames that cost 0.8 s: a quarter of that as a rest, a second in all.
+        frame(&mut app, Some(0.8));
+        let (_, whole) = frame(&mut app, Some(0.8));
+        assert!(whole >= ms(999), "after frames of 0.8 s the next one starts {whole:?} after this one");
+        // Quick frames again: the smaller of the last two costs counts, so at once.
+        let (delay, whole) = frame(&mut app, None);
+        assert!(delay <= ms(17).max(whole / 4), "after a quick frame: {delay:?}");
+
+        // The graphs are placed by when the newest sample was taken (rule 236): between the frame's
+        // start and its end, as the frame reads the clock itself. Checked where no sample came in.
+        let phase = |app: &App, hist: &History| graph_map::phase_at(hist, app.interval().unwrap(), app.last_sample_at, Instant::now());
+        for _ in 0..200 {
+            let hist = app.snapshot().1;
+            let from = phase(&app, &hist);
+            frame(&mut app, None);
+            let (to, drawn) = (phase(&app, &hist), widgets::spark_glide());
+            if app.snapshot().0.seq == app.last_seq && app.snapshot().1.taken == hist.taken {
+                assert!(hist.taken.is_some_and(|t| t <= app.last_sample_at), "the sampler says when");
+                assert!(drawn.1 && from <= drawn.0 && drawn.0 <= to, "{from} <= {drawn:?} <= {to}");
+            }
+        }
+
+        // Every graph of the pages moves by it as it is, also below 0 (a sample just taken) and
+        // beyond 1 (a late one).
+        let views = [(Page::Summary, Device::Cpu), (Page::PowerFreq, Device::Cpu)].into_iter().chain([Device::Cpu, Device::Memory, Device::Gpu, Device::Disk, Device::Network, Device::Thermal].map(|d| (Page::Performance, d)));
+        for (page, device) in views {
+            (app.page, app.device) = (page, device);
+            frame(&mut app, None);
+            for late in [false, true] {
+                // Again when a sample came in between.
+                let (phase, drawn) = (0..50).find_map(|_| {
+                    let taken = if late { Instant::now() - ms(1000) } else { Instant::now() + ms(1000) };
+                    std::sync::Arc::make_mut(&mut app.sampler.shared.lock().unwrap().history).taken = Some(taken);
+                    let _ = widgets::take_drawn();
+                    frame(&mut app, None);
+                    let (phase, drawn) = (widgets::spark_glide().0, widgets::take_drawn());
+                    (if late { phase > 1.5 } else { phase < -0.1 }).then_some((phase, drawn))
+                }).expect("a frame at this phase");
+                // `frame` may draw more than one; the last one counts.
+                let last = drawn.iter().rposition(|d| d.0 != phase).map_or(0, |i| i + 1);
+                // A computer without a GPU, a sensor or a clock reading has no graph of it.
+                assert!(last < drawn.len() || (page, device) != (Page::Summary, Device::Cpu) && (page, device) != (Page::Performance, Device::Cpu), "{page:?}: a graph");
+                assert!(drawn[last..].iter().all(|d| d.1), "{page:?} {device:?}: all glide");
+                assert!(drawn[..last].iter().all(|d| if late { d.0 > 1.0 } else { d.0 < 0.0 }), "{page:?} {device:?}, phase {phase}: {drawn:?}");
+            }
+        }
+        app.page = Page::Performance;
+
+        // Nothing moves on its own: the heartbeat, less the frame's own work.
+        app.settings.appearance.high_frequency_visuals = false;
+        for _ in 0..5 {
+            frame(&mut app, None);
+        }
+        let mut still: Vec<_> = (0..15).map(|_| frame(&mut app, None)).collect();
+        still.sort();
+        let (delay, whole) = still[7];
+        assert!(delay <= crate::lowpower::HEARTBEAT && whole >= crate::lowpower::HEARTBEAT, "{still:?}");
     }
 
     #[test]
