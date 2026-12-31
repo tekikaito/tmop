@@ -3,7 +3,7 @@
 
 use super::age_words::AgeWords as _;
 use crate::i18n::{label, Lang};
-use super::kit::{empty_state, hsplit};
+use super::kit::{self, empty_state, hsplit};
 use super::pro_pages::{mono_input, page_layout, toolbar};
 use super::table::{self, cmp_f, Cell, Col, TableState};
 use super::theme;
@@ -131,9 +131,9 @@ impl App {
         // and a few table rows, the page scrolls instead of pushing the table out of the window.
         let cols = (((area.width() + CARD_GAP) / (TEST_MIN_W + CARD_GAP)).floor() as usize).clamp(1, Test::ALL.len());
         let content_h = area.height().max(min_content_height(cols));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(area).id_salt("bench-scroll"), |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(kit::to_status_bar(area)).id_salt("bench-scroll"), |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
-                let (area, _) = ui.allocate_exact_size(vec2(area.width(), content_h), Sense::hover());
+                let area = kit::page_content(ui, ui.cursor().min, vec2(area.width(), content_h));
                 let p = ui.painter().clone();
 
                 // Run card.

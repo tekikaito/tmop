@@ -107,9 +107,9 @@ impl App {
         // below them (#427).
         let above = if banner { BANNER_H + 14.0 } else { 0.0 } + if rows > 0 { rows as f32 * VOLUME_H + (rows - 1) as f32 * 12.0 + 14.0 } else { 0.0 };
         let content_h = area.height().max(above + MAIN_MIN_H);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(area).id_salt("disk-scroll"), |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(kit::to_status_bar(area)).id_salt("disk-scroll"), |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
-                let (area, _) = ui.allocate_exact_size(vec2(area.width(), content_h), Sense::hover());
+                let area = kit::page_content(ui, ui.cursor().min, vec2(area.width(), content_h));
         let p = ui.painter().clone();
         let mut y = area.top();
         if banner {
@@ -367,8 +367,9 @@ impl App {
         };
         self.pro.del.sel.reset(view, self.pro.disk_cursor);
         let bar_h = if self.pro.disk_tab < 3 && !self.pro.del.sel.rows.is_empty() { super::disk_delete::BAR_H } else { 0.0 };
-        // Where the card reaches below the window, the selection bar stays in view.
-        let bar_bottom = inner.bottom().min(ui.clip_rect().bottom());
+        // Where the card reaches below the window, the selection bar stays in view, as far above the
+        // status bar as the page ends.
+        let bar_bottom = inner.bottom().min(ui.clip_rect().bottom() - super::PAGE_PAD);
         let bar = Rect::from_min_max(pos2(inner.left(), bar_bottom - super::disk_delete::BAR_H), pos2(inner.right(), bar_bottom));
         // The Largest files tab says how many files it lists; the line gives way to the selection bar.
         let foot_h = if self.pro.disk_tab == 2 && bar_h == 0.0 { 24.0 } else { 0.0 };

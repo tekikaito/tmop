@@ -3,7 +3,7 @@
 mod words;
 
 use super::hardware::Iso;
-use super::kit::{empty_state, hsplit, section_card, vsplit, StatTile};
+use super::kit::{self, empty_state, hsplit, section_card, vsplit, StatTile};
 use super::pro_pages::{fmt_span, list_row, page_layout, swatch_legend, tile_rects, toolbar, RowLook, Swatch};
 use super::theme::{self, with_alpha};
 use super::widgets::{self, draw_graph, tracked_text, Graph, GraphLine, Icon, ScrollArea029 as _};
@@ -67,9 +67,9 @@ impl App {
         let (_, tiles_h) = tile_rects(area, tiles.len(), TILE_W);
         // A window too low for the cards scrolls instead of squeezing them to nothing.
         let content_h = area.height().max(min_content_height(tiles_h, clocks, fd.hist.has_cpu_power()));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(area).id_salt("power-scroll"), |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(kit::to_status_bar(area)).id_salt("power-scroll"), |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
-                let (area, _) = ui.allocate_exact_size(vec2(area.width(), content_h), Sense::hover());
+                let area = kit::page_content(ui, ui.cursor().min, vec2(area.width(), content_h));
                 self.power_body(ui, fd, area, &tiles, battery.as_ref(), &info, base, max);
             });
         });

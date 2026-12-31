@@ -127,7 +127,7 @@ fn texts(shapes: &[ClippedShape]) -> Vec<Drawn> {
 /// The margin of a page.
 const PAD: i8 = tmop::ui::PAGE_PAD as i8;
 /// The sidebar, the header, the status bar and the margins of the window.
-const MARGIN: egui::Margin = egui::Margin { left: 84 + PAD, right: PAD, top: 64 + 12, bottom: 30 + 36 };
+const MARGIN: egui::Margin = egui::Margin { left: 84 + PAD, right: PAD, top: 64 + 12, bottom: 30 + PAD };
 
 struct Run {
     ctx: egui::Context,

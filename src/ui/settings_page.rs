@@ -632,6 +632,8 @@ pub(super) fn section_index(name: &str, caps: &Caps) -> Option<usize> {
 #[derive(Default)]
 struct Sections {
     tops: Vec<f32>,
+    /// Lower edge of the last card.
+    bottom: f32,
     /// Section to scroll to (set by a click in the list).
     target: Option<usize>,
 }
@@ -652,6 +654,7 @@ fn section(ui: &mut egui::Ui, pal: &Palette, sections: &mut Sections, title: &st
         add(ui);
     });
     sections.tops.push(out.response.rect.top());
+    sections.bottom = out.response.rect.bottom();
     if sections.target == Some(index) {
         sections.target = None;
         ui.scroll_to_rect(out.response.rect, Some(Align::TOP));
@@ -990,7 +993,7 @@ impl App {
         let body = self.page_title(ui, &pal, Page::Settings.title(lang), &subtitle);
         let area = Rect::from_min_max(pos2(body.left(), body.top() + 4.0), pos2(body.right(), body.bottom()));
         let nav = Rect::from_min_size(area.min, vec2(NAV_W, area.height()));
-        let column = Rect::from_min_max(pos2(nav.right() + 20.0, area.top()), pos2(area.right() + super::SCROLL_PAD, area.bottom()));
+        let column = super::kit::to_status_bar(Rect::from_min_max(pos2(nav.right() + 20.0, area.top()), pos2(area.right() + super::SCROLL_PAD, area.bottom())));
         let mut changed = false;
         let catalog_names: Vec<(String, String)> = self.catalog.skins.iter().map(|k| (k.id.clone(), k.name.clone())).collect();
         let mut reload_skins = false;
@@ -1254,6 +1257,7 @@ impl App {
                             ui.add_space(6.0);
                             about_links(ui, &pal, lang);
                         });
+                        ui.add_space(sections.bottom + super::PAGE_PAD - ui.cursor().top());
                     })
             })
             .inner;

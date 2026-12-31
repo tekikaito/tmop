@@ -440,9 +440,9 @@ impl App {
         let heights: Vec<f32> = sections.iter().map(|(title, items)| (40.0 + items.len() as f32 * 22.0 + 18.0).max(if *title == keys::DEVICE { 96.0 } else { 0.0 })).collect();
         let (at, cards_h) = masonry(&heights, cols);
         let total = tiles_height(w, tiles.len(), 190.0) + BLOCK_GAP + cards_h;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(area).id_salt("sysinfo-scroll"), |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(kit::to_status_bar(area)).id_salt("sysinfo-scroll"), |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
-                let (rect, _) = ui.allocate_exact_size(vec2(w, total), Sense::hover());
+                let rect = kit::page_content(ui, ui.cursor().min, vec2(w, total));
                 let p = ui.painter().clone();
                 let used = kit::stat_grid(&p, rect, &pal, &tiles, 190.0);
                 if !os_full.is_empty() {

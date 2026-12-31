@@ -46,6 +46,25 @@ fn put<T: Send + 'static>(loader: &mut Loader<T>, what: T) {
     }
 }
 
+/// What is still seen of `ink` behind a `cover` drawn after it.
+fn behind(ink: Rect, cover: Rect) -> Rect {
+    let mut left = ink;
+    if cover.x_range().contains(ink.left()) && cover.x_range().contains(ink.right()) {
+        if cover.top() <= ink.top() {
+            left.min.y = ink.top().max(cover.bottom());
+        } else {
+            left.max.y = ink.bottom().min(cover.top());
+        }
+    } else if cover.y_range().contains(ink.top()) && cover.y_range().contains(ink.bottom()) {
+        if cover.left() <= ink.left() {
+            left.min.x = ink.left().max(cover.right());
+        } else {
+            left.max.x = ink.right().min(cover.left());
+        }
+    }
+    left
+}
+
 /// A text of a frame: what it says, and what of its ink can be seen.
 #[derive(Debug)]
 struct Seen {
@@ -63,6 +82,12 @@ fn texts(shape: &Shape, clip: Rect, out: &mut Vec<Seen>) {
             if ink.width() > 1.0 && ink.height() > 1.0 {
                 out.push(Seen { text: t.galley.text().to_string(), ink, whole });
             }
+        }
+        // The selection bar floats over the page. It is glass that hides all but a trace (95 %).
+        Shape::Rect(r) if r.fill.a() >= 240 && r.brush.is_none() && r.blur_width == 0.0 => {
+            let cover = r.rect.intersect(clip);
+            out.iter_mut().for_each(|s| s.ink = behind(s.ink, cover));
+            out.retain(|s| s.ink.width() > 1.0 && s.ink.height() > 1.0);
         }
         _ => {}
     }
