@@ -68,8 +68,9 @@ use widgets::{Graph, GraphLine, Icon};
 
 /// Width of the navigation rail.
 pub const RAIL_W: f32 = 84.0;
-/// The space left and right of every page's content: to the rail and to the window's edge. Pages add
-/// none of their own (rule 260).
+/// The space left, right and below every page's content: to the rail, to the window's edge and to the
+/// status bar. Pages add none of their own (rule 260); one that scrolls runs on to the status bar and
+/// has the space at its end ([`kit::to_status_bar`], rule 261).
 pub const PAGE_PAD: f32 = 20.0;
 /// How far a page's scroll area reaches into the right one, so that its bar lies beside the cards.
 pub const SCROLL_PAD: f32 = 14.0;
@@ -1885,7 +1886,7 @@ impl App {
                 titlebar::frame(ctx, &pal);
             }
             let page_area = root.available_rect_before_wrap();
-            let margin = if compact { egui::Margin::ZERO } else { egui::Margin { left: PAGE_PAD as i8, right: PAGE_PAD as i8, top: 12, bottom: 36 } };
+            let margin = if compact { egui::Margin::ZERO } else { egui::Margin { left: PAGE_PAD as i8, right: PAGE_PAD as i8, top: 12, bottom: PAGE_PAD as i8 } };
             let frame = egui::Frame::new().inner_margin(margin);
             egui::CentralPanel::default().frame(frame).show(root, |ui| match self.page {
                 _ if compact => self.compact_page(ui, &fd),

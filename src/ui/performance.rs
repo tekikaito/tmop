@@ -286,8 +286,8 @@ impl App {
         let groups = self.summary.steady.update(fd.snap.seq, app_groups(fd.rows, fd.show_self));
         self.update_top_spark(&groups, fd.hist, fd.snap.seq);
         let area = ui.max_rect();
-        let list = Rect::from_min_size(area.min, vec2(LIST_W, area.height()));
-        let detail = Rect::from_min_max(pos2(list.right() + GAP, area.top()), area.max);
+        let list = kit::to_status_bar(Rect::from_min_size(area.min, vec2(LIST_W, area.height())));
+        let detail = kit::to_status_bar(Rect::from_min_max(pos2(list.right() + GAP, area.top()), area.max));
         let mut act = None;
         let scrolled = ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
             egui::ScrollArea::vertical().id_salt("perf-list").auto_shrink([false, false]).show_029(ui, [false, true], |ui| self.device_list(ui, list, fd, &mut act))
@@ -335,7 +335,7 @@ impl App {
                     y += self.cpu_bottom(ui, fd, top.x, y, w, &groups, &mut act) + GAP;
                     y += self.cpu_facts(ui, fd, top.x, y, w);
                 }
-                ui.allocate_rect(Rect::from_min_size(top, vec2(w, y - top.y)), Sense::hover());
+                kit::page_content(ui, top, vec2(w, y - top.y));
             });
         });
         match act {
@@ -523,7 +523,7 @@ impl App {
         if kit::row_ui(ui, button, |ui| Button::ghost("Refresh").size(ButtonSize::Compact).icon(Icon::Refresh).show(ui, &pal).clicked()) {
             *act = Some(Act::Refresh);
         }
-        ui.allocate_rect(Rect::from_min_size(top, vec2(list.width(), y + DEVICE_FOOTER_H - top.y)), Sense::hover());
+        kit::page_content(ui, top, vec2(list.width(), y + DEVICE_FOOTER_H - top.y));
         if let Some(decor) = self.background_decor() {
             let status = ui.ctx().content_rect().bottom() - super::STATUS_H;
             let free = Rect::from_min_max(pos2(list.left() - super::PAGE_PAD, y + DEVICE_FOOTER_H + 8.0), pos2(list.right(), status));

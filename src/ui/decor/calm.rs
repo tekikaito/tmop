@@ -28,8 +28,8 @@ fn peaks() -> Art {
     vec![
         fill("M 0 80 L 46 34 L 66 52 L 84 40 L 124 80 Z", 0xB4C4D5),
         fill("M 46 34 L 57.7 44.5 L 50 48 L 45 44 L 38 48 L 34 46 Z", 0xFFFFFF),
-        fill("M 120 80 L 184 28 L 230 66 L 230 80 Z", 0xA3B6CA),
-        fill("M 184 28 L 200 41.2 L 192 46 L 184 41 L 175 47 L 166 42.6 Z", 0xFFFFFF),
+        fill("M 120 80 L 178 28 L 230 80 Z", 0xA3B6CA),
+        fill("M 178 28 L 193 43 L 186 47 L 178 42 L 170 47 L 162 42.3 Z", 0xFFFFFF),
         fill("M 40 80 L 118 4 L 192 80 Z", 0x7F98B1),
         fill("M 118 4 L 192 80 L 132 80 L 122 50 L 128 30 Z", 0x6A849E),
         fill("M 118 4 L 143.3 30 L 134 38 L 126 30 L 118 40 L 107 31 L 98 36 L 91.4 30 Z", 0xFFFFFF),
@@ -133,13 +133,16 @@ fn lighthouse() -> Art {
     ]
 }
 
-/// Water along the lower edge of a card: `w` wide, 26 high, its top at 0.
+/// Water in a card: `w` wide, 26 high, its top at 0. It runs out at both ends.
 fn water(w: f32) -> Art {
     [(0xA9DDE2, 0.0, 0.0), (0x7CC7D1, 8.0, 1.7), (0x4FAEBD, 16.0, 3.4)]
         .map(|(hex, y, phase)| {
             let n = (w / 4.0) as i32;
-            let top = (0..=n).map(|i| i as f32 * w / n as f32).map(|x| (x, y + 3.0 + 2.6 * (x / 11.0 + phase).sin()));
-            filled(top.chain([(w, 27.0), (0.0, 27.0)]).collect(), hex, 1.0)
+            let top = (0..=n).map(|i| i as f32 * w / n as f32).map(|x| {
+                let shore = (x / w * std::f32::consts::PI).sin().max(0.0).powf(0.45);
+                (x, 27.0 - (24.0 - y - 2.6 * (x / 11.0 + phase).sin()) * shore)
+            });
+            filled(top.collect(), hex, 1.0)
         })
         .to_vec()
 }
