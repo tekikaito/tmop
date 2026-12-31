@@ -1824,6 +1824,7 @@ pub enum Icon {
     Close,
     Chevron,
     ChevronDown,
+    ChevronUp,
     ChevronRight,
     Play,
     Pause,
@@ -2073,6 +2074,9 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
         }
         Icon::Chevron | Icon::ChevronDown => {
             open(&[(0.2, 0.35), (0.5, 0.65), (0.8, 0.35)]);
+        }
+        Icon::ChevronUp => {
+            open(&[(0.2, 0.65), (0.5, 0.35), (0.8, 0.65)]);
         }
         Icon::ChevronRight => {
             open(&[(0.35, 0.2), (0.65, 0.5), (0.35, 0.8)]);
@@ -2672,7 +2676,7 @@ mod tests {
     fn every_icon_draws() {
         let icons = [
             Icon::Home, Icon::Chart, Icon::List, Icon::Container, Icon::Info, Icon::History, Icon::Power, Icon::User, Icon::Wrench, Icon::Bolt, Icon::Record, Icon::Globe, Icon::Apps, Icon::Driver, Icon::Disk, Icon::Gauge, Icon::Gear,
-            Icon::Popout, Icon::Refresh, Icon::Pulse, Icon::Cpu, Icon::Memory, Icon::Gpu, Icon::Network, Icon::Thermal, Icon::Close, Icon::Chevron, Icon::ChevronDown, Icon::ChevronRight, Icon::Play, Icon::Pause, Icon::Stop,
+            Icon::Popout, Icon::Refresh, Icon::Pulse, Icon::Cpu, Icon::Memory, Icon::Gpu, Icon::Network, Icon::Thermal, Icon::Close, Icon::Chevron, Icon::ChevronDown, Icon::ChevronUp, Icon::ChevronRight, Icon::Play, Icon::Pause, Icon::Stop,
             Icon::Folder, Icon::Warning, Icon::Alert, Icon::Octagon, Icon::Shield, Icon::Search, Icon::Pin, Icon::Moon, Icon::Sun, Icon::Dots, Icon::Copy, Icon::Check, Icon::ArrowRight, Icon::Link,
         ];
         run(|p, _, pal| {

@@ -7,7 +7,7 @@ use super::disk_drives::{self, disk_menu};
 use super::gpu_activity::{gpu_menu, GpuMenu};
 use super::health::{self, app_groups, level_of, AppGroup, Bottleneck, Health, Level, CPU_LEVELS, DISK_LEVELS, GPU_LEVELS, MEMORY_LEVELS};
 use super::theme::{self, lighten, with_alpha, Status};
-use super::widgets::{self, Button, ButtonSize, Icon};
+use super::widgets::{self, Button, Icon};
 use super::performance::PerfState;
 use super::{kit, App, Device, FrameData, Page};
 use crate::metrics::reading::{pct0, Total, NONE_TEXT};
@@ -27,6 +27,8 @@ const DISMISS: Duration = Duration::from_secs(30 * 60);
 const RESOURCE_CARD_H: f32 = 163.0;
 const CONSUMER_ROW_H: f32 = 44.0;
 const EVENT_H: f32 = 46.0;
+/// Height of the page's own buttons ([`PageButton`]).
+const BUTTON_H: f32 = 38.0;
 
 /// State of the Summary page.
 #[derive(Default)]
@@ -238,7 +240,14 @@ impl App {
         let key_color = level_color(&st, h.level);
         // What the button does.
         let (label, primary, action) = hero_action(v.pressure, h.bottleneck);
-        let bw = widgets::text_width(&p, &label, theme::semibold(13.0)) + 40.0;
+        // The explanation opens below the card and closes again; the resource's users are on another page.
+        let (icon, trail) = match (primary, v.explain) {
+            (true, _) => (Icon::List, Icon::ChevronRight),
+            (false, true) => (Icon::Chart, Icon::ChevronUp),
+            (false, false) => (Icon::Chart, Icon::ChevronDown),
+        };
+        let button = PageButton { label: &label, icon: Some(icon), trail: Some(trail), primary, open: !primary && v.explain, flat: self.settings.appearance.flat_icons };
+        let bw = button.width(&p);
         let wide = inner_w - ring - 36.0 - bw - 36.0 >= 320.0;
         let text_w = if wide { inner_w - ring - 36.0 - bw - 36.0 } else { (inner_w - ring - 36.0).max(200.0) };
 
@@ -278,7 +287,7 @@ impl App {
 
         let text_h = 14.0 + 8.0 + h1.size().y + 12.0 + para_h + 18.0 + legend_h;
         let main_h = ring.max(text_h);
-        let content_h = main_h + if wide { 0.0 } else { 16.0 + 44.0 };
+        let content_h = main_h + if wide { 0.0 } else { 16.0 + BUTTON_H };
         let rect = Rect::from_min_size(pos2(x, y), vec2(w, content_h + 2.0 * pad_y));
         if v.pressure {
             widgets::tinted_card(&p, rect, &pal, st.danger);
@@ -355,11 +364,8 @@ impl App {
         }
 
         // The button: at the right, or under the text when the card is narrow.
-        let at = if wide { pos2(rect.right() - pad_x - bw, cy - 22.0) } else { pos2(tx, rect.top() + pad_y + main_h + 16.0) };
-        let clicked = kit::row_ui(ui, Rect::from_min_size(at, vec2(bw + 4.0, 44.0)), |ui| {
-            let b = if primary { Button::primary(&label) } else { Button::new(&label) };
-            b.size(ButtonSize::Hero).show(ui, &pal).clicked()
-        });
+        let at = if wide { pos2(rect.right() - pad_x - bw, cy - BUTTON_H / 2.0) } else { pos2(tx, rect.top() + pad_y + main_h + 16.0) };
+        let clicked = kit::row_ui(ui, Rect::from_min_size(at, vec2(bw + 4.0, BUTTON_H)), |ui| button.show(ui, &pal).clicked());
         if clicked {
             *go = Some(action);
         }
@@ -705,7 +711,7 @@ impl App {
         let big = rich(&p, &parts, text_w, 31.0);
         let second = doing_second(v.health.bottleneck, v.levels[2], if fd.age.is_gone() { fd.taken.disk.active() } else { fd.smooth.disk_share() }, fd.taken);
         let para = second.as_deref().map(|t| rich(&p, &[(t, theme::ui(15.0), pal.text_dim)], text_w.min(820.0), 22.5));
-        let h = pad_y + 13.0 + 16.0 + big.size().y + para.as_ref().map_or(0.0, |g| 16.0 + g.size().y) + 20.0 + 44.0 + pad_y;
+        let h = pad_y + 13.0 + 16.0 + big.size().y + para.as_ref().map_or(0.0, |g| 16.0 + g.size().y) + 20.0 + BUTTON_H + pad_y;
         let rect = Rect::from_min_size(pos2(x, y), vec2(w, h));
         widgets::card(&p, rect, &pal);
         let mut cy = rect.top() + pad_y;
@@ -724,12 +730,18 @@ impl App {
             cy += g.size().y;
         }
         cy += 20.0;
-        let row = Rect::from_min_size(pos2(rect.left() + pad_x, cy), vec2(rect.width() - 2.0 * pad_x, 44.0));
+        let row = Rect::from_min_size(pos2(rect.left() + pad_x, cy), vec2(rect.width() - 2.0 * pad_x, BUTTON_H));
         kit::row_ui(ui, row, |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             for (label, ghost, action) in doing_buttons(lead, v.health.level) {
-                let button = if ghost { Button::ghost(&label) } else { Button::new(&label) };
-                if button.size(ButtonSize::Hero).show(ui, &pal).clicked() {
+                let resp = if ghost {
+                    Button::ghost(&label).show(ui, &pal)
+                } else {
+                    // Only "See" leads to another page.
+                    let (icon, trail) = if matches!(action, Go::See(_)) { (Some(Icon::List), Some(Icon::ChevronRight)) } else { (None, None) };
+                    PageButton { label: &label, icon, trail, primary: false, open: false, flat: self.settings.appearance.flat_icons }.show(ui, &pal)
+                };
+                if resp.clicked() {
                     *go = Some(action);
                 }
             }
@@ -869,6 +881,85 @@ impl App {
     }
 }
 
+/// The page's own button: tinted with the accent, with an icon of the sidebar's set before the label and a chevron after it that
+/// says where a click leads: down or up for what opens and closes below, right for another page.
+struct PageButton<'a> {
+    label: &'a str,
+    icon: Option<Icon>,
+    trail: Option<Icon>,
+    /// Filled in the text's colour: the thing to do under pressure.
+    primary: bool,
+    /// What it opens is open.
+    open: bool,
+    /// The front-facing icons are chosen in Settings.
+    flat: bool,
+}
+
+/// The colours of a [`PageButton`].
+struct PageButtonColors {
+    fill: Color32,
+    border: Color32,
+    text: Color32,
+    /// The icon's lit part and the chevron.
+    lit: Color32,
+}
+
+/// The fill is opaque, so the button looks the same on the plain and on the tinted card. `strength`: 0 at rest, 1 under the pointer
+/// or open, 2 pressed.
+fn page_button_colors(pal: &theme::Palette, primary: bool, strength: u8) -> PageButtonColors {
+    let step = |t: [f32; 3]| t[usize::from(strength.min(2))];
+    // A theme's accent can be too close to the fill (Solarized Light): then it moves towards the label's colour until it shows.
+    let shown = |lit: Color32, text: Color32, fill: Color32| (0..10).map(|i| theme::mix(lit, text, i as f32 / 10.0)).find(|c| theme::contrast(*c, fill) >= 3.0).unwrap_or(text);
+    if primary {
+        let fill = theme::mix(pal.text, pal.body, step([0.0, 0.08, 0.2]));
+        PageButtonColors { fill, border: fill, text: pal.body, lit: shown(theme::mix(pal.body, pal.accent, 0.45), pal.body, fill) }
+    } else {
+        let tint = |t: f32| theme::mix(pal.body, pal.accent, t);
+        let fill = tint(step([0.13, 0.2, 0.26]));
+        PageButtonColors { fill, border: tint(step([0.34, 0.6, 0.6])), text: pal.text, lit: shown(pal.accent, pal.text, fill) }
+    }
+}
+
+impl PageButton<'_> {
+    const PAD: f32 = 14.0;
+    const ICON: f32 = 18.0;
+    /// The icon and the space after it.
+    const ICON_W: f32 = 26.0;
+    /// The chevron and the space before it.
+    const TRAIL_W: f32 = 22.0;
+
+    fn width(&self, p: &egui::Painter) -> f32 {
+        let part = |on: bool, w: f32| if on { w } else { 0.0 };
+        2.0 * Self::PAD + part(self.icon.is_some(), Self::ICON_W) + widgets::text_width(p, self.label, theme::semibold(13.0)) + part(self.trail.is_some(), Self::TRAIL_W)
+    }
+
+    fn show(&self, ui: &mut egui::Ui, pal: &theme::Palette) -> egui::Response {
+        let w = self.width(ui.painter());
+        let (r, resp) = ui.allocate_exact_size(vec2(w, BUTTON_H), Sense::click());
+        let strength = if resp.is_pointer_button_down_on() { 2 } else { u8::from(resp.hovered() || self.open) };
+        let c = page_button_colors(pal, self.primary, strength);
+        let p = ui.painter();
+        p.rect_filled(r, 8.0, c.fill);
+        p.rect_stroke(r, 8.0, Stroke::new(1.0_f32, c.border), egui::StrokeKind::Inside);
+        let mid = r.center().y;
+        let mut x = r.left() + Self::PAD;
+        if let Some(icon) = self.icon {
+            let at = Rect::from_center_size(pos2(x + Self::ICON / 2.0, mid), vec2(Self::ICON, Self::ICON));
+            if self.flat {
+                super::flat_icons::draw(p, at, icon, c.text);
+            } else {
+                super::cut_icons::draw(p, at, icon, c.text, c.lit);
+            }
+            x += Self::ICON_W;
+        }
+        p.text(pos2(x, mid), Align2::LEFT_CENTER, self.label, theme::semibold(13.0), c.text);
+        if let Some(trail) = self.trail {
+            widgets::draw_icon(p, Rect::from_center_size(pos2(r.right() - Self::PAD - 6.0, mid), vec2(12.0, 12.0)), trail, c.lit);
+        }
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+}
+
 /// One resource card.
 struct Res<'a> {
     label: String,
@@ -913,8 +1004,8 @@ fn resource_levels(s: &crate::metrics::Snapshot, lasting: &health::Lasting) -> [
 }
 
 /// The hero's button: its label, whether it is the primary (coloured) button, and where a click
-/// leads. Under pressure with a resource to blame it is "Show memory users →" (CPU, disk) and
-/// opens Processes sorted by that resource, busiest first; else "What is my PC doing? →", which
+/// leads. Under pressure with a resource to blame it is "Show memory users" (CPU, disk) and
+/// opens Processes sorted by that resource, busiest first; else "What is my PC doing?", which
 /// opens or closes the explanation.
 fn hero_action(pressure: bool, bottleneck: Option<Bottleneck>) -> (String, bool, Go) {
     match (pressure, bottleneck) {
@@ -924,9 +1015,9 @@ fn hero_action(pressure: bool, bottleneck: Option<Bottleneck>) -> (String, bool,
                 Bottleneck::Cpu => Column::Cpu,
                 Bottleneck::Disk => Column::Disk,
             };
-            (format!("Show {} users \u{2192}", noun(b)), true, Go::Sort(col))
+            (format!("Show {} users", noun(b)), true, Go::Sort(col))
         }
-        _ => ("What is my PC doing? \u{2192}".to_string(), false, Go::ToggleExplain),
+        _ => ("What is my PC doing?".to_string(), false, Go::ToggleExplain),
     }
 }
 
@@ -1884,12 +1975,12 @@ mod tests {
     /// The hero's button says where it leads, and leads there.
     #[test]
     fn the_hero_button_leads_where_it_says() {
-        for (b, label, col) in [(Bottleneck::Memory, "Show memory users \u{2192}", Column::Memory), (Bottleneck::Cpu, "Show CPU users \u{2192}", Column::Cpu), (Bottleneck::Disk, "Show disk users \u{2192}", Column::Disk)] {
+        for (b, label, col) in [(Bottleneck::Memory, "Show memory users", Column::Memory), (Bottleneck::Cpu, "Show CPU users", Column::Cpu), (Bottleneck::Disk, "Show disk users", Column::Disk)] {
             assert_eq!(hero_action(true, Some(b)), (label.to_string(), true, Go::Sort(col)));
             // Dismissed ("This is expected") or not critical: no call to act.
-            assert_eq!(hero_action(false, Some(b)), ("What is my PC doing? \u{2192}".to_string(), false, Go::ToggleExplain));
+            assert_eq!(hero_action(false, Some(b)), ("What is my PC doing?".to_string(), false, Go::ToggleExplain));
         }
-        assert_eq!(hero_action(true, None), ("What is my PC doing? \u{2192}".to_string(), false, Go::ToggleExplain));
+        assert_eq!(hero_action(true, None), ("What is my PC doing?".to_string(), false, Go::ToggleExplain));
         assert_eq!(hero_action(false, None).2, Go::ToggleExplain);
         assert_eq!(explain_close(Level::Good), ("Hide", Go::ToggleExplain));
         assert_eq!(explain_close(Level::Elevated), ("This is expected", Go::Dismiss));
@@ -2411,6 +2502,24 @@ mod tests {
         s.seq = 1;
         s.cpu.total_pct = None;
         assert_eq!(doing_second(None, Level::Good, share, &s).as_deref(), Some("The CPU and the disk are measured from the next sample on."));
+    }
+
+    /// The page's own buttons read in every theme, at rest, under the pointer and pressed: the label like any text, the lit part and
+    /// the chevron like any symbol. The quiet ones never take the fill of the one to press under pressure.
+    #[test]
+    fn page_buttons_read_in_every_theme() {
+        for (name, pal) in [("dark", theme::DARK), ("light", theme::LIGHT), ("classic dark", theme::CLASSIC_DARK), ("classic light", theme::CLASSIC_LIGHT), ("high contrast", theme::HIGH_CONTRAST), ("nord", theme::NORD), ("solarized light", theme::SOLARIZED_LIGHT)] {
+            for strength in 0..3 {
+                for primary in [false, true] {
+                    let c = page_button_colors(&pal, primary, strength);
+                    let (text, lit) = (theme::contrast(c.text, c.fill), theme::contrast(c.lit, c.fill));
+                    assert_eq!(c.fill.a(), 255, "{name}: the card shows through");
+                    assert!(text >= 4.5, "{name}, primary {primary}, {strength}: label {text:.2}");
+                    assert!(lit >= 3.0, "{name}, primary {primary}, {strength}: chevron {lit:.2}");
+                }
+                assert_ne!(page_button_colors(&pal, false, strength).fill, page_button_colors(&pal, true, strength).fill, "{name}");
+            }
+        }
     }
 
     /// The buttons of "What is my PC doing?" (#301): See and, unless all is good, End for the
