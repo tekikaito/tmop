@@ -28,6 +28,14 @@ pub(super) struct Pending {
     pub(super) row: ProcessRow,
     pub(super) question: String,
     pub(super) kind: Confirm,
+    /// The processes (PID and start time) the user was shown for a process tree: the action ends no
+    /// others, also not one the tree got while the dialog was open ([`shown_only`]).
+    pub(super) only: Option<Vec<(u32, i64)>>,
+}
+
+/// `rows` without the processes the user was not shown; all of them with no list.
+fn shown_only(rows: &[ProcessRow], only: Option<&[(u32, i64)]>) -> Vec<ProcessRow> {
+    rows.iter().filter(|r| only.is_none_or(|o| o.contains(&(r.pid, r.create_time)))).cloned().collect()
 }
 
 /// How the user answered the dialog.
@@ -77,18 +85,25 @@ impl App {
             _ => None,
         };
         match question {
-            Some((question, kind)) => self.pending = Some(Pending { action, row, question, kind }),
-            None => self.execute(action, &row),
+            Some((question, kind)) => {
+                let only = match &kind {
+                    Confirm::EndTree { members } => Some(members.iter().map(|m| (m.pid, m.create_time)).collect()),
+                    _ => None,
+                };
+                self.pending = Some(Pending { action, row, question, kind, only });
+            }
+            None => self.execute(action, &row, None),
         }
     }
 
-    pub(super) fn execute(&mut self, action: Action, row: &ProcessRow) {
-        let rows = self.snapshot().2;
+    /// Runs `action`; `only`: see [`Pending`].
+    fn execute(&mut self, action: Action, row: &ProcessRow, only: Option<Vec<(u32, i64)>>) {
+        let rows = shown_only(&self.snapshot().2, only.as_deref());
         self.status = match process::actions::run(action, row, &rows) {
             Ok(m) => m,
             Err(e) if process::elevated::offered(action, &e) => {
                 let question = format!("{}: {e}", row.name);
-                self.pending = Some(Pending { action, row: row.clone(), question: question.clone(), kind: Confirm::Elevate });
+                self.pending = Some(Pending { action, row: row.clone(), question: question.clone(), kind: Confirm::Elevate, only });
                 question
             }
             Err(e) => format!("{}: {e}", row.name),
@@ -98,8 +113,8 @@ impl App {
 
     /// Runs `action` as administrator on a worker thread (the system asks for the password); the
     /// outcome lands in the status line through [`App::poll_elevated`].
-    fn execute_elevated(&mut self, ctx: &egui::Context, action: Action, row: ProcessRow) {
-        let rows = self.snapshot().2;
+    fn execute_elevated(&mut self, ctx: &egui::Context, action: Action, row: ProcessRow, only: Option<Vec<(u32, i64)>>) {
+        let rows = shown_only(&self.snapshot().2, only.as_deref());
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new().name("tmop-elevated".into()).spawn(move || {
@@ -311,9 +326,9 @@ impl App {
             let p = self.pending.take().expect("pending");
             match a {
                 Answer::Cancel => {}
-                Answer::Confirm if matches!(p.kind, Confirm::Elevate) => self.execute_elevated(ctx, p.action, p.row),
-                Answer::Confirm => self.execute(p.action, &p.row),
-                Answer::OnlyRoot => self.execute(Action::EndTask, &p.row),
+                Answer::Confirm if matches!(p.kind, Confirm::Elevate) => self.execute_elevated(ctx, p.action, p.row, p.only),
+                Answer::Confirm => self.execute(p.action, &p.row, p.only),
+                Answer::OnlyRoot => self.execute(Action::EndTask, &p.row, None),
             }
         }
     }
@@ -328,6 +343,18 @@ mod tests {
     fn end_tree_counts_words() {
         assert_eq!([0, 1, 2].map(|n| end_tree_title("Foo", n)), ["End Foo and all **0 processes**?", "End Foo and all **1 process**?", "End Foo and all **2 processes**?"]);
         assert_eq!([0, 1, 2].map(end_all_text), ["End all 0 processes", "End all 1 process", "End all 2 processes"]);
+    }
+
+    /// A child the tree got while the dialog was open is not ended with it, nor a new process with
+    /// the PID of one that has exited.
+    #[test]
+    fn only_what_the_dialog_showed_is_ended() {
+        let row = |pid, parent_pid, create_time| ProcessRow { pid, parent_pid, create_time, ..Default::default() };
+        let shown = [(900_001, 10), (900_002, 20), (900_003, 30)];
+        let now = [row(900_001, 0, 10), row(900_002, 900_001, 20), row(900_003, 900_001, 99), row(900_004, 900_002, 40)];
+        assert_eq!(process::tree_of(&now, 900_001).len(), 4);
+        assert_eq!(process::tree_of(&shown_only(&now, Some(&shown)), 900_001), [900_002, 900_001]);
+        assert_eq!(shown_only(&now, None).len(), 4);
     }
 
     #[test]
