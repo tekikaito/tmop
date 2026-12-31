@@ -629,7 +629,10 @@ pub fn show_with_menu(
     let mut reorder_ui = HeaderReorder::new(cols.len(), PINNED, !saved.is_empty()).with_csv();
     // Right after a move the columns keep the widths they had, by title.
     let relayout = take_relayout(ui.ctx(), table_id);
-    let mut widths = fit_widths(cols, inner.width());
+    // What the columns get is less than the box: the lines between them and the scroll bar of the
+    // rows take their share. Without that a table that was fitted still scrolled sideways (#427).
+    let around = cols.len().saturating_sub(1) as f32 * ui.visuals().table_resize_stroke().width + ui.spacing().scroll.allocated_width();
+    let mut widths = fit_widths(cols, inner.width() - around);
     for (w, c) in widths.iter_mut().zip(cols) {
         if let Some((_, k)) = relayout.iter().flatten().find(|(title, _)| title == c.title) {
             *w = *k;

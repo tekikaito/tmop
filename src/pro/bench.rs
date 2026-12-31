@@ -245,6 +245,9 @@ fn set_progress(shared: &Mutex<Shared>, f: impl FnOnce(&mut Progress)) {
 fn run_all(tests: &[Test], disk_dir: &Path, shared: &Mutex<Shared>, cancel: &AtomicBool) {
     // Disk read/random need the file written by the write test; the guard is shared.
     let mut disk_file: Option<TempFile> = None;
+    // The first failure of the run: the message of a later test and the end of the run would
+    // write over it, so it is put back at the end. The first one, as later disk tests fail of it.
+    let mut failure: Option<String> = None;
     for (i, t) in tests.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -278,7 +281,7 @@ fn run_all(tests: &[Test], disk_dir: &Path, shared: &Mutex<Shared>, cancel: &Ato
                     match TempFile::create(disk_dir) {
                         Ok(f) => disk_file = Some(f),
                         Err(e) => {
-                            set_progress(shared, |p| p.message = e.clone());
+                            failure.get_or_insert(e);
                             continue;
                         }
                     }
@@ -301,7 +304,9 @@ fn run_all(tests: &[Test], disk_dir: &Path, shared: &Mutex<Shared>, cancel: &Ato
                 }
             }
             Ok(_) => {}
-            Err(e) => set_progress(shared, |p| p.message = format!("{}: {e}", t.title())),
+            Err(e) => {
+                failure.get_or_insert(format!("{}: {e}", t.title()));
+            }
         }
     }
     drop(disk_file); // deletes the temp file
@@ -311,7 +316,7 @@ fn run_all(tests: &[Test], disk_dir: &Path, shared: &Mutex<Shared>, cancel: &Ato
         p.queue.clear();
         p.fraction = 1.0;
         p.cancelled = cancelled;
-        p.message = if cancelled { "Cancelled".into() } else { "Finished".into() };
+        p.message = failure.unwrap_or_else(|| if cancelled { "Cancelled".into() } else { "Finished".into() });
     });
 }
 
@@ -792,6 +797,20 @@ mod tests {
             assert!(iops > 0.0 && detail.ends_with(BUFFERED_NOTE), "{detail}");
         }
         assert!(!path.exists(), "temp file must be deleted");
+    }
+
+    /// Rule 244: what failed is still said after the run, also when tests ran after the failed one.
+    #[test]
+    fn failure_stays_after_the_run() {
+        let tmp = TempDir::new("bench-failure");
+        // A file where the folder of the disk test should be: the test file cannot be made.
+        let dir = tmp.join("in-the-way");
+        std::fs::write(&dir, b"x").unwrap();
+        let shared = Mutex::new(Shared::default());
+        run_all(&[Test::DiskWrite, Test::DiskRead], &dir, &shared, &AtomicBool::new(false));
+        let g = shared.lock().unwrap();
+        assert!(g.results.is_empty() && g.progress.running.is_none());
+        assert!(g.progress.message.contains("in-the-way"), "{}", g.progress.message);
     }
 
     #[test]

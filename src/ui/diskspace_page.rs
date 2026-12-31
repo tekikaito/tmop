@@ -30,6 +30,8 @@ const TOOLBAR_W: f32 = 690.0;
 const VOLUME_H: f32 = 76.0;
 const VOLUME_MIN_W: f32 = 250.0;
 const BANNER_H: f32 = 44.0;
+/// Least height of the folder map and its lists, of Clean up and of Candidates (#427).
+const MAIN_MIN_H: f32 = 360.0;
 
 impl App {
     pub fn diskspace_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
@@ -90,17 +92,26 @@ impl App {
             None => {}
         }
         let elevated = *self.pro.del.elevated.get_or_insert_with(crate::platform::is_elevated);
+        let banner = !elevated && self.caps.elevate_relaunch;
+        // Volume cards: as many columns as fit, at most two rows.
+        let vols: Vec<Volume> = self.pro.volumes.ok().cloned().unwrap_or_default();
+        let cols = (((area.width() + 12.0) / (VOLUME_MIN_W + 12.0)).floor() as usize).clamp(1, vols.len().max(1));
+        let rows = vols.len().min(cols * 2).div_ceil(cols);
+        // A window too low for the lists scrolls instead of squeezing them under the buttons
+        // below them (#427).
+        let above = if banner { BANNER_H + 14.0 } else { 0.0 } + if rows > 0 { rows as f32 * VOLUME_H + (rows - 1) as f32 * 12.0 + 14.0 } else { 0.0 };
+        let content_h = area.height().max(above + MAIN_MIN_H);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area).id_salt("disk-scroll"), |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
+                let (area, _) = ui.allocate_exact_size(vec2(area.width(), content_h), Sense::hover());
         let p = ui.painter().clone();
         let mut y = area.top();
-        if !elevated && self.caps.elevate_relaunch {
+        if banner {
             let banner = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), BANNER_H));
             self.disk_admin_panel(ui, banner, &pal);
             y = banner.bottom() + 14.0;
         }
-        // Volume cards: as many columns as fit, at most two rows.
-        let vols: Vec<Volume> = self.pro.volumes.ok().cloned().unwrap_or_default();
         if !vols.is_empty() {
-            let cols = (((area.width() + 12.0) / (VOLUME_MIN_W + 12.0)).floor() as usize).clamp(1, vols.len());
             let shown = vols.len().min(cols * 2);
             let w = (area.width() - 12.0 * (cols - 1) as f32) / cols as f32;
             let scanned = self.pro.disk_tree.as_ref().map(|(t, _)| t.root.display().to_string()).unwrap_or_else(|| self.pro.disk_root.trim().to_string());
@@ -116,7 +127,6 @@ impl App {
                 }
                 resp.on_hover_text(format!("Scan {}", v.root)).on_hover_cursor(egui::CursorIcon::PointingHand);
             }
-            let rows = shown.div_ceil(cols);
             y += rows as f32 * VOLUME_H + (rows - 1) as f32 * 12.0 + 14.0;
         }
         // Folder map and details, or the Clean up view.
@@ -158,6 +168,8 @@ impl App {
                 }
             }
         }
+            });
+        });
         if stop {
             if self.settings.general.disk_space_suppress_stop_confirm {
                 self.pro.scanner.cancel();
@@ -210,7 +222,9 @@ impl App {
         let pal = fd.pal;
         let p = ui.painter().clone();
         let node = &t.nodes[cursor as usize];
-        let title = format!("Folder map \u{b7} {}", node.name);
+        // A long name (the scanned root is a whole path) keeps to half of the title row.
+        let name = super::elide::elide_middle(&node.name, rect.width() * 0.5, &|n| widgets::text_width(&p, &n.to_uppercase(), theme::semibold(11.0)) * 1.3);
+        let title = format!("Folder map \u{b7} {name}");
         let content = section_card(&p, rect, &pal, &title, "");
         let mut go = breadcrumb(ui, rect, &pal, t, cursor, 22.0 + title.chars().count() as f32 * 9.2);
         // Hint (and how the scan went) under the map.
@@ -342,7 +356,9 @@ impl App {
         };
         self.pro.del.sel.reset(view, self.pro.disk_cursor);
         let bar_h = if self.pro.disk_tab < 3 && !self.pro.del.sel.rows.is_empty() { super::disk_delete::BAR_H } else { 0.0 };
-        let bar = Rect::from_min_max(pos2(inner.left(), inner.bottom() - super::disk_delete::BAR_H), inner.max);
+        // Where the card reaches below the window, the selection bar stays in view.
+        let bar_bottom = inner.bottom().min(ui.clip_rect().bottom());
+        let bar = Rect::from_min_max(pos2(inner.left(), bar_bottom - super::disk_delete::BAR_H), pos2(inner.right(), bar_bottom));
         // The Largest files tab says how many files it lists; the line gives way to the selection bar.
         let foot_h = if self.pro.disk_tab == 2 && bar_h == 0.0 { 24.0 } else { 0.0 };
         let list = Rect::from_min_max(inner.min, pos2(inner.right(), inner.bottom() - bar_h - foot_h));
@@ -663,9 +679,10 @@ fn breadcrumb(ui: &mut egui::Ui, rect: Rect, pal: &Palette, t: &Tree, cursor: u3
     let width = |s: &str| widgets::text_width(&p, s, font.clone());
     let (sep, ellipsis) = (" \u{203a} ", "\u{2026}");
     let tail = format!(" \u{b7} {}", format_bytes(t.nodes[cursor as usize].size as f64));
-    let crumbs: Vec<(u32, &str)> = t.ancestry(cursor).into_iter().map(|i| (i, t.nodes[i as usize].name.as_str())).collect();
-    let total = |from: usize| crumbs[from..].iter().map(|c| width(c.1)).sum::<f32>() + width(sep) * (crumbs.len() - from - 1) as f32 + width(&tail) + if from > 0 { width(ellipsis) + width(sep) } else { 0.0 };
     let avail = rect.width() - 44.0 - title_w;
+    // One name never takes all the room of the path (#427).
+    let crumbs: Vec<(u32, String)> = t.ancestry(cursor).into_iter().map(|i| (i, super::elide::elide_middle(&t.nodes[i as usize].name, avail - 2.0 * width(sep) - width(&tail), &width))).collect();
+    let total = |from: usize| crumbs[from..].iter().map(|c| width(&c.1)).sum::<f32>() + width(sep) * (crumbs.len() - from - 1) as f32 + width(&tail) + if from > 0 { width(ellipsis) + width(sep) } else { 0.0 };
     let mut first = 0;
     while first + 1 < crumbs.len() && total(first) > avail {
         first += 1;

@@ -125,6 +125,38 @@ The retry is for a short hold. Under load, Windows also refused for more than 5 
 anything over a file made by hard link (`create_file`), while it could still be opened exclusively;
 `xdg_edited_copy_is_kept` therefore saves its edit as a new file.
 
+## Showing a file that is gone (#422)
+
+- 239. Before the file manager or the Properties dialog is asked for a file or folder, TMOP looks
+  whether it is there (`platform::outside::show`, the one way to make such a request). If nothing is
+  at the path, the system is not asked and the place that asked says so: "There is no file or folder
+  at …", on Flight Recorder "This recording is no longer at …" in the status line. A path that TMOP
+  may not look at is left to the system.
+
+Tests in `platform::outside` and `process`, and `tests/missing_recording_frame.rs`, which right-clicks
+a recording in the app without a window.
+
+## The policy table in a narrow window (#424)
+
+- 241. The policy table of *Power & Freq* never draws a name or a value over another text or past
+  its card. Each column is as wide as its widest text where all fit. Where they do not, names and
+  values wrap to a second line, and a value still too long is cut with an ellipsis and shown whole
+  on hover.
+
+`tests/power_policy_frame.rs` draws the real window without a window, from 900 wide up, with the
+values the readers of the three systems give, made up. The column widths are a pure function with a
+test in `ui::power_page`.
+
+## The smallest window and a failed benchmark (#427)
+
+242. In the smallest window TMOP allows (900 by 600, `with_min_inner_size`) and at 1366 by 768,
+     no two texts of *Disk Space* and *Services* lie over each other, and what stands below the
+     first view is reached by the wheel (`tests/small_window_frame.rs`).
+243. Beside its side panel at 1366 the *Services* table does not scroll sideways. The test uses the
+     columns of the system it runs on (`tests/small_window_frame.rs`).
+244. What failed in a benchmark run is still said on the run card after the run, until the next one
+     (`pro::bench`).
+
 ## No wall-clock timing, no shared state
 
 A test in the gating run must pass on a busy machine, beside the other tests (cargo runs them on
@@ -557,6 +589,15 @@ made-up list and checks that the row lies inside the visible part of the list.
 cargo test --locked --lib -- ui::processes
 cargo test --locked --test jump_frame
 ```
+
+## The question before a signal (#423)
+
+- 240. A signal that by default ends a process (SIGTERM, SIGKILL, SIGINT, SIGHUP, SIGQUIT)
+  asks before it is sent. The question names the signal, the process and its PID, and says
+  in one sentence what the signal means (`Signal::meaning`), without promising what a program does
+  with a signal that it may handle. SIGSTOP, SIGCONT, SIGUSR1 and SIGUSR2 are sent at once.
+
+`tests/signal_question_frame.rs` draws each question in the app without a window, on every system.
 
 ## Clean-up candidates (#339)
 

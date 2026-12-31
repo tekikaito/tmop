@@ -545,7 +545,7 @@ pub(super) mod sys {
 
     /// Selects the image in Finder (`open -R`).
     pub fn open_location(path: &str) -> Result<(), String> {
-        crate::platform::reveal(std::path::Path::new(path))
+        crate::platform::reveal(std::path::Path::new(path)).map_err(|e| e.to_string())
     }
 }
 

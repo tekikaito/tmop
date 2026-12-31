@@ -138,15 +138,18 @@ impl App {
         match policy_card(info.as_ref(), self.pro.power.error()) {
             PolicyCard::Table { rows, split } => {
                 let x_dc = content.right();
-                // The value columns are as wide as their widest text; the setting names get
-                // what is left and are cut with an ellipsis, never drawn into a value.
-                let text_w = |text: &str, font: egui::FontId| p.layout_no_wrap(text.to_string(), font, pal.text_table()).size().x;
-                let col_w = |f: &dyn Fn(&crate::pro::power::PolicyRow) -> &str, head: &str| rows.iter().map(|r| text_w(f(r), theme::mono(12.0))).fold(head.len() as f32 * 8.0, f32::max);
+                // Every column is as wide as its widest text where that fits. Where it does
+                // not (a narrow window), names and values wrap to a second line, and what is
+                // still cut shows whole on hover (#424).
+                let width_of = |text: &str, font: egui::FontId| widgets::text_width(&p, text, font);
+                let col_w = |f: &dyn Fn(&crate::pro::power::PolicyRow) -> &str, head: &str| rows.iter().map(|r| width_of(f(r), theme::mono(12.0))).fold(head.len() as f32 * 8.0, f32::max);
                 let (ac_head, dc_head) = policy_heads(split);
-                let dc_w = dc_head.map_or(0.0, |h| col_w(&|r| r.dc.as_str(), h));
-                let ac_w = col_w(&|r| r.ac.as_str(), ac_head);
-                let x_ac = if split { x_dc - dc_w - 24.0 } else { x_dc };
-                let name_w = (x_ac - ac_w - 16.0 - content.left()).max(40.0);
+                let name_need = rows.iter().map(|r| width_of(r.name, theme::ui(13.0))).fold(0.0, f32::max);
+                let ac_need = col_w(&|r| r.ac.as_str(), ac_head);
+                let dc_need = dc_head.map(|h| col_w(&|r| r.dc.as_str(), h));
+                let (name_w, dc_w) = policy_widths(content.width(), name_need, ac_need, dc_need);
+                let x_ac = dc_w.map_or(x_dc, |w| x_dc - w - 24.0);
+                let ac_w = x_ac - content.left() - name_w - 16.0;
                 let head = |x: f32, anchor: Align2, text: &str| {
                     tracked_text(&p, pos2(x, content.top() + 10.0), anchor, &text.to_uppercase(), theme::semibold(11.0), pal.text_faint, 0.08);
                 };
@@ -162,10 +165,13 @@ impl App {
                     }
                     p.hline(content.x_range(), top, egui::Stroke::new(1.0_f32, pal.row_rule()));
                     let y = top + 15.0;
-                    widgets::text_fit(&p, pos2(content.left(), y), Align2::LEFT_CENTER, row.name, theme::ui(13.0), pal.text_table(), name_w);
-                    p.text(pos2(x_ac, y), Align2::RIGHT_CENTER, &row.ac, theme::mono(12.0), pal.text_table());
-                    if split {
-                        p.text(pos2(x_dc, y), Align2::RIGHT_CENTER, &row.dc, theme::mono(12.0), pal.text_table());
+                    let cell = |x: f32, align: egui::Align, text: &str, font: egui::FontId, width: f32, column: usize| {
+                        policy_value(ui, &p, pos2(x, y), align, text, font, pal.text_table(), width, ("policy-cell", k, column));
+                    };
+                    cell(content.left(), egui::Align::LEFT, row.name, theme::ui(13.0), name_w, 0);
+                    cell(x_ac, egui::Align::RIGHT, &row.ac, theme::mono(12.0), ac_w, 1);
+                    if let Some(w) = dc_w {
+                        cell(x_dc, egui::Align::RIGHT, &row.dc, theme::mono(12.0), w, 2);
                     }
                 }
             }
@@ -302,6 +308,46 @@ impl App {
             p.text(pos2(region.right(), y), Align2::RIGHT_CENTER, label(n - 1).1, theme::mono(10.0), pal.text_faint);
         }
     }
+}
+
+/// The widths of the policy table's name column and, when split, of its "On battery" column;
+/// the "Plugged in" (or "Current") column has what is left of `total`, with 16 points before it
+/// and 24 before the third. Each column gets what it needs where all fit, and the names get the
+/// rest. Where they do not, the names keep at most 28 % and the value columns share the others,
+/// one that needs less than its share leaving it to the other.
+fn policy_widths(total: f32, name: f32, ac: f32, dc: Option<f32>) -> (f32, Option<f32>) {
+    let free = total - 16.0 - if dc.is_some() { 24.0 } else { 0.0 };
+    if name + ac + dc.unwrap_or(0.0) <= free {
+        return (free - ac - dc.unwrap_or(0.0), dc);
+    }
+    let room = free - name.min(total * 0.28);
+    let (ac_w, dc_w) = match dc {
+        Some(dc) => {
+            let ac_w = ac.min((room / 2.0).max(room - dc));
+            (ac_w, Some(dc.min(room - ac_w)))
+        }
+        None => (ac.min(room), None),
+    };
+    (free - ac_w - dc_w.unwrap_or(0.0), dc_w)
+}
+
+/// One cell of the policy table, centred on `at.y`, from `at.x` to the right or, right-aligned,
+/// to the left: at most two lines of `width`, the rest cut with an ellipsis and then shown whole
+/// on hover.
+#[allow(clippy::too_many_arguments)]
+fn policy_value(ui: &egui::Ui, p: &egui::Painter, at: egui::Pos2, align: egui::Align, text: &str, font: egui::FontId, color: Color32, width: f32, id: (&str, usize, usize)) {
+    let mut format = egui::TextFormat::simple(font, color);
+    format.line_height = Some(14.0);
+    let mut job = egui::text::LayoutJob::single_section(text.to_string(), format);
+    job.wrap = egui::text::TextWrapping { max_width: width.max(8.0), max_rows: 2, break_anywhere: false, overflow_character: Some('\u{2026}') };
+    job.halign = align;
+    let galley = p.layout_job(job);
+    let pos = pos2(at.x, at.y - galley.size().y / 2.0);
+    if galley.elided {
+        let rect = galley.rect.translate(pos.to_vec2());
+        ui.interact(rect, ui.scope_id().with(id), Sense::hover()).on_hover_text(text);
+    }
+    p.galley(pos, galley, color);
 }
 
 /// Least height of the clock history / per-core row and of the policy / plans row (the policy
@@ -811,6 +857,21 @@ mod tests {
         assert_eq!(policy_card(None, None), PolicyCard::Text("Reading power policy\u{2026}"));
         assert_eq!(policy_heads(true), ("Plugged in", Some("On battery")));
         assert_eq!(policy_heads(false), ("Current", None));
+    }
+
+    /// Rule 241: the columns of the policy table never take more than the card, and take what
+    /// they need where that fits.
+    #[test]
+    fn policy_column_widths() {
+        // All fit: the values as wide as they are, the names get the rest.
+        assert_eq!(policy_widths(600.0, 190.0, 100.0, Some(80.0)), (380.0, Some(80.0)));
+        assert_eq!(policy_widths(600.0, 190.0, 100.0, None), (484.0, None));
+        // Two long values: the names keep 28 %, the values share the rest.
+        assert_eq!(policy_widths(500.0, 190.0, 250.0, Some(250.0)), (140.0, Some(160.0)));
+        // A short one leaves its share to the long one.
+        assert_eq!(policy_widths(500.0, 190.0, 40.0, Some(400.0)), (140.0, Some(280.0)));
+        assert_eq!(policy_widths(500.0, 190.0, 400.0, Some(40.0)), (140.0, Some(40.0)));
+        assert_eq!(policy_widths(500.0, 190.0, 600.0, None), (140.0, None));
     }
 
     #[test]

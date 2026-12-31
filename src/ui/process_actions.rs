@@ -5,7 +5,7 @@ use super::theme::{self, Palette};
 use super::widgets::{self, Icon};
 use super::{kit, App};
 use crate::metrics::reading::Total;
-use crate::process::{self, format_bytes, Action, Priority, ProcessRow};
+use crate::process::{self, format_bytes, Action, Priority, ProcessRow, Signal};
 use eframe::egui::{self, Color32};
 use kit::DialogButton;
 
@@ -14,6 +14,8 @@ pub(super) enum Confirm {
     /// The process and everything below it (the root included).
     EndTree { members: Vec<ProcessRow> },
     EndTask,
+    /// A signal that ends the process.
+    Signal(Signal),
     Efficiency,
     Realtime,
     /// The OS refused the action (the question holds why); offer it again as root (pkexec).
@@ -66,8 +68,8 @@ impl App {
                 let members = if members.is_empty() { vec![row.clone()] } else { members };
                 Some((format!("End the process tree of {} ({})? All descendant processes will also be asked to end.", row.name, row.pid), Confirm::EndTree { members }))
             }
-            // The signals that end a process by default ask like End task does.
-            Action::Signal(s) if s.ends() => Some((format!("Send {} to {} ({})? It may end the process.", s.name(), row.name, row.pid), Confirm::EndTask)),
+            // The signals that end a process by default ask first, each with what it means.
+            Action::Signal(s) => s.meaning().map(|m| (format!("Send {} to {} ({})? {m}", s.name(), row.name, row.pid), Confirm::Signal(s))),
             Action::Efficiency(true) if self.settings.general.confirm_efficiency_mode => {
                 Some((format!("Turn on {} for {}? It lowers its priority and may make it less responsive.", process::efficiency_word().to_lowercase(), row.name), Confirm::Efficiency))
             }
@@ -193,7 +195,7 @@ impl App {
         match answer {
             Some(1) => {
                 if let Err(e) = crate::platform::reveal(path) {
-                    self.status = format!("could not open the folder: {e}");
+                    self.status = e.message(path);
                 }
                 self.dump_done = None;
             }
@@ -256,6 +258,16 @@ impl App {
                     kit::fact_box(ui, pal, &[("Frees about", &frees, Some(st.ok))]);
                     let end = format!("End {}", row.name);
                     answer = match kit::dialog_buttons(ui, pal, &[DialogButton::Ghost("Cancel"), DialogButton::Danger(&end)]) {
+                        Some(0) => Some(Answer::Cancel),
+                        Some(_) => Some(Answer::Confirm),
+                        None => None,
+                    };
+                }
+                Confirm::Signal(s) => {
+                    let title = format!("Send {} to **{}** (PID {})?", s.name(), row.name, row.pid);
+                    kit::dialog_header(ui, pal, Some((Icon::Octagon, st.danger)), &title, s.meaning().unwrap_or_default());
+                    let send = format!("Send {}", s.name());
+                    answer = match kit::dialog_buttons(ui, pal, &[DialogButton::Ghost("Cancel"), DialogButton::Danger(&send)]) {
                         Some(0) => Some(Answer::Cancel),
                         Some(_) => Some(Answer::Confirm),
                         None => None,

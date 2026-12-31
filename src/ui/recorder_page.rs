@@ -6,6 +6,7 @@ use super::pro_pages::{clock_of, TOOLBAR_H, TOOLBAR_ROW_GAP, fmt_span, list_row,
 use super::theme::{self, with_alpha};
 use super::widgets::{self, draw_graph, Button, ButtonKind, Graph, GraphLine, Icon, ScrollArea029 as _};
 use super::{fmt_hms, App, FrameData};
+use crate::platform::outside::ShowError;
 use crate::metrics::reading::pct0;
 use crate::metrics::Series;
 use crate::pro::recorder::{self, EventKind, Record};
@@ -181,9 +182,15 @@ impl App {
         }
         match click {
             Some(RecordingClick::Open(path)) => self.open_recording(ui.ctx(), path),
-            Some(RecordingClick::Reveal(path)) => {
-                kit::reveal_or_report(ui.ctx(), &path);
-            }
+            Some(RecordingClick::Reveal(path)) => match kit::reveal(&path) {
+                Ok(()) => {}
+                Err(ShowError::Missing(_)) => {
+                    self.status = format!("This recording is no longer at {}", path.display());
+                    // The list is from before it went.
+                    self.pro.recordings_listed = false;
+                }
+                Err(e) => self.status = e.message(&path),
+            },
             None => {}
         }
     }
