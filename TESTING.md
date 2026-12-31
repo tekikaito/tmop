@@ -125,6 +125,17 @@ The retry is for a short hold. Under load, Windows also refused for more than 5 
 anything over a file made by hard link (`create_file`), while it could still be opened exclusively;
 `xdg_edited_copy_is_kept` therefore saves its edit as a new file.
 
+## Showing a file that is gone (#422)
+
+- 239. Before the file manager or the Properties dialog is asked for a file or folder, TMOP looks
+  whether it is there (`platform::outside::show`, the one way to make such a request). If nothing is
+  at the path, the system is not asked and the place that asked says so: "There is no file or folder
+  at …", on Flight Recorder "This recording is no longer at …" in the status line. A path that TMOP
+  may not look at is left to the system.
+
+Tests in `platform::outside` and `process`, and `tests/missing_recording_frame.rs`, which right-clicks
+a recording in the app without a window.
+
 ## No wall-clock timing, no shared state
 
 A test in the gating run must pass on a busy machine, beside the other tests (cargo runs them on

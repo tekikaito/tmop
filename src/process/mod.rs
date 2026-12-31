@@ -829,11 +829,11 @@ pub mod actions {
             imp::sys::set_efficiency(pid, start, on)
         }
         fn open_location(&self, path: &str) -> Result<(), String> {
-            crate::platform::outside::through(crate::platform::outside::Request::Reveal(path.into()), Ok(()), || imp::sys::open_location(path))
+            crate::platform::outside::show(path.as_ref(), crate::platform::outside::Request::Reveal(path.into()), || imp::sys::open_location(path)).map_err(|e| e.to_string())
         }
         #[cfg(windows)]
         fn properties(&self, path: &str) -> Result<(), String> {
-            crate::platform::outside::through(crate::platform::outside::Request::Properties(path.into()), Ok(()), || imp::sys::properties(path))
+            crate::platform::outside::show(path.as_ref(), crate::platform::outside::Request::Properties(path.into()), || imp::sys::properties(path)).map_err(|e| e.to_string())
         }
         #[cfg(not(windows))]
         fn properties(&self, _path: &str) -> Result<(), String> {
@@ -1219,6 +1219,21 @@ mod tests {
     }
 
     const ALL_CAPS: ProcCaps = crate::platform::Caps::WINDOWS.proc;
+
+    /// Rule 239 for the actions of a process: a program file that is gone is said, and nothing is asked of the system.
+    #[test]
+    fn a_program_file_that_is_gone_is_not_asked_for() {
+        use crate::platform::outside::{take, Request};
+        let dir = crate::testenv::TempDir::new("gone-program");
+        let gone = dir.join("gone.exe").display().to_string();
+        let row = ProcessRow { pid: 0, name: "gone.exe".into(), path: Some(gone.clone()), ..Default::default() };
+        let words = format!("There is no file or folder at {gone}");
+        assert_eq!(actions::run(Action::OpenFileLocation, &row, &[]), Err(words.clone()));
+        #[cfg(windows)]
+        assert_eq!(actions::run(Action::Properties, &row, &[]), Err(words));
+        let seen = take();
+        assert!(!seen.contains(&Request::Reveal(gone.clone().into())) && !seen.contains(&Request::Properties(gone)), "{seen:?}");
+    }
 
     #[test]
     fn dispatcher_drives_the_backend() {
