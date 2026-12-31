@@ -649,7 +649,9 @@ mod tests {
     /// Sizes do not depend on egui's zoom; the compact minimum does, and follows it.
     #[test]
     fn commands_are_converted_with_the_zoom() {
-        let mut m = WindowModes::new(Mode::Full, None, false, COMPACT_MIN);
+        // Without the zoom button's own command, which only macOS gets (it has a test of its own).
+        let modes = |mode| WindowModes { zoom_unseen: false, ..WindowModes::new(mode, None, false, COMPACT_MIN) };
+        let mut m = modes(Mode::Full);
         let info = ViewportInfo { native_pixels_per_point: Some(1.25), inner_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 500.0))), ..Default::default() };
         let want = Spot { position: at(200, 100), size: Some([380.0, 528.0]) };
         m.switch(Mode::Compact, want, false);
@@ -659,7 +661,7 @@ mod tests {
         m.switch(Mode::Full, want, false);
         assert_eq!(m.frame(&info, 2.5, 0.1, |_| want).commands[0], ViewportCommand::MinInnerSize(vec2(450.0, 300.0)));
         // Created compact: the minimum is sent once the zoom is not 1, and again when it changes.
-        let mut m = WindowModes::new(Mode::Compact, None, false, COMPACT_MIN);
+        let mut m = modes(Mode::Compact);
         assert!(m.frame(&info, 1.25, 0.0, |_| want).commands.is_empty());
         assert_eq!(m.frame(&info, 1.5, 0.1, |_| want).commands, [ViewportCommand::MinInnerSize(COMPACT_MIN.into())]);
         assert!(m.frame(&info, 1.5, 0.2, |_| want).commands.is_empty());
