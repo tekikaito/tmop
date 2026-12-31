@@ -104,7 +104,7 @@ Rules for the texts:
 | Compress older history | Älteren Verlauf stauchen |  |
 | Highlight | hervorheben |  |
 | Update source | Updatequelle |  |
-| Release notes / release page | Versionshinweise / Release-Seite |  |
+| Release notes / release page | Release Notes / Release-Seite |  |
 | Skip this version / Later | Diese Version überspringen / Später |  |
 | administrator permission | Administratorberechtigung |  |
 | security software | Sicherheitssoftware |  |
@@ -206,7 +206,7 @@ Rules for the texts:
 | Open file location | Dateipfad öffnen |  |
 | Properties | Eigenschaften |  |
 | Search online | Online suchen |  |
-| Create dump file | Abbilddatei erstellen |  |
+| Create dump file | Dump-Datei erstellen |  |
 | Set priority | Priorität festlegen |  |
 | Set affinity… | Zugehörigkeit festlegen… |  |
 | View details | Details anzeigen |  |
@@ -233,7 +233,7 @@ Rules for the texts:
 | Go to services | Zu den Diensten |  |
 | Continue | Fortfahren |  |
 | Retry as {who} | Als {who} wiederholen |  |
-| memory dump | Speicherabbild | the menu entry is „Abbilddatei erstellen“ |
+| memory dump | Memory Dump | masculine; „Speicherabbild“ only in the names German Windows gives its own files |
 | I know what I'm doing | Risiko verstanden |  |
 
 ## States and ratings
@@ -411,15 +411,15 @@ Rules for the texts:
 | cooling policy | Systemkühlungsrichtlinie |  |
 | refusing to delete … | … wird nicht gelöscht |  |
 | the entries of Windows Disk Cleanup | the names German Windows shows | not checked against Windows: `vol_retail`, `vol_indexer`, `vol_internet`, `vol_offline_pages`, `vol_temporary_sync`, `vol_setup_active`, `vol_versions`, `vol_defender`. `vol_reset_logs` is clearer than the name in Windows on purpose |
-| Prune (unused objects) | Unbenutzte entfernen | of containers: Beendete entfernen |
-| dangling (image) | verwaist |  |
-| Pull (an image) | Herunterladen |  |
+| Prune (unused objects) | Prune | on buttons and headings, with what it is about behind a colon: „Prune: beendete…“, „Prune: unbenutzte Images“. The question below says in German what happens: „Entfernt alle …“ |
+| dangling (image) | Dangling | on buttons, headings and labels; „verwaist“ in the question, with „Dangling“ in brackets |
+| Pull (an image) | Pull | on buttons and headings: „Pull“, „Pull Image“; „herunterladen“ in sentences |
 | Compose up | Compose up | stays English; the menu entry is „Mit Compose-Datei starten“ |
 | Down (a stack) | Beenden und entfernen |  |
-| Kill (a container) | Sofort beenden |  |
+| Kill (a container) | Kill | on a button; „sofort beenden“ in sentences and in what was done |
 | Pause / Resume (a container) | Anhalten / Fortsetzen |  |
-| Inspect | Details |  |
-| Stats | Statistik |  |
+| Inspect | Inspect |  |
+| Stats | Stats |  |
 | Logs, Exec | Logs, Exec | stay English |
 | Container, Image, Volume, Stack, Host, Engine | the same | nouns of German; the plurals are Container, Images, Volumes, Stacks, Hosts, Engines |
 | Net rx / tx | Netz ein / aus |  |

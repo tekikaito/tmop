@@ -796,7 +796,7 @@ fn the_other_sections(run: &mut Run) {
             for want in of_the_assistant {
                 assert!(has(&de, want), "{want} in state {state}: {:?}", de.iter().map(|d| &d.text).collect::<Vec<_>>());
             }
-            for want in ["Energiesparmodus", "Verlauf l\u{f6}schen", "Einstellungsordner \u{f6}ffnen", "Versionshinweise"] {
+            for want in ["Energiesparmodus", "Verlauf l\u{f6}schen", "Einstellungsordner \u{f6}ffnen", "Release Notes"] {
                 assert!(has(&de, want), "{want}");
             }
         }
@@ -2125,7 +2125,7 @@ fn the_drivers_page(run: &mut Run) {
 fn of_docker(t: &str) -> bool {
     const SAME: &[&str] = &[
         "container", "containers", "stack", "stacks", "kernel", "podman", "colima", "rootless", "busybox", "nginx", "image", "images", "volume", "volumes", "ports", "port", "host", "engine", "name", "status", "id", "ids", "tag", "tags", "link", "log", "logs", "exec", "terminal", "swarm", "cpus", "gateways", "ipv6", "version", "repository", "compose", "up", "tcp", "ssh", "optional", "docker", "tmop", "client",
-        "cpu", "ram", "pids", "stdout", "stderr", "shell", "api", "wsl", "tar", "mb", "gb", "kb", "b", "s", "in", "all", "default", "https", "github", "com", "io",
+        "cpu", "ram", "pids", "prune", "pull", "stats", "inspect", "dangling", "stdout", "stderr", "shell", "api", "wsl", "tar", "mb", "gb", "kb", "b", "s", "in", "all", "default", "https", "github", "com", "io",
         // The engine's own: states of a container in its words, kinds of events, drivers, a digest.
         "local", "bridge", "overlay2", "linux", "x86", "active", "hours", "healthy", "none", "latest", "sha256", "udp", "test", "drwxr", "rwxr", "made", "xr", "rw", "r", "x",
     ];
@@ -2403,7 +2403,7 @@ fn the_docker_page(run: &mut Run) {
         wrong,
         all,
         &[
-            "Container app0.made entfernen?", "Die Daten darin gehen verloren.", "Volume data.made entfernen?", "Zum Best\u{e4}tigen den Namen des Volumes eingeben", "Entfernt alle beendeten Container auf local.", "Image herunterladen", "Docker-Host hinzuf\u{fc}gen", "app1.made (Wird gestartet\u{2026})",
+            "Container app0.made entfernen?", "Die Daten darin gehen verloren.", "Volume data.made entfernen?", "Zum Best\u{e4}tigen den Namen des Volumes eingeben", "Entfernt alle beendeten Container auf local.", "Pull Image", "Docker-Host hinzuf\u{fc}gen", "app1.made (Wird gestartet\u{2026})",
             "vor 1 Minute", "   Engine nicht erreichbar \u{b7} Die Engine hat nicht innerhalb von 5 Sekunden geantwortet", "Engine wird heruntergeladen (1 von 140 MB)", "TMOP-Engine einrichten", "SOCKETS AUF DIESEM COMPUTER", "WSL ist nicht installiert", "1 aktiv, 1 angehalten, 6 beendet", "Dateien im Archiv \u{fc}berschreiben gleichnamige Dateien im Volume.",
         ],
     );
@@ -2533,7 +2533,7 @@ fn the_docker_details(run: &mut Run) {
     run.app.docker.ui = Default::default();
     run.app.docker.backend = backend;
     runtime.shutdown_background();
-    finished(wrong, all, &["Zeitstempel", "Statistik", "Netz ein / aus", "Die Statistik wird f\u{fc}r laufende Container angezeigt.", "Sitzung beendet \u{2013} made up", "Neue Sitzung"]);
+    finished(wrong, all, &["Zeitstempel", "Stats", "Netz ein / aus", "Stats werden f\u{fc}r laufende Container angezeigt.", "Sitzung beendet \u{2013} made up", "Neue Sitzung"]);
 }
 
 /// Disk Space: the folder map with its lists, Clean up, Candidates, and the questions before something is deleted. The scan is
