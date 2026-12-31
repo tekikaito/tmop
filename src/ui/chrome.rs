@@ -9,7 +9,7 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Key, Rect, Response, S
 use std::time::{Duration, Instant};
 
 /// The hover of a header readout that is a GPU's last reading (#243, rule 44).
-const HELD_READOUT: &str = "The GPU is idle and read only now and then: this is its last reading.";
+pub(super) const HELD_READOUT: &str = "The GPU is idle and read only now and then: this is its last reading.";
 
 /// Window width below which the header drops the live readouts.
 const READOUTS_MIN_W: f32 = 1100.0;
@@ -42,8 +42,8 @@ fn join_machine(host: Option<String>, user: Option<String>) -> String {
     [host, user].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")
 }
 
-/// A 40 x 40 icon button of the header: faint icon, bright on hover, `selection` fill when `on`.
-fn icon_button(ui: &mut egui::Ui, rect: Rect, id: &str, icon: Icon, pal: &Palette, on: bool, tip: &str) -> Response {
+/// An icon button of the header (40 x 40; the compact mode has smaller ones): faint icon, bright on hover, `selection` fill when `on`.
+pub(super) fn icon_button(ui: &mut egui::Ui, rect: Rect, id: &str, icon: Icon, pal: &Palette, on: bool, tip: &str) -> Response {
     let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
     let p = ui.painter();
     if on {
@@ -105,9 +105,10 @@ impl App {
             let button = |x: f32| Rect::from_min_size(pos2(x, cy - 20.0), vec2(40.0, 40.0));
             let dots_rect = button(right - 40.0);
             let theme_rect = button(right - 84.0);
+            let compact_rect = button(right - 128.0);
             // No pin where the window manager ignores window levels (Wayland).
-            let pin_rect = self.caps.window_levels.then(|| button(right - 128.0));
-            right -= if pin_rect.is_some() { 128.0 } else { 84.0 } + 14.0;
+            let pin_rect = self.caps.window_levels.then(|| button(right - 172.0));
+            right -= if pin_rect.is_some() { 172.0 } else { 128.0 } + 14.0;
             let mut readouts: Vec<(&str, String, bool)> = vec![("CPU", self.smooth.cpu_share().text(pct0), false), ("RAM", self.smooth.memory_share().text(pct0), false)];
             // A disk without a reading this sample (the first one, a failed read) keeps its place
             // with a dash (#243), so the header does not jump.
@@ -197,6 +198,10 @@ impl App {
                     self.settings.window.always_on_top = !on_top;
                     self.settings_dirty = true;
                 }
+            }
+            // The compact mode (#441); an open dialog comes first.
+            if icon_button(ui, compact_rect, "hdr-compact", Icon::Compact, pal, false, "Compact mode").clicked() && !kit::dialog_open(ui.ctx()) {
+                self.set_window_mode(super::window_mode::Mode::Compact);
             }
             // Theme: the other polarity.
             let (icon, polarity) = if pal.dark { (Icon::Moon, "light") } else { (Icon::Sun, "dark") };
@@ -359,11 +364,17 @@ impl App {
         });
     }
 
-    pub(super) fn status_bar(&mut self, root: &mut egui::Ui, pal: &Palette, snap: &Snapshot) {
-        // Transient messages fade out after a while; the provider line stays.
+    /// The message of the last action, for a while after it came.
+    pub(super) fn fresh_status(&mut self) -> Option<String> {
         if self.status != self.status_seen.0 {
             self.status_seen = (self.status.clone(), Instant::now());
         }
+        (!self.status_seen.0.is_empty() && self.status_seen.1.elapsed() < Duration::from_secs(10)).then(|| self.status_seen.0.clone())
+    }
+
+    pub(super) fn status_bar(&mut self, root: &mut egui::Ui, pal: &Palette, snap: &Snapshot) {
+        // Transient messages fade out after a while; the provider line stays.
+        let message = self.fresh_status();
         // A screenshot run shows no address.
         if self.shot.is_none() && self.ip.1.map(|t| t.elapsed() > Duration::from_secs(30)).unwrap_or(true) {
             self.ip = (crate::pro::connections::primary_ipv4().map(|a| a.to_string()), Some(Instant::now()));
@@ -401,8 +412,8 @@ impl App {
             if self.settings.window.uptime_visible {
                 parts.push((format!("Up {}", snap.uptime.map_or_else(|| NONE_TEXT.to_string(), fmt_hms)), pal.text_faint));
             }
-            if !self.status_seen.0.is_empty() && self.status_seen.1.elapsed() < Duration::from_secs(10) {
-                parts.push((self.status_seen.0.clone(), pal.text));
+            if let Some(message) = message {
+                parts.push((message, pal.text));
             }
             let right_reserved = 300.0;
             let clip = p.with_clip_rect(Rect::from_min_max(r.min, pos2(r.right() - right_reserved, r.bottom())));

@@ -83,11 +83,19 @@ pub fn drag_area(ui: &mut egui::Ui, rect: Rect) {
 /// Minimize, maximize (restore) and close at the right of the header, ending at `right` and
 /// centred on `cy`, with a rule left of them. Returns the x left of the rule.
 pub fn window_buttons(ui: &mut egui::Ui, right: f32, cy: f32, pal: &Palette) -> f32 {
+    let left = buttons(ui, right, cy, BUTTON, pal);
+    let rule = left - 10.0;
+    ui.painter().line_segment([pos2(rule + 0.5, cy - 12.0), pos2(rule + 0.5, cy + 12.0)], Stroke::new(1.0_f32, pal.sidebar_rule));
+    rule
+}
+
+/// The three buttons alone, `size` high and wide. Returns the x of the leftmost one's left edge.
+pub fn buttons(ui: &mut egui::Ui, right: f32, cy: f32, size: f32, pal: &Palette) -> f32 {
     let maximized = filled(ui.ctx());
     let order = [WindowButton::Minimize, WindowButton::Maximize, WindowButton::Close];
-    let left = right - 3.0 * BUTTON - 2.0 * BUTTON_GAP;
+    let left = right - 3.0 * size - 2.0 * BUTTON_GAP;
     for (i, kind) in order.into_iter().enumerate() {
-        let rect = Rect::from_min_size(pos2(left + i as f32 * (BUTTON + BUTTON_GAP), cy - BUTTON / 2.0), vec2(BUTTON, BUTTON));
+        let rect = Rect::from_min_size(pos2(left + i as f32 * (size + BUTTON_GAP), cy - size / 2.0), vec2(size, size));
         let resp = ui.interact(rect, Id::unique(("tmop-window-button", i)), Sense::click());
         let p = ui.painter();
         let hot = resp.hovered();
@@ -117,9 +125,7 @@ pub fn window_buttons(ui: &mut egui::Ui, right: f32, cy: f32, pal: &Palette) -> 
             });
         }
     }
-    let rule = left - 10.0;
-    ui.painter().line_segment([pos2(rule + 0.5, cy - 12.0), pos2(rule + 0.5, cy + 12.0)], Stroke::new(1.0_f32, pal.sidebar_rule));
-    rule
+    left
 }
 
 /// The 10 px line glyphs of the window buttons.

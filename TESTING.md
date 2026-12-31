@@ -157,6 +157,21 @@ test in `ui::power_page`.
 244. What failed in a benchmark run is still said on the run card after the run, until the next one
      (`pro::bench`).
 
+## The compact mode (#441)
+
+245. The compact mode and the full view each keep their own size and place. Switching, the wait until
+     a size has settled, closing TMOP and maximizing never write one mode's values into the other's
+     (`ui::window_mode`). A settings file without the new keys loads as before (`settings`).
+246. The compact page keeps every text inside its part and the window, and no two texts lie over each
+     other: from the smallest window up, at three scale factors, light and dark, with missing, held
+     and very long readings and without a GPU (`tests/compact_frame.rs`).
+247. In the compact mode a dialog fits the smallest window: its buttons are always visible, and its
+     text scrolls above them (`tests/compact_frame.rs`, `ui::kit`).
+248. *End task* there asks about the root process of the selected app, not its busiest one. When the
+     app exits, the selection ends; it never moves to another app (`ui::compact`).
+249. Ending a process tree ends only processes the dialog counted. One that started while the
+     dialog was open is left alone (`ui::process_actions`).
+
 ## No wall-clock timing, no shared state
 
 A test in the gating run must pass on a busy machine, beside the other tests (cargo runs them on

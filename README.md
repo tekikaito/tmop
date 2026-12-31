@@ -85,6 +85,10 @@ curl -fsSL https://tmop.dev/install.sh | sh
 - **See which programs start with your computer, which apps are installed** and a lot more in the
   menu on the left.
 - **Open the small desktop monitor** with the *Popout* button at the bottom left.
+- **Make the window small:** the button with the two arrows at the top right switches to the compact
+  mode, one page with CPU, memory, disk, GPU, network and the busiest apps, where you can also end an
+  app. *Full view* switches back. TMOP remembers a size and place for each and opens in the one you
+  used last.
 - **See each disk on its own:** right-click the *Disk* card on *Performance* or *Summary* and
   choose *Show disks separately* (it only appears when TMOP finds two or more disks).
 - **Put table columns in the order you like:** drag a column header onto another column, or

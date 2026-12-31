@@ -33,7 +33,8 @@
 use std::io::{self, BufWriter, Write};
 use tmop::metrics::Collector;
 use tmop::settings;
-use tmop::ui::{placement, App, Launch, Page};
+use tmop::ui::window_mode::{FULL_MIN, FULL_SIZE};
+use tmop::ui::{compact, placement, App, Launch, Page};
 
 /// Exit code for a command that prints to stdout. A reader that closes the pipe early
 /// (`| head -1`, `| grep -q`) is a normal end, not an error; `println!` would panic on it (#78).
@@ -382,6 +383,7 @@ fn main() -> eframe::Result<()> {
         tray: args.iter().any(|a| a == tmop::tray::FLAG || a == tmop::tray::FLAG_ALIAS),
         replacing: false,
         restore: None,
+        compact: false,
         transparent_window: false,
         background_blocked: None,
         background_probed: false,
@@ -418,11 +420,16 @@ fn main() -> eframe::Result<()> {
     if let Some(skin) = value(&["--popout-skin="]) {
         settings.popout.skin = skin;
     }
-    let maximized = args.iter().any(|a| a == "--maximized") || (!popout_only && size.is_none() && settings.window.maximized);
+    // The compact mode, when it was the one used last (#441) and nothing asks for the full view: a
+    // size, the maximized window, a screenshot, or something that is shown on a page.
+    let shows_page = launch.start_page.is_some() || launch.start_device.is_some() || launch.bench.is_some() || launch.disk_scan.is_some() || launch.docker_terminal.is_some() || launch.docker_tab.is_some() || launch.engine_test.is_some() || launch.settings_section.is_some();
+    launch.compact = settings.window.compact && !popout_only && size.is_none() && !args.iter().any(|a| a == "--maximized") && launch.shot.is_none() && !shows_page;
+    let title_bar = !popout_only && tmop::platform::desktop::own_title_bar();
+    let maximized = args.iter().any(|a| a == "--maximized") || (!popout_only && !launch.compact && size.is_none() && settings.window.maximized);
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title(format!("{} \u{2013} {}", tmop::APP_NAME, tmop::APP_LONG_NAME))
         .with_app_id(tmop::APP_ID)
-        .with_inner_size(size.unwrap_or([1320.0, 860.0]))
+        .with_inner_size(size.unwrap_or(if launch.compact { compact::default_size(title_bar) } else { FULL_SIZE }))
         // The main window opens as it was closed, unless a size is asked for; the pop-out alone
         // has its own fixed size.
         .with_maximized(maximized);
@@ -441,13 +448,13 @@ fn main() -> eframe::Result<()> {
     }
     // A Wayland compositor without server-side decorations (GNOME): TMOP's header becomes the
     // title bar instead of winit's bare fallback frame.
-    if !popout_only && tmop::platform::desktop::own_title_bar() {
+    if title_bar {
         viewport = viewport.with_decorations(false);
     }
     // The main window's minimum only: macOS enforces it on any window, and it made the `--popout`
     // window 900x600 there.
     if !popout_only {
-        viewport = viewport.with_min_inner_size([900.0, 600.0]);
+        viewport = viewport.with_min_inner_size(if launch.compact { compact::min_size(title_bar) } else { FULL_MIN });
     }
     let mut popout_width = 0.0;
     if popout_only {
@@ -468,10 +475,12 @@ fn main() -> eframe::Result<()> {
         let restore = if popout_only {
             placement::usable(settings.popout.position, popout_width)
         } else {
-            if let Some(s) = settings.window.size.filter(|s| s[0] > 0.0 && s[1] > 0.0) {
+            let w = &settings.window;
+            let (position, saved, usual) = if launch.compact { (w.compact_position, w.compact_size, compact::default_size(title_bar)) } else { (w.position, w.size, FULL_SIZE) };
+            if let Some(s) = saved.filter(|s| s[0] > 0.0 && s[1] > 0.0) {
                 viewport = viewport.with_inner_size(s);
             }
-            placement::usable(settings.window.position, settings.window.size.map_or(1320.0, |s| s[0]))
+            placement::usable(position, saved.map_or(usual[0], |s| s[0]))
         };
         if let Some(p) = &restore {
             // The main window is created before any zoom applies.
