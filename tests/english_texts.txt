@@ -359,6 +359,7 @@ words.made
 · # KB
 ■ # GB free · almost full
 ? Building the folder map…
+? Building the folder tree…
 ? MFT · # s
 ? MFT · # s · # MB freed
 ? Reading MFT #%

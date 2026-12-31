@@ -156,7 +156,7 @@ impl App {
                     if progress.running {
                         let c = content.center();
                         p.text(c - vec2(0.0, 22.0), Align2::CENTER_CENTER, tr!(lang, folder_map_building), theme::ui(13.0), pal.text_faint);
-                        widgets::text_fit(&p, c + vec2(0.0, 24.0), Align2::CENTER_CENTER, &progress.current, theme::mono(11.0), pal.text_faint, content.width() * 0.8);
+                        widgets::text_fit(&p, c + vec2(0.0, 24.0), Align2::CENTER_CENTER, &disk_words::scan_step(lang, &progress.current), theme::mono(11.0), pal.text_faint, content.width() * 0.8);
                         let track = Rect::from_center_size(c, vec2((content.width() * 0.5).min(360.0), 4.0));
                         p.rect_filled(track, 2.0, pal.raise(0.08));
                         widgets::note_motion();

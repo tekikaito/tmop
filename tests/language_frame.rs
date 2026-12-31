@@ -1271,6 +1271,10 @@ type Openers = Vec<(String, Box<dyn Fn(&mut Run)>)>;
 /// The widths of the window for a page, high enough for all of it, and the smallest window.
 const PAGE_SIZES: [(f32, f32); 6] = [(900.0, 600.0), (900.0, 2000.0), (1000.0, 2000.0), (1200.0, 2000.0), (1366.0, 2000.0), (1920.0, 2000.0)];
 
+/// The title of the first column of *Services* and *Drivers* on this system, in both languages.
+const FIRST_OF_SERVICES: (&str, &str) = if cfg!(target_os = "linux") { ("UNIT", "UNIT") } else if cfg!(target_os = "macos") { ("LABEL", "LABEL") } else { ("NAME", "NAME") };
+const FIRST_OF_DRIVERS: (&str, &str) = if cfg!(target_os = "macos") { ("BUNDLE ID", "BUNDLE-ID") } else { ("NAME", "NAME") };
+
 /// Rule 226: the table with a first column of these titles, English and German, is copied as the same CSV in both languages.
 fn same_csv(run: &mut Run, titles: (&str, &str), frame: &mut Page1<'_>) -> String {
     let size = (1920.0, 2000.0);
@@ -1845,7 +1849,7 @@ fn the_inventory_pages(run: &mut Run) {
         look.at_rest(run, &PAGE_SIZES, &mut frame);
         look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
         if data.as_ref().is_ok_and(|l| !l.is_empty()) {
-            same_csv(run, ("NAME", "NAME"), &mut frame);
+            same_csv(run, FIRST_OF_SERVICES, &mut frame);
         }
     }
     let inv = &mut run.app.pro.inv;
@@ -1928,7 +1932,7 @@ fn the_drivers_page(run: &mut Run) {
         look.at_rest(run, &PAGE_SIZES, &mut frame);
         look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
         if data.as_ref().is_ok_and(|l| !l.is_empty()) {
-            same_csv(run, ("NAME", "NAME"), &mut frame);
+            same_csv(run, FIRST_OF_DRIVERS, &mut frame);
         }
     }
     run.app.pro.drivers_table.selected = None;
@@ -1940,7 +1944,7 @@ fn the_drivers_page(run: &mut Run) {
             load(&mut run.app.pro.drivers, &mixed);
             plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.drivers_page(ui, fd))
         };
-        same_csv(run, ("NAME", "NAME"), &mut frame);
+        same_csv(run, FIRST_OF_DRIVERS, &mut frame);
     }
     run.app.pro.drivers_table.sort = 0;
     finished(wrong, all, &["DRITTANBIETER", "Deaktiviert", "Dateisystem", "In Verwendung", "Im Kernelbaum", "Pfad kopieren", "Das Lesen ist fehlgeschlagen: made up"]);

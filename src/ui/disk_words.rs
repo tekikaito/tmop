@@ -259,6 +259,18 @@ fn failure(lang: Lang, english: &str) -> Option<String> {
     None
 }
 
+/// What the scan does now: a step it names in English, or the folder it reads.
+pub(super) fn scan_step(lang: Lang, current: &str) -> String {
+    if let Some(percent) = current.strip_prefix("Reading MFT ").and_then(|p| p.strip_suffix('%')) {
+        return tr!(lang, scan_reading_mft, percent = percent);
+    }
+    match current {
+        "Building the folder tree\u{2026}" => tr!(lang, scan_building_tree).into(),
+        "The scan stopped unexpectedly" => tr!(lang, scan_ended_itself).into(),
+        folder => folder.into(),
+    }
+}
+
 /// The name of an entry in the list of what was skipped: a path, the bin, or an entry of Windows Disk Cleanup.
 pub(super) fn skipped_name(lang: Lang, path: &std::path::Path) -> String {
     let shown = path.display().to_string();
@@ -481,6 +493,23 @@ fn fixed(lang: Lang, english: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each step the scan names in its source files has a text, and a folder is shown as it is.
+    #[test]
+    fn the_steps_of_a_scan_have_texts() {
+        let mut steps = 0;
+        for source in [include_str!("../pro/mft.rs"), include_str!("../pro/diskspace.rs")] {
+            for rest in source.split("p.current = ").skip(1) {
+                let Some(step) = rest.trim_start_matches("format!(").strip_prefix('"').and_then(|r| r.split('"').next()) else { continue };
+                let step = step.replace("{pct}", "7").replace("\\u{2026}", "\u{2026}");
+                assert_eq!(scan_step(Lang::En, &step), step);
+                assert!(marked(&scan_step(Lang::Marked, &step)), "no text for {step:?}");
+                steps += 1;
+            }
+        }
+        assert_eq!(steps, 4);
+        assert_eq!(scan_step(Lang::Marked, "C:\\made"), "C:\\made");
+    }
 
     fn marked(text: &str) -> bool {
         text.starts_with('\u{ab}')

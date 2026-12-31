@@ -2078,6 +2078,9 @@ texts! {
     scan_folders(count) = "{count} folders";
     folder_map = "Folder map";
     folder_map_of(name) = "Folder map \u{b7} {name}";
+    scan_reading_mft(percent) = "Reading MFT {percent}%";
+    scan_building_tree = "Building the folder tree\u{2026}";
+    scan_ended_itself = "The scan stopped unexpectedly";
     folder_map_building = "Building the folder map\u{2026}";
     folder_map_hint = "Click a folder to zoom in \u{b7} right-click for the folder menu";
     space_freed(size) = "{size} freed";
