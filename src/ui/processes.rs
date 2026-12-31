@@ -1053,7 +1053,7 @@ fn history_strip(p: &egui::Painter, rect: Rect, fd: &FrameData<'_>, pal: &Palett
         widgets::sparkline_timed(p, graph, &lines, 0.15, net, clock);
         let ay = graph.bottom() + 6.0;
         p.text(pos2(graph.left(), ay), Align2::LEFT_TOP, &left, theme::mono(10.0), pal.text_faint);
-        // While the values are old, their age (rule 257): shorter than the text it stands in for.
+        // While the values are old, their age (rule 258): shorter than the text it stands in for.
         let middle = mark.as_deref().unwrap_or(if net { "\u{2193} solid \u{b7} \u{2191} dashed" } else { mid.as_str() });
         p.text(pos2(graph.center().x, ay), Align2::CENTER_TOP, middle, theme::mono(10.0), pal.text_faint);
         p.text(pos2(graph.right(), ay), Align2::RIGHT_TOP, "now", theme::mono(10.0), pal.text_faint);

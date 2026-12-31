@@ -295,7 +295,7 @@ impl StatTile {
     pub fn new(label: impl Into<String>, value: impl Into<String>, sub: impl Into<String>) -> Self {
         Self { label: label.into(), value: value.into(), sub: sub.into(), bar: None, icon: None, old: false }
     }
-    /// A value of a sample of `age`: an old one is faint, its age first in the sub line (rule 257).
+    /// A value of a sample of `age`: an old one is faint, its age first in the sub line (rule 258).
     pub fn aged(mut self, age: crate::metrics::age::Age) -> Self {
         self.sub = age.before(&self.sub);
         self.old = age.is_old();

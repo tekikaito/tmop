@@ -298,13 +298,19 @@ impl App {
         let tx = rect.left() + pad_x + ring + 36.0;
         let mut ty = rect.top() + pad_y + (main_h - text_h) / 2.0;
         let mut label_text = if v.pressure { "SYSTEM HEALTH \u{b7} PRESSURE" } else { "SYSTEM HEALTH" }.to_string();
-        if let Some(mark) = fd.age.mark() {
-            label_text = format!("{label_text} \u{b7} {mark}");
-        }
-        let label_r = widgets::tracked_text(&p, pos2(tx, ty), Align2::LEFT_TOP, &label_text, theme::ui(11.0), pal.text_faint, 0.16);
         // The recorded problems (#336), at the top right: a link to the Findings page.
         let link = findings.text();
-        let link_w = (widgets::text_width(&p, link, theme::ui(12.0)) + 4.0).min(rect.right() - pad_x - label_r.right() - 24.0);
+        let link_need = widgets::text_width(&p, link, theme::ui(12.0)) + 4.0;
+        // How old the values are (rule 258), where the link keeps its width beside it; the cards below
+        // say it in any case.
+        if let Some(mark) = fd.age.mark() {
+            let marked = format!("{label_text} \u{b7} {mark}");
+            if tx + widgets::tracked_width(&p, &marked, theme::ui(11.0), 0.16) + 24.0 + link_need <= rect.right() - pad_x {
+                label_text = marked;
+            }
+        }
+        let label_r = widgets::tracked_text(&p, pos2(tx, ty), Align2::LEFT_TOP, &label_text, theme::ui(11.0), pal.text_faint, 0.16);
+        let link_w = link_need.min(rect.right() - pad_x - label_r.right() - 24.0);
         if link_w > 60.0 {
             let hit = Rect::from_min_size(pos2(rect.right() - pad_x - link_w, rect.top() + 12.0), vec2(link_w, 20.0));
             let resp = ui.interact(hit, ui.scope_id().with("findings-link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(findings.tooltip());

@@ -1,4 +1,4 @@
-//! How old the newest sample is when a frame shows it (#426, rule 257): of now, old and marked as
+//! How old the newest sample is when a frame shows it (#426, rule 258): of now, old and marked as
 //! such, or too old to be a current value at all.
 
 use super::{gap_limit, History, Snapshot};
@@ -152,7 +152,7 @@ mod tests {
         h
     }
 
-    /// Rule 257 at the default rate (0.5 s, gap limit 1.25 s), on made-up clocks.
+    /// Rule 258 at the default rate (0.5 s, gap limit 1.25 s), on made-up clocks.
     #[test]
     fn an_old_sample_is_marked_and_then_gone() {
         let t0 = Instant::now();

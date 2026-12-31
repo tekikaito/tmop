@@ -316,7 +316,7 @@ impl App {
                 4 => a.power().text(|w| format!("{w:.0} W")),
                 _ => a.clock().text(|m| format!("{m} MHz")),
             });
-            // The card above says how old (rule 257).
+            // The card above says how old (rule 258).
             if old && col > 0 { cell.color(pal.text_faint) } else { cell }
         };
         let (mut cols, id) = if narrow { (OVERVIEW_NARROW, "gpu-overview-narrow") } else { (OVERVIEW_COLS, "gpu-overview") };

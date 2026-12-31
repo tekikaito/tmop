@@ -170,6 +170,12 @@ test in `ui::power_page`.
 `tests/performance_cards_frame.rs` draws the page in the real app without a window, with made-up GPUs
 and disks, and clicks on it.
 
+## The header stays still
+
+257. The search field and the readouts in the header stay where they are, and as wide as they are,
+     while the figures change: each figure has the room of "100%", also while it is a dash,
+     and a longer text is cut off there (`tests/header_search_frame.rs`).
+
 ## No wall-clock timing, no shared state
 
 A test in the gating run must pass on a busy machine, beside the other tests (cargo runs them on
@@ -373,7 +379,7 @@ display scales of 100, 125, 150 and 200 %.
 - 245. Over the empty edge of rule 237 the hover readout of a *Performance* graph is a dash with the time
   under the pointer, and the cursor line stands at the pointer. While the edge is empty, all times of
   the readout count from now.
-- 257. A value of the newest sample is a current one up to the gap limit (twice the update interval
+- 258. A value of the newest sample is a current one up to the gap limit (twice the update interval
   and 0.25 s), where the edge of rule 237 empties. From then on it stays, faint and with its age
   ("12 s ago"), and 10 s after the sample, or after twice the gap limit where that is later, it is
   "—", never 0. This holds for the header, *Summary*, *Performance*, *Power*, the tiles above
@@ -386,8 +392,8 @@ display scales of 100, 125, 150 and 200 %.
 cargo test --locked --lib -- ui::widgets::pixels frames_come a_slow_frame the_app_rests   # rules 232-235
 cargo test --locked --lib -- ui::graph_map::glide a_gliding   # rules 236-238
 cargo test --locked --lib -- over_the_empty_edge   # rule 245
-cargo test --locked --lib -- metrics::age a_still_graph the_app_rests   # rule 257
-cargo test --locked --test old_values_frame   # rule 257
+cargo test --locked --lib -- metrics::age a_still_graph the_app_rests   # rule 258
+cargo test --locked --test old_values_frame   # rule 258
 cargo test --locked --test frame_rate_frame
 ```
 

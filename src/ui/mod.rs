@@ -433,7 +433,7 @@ const SETTLED: f32 = 0.25;
 /// The same for clocks, in MHz: half of the 10 MHz a clock in hundredths of a GHz shows.
 const SETTLED_MHZ: f32 = 5.0;
 
-/// `pal` for values of a sample of `age`: faint text while they are old (rule 257).
+/// `pal` for values of a sample of `age`: faint text while they are old (rule 258).
 fn value_pal(pal: &Palette, age: Age) -> Palette {
     if age.is_old() {
         Palette { text: pal.text_faint, text_dim: pal.text_faint, ..*pal }
@@ -444,7 +444,7 @@ fn value_pal(pal: &Palette, age: Age) -> Palette {
 
 /// Everything a page needs for one frame.
 pub struct FrameData<'a> {
-    /// The newest sample; without its readings once it is too old ([`Age::Gone`], rule 257).
+    /// The newest sample; without its readings once it is too old ([`Age::Gone`], rule 258).
     pub snap: &'a Snapshot,
     /// The newest sample as it was taken, for which figures have a place on a page.
     pub taken: &'a Snapshot,
@@ -472,7 +472,7 @@ pub struct FrameData<'a> {
 }
 
 impl FrameData<'_> {
-    /// The palette for values of the sample: its text is faint while they are old (rule 257).
+    /// The palette for values of the sample: its text is faint while they are old (rule 258).
     pub fn value_pal(&self) -> Palette {
         value_pal(&self.pal, self.age)
     }
@@ -1751,7 +1751,7 @@ impl App {
             Some(iv) if hf => graph_map::phase_at(&hist, iv, self.last_sample_at, now),
             _ => 0.0,
         };
-        // A sample that is late is marked as old, and after a while it is no reading (rule 257).
+        // A sample that is late is marked as old, and after a while it is no reading (rule 258).
         if interval.is_none() {
             self.resumed_at = None;
         } else if self.resumed_at.is_none() {
@@ -1909,7 +1909,7 @@ impl App {
         self.paced = hf && (drawn_motion || smooth_moving);
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         let wait = if self.paced { Duration::from_secs_f32(1.0 / fps) } else { crate::lowpower::heartbeat(low, focused) };
-        // No sample brings the frame in which one gets old: one more at its next change (rule 257).
+        // No sample brings the frame in which one gets old: one more at its next change (rule 258).
         self.pacer.request(ctx, age_changes.map_or(wait, |t| t.min(wait)));
     }
 }
@@ -2440,14 +2440,14 @@ mod tests {
         for _ in 0..5 {
             frame(&mut app, None);
         }
-        // The sample is of now again, not late as made up above, when a frame comes sooner (rule 257).
+        // The sample is of now again, not late as made up above, when a frame comes sooner (rule 258).
         std::sync::Arc::make_mut(&mut app.sampler.shared.lock().unwrap().history).taken = Some(Instant::now());
         let mut still: Vec<_> = (0..15).map(|_| frame(&mut app, None)).collect();
         still.sort();
         let (delay, whole) = still[7];
         assert!(delay <= crate::lowpower::HEARTBEAT && whole >= crate::lowpower::HEARTBEAT, "{still:?}");
 
-        // Rule 257: no sample for `age`. The frame's age marks, the dashes it shows and its delay.
+        // Rule 258: no sample for `age`. The frame's age marks, the dashes it shows and its delay.
         app.page = Page::Summary;
         let late = |app: &mut App, age: Duration| {
             (0..50).find_map(|_| {

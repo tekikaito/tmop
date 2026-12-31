@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 const HELD_READOUT: &str = "The GPU is idle and read only now and then: this is its last reading.";
 
 /// The hover text of a readout that is not of now, which is drawn faint: a GPU's held reading
-/// (rule 44) or a value that is old (rule 257).
+/// (rule 44) or a value that is old (rule 258).
 fn readout_hint(held: bool, age: Age) -> Option<String> {
     let old = age.mark().map(|m| format!("Last reading, {m}."));
     old.or_else(|| held.then(|| HELD_READOUT.to_string()))
@@ -21,9 +21,26 @@ fn readout_hint(held: bool, age: Age) -> Option<String> {
 
 /// Window width below which the header drops the live readouts.
 const READOUTS_MIN_W: f32 = 1100.0;
+/// The widest text a header readout is meant to say.
+const WIDEST_READOUT: &str = "100%";
+
+/// The room a header readout's value gets: that of [`WIDEST_READOUT`], whatever it says now. So neither the
+/// readouts nor the search beside them move when a value gets longer or shorter (rule 257).
+fn readout_slot(p: &egui::Painter) -> f32 {
+    widgets::text_width(p, WIDEST_READOUT, theme::mono_medium(12.0))
+}
+
+/// A readout's value, cut off with "\u{2026}" where it is longer than its `slot`.
+fn readout_value(p: &egui::Painter, value: &str, slot: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(value.to_string(), theme::mono_medium(12.0), color);
+    // Half a pixel more, so that rounding does not cut the widest one.
+    job.wrap = egui::text::TextWrapping::truncate_at_width(slot + 0.5);
+    p.layout_job(job)
+}
+
 /// How wide the readouts of the header are, with the space after each.
 pub(super) fn readouts_width(p: &egui::Painter, readouts: &[(&str, String, bool)]) -> f32 {
-    readouts.iter().map(|(label, value, _)| widgets::text_width(p, value, theme::mono_medium(12.0)) + widgets::text_width(p, label, theme::mono(12.0)) + 6.0 + 14.0).sum()
+    readouts.iter().map(|(label, _, _)| readout_slot(p) + widgets::text_width(p, label, theme::mono(12.0)) + 6.0 + 14.0).sum()
 }
 
 /// The smallest width of the search field; with less room it is left out.
@@ -138,12 +155,14 @@ impl App {
             let badge = super::assistant::badge(&self.settings.assistant);
             let show_readouts = full.width() >= READOUTS_MIN_W && super::assistant::readouts_can_stay(&p, badge.as_ref(), left + 8.0, right, readouts_width(&p, &readouts), 20.0, SEARCH_MIN_W);
             if show_readouts {
-                let mut x = right;
+                let (mut x, slot) = (right, readout_slot(&p));
                 for (label, value, held) in readouts.iter().rev() {
                     let hint = readout_hint(*held, age);
-                    let vw = widgets::text_width(&p, value, theme::mono_medium(12.0));
-                    x -= vw;
-                    let r = p.text(pos2(x, cy), Align2::LEFT_CENTER, value, theme::mono_medium(12.0), if hint.is_some() { pal.text_faint } else { pal.text });
+                    x -= slot;
+                    let color = if hint.is_some() { pal.text_faint } else { pal.text };
+                    let text = readout_value(&p, value, slot, color);
+                    let r = Align2::LEFT_CENTER.anchor_size(pos2(x, cy), text.size());
+                    p.galley(r.min, text, color);
                     if let Some(hint) = hint {
                         ui.interact(r, ui.scope_id().with(("readout-held", *label)), Sense::hover()).on_hover_text(hint);
                     }
@@ -416,7 +435,7 @@ impl App {
             if self.settings.window.uptime_visible {
                 parts.push((format!("Up {}", snap.uptime.map_or_else(|| NONE_TEXT.to_string(), fmt_hms)), pal.text_faint));
             }
-            // After the figures of the sample, so none of them moves (rule 257).
+            // After the figures of the sample, so none of them moves (rule 258).
             parts.extend(age.mark().map(|m| (m, pal.text_faint)));
             if !self.status_seen.0.is_empty() && self.status_seen.1.elapsed() < Duration::from_secs(10) {
                 parts.push((self.status_seen.0.clone(), pal.text));
@@ -532,7 +551,7 @@ mod tests {
     use super::*;
     use crate::ui::flat_icons::painted_bounds;
 
-    /// Rules 44 and 257: a faint readout says why on hover, a current one has nothing to say.
+    /// Rules 44 and 258: a faint readout says why on hover, a current one has nothing to say.
     #[test]
     fn a_readout_that_is_not_of_now_says_so() {
         assert_eq!(readout_hint(false, Age::Now), None);

@@ -49,7 +49,7 @@ pub struct Reading {
     pub aux: String,
 }
 
-/// The reading of `q`; an old one (rule 257) has its age in place of the line under it.
+/// The reading of `q`; an old one (rule 258) has its age in place of the line under it.
 pub fn reading(q: Quadrant, fd: &FrameData<'_>, fahrenheit: bool) -> Reading {
     let mut r = reading_now(q, fd, fahrenheit);
     if let Some(mark) = fd.age.mark().filter(|_| r.text != NONE_TEXT) {
@@ -59,7 +59,7 @@ pub fn reading(q: Quadrant, fd: &FrameData<'_>, fahrenheit: bool) -> Reading {
 }
 
 /// The heading of the process list; while the values above it are old it says so in every style,
-/// also where a tile has no room for it (rule 257): "TOP 5 \u{b7} 12 s ago".
+/// also where a tile has no room for it (rule 258): "TOP 5 \u{b7} 12 s ago".
 fn procs_heading(rows: usize, age: Age) -> String {
     match age.mark() {
         Some(mark) => format!("TOP {rows} \u{b7} {mark}"),
@@ -639,7 +639,7 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opac
     let show_aux = skin.meters.as_ref().and_then(|m| m.auxiliary).unwrap_or(false);
     // Rows: one label column width for every row so the bars line up.
     let label_w = readings.iter().map(|r| widgets::text_width(&painter, r.quadrant.label(), label_f.clone())).fold(0.0, f32::max) + 12.0;
-    // Old values (rule 257) are dimmed: their text and what is lit of their meters.
+    // Old values (rule 258) are dimmed: their text and what is lit of their meters.
     let old = fd.age.is_old();
     let p_value = if old { Paint { primary: p.secondary, ..p.clone() } } else { p.clone() };
     for (i, r) in readings.iter().enumerate() {
@@ -796,7 +796,7 @@ fn draw_classic(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, 
         let r = widgets::tracked_text(&painter, pos2(x, hc), Align2::LEFT_CENTER, &title, title_font(skin, typo.title.as_ref()), p.title, 0.14);
         x = r.right() + 8.0;
     }
-    // The age of old values (rule 257) is shorter than the text it stands in for.
+    // The age of old values (rule 258) is shorter than the text it stands in for.
     let about = fd.age.mark().unwrap_or_else(|| format!("popout \u{b7} {:.0}%", opacity * 100.0));
     painter.text(pos2(x, hc), Align2::LEFT_CENTER, about, theme::mono(10.0), p.faint);
     hline(header.bottom() + 0.5);

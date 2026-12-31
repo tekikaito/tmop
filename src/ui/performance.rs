@@ -448,7 +448,7 @@ impl App {
                 (_, Some(v)) => &v.title,
                 _ => d.title(),
             };
-            // Faint while old; the detail card and the header say how old (rule 257).
+            // Faint while old; the detail card and the header say how old (rule 258).
             let vpal = if d == Device::Docker { pal } else { fd.value_pal() };
             let value_w = widgets::text_width(&p, &view.value, theme::mono(12.0));
             let name_w = r.width() - 24.0 - value_w - 8.0;
@@ -484,7 +484,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn detail(&self, ui: &mut egui::Ui, fd: &FrameData<'_>, x: f32, y: f32, w: f32, figure: bool, act: &mut Option<Act>) -> f32 {
         let pal = fd.pal;
-        // Facts and labels of the sample are faint while it is old; the head says how old (rule 257).
+        // Facts and labels of the sample are faint while it is old; the head says how old (rule 258).
         let vpal = fd.value_pal();
         let p = ui.painter().clone();
         let slot = p.add(Shape::Noop);
@@ -636,7 +636,7 @@ impl App {
                     None => s.gpu.adapters.iter().collect(),
                 };
                 // Beside the utilisation, when it is one GPU's: the one shown, or the only one reporting.
-                // By the sample as taken, so its place stays when it is too old to show (rule 257).
+                // By the sample as taken, so its place stays when it is too old to show (rule 258).
                 let taken = &fd.taken.gpu.adapters;
                 let mut reporting = (0..taken.len()).filter(|i| one.is_none_or(|(n, _)| n == *i) && taken[*i].temperature().value().is_some());
                 let gpu_temp = match (reporting.next(), reporting.next()) {
@@ -1173,7 +1173,7 @@ impl App {
         ])
         // Fast Startup is a Windows setting; other OSes report None and get no row.
         .chain((cfg!(windows) || det.fast_startup.is_some()).then(|| ("Fast Startup", yes_no(det.fast_startup))))
-        // The two figures of the sample are faint while it is old (rule 257).
+        // The two figures of the sample are faint while it is old (rule 258).
         .map(|(k, v)| (k.to_string(), v, false, (fd.age.is_old() && matches!(k, "Kernel time" | "Fastest core")).then_some(pal.text_faint)))
         .collect();
         let cols = if w >= 900.0 { 3 } else if w >= 560.0 { 2 } else { 1 };
@@ -1248,7 +1248,7 @@ fn head(p: &egui::Painter, pal: &Palette, x: f32, y: f32, w: f32, h: &Head<'_>, 
 
 /// [`head`], with room for the [`view_switch`] when `switch` is given: the longest text the card
 /// shows beside its value. Returns the height, and where the switch goes. The value of an old sample
-/// is faint, with its age below it in the space before the graph (rule 257).
+/// is faint, with its age below it in the space before the graph (rule 258).
 #[allow(clippy::too_many_arguments)]
 fn head_with(p: &egui::Painter, pal: &Palette, x: f32, y: f32, w: f32, h: &Head<'_>, age: Age, switch: Option<&str>) -> (f32, Option<Rect>) {
     let (num, unit) = &h.value;
@@ -1295,14 +1295,14 @@ struct PlotCtx<'a> {
     /// When the samples were taken, for lines of the system history (#201): positions, time
     /// labels and the hover readout follow the real times. `None` for other series.
     clock: Option<Clock<'a>>,
-    /// Seconds since the newest sample once it is old (rule 257), for a graph that does not glide.
+    /// Seconds since the newest sample once it is old (rule 258), for a graph that does not glide.
     old: Option<f32>,
 }
 
 impl PlotCtx<'_> {
     /// "-m:ss" for the sample `age` samples back from the newest: by its time where the clock has
     /// it, else by the update interval. Counted from now once the newest one is too old to stand
-    /// for it (rules 245 and 257).
+    /// for it (rules 245 and 258).
     fn ago(&self, age: usize) -> String {
         let late = self.late().or(self.old).unwrap_or(0.0);
         match self.clock {
@@ -2258,7 +2258,7 @@ mod tests {
         }
     }
 
-    /// Rule 257: a graph that does not glide says how old its samples are now, once the newest is old.
+    /// Rule 258: a graph that does not glide says how old its samples are now, once the newest is old.
     #[test]
     fn a_still_graph_counts_the_age_of_an_old_sample() {
         let pal = theme::DARK;

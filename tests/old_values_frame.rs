@@ -1,4 +1,4 @@
-//! What the pages and the popout show when no new sample comes (#426, rule 257), in the real app
+//! What the pages and the popout show when no new sample comes (#426, rule 258), in the real app
 //! without a window: old values stay where they are and are marked with their age, then they are
 //! dashes. The readings and their age are made up.
 //!
