@@ -157,6 +157,19 @@ test in `ui::power_page`.
 244. What failed in a benchmark run is still said on the run card after the run, until the next one
      (`pro::bench`).
 
+## The switch and the activity card on Performance (#217)
+
+255. The GPU and the Disk card have the switch "grouped | separate" in their head from two GPUs or
+     two disks on. It does what the entries of the right-click menu do and nothing else. No other
+     text lies over it at any width; where the title would get too little room beside it, it has a
+     row of its own. It stays where it is while the figures change.
+256. "GPU activity" is always on the GPU view, collapsed to its header row until it is opened;
+     whether it is open is saved. While it is collapsed and the GPUs are grouped, the figures only it
+     shows are not measured, so a laptop's second GPU can power down (`gpu_detail_shown`).
+
+`tests/performance_cards_frame.rs` draws the page in the real app without a window, with made-up GPUs
+and disks, and clicks on it.
+
 ## No wall-clock timing, no shared state
 
 A test in the gating run must pass on a busy machine, beside the other tests (cargo runs them on
