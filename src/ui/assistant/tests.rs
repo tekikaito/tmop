@@ -1055,9 +1055,7 @@ pub(crate) fn apart(texts: &[(String, Rect)], width: f32) {
 fn the_notice_fits_the_header_and_can_be_read() {
     use crate::ui::assistant::{badge_room, header_badge, wash, Badge, BADGE_WIDTH};
     let hosts = ["192.168.178.100", "api.example.com", "generativelanguage.a-rather-long-name.example.com", &"a".repeat(253), "[2001:db8:1111:2222:3333:4444:5555:6666]"];
-    let themes = crate::palette::built_in();
-    assert_eq!(themes.len(), 7);
-    for theme in themes {
+    for theme in crate::palette::built_in() {
         let pal = theme.palette;
         let wash = wash(&pal);
         assert_eq!(wash.a(), 255, "{}", theme.id);

@@ -1,5 +1,6 @@
 //! Colours, fonts and egui style (dark and light palettes).
 
+use super::decor::Decor;
 use super::ground::over;
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, CornerRadius, Margin, Stroke, TextStyle, Vec2};
 use std::sync::Arc;
@@ -124,6 +125,8 @@ pub struct Palette {
     /// Window background gradient stops (highlight, mid, edge). Not a palette-file role: only the
     /// built-in Dark and Light have one, every other palette is flat `body`.
     pub backdrop: Option<[Color32; 3]>,
+    /// The drawings of a decorated theme (#460). Not a palette-file role either: only built-in palettes have some.
+    pub decor: Option<Decor>,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -167,6 +170,7 @@ pub const DARK: Palette = Palette {
     control: rgb(0x171B27),
     control_stroke: rgb(0x1F222E),
     backdrop: Some([rgb(0x16213A), rgb(0x0B0F1C), rgb(0x070A12)]),
+    decor: None,
 };
 
 /// The default light palette: the same structure as [`DARK`] on pale surfaces.
@@ -195,6 +199,7 @@ pub const LIGHT: Palette = Palette {
     control: rgb(0xFFFFFF),
     control_stroke: rgb(0xD5DAE5),
     backdrop: Some([rgb(0xFFFFFF), rgb(0xEEF1F7), rgb(0xE4E8F0)]),
+    decor: None,
 };
 
 /// The previous Dark palette, kept as a built-in.
@@ -223,6 +228,7 @@ pub const CLASSIC_DARK: Palette = Palette {
     control: Color32::from_rgb(0x33, 0x33, 0x33),
     control_stroke: Color32::from_rgb(0x4A, 0x4A, 0x4A),
     backdrop: None,
+    decor: None,
 };
 
 /// The previous Light palette, kept as a built-in.
@@ -251,6 +257,7 @@ pub const CLASSIC_LIGHT: Palette = Palette {
     control: Color32::from_rgb(0xFF, 0xFF, 0xFF),
     control_stroke: Color32::from_rgb(0xBE, 0xBE, 0xBE),
     backdrop: None,
+    decor: None,
 };
 
 pub const HIGH_CONTRAST: Palette = Palette {
@@ -278,6 +285,7 @@ pub const HIGH_CONTRAST: Palette = Palette {
     control: Color32::from_rgb(0x00, 0x00, 0x00),
     control_stroke: Color32::from_rgb(0xFF, 0xFF, 0xFF),
     backdrop: None,
+    decor: None,
 };
 
 /// Nord (Arctic Ice Studio): polar night surfaces, snow storm text, frost accent.
@@ -306,6 +314,7 @@ pub const NORD: Palette = Palette {
     control: Color32::from_rgb(0x43, 0x4C, 0x5E),
     control_stroke: Color32::from_rgb(0x4C, 0x56, 0x6A),
     backdrop: None,
+    decor: None,
 };
 
 /// Solarized Light (Ethan Schoonover): base3/base2 surfaces, base02 text. `accent`, `ok` and
@@ -336,6 +345,268 @@ pub const SOLARIZED_LIGHT: Palette = Palette {
     control: Color32::from_rgb(0xFF, 0xFB, 0xEF),
     control_stroke: Color32::from_rgb(0xC9, 0xC2, 0xAC),
     backdrop: None,
+    decor: None,
+};
+
+/// Light pastel with a unicorn, rainbow and clouds (#460).
+pub const UNICORN: Palette = Palette {
+    dark: false,
+    chrome: rgb(0xFCEAF5),
+    body: rgb(0xFCEAF5),
+    sidebar: rgb(0xFBE3F2),
+    sidebar_rule: rgb(0xF0CBE2),
+    card: rgb(0xFFFAFD),
+    card_stroke: rgb(0xF3D3E7),
+    panel: rgb(0xFFF3FA),
+    panel_stroke: rgb(0xF0CBE2),
+    hover: rgb(0xFADDEE),
+    selection: rgb(0xFBCFE6),
+    accent: rgb(0xB4246F),
+    text: rgb(0x43204A),
+    text_dim: rgb(0x74497B),
+    text_faint: rgb(0x94699A),
+    grid: rgb(0xF5DBEA),
+    led_bg: rgb(0x3A1B45),
+    led_dim: rgb(0x5A2C60),
+    led_lit: rgb(0xFF8CC4),
+    ok: rgb(0x1A704E),
+    warn: rgb(0x93520F),
+    control: rgb(0xFFFFFF),
+    control_stroke: rgb(0xEBC4DC),
+    backdrop: Some([rgb(0xFFFFFF), rgb(0xFCEAF5), rgb(0xEFE2FB)]),
+    decor: Some(Decor::Unicorn),
+};
+
+/// Dark plum with a constellation, moon and hills (#460).
+pub const STARRY_NIGHT: Palette = Palette {
+    dark: true,
+    chrome: rgb(0x1A0D2E),
+    body: rgb(0x1A0D2E),
+    sidebar: rgb(0x1A0D2E),
+    sidebar_rule: rgb(0x38234F),
+    card: rgb(0x25143E),
+    card_stroke: rgb(0x3B2456),
+    panel: rgb(0x201136),
+    panel_stroke: rgb(0x38234F),
+    hover: rgb(0x301B4C),
+    selection: rgb(0x4A1D52),
+    accent: rgb(0xFF7AC6),
+    text: rgb(0xFBEFFA),
+    text_dim: rgb(0xCDB4DD),
+    text_faint: rgb(0xA58ABB),
+    grid: rgb(0x352050),
+    led_bg: rgb(0x110720),
+    led_dim: rgb(0x4B1F4C),
+    led_lit: rgb(0xFF8FD0),
+    ok: rgb(0x7FE8B8),
+    warn: rgb(0xFFC078),
+    control: rgb(0x2C1846),
+    control_stroke: rgb(0x442A62),
+    backdrop: Some([rgb(0x371A57), rgb(0x1A0D2E), rgb(0x110720)]),
+    decor: Some(Decor::Night),
+};
+
+/// Light rose with a blossoming branch and a butterfly (#460).
+pub const CHERRY_BLOSSOM: Palette = Palette {
+    dark: false,
+    chrome: rgb(0xFBF1EE),
+    body: rgb(0xFBF1EE),
+    sidebar: rgb(0xF8EAE7),
+    sidebar_rule: rgb(0xEBD2CD),
+    card: rgb(0xFFFCFA),
+    card_stroke: rgb(0xEFDAD5),
+    panel: rgb(0xFDF6F3),
+    panel_stroke: rgb(0xEBD2CD),
+    hover: rgb(0xF6E3DF),
+    selection: rgb(0xF6D3D8),
+    accent: rgb(0xA62B50),
+    text: rgb(0x40222A),
+    text_dim: rgb(0x74505A),
+    text_faint: rgb(0x967079),
+    grid: rgb(0xF2E0DB),
+    led_bg: rgb(0x3A1C24),
+    led_dim: rgb(0x5A2B38),
+    led_lit: rgb(0xF58FB2),
+    ok: rgb(0x3C6F3C),
+    warn: rgb(0x93520F),
+    control: rgb(0xFFFFFF),
+    control_stroke: rgb(0xE6CAC4),
+    backdrop: Some([rgb(0xFFFFFF), rgb(0xFBF1EE), rgb(0xF6E1DE)]),
+    decor: Some(Decor::Blossom),
+};
+
+/// Coal and ember with a dragon and a volcano (#460).
+pub const DRAGON: Palette = Palette {
+    dark: true,
+    chrome: rgb(0x17100F),
+    body: rgb(0x17100F),
+    sidebar: rgb(0x17100F),
+    sidebar_rule: rgb(0x362F2D),
+    card: rgb(0x221817),
+    card_stroke: rgb(0x3A2F2E),
+    panel: rgb(0x1C1413),
+    panel_stroke: rgb(0x362F2D),
+    hover: rgb(0x312725),
+    selection: rgb(0x45281B),
+    accent: rgb(0xFF8A4C),
+    text: rgb(0xF8EDE6),
+    text_dim: rgb(0xBEB4AE),
+    text_faint: rgb(0x9A908C),
+    grid: rgb(0x352B2A),
+    led_bg: rgb(0x0E0A09),
+    led_dim: rgb(0x4F2E1C),
+    led_lit: rgb(0xFF8A4C),
+    ok: rgb(0x8FD694),
+    warn: rgb(0xFFCB5C),
+    control: rgb(0x2B211F),
+    control_stroke: rgb(0x403634),
+    backdrop: Some([rgb(0x3A1D18), rgb(0x17100F), rgb(0x0E0909)]),
+    decor: Some(Decor::Dragon),
+};
+
+/// Dark blue with a rocket, a ringed planet and stars (#460).
+pub const DEEP_SPACE: Palette = Palette {
+    dark: true,
+    chrome: rgb(0x0A1020),
+    body: rgb(0x0A1020),
+    sidebar: rgb(0x0A1020),
+    sidebar_rule: rgb(0x292F3F),
+    card: rgb(0x131B2F),
+    card_stroke: rgb(0x2A3246),
+    panel: rgb(0x0E1628),
+    panel_stroke: rgb(0x292F3F),
+    hover: rgb(0x222A3E),
+    selection: rgb(0x1E374A),
+    accent: rgb(0x6FD3F2),
+    text: rgb(0xE8F0FF),
+    text_dim: rgb(0xAEB6C5),
+    text_faint: rgb(0x8B92A1),
+    grid: rgb(0x262E42),
+    led_bg: rgb(0x060A13),
+    led_dim: rgb(0x26424B),
+    led_lit: rgb(0x6FD3F2),
+    ok: rgb(0x7FE3B0),
+    warn: rgb(0xFFB454),
+    control: rgb(0x1C2437),
+    control_stroke: rgb(0x31394C),
+    backdrop: Some([rgb(0x1B2A4C), rgb(0x0A1020), rgb(0x060A15)]),
+    decor: Some(Decor::Space),
+};
+
+/// A city at night in yellow, cyan and magenta (#460).
+pub const NEON_CITY: Palette = Palette {
+    dark: true,
+    chrome: rgb(0x0B161C),
+    body: rgb(0x0B161C),
+    sidebar: rgb(0x0B161C),
+    sidebar_rule: rgb(0x2A353B),
+    card: rgb(0x12212A),
+    card_stroke: rgb(0x2A3841),
+    panel: rgb(0x0E1C23),
+    panel_stroke: rgb(0x2A353B),
+    hover: rgb(0x213038),
+    selection: rgb(0x3A3E22),
+    accent: rgb(0xF5E03A),
+    text: rgb(0xE9F6F7),
+    text_dim: rgb(0xAFBCBE),
+    text_faint: rgb(0x8C989B),
+    grid: rgb(0x25343C),
+    led_bg: rgb(0x070D11),
+    led_dim: rgb(0x4C4617),
+    led_lit: rgb(0xF5E03A),
+    ok: rgb(0x6FE3A1),
+    warn: rgb(0xFF9F5A),
+    control: rgb(0x1B2A32),
+    control_stroke: rgb(0x303F47),
+    backdrop: Some([rgb(0x163440), rgb(0x0B161C), rgb(0x070E12)]),
+    decor: Some(Decor::City),
+};
+
+/// Light grey-blue with snowy peaks and a balloon (#460).
+pub const MOUNTAINS: Palette = Palette {
+    dark: false,
+    chrome: rgb(0xEDF1F5),
+    body: rgb(0xEDF1F5),
+    sidebar: rgb(0xEDF1F5),
+    sidebar_rule: rgb(0xD0D5DB),
+    card: rgb(0xFBFCFD),
+    card_stroke: rgb(0xE3E5E7),
+    panel: rgb(0xF4F6F9),
+    panel_stroke: rgb(0xD0D5DB),
+    hover: rgb(0xE1E5EA),
+    selection: rgb(0xC3D0DD),
+    accent: rgb(0x2F5D86),
+    text: rgb(0x1D2A38),
+    text_dim: rgb(0x535E69),
+    text_faint: rgb(0x707A84),
+    grid: rgb(0xE7E9EB),
+    led_bg: rgb(0x192430),
+    led_dim: rgb(0x14212D),
+    led_lit: rgb(0x8DA6BC),
+    ok: rgb(0x1F6B45),
+    warn: rgb(0x8A5212),
+    control: rgb(0xFFFFFF),
+    control_stroke: rgb(0xDCDFE1),
+    backdrop: Some([rgb(0xFFFFFF), rgb(0xEDF1F5), rgb(0xDCE5EE)]),
+    decor: Some(Decor::Mountains),
+};
+
+/// Dark green with firs, a fox and fireflies (#460).
+pub const FOREST: Palette = Palette {
+    dark: true,
+    chrome: rgb(0x0F1C16),
+    body: rgb(0x0F1C16),
+    sidebar: rgb(0x0F1C16),
+    sidebar_rule: rgb(0x2E3A33),
+    card: rgb(0x172820),
+    card_stroke: rgb(0x2E3E36),
+    panel: rgb(0x13221B),
+    panel_stroke: rgb(0x2E3A33),
+    hover: rgb(0x26362E),
+    selection: rgb(0x29402D),
+    accent: rgb(0x8FD18A),
+    text: rgb(0xEAF2E4),
+    text_dim: rgb(0xB1BAAE),
+    text_faint: rgb(0x8E988D),
+    grid: rgb(0x2A3A32),
+    led_bg: rgb(0x09110D),
+    led_dim: rgb(0x2F422E),
+    led_lit: rgb(0x8FD18A),
+    ok: rgb(0x8FE0A0),
+    warn: rgb(0xF0B65A),
+    control: rgb(0x1F3028),
+    control_stroke: rgb(0x35443B),
+    backdrop: Some([rgb(0x1F3B2C), rgb(0x0F1C16), rgb(0x0A130F)]),
+    decor: Some(Decor::Forest),
+};
+
+/// Light sea colours with a whale, a lighthouse and a boat (#460).
+pub const OCEAN: Palette = Palette {
+    dark: false,
+    chrome: rgb(0xE9F5F6),
+    body: rgb(0xE9F5F6),
+    sidebar: rgb(0xE9F5F6),
+    sidebar_rule: rgb(0xCBDADC),
+    card: rgb(0xFBFEFE),
+    card_stroke: rgb(0xE1E8E9),
+    panel: rgb(0xF2FAFA),
+    panel_stroke: rgb(0xCBDADC),
+    hover: rgb(0xDCE9EB),
+    selection: rgb(0xB8D6DA),
+    accent: rgb(0x0B6675),
+    text: rgb(0x12323D),
+    text_dim: rgb(0x4A656D),
+    text_faint: rgb(0x688087),
+    grid: rgb(0xE6ECED),
+    led_bg: rgb(0x0F2A34),
+    led_dim: rgb(0x0A2428),
+    led_lit: rgb(0x79ABB3),
+    ok: rgb(0x1B6E4B),
+    warn: rgb(0x8A5212),
+    control: rgb(0xFFFFFF),
+    control_stroke: rgb(0xDAE1E3),
+    backdrop: Some([rgb(0xFFFFFF), rgb(0xE9F5F6), rgb(0xD3ECEF)]),
+    decor: Some(Decor::Ocean),
 };
 
 /// A colour role of a [`Palette`]: its `.tmoptheme` key and its label in the editor.
@@ -939,6 +1210,14 @@ impl MetricColors {
         m
     }
 
+    /// These, with `more` for the metrics that have none.
+    pub fn or(mut self, more: &[(&str, Color32)]) -> Self {
+        for (i, (key, _)) in METRICS.iter().enumerate() {
+            self.custom[i] = self.custom[i].or_else(|| more.iter().find(|(k, _)| k == key).map(|m| m.1));
+        }
+        self
+    }
+
     /// The colour of metric `key`.
     pub fn get(&self, key: &str) -> Color32 {
         self.custom(key).unwrap_or_else(|| default_metric_color(key))
@@ -1355,7 +1634,7 @@ mod tests {
     fn heat_caps_of_the_built_in_palettes() {
         let caps: Vec<(String, u8)> = crate::palette::built_in().into_iter().map(|p| (p.id, p.palette.heat_cap())).collect();
         let caps: Vec<(&str, u8)> = caps.iter().map(|(id, c)| (id.as_str(), *c)).collect();
-        assert_eq!(caps, [("dark", 10), ("light", 46), ("high-contrast", 15), ("nord", 1), ("solarized-light", 46), ("classic-dark", 19), ("classic-light", 46)]);
+        assert_eq!(caps, [("dark", 10), ("light", 46), ("high-contrast", 15), ("nord", 1), ("solarized-light", 46), ("classic-dark", 19), ("classic-light", 46), ("unicorn", 46), ("starry-night", 19), ("cherry-blossom", 46), ("dragon", 19), ("deep-space", 12), ("neon-city", 9), ("mountains", 46), ("forest", 10), ("ocean", 46)]);
     }
 
     /// An extreme accent of a palette file, and a heat that is no share at all, stay in range.
@@ -1413,7 +1692,7 @@ mod props {
         /// and its contrast, a dimmed row's faint text too, with and without the nested wash and
         /// the marks.
         #[test]
-        fn heat_cells_of_built_in_palettes_read(which in 0usize..7, heat in 0.0f32..=1.0, row in 0usize..10) {
+        fn heat_cells_of_built_in_palettes_read(which in 0usize..crate::palette::built_in().len(), heat in 0.0f32..=1.0, row in 0usize..10) {
             let p = &crate::palette::built_in()[which];
             let (nested, mark) = super::tests::heat_rows(&p.palette)[row];
             let short = super::tests::heat_short(&p.palette, heat, nested, mark);

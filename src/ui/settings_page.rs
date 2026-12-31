@@ -203,16 +203,15 @@ fn color_row(ui: &mut egui::Ui, pal: &Palette, p: &mut Palette, r: Role) -> bool
 
 /// One row per metric (Settings → Graphs): its colour and a reset to the built-in one. While
 /// Color Keyed Graphs is off the overrides aren't used, so the rows are shown dimmed (still
-/// editable). Returns whether settings changed.
-fn metric_color_rows(ui: &mut egui::Ui, pal: &Palette, g: &mut settings::Graphs) -> bool {
+/// editable). `shown`: the colours in use, the theme's included. Returns whether settings changed.
+fn metric_color_rows(ui: &mut egui::Ui, pal: &Palette, g: &mut settings::Graphs, shown: MetricColors) -> bool {
     let mut changed = false;
-    let custom = MetricColors::from_map(&g.metric_colors);
     ui.scope(|ui| {
         if !g.color_keyed {
             ui.multiply_opacity(0.45);
         }
         for (key, label) in METRICS {
-            let mut c = custom.get(key);
+            let mut c = shown.get(key);
             row(ui, pal, label, |ui| {
                 let reset = ui.add_enabled_ui(g.metric_colors.contains_key(key), |ui| Button::new("Reset").size(ButtonSize::Small).icon(Icon::Refresh).show(ui, pal).on_hover_text("Back to the built-in colour").clicked()).inner;
                 if reset {
@@ -238,6 +237,22 @@ fn metric_color_rows(ui: &mut egui::Ui, pal: &Palette, g: &mut settings::Graphs)
 /// A small outline button of the palette row.
 fn small_button(ui: &mut egui::Ui, pal: &Palette, label: &str) -> egui::Response {
     Button::new(label).size(ButtonSize::Small).show(ui, pal)
+}
+
+/// One palette in the picker: its name, and its background with its accent and card colours. Returns whether it was picked.
+fn palette_choice(ui: &mut egui::Ui, p: &PaletteFile, theme_id: &mut String) -> bool {
+    ui.spacing_mut().interact_size.y = 28.0;
+    let r = ui.add_sized([ui.available_width(), 28.0], egui::Button::selectable(*theme_id == p.id, theme::button_text(&p.name)).right_text(" "));
+    let at = Rect::from_center_size(pos2(r.rect.right() - 24.0, r.rect.center().y), vec2(32.0, 16.0));
+    let c = &p.palette;
+    ui.painter().rect(at, 4.0, c.body, Stroke::new(1.0, c.control_stroke), egui::StrokeKind::Inside);
+    ui.painter().circle_filled(at.center() - vec2(6.0, 0.0), 4.0, c.accent);
+    ui.painter().circle(at.center() + vec2(6.0, 0.0), 4.0, c.card, Stroke::new(1.0, c.text_faint));
+    let changed = r.clicked() && *theme_id != p.id;
+    if changed {
+        *theme_id = p.id.clone();
+    }
+    changed
 }
 
 /// Theme, palette and the buttons next to it, and the palette editor. `current` is the id of
@@ -305,15 +320,32 @@ fn palette_controls(ui: &mut egui::Ui, pal: &Palette, s: &mut Settings, pals: &m
                 None => format!("{} (not installed)", s.appearance.theme),
             }
         };
-        egui::ComboBox::from_id_salt("theme").width(200.0).selected_text(theme::button_text(selected)).show_ui(ui, |ui| {
-            for p in &pals.palettes {
-                picked |= ui.selectable_value(&mut s.appearance.theme, p.id.clone(), theme::button_text(&p.name)).changed();
-            }
+        egui::ComboBox::from_id_salt("theme").width(200.0).selected_text(theme::button_text(selected)).height(520.0).show_ui(ui, |ui| {
+            // Side by side, so that the list stays short: the plain ones and the user's own, and those with drawings.
+            let plain: Vec<&PaletteFile> = pals.palettes.iter().filter(|p| p.is_built_in() && p.palette.decor.is_none()).collect();
+            let drawings: Vec<&PaletteFile> = pals.palettes.iter().filter(|p| p.palette.decor.is_some()).collect();
+            let own: Vec<&PaletteFile> = pals.palettes.iter().filter(|p| !p.is_built_in()).collect();
+            ui.horizontal_top(|ui| {
+                for groups in [&[("Plain", plain), ("Your palettes", own)][..], &[("With drawings", drawings)]] {
+                    ui.vertical(|ui| {
+                        ui.set_width(196.0);
+                        for (title, list) in groups.iter().filter(|g| !g.1.is_empty()) {
+                            ui.label(RichText::new(*title).font(theme::ui(11.0)).color(pal.text_dim));
+                            for p in list {
+                                picked |= palette_choice(ui, p, &mut s.appearance.theme);
+                            }
+                        }
+                    });
+                }
+            });
         });
     });
     if picked {
         changed = true;
         pui.note_theme_change(pals);
+    }
+    if cur.palette.decor.is_some() {
+        changed |= toggle_row_hint(ui, pal, &mut s.appearance.decorations, "Decorations", "Small drawings of this theme in the free space of Summary and Performance.");
     }
     if custom && pals.get(current).is_some() {
         let mut rename_done = None;
@@ -799,6 +831,7 @@ impl App {
         let mut open_folder = false;
         let mut popout_change: Option<&'static str> = None;
         let current_palette = self.palette_id();
+        let shown_metric_colors = self.themed_metric_colors(MetricColors::from_map(&self.settings.graphs.metric_colors));
         let base_accent = self.palettes.get(&current_palette).map(|p| p.palette.accent).unwrap_or(pal.accent);
         let font_missing = self.display_font.1;
         let docker_found = self.docker.found();
@@ -898,7 +931,7 @@ impl App {
                         let s = &mut self.settings;
                         section(ui, &pal, &mut sections, SECTIONS[1], |ui| {
                             changed |= toggle_row(ui, &pal, &mut s.graphs.color_keyed, "Color keyed graphs");
-                            changed |= metric_color_rows(ui, &pal, &mut s.graphs);
+                            changed |= metric_color_rows(ui, &pal, &mut s.graphs, shown_metric_colors);
                             changed |= toggle_row(ui, &pal, &mut s.graphs.dashed_summary, "Use dashed lines on summary graphs");
                             changed |= toggle_row(ui, &pal, &mut s.graphs.smooth_curves, "Smooth graph curves");
                             changed |= toggle_row(ui, &pal, &mut s.graphs.compressed_time, "Compress older history");
@@ -1433,7 +1466,10 @@ mod tests {
             let before = g.clone();
             let mut changed = true;
             ctx.run_ui(egui::RawInput::default(), |root| {
-                egui::CentralPanel::default().show(root, |ui| changed = metric_color_rows(ui, &theme::DARK, &mut g));
+                egui::CentralPanel::default().show(root, |ui| changed = {
+                    let shown = MetricColors::from_map(&g.metric_colors);
+                    metric_color_rows(ui, &theme::DARK, &mut g, shown)
+                });
             }).drop_without_applying_deltas();
             assert!(!changed);
             assert_eq!(g, before);

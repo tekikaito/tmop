@@ -175,6 +175,7 @@ impl App {
         }
         let n_rows = ((area.height() - 540.0) / CONSUMER_ROW_H).floor().clamp(4.0, 6.0) as usize;
         let mut go = None;
+        let mut end = area.bottom();
         let wide = kit::to_status_bar(area).with_max_x(area.right() + super::SCROLL_PAD);
         ui.scope_builder(egui::UiBuilder::new().max_rect(wide), |ui| {
             egui::ScrollArea::vertical().id_salt("summary-scroll").auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
@@ -193,8 +194,15 @@ impl App {
                 }
                 y += self.consumers_row(ui, fd, top.x, y, w, &groups, n_rows, &mut go);
                 kit::page_content(ui, top, vec2(w, y - top.y));
+                end = y;
             });
         });
+        // What the cards leave free above the status bar.
+        if let Some(decor) = self.background_decor().filter(|_| !v.pressure) {
+            let status = ui.ctx().content_rect().bottom() - super::STATUS_H;
+            let free = Rect::from_min_max(pos2(area.left() - super::PAGE_PAD, end + 4.0), pos2(area.right() + super::PAGE_PAD, status));
+            super::decor::draw(&ui.painter().with_clip_rect(free), decor, super::decor::Spot::Strip, free);
+        }
         self.go(go, fd, now);
     }
 
@@ -265,7 +273,10 @@ impl App {
             None => (h.headline.as_str(), ""),
         };
         let h1 = rich(&p, &[(pre, theme::light(44.0), pal.text), (h.emphasis, theme::ui(44.0), key_color), (post, theme::light(44.0), pal.text)], text_w, 46.0);
-        let para = rich(&p, &[(h.detail.as_str(), theme::ui(15.0), pal.text_dim)], text_w.min(580.0), 22.5);
+        // A drawing stands between the text and the button, not while something is wrong.
+        let decor = self.decor().filter(|_| wide && !v.pressure);
+        let para_w = text_w.min(if decor.is_some() { 530.0 } else { 580.0 });
+        let para = rich(&p, &[(h.detail.as_str(), theme::ui(15.0), pal.text_dim)], para_w, 22.5);
         // Room for two lines either way, so the card does not change height when the detail wraps.
         let para_h = para.size().y.max(2.0 * 22.5);
         let cpu_c = ring_color(&st, pal.accent, v.levels[0]);
@@ -301,6 +312,16 @@ impl App {
             widgets::tinted_card(&p, rect, &pal, st.danger);
         } else {
             widgets::card(&p, rect, &pal);
+        }
+
+        if let Some(decor) = decor {
+            let text_right = rect.left() + pad_x + ring + 36.0 + para_w.max(h1.size().x).max(legend_w.min(text_w));
+            let button_left = rect.right() - pad_x - bw;
+            // Clear of the link at the top right.
+            let hero = Rect::from_min_max(pos2(text_right + 8.0, rect.top() + 34.0), pos2(button_left - 10.0, rect.bottom() - 1.0));
+            super::decor::draw(&p, decor, super::decor::Spot::Hero, hero);
+            let below = rect.top() + pad_y + main_h / 2.0 + BUTTON_H / 2.0 + 8.0;
+            super::decor::draw(&p, decor, super::decor::Spot::Corner, Rect::from_min_max(pos2(button_left, below), rect.max - vec2(1.0, 1.0)));
         }
 
         // The four rings with the verdict's glyph in the middle.
@@ -2524,7 +2545,7 @@ mod tests {
     /// the chevron like any symbol. The quiet ones never take the fill of the one to press under pressure.
     #[test]
     fn page_buttons_read_in_every_theme() {
-        for (name, pal) in [("dark", theme::DARK), ("light", theme::LIGHT), ("classic dark", theme::CLASSIC_DARK), ("classic light", theme::CLASSIC_LIGHT), ("high contrast", theme::HIGH_CONTRAST), ("nord", theme::NORD), ("solarized light", theme::SOLARIZED_LIGHT)] {
+        for (name, pal) in crate::palette::built_in().into_iter().map(|p| (p.name, p.palette)) {
             for strength in 0..3 {
                 for primary in [false, true] {
                     let c = page_button_colors(&pal, primary, strength);
