@@ -138,6 +138,11 @@ enum View {
     Popout(Box<tmop::skin::Skin>),
 }
 
+fn same(a: &[Seen], b: &[Seen], what: &str) {
+    let of = |s: &[Seen]| s.iter().map(|s| (s.text.clone(), s.at, s.color)).collect::<Vec<_>>();
+    assert_eq!(of(a), of(b), "{what}");
+}
+
 struct Run {
     ctx: egui::Context,
     app: App,
@@ -161,10 +166,17 @@ impl Run {
         let launch = Launch { shot, start_page: Some(Page::Performance), ..Default::default() };
         let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), s, String::new(), launch);
         (app.caps.clocks, app.caps.thermal, app.caps.gpu_engines) = (true, true, true);
+        app.perf.figure.on = true;
         Self { icons: tmop::ui::icons::IconCache::new(&ctx), ctx, app, taken: made_up() }
     }
 
+    /// `view` once it has come to rest.
     fn draw(&mut self, view: &View, width: f32, age: Age) -> Vec<Seen> {
+        self.frames(5, view, width, age)
+    }
+
+    /// The last of `n` frames of `view`, half a second apart.
+    fn frames(&mut self, n: usize, view: &View, width: f32, age: Age) -> Vec<Seen> {
         let (taken, rows) = (self.taken.clone(), rows());
         let snap = if age.is_gone() { taken.without_readings() } else { taken.clone() };
         let smooth = at_rest(&snap);
@@ -174,10 +186,10 @@ impl Run {
         }
         let separated = matches!(view, View::Page(_, _, true));
         let mut seen = Vec::new();
-        for _ in 0..5 {
-            let time = Some(self.ctx.input(|i| i.time) + 0.5);
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 2400.0))), time, max_texture_side: Some(4096), ..Default::default() };
-            let fd = FrameData { snap: &snap, taken: &taken, age, hist: &hist, rows: &rows, smooth: &smooth, pal: tmop::ui::theme::DARK, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: separated, disks_separated: separated };
+        for _ in 0..n {
+            let time = self.ctx.input(|i| i.time) + 0.5;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 2400.0))), time: Some(time), max_texture_side: Some(4096), ..Default::default() };
+            let fd = FrameData { snap: &snap, taken: &taken, age, hist: &hist, rows: &rows, smooth: &smooth, pal: tmop::ui::theme::DARK, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time, show_self: false, lasting: Default::default(), gpus_separated: separated, disks_separated: separated };
             let (app, icons) = (&mut self.app, &mut self.icons);
             let mut out = self.ctx.run_ui(input, |root| {
                 egui::CentralPanel::default().show(root, |ui| match view {
@@ -208,7 +220,10 @@ impl Run {
         assert!(!now.iter().any(Seen::is_mark) && !now.is_empty(), "{what}: {now:?}");
 
         // Old: a mark that covers nothing, everything else as it was and where it was.
+        // The first frame looks like the next ones: no drawing opens again.
+        let first = self.frames(1, view, width, Age::Old(12));
         let old = self.draw(view, width, Age::Old(12));
+        same(&first, &old, &format!("{what}, old"));
         let marks: Vec<&Seen> = old.iter().filter(|s| s.is_mark()).collect();
         assert!(!marks.is_empty(), "{what}: no age in {old:?}");
         for m in &marks {
@@ -229,7 +244,9 @@ impl Run {
         }
 
         // Gone: no old value, none as zero, and what is not a value stays where it was.
+        let first = self.frames(1, view, width, Age::Gone(30));
         let gone = self.draw(view, width, Age::Gone(30));
+        same(&first, &gone, &format!("{what}, gone"));
         for g in &gone {
             assert!(!MARKED.iter().any(|m| g.text.contains(m)) && !g.text.contains("NaN"), "{what}: {g:?} is an old value");
             assert!(!["0", "0%", "0 B/s", "0 B", "0.00 GHz", "0 \u{b0}C"].contains(&g.text.as_str()) || now.iter().any(|n| n.text == g.text && n.at == g.at), "{what}: {g:?} shows a value as zero");
@@ -248,7 +265,9 @@ impl Run {
         }
 
         // The next sample: as before.
+        let first = self.frames(1, view, width, Age::Now);
         let again = self.draw(view, width, Age::Now);
+        same(&first, &again, &format!("{what}, again"));
         assert_eq!(again.iter().map(|s| (&s.text, s.color)).collect::<Vec<_>>(), now.iter().map(|s| (&s.text, s.color)).collect::<Vec<_>>(), "{what}");
     }
 }
@@ -268,6 +287,10 @@ fn old_values_are_marked_and_then_gone() {
             run.check(&format!("{}, separate", d.title()), &View::Page(Page::Performance, d, true), width);
         }
     }
+    // The labels of the drawing beside the graph are faint with the values below them.
+    let title = |run: &mut Run, age| run.draw(&View::Page(Page::Performance, Device::Gpu, false), 1300.0, age).into_iter().find(|s| s.text == "Busiest engine").expect("the drawing's label");
+    let (now, old) = (title(&mut run, Age::Now), title(&mut run, Age::Old(12)));
+    assert!(now.at == old.at && old.color == tmop::ui::theme::DARK.text_faint && now.color != old.color, "{now:?} {old:?}");
     run.app.perf.core_view = tmop::ui::performance::CoreView::Heatmap;
     run.check("CPU, heatmap", &View::Page(Page::Performance, Device::Cpu, false), 1300.0);
     // The explanation opened by hand, then the page under pressure, which shows it by itself.
