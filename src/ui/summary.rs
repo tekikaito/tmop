@@ -297,8 +297,11 @@ impl App {
         // Text column.
         let tx = rect.left() + pad_x + ring + 36.0;
         let mut ty = rect.top() + pad_y + (main_h - text_h) / 2.0;
-        let label_text = if v.pressure { "SYSTEM HEALTH \u{b7} PRESSURE" } else { "SYSTEM HEALTH" };
-        let label_r = widgets::tracked_text(&p, pos2(tx, ty), Align2::LEFT_TOP, label_text, theme::ui(11.0), pal.text_faint, 0.16);
+        let mut label_text = if v.pressure { "SYSTEM HEALTH \u{b7} PRESSURE" } else { "SYSTEM HEALTH" }.to_string();
+        if let Some(mark) = fd.age.mark() {
+            label_text = format!("{label_text} \u{b7} {mark}");
+        }
+        let label_r = widgets::tracked_text(&p, pos2(tx, ty), Align2::LEFT_TOP, &label_text, theme::ui(11.0), pal.text_faint, 0.16);
         // The recorded problems (#336), at the top right: a link to the Findings page.
         let link = findings.text();
         let link_w = (widgets::text_width(&p, link, theme::ui(12.0)) + 4.0).min(rect.right() - pad_x - label_r.right() - 24.0);
@@ -324,7 +327,7 @@ impl App {
                 ly += 22.0;
             }
             p.circle_filled(pos2(lx + 4.0, ly), 4.0, *color);
-            let r = p.text(pos2(lx + 16.0, ly), Align2::LEFT_CENTER, text, font.clone(), pal.text_dim);
+            let r = p.text(pos2(lx + 16.0, ly), Align2::LEFT_CENTER, text, font.clone(), fd.value_pal().text_dim);
             marker(&p, pos2(r.right() + 10.0, ly), *level, *color);
             lx += iw + 22.0;
         }
@@ -501,7 +504,7 @@ impl App {
             widgets::ring(&p, ring_c, 27.0 * 52.0 / 64.0, 4.0 * 52.0 / 64.0, c.frac, c.color, with_alpha(pal.text, 0.08));
             let tx = r.left() + 20.0 + 52.0 + 14.0;
             widgets::tracked_text(&p, pos2(tx, r.top() + 21.0), Align2::LEFT_TOP, &c.label.to_uppercase(), theme::ui(11.0), pal.text_faint, 0.14);
-            let num = p.text(pos2(tx, r.top() + 34.0), Align2::LEFT_TOP, &c.value.0, theme::light(30.0), pal.text);
+            let num = p.text(pos2(tx, r.top() + 34.0), Align2::LEFT_TOP, &c.value.0, theme::light(30.0), fd.value_pal().text);
             let mut end = num.right();
             if !c.value.1.is_empty() {
                 end = p.text(pos2(num.right() + 3.0, num.bottom() - 7.0), Align2::LEFT_BOTTOM, &c.value.1, theme::ui(16.0), pal.text_faint).right();
@@ -522,7 +525,7 @@ impl App {
             } else {
                 widgets::sparkline_timed(&p, spark, &c.lines, 0.12, false, fd.hist.sample_clock());
             }
-            widgets::text_fit(&p, pos2(r.left() + 20.0, spark.bottom() + 10.0), Align2::LEFT_TOP, &c.footer, theme::mono(12.0), pal.text_faint, r.width() - 40.0);
+            widgets::text_fit(&p, pos2(r.left() + 20.0, spark.bottom() + 10.0), Align2::LEFT_TOP, &fd.age.before(&c.footer), theme::mono(12.0), pal.text_faint, r.width() - 40.0);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 *go = Some(match &c.one {
                     Some(id) if c.device == Device::Disk => Go::Disk(id.clone()),
@@ -741,7 +744,7 @@ impl App {
         let left = Rect::from_min_size(pos2(x, y), vec2(lw, h));
         widgets::card(&p, left, &pal);
         widgets::tracked_text(&p, pos2(left.left() + 26.0, left.top() + 22.0), Align2::LEFT_TOP, "WHERE THE MEMORY WENT", theme::semibold(11.0), pal.text_faint, 0.16);
-        p.text(pos2(left.right() - 26.0, left.top() + 22.0), Align2::RIGHT_TOP, installed_text(s.memory.total_bytes()), theme::mono(12.0), pal.text_faint);
+        p.text(pos2(left.right() - 26.0, left.top() + 22.0), Align2::RIGHT_TOP, fd.age.mark().unwrap_or_else(|| installed_text(s.memory.total_bytes())), theme::mono(12.0), pal.text_faint);
         let bar = Rect::from_min_size(pos2(left.left() + 26.0, left.top() + 22.0 + 13.0 + 16.0), vec2(inner_w, 14.0));
         let fill = memory_bar(&parts.iter().map(|(_, b, _, _)| *b).collect::<Vec<_>>(), &s.memory);
         let weights: Vec<(f32, Color32)> = fill.weights.iter().zip(&parts).map(|(w, (_, _, c, _))| (*w, *c)).collect();
@@ -755,7 +758,7 @@ impl App {
             widgets::text_fit(&p, pos2(cx + 16.0, cy + 8.0), Align2::LEFT_CENTER, label, theme::ui(12.0), pal.text_dim, cw - 16.0);
             let text = bytes.text(format_bytes);
             let (num, unit) = split_unit(&text);
-            let nr = p.text(pos2(cx, cy + 16.0), Align2::LEFT_TOP, num, theme::light(22.0), *value_color);
+            let nr = p.text(pos2(cx, cy + 16.0), Align2::LEFT_TOP, num, theme::light(22.0), if fd.age.is_old() { pal.text_faint } else { *value_color });
             p.text(pos2(nr.right() + 4.0, nr.bottom() - 4.0), Align2::LEFT_BOTTOM, unit, theme::ui(13.0), pal.text_faint);
         }
 
@@ -805,7 +808,7 @@ impl App {
                 p.rect_stroke(r, 10.0, Stroke::new(1.0_f32, pal.raise(0.14)), egui::StrokeKind::Outside);
             }
             widgets::tracked_text(&p, pos2(r.left() + 18.0, r.top() + 18.0), Align2::LEFT_TOP, &label.to_uppercase(), theme::ui(11.0), pal.text_faint, 0.14);
-            let nr = p.text(pos2(r.left() + 18.0, r.top() + 18.0 + 13.0 + 8.0), Align2::LEFT_TOP, value, theme::light(28.0), pal.text);
+            let nr = p.text(pos2(r.left() + 18.0, r.top() + 18.0 + 13.0 + 8.0), Align2::LEFT_TOP, value, theme::light(28.0), fd.value_pal().text);
             if value != crate::metrics::reading::NONE_TEXT {
                 p.text(pos2(nr.right() + 3.0, nr.bottom() - 6.0), Align2::LEFT_BOTTOM, "%", theme::ui(15.0), pal.text_faint);
             }
@@ -823,7 +826,7 @@ impl App {
                 lx += 14.0;
             }
             let font = if bold { theme::semibold(12.0) } else { theme::ui(12.0) };
-            widgets::text_fit(&p, pos2(lx, ly), Align2::LEFT_CENTER, &line, font, color, r.right() - lx - 12.0);
+            widgets::text_fit(&p, pos2(lx, ly), Align2::LEFT_CENTER, &fd.age.before(&line), font, color, r.right() - lx - 12.0);
             if resp.clicked() {
                 *go = Some(Go::Device(*dev));
             }
@@ -1534,7 +1537,7 @@ mod tests {
     #[test]
     fn the_pages_show_a_gpu_from_the_start_or_not_at_all() {
         let smooth = super::super::Smooth::default();
-        let shown = |snap: &crate::metrics::Snapshot, hist: &History| FrameData { snap, hist, rows: &[], smooth: &smooth, pal: theme::DARK, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false }.gpu_shown();
+        let shown = |snap: &crate::metrics::Snapshot, hist: &History| FrameData { snap, taken: snap, age: Default::default(), hist, rows: &[], smooth: &smooth, pal: theme::DARK, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false }.gpu_shown();
         let none = crate::metrics::Snapshot { seq: 1, ..Default::default() };
         let mut hist = History::new(4);
         assert!(shown(&crate::metrics::Snapshot::default(), &hist), "before the first sample");

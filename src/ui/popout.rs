@@ -9,6 +9,7 @@ use super::summary::proc_icon;
 use super::theme::{self, dim, lighten, mix, with_alpha, MetricColors, Palette};
 use super::widgets::{self, draw_graph, draw_icon, ellipse_points, fill_vertical_gradient, polygon_points, rounded_rect_points, GraphLine, Icon, LedStyle};
 use super::FrameData;
+use crate::metrics::age::Age;
 use crate::metrics::reading::{pct0, NONE_TEXT};
 use crate::metrics::Series;
 use crate::platform::transparency::Corners;
@@ -48,7 +49,25 @@ pub struct Reading {
     pub aux: String,
 }
 
+/// The reading of `q`; an old one (rule 257) has its age in place of the line under it.
 pub fn reading(q: Quadrant, fd: &FrameData<'_>, fahrenheit: bool) -> Reading {
+    let mut r = reading_now(q, fd, fahrenheit);
+    if let Some(mark) = fd.age.mark().filter(|_| r.text != NONE_TEXT) {
+        r.aux = mark;
+    }
+    r
+}
+
+/// The heading of the process list; while the values above it are old it says so in every style,
+/// also where a tile has no room for it (rule 257): "TOP 5 \u{b7} 12 s ago".
+fn procs_heading(rows: usize, age: Age) -> String {
+    match age.mark() {
+        Some(mark) => format!("TOP {rows} \u{b7} {mark}"),
+        None => format!("TOP {rows} PROCESSES"),
+    }
+}
+
+fn reading_now(q: Quadrant, fd: &FrameData<'_>, fahrenheit: bool) -> Reading {
     let s = fd.snap;
     let sm = fd.smooth;
     let pct = |v: f32| Some((v / 100.0).clamp(0.0, 1.0));
@@ -278,6 +297,7 @@ fn draw_image(painter: &egui::Painter, tex: &(TextureHandle, Vec2), rect: Rect, 
 }
 
 /// Resolved paint for a skin with defaults from the app's own popout colours.
+#[derive(Clone)]
 struct Paint {
     opacity: f32,
     window: (Color32, Color32),
@@ -619,11 +639,17 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opac
     let show_aux = skin.meters.as_ref().and_then(|m| m.auxiliary).unwrap_or(false);
     // Rows: one label column width for every row so the bars line up.
     let label_w = readings.iter().map(|r| widgets::text_width(&painter, r.quadrant.label(), label_f.clone())).fold(0.0, f32::max) + 12.0;
+    // Old values (rule 257) are dimmed: their text and what is lit of their meters.
+    let old = fd.age.is_old();
+    let p_value = if old { Paint { primary: p.secondary, ..p.clone() } } else { p.clone() };
     for (i, r) in readings.iter().enumerate() {
         let col = i % l.columns;
         let row = i / l.columns;
         let cell = Rect::from_min_size(pos2(meters.left() + 8.0 + col as f32 * l.tile.x, meters.top() + 7.0 + row as f32 * l.tile.y), l.tile);
-        let (acc, lit, unlit) = accent(skin, r.quadrant, opacity, &fd.metric_colors);
+        let (acc, mut lit, unlit) = accent(skin, r.quadrant, opacity, &fd.metric_colors);
+        if old {
+            lit = dim(lit, 0.45);
+        }
         let mut led = LedStyle::new(lit, bloom);
         led.rim = true;
         led.rounding = 1.5;
@@ -639,7 +665,7 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opac
             }
             MeterStyle::Bars => {
                 painter.text(cell.left_top(), Align2::LEFT_TOP, r.quadrant.label(), label_f.clone(), p.secondary);
-                painter.text(pos2(cell.right() - 8.0, cell.top()), Align2::RIGHT_TOP, &r.text, value_f.clone(), p.primary);
+                painter.text(pos2(cell.right() - 8.0, cell.top()), Align2::RIGHT_TOP, &r.text, value_f.clone(), p_value.primary);
                 if show_aux && !r.aux.is_empty() {
                     painter.text(pos2(cell.left() + label_w, cell.top() + 1.0), Align2::LEFT_TOP, &r.aux, aux_f.clone(), p.secondary);
                 }
@@ -647,10 +673,10 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opac
                 let bar = Rect::from_min_max(pos2(cell.left(), top), pos2(cell.right() - 8.0, top + 10.0));
                 led_bar(&painter, bar, 24, r.fraction.unwrap_or(0.0), &led, unlit);
             }
-            MeterStyle::Vertical => draw_vertical(skin, &painter, cell, r, lit, unlit, &p, &label_f, &led),
+            MeterStyle::Vertical => draw_vertical(skin, &painter, cell, r, lit, unlit, &p_value, &label_f, &led),
             MeterStyle::Graph => {
                 painter.text(cell.left_top(), Align2::LEFT_TOP, r.quadrant.label(), label_f.clone(), p.secondary);
-                painter.text(pos2(cell.right() - 8.0, cell.top() - 1.0), Align2::RIGHT_TOP, &r.text, value_f.clone(), acc);
+                painter.text(pos2(cell.right() - 8.0, cell.top() - 1.0), Align2::RIGHT_TOP, &r.text, value_f.clone(), if old { p.secondary } else { acc });
                 let gr = Rect::from_min_max(pos2(cell.left(), cell.top() + label_f.size + 4.0), pos2(cell.right() - 8.0, cell.bottom() - 4.0));
                 let shows_grid = skin.meters.as_ref().and_then(|m| m.graph.as_ref()).and_then(|g| g.shows_grid).unwrap_or(true);
                 let (series, max) = series_for(fd, r.quadrant, &mut scratch);
@@ -668,7 +694,7 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opac
                 g.clock = fd.hist.sample_clock();
                 draw_graph(&painter, gr, &g);
             }
-            MeterStyle::Gauge => draw_gauge(skin, &painter, cell, r, acc, unlit, &p, &label_f, &value_f, bloom),
+            MeterStyle::Gauge => draw_gauge(skin, &painter, cell, r, if old { lit } else { acc }, unlit, &p_value, &label_f, &value_f, bloom),
         }
     }
     y += l.meters_h + l.gap;
@@ -703,7 +729,7 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opac
     let row_f = font(typo.row.as_ref(), 10.0, FontWeight::Regular);
     let rowv_f = font(typo.row_value.as_ref(), 10.0, FontWeight::Bold);
     let hy = procs.top() + 6.0 + heading_f.size * 0.6;
-    painter.text(pos2(procs.left() + 8.0, hy), Align2::LEFT_CENTER, format!("TOP {} PROCESSES", l.procs_rows), heading_f.clone(), p.badge);
+    painter.text(pos2(procs.left() + 8.0, hy), Align2::LEFT_CENTER, procs_heading(l.procs_rows, fd.age), heading_f.clone(), p.badge);
     painter.text(pos2(procs.right() - 8.0, hy), Align2::RIGHT_CENTER, "CPU", heading_f.clone(), p.secondary);
     let rule_y = (procs.top() + heading_f.size + 14.0).round() + 0.5;
     painter.line_segment([pos2(procs.left() + 8.0, rule_y), pos2(procs.right() - 8.0, rule_y)], Stroke::new(1.0_f32, p.rule));
@@ -770,7 +796,9 @@ fn draw_classic(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, 
         let r = widgets::tracked_text(&painter, pos2(x, hc), Align2::LEFT_CENTER, &title, title_font(skin, typo.title.as_ref()), p.title, 0.14);
         x = r.right() + 8.0;
     }
-    painter.text(pos2(x, hc), Align2::LEFT_CENTER, format!("popout \u{b7} {:.0}%", opacity * 100.0), theme::mono(10.0), p.faint);
+    // The age of old values (rule 257) is shorter than the text it stands in for.
+    let about = fd.age.mark().unwrap_or_else(|| format!("popout \u{b7} {:.0}%", opacity * 100.0));
+    painter.text(pos2(x, hc), Align2::LEFT_CENTER, about, theme::mono(10.0), p.faint);
     hline(header.bottom() + 0.5);
     let close = Rect::from_center_size(pos2(header.right() - 22.0, hc), Vec2::splat(28.0));
     let chev = Rect::from_center_size(close.center() - vec2(36.0, 0.0), Vec2::splat(28.0));
@@ -809,7 +837,7 @@ fn draw_classic(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, 
         let rd = reading(q, fd, fahrenheit);
         let (acc, _, _) = accent(skin, q, opacity, &fd.metric_colors);
         widgets::tracked_text(&painter, pos2(cell.left() + 10.0, cell.top() + 9.0), Align2::LEFT_TOP, q.label(), label_f.clone(), p.faint, 0.14);
-        painter.text(pos2(cell.right() - 10.0, cell.top() + 7.0), Align2::RIGHT_TOP, &rd.text, value_f.clone(), p.primary);
+        painter.text(pos2(cell.right() - 10.0, cell.top() + 7.0), Align2::RIGHT_TOP, &rd.text, value_f.clone(), if fd.age.is_old() { p.faint } else { p.primary });
         let (series, max) = series_for(fd, q, &mut scratch);
         let fill = if matches!(q, Quadrant::Cpu | Quadrant::Memory) { 0.2 } else { 0.0 };
         let graph = Rect::from_min_size(pos2(cell.left() + 10.0, cell.top() + 24.0), vec2(cell.width() - 20.0, graph_h));
@@ -866,7 +894,7 @@ fn draw_classic(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, 
     // Top processes by CPU.
     let heading_f = font(typo.heading.as_ref(), 6.75, FontWeight::Regular);
     let hy = y + 14.0;
-    widgets::tracked_text(&painter, pos2(rect.left() + 12.0, hy), Align2::LEFT_CENTER, &format!("TOP {} PROCESSES", l.procs_rows), heading_f.clone(), p.faint, 0.14);
+    widgets::tracked_text(&painter, pos2(rect.left() + 12.0, hy), Align2::LEFT_CENTER, &procs_heading(l.procs_rows, fd.age), heading_f.clone(), p.faint, 0.14);
     let tri = pos2(rect.right() - 16.0, hy + 0.5);
     painter.add(Shape::convex_polygon(vec![tri + vec2(-3.0, -2.0), tri + vec2(3.0, -2.0), tri + vec2(0.0, 2.5)], accent_ui, Stroke::NONE));
     widgets::tracked_text(&painter, pos2(tri.x - 7.0, hy), Align2::RIGHT_CENTER, "CPU", heading_f, accent_ui, 0.1);
@@ -1192,7 +1220,7 @@ mod tests {
             let _ = widgets::take_drawn();
             ctx.run_ui(egui::RawInput::default(), |root| {
                 egui::CentralPanel::default().show(root, |ui| {
-                    let fd = FrameData { snap: &snap, hist: &hist, rows: &[], smooth: &smooth, pal, metric_colors: MetricColors::default(), bloom: 0.0, phase, glide: true, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+                    let fd = FrameData { snap: &snap, taken: &snap, age: Default::default(), hist: &hist, rows: &[], smooth: &smooth, pal, metric_colors: MetricColors::default(), bloom: 0.0, phase, glide: true, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
                     draw(ui, Rect::from_min_size(pos2(0.0, 0.0), size), &skin, &fd, 0.85, false, Corners::Square, &mut Textures::default(), &mut icons);
                 });
             }).drop_without_applying_deltas();
@@ -1224,7 +1252,7 @@ mod tests {
         for corners in [Corners::Rounded, Corners::Square] {
             ctx.run_ui(egui::RawInput::default(), |root| {
                 egui::CentralPanel::default().show(root, |ui| {
-                    let fd = FrameData { snap: &snap, hist: &hist, rows: &rows, smooth: &smooth, pal, metric_colors: MetricColors::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+                    let fd = FrameData { snap: &snap, taken: &snap, age: Default::default(), hist: &hist, rows: &rows, smooth: &smooth, pal, metric_colors: MetricColors::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
                     let ev = draw(ui, Rect::from_min_size(pos2(0.0, 0.0), size), &skin, &fd, 0.85, false, corners, &mut Textures::default(), &mut icons);
                     assert!(!ev.close && !ev.menu);
                 });

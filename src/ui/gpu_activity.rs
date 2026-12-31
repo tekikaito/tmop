@@ -305,16 +305,19 @@ impl App {
         let order = overview_sorted(&s.adapters, &self.perf.gpu_overview_table);
         let overview =Rect::from_min_size(c.min, vec2(c.width(), overview_h));
         let temps: Vec<String> = s.adapters.iter().map(|a| a.temperature().text(|t| self.temp(t))).collect();
+        let old = fd.age.is_old();
         let cell = |i: usize, col: usize| {
             let a = &s.adapters[i];
-            Cell::new(match col {
+            let cell = Cell::new(match col {
                 0 => adapter_title(i, a),
                 1 => a.utilization().text(pct0),
                 2 => overview_memory(a, narrow),
                 3 => temps[i].clone(),
                 4 => a.power().text(|w| format!("{w:.0} W")),
                 _ => a.clock().text(|m| format!("{m} MHz")),
-            })
+            });
+            // The card above says how old (rule 257).
+            if old && col > 0 { cell.color(pal.text_faint) } else { cell }
         };
         let (mut cols, id) = if narrow { (OVERVIEW_NARROW, "gpu-overview-narrow") } else { (OVERVIEW_COLS, "gpu-overview") };
         if s.unified() {

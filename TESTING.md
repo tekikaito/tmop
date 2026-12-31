@@ -372,13 +372,22 @@ display scales of 100, 125, 150 and 200 %.
   they keep their distance and speed when a sample comes late.
 - 245. Over the empty edge of rule 237 the hover readout of a *Performance* graph is a dash with the time
   under the pointer, and the cursor line stands at the pointer. While the edge is empty, all times of
-  the readout count from now. The big numbers, the header and the popout still show the last sample
-  without its age (#426), and so does the readout of a graph that does not glide.
+  the readout count from now.
+- 257. A value of the newest sample is a current one up to the gap limit (twice the update interval
+  and 0.25 s), where the edge of rule 237 empties. From then on it stays, faint and with its age
+  ("12 s ago"), and 10 s after the sample, or after twice the gap limit where that is later, it is
+  "—", never 0. This holds for the header, *Summary*, *Performance*, *Power*, the tiles above
+  *Processes* and the popout. Marking moves nothing and covers nothing. The readout of a graph that
+  does not glide counts from now as well. The next sample is current at once. Paused updates are no
+  delay. While no sample comes, one frame is drawn at each change of the age. Process tables are not
+  marked.
 
 ```sh
 cargo test --locked --lib -- ui::widgets::pixels frames_come a_slow_frame the_app_rests   # rules 232-235
 cargo test --locked --lib -- ui::graph_map::glide a_gliding   # rules 236-238
 cargo test --locked --lib -- over_the_empty_edge   # rule 245
+cargo test --locked --lib -- metrics::age a_still_graph the_app_rests   # rule 257
+cargo test --locked --test old_values_frame   # rule 257
 cargo test --locked --test frame_rate_frame
 ```
 

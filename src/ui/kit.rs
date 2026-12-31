@@ -287,11 +287,24 @@ pub struct StatTile {
     pub sub: String,
     pub bar: Option<(f32, Color32)>,
     pub icon: Option<Hardware>,
+    /// The value is an old one ([`StatTile::aged`]).
+    old: bool,
 }
 
 impl StatTile {
     pub fn new(label: impl Into<String>, value: impl Into<String>, sub: impl Into<String>) -> Self {
-        Self { label: label.into(), value: value.into(), sub: sub.into(), bar: None, icon: None }
+        Self { label: label.into(), value: value.into(), sub: sub.into(), bar: None, icon: None, old: false }
+    }
+    /// A value of a sample of `age`: an old one is faint, its age first in the sub line (rule 257).
+    pub fn aged(mut self, age: crate::metrics::age::Age) -> Self {
+        self.sub = age.before(&self.sub);
+        self.old = age.is_old();
+        self
+    }
+    /// The tile in `rect`.
+    pub fn show(&self, p: &egui::Painter, rect: Rect, pal: &Palette) {
+        let pal = if self.old { Palette { text: pal.text_faint, ..*pal } } else { *pal };
+        stat_tile(p, rect, &pal, &self.label, &self.value, &self.sub, self.bar, self.icon);
     }
     pub fn bar(mut self, frac: f32, color: Color32) -> Self {
         self.bar = Some((frac, color));
@@ -315,7 +328,7 @@ pub fn stat_grid(p: &egui::Painter, rect: Rect, pal: &Palette, tiles: &[StatTile
     for (i, t) in tiles.iter().enumerate() {
         let (c, r) = (i % cols, i / cols);
         let tile = Rect::from_min_size(pos2(rect.left() + c as f32 * (w + STAT_GAP), rect.top() + r as f32 * (STAT_TILE_H + STAT_GAP)), vec2(w, STAT_TILE_H));
-        stat_tile(p, tile, pal, &t.label, &t.value, &t.sub, t.bar, t.icon);
+        t.show(p, tile, pal);
     }
     rows as f32 * STAT_TILE_H + (rows - 1) as f32 * STAT_GAP
 }

@@ -3,6 +3,7 @@
 use super::theme::{self, Palette};
 use super::widgets::{self, draw_icon, Icon};
 use super::{fmt_clock, fmt_hms, kit, App, Page, HEADER_H, RAIL_W, STATUS_H, TOP_BAR_H};
+use crate::metrics::age::Age;
 use crate::metrics::reading::{pct0, NONE_TEXT};
 use crate::metrics::Snapshot;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Key, Rect, Response, Sense, Stroke};
@@ -80,7 +81,7 @@ fn rail_art(flat: bool, p: &egui::Painter, rect: Rect, icon: Icon, label: &str, 
 impl App {
     /// The 64 px header bar: logo and machine name, global search, live readouts, and the pin,
     /// theme and overflow buttons. `gpu_shown`: [`super::FrameData::gpu_shown`].
-    pub(super) fn header_bar(&mut self, root: &mut egui::Ui, pal: &Palette, snap: &Snapshot, gpu_shown: bool) {
+    pub(super) fn header_bar(&mut self, root: &mut egui::Ui, pal: &Palette, snap: &Snapshot, gpu_shown: bool, age: Age) {
         let ctx = root.ctx().clone();
         let focus = std::mem::take(&mut self.focus_search);
         let frame = egui::Frame::new();
@@ -126,11 +127,15 @@ impl App {
             let badge = super::assistant::badge(&self.settings.assistant);
             let show_readouts = full.width() >= READOUTS_MIN_W && super::assistant::readouts_can_stay(&p, badge.as_ref(), left + 8.0, right, readouts_width(&p, &readouts), 20.0, SEARCH_MIN_W);
             if show_readouts {
+                // Old readouts (rule 257) are faint with their age below them, where nothing else is.
+                if let Some(mark) = age.mark() {
+                    p.text(pos2(right, cy + 10.0), Align2::RIGHT_TOP, mark, theme::mono(10.0), pal.text_faint);
+                }
                 let mut x = right;
                 for (label, value, held) in readouts.iter().rev() {
                     let vw = widgets::text_width(&p, value, theme::mono_medium(12.0));
                     x -= vw;
-                    let r = p.text(pos2(x, cy), Align2::LEFT_CENTER, value, theme::mono_medium(12.0), if *held { pal.text_faint } else { pal.text });
+                    let r = p.text(pos2(x, cy), Align2::LEFT_CENTER, value, theme::mono_medium(12.0), if *held || age.is_old() { pal.text_faint } else { pal.text });
                     if *held {
                         ui.interact(r, ui.scope_id().with(("readout-held", *label)), Sense::hover()).on_hover_text(HELD_READOUT);
                     }
@@ -359,7 +364,7 @@ impl App {
         });
     }
 
-    pub(super) fn status_bar(&mut self, root: &mut egui::Ui, pal: &Palette, snap: &Snapshot) {
+    pub(super) fn status_bar(&mut self, root: &mut egui::Ui, pal: &Palette, snap: &Snapshot, age: Age) {
         // Transient messages fade out after a while; the provider line stays.
         if self.status != self.status_seen.0 {
             self.status_seen = (self.status.clone(), Instant::now());
@@ -401,6 +406,8 @@ impl App {
             if self.settings.window.uptime_visible {
                 parts.push((format!("Up {}", snap.uptime.map_or_else(|| NONE_TEXT.to_string(), fmt_hms)), pal.text_faint));
             }
+            // After the figures of the sample, so none of them moves (rule 257).
+            parts.extend(age.mark().map(|m| (m, pal.text_faint)));
             if !self.status_seen.0.is_empty() && self.status_seen.1.elapsed() < Duration::from_secs(10) {
                 parts.push((self.status_seen.0.clone(), pal.text));
             }

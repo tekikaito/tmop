@@ -48,7 +48,8 @@ pub mod updates;
 pub mod widgets;
 
 use crate::docker::model::EngineStatus;
-use crate::metrics::reading::Reading;
+use crate::metrics::age::Age;
+use crate::metrics::reading::{Reading, NONE_TEXT};
 use crate::metrics::{history_capacity, History, Sampler, Snapshot};
 use crate::palette::{self, PaletteCatalog};
 use crate::platform::Caps;
@@ -405,6 +406,10 @@ impl Smooth {
             self.per_core_mhz = s.cpu.per_core_mhz.iter().map(|m| *m as f32).collect();
         }
         for (c, t) in self.per_core_mhz.iter_mut().zip(&s.cpu.per_core_mhz) {
+            // No clock (0, rule 38) is not a number to ease from or to.
+            if *t == 0 || *c == 0.0 {
+                *c = *t as f32;
+            }
             settle(c, *t as f32, SETTLED_MHZ);
         }
         moving
@@ -427,10 +432,23 @@ const SETTLED: f32 = 0.25;
 /// The same for clocks, in MHz: half of the 10 MHz a clock in hundredths of a GHz shows.
 const SETTLED_MHZ: f32 = 5.0;
 
+/// `pal` for values of a sample of `age`: faint text while they are old (rule 257).
+fn value_pal(pal: &Palette, age: Age) -> Palette {
+    if age.is_old() {
+        Palette { text: pal.text_faint, text_dim: pal.text_faint, ..*pal }
+    } else {
+        *pal
+    }
+}
 
 /// Everything a page needs for one frame.
 pub struct FrameData<'a> {
+    /// The newest sample; without its readings once it is too old ([`Age::Gone`], rule 257).
     pub snap: &'a Snapshot,
+    /// The newest sample as it was taken, for which figures have a place on a page.
+    pub taken: &'a Snapshot,
+    /// How old it is: an old value is drawn in [`FrameData::value_pal`] with [`Age::mark`] by it.
+    pub age: Age,
     pub hist: &'a History,
     pub rows: &'a [ProcessRow],
     pub smooth: &'a Smooth,
@@ -453,6 +471,11 @@ pub struct FrameData<'a> {
 }
 
 impl FrameData<'_> {
+    /// The palette for values of the sample: its text is faint while they are old (rule 257).
+    pub fn value_pal(&self) -> Palette {
+        value_pal(&self.pal, self.age)
+    }
+
     /// The colour of metric `key` (`cpu`, `memory`, ...; see [`MetricColors`]). A built-in colour
     /// is darkened on light palettes; a `graphs.metricColors` override is used as it is.
     pub fn metric(&self, key: &str) -> Color32 {
@@ -624,6 +647,8 @@ pub struct App {
     pub font_list: settings_page::FontList,
     last_seq: u64,
     last_sample_at: Instant,
+    /// When updates last went on after a pause; `None` while paused.
+    resumed_at: Option<Instant>,
     /// When the next frame is asked for.
     pacer: Pacer,
     /// When the sample last taken was taken, on the rates' clock (`Snapshot::rate_secs`): App
@@ -851,6 +876,7 @@ impl App {
             font_list: settings_page::FontList::default(),
             last_seq: 0,
             last_sample_at: Instant::now(),
+            resumed_at: None,
             pacer: Pacer::new(),
             sample_interval: None,
             last_sample_t: None,
@@ -1106,7 +1132,9 @@ impl App {
     }
 
     pub fn temp(&self, c: f32) -> String {
-        if self.settings.fahrenheit() {
+        if c.is_nan() {
+            NONE_TEXT.to_string()
+        } else if self.settings.fahrenheit() {
             format!("{:.0} \u{b0}F", to_fahrenheit(c))
         } else {
             format!("{c:.0} \u{b0}C")
@@ -1722,6 +1750,15 @@ impl App {
             Some(iv) if hf => graph_map::phase_at(&hist, iv, self.last_sample_at, now),
             _ => 0.0,
         };
+        // A sample that is late is marked as old, and after a while it is no reading (rule 257).
+        if interval.is_none() {
+            self.resumed_at = None;
+        } else if self.resumed_at.is_none() {
+            self.resumed_at = Some(now);
+        }
+        let (age, age_changes) = hist.age(interval, self.resumed_at, now);
+        let taken = snap;
+        let snap = if age.is_gone() { std::sync::Arc::new(taken.without_readings()) } else { taken.clone() };
         let smooth_moving = self.smooth.step(&snap, dt, hf);
         widgets::set_spark_glide(phase, hf && interval.is_some());
         if self.caps.window_levels && self.applied_top != Some(self.settings.window.always_on_top) {
@@ -1738,7 +1775,7 @@ impl App {
         // The drives are asked for their temperature only while the Disk or Thermals view lists it:
         // not for the popout alone, nor while hidden in the notification area with the popout open.
         crate::metrics::drive_temp::set_wanted(drive_temps_shown(self.popout_only, self.tray_ui.vis.hidden, self.page, self.device));
-        let fd = FrameData { snap: &snap, hist: &hist, rows: &rows, smooth: &smooth, pal, metric_colors: self.metric_colors(), bloom: self.bloom(), phase, glide: hf && interval.is_some(), time: ctx.input(|i| i.time), show_self: self.settings.general.show_self_in_reports, lasting, gpus_separated, disks_separated };
+        let fd = FrameData { snap: &snap, taken: &taken, age, hist: &hist, rows: &rows, smooth: &smooth, pal, metric_colors: self.metric_colors(), bloom: self.bloom(), phase, glide: hf && interval.is_some(), time: ctx.input(|i| i.time), show_self: self.settings.general.show_self_in_reports, lasting, gpus_separated, disks_separated };
 
         if self.popout_only {
             let skin = self.current_skin();
@@ -1779,9 +1816,9 @@ impl App {
             if let Some([hi, mid, edge]) = background.backdrop {
                 widgets::fill_radial_backdrop(&ctx.layer_painter(egui::LayerId::background()), ctx.content_rect(), hi, mid, edge);
             }
-            self.header_bar(root, &pal, &snap, fd.gpu_shown());
+            self.header_bar(root, &pal, &snap, fd.gpu_shown(), age);
             self.replace_banner(root, &pal);
-            self.status_bar(root, &pal, &snap);
+            self.status_bar(root, &pal, &snap, age);
             self.rail(root, &pal);
             if self.own_title_bar {
                 titlebar::frame(ctx, &pal);
@@ -1871,7 +1908,8 @@ impl App {
         self.paced = hf && (drawn_motion || smooth_moving);
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         let wait = if self.paced { Duration::from_secs_f32(1.0 / fps) } else { crate::lowpower::heartbeat(low, focused) };
-        self.pacer.request(ctx, wait);
+        // No sample brings the frame in which one gets old: one more at its next change (rule 257).
+        self.pacer.request(ctx, age_changes.map_or(wait, |t| t.min(wait)));
     }
 }
 
@@ -2405,6 +2443,45 @@ mod tests {
         still.sort();
         let (delay, whole) = still[7];
         assert!(delay <= crate::lowpower::HEARTBEAT && whole >= crate::lowpower::HEARTBEAT, "{still:?}");
+
+        // Rule 257: no sample for `age`. The frame's age marks, the dashes it shows and its delay.
+        app.page = Page::Summary;
+        let late = |app: &mut App, age: Duration| {
+            (0..50).find_map(|_| {
+                let taken = Instant::now() - age;
+                app.resumed_at = app.interval().map(|_| taken);
+                std::sync::Arc::make_mut(&mut app.sampler.shared.lock().unwrap().history).taken = Some(taken);
+                let time = Some(ctx.input(|i| i.time) + 0.1);
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), time, max_texture_side: Some(4096), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.draw_frame(ui, None));
+                out.textures_delta.clear();
+                let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                // Again when a sample came in between, or egui wants a frame at once.
+                if delay.is_zero() || app.snapshot().1.taken != Some(taken) {
+                    return None;
+                }
+                // The header's texts: its bar is 64 px high.
+                let header: Vec<String> = out.shapes.iter().filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.pos.y < 64.0 => Some(t.galley.text().to_string()),
+                    _ => None,
+                }).collect();
+                Some((header, delay))
+            }).expect("a frame without a new sample")
+        };
+        let has = |texts: &[String], what: &str| texts.iter().any(|t| t == what);
+        let (header, delay) = late(&mut app, ms(100));
+        assert!(!header.iter().any(|t| t.ends_with(" ago")) && has(&header, "CPU"), "on time: {header:?}");
+        assert!(delay > ms(300), "nothing changes soon: {delay:?}");
+        let (header, delay) = late(&mut app, ms(5850));
+        assert!(has(&header, "5 s ago") && !has(&header, NONE_TEXT), "old: {header:?}");
+        assert!(delay <= ms(160), "the next frame comes when the age changes: {delay:?}");
+        let (header, delay) = late(&mut app, ms(30_000));
+        assert!(has(&header, NONE_TEXT) && !header.iter().any(|t| t.ends_with(" ago") || t.ends_with('%')), "gone: {header:?}");
+        assert!(delay > ms(300), "nothing changes any more: {delay:?}");
+        app.settings.general.update_speed = "paused".into();
+        late(&mut app, ms(100));
+        let (header, _) = late(&mut app, ms(30_000));
+        assert!(!has(&header, NONE_TEXT) && !header.iter().any(|t| t.ends_with(" ago")), "paused: {header:?}");
     }
 
     #[test]

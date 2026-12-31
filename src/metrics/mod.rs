@@ -32,6 +32,7 @@
 //!   processor driver), else HWiNFO's "CPU Package Power" ([`cpu_power`]).
 //! * Processes: `NtQuerySystemInformation(SystemProcessInformation)`.
 
+pub mod age;
 pub mod common;
 pub mod cost;
 pub mod cpu_power;
@@ -680,7 +681,7 @@ impl ThermalSample {
         let gpu = self.gpu.iter().filter(|g| g.kind == GpuTempKind::Gpu && (with_held || !g.held)).map(|g| ("GPU".to_string(), g.c, g.source.to_string(), g.held));
         let zones = self.zones.iter().map(|z| (z.0.clone(), z.1, SOURCES.sensor.to_string(), false));
         // The first of equals: CPU, then GPU, then the zones.
-        cpu.chain(gpu).chain(zones).fold(None::<Hottest>, |best, (what, c, source, held)| match best {
+        cpu.chain(gpu).chain(zones).filter(|r| r.1.is_finite()).fold(None::<Hottest>, |best, (what, c, source, held)| match best {
             Some(b) if b.c >= c => Some(b),
             _ => Some(Hottest { what, c, source, held }),
         })
@@ -689,7 +690,7 @@ impl ThermalSample {
     /// The hottest reading of the CPU and the board (thermal zones, other hwmon chips), GPUs left
     /// out: what a CPU readout falls back to when there is no CPU temperature.
     pub fn board_max_c(&self) -> Option<f32> {
-        self.zones.iter().map(|z| z.1).chain(self.cpu.as_ref().map(|c| c.1)).fold(None, |m, v| Some(m.map_or(v, |m: f32| m.max(v))))
+        self.zones.iter().map(|z| z.1).chain(self.cpu.as_ref().map(|c| c.1)).filter(|c| c.is_finite()).fold(None, |m, v| Some(m.map_or(v, |m: f32| m.max(v))))
     }
 }
 
@@ -936,11 +937,14 @@ pub const GAP_MARGIN: f64 = 0.25;
 /// change of interval the slower one is what the time between them may legitimately be; two
 /// samples taken while paused (refreshes) always have a gap between them.
 pub fn is_gap(dt: f64, before: Option<Duration>, now: Option<Duration>) -> bool {
+    gap_limit(before, now).is_none_or(|limit| dt > limit)
+}
+
+/// The seconds above which [`is_gap`] calls it a gap; `None` when both samples were taken while
+/// paused.
+fn gap_limit(before: Option<Duration>, now: Option<Duration>) -> Option<f64> {
     // `None` orders below any `Some`: the slower interval of those known.
-    match before.max(now) {
-        Some(iv) => dt > 2.0 * iv.as_secs_f64() + GAP_MARGIN,
-        None => true,
-    }
+    before.max(now).map(|iv| 2.0 * iv.as_secs_f64() + GAP_MARGIN)
 }
 
 /// Where the samples of a [`History`] sit in time, for graphs (#201). Ages are counted back
