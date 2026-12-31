@@ -1971,8 +1971,8 @@ fn the_disk_space_page(run: &mut Run, home: &Path) {
     let vol = |root: &str, label: &str, kind, free| Volume { root: root.into(), label: label.into(), fs: "NTFS".into(), kind, total: 100 << 30, free };
     let vols = Ok(vec![vol("Q:\\", "", "Fixed", 50 << 30), vol("R:\\", "drive.made", "Fixed", 1 << 30), vol("S:\\", "", "Removable", 50 << 30), vol("T:\\", "", "Network", 2 << 30)]);
     let own = |t: &str| {
-        // A name cut in its middle: "r\u{2026}made".
-        if t.contains("\u{2026}made") || t.contains("\u{2026}.made") {
+        // The scanned folder with its middle cut out: "r\u{2026}made", or "r\u{2026}ade" where the fonts are wider.
+        if t.split_once('\u{2026}').is_some_and(|(start, end)| !start.is_empty() && "root.made".starts_with(start) && !end.is_empty() && "root.made".ends_with(end)) || t.contains("\u{2026}made") || t.contains("\u{2026}.made") {
             return true;
         }
         t.contains(".made") || t.contains("made up") || t.split(|c: char| !c.is_alphanumeric()).all(|w| {
