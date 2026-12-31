@@ -769,13 +769,16 @@ fn a_length_that_is_no_number_is_no_answer() {
     }
 }
 
-/// An address of this PC at which nobody listens, and the socket that keeps its port taken. The socket is bound
-/// and no more. The client's end of a connection would not do: Linux gives the port of such a socket out again
-/// for a connection to another address, so one to that very port can get it for its own end and then talks to
-/// itself (#442). It does not do so with a port that was bound.
-fn nobody() -> (SocketAddr, tokio::net::TcpSocket) {
+/// An address of this PC at which nobody listens, and what keeps its port taken: the client's end of a connection,
+/// bound before it was connected. Not bound, it would not do: Linux gives the port of such a socket out again for
+/// a connection to another address, so one to that very port can get it for its own end and then talks to itself
+/// (#442). Not connected, it would not do either: macOS does not refuse a connection to it but says nothing.
+fn nobody() -> (SocketAddr, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let taken = tokio::net::TcpSocket::new_v4().unwrap();
     taken.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap();
+    let taken = runtime.block_on(taken.connect(listener.local_addr().unwrap())).unwrap().into_std().unwrap();
     (taken.local_addr().unwrap(), taken)
 }
 
@@ -794,7 +797,7 @@ fn a_connection_to_nobody_never_reaches_itself() {
     let reached = |addr: SocketAddr| (0..200_000).any(|_| TcpStream::connect(addr).is_ok());
     let (addr, _taken) = nobody();
     assert!(!reached(addr), "connected to itself");
-    // One to the client's end of a connection does, so the range was gone through.
+    // One to a client's end that was not bound does, so the range was gone through.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     assert!(reached(client.local_addr().unwrap()), "no connection reached itself, so this test shows nothing");
