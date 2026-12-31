@@ -1277,7 +1277,6 @@ d.made often.made\nid.made: #
 # KB/s
 # MB
 # MB/s
-# MT/s
 # cores
 # cores · # threads · base # GHz
 # min ago
@@ -1578,6 +1577,7 @@ user.made
 ↓ # MB/s
 ↓ solid · ↑ dashed
 ↓# ↑# MB/s
+? # MT/s
 
 == performance Cpu
 # / # GB

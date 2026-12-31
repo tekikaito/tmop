@@ -1702,6 +1702,7 @@ fn files_stay_english(run: &mut Run, home: &Path) {
 /// second in the language with marks, whose words are English. Figures are `#`. Only on Windows, as the pages differ by system.
 fn english_is_unchanged(run: &Run) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/english_texts.txt");
+    assert_eq!(["C:\\\u{2026}made", "C:\u{2026}made", "D\u{2026}made", "ro\u{2026}made"].map(as_in_the_file), ["PATH", "PATH", "PATH", "ro\u{2026}made"]);
     let host = tmop::platform::hostname().filter(|h| !h.is_empty()).map(|h| as_in_the_file(&h)).unwrap_or_else(|| "\0".into());
     let now: BTreeMap<&str, BTreeSet<String>> = run.english.iter().map(|(page, texts)| (page.as_str(), texts.iter().filter(|t| !t.contains(&host)).cloned().collect())).collect();
     let file = std::fs::read_to_string(&path).unwrap_or_default().replace('\r', "");
@@ -1742,8 +1743,11 @@ fn english_is_unchanged(run: &Run) {
 /// A text as [`english_is_unchanged`] writes it down: without marks, on one line, a figure as `#`, a weekday as `Day`, a month as `Mon`, a path as
 /// `PATH`, so nothing of the PC it was written on is in it.
 fn as_in_the_file(text: &str) -> String {
-    // How a path is cut in its middle depends on its length: "C:\u{2026}made".
+    // How a path is cut in its middle depends on its length and its drive: "C:\u{2026}made", "D\u{2026}made".
     let mut whole = text.trim().replace(":\u{2026}", ":\\\u{2026}");
+    if whole.strip_suffix("\u{2026}made").is_some_and(|drive| drive.len() == 1 && drive.as_bytes()[0].is_ascii_uppercase()) {
+        whole.insert_str(1, ":\\");
+    }
     while let Some(at) = whole.find(":\\").and_then(|i| i.checked_sub(1)).filter(|&i| whole.as_bytes()[i].is_ascii_alphabetic()) {
         let end = [" \u{b7} ", "\n", "; ", " (", "\u{bb}"].iter().filter_map(|stop| whole[at..].find(stop)).min().map_or(whole.len(), |n| at + n);
         whole.replace_range(at..end, "PATH");
