@@ -1,5 +1,5 @@
-//! The program icon: the line-drawn CPU chip of [`crate::ui::hardware`] in the accent colour on
-//! a dark rounded square. `assets/icon/` holds it as PNGs (64 to 1024 px, for the Linux and
+//! The program icon: a T cut twice at 45 degrees, its upper left corner lit, on a dark rounded
+//! square. `assets/icon/` holds it as PNGs (64 to 1024 px, for the Linux and
 //! macOS packages) and a multi-size `.ico` (the exe's resource, see `build.rs`); regenerate
 //! them with
 //! `cargo test --locked --lib icon::tests::write_assets -- --ignored`.
@@ -34,8 +34,24 @@ mod art {
 
     type P = (f32, f32);
     const BODY: [u8; 3] = [0x0B, 0x0F, 0x1C];
-    const RIM: [u8; 3] = [0x26, 0x2E, 0x44];
-    const ACCENT: [u8; 3] = [0x5E, 0xEA, 0xD4];
+    const RIM: [u8; 3] = [0x26, 0x30, 0x4A];
+    const ACCENT: [u8; 3] = [0x56, 0xDC, 0xC4];
+    const LIT: [u8; 3] = [0xE8, 0xED, 0xF7];
+
+    /// The lit corner, the bar, the stem and the foot, on a grid of 256 units.
+    const PARTS: [&[P]; 4] = [
+        &[(48.0, 54.0), (78.0, 54.0), (48.0, 84.0)],
+        &[(98.0, 54.0), (208.0, 54.0), (208.0, 102.0), (50.0, 102.0)],
+        &[(104.0, 102.0), (152.0, 102.0), (152.0, 134.0), (104.0, 182.0)],
+        &[(104.0, 204.0), (152.0, 156.0), (152.0, 204.0)],
+    ];
+    /// The same for sizes under 32 px: heavier, with wider cuts and edges on whole pixels at 16 px.
+    const PARTS_SMALL: [&[P]; 4] = [
+        &[(40.0, 48.0), (84.0, 48.0), (40.0, 92.0)],
+        &[(112.0, 48.0), (216.0, 48.0), (216.0, 96.0), (64.0, 96.0)],
+        &[(96.0, 96.0), (160.0, 96.0), (160.0, 128.0), (96.0, 192.0)],
+        &[(104.0, 208.0), (160.0, 152.0), (160.0, 208.0)],
+    ];
 
     enum Mark {
         /// Convex polygon.
@@ -84,31 +100,21 @@ mod art {
     /// Rows `ys` of the icon at `size` px as RGBA, one after the other.
     pub fn rows(size: u32, ys: impl Iterator<Item = u32>) -> Vec<u8> {
         let s = size as f32;
-        // The chip of `Hardware::Cpu`: its isometric surface (x - y, x + y) * (1.04, 0.6), fitted
-        // to the icon. Local units span 10..54 with the pins; small sizes drop the pins and let
-        // the package (14..50) fill the width.
         let small = size < 32;
-        let (lo, hi) = if small { (14.0, 50.0) } else { (10.0, 54.0) };
-        let fit = if small { 0.9 } else { 0.86 } * s / ((hi - lo) * 2.0 * 1.04);
-        let (ox, oy) = (s / 2.0, s / 2.0 - (lo + hi) * 0.6 * fit);
-        let pt = |x: f32, y: f32| (ox + (x - y) * 1.04 * fit, oy + (x + y) * 0.6 * fit);
-        let quad = |x0: f32, y0: f32, x1: f32, y1: f32| vec![pt(x0, y0), pt(x1, y0), pt(x1, y1), pt(x0, y1)];
-        let outline = |q: &[P]| (0..q.len()).map(|i| (q[i], q[(i + 1) % q.len()])).collect::<Vec<_>>();
-        let w = (s / 36.0).max(1.0);
-        let pins: &[f32] = if small { &[] } else if size >= 40 { &[22.0, 28.0, 34.0, 40.0] } else { &[24.0, 32.0, 40.0] };
-        let mut pin_segs = Vec::new();
-        for &v in pins {
-            pin_segs.extend([(pt(v, 10.0), pt(v, 14.0)), (pt(v, 50.0), pt(v, 54.0)), (pt(10.0, v), pt(14.0, v)), (pt(50.0, v), pt(54.0, v))]);
-        }
-        let marks: Vec<(Mark, [u8; 3], f32)> = vec![
-            (Mark::Rounded(0.0, s * 0.22), RIM, 1.0),
-            (Mark::Rounded((s / 64.0).max(1.0), s * 0.22 - (s / 64.0).max(1.0)), BODY, 1.0),
-            (Mark::Fill(quad(14.0, 14.0, 50.0, 50.0)), ACCENT, 0.10),
-            (Mark::Fill(quad(22.0, 22.0, 42.0, 42.0)), ACCENT, if small { 1.0 } else if size >= 40 { 0.35 } else { 0.55 }),
-            (Mark::Stroke(pin_segs, w), ACCENT, 0.75),
-            (Mark::Stroke(outline(&quad(14.0, 14.0, 50.0, 50.0)), w), ACCENT, 1.0),
-            (Mark::Stroke(outline(&quad(22.0, 22.0, 42.0, 42.0)), w), ACCENT, 1.0),
+        let k = s / 256.0;
+        let mut marks: Vec<(Mark, [u8; 3])> = vec![
+            (Mark::Rounded(0.0, s * 0.22), RIM),
+            (Mark::Rounded((s / 64.0).max(1.0), s * 0.22 - (s / 64.0).max(1.0)), BODY),
         ];
+        for (i, part) in if small { PARTS_SMALL } else { PARTS }.iter().enumerate() {
+            let q: Vec<P> = part.iter().map(|&(x, y)| (x * k, y * k)).collect();
+            let rgb = if i == 0 { LIT } else { ACCENT };
+            if !small {
+                // An outline with round joins softens the corners.
+                marks.push((Mark::Stroke((0..q.len()).map(|i| (q[i], q[(i + 1) % q.len()])).collect(), 5.0 * k), rgb));
+            }
+            marks.push((Mark::Fill(q), rgb));
+        }
         let mut out = Vec::new();
         for py in ys {
             for px in 0..size {
@@ -118,12 +124,9 @@ mod art {
                     for sx in 0..4 {
                         let (x, y) = (px as f32 + (sx as f32 + 0.5) / 4.0, py as f32 + (sy as f32 + 0.5) / 4.0);
                         let mut c = [0.0_f32; 4];
-                        for (m, rgb, a) in &marks {
+                        for (m, rgb) in &marks {
                             if inside(m, s, x, y) {
-                                for k in 0..3 {
-                                    c[k] = rgb[k] as f32 / 255.0 * a + c[k] * (1.0 - a);
-                                }
-                                c[3] = a + c[3] * (1.0 - a);
+                                c = [rgb[0] as f32 / 255.0, rgb[1] as f32 / 255.0, rgb[2] as f32 / 255.0, 1.0];
                             }
                         }
                         for k in 0..4 {
