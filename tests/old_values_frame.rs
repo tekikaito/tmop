@@ -21,7 +21,7 @@ use tmop::ui::{popout, App, Device, FrameData, Launch, Page, Smooth};
 const MARKED: [&str; 2] = ["73", "93"];
 
 /// What the German pages say of now, in the words of [`Run::check`].
-const GERMAN_CLAIMS: [&str; 9] = ["gerade nennenswert", "in Ordnung", "fast voll", "Kritisch", " belegt mit ", "ist die aktivste", "Arbeitsspeichers", "Keine Temperaturquelle", "System meldet"];
+const GERMAN_CLAIMS: [&str; 10] = ["gerade nennenswert", "in Ordnung", "fast voll", "Kritisch", " belegt mit ", "ist die aktivste", "Arbeitsspeichers", "Keine Temperaturquelle", "keinen Takt pro Kern", "aktuellen Takt nicht"];
 
 fn private_env() -> TempDir {
     let home = TempDir::new("old-values");
@@ -317,6 +317,12 @@ fn the_pages_and_the_popout(run: &mut Run) {
             run.check(&format!("{}, separate", d.title(run.lang)), &View::Page(Page::Performance, d, true), width);
         }
     }
+    // The GPU page as on a system of the other kind, with or without figures per process.
+    run.app.caps.proc.gpu ^= true;
+    for width in [780.0, 1000.0, 1300.0, 1800.0] {
+        run.check("GPU, other system", &View::Page(Page::Performance, Device::Gpu, false), width);
+    }
+    run.app.caps.proc.gpu ^= true;
     // The labels of the drawing beside the graph are faint with the values below them.
     let title = |run: &mut Run, age| {
         let label = if run.lang == Lang::De { "Aktivstes Modul" } else { "Busiest engine" };
