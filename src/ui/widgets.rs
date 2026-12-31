@@ -2700,7 +2700,7 @@ mod tests {
         }
         let mesh = out.into_iter().find(|m| !m.indices.is_empty()).expect("the digits are a mesh");
         let v: Vec<Pos2> = mesh.vertices.iter().map(|v| (v.pos.to_vec2() * ppp).to_pos2()).collect();
-        let lit: Vec<[Pos2; 3]> = mesh.indices.chunks_exact(3).filter(|t| mesh.vertices[t[0] as usize].color == Color32::WHITE).map(|t| [v[t[0] as usize], v[t[1] as usize], v[t[2] as usize]]).collect();
+        let lit: Vec<[Pos2; 3]> = mesh.indices.as_chunks::<3>().0.iter().filter(|t| mesh.vertices[t[0] as usize].color == Color32::WHITE).map(|t| [v[t[0] as usize], v[t[1] as usize], v[t[2] as usize]]).collect();
         let on = |x: i32, y: i32| {
             let c = pos2(x as f32 + 0.5, y as f32 + 0.5);
             lit.iter().any(|t| {
