@@ -39,13 +39,13 @@ mod imp;
 pub use imp::*;
 
 /// Opens a folder (or selects a file) in the file manager.
-pub fn reveal(path: &std::path::Path) -> Result<(), String> {
-    outside::through(outside::Request::Reveal(path.into()), Ok(()), || imp::reveal(path))
+pub fn reveal(path: &std::path::Path) -> Result<(), outside::ShowError> {
+    outside::show(path, outside::Request::Reveal(path.into()), || imp::reveal(path))
 }
 
 /// Opens a file with its default application (or a folder in the file manager).
-pub fn open_path(path: &std::path::Path) -> Result<(), String> {
-    outside::through(outside::Request::Open(path.into()), Ok(()), || imp::open_path(path))
+pub fn open_path(path: &std::path::Path) -> Result<(), outside::ShowError> {
+    outside::show(path, outside::Request::Open(path.into()), || imp::open_path(path))
 }
 
 /// Shows a desktop notification. Blocks for a moment; call it off the UI thread.

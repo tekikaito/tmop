@@ -193,7 +193,7 @@ impl App {
         match answer {
             Some(1) => {
                 if let Err(e) = crate::platform::reveal(path) {
-                    self.status = format!("could not open the folder: {e}");
+                    self.status = e.message(path);
                 }
                 self.dump_done = None;
             }

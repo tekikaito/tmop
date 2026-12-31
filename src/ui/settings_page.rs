@@ -1116,7 +1116,7 @@ impl App {
         if open_folder {
             if let Some(dir) = settings::default_path().parent() {
                 if let Err(e) = super::kit::reveal(dir) {
-                    self.status = format!("Could not open {}: {e}", dir.display());
+                    self.status = e.message(dir);
                 }
             }
         }

@@ -5,7 +5,7 @@
 //! So no test, whatever it clicks, can open a window on the desktop it runs on, and a test can ask what would have opened
 //! ([`take`]). A test that forgets about it is as safe as one that does not.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -49,6 +49,50 @@ pub fn through<T>(request: Request, instead: T, act: impl FnOnce() -> T) -> T {
     instead
 }
 
+/// Why a file or folder was not shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShowError {
+    /// Nothing is at this path. The system was not asked.
+    Missing(PathBuf),
+    /// The system could not show it.
+    Failed(String),
+}
+
+impl ShowError {
+    /// The words for the place that asked to show `path`.
+    pub fn message(&self, path: &Path) -> String {
+        match self {
+            ShowError::Missing(_) => self.to_string(),
+            ShowError::Failed(e) => format!("Could not open {}: {e}", path.display()),
+        }
+    }
+}
+
+impl std::fmt::Display for ShowError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ShowError::Missing(path) => write!(f, "There is no file or folder at {}", path.display()),
+            ShowError::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
+/// [`through`] for a request about the file or folder at `path`: the one way to make a [`Request::Reveal`], [`Request::Open`]
+/// or [`Request::Properties`]. When nothing is there the system is not asked, because Explorer opens the Documents folder
+/// for a path it cannot find.
+pub fn show(path: &Path, request: Request, act: impl FnOnce() -> Result<(), String>) -> Result<(), ShowError> {
+    if is_missing(path) {
+        return Err(ShowError::Missing(path.into()));
+    }
+    through(request, Ok(()), act).map_err(ShowError::Failed)
+}
+
+/// Whether nothing is at `path`. A path that may not be looked at is left to the system.
+fn is_missing(path: &Path) -> bool {
+    use std::io::ErrorKind::{InvalidFilename, InvalidInput, NotADirectory, NotFound};
+    path.metadata().is_err_and(|e| matches!(e.kind(), NotFound | NotADirectory | InvalidInput | InvalidFilename))
+}
+
 /// Opens `url` in the browser.
 pub fn browse(ctx: &eframe::egui::Context, url: &str) {
     through(Request::Browse(url.into()), (), || ctx.open_url(eframe::egui::OpenUrl::new_tab(url)));
@@ -63,7 +107,6 @@ pub fn take() -> Vec<Request> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    use std::path::Path;
 
     /// The ways to show something outside, or to start a program.
     const WAYS: [&str; 17] = [
@@ -147,10 +190,41 @@ mod tests {
         assert_eq!(callers, ["src/main.rs"]);
     }
 
+    /// A file or folder is only asked for with [`show`], which looks first whether it is there.
+    #[test]
+    fn files_are_only_asked_for_with_show() {
+        for (name, text) in read("src") {
+            if name == "src/platform/outside.rs" || name.ends_with("/tests.rs") {
+                continue;
+            }
+            for line in code(&text).lines().filter(|l| ["Request::Reveal(", "Request::Open(", "Request::Properties("].iter().any(|w| l.contains(w))) {
+                assert!(line.contains("outside::show("), "{name}: {line}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_path_with_nothing_there_is_not_asked_for() {
+        let dir = crate::testenv::TempDir::new("show-missing");
+        let gone = dir.join("gone.txt");
+        for e in [crate::platform::reveal(&gone), crate::platform::open_path(&gone), crate::ui::kit::reveal(&gone)] {
+            assert_eq!(e, Err(ShowError::Missing(gone.clone())));
+        }
+        assert_eq!(ShowError::Missing(gone.clone()).message(&gone), format!("There is no file or folder at {}", gone.display()));
+        let seen = take();
+        assert!(!seen.contains(&Request::Reveal(gone.clone())) && !seen.contains(&Request::Open(gone.clone())), "{seen:?}");
+        // An empty path and a path below a file are nothing, too.
+        std::fs::write(dir.join("file"), "x").unwrap();
+        assert!(is_missing(Path::new("")) && is_missing(&dir.join("file").join("below")));
+        assert!(!is_missing(&dir.join("file")) && !is_missing(&dir.join(".")));
+    }
+
     /// Every way that TMOP has, in a test: written down, and nothing happens.
     #[test]
     fn a_test_only_writes_down() {
-        let path = PathBuf::from("made-up.file");
+        let dir = crate::testenv::TempDir::new("write-down");
+        let path = dir.join("made-up.file");
+        std::fs::write(&path, "made up").unwrap();
         crate::platform::reveal(&path).unwrap();
         crate::platform::open_path(&path).unwrap();
         crate::platform::notify("made-up title", "made up").unwrap();

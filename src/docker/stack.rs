@@ -271,10 +271,7 @@ pub fn compose_available() -> bool {
 
 /// Opens a file with its default application.
 pub fn open_in_editor(path: &Path) -> Result<(), String> {
-    if !path.exists() {
-        return Err(format!("File not found: {}", path.display()));
-    }
-    crate::platform::open_path(path)
+    crate::platform::open_path(path).map_err(|e| e.to_string())
 }
 
 /// The compose file of a stack, when it exists on this machine.
