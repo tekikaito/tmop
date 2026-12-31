@@ -325,7 +325,7 @@ fn the_gpu_and_disk_cards() {
     the_switch_does_what_the_menu_does(&mut run);
     the_switch_overlaps_nothing(&mut run, ["grouped", "separate"]);
     run.lang = Lang::De;
-    the_switch_overlaps_nothing(&mut run, ["zusammengefasst", "einzeln"]);
+    the_switch_overlaps_nothing(&mut run, ["gruppiert", "einzeln"]);
     run.lang = Lang::En;
     the_activity_card_folds(&mut run);
     the_menu_opens_the_card_from_elsewhere(&mut run);
