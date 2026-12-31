@@ -736,7 +736,7 @@ impl Signal {
         }
     }
 
-    /// For a signal that ends or stops the process by default: what the question before sending it says it means. A signal
+    /// For a signal that ends the process by default: what the question before sending it says it means. A signal
     /// with such a sentence asks first, the others are sent at once.
     pub const fn meaning(self) -> Option<&'static str> {
         match self {
@@ -745,8 +745,7 @@ impl Signal {
             Signal::Int => Some("It interrupts the program like Ctrl+C in a terminal; it ends unless it handles or ignores this."),
             Signal::Hup => Some("It says that the terminal has closed; many programs end, some read their settings again instead."),
             Signal::Quit => Some("It tells the program to quit, by default with a core dump of its memory; it may handle or ignore this."),
-            Signal::Stop => Some("It freezes the program, which cannot refuse, until it gets SIGCONT."),
-            Signal::Usr1 | Signal::Usr2 | Signal::Cont => None,
+            Signal::Usr1 | Signal::Usr2 | Signal::Stop | Signal::Cont => None,
         }
     }
 }
@@ -1161,7 +1160,7 @@ mod tests {
         }
         #[cfg(not(unix))]
         assert_eq!(Signal::Hup.label(), "SIGHUP");
-        assert_eq!(Signal::ALL.into_iter().filter(|s| s.meaning().is_none()).collect::<Vec<_>>(), [Signal::Usr1, Signal::Usr2, Signal::Cont]);
+        assert_eq!(Signal::ALL.into_iter().filter(|s| s.meaning().is_none()).collect::<Vec<_>>(), [Signal::Usr1, Signal::Usr2, Signal::Stop, Signal::Cont]);
     }
 
     #[test]

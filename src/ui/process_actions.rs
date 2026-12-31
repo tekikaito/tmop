@@ -14,7 +14,7 @@ pub(super) enum Confirm {
     /// The process and everything below it (the root included).
     EndTree { members: Vec<ProcessRow> },
     EndTask,
-    /// A signal that ends or stops the process.
+    /// A signal that ends the process.
     Signal(Signal),
     Efficiency,
     Realtime,
@@ -68,7 +68,7 @@ impl App {
                 let members = if members.is_empty() { vec![row.clone()] } else { members };
                 Some((format!("End the process tree of {} ({})? All descendant processes will also be asked to end.", row.name, row.pid), Confirm::EndTree { members }))
             }
-            // The signals that end or stop a process by default ask first, each with what it means.
+            // The signals that end a process by default ask first, each with what it means.
             Action::Signal(s) => s.meaning().map(|m| (format!("Send {} to {} ({})? {m}", s.name(), row.name, row.pid), Confirm::Signal(s))),
             Action::Efficiency(true) if self.settings.general.confirm_efficiency_mode => {
                 Some((format!("Turn on {} for {}? It lowers its priority and may make it less responsive.", process::efficiency_word().to_lowercase(), row.name), Confirm::Efficiency))

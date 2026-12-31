@@ -513,10 +513,10 @@ cargo test --locked --test jump_frame
 
 ## The question before a signal (#423)
 
-- 240. A signal that by default ends or stops a process (SIGTERM, SIGKILL, SIGINT, SIGHUP, SIGQUIT,
-  SIGSTOP) asks before it is sent. The question names the signal, the process and its PID, and says
+- 240. A signal that by default ends a process (SIGTERM, SIGKILL, SIGINT, SIGHUP, SIGQUIT)
+  asks before it is sent. The question names the signal, the process and its PID, and says
   in one sentence what the signal means (`Signal::meaning`), without promising what a program does
-  with a signal that it may handle. SIGUSR1, SIGUSR2 and SIGCONT are sent at once.
+  with a signal that it may handle. SIGSTOP, SIGCONT, SIGUSR1 and SIGUSR2 are sent at once.
 
 `tests/signal_question_frame.rs` draws each question in the app without a window, on every system.
 

@@ -1,4 +1,4 @@
-//! The question before a signal that ends or stops a process (rule 240), drawn by the real app without a window: it names
+//! The question before a signal that ends a process (rule 240), drawn by the real app without a window: it names
 //! the signal and says what it means. Nothing is ever confirmed, so nothing is sent.
 //!
 //! One test in a file of its own: it points this process at a scratch folder before the app reads anything.
@@ -62,9 +62,14 @@ fn the_question_names_the_signal_and_says_what_it_means() {
     // No process has this id.
     let row = ProcessRow { pid: 999_999_999, create_time: 1, name: "made-up".into(), ..Default::default() };
 
-    let asked = [Signal::Term, Signal::Kill, Signal::Int, Signal::Hup, Signal::Quit, Signal::Stop];
+    let asked = [Signal::Term, Signal::Kill, Signal::Int, Signal::Hup, Signal::Quit];
     let with_words: Vec<Signal> = Signal::ALL.into_iter().filter(|s| s.meaning().is_some()).collect();
     assert_eq!(asked.to_vec(), with_words);
+    // The others have no question: SIGSTOP is undone with SIGCONT, as Suspend, which does not ask either.
+    // They are not requested here, because a request without a question is carried out.
+    for signal in [Signal::Stop, Signal::Cont, Signal::Usr1, Signal::Usr2] {
+        assert_eq!(signal.meaning(), None, "{}", signal.name());
+    }
     for signal in asked {
         app.request(Action::Signal(signal), row.clone());
         let drawn = draw(&ctx, &mut app);
