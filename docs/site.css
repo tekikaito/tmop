@@ -329,6 +329,12 @@ footer a:hover { color: var(--ink); }
   .stats div:nth-child(3) { border-left: 0; }
   .stats div:nth-child(n+3) { border-top: 1px solid var(--line); }
 }
+/* The code signing policy: plain text in one column. */
+.policy { max-width: 46rem; margin: 0 auto; padding: 4rem 0 1rem; display: grid; gap: 1.1rem; }
+.policy h1 { font-size: clamp(2.2rem, 5.5vw, 3.4rem); margin: 0 0 0.6rem; }
+.policy h2 { font-size: 1.5rem; letter-spacing: -0.03em; margin-top: 1.4rem; }
+.policy ul { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.5rem; }
+
 @media (max-width: 44rem) {
   .top { border-radius: 22px; }
   .top nav a:not(.go):not([aria-current]) { display: none; }
