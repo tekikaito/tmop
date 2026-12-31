@@ -15,6 +15,7 @@ Rules for the texts:
 - Figures keep the decimal point on every page ("0.5/s", "41.2 Wh"): there is one way to write numbers, for all languages.
 - "…" follows the word without a space: "Wird gelesen…", "Durchsuchen…".
 - The hint in a filter box is "Filter:" and what it looks at: "Filter: Name, Pfad".
+- Where German speakers normally use the English word, the English word stays: "Dark Mode", not "Dunkelmodus".
 - "stays English" marks a word that is not translated on purpose.
 - The command line, `--dump`, `--json`, the MCP server, the keys of files and what a model is told are never translated.
 
@@ -77,7 +78,7 @@ Rules for the texts:
 | Notification area | Infobereich |  |
 | Task Manager | Task-Manager |  |
 | Theme | Design |  |
-| System / Dark / Light | System / Dunkel / Hell |  |
+| System / Dark / Light | System / Dark / Light | the modes stay English: „Zum Dark Mode wechseln“, never „Dunkelmodus“; a palette is described in German: „Dunkle Farbpalette“ |
 | Palette | Farbpalette |  |
 | Keep a history of readings | Messwerte im Verlauf speichern |  |
 | Low-power mode | Energiesparmodus |  |
