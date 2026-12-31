@@ -522,6 +522,15 @@ cargo test --locked --lib -- ui::processes
 cargo test --locked --test jump_frame
 ```
 
+## The question before a signal (#423)
+
+- 240. A signal that by default ends a process (SIGTERM, SIGKILL, SIGINT, SIGHUP, SIGQUIT)
+  asks before it is sent. The question names the signal, the process and its PID, and says
+  in one sentence what the signal means (`Signal::meaning`), without promising what a program does
+  with a signal that it may handle. SIGSTOP, SIGCONT, SIGUSR1 and SIGUSR2 are sent at once.
+
+`tests/signal_question_frame.rs` draws each question in the app without a window, on every system.
+
 ## Clean-up candidates (#339)
 
 Disk Space's Candidates view lists what TMOP works out from the scan and from what it knows about
