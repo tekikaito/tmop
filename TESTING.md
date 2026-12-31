@@ -370,10 +370,15 @@ display scales of 100, 125, 150 and 200 %.
   is gone.
 - 238. In a graph that glides, the upright grid lines stand at whole updates of the sample clock, so
   they keep their distance and speed when a sample comes late.
+- 245. Over the empty edge of rule 237 the hover readout of a *Performance* graph is a dash with the time
+  under the pointer, and the cursor line stands at the pointer. While the edge is empty, all times of
+  the readout count from now. The big numbers, the header and the popout still show the last sample
+  without its age (#426), and so does the readout of a graph that does not glide.
 
 ```sh
 cargo test --locked --lib -- ui::widgets::pixels frames_come a_slow_frame the_app_rests   # rules 232-235
 cargo test --locked --lib -- ui::graph_map::glide a_gliding   # rules 236-238
+cargo test --locked --lib -- over_the_empty_edge   # rule 245
 cargo test --locked --test frame_rate_frame
 ```
 
@@ -1555,6 +1560,10 @@ Windows uses WinHTTP, Linux and macOS the program `curl`. Each test starts its o
 (one on `::1`) with a port the system chooses and an answer written by hand; no test sends anything elsewhere.
 The same tests run on every system against that system's code. What decides them is an event at the
 server or the kind of error, not a measured time.
+The test for "nobody there" asks at the port of a client that was bound before it connected; on Linux a test goes through the
+whole range of client ports to see that no connection to such a port reaches itself, as one to the port of any
+other client can (#442). A test server that serves more than one request says `Connection: close`: WinHTTP keeps a
+connection for the next request, also one of another session, which is lost when the server closes just then.
 
 - **Rule 140, a request goes out as it is.** Method, address, headers and body arrive unchanged (all byte
   values, up to 256 KB and once 1.2 MB). Only `Host`, `Content-Length` and WinHTTP's `Connection` are added. The

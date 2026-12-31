@@ -1278,12 +1278,19 @@ struct PlotCtx<'a> {
 
 impl PlotCtx<'_> {
     /// "-m:ss" for the sample `age` samples back from the newest: by its time where the clock has
-    /// it, else by the update interval.
+    /// it, else by the update interval. Counted from now once the newest one is too old to stand
+    /// for it (rule 245).
     fn ago(&self, age: usize) -> String {
+        let late = self.late().unwrap_or(0.0);
         match self.clock {
-            Some(c) => ago_secs(c.secs(age) as f32),
+            Some(c) => ago_secs(c.secs(age) as f32 + late),
             None => ago(self.interval, age),
         }
+    }
+
+    /// [`graph_map::edge_empty`] of a plot that glides on the clock of its samples.
+    fn late(&self) -> Option<f32> {
+        self.clock.filter(|_| self.glide).and_then(|c| graph_map::edge_empty(self.phase, c.step()))
     }
 }
 
@@ -1346,7 +1353,12 @@ fn plot(ui: &mut egui::Ui, cx: &PlotCtx<'_>, id: &str, x: f32, y: f32, w: f32, h
         // The sample whose point is nearest the pointer, where draw_graph put it this frame
         // (shifted by the glide; by time, or one update apart).
         let at = graph_map::Placement { clock, axis, offset: graph_map::glide_offset(cx.phase, cx.glide, n) };
-        if let Some(graph_map::Hover { age, x: cx }) = graph_map::hover(&at, n, pos.x) {
+        // Updates from the newest sample to the pointer, where the edge is empty (rule 245).
+        let beyond = at.offset - axis.age_at(gr.right() - pos.x);
+        if let (Some(late), Some(c), true) = (cx.late(), clock, n >= 2 && beyond > 0.5) {
+            p.line_segment([pos2(pos.x, gr.top()), pos2(pos.x, gr.bottom())], Stroke::new(1.0_f32, pal.raise(0.3)));
+            text = Some(format!("{} \u{b7} {}", ago_secs(late - beyond * c.step()), NONE_TEXT));
+        } else if let Some(graph_map::Hover { age, x: cx }) = graph_map::hover(&at, n, pos.x) {
             p.line_segment([pos2(cx, gr.top()), pos2(cx, gr.bottom())], Stroke::new(1.0_f32, pal.raise(0.3)));
             for l in lines {
                 // A sample without a reading (NaN) has no point on the trace.
@@ -2187,6 +2199,39 @@ mod tests {
             assert_eq!(text.as_deref(), Some(age), "phase {phase}");
             let drawn = widgets::take_drawn();
             assert!(!drawn.is_empty() && drawn.iter().all(|d| *d == (phase, true)), "{phase}: {drawn:?}");
+        }
+    }
+
+    /// Rule 245: over the empty edge there is no reading, and the times count from now.
+    #[test]
+    fn the_readout_over_the_empty_edge_is_no_reading() {
+        let pal = theme::DARK;
+        let mut h = crate::metrics::History::new(60);
+        for _ in 0..50 {
+            let mut snap = crate::metrics::Snapshot::default();
+            snap.cpu.total_pct = Some(12.0);
+            h.push(&snap);
+        }
+        // The right edge is 1.1 s before now and the pointer 31.4 s before that (564 / 59 px per
+        // update). `since`: how old the newest sample is.
+        for (since, expected) in [
+            // On time: counted from the newest sample, as ever.
+            (1.1, "\u{2212}0:31 \u{b7} 12%"),
+            // The edge is empty, but not yet at the pointer: the sample 7 s before the newest.
+            (25.1, "\u{2212}0:32 \u{b7} 12%"),
+            // At the newest sample, and beyond it.
+            (32.2, "\u{2212}0:32 \u{b7} 12%"),
+            (33.4, "\u{2212}0:32 \u{b7} \u{2014}"),
+            (600.0, "\u{2212}0:32 \u{b7} \u{2014}"),
+        ] {
+            let mut text = None;
+            frames(|ui| {
+                let phase = graph_map::glide_phase(since, 1.0, h.overdue(since, Some(Duration::from_secs(1))));
+                let cx = PlotCtx { pal: &pal, smooth: true, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: Some(Duration::from_secs(1)), phase, glide: true, clock: h.sample_clock() };
+                let lines = [PlotLine::new(&h.cpu, pal.accent, (0.0, 100.0))];
+                text = plot(ui, &cx, "late", 20.0, 20.0, 600.0, 200.0, 36.0, &percent_labels(), &lines, &|age| format!("{} \u{b7} {}", cx.ago(age), share_at(&h.cpu, age))).1;
+            });
+            assert_eq!(text.as_deref(), Some(expected), "{since} s after the newest sample");
         }
     }
 
