@@ -198,7 +198,7 @@ impl App {
             });
         });
         // What the cards leave free above the status bar.
-        if let Some(decor) = self.background_decor() {
+        if let Some(decor) = self.background_decor().filter(|_| !v.pressure) {
             let status = ui.ctx().content_rect().bottom() - super::STATUS_H;
             let free = Rect::from_min_max(pos2(area.left() - super::PAGE_PAD, end + 4.0), pos2(area.right() + super::PAGE_PAD, status));
             super::decor::draw(&ui.painter().with_clip_rect(free), decor, super::decor::Spot::Strip, free);

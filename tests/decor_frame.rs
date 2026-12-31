@@ -156,10 +156,10 @@ fn drawings_keep_away_from_texts_and_can_be_switched_off() {
             });
         }
     });
-    // Under pressure the health card needs its room for what is wrong.
-    let hero = |cpu| drawings(Look { theme: "forest", page: Page::Summary, size: sizes[0], on: true, opacity: 100, cpu }).0.iter().filter(|t| t[0].y < 300.0).count();
-    assert!(hero(11.0) > 0);
-    assert_eq!(hero(99.0), 0);
+    // Under pressure the page is for what is wrong.
+    let shown = |cpu| drawings(Look { theme: "forest", page: Page::Summary, size: sizes[0], on: true, opacity: 100, cpu }).0.len();
+    assert!(shown(11.0) > 0);
+    assert_eq!(shown(99.0), 0);
     // See-through, the page's ground has no drawings: what is behind the window shows there.
     let through = drawings(Look { theme: "forest", page: Page::Performance, size: sizes[0], on: true, opacity: 60, cpu: 11.0 }).0;
     assert!(through.is_empty(), "{}", through.len());
