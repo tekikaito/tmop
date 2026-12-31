@@ -27,6 +27,10 @@ fn dash_after(limit: f64) -> f64 {
     DASH_AFTER.max(2.0 * limit)
 }
 
+/// The most of the time a sample took to read that is allowed for before it counts as old: a very
+/// slow reading must not put off the mark and the dash.
+const READING_ALLOWED: Duration = Duration::from_secs(2);
+
 /// `secs` as it is written: "45 s", from two minutes on "3 min".
 fn span(secs: u64) -> String {
     if secs < 120 { format!("{secs} s") } else { format!("{} min", secs / 60) }
@@ -109,8 +113,9 @@ impl History {
         let late = since(resumed.map_or(taken, |r| r.max(taken)));
         // A sample counts from the start of its reading, so the work of reading one is part of its
         // age, and of the time to the next where it takes longer than the interval. Both are allowed
-        // for: on a slow computer every sample would be marked otherwise.
-        let limit = gap_limit(self.last_interval, Some(interval.max(self.collecting))).map(|l| l + self.collecting.as_secs_f64());
+        // for, up to a bound: on a slow computer every sample would be marked otherwise.
+        let work = self.collecting.min(READING_ALLOWED);
+        let limit = gap_limit(self.last_interval, Some(interval.max(work))).map(|l| l + work.as_secs_f64());
         let (age, next) = Age::at(since(taken), late, limit);
         // A little later than the change, so that the frame is past it.
         (age, next.map(|s| Duration::from_secs_f64(s + 0.01)))
@@ -235,13 +240,13 @@ mod tests {
         assert_eq!(History::new(8).age(every, None, t0 + secs(99.0)), (Age::Now, None));
     }
 
-    /// Samples that take `work` to read come at a steady pace on a slow computer: none is marked,
-    /// however long it takes. When they stop, the mark comes.
+    /// Samples that take `work` to read, up to [`READING_ALLOWED`], come at a steady pace on a slow
+    /// computer: none is marked. When they stop, the mark comes.
     #[test]
     fn a_slow_computer_at_a_steady_pace_marks_nothing() {
         let t0 = Instant::now();
         for every in [0.25, 0.5, 1.0] {
-            for work in [0.0, 0.1, 0.375, 0.4, 0.7, 1.2, 3.0, 8.0] {
+            for work in [0.0, 0.1, 0.375, 0.4, 0.7, 1.2, 2.0] {
                 let mut h = sampled(t0, Some(secs(every)));
                 h.collecting = secs(work);
                 // On screen until the next one, taken after `every` or `work`, has been read too.
@@ -256,6 +261,20 @@ mod tests {
                 // The graph's edge keeps its own limit.
                 assert!(h.overdue(2.0 * every + 0.26, Some(secs(every))));
             }
+        }
+    }
+
+    /// However long one sample took to read, the mark and the dash come no later than after the
+    /// allowed time.
+    #[test]
+    fn a_very_slow_sample_puts_nothing_off() {
+        let t0 = Instant::now();
+        let every = Some(secs(1.0));
+        for work in [2.0, 3.0, 20.0] {
+            let mut h = sampled(t0, every);
+            h.collecting = secs(work);
+            let at = |s: f64| h.age(every, None, t0 + secs(s)).0;
+            assert_eq!((at(6.24), at(6.26), at(12.49), at(12.51)), (Age::Now, Age::Old(6), Age::Old(12), Age::Gone(12)), "{work} s of work");
         }
     }
 

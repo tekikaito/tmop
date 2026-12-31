@@ -381,7 +381,9 @@ display scales of 100, 125, 150 and 200 %.
   the readout count from now.
 - 258. A value of the newest sample is a current one up to the gap limit (twice the update interval
   and 0.25 s), where the edge of rule 237 empties; the values, not the graph, also get the time the
-  last sample took to read, so a slow computer at a steady pace marks nothing. From then on it stays, faint and with its age
+  last sample took to read, but at most 2 s of it, so a slow computer at a steady pace marks nothing
+  up to there, and one very slow sample puts nothing off (at one update a second the mark comes at
+  most 6.25 s after the sample, the dash 12.5 s). From then on it stays, faint and with its age
   ("12 s ago"), and 10 s after the sample, or after twice the gap limit where that is later, it is
   "—", never 0. This holds for the header, *Summary*, *Performance*, *Power*, the tiles above
   *Processes* and the popout. Marking moves nothing and covers nothing. The readout of a graph that
