@@ -46,12 +46,16 @@ fn read(w: &Window, p: &mut Page, kind: Kind) -> Vec<String> {
 
 /// Clicks the text; what was copied, and what the page has to do.
 fn click(w: &Window, p: &mut Page, kind: Kind, text: &str) -> (Vec<String>, Act) {
-    let texts = frame(w, p, kind, vec![]).0;
+    click_in(Lang::En, w, p, kind, text)
+}
+
+fn click_in(lang: Lang, w: &Window, p: &mut Page, kind: Kind, text: &str) -> (Vec<String>, Act) {
+    let texts = frame_in(lang, w, p, kind, vec![]).0;
     let pos = texts.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text} is not drawn: {texts:?}")).1.center();
     let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
     let (mut copied, mut act) = (vec![], Act::Nothing);
     for events in [vec![egui::Event::PointerMoved(pos)], vec![press(true)], vec![press(false)]] {
-        let (_, c, a) = frame(w, p, kind, events);
+        let (_, c, a) = frame_in(lang, w, p, kind, events);
         copied.extend(c);
         if a != Act::Nothing {
             act = a;
@@ -131,6 +135,28 @@ fn the_text_on_the_screen_is_what_is_sent() {
         // The same text for the request that went out.
         let again = read(&w, &mut p, kind).into_iter().find(|t| t.starts_with("POST "));
         assert_eq!(again, Some(shown));
+    }
+}
+
+/// Rule 226: what a model is told does not depend on the language of the window. The whole request is the same, byte for byte.
+#[test]
+fn a_request_is_the_same_in_every_language() {
+    let sent = |kind: Kind, setting: &str| {
+        let lang = Lang::of_setting(setting, Lang::En);
+        let w = window(900.0);
+        let mut p = tested(HERE, answering(&an_answer()));
+        p.open(subject(kind), 1);
+        click_in(lang, &w, &mut p, kind, tr!(lang, panel_send));
+        p.settle();
+        let sent = p.net.sent.lock().unwrap().clone();
+        let [one] = &sent[..] else { panic!("{} requests in {setting}", sent.len()) };
+        (one.body().to_vec(), format!("{one:?}"))
+    };
+    assert_ne!(tr!(Lang::En, panel_send), tr!(Lang::De, panel_send), "the panel is in German");
+    for kind in Kind::ALL {
+        let english = sent(kind, "en");
+        assert!(!english.0.is_empty());
+        assert_eq!(sent(kind, "de"), english);
     }
 }
 

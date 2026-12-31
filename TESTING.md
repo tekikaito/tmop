@@ -852,7 +852,8 @@ notification area, the menu of a table's header, all sections of the *Settings*,
   programs: `LANGUAGE=de` without `LANG` is English. An unknown value is English and stays in the file, and so does
   `zh-CN`, which has no texts yet. After a change everything that is drawn from data has the new language in the next frame: the
   pages, open questions, the popout and the menu of the icon. A finished sentence keeps its language until it is replaced or
-  closed: the message in the status bar, the message of the palettes, and the first line of the list of what was not deleted.
+  closed: the message in the status bar, the message of the palettes, the first line of the list of what was not deleted, and the
+  notices that the Docker page already shows.
 - **Rule 228, a translated page shows no English and keeps its layout.** At each window size tested, the German page is compared with
   the English one: a text in both is a figure, a name or a word both languages have. No text is drawn over another one or cut
   off, and no icon is drawn over a text.
@@ -884,7 +885,7 @@ notification area, the menu of a table's header, all sections of the *Settings*,
 
 `tests/language_frame.rs` runs the real app without a window, with made-up readings and folders of its own. The Docker page gets made-up
 objects, and the details of a container a small HTTP server of the test. No test but the `docker_*` ones and those marked `#[ignore]` starts docker or `wsl.exe`:
-`engine::wsl` and `docker::stack` refuse outside the program itself (`platform::outside::is_program`), and a test checks it for `wsl.exe`.
+`engine::wsl` and `docker::stack` refuse outside the program itself (`platform::outside::is_program`), and tests check it for both.
 `tests/language_output.rs` runs the built program with German settings.
 
 ```sh

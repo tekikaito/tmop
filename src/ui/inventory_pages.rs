@@ -630,13 +630,7 @@ impl App {
         }
         let st_table = &inv.startup_table;
         let mut order: Vec<usize> = (0..list.len()).filter(|i| table::matches(&st_table.filter, &[&list[*i].name, &list[*i].command, &list[*i].publisher])).collect();
-        st_table.sort(list, &mut order, |a, b, col| match col {
-            0 => cmp_str(&a.name, &b.name),
-            1 => cmp_str(&a.publisher, &b.publisher),
-            2 => a.enabled.cmp(&b.enabled),
-            3 => words::location(lang, &a.location).cmp(words::location(lang, &b.location)),
-            _ => cmp_str(&a.command, &b.command),
-        });
+        st_table.sort(list, &mut order, by_startup_column);
         let cols = [Col::text("Name", 240.0).titled(label::col_name), Col::text("Publisher", 220.0).titled(label::apps_publisher), Col::text("Status", 110.0).rigid().titled(label::col_status), Col::text("Location", 236.0).titled(label::apps_location), Col::text("Command", 500.0).titled(label::col_command)];
         let windir = std::env::var("windir").unwrap_or_default().to_lowercase();
         let key = |i: usize| startup_key(&list[i]);
@@ -1077,6 +1071,18 @@ fn os_value_options(os: &str, edition: &str, version: &str) -> Vec<(String, Stri
     out
 }
 
+/// The order of two startup entries by a column. The location sorts by its English words, so the order is the same in every
+/// language (rule 254).
+fn by_startup_column(a: &StartupApp, b: &StartupApp, col: usize) -> std::cmp::Ordering {
+    match col {
+        0 => cmp_str(&a.name, &b.name),
+        1 => cmp_str(&a.publisher, &b.publisher),
+        2 => a.enabled.cmp(&b.enabled),
+        3 => a.location.cmp(&b.location),
+        _ => cmp_str(&a.command, &b.command),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1110,6 +1116,18 @@ mod tests {
         assert!(switch_action(Lang::En, Some(&entry("A", false, hkcu)), false, true).1.is_some(), "not while busy");
         let hklm = Switch::Approved { machine: true, sub: "Run32", name: "A".into() };
         assert_eq!(switch_action(Lang::En, Some(&entry("A", true, hklm)), false, false).1, Some("Needs administrator"));
+    }
+
+    /// Rule 254. The German words have another order than the English ones, so a sort by what is shown is found here.
+    #[test]
+    fn startup_locations_sort_by_their_english_words() {
+        let english = ["Registry: all users", "Registry: current user", "Startup folder: all users", "Startup folder: current user"];
+        let list: Vec<StartupApp> = english.iter().rev().map(|l| StartupApp { location: l.to_string(), ..Default::default() }).collect();
+        let mut order: Vec<usize> = (0..list.len()).collect();
+        TableState::sorted_by(3, false).sort(&list, &mut order, by_startup_column);
+        assert_eq!(order.iter().map(|i| list[*i].location.as_str()).collect::<Vec<_>>(), english);
+        let german = english.map(|l| words::location(Lang::De, l));
+        assert!(!german.is_sorted(), "the German words show nothing here: {german:?}");
     }
 
     fn row(pid: u32, name: &str, ct: i64, cpu_time: u64) -> ProcessRow {

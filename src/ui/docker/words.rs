@@ -44,7 +44,17 @@ pub(super) const STATES: [ContainerState; 8] = [ContainerState::Unknown, Contain
 
 /// A notice, an error or a step in the language. One that is not known stays English as a whole.
 pub(super) fn said(lang: Lang, english: &str) -> String {
-    known(lang, english).unwrap_or_else(|| english.into())
+    if lang == PROGRAMS {
+        return english.into();
+    }
+    // An error that stays on the page is asked for again in every frame, and to find its text takes a look at each sentence.
+    thread_local!(static LAST: std::cell::RefCell<Option<(Lang, String, String)>> = const { std::cell::RefCell::new(None) });
+    let last = LAST.with_borrow(|last| last.as_ref().filter(|(l, e, _)| *l == lang && e == english).map(|(_, _, text)| text.clone()));
+    last.unwrap_or_else(|| {
+        let text = known(lang, english).unwrap_or_else(|| english.into());
+        LAST.set(Some((lang, english.into(), text.clone())));
+        text
+    })
 }
 
 fn known(lang: Lang, english: &str) -> Option<String> {

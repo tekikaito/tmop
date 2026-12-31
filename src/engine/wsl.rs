@@ -138,9 +138,13 @@ fn may_start() -> bool {
 #[cfg(test)]
 pub(super) static REAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+fn not_in_a_test() -> std::io::Error {
+    std::io::Error::other("not started in a test")
+}
+
 fn run_cmd(args: &[&str], stdin: Option<&[u8]>, timeout: Duration) -> Result<RawOutput, RunError> {
     if !may_start() {
-        return Err(RunError::Spawn(std::io::Error::other("not started in a test")));
+        return Err(RunError::Spawn(not_in_a_test()));
     }
     let mut cmd = Command::new(wsl_path());
     cmd.args(args)
@@ -345,8 +349,11 @@ pub fn exec_input(distro: &str, argv: &[&str], stdin_bytes: &[u8], timeout: Dura
     run_cmd(&exec_args(distro, argv), Some(stdin_bytes), timeout).map(RawOutput::into_exec).map_err(|e| e.to_string())
 }
 
-/// Starts `argv` in the distro with piped stdin and stdout (stderr discarded), killed when dropped.
+/// Starts `argv` in the distro with piped stdin and stdout (stderr discarded), killed when dropped. In a test nothing is started.
 pub fn spawn_exec(distro: &str, argv: &[&str]) -> std::io::Result<tokio::process::Child> {
+    if !may_start() {
+        return Err(not_in_a_test());
+    }
     tokio::process::Command::new(wsl_path())
         .args(exec_args(distro, argv))
         .stdin(Stdio::piped())
@@ -488,6 +495,7 @@ mod tests {
     fn a_test_starts_no_wsl() {
         assert!(matches!(run_cmd(&["--version"], None, SHORT_TIMEOUT), Err(RunError::Spawn(e)) if e.kind() == std::io::ErrorKind::Other));
         assert!(matches!(check(), Err(WslProblem::Failed(_))));
+        assert!(spawn_exec("made-up", &["true"]).is_err_and(|e| e.to_string() == not_in_a_test().to_string()));
         assert!(!crate::docker::stack::compose_available());
     }
 

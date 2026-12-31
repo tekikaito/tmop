@@ -1445,7 +1445,6 @@ fn the_recorder_page(run: &mut Run) {
     finished(wrong, all, &["Flight Recorder", "Ordner \u{f6}ffnen", "Hinweis", "AUFZEICHNUNGEN", "wird geladen\u{2026}", "Wiedergabe schlie\u{df}en", "Fehler beim Aufzeichnen: made up", "Gespeichert: one.made"]);
 }
 
-/// Nothing the test did would have opened a window, a web page or a dialog, but for the recordings it asked for above.
 /// Rule 227 while TMOP runs: the menu of the icon, a question that is open and the popout speak the new language from the next
 /// frame on. The titles of the windows are the name of the program and of the skin.
 fn the_language_changes_while_tmop_runs(run: &mut Run) {
@@ -1601,6 +1600,7 @@ fn as_in_the_file(text: &str) -> String {
     MONTHS.iter().fold(out, |t, m| t.replace(&format!("{m} #"), "Mon #").replace(&format!("# {m}"), "# Mon"))
 }
 
+/// Nothing the test did would have opened a window, a web page or a dialog, but for the recordings it asked for above.
 fn nothing_opened(_: &mut Run) {
     assert_eq!(outside::take(), []);
 }

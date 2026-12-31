@@ -84,7 +84,7 @@ impl From<u32> for CheckError {
     }
 }
 
-/// The processes holding `path` open. `Err` on Windows only ( Linux and
+/// The processes holding `path` open. `Err` on Windows only (Linux and
 /// macOS skip the processes they may not read, see the module docs).
 pub fn find(path: &Path) -> Result<Vec<Holder>, CheckError> {
     #[cfg(windows)]
