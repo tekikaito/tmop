@@ -178,6 +178,8 @@ and disks, and clicks on it.
 259. The rail has the window's whole height and starts with the T; the header lies beside it and does
      not say "TMOP" (same test). On Windows TMOP draws the title bar, unless `TMOP_TITLEBAR=native`
      (`platform::desktop` tests).
+260. Every page has the same space to the rail and to the window's edge, `PAGE_PAD`, and the machine's
+     name in the header stands in line with it. The scroll bar of a page lies in that space (same test).
 
 ## No wall-clock timing, no shared state
 

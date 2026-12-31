@@ -2,7 +2,7 @@
 
 use super::theme::{self, Palette};
 use super::widgets::{self, draw_icon, Icon};
-use super::{fmt_clock, fmt_hms, kit, App, Page, HEADER_H, RAIL_W, STATUS_H, TOP_BAR_H};
+use super::{fmt_clock, fmt_hms, kit, App, Page, HEADER_H, PAGE_PAD, RAIL_W, STATUS_H, TOP_BAR_H};
 use crate::metrics::age::Age;
 use crate::metrics::reading::{pct0, NONE_TEXT};
 use crate::metrics::Snapshot;
@@ -128,7 +128,7 @@ impl App {
             let p = ui.painter().clone();
             let cy = full.top() + HEADER_CY;
             // Left: the machine, in line with the left edge of the pages' cards.
-            let mut left = full.left() + 8.0;
+            let mut left = full.left() + PAGE_PAD;
             let machine_w = if self.machine.is_empty() { 0.0 } else { widgets::text_width(&p, &self.machine, theme::ui(12.0)) };
             // Right: buttons, then the readouts.
             let mut right = full.right() - 28.0;
@@ -520,7 +520,7 @@ impl App {
     pub fn page_title(&self, ui: &mut egui::Ui, pal: &Palette, title: &str, subtitle: &str) -> Rect {
         let full = ui.max_rect();
         let p = ui.painter();
-        let x = full.left() + 12.0;
+        let x = full.left();
         if subtitle.is_empty() {
             p.text(pos2(x, full.top() + HEADER_H / 2.0), Align2::LEFT_CENTER, title, theme::light(30.0), pal.text);
         } else {

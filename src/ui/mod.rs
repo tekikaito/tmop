@@ -65,6 +65,11 @@ use widgets::{Graph, GraphLine, Icon};
 
 /// Width of the navigation rail.
 pub const RAIL_W: f32 = 84.0;
+/// The space left and right of every page's content: to the rail and to the window's edge. Pages add
+/// none of their own (rule 260).
+pub const PAGE_PAD: f32 = 20.0;
+/// How far a page's scroll area reaches into the right one, so that its bar lies beside the cards.
+pub const SCROLL_PAD: f32 = 14.0;
 pub const STATUS_H: f32 = 30.0;
 /// Height of the window's header bar (logo, search, readouts).
 pub const TOP_BAR_H: f32 = 64.0;
@@ -1840,7 +1845,7 @@ impl App {
                 titlebar::frame(ctx, &pal);
             }
             let page_area = root.available_rect_before_wrap();
-            let frame = egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 32, top: 12, bottom: 36 });
+            let frame = egui::Frame::new().inner_margin(egui::Margin { left: PAGE_PAD as i8, right: PAGE_PAD as i8, top: 12, bottom: 36 });
             egui::CentralPanel::default().frame(frame).show(root, |ui| match self.page {
                 Page::Summary => self.summary_page(ui, &fd),
                 Page::Performance => self.performance_page(ui, &fd),

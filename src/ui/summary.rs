@@ -172,27 +172,30 @@ impl App {
         self.background.summary_pressure = v.pressure;
         if let Some([hi, mid, edge]) = super::summary_backdrop(&pal, self.background_opacity(), v.pressure) {
             // The page paints its own, warmer backdrop over the whole panel (margins included).
-            let panel = egui::Rect::from_min_max(area.min - vec2(8.0, 12.0), area.max + vec2(32.0, 36.0));
+            let panel = egui::Rect::from_min_max(area.min - vec2(super::PAGE_PAD, 12.0), area.max + vec2(super::PAGE_PAD, 36.0));
             widgets::fill_radial_backdrop(ui.painter(), panel, hi, mid, edge);
         }
         let n_rows = ((area.height() - 540.0) / CONSUMER_ROW_H).floor().clamp(4.0, 6.0) as usize;
         let mut go = None;
-        egui::ScrollArea::vertical().id_salt("summary-scroll").auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
-            let top = ui.cursor().min;
-            let w = ui.available_width();
-            let mut y = top.y;
-            y += self.hero(ui, fd, top.x, y, w, &v, &findings, &mut go) + GAP_Y;
-            // When something is wrong the four tiles of the explanation stand in for the cards.
-            let tiles = v.health.level != Level::Good;
-            if v.explain {
-                y += self.doing_card(ui, fd, top.x, y, w, &v, &groups, &mut go) + GAP_Y;
-                y += self.memory_row(ui, fd, top.x, y, w, &v, &groups, tiles, &mut go) + GAP_Y;
-            }
-            if !(v.explain && tiles) {
-                y += self.resource_cards(ui, fd, top.x, y, w, &v, &mut go) + GAP_Y;
-            }
-            y += self.consumers_row(ui, fd, top.x, y, w, &groups, n_rows, &mut go);
-            ui.allocate_rect(Rect::from_min_size(top, vec2(w, y - top.y)), Sense::hover());
+        let wide = area.with_max_x(area.right() + super::SCROLL_PAD);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(wide), |ui| {
+            egui::ScrollArea::vertical().id_salt("summary-scroll").auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
+                let top = ui.cursor().min;
+                let w = ui.available_width() - super::SCROLL_PAD;
+                let mut y = top.y;
+                y += self.hero(ui, fd, top.x, y, w, &v, &findings, &mut go) + GAP_Y;
+                // When something is wrong the four tiles of the explanation stand in for the cards.
+                let tiles = v.health.level != Level::Good;
+                if v.explain {
+                    y += self.doing_card(ui, fd, top.x, y, w, &v, &groups, &mut go) + GAP_Y;
+                    y += self.memory_row(ui, fd, top.x, y, w, &v, &groups, tiles, &mut go) + GAP_Y;
+                }
+                if !(v.explain && tiles) {
+                    y += self.resource_cards(ui, fd, top.x, y, w, &v, &mut go) + GAP_Y;
+                }
+                y += self.consumers_row(ui, fd, top.x, y, w, &groups, n_rows, &mut go);
+                ui.allocate_rect(Rect::from_min_size(top, vec2(w, y - top.y)), Sense::hover());
+            });
         });
         self.go(go, fd, now);
     }
