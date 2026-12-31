@@ -57,6 +57,8 @@ fn what_programs_read_is_english_with_german_settings() {
         format!("{}\n", json!({"jsonrpc": "2.0", "method": "notifications/initialized"})),
         ask(2, "tools/list", json!({})),
         ask(3, "tools/call", json!({"name": "get_snapshot", "arguments": {}})),
+        // What was found and why a source was not read, as it is on this PC.
+        ask(4, "tools/call", json!({"name": "list_findings", "arguments": {}})),
     ]
     .concat();
     let outputs = [

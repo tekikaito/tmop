@@ -1607,7 +1607,7 @@ fn nothing_opened(_: &mut Run) {
 
 fn the_findings_page(run: &mut Run) {
     use tmop::ui::findings_page::AVAILABLE;
-    use tmop::findings::{devices, drives, Observation, Read, Rule, Severity, SourceId, SourceReport, SourceState};
+    use tmop::findings::{cpulimit, devices, drives, eventlog, Observation, Read, Rule, Severity, SourceId, SourceReport, SourceState};
     static ONCE: Rule = Rule { id: "F-one.made", testing_rule: 57, severity: Severity::Critical, at_next_start: true, is_state: false, describe: |s, _| format!("{s} finding.made") };
     static NOW: Rule = Rule { id: "F-two.made", testing_rule: 57, severity: Severity::Info, at_next_start: false, is_state: true, describe: |s, _| format!("{s} state.made") };
     static OFTEN: Rule = Rule { id: "F-three.made", testing_rule: 57, severity: Severity::Error, at_next_start: false, is_state: false, describe: |s, _| format!("{s} often.made") };
@@ -1626,10 +1626,19 @@ fn the_findings_page(run: &mut Run) {
     let quiet = vec![whole(log, 1)];
     let in_part = vec![SourceReport { unjudged: 1, capped: true, ..whole(log, 40) }, SourceReport::without(devices::SOURCE, SourceState::NotReadable(String::new()), 7)];
     let unread = vec![SourceReport::without(log, SourceState::NotReadable("made up".into()), 7)];
-    // Names of sources and what a finding says are not of the page: programs and the model read them, too.
-    let own = |t: &str| t.split('\u{b7}').all(|part| [".made", "made up", "Device Manager", "Drive health"].iter().any(|n| part.contains(n)) || matches!(part.trim(), "" | "Info"));
+    // What the real sources say, with what they measured and why they were not read.
+    let said = |rule: &'static Rule, subject: &str, detail: &str| Observation { detail: (!detail.is_empty()).then(|| format!(": {detail}")), ..seen(rule, subject, 50, None) };
+    let of_the_rules = vec![
+        SourceReport { observations: vec![said(&eventlog::UNEXPECTED_RESTART, "blue screen (stop code 0x0000009f)", ""), said(&eventlog::DISK_BAD_BLOCK, "Disk 3", ""), said(&eventlog::SERVICE_CRASH, "service.made", ""), said(&eventlog::SERVICE_CRASH, "service.made", "")], stopped: Some("no answer from the Event Log service, after 900 records had been read".into()), ..whole(eventlog::Channel::System.source(), 900) },
+        SourceReport { observations: vec![said(&eventlog::APP_CRASH, "app.made", "")], ..whole(eventlog::Channel::Application.source(), 7) },
+        SourceReport::without(devices::SOURCE, SourceState::NotReadable("access denied".into()), 7),
+        SourceReport { observations: vec![said(&cpulimit::HELD_BY_PLAN, cpulimit::ON_BATTERY, "the power plan allows at most 50 % and the clock stayed there, at 49 % on average for 75 seconds")], scope: Some("watched 3 h 10 min, busy 12 min".into()), ..whole(cpulimit::SOURCE, 0) },
+        SourceReport { observations: vec![said(&drives::WORN, "Disk 0 (\u{201c}drive.made\u{201d})", "92 % used by the maker's estimate")], stopped: Some("Disks 1, 2: TMOP does not read the health of SATA drives yet".into()), by_design: true, ..whole(drives::SOURCE, 1) },
+    ];
+    // Names, the ids of the rules, and what has no letter: the time inside a text with a month of its own.
+    let own = |t: &str| t.split('\u{b7}').all(|part| [".made", "made up"].iter().any(|n| part.contains(n)) || part.trim().starts_with("F-") || part.trim() == "Info" || !part.contains(char::is_alphabetic));
     let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
-    for (name, reports) in [("found", found), ("quiet", quiet), ("in part", in_part), ("unread", unread)] {
+    for (name, reports) in [("found", found), ("of the rules", of_the_rules), ("quiet", quiet), ("in part", in_part), ("unread", unread)] {
         let read = Ok(Read::of(reports, now));
         run.app.pro.findings = Default::default();
         let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
@@ -1648,8 +1657,10 @@ fn the_findings_page(run: &mut Run) {
         look.with_the_pointer(run, (1366.0, 1000.0), usize::from(name == "found" && AVAILABLE), &mut frame);
     }
     run.app.pro.findings = Default::default();
+    // On a narrow window two long lines give way; the tooltip has each as a whole.
+    wrong.retain(|w| !(["(900.0", "(1000.0"].iter().any(|n| w.contains(n)) && ["Einmal aufgetreten \u{b7} notiert beim n\u{e4}chsten Start", "Laufwerkszustand: 1 Laufwerk gelesen"].iter().any(|l| w.contains(&format!("shortened: \"{l}")))));
     // A system without a source says so, whatever was read.
-    let here: &[&str] = if AVAILABLE { &["Befunde", "Kritisch", "Fehler", "Devices (Device Manager): 120 Ger\u{e4}te gelesen, 1 nicht lesbar \u{b7} teilweise gelesen", "Other.made: nicht lesbar: made up"] } else { &["Befunde", "Aufgezeichnete Probleme sind auf diesem System noch nicht verf\u{fc}gbar."] };
+    let here: &[&str] = if AVAILABLE { &["Befunde", "Kritisch", "Fehler", "Ger\u{e4}te (Ger\u{e4}te-Manager): 120 Ger\u{e4}te gelesen, 1 nicht lesbar \u{b7} teilweise gelesen", "Other.made: nicht lesbar: made up", "Im Anwendungsprotokoll steht einmal ein Absturz von \u{201e}app.made\u{201c}", "Ger\u{e4}te (Ger\u{e4}te-Manager): nicht lesbar: Zugriff verweigert"] } else { &["Befunde", "Aufgezeichnete Probleme sind auf diesem System noch nicht verf\u{fc}gbar."] };
     finished(wrong, all, here);
 }
 

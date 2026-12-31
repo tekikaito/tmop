@@ -7,6 +7,7 @@
 //! decide"); the drawing code only lays their results out.
 
 use super::assistant::{self, Act, AssistantUi};
+use super::finding_words;
 use super::kit::empty_state;
 use super::pro_pages::{page_layout, toolbar};
 use super::theme::{self, with_alpha, Palette};
@@ -151,16 +152,6 @@ fn left_out(lang: Lang, s: &SourceStatus) -> String {
     }
 }
 
-/// The state of a source that was not read, as [`SourceState::text`] says it to programs. The reason is the system's.
-fn state_text(lang: Lang, state: &SourceState) -> String {
-    match state {
-        SourceState::Readable => tr!(lang, source_read).into(),
-        SourceState::NotReadable(why) if why.trim().is_empty() => tr!(lang, problems_not_readable).into(),
-        SourceState::NotReadable(why) => tr!(lang, source_not_readable, reason = why.trim()),
-        SourceState::NotAvailable => tr!(lang, problems_unavailable).into(),
-    }
-}
-
 /// The word of a severity's badge.
 pub(super) fn severity_label(lang: Lang, s: Severity) -> &'static str {
     match s {
@@ -175,10 +166,11 @@ pub(super) fn severity_label(lang: Lang, s: Severity) -> &'static str {
 /// decode and whether it stopped at its limit; and the tone of that line. What TMOP does not read by
 /// design, or could not judge yet, is muted; what failed is a warning.
 pub fn source_line(lang: Lang, s: &SourceStatus) -> (String, Tone) {
+    let name = finding_words::source(lang, &s.source);
     match &s.state {
         SourceState::Readable => {
-            let looked = s.scope.clone().unwrap_or_else(|| looked_at(lang, s));
-            let mut t = format!("{}: {looked}", s.source.name);
+            let looked = s.scope.as_deref().map_or_else(|| looked_at(lang, s), |t| finding_words::scope(lang, t));
+            let mut t = format!("{name}: {looked}");
             if s.skipped > 0 {
                 t.push_str(&format!(", {}", left_out(lang, s)));
             }
@@ -192,12 +184,12 @@ pub fn source_line(lang: Lang, s: &SourceStatus) -> (String, Tone) {
                 t.push_str(&format!(" \u{b7} {}", tr!(lang, source_in_part)));
             }
             if let Some(why) = &s.stopped {
-                t.push_str(&format!(": {why}"));
+                t.push_str(&format!(": {}", finding_words::reason(lang, why)));
             }
             (t, if !s.partial() { Tone::Ok } else if s.by_design { Tone::Muted } else { Tone::Warn })
         }
-        SourceState::NotReadable(_) => (format!("{}: {}", s.source.name, state_text(lang, &s.state)), if s.by_design { Tone::Muted } else { Tone::Warn }),
-        SourceState::NotAvailable => (format!("{}: {}", s.source.name, state_text(lang, &s.state)), Tone::Muted),
+        SourceState::NotReadable(_) => (format!("{name}: {}", finding_words::state(lang, &s.state)), if s.by_design { Tone::Muted } else { Tone::Warn }),
+        SourceState::NotAvailable => (format!("{name}: {}", finding_words::state(lang, &s.state)), Tone::Muted),
     }
 }
 
@@ -333,9 +325,10 @@ pub fn when_text(lang: Lang, f: &Finding, offset: i64) -> String {
 /// program could have written the record. The time of a record Windows writes at the next start is
 /// said to be that (rule 58), and so is the time of a finding about how something is (rule 57).
 pub fn detail_line(lang: Lang, f: &Finding, offset: i64) -> String {
+    let source = finding_words::source(lang, &f.source);
     if f.is_state {
         // How it is now, not when it began: the time is the read's, and nothing was "seen" before.
-        return format!("{} \u{b7} {} \u{b7} {}", tr!(lang, finding_as_of, time = time_of_day(f.last, offset)), f.source.name, f.rule);
+        return format!("{} \u{b7} {} \u{b7} {}", tr!(lang, finding_as_of, time = time_of_day(f.last, offset)), source, f.rule);
     }
     let seen = tr!(lang, finding_seen, n = f.count);
     let when = when_text(lang, f, offset);
@@ -344,7 +337,7 @@ pub fn detail_line(lang: Lang, f: &Finding, offset: i64) -> String {
         (true, 1) => tr!(lang, finding_next_start, when = when),
         (true, _) => tr!(lang, finding_next_start_each, when = when),
     };
-    let mut t = format!("{seen} \u{b7} {when} \u{b7} {} \u{b7} {}", f.source.name, f.rule);
+    let mut t = format!("{seen} \u{b7} {when} \u{b7} {source} \u{b7} {}", f.rule);
     if f.forgeable {
         t.push_str(&format!(" \u{b7} {}", tr!(lang, finding_forgeable)));
     }
@@ -356,9 +349,9 @@ pub fn data_text(f: &Finding) -> String {
     f.data.iter().map(|(k, v)| format!("{}: {}", clean(k), clean(v))).collect::<Vec<_>>().join("\n")
 }
 
-/// The hover of a finding: its whole text, whatever of it the row shows, and the data behind it.
-pub fn hover_text(f: &Finding) -> String {
-    format!("{}\n{}", f.text, data_text(f)).trim_end().to_string()
+/// The hover of a finding: its whole text, whatever of it the row shows, and the data behind it, which is as it was read.
+pub fn hover_text(lang: Lang, f: &Finding) -> String {
+    format!("{}\n{}", finding_words::text(lang, f), data_text(f)).trim_end().to_string()
 }
 
 /// A finding's text as its row draws it, in `w` points: wrapped at words to at most [`TEXT_ROWS`]
@@ -485,7 +478,7 @@ impl App {
             let p = ui.painter().clone();
             let mut y = top.y;
             for (i, f) in findings.iter().enumerate() {
-                let text = text_layout(&p, &f.text, pal.text, text_room(&p, lang, f.severity, w));
+                let text = text_layout(&p, &finding_words::text(lang, f), pal.text, text_room(&p, lang, f.severity, w));
                 let r = Rect::from_min_size(pos2(top.x, y), vec2(w, (ROW_PAD + text.size().y).max(ROW_H)));
                 y = r.bottom() + 8.0;
                 let color = tone_color(&pal, severity_tone(f.severity));
@@ -504,8 +497,13 @@ impl App {
                 // The first line level with the badge.
                 let line = text.rows.first().map_or(text.size().y, |l| l.rect().height());
                 p.galley(pos2(badge.right() + 10.0, badge.center().y - line / 2.0), text, pal.text);
-                widgets::text_fit(&p, pos2(r.left() + 16.0, r.bottom() - 15.0), Align2::LEFT_CENTER, &detail_line(lang, f, offset), theme::mono(11.0), pal.text_faint, r.width() - 32.0);
-                ui.interact(r, ui.scope_id().with(("finding", i)), Sense::hover()).on_hover_text(hover_text(f));
+                let (detail, room) = (detail_line(lang, f, offset), r.width() - 32.0);
+                widgets::text_fit(&p, pos2(r.left() + 16.0, r.bottom() - 15.0), Align2::LEFT_CENTER, &detail, theme::mono(11.0), pal.text_faint, room);
+                let mut hover = hover_text(lang, f);
+                if widgets::text_width(&p, &detail, theme::mono(11.0)) > room {
+                    hover.push_str(&format!("\n{detail}"));
+                }
+                ui.interact(r, ui.scope_id().with(("finding", i)), Sense::hover()).on_hover_text(hover);
             }
             ui.allocate_rect(Rect::from_min_size(top, vec2(w, y - top.y)), Sense::hover());
         });
@@ -587,7 +585,7 @@ mod tests {
     fn the_english_of_the_report() {
         let mut reports = Vec::new();
         for state in [SourceState::Readable, SourceState::NotReadable("made up".into()), SourceState::NotReadable(" ".into()), SourceState::NotAvailable] {
-            assert_eq!(state_text(Lang::En, &state), state.text());
+            assert_eq!(finding_words::state(Lang::En, &state), state.text());
             reports.push(SourceReport::without(SRC, state, 7));
         }
         let seen = |n: u32| (0..n).map(|i| Observation { rule: &RULE, subject: format!("s{i}"), time: 5, data: Vec::new(), detail: None, severity: None, forgeable: false }).collect::<Vec<_>>();
@@ -855,9 +853,9 @@ mod tests {
     fn the_hover_has_the_whole_text_and_the_data() {
         let mut f = finding(T, T, 1);
         f.text = "many words ".repeat(200).trim().into();
-        assert_eq!(hover_text(&f), format!("{}\nProvider: disk\nEventID: 7", f.text));
+        assert_eq!(hover_text(Lang::En, &f), format!("{}\nProvider: disk\nEventID: 7", f.text));
         f.data.clear();
-        assert_eq!(hover_text(&f), f.text);
+        assert_eq!(hover_text(Lang::En, &f), f.text);
     }
 
     /// A state has the time of the read and is never "seen" (rule 57).

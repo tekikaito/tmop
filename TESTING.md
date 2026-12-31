@@ -825,7 +825,7 @@ The English texts stand in the code, in the table of `src/i18n/texts.rs`. Every 
 into the program: `src/i18n/de.txt`. `src/i18n/file.rs` reads such a file. The German words are in
 `docs/translating/german-glossary.md`. German so far: the sidebar, the header and the status bar, the popout, the menu of the icon in the
 notification area, the menu of a table's header, all sections of the *Settings*, the notifications of the alerts, the *Summary* page, the
-*Processes* page with its details, menus and dialogs, the *Performance* page with *GPU activity*, the *Connections* page, the *Power & Freq* page, the *Flight Recorder* page, the *Findings* page without the findings themselves, the *Installed Apps* page, the *Benchmarks* page, the *System Info*, *App history*, *Startup apps*, *Users* and *Services* pages with the questions before a service is stopped, the *Drivers* page, and the *Disk Space* page with *Clean up*, *Candidates* and the questions before something is deleted, the assistant's panels on *Findings* and *Candidates* without what is sent to the model and what it answers, and the *Docker* page without what the engine, a container or Compose says itself.
+*Processes* page with its details, menus and dialogs, the *Performance* page with *GPU activity*, the *Connections* page, the *Power & Freq* page, the *Flight Recorder* page, the *Findings* page, the *Installed Apps* page, the *Benchmarks* page, the *System Info*, *App history*, *Startup apps*, *Users* and *Services* pages with the questions before a service is stopped, the *Drivers* page, and the *Disk Space* page with *Clean up*, *Candidates* and the questions before something is deleted, the assistant's panels on *Findings* and *Candidates* without what is sent to the model and what it answers, and the *Docker* page without what the engine, a container or Compose says itself.
 
 - **Rule 223, a text is a whole sentence.** Every language has its own sentence with its own order of the arguments and its
   own plural forms; nothing is glued from parts. Entries that each stand for themselves may be listed side by side, divided by a dot
@@ -865,7 +865,10 @@ notification area, the menu of a table's header, all sections of the *Settings*,
   header use, and a title for the page. Settings sections, colour roles, Docker actions and the button of the duplicates row
   are enums, and what a click does is decided by the enum. What is outside `src/ui/` returns such data, and the page turns it into
   a text with a `match` that names every case (`disk_cleanup::category_title` is the example), so a forgotten case does not
-  compile and a key is never shown. What programs read too, like the text of a finding, keeps its English there. So does the
+  compile and a key is never shown. What programs read too, like the text of a finding, keeps its English there, and the page
+  makes its own line beside it (`src/ui/finding_words.rs`) from the rule, the subject, the count and what was measured. When it does not
+  know one of them, the whole line is the English one, never half of each. A test fails when a rule of any source has no such line. The data
+  behind a finding, its rule's id, and a reason TMOP does not know stay as they are. English, too, is the
   text of the MCP server: when it tells how to allow something, it names the switch in *Settings* by its English label, whatever
   language the window is in.
 - **Rule 252, everything a translated page says comes from the table.** In a language only the tests have, each text is put

@@ -1121,11 +1121,19 @@ of # drivers
 up.made
 
 == findings
+As of the read at # · Drive health · F-drive-worn
 As of the read at # · Log.made · F-two.made
+CPU clock under load (while TMOP runs): watched # h # min, busy # min
 Critical
 Devices (Device Manager): not readable
+Devices (Device Manager): not readable: access denied
 Devices (Device Manager): read # devices, # could not be read · read in part
+Disk # (“drive.made”) is near the end of its rated life: # % used by the maker's estimate
+Disk # (“drive.made”) is near the end of its rated life: # % used by the maker's estimate\nid.made: #
+Disk # reported a bad block once
+Disk # reported a bad block once\nid.made: #
 Drive health: read # drive
+Drive health: read # drive · read in part: Disks #, #: TMOP does not read the health of SATA drives yet
 Error
 Findings
 Info
@@ -1134,6 +1142,7 @@ Last # days · # findings · # source read in part
 Last # days · # findings · # source read in part · # source not read
 Last # days · # findings · # source read in part · # source not read · # other warning or error not judged
 Last # days · # findings · # source read in part · # source not read · # other warning or error not judged · read at # Mon #
+Last # days · # findings · # source read in part · # source not read · read at # Mon #
 Last # days · # findings · # sources read in part
 Last # days · # findings · # sources read in part · # sources not read
 Last # days · # findings · # sources read in part · # sources not read · # other warnings and errors not judged
@@ -1151,9 +1160,26 @@ None of the problems TMOP looks for were found in what could be read.\nSome sour
 None of the problems TMOP looks for were found.
 Other.made: not readable: made up
 Refresh
+Seen # times · # Mon # · Windows Event Log (System) · F-service-crash
 Seen # times · recorded at the next start each time, # Mon # – # Mon # · Log.made · F-one.made · any program can write such a record
+Seen once · # Mon # · CPU clock under load (while TMOP runs) · F-cpu-limited-by-power-plan
+Seen once · # Mon # · Windows Event Log (Application) · F-app-crash
+Seen once · # Mon # · Windows Event Log (System) · F-disk-bad-block
 Seen once · recorded at the next start, # Mon # · Log.made · F-one.made · any program can write such a record
+Seen once · recorded at the next start, # Mon # · Windows Event Log (System) · F-unexpected-restart
+The Application log records a crash of “app.made” once
+The Application log records a crash of “app.made” once\nid.made: #
+The CPU ran below its base clock while it was busy on battery once: the power plan allows at most # % and the clock stayed there, at # % on average for # seconds
+The CPU ran below its base clock while it was busy on battery once: the power plan allows at most # % and the clock stayed there, at # % on average for # seconds\nid.made: #
+The service “service.made” stopped unexpectedly # times
+The service “service.made” stopped unexpectedly # times\nid.made: #
+The service “service.made” stopped unexpectedly twice
 Third.made: not available on this system yet
+Warning
+Windows Event Log (Application): read # records
+Windows Event Log (System): read # records · read in part: no answer from the Event Log service, after # records had been read
+Windows stopped with a blue screen (stop code #x#f) and restarted once
+Windows stopped with a blue screen (stop code #x#f) and restarted once\nid.made: #
 a.made finding.made
 a.made finding.made\nid.made: #
 b.made finding.made

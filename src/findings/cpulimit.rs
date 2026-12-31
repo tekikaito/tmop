@@ -301,10 +301,10 @@ fn below_base(s: &str, n: u32) -> String {
     format!("The CPU ran below its base clock while it was busy{on} {}", times(n))
 }
 
-static HELD: Rule = Rule { id: "F-cpu-held", testing_rule: 93, severity: Severity::Info, at_next_start: false, is_state: false, describe: below_base };
-static HELD_BY_PLAN: Rule = Rule { id: "F-cpu-limited-by-power-plan", testing_rule: 94, severity: Severity::Info, at_next_start: false, is_state: false, describe: below_base };
-static HELD_WITH_STATE: Rule = Rule { id: "F-cpu-held-with-plan-state", testing_rule: 94, severity: Severity::Info, at_next_start: false, is_state: false, describe: below_base };
-static HELD_BY_SYSTEM: Rule = Rule { id: "F-cpu-frequency-limit", testing_rule: 94, severity: Severity::Warning, at_next_start: false, is_state: false, describe: below_base };
+pub static HELD: Rule = Rule { id: "F-cpu-held", testing_rule: 93, severity: Severity::Info, at_next_start: false, is_state: false, describe: below_base };
+pub static HELD_BY_PLAN: Rule = Rule { id: "F-cpu-limited-by-power-plan", testing_rule: 94, severity: Severity::Info, at_next_start: false, is_state: false, describe: below_base };
+pub static HELD_WITH_STATE: Rule = Rule { id: "F-cpu-held-with-plan-state", testing_rule: 94, severity: Severity::Info, at_next_start: false, is_state: false, describe: below_base };
+pub static HELD_BY_SYSTEM: Rule = Rule { id: "F-cpu-frequency-limit", testing_rule: 94, severity: Severity::Warning, at_next_start: false, is_state: false, describe: below_base };
 
 /// "75 seconds", "12 minutes".
 fn length(secs: f64) -> String {

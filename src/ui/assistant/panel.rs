@@ -16,6 +16,7 @@ use crate::pro::candidates::Level;
 use crate::tools::{cleanup, findings};
 use crate::tr;
 use crate::ui::candidate_words;
+use crate::ui::finding_words;
 use crate::ui::findings_page::{detail_line, severity_label, severity_tone, tone_color};
 use crate::ui::theme::{self, Palette};
 use crate::ui::widgets::{self, Button, ButtonSize};
@@ -344,7 +345,7 @@ fn explained(ui: &mut egui::Ui, pal: &Palette, lang: Lang, l: &cleanup::Listed, 
 fn evidence(ui: &mut egui::Ui, pal: &Palette, lang: Lang, l: &findings::Listed, all: &[SentFinding], offset: i64, did: &mut Did) {
     text(ui, tr!(lang, panel_recorded), theme::ui(11.0), pal.text_faint);
     for f in all.iter().filter_map(|s| say_what::own_finding(l, s)) {
-        let words = format!("{}: {}", severity_label(lang, f.severity), make_visible(&f.text));
+        let words = format!("{}: {}", severity_label(lang, f.severity), make_visible(&finding_words::text(lang, f)));
         let r = ui.add(egui::Label::new(RichText::new(words).font(theme::ui(12.0)).color(tone_color(pal, severity_tone(f.severity)))).sense(Sense::click()));
         if r.on_hover_text(tr!(lang, panel_show_finding)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             did.act = Act::Finding(f.rule, f.subject.clone());

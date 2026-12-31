@@ -408,11 +408,14 @@ fn the_panels_speak_the_language_of_the_page() {
         });
         rest.collect::<String>()
     };
-    // What a finding says and the names of the sources are English still.
-    let a_finding = |t: &str| ["Windows Event Log (", "Drive health: ", "Devices (", "\u{bb}: Disk 3 ", "\u{bb}: The Application log ", "\u{bb}: Device "].iter().any(|s| t.contains(s));
+    // The rules and the reasons this test made up are none of a source: they stay as they are.
+    let Subject::Findings { sources, read_at, .. } = recorded(Span::Week) else { panic!() };
+    let mut made_up: Vec<String> = sources.iter().filter_map(|s| s.stopped.clone()).filter(|r| r.contains("quuxtool")).collect();
+    made_up.extend(crate::findings::Report::build(sources.to_vec(), read_at).findings.into_iter().flat_map(|f| [f.text, f.rule.to_string()]));
     let own = |p: &mut Page, kind: Kind| -> Vec<String> {
         let texts = frame_in(Lang::Marked, &w, p, kind, vec![]).0;
-        texts.into_iter().map(|(t, _)| t).filter(|t| !t.starts_with("POST ") && !a_finding(t) && outside(t).split_whitespace().any(|w| !["TMOP:", "B", "api.example.com,"].contains(&w) && w.chars().any(char::is_alphabetic))).collect()
+        let without = |t: &str| made_up.iter().fold(t.to_string(), |t, m| t.replace(m.as_str(), ""));
+        texts.into_iter().map(|(t, _)| t).filter(|t| !t.starts_with("POST ") && outside(&without(t)).split_whitespace().any(|w| !["TMOP:", "B", "api.example.com,"].contains(&w) && w.chars().any(char::is_alphabetic))).collect()
     };
     // The names of the test's own candidates, on every system.
     let Subject::Cleanup { groups, compared: Some(Compared::Done(same)), .. } = candidates() else { panic!() };

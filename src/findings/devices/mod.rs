@@ -187,7 +187,7 @@ pub fn decode_string(b: &[u8]) -> String {
     clean(&String::from_utf16_lossy(&units))
 }
 
-static DEVICE_PROBLEM: Rule = Rule {
+pub static DEVICE_PROBLEM: Rule = Rule {
     id: "F-device-problem",
     testing_rule: 91,
     severity: Severity::Warning,
