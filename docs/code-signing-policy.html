@@ -34,6 +34,7 @@
 <ul>
   <li><code>TMOP.exe</code> for Windows (x64 and ARM64): the plain file, and the same file in each zip.</li>
   <li>It is built by <a href="https://github.com/tekikaito/tmop/blob/main/.github/workflows/release.yml">GitHub Actions</a> from the <a href="https://github.com/tekikaito/tmop">public source code</a>, at the version tag of the release.</li>
+  <li><code>TMOP.exe</code> carries two small modules of the <a href="https://pawnio.eu">PawnIO</a> project for reading the CPU temperature (LGPL-2.1-or-later, source in <a href="https://github.com/tekikaito/tmop/tree/main/assets/pawnio"><code>assets/pawnio</code></a>). They are signed by that project and are not built by TMOP. They are used only if you install the PawnIO driver yourself and switch the option on.</li>
   <li>The server package also holds two files of Mesa's OpenGL, built by the <a href="https://github.com/pal1000/mesa-dist-win">mesa-dist-win</a> project. They are not signed by TMOP.</li>
 </ul>
 <p>To check a file, right-click it, choose <i>Properties</i> and open <i>Digital Signatures</i>. The signer is <i>SignPath Foundation</i>.</p>

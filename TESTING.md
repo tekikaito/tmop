@@ -226,7 +226,7 @@ seed and a number of cases.
   minutes and the job to 75.
 - **Which tests.** `scripts/property-tests.sh` runs every test whose path contains `props::` (the
   `props` modules: `metrics::props`, `metrics::reading::props`, `metrics::windecode::props`,
-  `process::windecode::props`, `docker::props`, `ui::ground::props`, `ui::graph_map::props`, `ui::health::props`,
+  `process::windecode::props`, `docker::props`, `ui::ground::props`, `ui::graph_map::props`, `ui::widgets::pixels::props`, `ui::health::props`,
   `ui::processes::props`, `metrics::nvml::props`, `metrics::pawnio::props`,
   `pro::power::windecode::props`, `pro::drivers::windecode::props`, `assistant::props`,
   `assistant::address::props`, `assistant::config::props`, `assistant::keystore::props`) plus the six property tests
@@ -312,10 +312,57 @@ cargo test --locked --lib -- ui::graph_map docker:: recorder_page   # rules 60-6
 ```
 
 Settings, the regression file (`proptest-regressions/ui/graph_map/props.txt`) and the named
-regression tests work as for the core's rules above. What these tests do not see is the
+regression tests work as for the core's rules above. What these tests do not see is most of the
 painting itself (line width, glow, fill, the easing of an auto-scaled top); for a change there,
 compare headless renders before and after (run a frame, tessellate, rasterise on the CPU) or look
 at the running program.
+
+Rules 232-238 (#419) are about the painting and the frames, checked on pixels: `src/ui/widgets/pixels.rs`
+draws a graph without a window, tessellates it with egui and fills the triangles in on the CPU, at
+display scales of 100, 125, 150 and 200 %.
+
+- 232. A dashed line is a row of dashes of 6 points with flat ends and gaps of 4, as strong as the
+  stroke is wide, whatever the spacing of the samples. The gaps have fixed places, counted from the
+  left edge, and the line moves through them. A level line stands practically still from one picture
+  to the next: at most 0.3 % of its ink was measured to change (0.2 % in a Summary graph), at its
+  right end, and the test allows 0.5 %. A noisy or spiky line changes at most 1.4 times as much as
+  the solid line does in the same step, also when a sample arrives or leaves. A gap hides at most 4
+  points of the line to each side of its middle, so a steep part shows through and a spike is never
+  lost; the price is that a line with many spikes looks almost solid. A gap never hides the last 2
+  points at an end, so a short run leaves its mark (rule 27). A line with a coordinate of 100,000
+  points or more is drawn solid.
+- 233. A line at 0 % or 100 % is painted as strongly as one in the middle of the graph, at every
+  width a graph is drawn with: neither edge cuts part of it off.
+- 234. While something moves, a frame is due one interval of the configured frame rate after the
+  start of the one before (`Pacer` in `src/ui/mod.rs`), not after its end. After every frame there
+  is a rest of at least a quarter of its cost, for which the smaller of the last two frames' costs
+  is taken (or this frame's own work, when that is more), so one slow frame does not hold up the
+  next. While nothing moves, the next frame waits for the heartbeat (`lowpower::heartbeat`).
+  `tests/frame_rate_frame.rs` reads the delay the real window asks egui for at 30, 60 and 120 a
+  second, and that it asks for no such rate while nothing moves; a test in `src/ui/mod.rs` hands
+  the app the cost of slow frames and reads the longer rest, and the heartbeat. The rate a monitor
+  shows is not tested.
+- 235. In a graph that glides, the upright grid lines glide by parts of a pixel as the trace does;
+  in one that stands still they are sharp. Upright grid lines exist in the popout's graph skin and
+  in the graphs of a Docker container, and only the first glides.
+- 236. A graph that glides moves by the time samples are taken at, not by when a frame sees them.
+  Its right edge shows the time one update and a tenth of a second before now (a quarter of an
+  update at rates above 2.5 a second), so every point moves left at one speed all the time, also
+  when a sample comes late, early or right after another one, after a stall of any length, and back
+  from sleep once the first sample is there. Another update rate changes the scale, as before.
+- 237. While the next sample is late, the line is held level at the newest value up to the right
+  edge. At one a second a sample is ordinarily there before that begins. The hold ends where a
+  sample would come after a gap (twice the interval and 0.25 s after the newest one: at one a second
+  it shows for 1.15 s at most); from then on the edge is empty and the marker of the current value
+  is gone.
+- 238. In a graph that glides, the upright grid lines stand at whole updates of the sample clock, so
+  they keep their distance and speed when a sample comes late.
+
+```sh
+cargo test --locked --lib -- ui::widgets::pixels frames_come a_slow_frame the_app_rests   # rules 232-235
+cargo test --locked --lib -- ui::graph_map::glide a_gliding   # rules 236-238
+cargo test --locked --test frame_rate_frame
+```
 
 Rules 66-72 (#269, written out at the top of `src/docker/backend.rs`) say what a missing Docker value is.
 A Windows container's CPU share, memory and block I/O are read as `docker stats` reads them, from the
