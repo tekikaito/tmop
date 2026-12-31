@@ -420,7 +420,7 @@ impl App {
             empty_state(&p, list, &pal, &empty_text(view));
             return;
         }
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(super::kit::to_status_bar(list)));
         egui::ScrollArea::vertical().id_salt("findings-scroll").auto_shrink([false, false]).show(&mut child, |ui| {
             let top = ui.cursor().min;
             let w = ui.available_width();
@@ -449,7 +449,7 @@ impl App {
                 widgets::text_fit(&p, pos2(r.left() + 16.0, r.bottom() - 15.0), Align2::LEFT_CENTER, &detail_line(f, offset), theme::mono(11.0), pal.text_faint, r.width() - 32.0);
                 ui.interact(r, ui.scope_id().with(("finding", i)), Sense::hover()).on_hover_text(hover_text(f));
             }
-            ui.allocate_rect(Rect::from_min_size(top, vec2(w, y - top.y)), Sense::hover());
+            super::kit::page_content(ui, top, vec2(w, y - top.y));
         });
     }
 

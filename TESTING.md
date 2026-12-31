@@ -205,6 +205,8 @@ and disks, and clicks on it.
      (`platform::desktop` tests).
 260. Every page has the same space to the rail and to the window's edge, `PAGE_PAD`, and the machine's
      name in the header stands in line with it. The scroll bar of a page lies in that space (same test).
+261. Below, a page ends at that distance from the status bar. A page that scrolls runs on to the bar
+     and has the space at the end of its content, so that nothing is cut off above the bar (same test).
 
 ## No wall-clock timing, no shared state
 

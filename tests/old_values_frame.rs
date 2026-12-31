@@ -222,6 +222,11 @@ impl Run {
         let what = format!("{what} at {width}");
         let now = self.draw(view, width, Age::Now);
         assert!(!now.iter().any(Seen::is_mark) && !now.is_empty(), "{what}: {now:?}");
+        // The power plan is read beside the page: its answer must not come between two frames compared here.
+        while self.app.pro.power.is_loading() {
+            self.app.pro.power.poll();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
 
         // Old: a mark that covers nothing, everything else as it was and where it was.
         // The first frame looks like the next ones: no drawing opens again.
