@@ -22,6 +22,7 @@ use super::widgets::ScrollArea029 as _;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
+mod view_switch;
 mod hard_faults;
 
 /// Top of the Thermals chart range in degrees C. A multiple of 4, so the quarter-step axis labels
@@ -489,6 +490,18 @@ impl App {
         let gs = &self.settings.graphs;
         let pc = PlotCtx { pal: &pal, smooth: gs.smooth_curves, bloom: fd.bloom, neutral: !gs.color_keyed, regions: widgets::regions_for(gs.history_multiplier, gs.compressed_time), px_per_update: gs.pixels_per_update.clamp(2, 64) as f32, interval: iv, phase: fd.phase, glide: fd.glide, clock: fd.hist.sample_clock() };
         let s = fd.snap;
+        // The GPU and Disk cards have the "grouped | separate" switch in their head (#217). `head`
+        // leaves the room for it; it is drawn below, over the card's right-click area.
+        let switch = view_switch::offered(self.device, fd);
+        let switch_at = std::cell::Cell::new(None);
+        let head = |p: &egui::Painter, pal: &Palette, x: f32, y: f32, w: f32, h: &Head<'_>| {
+            if switch.is_none() {
+                return head(p, pal, x, y, w, h);
+            }
+            let (height, at) = head_with(p, pal, x, y, w, h, Some(view_switch::widest_side(self.device)));
+            switch_at.set(at);
+            height
+        };
         match self.device {
             Device::Cpu => {
                 let det = self.pro.cpu_details.clone().unwrap_or_default();
@@ -874,6 +887,11 @@ impl App {
                 cy += dl(&p, &pal, ix, cy, iw, &facts);
             }
         }
+        if let Some((separated, at)) = switch.zip(switch_at.get()) {
+            if let Some(a) = view_switch::show(ui, &pal, self.device, separated, at) {
+                *act = Some(a);
+            }
+        }
         cy += 18.0;
         let rect = Rect::from_min_max(pos2(x, y), pos2(x + w, cy));
         p.set(slot, Shape::Vec(vec![Shape::rect_filled(rect, 10.0, pal.card), Shape::rect_stroke(rect, 10.0, Stroke::new(1.0_f32, pal.card_stroke), egui::StrokeKind::Outside)]));
@@ -1209,6 +1227,12 @@ impl App {
 
 /// Title row: name and facts at the left, the big value at the right. Returns its height.
 fn head(p: &egui::Painter, pal: &Palette, x: f32, y: f32, w: f32, h: &Head<'_>) -> f32 {
+    head_with(p, pal, x, y, w, h, None).0
+}
+
+/// [`head`], with room for the [`view_switch`] when `switch` is given: the longest text the card
+/// shows beside its value. Returns the height, and where the switch goes.
+fn head_with(p: &egui::Painter, pal: &Palette, x: f32, y: f32, w: f32, h: &Head<'_>, switch: Option<&str>) -> (f32, Option<Rect>) {
     let (num, unit) = &h.value;
     let right = x + w;
     let mut edge = right;
@@ -1221,10 +1245,11 @@ fn head(p: &egui::Painter, pal: &Palette, x: f32, y: f32, w: f32, h: &Head<'_>) 
         edge = r.left() - 2.0;
     }
     let n = p.text(pos2(edge, y + 41.0), Align2::RIGHT_BOTTOM, num, theme::light(40.0), pal.text);
-    let text_w = (n.left() - x - 16.0).max(80.0);
+    let placed = switch.map(|widest| view_switch::place(p, x, y, w, n.left(), h, widest));
+    let text_w = view_switch::title_width(x, y, n.left(), placed.map(|s| s.0));
     widgets::text_fit(p, pos2(x, y), Align2::LEFT_TOP, h.title, theme::light(20.0), pal.text, text_w);
     widgets::text_fit(p, pos2(x, y + 28.0), Align2::LEFT_TOP, &h.sub, theme::ui(12.0), pal.text_faint, text_w);
-    48.0
+    (placed.map_or(48.0, |s| s.1), placed.map(|s| s.0))
 }
 
 /// How a [`plot`] is set up.
