@@ -293,15 +293,14 @@ fn a_record_cannot_choose_a_protected_place() {
     assert!(crate::pro::winutil::make_junction(&link, &root));
     #[cfg(unix)]
     std::os::unix::fs::symlink(&root, &link).unwrap();
-    let mut rules = Rules::default();
     #[cfg(windows)]
-    {
-        rules.sys.system_root = diskdelete::norm_path(&root);
-    }
+    let rules = {
+        let mut r = Rules::default();
+        r.sys.system_root = diskdelete::norm_path(&root);
+        r
+    };
     #[cfg(unix)]
-    {
-        rules = place_rules();
-    }
+    let rules = place_rules();
     let refused = |to: PathBuf| {
         let h = Held { original: to, ..held.clone() };
         #[cfg(windows)]
