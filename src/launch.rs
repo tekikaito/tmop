@@ -20,12 +20,34 @@ pub enum Outcome {
     Cancelled,
 }
 
+/// Why nothing was started, with the name as it was typed. The dialog has the words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LaunchError {
+    Empty,
+    NotFound(String),
+    Denied(String),
+    NotForWindows(String),
+    NoProgramFor(String),
+    NeedsAdmin(String),
+    Code { name: String, code: u32 },
+    SingleQuote,
+    DoubleQuote,
+    Backslash,
+    NotExecutable(String),
+    NotAProgram(String),
+    Failed(String),
+    NoProgram,
+    /// The thread that starts it did not run.
+    NotStarted,
+    NotAvailable,
+}
+
 /// Starts `line`; `admin` asks for administrator rights (Windows only, ignored elsewhere). Blocks
 /// while a permission prompt is open, so call it off the UI thread.
-pub fn run(line: &str, admin: bool) -> Result<Outcome, String> {
+pub fn run(line: &str, admin: bool) -> Result<Outcome, LaunchError> {
     let line = line.trim();
     if line.is_empty() {
-        return Err("Type the program, file or address to open.".into());
+        return Err(LaunchError::Empty);
     }
     crate::platform::outside::through(crate::platform::outside::Request::Run(line.into()), Ok(Outcome::Cancelled), || imp::run(line, admin))
 }
@@ -74,7 +96,7 @@ fn win32_code(hresult: i32) -> u32 {
 /// Words for a failed `ShellExecuteExW`; `None` when the user cancelled the permission prompt.
 /// `inst` is `hInstApp`, which holds an `SE_ERR_*` code when the call fails.
 #[cfg(any(windows, test))]
-fn shell_error(code: u32, inst: usize, name: &str) -> Option<String> {
+fn shell_error(code: u32, inst: usize, name: &str) -> Option<LaunchError> {
     const ERROR_FILE_NOT_FOUND: u32 = 2;
     const ERROR_PATH_NOT_FOUND: u32 = 3;
     const ERROR_ACCESS_DENIED: u32 = 5;
@@ -84,15 +106,16 @@ fn shell_error(code: u32, inst: usize, name: &str) -> Option<String> {
     const ERROR_ELEVATION_REQUIRED: u32 = 740;
     const SE_ERR_NOASSOC: usize = 31;
     const SE_ERR_ASSOCINCOMPLETE: usize = 27;
+    let name = || name.to_string();
     Some(match code {
         ERROR_CANCELLED => return None,
-        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => format!("\"{name}\" was not found. Check the spelling or the path."),
-        ERROR_ACCESS_DENIED => format!("Access to \"{name}\" was denied."),
-        ERROR_BAD_EXE_FORMAT => format!("\"{name}\" is not a program this version of Windows can run."),
-        ERROR_NO_ASSOCIATION => format!("No program is set to open \"{name}\"."),
-        ERROR_ELEVATION_REQUIRED => format!("\"{name}\" needs administrator rights. Tick Run as administrator."),
-        _ if inst == SE_ERR_NOASSOC || inst == SE_ERR_ASSOCINCOMPLETE => format!("No program is set to open \"{name}\"."),
-        _ => format!("Could not start \"{name}\" (error {code})."),
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => LaunchError::NotFound(name()),
+        ERROR_ACCESS_DENIED => LaunchError::Denied(name()),
+        ERROR_BAD_EXE_FORMAT => LaunchError::NotForWindows(name()),
+        ERROR_NO_ASSOCIATION => LaunchError::NoProgramFor(name()),
+        ERROR_ELEVATION_REQUIRED => LaunchError::NeedsAdmin(name()),
+        _ if inst == SE_ERR_NOASSOC || inst == SE_ERR_ASSOCINCOMPLETE => LaunchError::NoProgramFor(name()),
+        _ => LaunchError::Code { name: name(), code },
     })
 }
 
@@ -102,7 +125,7 @@ fn shell_error(code: u32, inst: usize, name: &str) -> Option<String> {
 /// quoted and bare text join into one word (`a"b c"d` is `ab cd`), and `""` is an empty word.
 /// No expansion of any kind is done. An open quote or a trailing backslash is an error.
 #[cfg(any(unix, test))]
-fn split_command_line(line: &str) -> Result<Vec<String>, String> {
+fn split_command_line(line: &str) -> Result<Vec<String>, LaunchError> {
     let mut words = Vec::new();
     let mut cur = String::new();
     let mut in_word = false;
@@ -121,7 +144,7 @@ fn split_command_line(line: &str) -> Result<Vec<String>, String> {
                     match chars.next() {
                         Some('\'') => break,
                         Some(c) => cur.push(c),
-                        None => return Err("A single quote is not closed.".into()),
+                        None => return Err(LaunchError::SingleQuote),
                     }
                 }
             }
@@ -136,10 +159,10 @@ fn split_command_line(line: &str) -> Result<Vec<String>, String> {
                                 cur.push('\\');
                                 cur.push(other);
                             }
-                            None => return Err("A double quote is not closed.".into()),
+                            None => return Err(LaunchError::DoubleQuote),
                         },
                         Some(c) => cur.push(c),
-                        None => return Err("A double quote is not closed.".into()),
+                        None => return Err(LaunchError::DoubleQuote),
                     }
                 }
             }
@@ -147,7 +170,7 @@ fn split_command_line(line: &str) -> Result<Vec<String>, String> {
                 in_word = true;
                 match chars.next() {
                     Some(e) => cur.push(e),
-                    None => return Err("The line ends with a backslash.".into()),
+                    None => return Err(LaunchError::Backslash),
                 }
             }
             c => {
@@ -164,14 +187,14 @@ fn split_command_line(line: &str) -> Result<Vec<String>, String> {
 
 /// Words for a failed spawn of `program` off Windows.
 #[cfg(any(unix, test))]
-fn spawn_error(kind: std::io::ErrorKind, raw: Option<i32>, program: &str) -> String {
+fn spawn_error(kind: std::io::ErrorKind, raw: Option<i32>, program: &str) -> LaunchError {
     // ENOEXEC (8): a file that is no executable and has no interpreter line.
     const ENOEXEC: i32 = 8;
     match kind {
-        std::io::ErrorKind::NotFound => format!("\"{program}\" was not found. Check the spelling or the path."),
-        std::io::ErrorKind::PermissionDenied => format!("\"{program}\" is not an executable file, or you may not run it."),
-        _ if raw == Some(ENOEXEC) => format!("\"{program}\" is not a program the system can run."),
-        _ => format!("Could not start \"{program}\"."),
+        std::io::ErrorKind::NotFound => LaunchError::NotFound(program.into()),
+        std::io::ErrorKind::PermissionDenied => LaunchError::NotExecutable(program.into()),
+        _ if raw == Some(ENOEXEC) => LaunchError::NotAProgram(program.into()),
+        _ => LaunchError::Failed(program.into()),
     }
 }
 
@@ -195,13 +218,13 @@ mod imp {
     use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_DOENVSUBST, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
     use windows::Win32::UI::WindowsAndMessaging::{SHOW_WINDOW_CMD, SW_SHOWNORMAL};
 
-    pub fn run(line: &str, admin: bool) -> Result<Outcome, String> {
+    pub fn run(line: &str, admin: bool) -> Result<Outcome, LaunchError> {
         shell_run(line, admin, SW_SHOWNORMAL)
     }
 
     /// [`run`] with the window state of the new program; the tests hide theirs.
-    pub fn shell_run(line: &str, admin: bool, show: SHOW_WINDOW_CMD) -> Result<Outcome, String> {
-        let (file, params) = windows_target(line, |p| Path::new(p).exists()).ok_or("Type the program, file or address to open.")?;
+    pub fn shell_run(line: &str, admin: bool, show: SHOW_WINDOW_CMD) -> Result<Outcome, LaunchError> {
+        let (file, params) = windows_target(line, |p| Path::new(p).exists()).ok_or(LaunchError::Empty)?;
         let dir = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).filter(|d| d.is_dir());
         let (wfile, wparams, wdir) = (HSTRING::from(file.as_str()), HSTRING::from(params.as_str()), dir.map(|d| HSTRING::from(d.as_os_str())));
         let mut info = SHELLEXECUTEINFOW {
@@ -229,7 +252,7 @@ mod imp {
                     Ok(Outcome::Started(pid))
                 }
                 Err(e) => match shell_error(win32_code(e.code().0), info.hInstApp.0 as usize, &file) {
-                    Some(words) => Err(words),
+                    Some(e) => Err(e),
                     None => Ok(Outcome::Cancelled),
                 },
             };
@@ -247,11 +270,11 @@ mod imp {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
-    pub fn run(line: &str, _admin: bool) -> Result<Outcome, String> {
+    pub fn run(line: &str, _admin: bool) -> Result<Outcome, LaunchError> {
         let words = split_command_line(line)?;
         let home = crate::platform::home();
         let Some((program, args)) = words.split_first() else {
-            return Err("Type the program to start.".into());
+            return Err(LaunchError::NoProgram);
         };
         let program = expand_tilde(program, home.as_deref());
         let mut cmd = Command::new(&program);
@@ -274,8 +297,8 @@ mod imp {
 mod imp {
     use super::*;
 
-    pub fn run(_line: &str, _admin: bool) -> Result<Outcome, String> {
-        Err("Not available on this system.".into())
+    pub fn run(_line: &str, _admin: bool) -> Result<Outcome, LaunchError> {
+        Err(LaunchError::NotAvailable)
     }
 }
 
@@ -335,22 +358,22 @@ mod tests {
     #[test]
     fn shell_errors_are_plain_and_a_declined_prompt_is_silent() {
         assert_eq!(shell_error(1223, 0, "x"), None);
-        assert_eq!(shell_error(2, 2, "x").unwrap(), "\"x\" was not found. Check the spelling or the path.");
-        assert_eq!(shell_error(3, 3, "x").unwrap(), "\"x\" was not found. Check the spelling or the path.");
-        assert_eq!(shell_error(5, 5, "x").unwrap(), "Access to \"x\" was denied.");
-        assert!(shell_error(1155, 31, "x.zzz").unwrap().starts_with("No program is set"));
-        assert!(shell_error(0, 31, "x.zzz").unwrap().starts_with("No program is set"));
-        assert!(shell_error(740, 0, "x").unwrap().contains("Run as administrator"));
-        assert_eq!(shell_error(1234, 0, "x").unwrap(), "Could not start \"x\" (error 1234).");
+        assert_eq!(shell_error(2, 2, "x").unwrap(), LaunchError::NotFound("x".into()));
+        assert_eq!(shell_error(3, 3, "x").unwrap(), LaunchError::NotFound("x".into()));
+        assert_eq!(shell_error(5, 5, "x").unwrap(), LaunchError::Denied("x".into()));
+        assert_eq!(shell_error(1155, 31, "x.zzz").unwrap(), LaunchError::NoProgramFor("x.zzz".into()));
+        assert_eq!(shell_error(0, 31, "x.zzz").unwrap(), LaunchError::NoProgramFor("x.zzz".into()));
+        assert_eq!(shell_error(740, 0, "x").unwrap(), LaunchError::NeedsAdmin("x".into()));
+        assert_eq!(shell_error(1234, 0, "x").unwrap(), LaunchError::Code { name: "x".into(), code: 1234 });
     }
 
     #[test]
     fn spawn_errors_are_plain() {
         use std::io::ErrorKind::*;
-        assert!(spawn_error(NotFound, Some(2), "x").contains("was not found"));
-        assert!(spawn_error(PermissionDenied, Some(13), "x").contains("not an executable"));
-        assert!(spawn_error(Other, Some(8), "x").contains("not a program"));
-        assert_eq!(spawn_error(Other, None, "x"), "Could not start \"x\".");
+        assert_eq!(spawn_error(NotFound, Some(2), "x"), LaunchError::NotFound("x".into()));
+        assert_eq!(spawn_error(PermissionDenied, Some(13), "x"), LaunchError::NotExecutable("x".into()));
+        assert_eq!(spawn_error(Other, Some(8), "x"), LaunchError::NotAProgram("x".into()));
+        assert_eq!(spawn_error(Other, None, "x"), LaunchError::Failed("x".into()));
     }
 
     #[test]
@@ -385,14 +408,14 @@ mod tests {
     fn shell_reports_a_missing_program_in_words() {
         use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
         let e = imp::shell_run("tmop-no-such-program-xyz", false, SW_HIDE).unwrap_err();
-        assert!(e.contains("was not found"), "{e}");
+        assert!(matches!(e, LaunchError::NotFound(_)), "{e:?}");
     }
 
     #[cfg(unix)]
     #[test]
     fn unix_starts_a_detached_program_and_refuses_a_missing_one() {
         assert!(matches!(imp::run("true", false), Ok(Outcome::Started(Some(_)))));
-        assert!(imp::run("tmop-no-such-program-xyz", false).unwrap_err().contains("was not found"));
+        assert!(matches!(imp::run("tmop-no-such-program-xyz", false), Err(LaunchError::NotFound(_))));
         assert!(imp::run("echo 'open", false).is_err());
     }
 }

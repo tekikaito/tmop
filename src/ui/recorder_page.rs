@@ -6,11 +6,14 @@ use super::pro_pages::{clock_of, TOOLBAR_H, TOOLBAR_ROW_GAP, fmt_span, list_row,
 use super::theme::{self, with_alpha};
 use super::widgets::{self, draw_graph, Button, ButtonKind, Graph, GraphLine, Icon, ScrollArea029 as _};
 use super::{fmt_hms, App, FrameData};
+use crate::i18n::Lang;
 use crate::platform::outside::ShowError;
 use crate::metrics::reading::pct0;
 use crate::metrics::Series;
-use crate::pro::recorder::{self, EventKind, Record};
+use crate::platform::{Os, OS};
+use crate::pro::recorder::{self, EventKind, Note, Record};
 use crate::process::format_bytes;
+use crate::tr;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, RichText, Sense, Stroke};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -18,9 +21,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Width the toolbar needs in one row (measured, about 930 with the folder field at its least):
-/// folder field, three buttons, the limit box and the two main buttons.
-const TOOLBAR_W: f32 = 940.0;
+/// What the toolbar needs beside its words in one row: the frames of the buttons, the limit box, the gaps and the folder field at
+/// its least.
+const TOOLBAR_FRAME: f32 = 459.0;
 /// Space left of the graph for the mono percentage labels.
 const LABEL_W: f32 = 38.0;
 /// Gap between the cards of the page.
@@ -40,7 +43,7 @@ enum RecordingClick {
 
 impl App {
     pub fn recorder_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         let st = theme::status(&pal);
         if self.pro.rec_dir_text.is_empty() {
             self.pro.rec_dir_text = self.recorder.dir.display().to_string();
@@ -52,21 +55,22 @@ impl App {
         self.poll_recording(ui.ctx());
         let recording = self.recorder.is_recording();
         let (subtitle, sub_color) = match (self.recorder.recording_path(), &self.recorder.last_error) {
-            (Some(path), _) => (format!("REC {} \u{b7} {} \u{b7} Recording to {}", fmt_hms(self.recorder.elapsed().unwrap_or_default()), samples_text(self.recorder.recorded_rows()), path.display()), pal.text_faint),
-            (None, Some(e)) => (e.clone(), st.warn),
+            (Some(path), _) => (tr!(lang, recorder_recording, n = self.recorder.recorded_rows(), time = fmt_hms(self.recorder.elapsed().unwrap_or_default()), path = path.display().to_string()), pal.text_faint),
+            (None, Some(e)) => (tr!(lang, recorder_error, error = e), st.warn),
             (None, None) => match &self.recorder.last_saved {
-                Some(sv) => (format!("Saved {}", sv.display()), pal.text_faint),
-                None => (format!("Not recording \u{b7} {} in the flight ring", samples_text(self.recorder.ring.len() as u64)), pal.text_faint),
+                Some(sv) => (tr!(lang, recorder_saved, path = sv.display().to_string()), pal.text_faint),
+                None => (tr!(lang, recorder_idle, n = self.recorder.ring.len() as u64), pal.text_faint),
             },
         };
         // The subtitle is drawn here (it needs a colour and the recording dot); the title block only
         // gets a blank one so it keeps its two-line layout.
-        let body = self.page_title(ui, &pal, "Flight Recorder", " ");
-        let (tools, area) = page_layout(body, TOOLBAR_W);
+        let body = self.page_title(ui, &pal, tr!(lang, nav_flight_recorder), " ");
+        let toolbar_w = toolbar_width(ui.painter(), lang);
+        let (tools, area) = page_layout(body, toolbar_w);
         // On a row of its own that is narrower than the toolbar, the folder controls get a row above
         // the recording controls, so nothing is pushed off the left edge. `page_layout` has already
         // reserved the two rows, so they are laid out inside the rect it returned.
-        let two_rows = tools.bottom() > body.top() && tools.width() < TOOLBAR_W;
+        let two_rows = tools.bottom() > body.top() && tools.width() < toolbar_w;
         let row = |i: f32| Rect::from_min_size(pos2(tools.left(), tools.top() + i * (TOOLBAR_H + TOOLBAR_ROW_GAP)), vec2(tools.width(), TOOLBAR_H));
         let control_row = if two_rows { row(1.0) } else { tools };
         let p = ui.painter().clone();
@@ -93,23 +97,23 @@ impl App {
         let mut default_dir = false;
         let ring_len = self.recorder.ring.len();
         let mut controls = |ui: &mut egui::Ui| {
-            save_flight = Button::new(&format!("Save flight recorder ({ring_len})")).show(ui, &pal).clicked();
-            toggle = if recording { Button::new("\u{25a0} Stop recording").kind(ButtonKind::DangerFill) } else { Button::primary("\u{25cf} Start recording") }.show(ui, &pal).clicked();
-            egui::ComboBox::from_id_salt("rec-limit").width(130.0).selected_text(theme::button_text(LIMITS[self.pro.rec_limit].0)).show_ui(ui, |ui| {
-                for (i, (l, _)) in LIMITS.iter().enumerate() {
-                    ui.selectable_value(&mut self.pro.rec_limit, i, theme::button_text(*l));
+            save_flight = Button::new(&tr!(lang, recorder_save, count = ring_len.to_string())).show(ui, &pal).clicked();
+            toggle = if recording { Button::new(tr!(lang, recorder_stop)).kind(ButtonKind::DangerFill) } else { Button::primary(tr!(lang, recorder_start)) }.show(ui, &pal).clicked();
+            egui::ComboBox::from_id_salt("rec-limit").width(130.0).selected_text(theme::button_text(limit_text(lang, LIMITS[self.pro.rec_limit]))).show_ui(ui, |ui| {
+                for (i, limit) in LIMITS.iter().enumerate() {
+                    ui.selectable_value(&mut self.pro.rec_limit, i, theme::button_text(limit_text(lang, *limit)));
                 }
             });
-            ui.label(RichText::new("Stop after").font(theme::ui(12.0)).color(pal.text_faint));
+            ui.label(RichText::new(tr!(lang, recorder_stop_after)).font(theme::ui(12.0)).color(pal.text_faint));
         };
         let mut folder = |ui: &mut egui::Ui| {
-            open_folder = Button::ghost("Open folder").show(ui, &pal).clicked();
-            default_dir = Button::ghost("Default").show(ui, &pal).clicked();
+            open_folder = Button::ghost(tr!(lang, open_folder)).show(ui, &pal).clicked();
+            default_dir = Button::ghost(tr!(lang, default_folder)).show(ui, &pal).clicked();
             // The folder field takes what the row has left, less the room of its label.
-            let label = RichText::new("Folder").font(theme::ui(12.0)).color(pal.text_faint);
-            let label_w = widgets::text_width(ui.painter(), "Folder", theme::ui(12.0)) + ui.spacing().item_spacing.x;
+            let label = RichText::new(tr!(lang, folder)).font(theme::ui(12.0)).color(pal.text_faint);
+            let label_w = widgets::text_width(ui.painter(), tr!(lang, folder), theme::ui(12.0)) + ui.spacing().item_spacing.x;
             let w = (ui.available_width() - label_w).clamp(180.0, 520.0);
-            apply_dir = mono_input(ui, &mut self.pro.rec_dir_text, "Recording folder", w, &pal).lost_focus();
+            apply_dir = mono_input(ui, &mut self.pro.rec_dir_text, tr!(lang, recording_folder), w, &pal).lost_focus();
             ui.label(label);
         };
         if two_rows {
@@ -128,7 +132,7 @@ impl App {
         if apply_dir {
             let d = PathBuf::from(self.pro.rec_dir_text.trim());
             if d.as_os_str().is_empty() || !d.is_absolute() {
-                self.status = "The recording folder must be an absolute path".into();
+                self.status = tr!(lang, recording_folder_absolute).into();
             } else if d != self.recorder.dir {
                 self.recorder.dir = d.clone();
                 self.settings.general.recording_folder = d.display().to_string();
@@ -140,7 +144,7 @@ impl App {
             if recording {
                 self.recorder.stop();
             } else {
-                let limit = LIMITS[self.pro.rec_limit].1.map(Duration::from_secs);
+                let limit = LIMITS[self.pro.rec_limit].map(Duration::from_secs);
                 if let Err(e) = self.recorder.start(limit) {
                     self.recorder.last_error = Some(e);
                 }
@@ -157,7 +161,7 @@ impl App {
             // The folder is created on the first recording; open it now all the same.
             match std::fs::create_dir_all(&self.recorder.dir) {
                 Ok(()) => kit::reveal_or_report(ui.ctx(), &self.recorder.dir),
-                Err(e) => self.status = format!("Could not create {}: {e}", self.recorder.dir.display()),
+                Err(e) => self.status = tr!(lang, could_not_create, path = self.recorder.dir.display().to_string(), error = e.to_string()),
             }
         }
 
@@ -173,8 +177,8 @@ impl App {
                 let rows = vsplit(area, &[-1.0, low_h], CARD_GAP);
                 close_playback = self.flight_graph(ui, rows[0], fd);
                 let low = hsplit(rows[1], &[3.0, 2.0], CARD_GAP);
-                self.events_card(ui.painter(), low[0], &pal);
-                click = self.recordings_card(ui, low[1], &pal);
+                self.events_card(ui.painter(), low[0], &pal, lang);
+                click = self.recordings_card(ui, low[1], &pal, lang);
             });
         });
         if close_playback {
@@ -185,11 +189,11 @@ impl App {
             Some(RecordingClick::Reveal(path)) => match kit::reveal(&path) {
                 Ok(()) => {}
                 Err(ShowError::Missing(_)) => {
-                    self.status = format!("This recording is no longer at {}", path.display());
+                    self.status = tr!(lang, recording_gone, path = path.display().to_string());
                     // The list is from before it went.
                     self.pro.recordings_listed = false;
                 }
-                Err(e) => self.status = e.message(&path),
+                Err(e) => self.status = super::process_actions::not_shown(lang, &e, &path),
             },
             None => {}
         }
@@ -206,7 +210,7 @@ impl App {
     /// is the page's status as it always was.
     fn poll_recording(&mut self, ctx: &egui::Context) {
         match self.pro.take_loaded() {
-            Some(Err(e)) => self.status = e,
+            Some(Err(e)) => self.status = tr!(self.lang(), playback_failed, error = e),
             Some(Ok(())) => {}
             None if self.pro.loading.is_some() => ctx.request_repaint_after(Duration::from_millis(250)),
             None => {}
@@ -255,38 +259,44 @@ impl super::pro_pages::ProState {
 
 impl App {
     /// The "Process events" card: the newest starts and exits, as many as fit.
-    fn events_card(&self, p: &egui::Painter, rect: Rect, pal: &theme::Palette) {
+    fn events_card(&self, p: &egui::Painter, rect: Rect, pal: &theme::Palette, lang: Lang) {
         let st = theme::status(pal);
-        let content = section_card(p, rect, pal, "Process events", &self.recorder.events.len().to_string());
+        let content = section_card(p, rect, pal, tr!(lang, process_events), &self.recorder.events.len().to_string());
         let row_h = 32.0;
         let max_rows = (content.height() / row_h).floor() as usize;
         if self.recorder.events.is_empty() {
-            empty_state(p, content, pal, "Process starts and exits appear here");
+            empty_state(p, content, pal, tr!(lang, process_events_none));
         }
         for (i, e) in self.recorder.events.iter().rev().take(max_rows).enumerate() {
             let top = content.top() + i as f32 * row_h;
             let y = top + row_h / 2.0;
             let (tag, c) = match e.kind {
-                EventKind::Started => ("Start", st.ok),
-                EventKind::Exited => ("Exit", st.danger_text),
-                EventKind::Note => ("Note", st.info),
+                EventKind::Started => (tr!(lang, event_start), st.ok),
+                EventKind::Exited => (tr!(lang, event_exit), st.danger_text),
+                EventKind::Note(_) => (tr!(lang, event_note), st.info),
             };
+            let text = if let EventKind::Note(note) = &e.kind { note_text(lang, note) } else { e.text.clone() };
             p.hline(content.x_range(), top, Stroke::new(1.0_f32, pal.row_rule()));
             p.text(pos2(content.left(), y), Align2::LEFT_CENTER, clock_of(&e.time), theme::mono(12.0), pal.text_faint);
             p.text(pos2(content.left() + 84.0, y), Align2::LEFT_CENTER, tag, theme::ui(13.0), c);
-            widgets::text_fit(p, pos2(content.left() + 140.0, y), Align2::LEFT_CENTER, &e.text, theme::ui(13.0), pal.text_table(), content.width() - 140.0);
+            widgets::text_fit(p, pos2(content.left() + 140.0, y), Align2::LEFT_CENTER, &text, theme::ui(13.0), pal.text_table(), content.width() - 140.0);
         }
     }
 
     /// The "Recordings" card: the files of the recording folder, as many as fit. Returns what a
     /// click on one asks for.
-    fn recordings_card(&self, ui: &mut egui::Ui, rect: Rect, pal: &theme::Palette) -> Option<RecordingClick> {
+    fn recordings_card(&self, ui: &mut egui::Ui, rect: Rect, pal: &theme::Palette, lang: Lang) -> Option<RecordingClick> {
         let st = theme::status(pal);
         let p = ui.painter().clone();
-        let content = section_card(&p, rect, pal, "Recordings", &format!("{} \u{b7} click to play back", self.pro.recordings.len()));
+        // The count, with the hint where the card has room for it beside the heading.
+        let count = self.pro.recordings.len().to_string();
+        let with_hint = tr!(lang, recordings_count, count = &count);
+        let room = rect.width() - 2.0 * 22.0 - 16.0 - kit::section_title_width(&p, tr!(lang, recordings));
+        let right = if widgets::text_width(&p, &with_hint, theme::mono(12.0)) <= room { with_hint } else { count };
+        let content = section_card(&p, rect, pal, tr!(lang, recordings), &right);
         let list = Rect::from_min_max(content.min, pos2(content.right(), content.bottom() - 20.0));
         if self.pro.recordings.is_empty() {
-            empty_state(&p, list, pal, "No recordings in this folder yet");
+            empty_state(&p, list, pal, tr!(lang, recordings_none));
         }
         let writing = self.recorder.recording_path().and_then(|w| w.file_name()).map(|n| n.to_os_string());
         let elapsed = self.recorder.elapsed().map(|d| fmt_span(d.as_secs())).unwrap_or_default();
@@ -305,7 +315,7 @@ impl App {
             } else {
                 list_row(&p, rr, pal, if playing { RowLook::Marked(pal.accent) } else { RowLook::Plain }, resp.hovered());
             }
-            let (right, right_color) = if live { (format!("recording \u{b7} {elapsed}"), st.danger_text) } else if loading { ("loading\u{2026}".to_string(), pal.accent) } else { (format_bytes(r.size as f64), pal.text_faint) };
+            let (right, right_color) = if live { (tr!(lang, recording_now, elapsed = &elapsed), st.danger_text) } else if loading { (tr!(lang, recording_loading).to_string(), pal.accent) } else { (format_bytes(r.size as f64), pal.text_faint) };
             let rt = p.text(pos2(rr.right() - 12.0, rr.center().y), Align2::RIGHT_CENTER, right, theme::ui(12.0), right_color);
             widgets::text_fit(&p, pos2(rr.left() + 12.0, rr.center().y), Align2::LEFT_CENTER, &r.name, theme::mono(12.0), pal.text, rr.width() - 36.0 - rt.width());
             if resp.clicked() {
@@ -313,24 +323,24 @@ impl App {
             } else if resp.secondary_clicked() {
                 click = Some(RecordingClick::Reveal(r.path.clone()));
             }
-            resp.on_hover_text(format!("Click to play back, right-click to show in {}", crate::platform::file_manager()));
+            resp.on_hover_text(tr!(lang, recording_click_hint, manager = file_manager(lang)));
         }
-        widgets::text_fit(&p, pos2(content.left(), content.bottom()), Align2::LEFT_BOTTOM, &format!("Right-click shows the file in {}.", crate::platform::file_manager()), theme::ui(11.0), pal.text_faint, content.width());
+        widgets::text_fit(&p, pos2(content.left(), content.bottom()), Align2::LEFT_BOTTOM, &tr!(lang, recordings_hint, manager = file_manager(lang)), theme::ui(11.0), pal.text_faint, content.width());
         click
     }
 
     /// The graph card while a recording is being read (rule 72): its name in the heading, a
     /// "Loading" in the middle and "Cancel" where "Close playback" is. True when Cancel was clicked.
     fn loading_card(&self, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<'_>, load: &PlaybackLoad) -> bool {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         let p = ui.painter().clone();
         let name = load.path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-        let content = section_card(&p, rect, &pal, &format!("Playback {name}"), "");
+        let content = section_card(&p, rect, &pal, &tr!(lang, playback_of, file = &name), "");
         let graph = Rect::from_min_max(pos2(content.left() + LABEL_W, content.top() + 2.0), pos2(content.right(), (content.bottom() - 52.0).max(content.top() + 60.0)));
         p.rect_stroke(graph, 0.0, Stroke::new(1.0_f32, pal.grid), egui::StrokeKind::Outside);
-        empty_state(&p, graph, &pal, &format!("Loading {name}\u{2026}"));
+        empty_state(&p, graph, &pal, &tr!(lang, playback_loading, file = &name));
         let y = graph.bottom() + 16.0 + 8.0 + 14.0;
-        let r = p.text(pos2(content.right() - 18.0, y), Align2::RIGHT_CENTER, "Cancel", theme::ui(12.0), pal.accent);
+        let r = p.text(pos2(content.right() - 18.0, y), Align2::RIGHT_CENTER, tr!(lang, cancel), theme::ui(12.0), pal.accent);
         widgets::draw_icon(&p, Rect::from_center_size(pos2(content.right() - 7.0, y), vec2(11.0, 11.0)), Icon::Close, pal.accent);
         ui.interact(Rect::from_min_max(r.min, pos2(content.right(), r.max.y)).expand(4.0), ui.scope_id().with("cancel-load"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
     }
@@ -344,7 +354,7 @@ impl App {
     /// the width; where the recording was interrupted (TMOP closed, a sleep, rows skipped) the
     /// lines break. A recording with more rows than pixels is drawn with peaks kept (rule 62).
     fn flight_graph(&self, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<'_>) -> bool {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         let st = theme::status(&pal);
         let p = ui.painter().clone();
         if let Some(load) = &self.pro.loading {
@@ -372,22 +382,22 @@ impl App {
         let interval = if playing { clock.filter(|_| n > 1).map(|c| fmt_interval(Duration::from_secs_f32(c.step()))) } else { self.interval().map(fmt_interval) };
         // The heading, from the fullest wording to the barest.
         let titles: Vec<String> = match (&self.pro.playback, span_secs) {
-            (Some(pb), _) => vec![format!("Playback {}", pb.path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()), "Playback".to_string()],
+            (Some(pb), _) => vec![tr!(lang, playback_of, file = pb.path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()), tr!(lang, playback).to_string()],
             (None, Some(s)) => {
-                let span = format!("Flight recorder \u{b7} last {}", fmt_span(s));
-                let full = interval.map(|i| format!("{span} \u{b7} 1 sample / {i}"));
-                full.into_iter().chain([span, "Flight recorder".to_string()]).collect()
+                let span = tr!(lang, recorder_last, span = fmt_span(s));
+                let full = interval.map(|i| tr!(lang, recorder_last_each, span = fmt_span(s), interval = i));
+                full.into_iter().chain([span, tr!(lang, recorder_heading).to_string()]).collect()
             }
-            (None, None) => vec!["Flight recorder".to_string()],
+            (None, None) => vec![tr!(lang, recorder_heading).to_string()],
         };
-        let mut legend: Vec<(&str, Swatch)> = vec![("CPU", Swatch::Line(fd.metric("cpu"))), ("Memory", Swatch::Line(fd.metric("memory"))), ("Disk", Swatch::Line(fd.metric("disk")))];
+        let mut legend: Vec<(&str, Swatch)> = vec![("CPU", Swatch::Line(fd.metric("cpu"))), (tr!(lang, device_memory), Swatch::Line(fd.metric("memory"))), (tr!(lang, device_disk), Swatch::Line(fd.metric("disk")))];
         // No GPU in the legend of a recording without a single GPU reading (#243, rule 42).
         let any_gpu = line.any_gpu;
         if any_gpu {
             legend.push(("GPU", Swatch::Line(fd.metric("gpu"))));
         }
         if !playing {
-            legend.push(("Process event", Swatch::Tick(st.warn)));
+            legend.push((tr!(lang, process_event), Swatch::Tick(st.warn)));
         }
         let lw = swatch_legend_width(&p, &legend);
         // The legend shares the heading's row: the heading is the fullest wording that leaves it room.
@@ -403,7 +413,7 @@ impl App {
         let readout_y = graph.bottom() + 16.0 + 8.0 + 14.0;
         if n < 2 {
             p.rect_stroke(graph, 0.0, Stroke::new(1.0_f32, pal.grid), egui::StrokeKind::Outside);
-            empty_state(&p, graph, &pal, "Collecting samples\u{2026}");
+            empty_state(&p, graph, &pal, tr!(lang, collecting_samples));
         } else {
             // The whole span across the width, by time.
             let px = graph_map::fit_px(graph.width(), n, clock);
@@ -474,7 +484,7 @@ impl App {
             }
             let r = records[n - 1 - hovered.map_or(0, |h| h.age)];
             let top = r.top.split('|').next().unwrap_or("");
-            let mut text = format!("{} \u{b7} CPU {} \u{b7} RAM {} \u{b7} Disk {}", fmt.row_text(&r.time), r.cpu_reading().text(pct0), r.mem_reading().text(pct0), r.disk_reading().text(pct0));
+            let mut text = tr!(lang, recorder_row, time = fmt.row_text(&r.time), cpu = r.cpu_reading().text(pct0), ram = r.mem_reading().text(pct0), disk = r.disk_reading().text(pct0));
             if any_gpu {
                 text.push_str(&format!(" \u{b7} GPU {}", r.gpu_reading().text(pct0)));
             }
@@ -487,12 +497,14 @@ impl App {
             p.rect_stroke(chip, 4.0, Stroke::new(1.0_f32, pal.raise(0.08)), egui::StrokeKind::Outside);
             widgets::text_fit(&p, chip.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, &text, theme::mono(12.0), pal.text, w);
             let hint_x = chip.right() + 14.0;
-            if content.right() - hint_x > 300.0 {
-                p.text(pos2(hint_x, readout_y), Align2::LEFT_CENTER, "Hover for details \u{b7} click a recording to play it back", theme::ui(12.0), pal.text_faint);
+            let hint = tr!(lang, recorder_hint);
+            let taken = if playing { widgets::text_width(&p, tr!(lang, playback_close), theme::ui(12.0)) + 34.0 } else { 0.0 };
+            if content.right() - taken - hint_x > widgets::text_width(&p, hint, theme::ui(12.0)).max(300.0) {
+                p.text(pos2(hint_x, readout_y), Align2::LEFT_CENTER, hint, theme::ui(12.0), pal.text_faint);
             }
         }
         if playing {
-            let r = p.text(pos2(content.right() - 18.0, readout_y), Align2::RIGHT_CENTER, "Close playback", theme::ui(12.0), pal.accent);
+            let r = p.text(pos2(content.right() - 18.0, readout_y), Align2::RIGHT_CENTER, tr!(lang, playback_close), theme::ui(12.0), pal.accent);
             widgets::draw_icon(&p, Rect::from_center_size(pos2(content.right() - 7.0, readout_y), vec2(11.0, 11.0)), Icon::Close, pal.accent);
             close = ui.interact(Rect::from_min_max(r.min, pos2(content.right(), r.max.y)).expand(4.0), ui.scope_id().with("close-playback"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
         }
@@ -680,9 +692,39 @@ fn fmt_interval(d: Duration) -> String {
     }
 }
 
-/// "1 sample", "N samples" (#322): the recorder's subtitle.
-fn samples_text(n: u64) -> String {
-    widgets::counted(n, "sample", "samples")
+/// The width the toolbar needs in one row, in the language of the page.
+fn toolbar_width(p: &egui::Painter, lang: Lang) -> f32 {
+    let (stop, start) = (tr!(lang, recorder_stop), tr!(lang, recorder_start));
+    let save = tr!(lang, recorder_save, count = "999");
+    let width = |text: &str| widgets::text_width(p, text, theme::ui(13.0));
+    let words = [save.as_str(), tr!(lang, recorder_stop_after), tr!(lang, open_folder), tr!(lang, default_folder), tr!(lang, folder)];
+    words.iter().map(|t| width(t)).sum::<f32>() + width(stop).max(width(start)) + TOOLBAR_FRAME
+}
+
+/// A recording length limit in seconds, "Until stopped" for none.
+fn limit_text(lang: Lang, secs: Option<u64>) -> String {
+    match secs {
+        None => tr!(lang, limit_none).to_string(),
+        Some(s) if s < 3600 => tr!(lang, limit_minutes, n = s / 60),
+        Some(s) => tr!(lang, limit_hours, n = s / 3600),
+    }
+}
+
+/// A note of the recorder in the language of the page.
+pub(super) fn note_text(lang: Lang, note: &Note) -> String {
+    match note {
+        Note::Paused => tr!(lang, note_paused).to_string(),
+        Note::RecordingStarted(path) => tr!(lang, note_recording_started, path = path.display().to_string()),
+        Note::RecordingSaved(path, rows) => tr!(lang, note_recording_saved, path = path.display().to_string(), count = rows.to_string()),
+    }
+}
+
+/// What the system's file manager is called.
+fn file_manager(lang: Lang) -> &'static str {
+    match OS {
+        Os::Windows | Os::MacOs => crate::platform::file_manager(),
+        Os::Linux | Os::Other => tr!(lang, file_manager),
+    }
 }
 
 #[cfg(test)]
@@ -692,7 +734,31 @@ mod tests {
 
     #[test]
     fn subtitle_samples_words() {
-        assert_eq!([0, 1, 2].map(samples_text), ["0 samples", "1 sample", "2 samples"]);
+        assert_eq!([0, 1, 2].map(|n: u64| tr!(Lang::En, recorder_idle, n = n)), ["0 samples", "1 sample", "2 samples"].map(|s| format!("Not recording \u{b7} {s} in the flight ring")));
+        assert_eq!(tr!(Lang::En, recorder_recording, n = 1u64, time = "00:00:01", path = "made-up.csv"), "REC 00:00:01 \u{b7} 1 sample \u{b7} Recording to made-up.csv");
+    }
+
+    /// In English the toolbar goes beside the title from the width it always did; German needs more.
+    #[test]
+    fn toolbar_widths() {
+        let ctx = egui::Context::default();
+        theme::DARK.apply(&ctx);
+        theme::install_fonts(&ctx, None);
+        ctx.run_ui(egui::RawInput::default(), |root| {
+            let [en, de] = [Lang::En, Lang::De].map(|l| toolbar_width(root.painter(), l));
+            assert!((en - 940.0).abs() < 8.0 && de > en, "{en} {de}");
+        }).drop_without_applying_deltas();
+    }
+
+    /// The limits as they were always called, and the notes as the CSV of the events has them.
+    #[test]
+    fn limits_and_notes() {
+        assert_eq!(LIMITS.map(|l| limit_text(Lang::En, l)), ["Until stopped", "1 minute", "5 minutes", "15 minutes", "1 hour", "8 hours"]);
+        assert_eq!(LIMITS.map(|l| limit_text(Lang::De, l)), ["Bis zum Beenden", "1 Minute", "5 Minuten", "15 Minuten", "1 Stunde", "8 Stunden"]);
+        for note in [Note::Paused, Note::RecordingStarted("made-up.csv".into()), Note::RecordingSaved("made-up.csv".into(), 7)] {
+            assert_eq!(note_text(Lang::En, &note), recorder::Event::note(String::new(), note.clone()).text);
+        }
+        assert_eq!(file_manager(Lang::En), crate::platform::file_manager());
     }
 
     /// A recording written by TMOP 0.24.0 (the row format of `git show v0.24.0:src/pro/recorder.rs`:

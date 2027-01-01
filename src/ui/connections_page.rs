@@ -1,14 +1,18 @@
 //! Connections page: TCP and UDP endpoints.
 
 use super::kit::{empty_state, stat_tile};
+use super::processes::{conn_state, scope_name};
 use super::pro_pages::{page_layout, tile_rects, toolbar};
 use super::table::{self, cmp_str, Cell, Col};
 use super::theme::{self, lighten};
 use super::widgets::{self, draw_icon, tinted_card, Icon};
 use super::{App, FrameData};
+use super::age_words::AgeWords as _;
+use crate::i18n::{label, Lang};
 use crate::metrics::Series;
-use crate::pro::connections::{Conn, Proto};
+use crate::pro::connections::{Conn, Proto, Scope};
 use crate::process::format_rate;
+use crate::tr;
 use eframe::egui::{self, pos2, vec2, Align2, Rect, Sense};
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -25,21 +29,22 @@ const UNUSUAL_ENDPOINTS: usize = 8;
 impl App {
     pub fn connections_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
         let pal = fd.pal;
+        let lang = fd.lang;
         let st = theme::status(&pal);
         self.pro.conns.poll();
         let subtitle = match (self.pro.conns.ok(), self.pro.conns.age()) {
-            (Some(c), Some(age)) => format!("TCP + UDP tables \u{b7} {} \u{b7} refreshed {} s ago", endpoints_text(c.len()), age.as_secs()),
-            _ => "TCP + UDP tables".to_string(),
+            (Some(c), Some(age)) => tr!(lang, conns_read, n = c.len() as u64, seconds = age.as_secs().to_string()),
+            _ => tr!(lang, conns_tables).to_string(),
         };
-        let body = self.page_title(ui, &pal, "Connections", &subtitle);
+        let body = self.page_title(ui, &pal, tr!(lang, nav_connections), &subtitle);
         let (tools, area) = page_layout(body, TOOLBAR_W);
         let mut refresh = false;
         toolbar(ui, tools, |ui| {
-            refresh = widgets::button(ui, "Refresh", &pal, Some(Icon::Refresh)).clicked();
-            if let Some(i) = widgets::segmented(ui, &VIEWS, self.pro.conns_view, &pal, false) {
+            refresh = widgets::button(ui, tr!(lang, refresh), &pal, Some(Icon::Refresh)).clicked();
+            if let Some(i) = widgets::segmented(ui, &views(lang), self.pro.conns_view, &pal, false) {
                 self.pro.conns_view = i;
             }
-            widgets::search_box(ui, &mut self.pro.conns_table.filter, "Filter by process, address, port or state", 280.0, &pal);
+            widgets::search_box(ui, &mut self.pro.conns_table.filter, tr!(lang, conns_filter), 280.0, &pal);
         });
         if refresh || self.pro.conns.stale(Duration::from_secs(3)) {
             self.pro.conns.start(crate::pro::connections::read);
@@ -61,16 +66,16 @@ impl App {
         let est = conns.iter().filter(|c| c.is_established()).count();
         let listen = conns.iter().filter(|c| c.is_listen()).count();
         let udp = conns.iter().filter(|c| c.proto == Proto::Udp).count();
-        let internet = conns.iter().filter(|c| c.is_established() && c.scope() == "Internet").count();
+        let internet = conns.iter().filter(|c| c.is_established() && c.scope() == Scope::Internet).count();
         let procs: HashSet<u32> = conns.iter().filter(|c| c.is_established()).map(|c| c.pid).collect();
         let total = conns.len().max(1) as f32;
         let net = &fd.snap.network;
         let tiles = [
-            ("Established", est.to_string(), format!("{internet} to the internet"), Some((est as f32 / total, st.ok))),
-            ("Listening", listen.to_string(), "TCP ports accepting connections".to_string(), Some((listen as f32 / total, theme::darken_for(&pal, theme::INDIGO)))),
-            ("UDP", udp.to_string(), "Open UDP endpoints".to_string(), Some((udp as f32 / total, theme::darken_for(&pal, theme::PURPLE)))),
-            ("Processes", procs.len().to_string(), "With established connections".to_string(), None),
-            ("Throughput", String::new(), String::new(), None),
+            (tr!(lang, conn_established), est.to_string(), tr!(lang, conns_to_internet, count = internet.to_string()), Some((est as f32 / total, st.ok))),
+            (tr!(lang, conn_listening), listen.to_string(), tr!(lang, conns_listening_about).to_string(), Some((listen as f32 / total, theme::darken_for(&pal, theme::INDIGO)))),
+            ("UDP", udp.to_string(), tr!(lang, conns_udp_about).to_string(), Some((udp as f32 / total, theme::darken_for(&pal, theme::PURPLE)))),
+            (tr!(lang, nav_processes), procs.len().to_string(), tr!(lang, conns_processes_about).to_string(), None),
+            (tr!(lang, throughput), String::new(), String::new(), None),
         ];
         let (rects, tiles_h) = tile_rects(area, tiles.len(), 170.0);
         for (r, (label, value, sub, bar)) in rects.iter().zip(&tiles) {
@@ -83,7 +88,7 @@ impl App {
         // The trend takes what the value leaves (none when that is too little to read).
         let spark_w = (r.width() - 40.0 - rate_w).clamp(0.0, 110.0);
         widgets::text_fit(&p, pos2(r.left() + 16.0, r.top() + 31.0), Align2::LEFT_TOP, &rate, theme::light(24.0), fd.value_pal().text, r.width() - 32.0 - if spark_w >= 30.0 { spark_w + 8.0 } else { 0.0 });
-        widgets::text_fit(&p, pos2(r.left() + 16.0, r.top() + 62.0), Align2::LEFT_TOP, &fd.age.before(&format!("\u{2193}{} \u{2191}{}", net.rx().text(format_rate), net.tx().text(format_rate))), theme::mono(11.0), pal.text_faint, r.width() - 32.0);
+        widgets::text_fit(&p, pos2(r.left() + 16.0, r.top() + 62.0), Align2::LEFT_TOP, &fd.age.before(fd.lang, &format!("\u{2193}{} \u{2191}{}", net.rx().text(format_rate), net.tx().text(format_rate))), theme::mono(11.0), pal.text_faint, r.width() - 32.0);
         let mut trend = Series::new(fd.hist.net_rx.capacity.max(2));
         for (rx, tx) in fd.hist.net_rx.values.iter().zip(&fd.hist.net_tx.values) {
             trend.push(rx + tx);
@@ -101,10 +106,10 @@ impl App {
             y = banner.bottom() + 14.0;
             tinted_card(&p, banner, &pal, st.warn);
             draw_icon(&p, Rect::from_center_size(pos2(banner.left() + 26.0, banner.center().y), vec2(18.0, 18.0)), Icon::Alert, st.warn);
-            let link = "Inspect process \u{2192}";
+            let link = tr!(lang, conns_inspect);
             let link_w = widgets::text_width(&p, link, theme::ui(13.0));
-            let head = p.text(pos2(banner.left() + 46.0, banner.center().y), Align2::LEFT_CENTER, "Unusual:", theme::semibold(13.0), st.yellow);
-            let text = format!(" {} holds {n} connections to {m} external endpoints \u{2014} most apps use 1\u{2013}3.", name_of(pid));
+            let head = p.text(pos2(banner.left() + 46.0, banner.center().y), Align2::LEFT_CENTER, tr!(lang, conns_unusual), theme::semibold(13.0), st.yellow);
+            let text = format!(" {}", tr!(lang, conns_unusual_what, name = name_of(pid), connections = n.to_string(), endpoints = m.to_string()));
             widgets::text_fit(&p, pos2(head.right(), banner.center().y), Align2::LEFT_CENTER, &text, theme::ui(13.0), st.yellow, (banner.right() - head.right() - link_w - 48.0).max(60.0));
             let hit = Rect::from_center_size(pos2(banner.right() - 20.0 - link_w / 2.0, banner.center().y), vec2(link_w + 8.0, 28.0));
             let resp = ui.interact(hit, ui.scope_id().with("inspect-unusual"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -126,10 +131,10 @@ impl App {
                     1 => c.is_established(),
                     2 => c.is_listen(),
                     3 => c.proto == Proto::Udp,
-                    4 => c.is_established() && c.scope() == "Internet",
+                    4 => c.is_established() && c.scope() == Scope::Internet,
                     _ => true,
                 };
-                keep && table::matches(&st_table.filter, &[&name_of(c.pid), &c.local_text(), &c.remote_text(), c.state_name(), &c.pid.to_string()])
+                keep && table::matches(&st_table.filter, &[&name_of(c.pid), &c.local_text(), &c.remote_text(), state_text(lang, c), c.state_name(), &c.pid.to_string()])
             })
             .collect();
         st_table.sort(&conns, &mut order, |a, b, col| match col {
@@ -138,21 +143,22 @@ impl App {
             2 => a.proto.cmp(&b.proto),
             3 => a.local.cmp(&b.local).then(a.local_port.cmp(&b.local_port)),
             4 => a.remote.cmp(&b.remote).then(a.remote_port.cmp(&b.remote_port)),
+            // By the English words, so the order is the same in every language.
             5 => a.state_name().cmp(b.state_name()),
-            _ => a.scope().cmp(b.scope()),
+            _ => a.scope().name().cmp(b.scope().name()),
         });
         if conns.is_empty() {
-            empty_state(&p, table_rect, &pal, self.pro.conns.error().unwrap_or("Reading connection tables\u{2026}"));
+            empty_state(&p, table_rect, &pal, &self.pro.conns.error().map_or(tr!(lang, reading_connections).to_string(), |e| tr!(lang, read_failed, error = e)));
             return;
         }
         let cols = [
-            Col::text("Process", 220.0),
+            Col::text("Process", 220.0).titled(label::process_title),
             Col::num("PID", 70.0),
-            Col::text("Protocol", 80.0).rigid(),
-            Col::text("Local address", 230.0),
-            Col::text("Remote address", 250.0),
-            Col::text("State", 120.0).rigid(),
-            Col::text("Scope", 120.0),
+            Col::text("Protocol", 80.0).titled(label::conn_protocol).rigid(),
+            Col::text("Local address", 230.0).titled(label::conn_local_address),
+            Col::text("Remote address", 250.0).titled(label::conn_remote_address),
+            Col::text("State", 120.0).titled(label::conn_state).rigid(),
+            Col::text("Scope", 120.0).titled(label::conn_scope),
         ];
         let key = |i: usize| {
             let c = &conns[i];
@@ -165,7 +171,7 @@ impl App {
                 0 => {
                     let cell = Cell::new(name_of(c.pid)).icon(paths.get(&c.pid).copied());
                     match flagged {
-                        Some((pid, n, _)) if pid == c.pid => cell.badge(conn_badge(n)),
+                        Some((pid, n, _)) if pid == c.pid => cell.badge(conn_badge(lang, n)),
                         _ => cell,
                     }
                 }
@@ -189,22 +195,29 @@ impl App {
                         } else {
                             pal.text_dim
                         };
-                        Cell::new(c.state_name()).color(color)
+                        Cell::new(state_text(lang, c)).csv(c.state_name()).color(color)
                     }
                 }
                 _ => {
                     let s = c.scope();
-                    Cell::new(s).color(if s == "Internet" { info } else { pal.text_dim })
+                    Cell::new(scope_name(lang, s)).csv(s.name()).color(if s == Scope::Internet { info } else { pal.text_dim })
                 }
             }
         };
         let icons = &mut self.icons;
-        table::show(ui, table_rect, "conn-table", &pal, &cols, &order, &mut self.pro.conns_table, &key, &cell, icons);
+        table::show(ui, table_rect, "conn-table", &pal, fd.lang, &cols, &order, &mut self.pro.conns_table, &key, &cell, icons);
     }
 }
 
 /// The view switch above the table.
-const VIEWS: [&str; 5] = ["All", "Established", "Listening", "UDP", "Internet"];
+fn views(lang: Lang) -> [&'static str; 5] {
+    [tr!(lang, conns_all), tr!(lang, conn_established), tr!(lang, conn_listening), "UDP", "Internet"]
+}
+
+/// The state of a TCP connection; a UDP endpoint has none, and the page says so with a dash.
+fn state_text(lang: Lang, c: &Conn) -> &'static str {
+    if c.proto == Proto::Udp { c.state_name() } else { conn_state(lang, c) }
+}
 
 /// The process holding the most established connections when it holds at least [`UNUSUAL_CONNS`] of
 /// them to at least [`UNUSUAL_ENDPOINTS`] different external endpoints: `(pid, connections,
@@ -214,7 +227,7 @@ fn unusual(conns: &[Conn]) -> Option<(u32, usize, usize)> {
     for c in conns.iter().filter(|c| c.is_established()) {
         let e = by_pid.entry(c.pid).or_default();
         e.0 += 1;
-        if let (Some(remote), "Internet") = (c.remote, c.scope()) {
+        if let (Some(remote), Scope::Internet) = (c.remote, c.scope()) {
             e.1.insert((remote, c.remote_port));
         }
     }
@@ -222,20 +235,15 @@ fn unusual(conns: &[Conn]) -> Option<(u32, usize, usize)> {
 }
 
 /// "18 CONN": the table wants a `'static` badge text, so each distinct text is allocated once.
-fn conn_badge(n: usize) -> &'static str {
-    static CACHE: Mutex<Vec<(usize, &'static str)>> = Mutex::new(Vec::new());
+fn conn_badge(lang: Lang, n: usize) -> &'static str {
+    static CACHE: Mutex<Vec<(usize, Lang, &'static str)>> = Mutex::new(Vec::new());
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, s)) = cache.iter().find(|(k, _)| *k == n) {
+    if let Some((.., s)) = cache.iter().find(|(k, l, _)| (*k, *l) == (n, lang)) {
         return s;
     }
-    let s: &'static str = Box::leak(format!("{n} CONN").into_boxed_str());
-    cache.push((n, s));
+    let s: &'static str = Box::leak(tr!(lang, conn_badge, count = n.to_string()).into_boxed_str());
+    cache.push((n, lang, s));
     s
-}
-
-/// "1 endpoint", "N endpoints" (#322): the count in the page subtitle.
-fn endpoints_text(n: usize) -> String {
-    widgets::counted(n as u64, "endpoint", "endpoints")
 }
 
 /// The process column for a PID the process list may know: its name, else "PID N". A listed
@@ -263,7 +271,7 @@ mod tests {
 
     #[test]
     fn subtitle_endpoints_words() {
-        assert_eq!([0, 1, 2].map(endpoints_text), ["0 endpoints", "1 endpoint", "2 endpoints"]);
+        assert_eq!([0, 1, 2].map(|n: u64| tr!(Lang::En, conns_read, n = n, seconds = "3")), ["0 endpoints", "1 endpoint", "2 endpoints"].map(|e| format!("TCP + UDP tables \u{b7} {e} \u{b7} refreshed 3 s ago")));
     }
 
     fn conn(pid: u32, remote: [u8; 4], port: u16, state: u32) -> Conn {
@@ -289,7 +297,7 @@ mod tests {
 
     #[test]
     fn badge_texts_are_shared() {
-        assert_eq!(conn_badge(18), "18 CONN");
-        assert!(std::ptr::eq(conn_badge(18), conn_badge(18)));
+        assert_eq!(conn_badge(Lang::En, 18), "18 CONN");
+        assert!(std::ptr::eq(conn_badge(Lang::En, 18), conn_badge(Lang::En, 18)));
     }
 }

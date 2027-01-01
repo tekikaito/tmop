@@ -6,7 +6,7 @@
 
 use eframe::egui::{self, pos2, Event, Rect, Shape};
 use std::time::Duration;
-use tmop::pro::power::{describe, parse, PolicyRow, PowerInfo};
+use tmop::pro::power::{describe, parse, PolicyRow, PolicyValue, PowerInfo, Setting};
 use tmop::settings::Settings;
 use tmop::testenv::TempDir;
 use tmop::ui::{App, Launch, Page};
@@ -31,15 +31,15 @@ fn private_env() -> TempDir {
 /// Windows: the six rows of its reader, with the value number `v` of each setting as
 /// [`describe`] words it, on both power sources. `v` walks through every value of the boost mode.
 fn windows_rows(v: u32) -> Vec<PolicyRow> {
-    let of = |name, kind, ac, dc| PolicyRow { name, ac: describe(kind, ac), dc: describe(kind, dc) };
+    let of = |setting, ac, dc| PolicyRow { setting, ac: describe(setting, ac), dc: describe(setting, dc) };
     let boost = |v: u32| v % 8; // 0 to 6 have a name, 7 is "Unknown"
     vec![
-        of("Minimum processor state", "pct", 100, 100),
-        of("Maximum processor state", "pct", 100, 100),
-        of("Energy performance preference", "epp", [0, 50, 100][v as usize % 3], [100, 50, 0][v as usize % 3]),
-        of("Performance boost mode", "boost", boost(v), boost(v + 1)),
-        of("System cooling policy", "cooling", v % 2, (v + 1) % 2),
-        of("Sleep after", "sleep", 18_000, 1_740),
+        of(Setting::MinState, 100, 100),
+        of(Setting::MaxState, 100, 100),
+        of(Setting::EnergyPreference, [0, 50, 100][v as usize % 3], [100, 50, 0][v as usize % 3]),
+        of(Setting::BoostMode, boost(v), boost(v + 1)),
+        of(Setting::Cooling, v % 2, (v + 1) % 2),
+        of(Setting::SleepAfter, 18_000, 1_740),
     ]
 }
 
@@ -152,7 +152,7 @@ impl Run {
 /// What is wrong with the table of `rows` in a frame: a name or value that is missing, over
 /// another text or past the edge of the window.
 fn wrong(drawn: &[Drawn], rows: &[PolicyRow], width: f32) -> Vec<String> {
-    let cells: Vec<&str> = rows.iter().flat_map(|r| [r.name, &r.ac, &r.dc]).filter(|c| !c.is_empty()).collect();
+    let cells: Vec<String> = rows.iter().flat_map(|r| [r.setting.name().to_string(), r.ac.text(), r.dc.text()]).filter(|c| !c.is_empty()).collect();
     let mut out = Vec::new();
     for cell in &cells {
         if !drawn.iter().any(|d| d.text == *cell) {
@@ -160,7 +160,7 @@ fn wrong(drawn: &[Drawn], rows: &[PolicyRow], width: f32) -> Vec<String> {
         }
     }
     for (i, a) in drawn.iter().enumerate() {
-        if !cells.contains(&a.text.as_str()) {
+        if !cells.contains(&a.text) {
             continue;
         }
         if a.ink.right() > a.clip.right().min(width) + 0.5 || a.ink.left() < a.clip.left() - 0.5 {
@@ -196,8 +196,8 @@ fn the_policy_table_holds_the_longest_values_at_narrow_widths() {
     // A value that does not fit in two lines either is cut, and pointing at it shows it whole:
     // the longest of Windows with a long one beside it, and a long list of Linux.
     let list = ["a_value_of_many_words"; 12].join(", ");
-    let linux = vec![PolicyRow { name: "Governor", ac: list.clone(), dc: String::new() }];
-    for (rows, long) in [(windows_rows(5), describe("boost", 6)), (linux, list)] {
+    let linux = vec![PolicyRow { setting: Setting::Governor, ac: PolicyValue::Figure(list.clone()), dc: PolicyValue::Empty }];
+    for (rows, long) in [(windows_rows(5), describe(Setting::BoostMode, 6).text()), (linux, list)] {
         run.info = PowerInfo { policy: rows.clone(), ..Default::default() };
         run.frame(SIZES[0], vec![Event::PointerGone]);
         let drawn = run.settled(SIZES[0]);

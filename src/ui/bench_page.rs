@@ -1,6 +1,8 @@
 //! Benchmarks page: a run card with the live progress, one card per test with its latest
 //! result and trend, and the result history.
 
+use super::age_words::AgeWords as _;
+use crate::i18n::{label, Lang};
 use super::kit::{self, empty_state, hsplit};
 use super::pro_pages::{mono_input, page_layout, toolbar};
 use super::table::{self, cmp_f, Cell, Col, TableState};
@@ -8,7 +10,8 @@ use super::theme;
 use super::widgets::{self, card, tracked_text, Button, Icon};
 use super::{App, FrameData};
 use crate::metrics::Series;
-use crate::pro::bench::{BenchResult, Progress, Test};
+use crate::pro::bench::{BenchResult, Message, Progress, Test};
+use crate::tr;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, RichText, Sense};
 use super::widgets::ScrollArea029 as _;
 use std::path::PathBuf;
@@ -54,8 +57,8 @@ fn clock(d: Duration) -> String {
     format!("{:02}:{:02}", s / 60, s % 60)
 }
 
-/// Room the header toolbar needs: the folder field with its label, "Clear history" and "Run all".
-const TOOLBAR_W: f32 = 600.0;
+/// What the header toolbar needs beside its words: the frames of the buttons, the gaps and the folder field.
+const TOOLBAR_FRAME: f32 = 383.0;
 /// Gaps below the run card and above the history table.
 const RUN_GAP: f32 = 16.0;
 const TABLE_GAP: f32 = 4.0;
@@ -79,7 +82,7 @@ impl App {
     }
 
     pub fn benchmarks_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         self.bench.ensure_loaded();
         if self.bench.poll() {
             ui.ctx().request_repaint();
@@ -99,8 +102,8 @@ impl App {
         }
         let total = self.bench_ui.run_total.max(1);
         let index = total.saturating_sub(prog.queue.len()).max(1);
-        let subtitle = subtitle_text(running, index, total, self.bench.history.len());
-        let body = self.page_title(ui, &pal, "Benchmarks", &subtitle);
+        let subtitle = subtitle_text(lang, running, index, total, self.bench.history.len());
+        let body = self.page_title(ui, &pal, tr!(lang, nav_benchmarks), &subtitle);
         if self.bench_ui.folder.is_empty() {
             self.bench_ui.folder = match self.settings.general.benchmark_folder.as_str() {
                 "" => std::env::temp_dir().display().to_string(),
@@ -110,19 +113,19 @@ impl App {
         let mut run: Option<Vec<Test>> = None;
         let mut cancel = false;
         let mut clear = false;
-        let (tools, area) = page_layout(body, TOOLBAR_W);
+        let (tools, area) = page_layout(body, toolbar_width(ui.painter(), lang));
         toolbar(ui, tools, |ui| {
             if running {
-                cancel = Button::danger("Cancel").show(ui, &pal).clicked();
-            } else if Button::primary("Run all").show(ui, &pal).clicked() {
+                cancel = Button::danger(tr!(lang, cancel)).show(ui, &pal).clicked();
+            } else if Button::primary(tr!(lang, bench_run_all)).show(ui, &pal).clicked() {
                 run = Some(Test::ALL.to_vec());
             }
-            ui.add_enabled_ui(!running, |ui| clear = Button::ghost("Clear history").show(ui, &pal).clicked());
-            if mono_input(ui, &mut self.bench_ui.folder, "Folder for the disk test file", 260.0, &pal).changed() {
+            ui.add_enabled_ui(!running, |ui| clear = Button::ghost(tr!(lang, bench_clear)).show(ui, &pal).clicked());
+            if mono_input(ui, &mut self.bench_ui.folder, tr!(lang, bench_folder_hint), 260.0, &pal).changed() {
                 self.settings.general.benchmark_folder = self.bench_ui.folder.clone();
                 self.settings_dirty = true;
             }
-            ui.label(RichText::new("Disk test folder").font(theme::ui(12.0)).color(pal.text_faint));
+            ui.label(RichText::new(tr!(lang, bench_folder)).font(theme::ui(12.0)).color(pal.text_faint));
         });
         // Test cards: as many columns as fit. In a window too low for the run card, the test cards
         // and a few table rows, the page scrolls instead of pushing the table out of the window.
@@ -155,7 +158,7 @@ impl App {
                 let hist = &self.bench.history;
                 if hist.is_empty() {
                     card(&p, table_rect, &pal);
-                    empty_state(&p, table_rect, &pal, "No results yet");
+                    empty_state(&p, table_rect, &pal, tr!(lang, bench_no_results));
                 } else {
                     let st = &self.bench_ui.table;
                     let mut order: Vec<usize> = (0..hist.len()).collect();
@@ -165,18 +168,23 @@ impl App {
                         2 => cmp_f(a.value, b.value),
                         _ => a.detail.cmp(&b.detail),
                     });
-                    let cols = [Col::text("Finished", 170.0), Col::text("Test", 220.0), Col::num("Result", 140.0), Col::text("Details", 400.0)];
+                    let cols = [
+                        Col::text("Finished", 170.0).titled(label::bench_finished),
+                        Col::text("Test", 220.0).titled(label::bench_test),
+                        Col::num("Result", 140.0).titled(label::bench_result),
+                        Col::text("Details", 400.0).titled(label::bench_details),
+                    ];
                     let key = |i: usize| format!("{}{}", hist[i].when, hist[i].test.id());
                     let cell = |i: usize, col: usize| -> Cell {
                         let r = &hist[i];
                         match col {
                             0 => Cell::new(&r.when).mono().color(pal.text_faint),
-                            1 => Cell::new(r.test.title()).dot(test_color(fd, r.test)),
+                            1 => Cell::new(title(lang, r.test)).csv(r.test.title()).dot(test_color(fd, r.test)),
                             2 => Cell::new(format!("{} {}", format_value(r.test, r.value), r.test.unit())),
                             _ => Cell::new(&r.detail).dim(&pal),
                         }
                     };
-                    table::show(ui, table_rect, "bench-table", &pal, &cols, &order, &mut self.bench_ui.table, &key, &cell, &mut self.icons);
+                    table::show(ui, table_rect, "bench-table", &pal, lang, &cols, &order, &mut self.bench_ui.table, &key, &cell, &mut self.icons);
                 }
             });
         });
@@ -193,7 +201,7 @@ impl App {
                 self.bench_ui.run_start = Some(Instant::now());
                 self.bench.start(tests, dir);
             } else {
-                self.status = format!("{} is not a folder", dir.display());
+                self.status = tr!(lang, bench_not_a_folder, path = dir.display().to_string());
             }
         }
         if running {
@@ -204,13 +212,14 @@ impl App {
     /// The run card: overall progress ring, the test in progress with its progress and queue, and
     /// the timings. Idle, it holds the hint (and the outcome of the last run).
     fn run_card(&self, p: &egui::Painter, rect: Rect, fd: &FrameData<'_>, prog: &Progress, (index, total): (usize, usize)) {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         card(p, rect, &pal);
         let Some(t) = prog.running else {
-            empty_state(p, rect, &pal, "Run all tests, or a single test from its card. Each test is time-bounded and can be cancelled.");
-            if !prog.message.is_empty() {
+            empty_state(p, rect, &pal, tr!(lang, bench_idle));
+            let message = message_text(lang, &prog.message);
+            if !message.is_empty() {
                 // A failure with the path of the folder is long: it wraps inside the card.
-                let mut job = egui::text::LayoutJob::simple(prog.message.clone(), theme::mono(12.0), pal.text_faint, (rect.width() - 44.0).max(120.0));
+                let mut job = egui::text::LayoutJob::simple(message, theme::mono(12.0), pal.text_faint, (rect.width() - 44.0).max(120.0));
                 job.halign = egui::Align::Center;
                 job.wrap.max_rows = 3;
                 let galley = p.layout_job(job);
@@ -227,7 +236,7 @@ impl App {
         let pct = format!("{:.0}", overall.clamp(0.0, 1.0) * 100.0);
         let r = p.text(center + vec2(-6.0, -6.0), Align2::CENTER_CENTER, &pct, theme::light(28.0), pal.text);
         p.text(pos2(r.right() + 1.0, r.bottom() - 6.0), Align2::LEFT_BOTTOM, "%", theme::ui(14.0), pal.text_faint);
-        tracked_text(p, center + vec2(0.0, 18.0), Align2::CENTER_CENTER, &t.group().to_uppercase(), theme::ui(10.0), pal.text_faint, 0.1);
+        tracked_text(p, center + vec2(0.0, 18.0), Align2::CENTER_CENTER, &group(lang, t).to_uppercase(), theme::ui(10.0), pal.text_faint, 0.1);
 
         // Timings at the right when there is room.
         let wide = inner.width() > 640.0;
@@ -236,11 +245,11 @@ impl App {
             let elapsed = self.bench_ui.run_start.map(|s| s.elapsed()).unwrap_or_default();
             let current_left = t.budget().mul_f32((1.0 - prog.fraction).clamp(0.0, 1.0));
             let remaining = prog.queue.iter().fold(current_left, |acc, q| acc + q.budget());
-            let label = fd.age.mark().map_or_else(|| "CPU temp".to_string(), |m| format!("CPU temp \u{b7} {m}"));
-            let mut items = vec![("Elapsed", clock(elapsed)), ("Remaining", format!("~{}", clock(remaining)))];
+            let cpu_temp = fd.age.after(lang, tr!(lang, bench_cpu_temp));
+            let mut items = vec![(tr!(lang, bench_elapsed), clock(elapsed)), (tr!(lang, bench_remaining), format!("~{}", clock(remaining)))];
             // The board's readings only: a GPU's would not be the CPU's.
             if fd.taken.thermal.board_max_c().is_some() {
-                items.push((&label, fd.snap.thermal.board_max_c().map_or_else(|| crate::metrics::reading::NONE_TEXT.to_string(), |c| self.temp(c))));
+                items.push((cpu_temp.as_str(), fd.snap.thermal.board_max_c().map_or_else(|| crate::metrics::reading::NONE_TEXT.to_string(), |c| self.temp(c))));
             }
             let mut y = inner.top() + 6.0;
             for (k, v) in items {
@@ -253,21 +262,24 @@ impl App {
         let col = Rect::from_min_max(pos2(left, inner.top()), pos2((text_right - 8.0).max(left + 120.0), inner.bottom()));
         let clip = p.with_clip_rect(col.expand2(vec2(0.0, 4.0)));
         let y0 = rect.center().y - 54.0;
-        let title = clip.text(pos2(col.left(), y0), Align2::LEFT_TOP, t.title(), theme::light(22.0), pal.text);
-        clip.text(pos2(title.right() + 10.0, y0 + 8.0), Align2::LEFT_TOP, format!("test {index} of {total}"), theme::mono(14.0), pal.text_faint);
-        let live = prog.live.last().map(|v| format!(" \u{b7} {} {} so far", format_value(t, *v as f64), t.unit())).unwrap_or_default();
-        let what = if prog.message.is_empty() { t.description() } else { prog.message.as_str() };
+        let heading = clip.text(pos2(col.left(), y0), Align2::LEFT_TOP, title(lang, t), theme::light(22.0), pal.text);
+        clip.text(pos2(heading.right() + 10.0, y0 + 8.0), Align2::LEFT_TOP, tr!(lang, bench_test_of, index = index.to_string(), total = total.to_string()), theme::mono(14.0), pal.text_faint);
+        let live = prog.live.last().map(|v| format!(" \u{b7} {}", tr!(lang, bench_so_far, value = format!("{} {}", format_value(t, *v as f64), t.unit())))).unwrap_or_default();
+        let what = match &prog.message {
+            Message::None | Message::Test => description(lang, t).to_string(),
+            message => message_text(lang, message),
+        };
         widgets::text_fit(&clip, pos2(col.left(), y0 + 34.0), Align2::LEFT_TOP, &format!("{what}{live}"), theme::ui(13.0), pal.text_dim, col.width());
-        tracked_text(&clip, pos2(col.left(), y0 + 58.0), Align2::LEFT_TOP, "TEST PROGRESS", theme::semibold(11.0), pal.text_faint, 0.12);
+        tracked_text(&clip, pos2(col.left(), y0 + 58.0), Align2::LEFT_TOP, tr!(lang, bench_progress), theme::semibold(11.0), pal.text_faint, 0.12);
         widgets::bar(&clip, Rect::from_min_size(pos2(col.left(), y0 + 76.0), vec2(col.width(), 4.0)), prog.fraction, pal.accent);
-        tracked_text(&clip, pos2(col.left(), y0 + 88.0), Align2::LEFT_TOP, "QUEUE", theme::semibold(11.0), pal.text_faint, 0.12);
-        let next = if prog.queue.is_empty() { "Last test".to_string() } else { format!("Next: {}", prog.queue.iter().map(|q| q.title()).collect::<Vec<_>>().join(", ")) };
+        tracked_text(&clip, pos2(col.left(), y0 + 88.0), Align2::LEFT_TOP, tr!(lang, bench_queue), theme::semibold(11.0), pal.text_faint, 0.12);
+        let next = if prog.queue.is_empty() { tr!(lang, bench_last_test).to_string() } else { tr!(lang, bench_next, tests = prog.queue.iter().map(|q| title(lang, *q)).collect::<Vec<_>>().join(", ")) };
         widgets::text_fit(&clip, pos2(col.left(), y0 + 104.0), Align2::LEFT_TOP, &next, theme::ui(13.0), pal.text_table(), col.width());
     }
 
     /// One test's card. Returns the tests to start when its "Run" link was clicked.
     fn test_card(&self, ui: &mut egui::Ui, r: Rect, fd: &FrameData<'_>, prog: &Progress, t: Test, running: bool) -> Option<Vec<Test>> {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         let st = theme::status(&pal);
         let c = test_color(fd, t);
         let p = ui.painter().clone();
@@ -285,16 +297,16 @@ impl App {
         let (x, w) = (r.left() + 16.0, r.width() - 32.0);
 
         // Label and state.
-        tracked_text(&clip, pos2(x, r.top() + 14.0), Align2::LEFT_TOP, &t.short().to_uppercase(), theme::semibold(11.0), pal.text_faint, 0.14);
+        tracked_text(&clip, pos2(x, r.top() + 14.0), Align2::LEFT_TOP, &short(lang, t).to_uppercase(), theme::semibold(11.0), pal.text_faint, 0.14);
         let (state, state_color) = if is_running {
-            ("running", pal.accent)
+            (tr!(lang, bench_running), pal.accent)
         } else if queued {
-            ("queued", pal.text_faint)
+            (tr!(lang, bench_queued), pal.text_faint)
         } else if latest.is_some_and(|l| l.buffered) {
             // Direct I/O was refused: the value may include the OS cache (the details say so).
-            ("buffered", st.warn)
+            (tr!(lang, bench_buffered), st.warn)
         } else if latest.is_some() {
-            ("done", st.ok)
+            (tr!(lang, bench_done), st.ok)
         } else {
             ("", pal.text_faint)
         };
@@ -319,9 +331,9 @@ impl App {
             [.., prev, last] if prev.value.abs() > f64::EPSILON => {
                 let pct = (last.value - prev.value) / prev.value * 100.0;
                 let sign = if pct < 0.0 { "\u{2212}" } else { "+" };
-                format!("last run {} \u{b7} {sign}{:.1}%", format_value(t, prev.value), pct.abs())
+                tr!(lang, bench_last_run, value = format_value(t, prev.value), change = format!("{sign}{:.1}%", pct.abs()))
             }
-            _ => t.description().to_string(),
+            _ => description(lang, t).to_string(),
         };
         // Trend: the live samples while running, else the history, oldest to newest.
         let values: Vec<f32> = if is_running { prog.live.clone() } else { hist.iter().map(|h| h.value as f32).collect() };
@@ -343,15 +355,18 @@ impl App {
         let resp = ui.interact(btn, ui.scope_id().with(("bench-run", t.id())), Sense::click());
         let label_c = if running { pal.text_faint } else if resp.hovered() { pal.text } else { pal.accent };
         if is_running {
-            clip.text(btn.right_center(), Align2::RIGHT_CENTER, "Running\u{2026}", theme::semibold(12.5), label_c);
+            clip.text(btn.right_center(), Align2::RIGHT_CENTER, tr!(lang, bench_running_now), theme::semibold(12.5), label_c);
         } else {
-            let tr = clip.text(btn.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, "Run", theme::semibold(12.5), label_c);
-            widgets::draw_icon(&clip, Rect::from_center_size(pos2(tr.right() + 8.0, tr.center().y), vec2(9.0, 9.0)), Icon::Play, label_c);
+            let run = clip.text(btn.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, tr!(lang, bench_run), theme::semibold(12.5), label_c);
+            widgets::draw_icon(&clip, Rect::from_center_size(pos2(run.right() + 8.0, run.center().y), vec2(9.0, 9.0)), Icon::Play, label_c);
         }
         let resp = match self.bench.best(t) {
             Some(b) if !running => {
-                let note = if latest.is_some_and(|l| l.buffered) { format!("\nLatest: {}", crate::pro::bench::BUFFERED_NOTE) } else { String::new() };
-                resp.on_hover_text(format!("Best {} {}{note}", format_value(t, b), t.unit()))
+                let mut about = tr!(lang, bench_best, value = format!("{} {}", format_value(t, b), t.unit()));
+                if latest.is_some_and(|l| l.buffered) {
+                    about = format!("{about}\n{}", tr!(lang, bench_latest_buffered));
+                }
+                resp.on_hover_text(about)
             }
             _ => resp,
         };
@@ -366,12 +381,77 @@ impl App {
     }
 }
 
+/// The width the toolbar needs, in the language of the page.
+fn toolbar_width(p: &egui::Painter, lang: Lang) -> f32 {
+    let width = |text: &str| widgets::text_width(p, text, theme::ui(13.0));
+    width(tr!(lang, cancel)).max(width(tr!(lang, bench_run_all))) + width(tr!(lang, bench_clear)) + width(tr!(lang, bench_folder)) + TOOLBAR_FRAME
+}
+
+/// What [`Test::title`] is on the page.
+fn title(lang: Lang, t: Test) -> &'static str {
+    match t {
+        Test::CpuSingle => tr!(lang, bench_cpu_single),
+        Test::CpuMulti => tr!(lang, bench_cpu_multi),
+        Test::MemBandwidth => tr!(lang, bench_mem_bandwidth),
+        Test::MemLatency => tr!(lang, bench_mem_latency),
+        Test::DiskWrite => tr!(lang, bench_disk_write),
+        Test::DiskRead => tr!(lang, bench_disk_read),
+        Test::DiskRandom => tr!(lang, bench_disk_random),
+    }
+}
+
+/// What [`Test::short`] is on the page.
+fn short(lang: Lang, t: Test) -> &'static str {
+    match t {
+        Test::CpuSingle => tr!(lang, bench_short_cpu_single),
+        Test::CpuMulti => tr!(lang, bench_short_cpu_multi),
+        Test::MemBandwidth => tr!(lang, bench_short_mem_bandwidth),
+        Test::MemLatency => tr!(lang, bench_short_mem_latency),
+        Test::DiskWrite => tr!(lang, bench_short_disk_write),
+        Test::DiskRead => tr!(lang, bench_short_disk_read),
+        Test::DiskRandom => tr!(lang, bench_short_disk_random),
+    }
+}
+
+/// What [`Test::description`] is on the page.
+fn description(lang: Lang, t: Test) -> &'static str {
+    match t {
+        Test::CpuSingle => tr!(lang, bench_about_cpu_single),
+        Test::CpuMulti => tr!(lang, bench_about_cpu_multi),
+        Test::MemBandwidth => tr!(lang, bench_about_mem_bandwidth),
+        Test::MemLatency => tr!(lang, bench_about_mem_latency),
+        Test::DiskWrite => tr!(lang, bench_about_disk_write),
+        Test::DiskRead => tr!(lang, bench_about_disk_read),
+        Test::DiskRandom => tr!(lang, bench_about_disk_random),
+    }
+}
+
+/// The part of the computer a test is about, in the ring of the run card.
+fn group(lang: Lang, t: Test) -> &'static str {
+    match t.group() {
+        "cpu" => "cpu",
+        "memory" => tr!(lang, bench_group_memory),
+        _ => tr!(lang, bench_group_disk),
+    }
+}
+
+fn message_text(lang: Lang, message: &Message) -> String {
+    match message {
+        Message::None | Message::Test => String::new(),
+        Message::Starting => tr!(lang, bench_starting).into(),
+        Message::Failed(Some(t), error) => tr!(lang, bench_test_failed, test = title(lang, *t), error = error),
+        Message::Failed(None, error) => tr!(lang, bench_failed, error = error),
+        Message::Cancelled => tr!(lang, bench_cancelled).into(),
+        Message::Finished => tr!(lang, bench_run_finished).into(),
+    }
+}
+
 /// The page subtitle: the progress of a run, else the number of results ("1 result", #322).
-fn subtitle_text(running: bool, index: usize, total: usize, results: usize) -> String {
+fn subtitle_text(lang: Lang, running: bool, index: usize, total: usize, results: usize) -> String {
     if running {
-        format!("running {index} of {total} \u{b7} Ctrl+9")
+        tr!(lang, bench_running_of, index = index.to_string(), total = total.to_string())
     } else {
-        format!("{} \u{b7} Ctrl+9", widgets::counted(results as u64, "result", "results"))
+        tr!(lang, bench_results, n = results as u64)
     }
 }
 
@@ -379,9 +459,32 @@ fn subtitle_text(running: bool, index: usize, total: usize, results: usize) -> S
 mod tests {
     use super::*;
 
+    /// In English the toolbar goes beside the title from the width it always did.
+    #[test]
+    fn toolbar_widths() {
+        let ctx = egui::Context::default();
+        theme::DARK.apply(&ctx);
+        theme::install_fonts(&ctx, None);
+        ctx.run_ui(egui::RawInput::default(), |root| {
+            let en = toolbar_width(root.painter(), Lang::En);
+            assert!((en - 600.0).abs() < 8.0, "{en}");
+        }).drop_without_applying_deltas();
+    }
+
+    /// The page's English is what the command line calls the tests.
+    #[test]
+    fn the_english_of_the_tests() {
+        for t in Test::ALL {
+            assert_eq!((title(Lang::En, t), short(Lang::En, t), description(Lang::En, t), group(Lang::En, t)), (t.title(), t.short(), t.description(), t.group()));
+        }
+        assert_eq!(tr!(Lang::En, bench_latest_buffered), format!("Latest: {}", crate::pro::bench::BUFFERED_NOTE));
+        let failed = |t| message_text(Lang::En, &Message::Failed(t, "made up".into()));
+        assert_eq!([failed(None), failed(Some(Test::DiskRead))], ["made up", "Disk sequential read: made up"]);
+    }
+
     #[test]
     fn subtitle_words() {
-        assert_eq!([0, 1, 2].map(|n| subtitle_text(false, 1, 1, n)), ["0 results \u{b7} Ctrl+9", "1 result \u{b7} Ctrl+9", "2 results \u{b7} Ctrl+9"]);
-        assert_eq!(subtitle_text(true, 1, 3, 1), "running 1 of 3 \u{b7} Ctrl+9", "a run in progress shows no count");
+        assert_eq!([0, 1, 2].map(|n| subtitle_text(Lang::En, false, 1, 1, n)), ["0 results \u{b7} Ctrl+9", "1 result \u{b7} Ctrl+9", "2 results \u{b7} Ctrl+9"]);
+        assert_eq!(subtitle_text(Lang::En, true, 1, 3, 1), "running 1 of 3 \u{b7} Ctrl+9", "a run in progress shows no count");
     }
 }

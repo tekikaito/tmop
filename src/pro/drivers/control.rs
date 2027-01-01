@@ -7,15 +7,14 @@
 //! | Restart | Stop, then Start (and the dependents it stopped) | `systemctl restart` | `launchctl kickstart -k` |
 //! | needs | administrator | root for system units (user units: nothing) | root for daemons |
 //!
-//! Everything that decides what is offered, what the confirmation says, which command line runs
-//! and how long to wait is a pure function here ([`offer`], [`confirm_text`],
-//! [`systemctl_args`], [`launchctl_args`], [`wait_for`], [`after_note`]); [`run`] is the thin
+//! Everything that decides what is offered, which command line runs
+//! and how long to wait is a pure function here ([`offer`],
+//! [`systemctl_args`], [`launchctl_args`], [`wait_for`]); [`run`] is the thin
 //! shell that acts on the real system. TMOP never asks for more rights: an action that needs them
 //! is greyed out with the reason.
 #![cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
 
 use super::Service;
-use crate::platform::Os;
 use std::time::Duration;
 
 /// What can be done to a service.
@@ -29,29 +28,12 @@ pub enum Action {
 impl Action {
     pub const ALL: [Action; 3] = [Action::Start, Action::Stop, Action::Restart];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Action::Start => "Start",
-            Action::Stop => "Stop",
-            Action::Restart => "Restart",
-        }
-    }
-
     /// The lower-case verb: "start", "stop", "restart".
     pub fn verb(self) -> &'static str {
         match self {
             Action::Start => "start",
             Action::Stop => "stop",
             Action::Restart => "restart",
-        }
-    }
-
-    /// What the page says while it runs: "Starting" ...
-    pub fn progress(self) -> &'static str {
-        match self {
-            Action::Start => "Starting",
-            Action::Stop => "Stopping",
-            Action::Restart => "Restarting",
         }
     }
 
@@ -172,32 +154,6 @@ pub fn toolbar_offer(svc: Option<&Service>, action: Action, privileged: bool, bu
         Offer::Offered if busy => Offer::Greyed("Another service action is running"),
         o => o,
     }
-}
-
-/// Title, paragraph and button label of the Stop / Restart confirmation. `dependents` are the
-/// running services the system says stop with it (display names; Windows only).
-pub fn confirm_text(action: Action, svc: &Service, dependents: &[String], os: Os) -> (String, String, String) {
-    let title_name = if svc.display.is_empty() || os != Os::Windows { svc.label() } else { svc.display.clone() };
-    let title = format!("{} **{}**?", action.label(), title_name);
-    let mut body = match action {
-        Action::Restart => format!("{} is stopped and started again.", svc.name),
-        _ => format!("{} is stopped. Programs that use it lose it until it is started again.", svc.name),
-    };
-    match os {
-        Os::Windows if !dependents.is_empty() => {
-            let n = dependents.len();
-            let them = if n == 1 { "This running service depends on it and stops" } else { "These running services depend on it and stop" };
-            body.push_str(&format!(" {them} first: {}.", dependents.join(", ")));
-            if action == Action::Restart {
-                body.push_str(if n == 1 { " It is started again afterwards." } else { " They are started again afterwards." });
-            }
-        }
-        Os::Linux => body.push_str(" systemd also stops the units that require this one."),
-        Os::MacOs if action == Action::Stop => body.push_str(" launchd sends it SIGTERM. launchd may start it again when something asks for it."),
-        Os::MacOs => body.push_str(" launchd kills the running process and starts it again."),
-        _ => {}
-    }
-    (title, body, format!("{} service", action.label()))
 }
 
 // ---- Linux and macOS: command lines ----
@@ -356,22 +312,6 @@ pub fn settled_text(name: &str, settled: Settled, exit_message: &dyn Fn(u32) -> 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Done {
     pub note: Option<String>,
-}
-
-/// The page subtitle after an action on `before`, from the list read after it (the same row:
-/// the same name and, on Linux, the same system or user manager).
-pub fn after_note(before: &Service, action: Action, done: &Done, list: &[Service]) -> String {
-    let name = before.label();
-    let key = before.key();
-    let now = list.iter().find(|s| s.key() == key);
-    let state = match now {
-        Some(s) => format!("{name} now reads as {}", s.state.to_lowercase()),
-        None => format!("{name} is no longer listed"),
-    };
-    match &done.note {
-        Some(note) => format!("{}: {note}; {state}", action.label()),
-        None => state,
-    }
 }
 
 // ---- The shell around the system ----
@@ -688,26 +628,6 @@ mod tests {
     }
 
     #[test]
-    fn confirmations_name_the_service_and_its_dependents() {
-        let s = Service { name: "Spooler".into(), display: "Print Spooler".into(), ..Default::default() };
-        let (title, body, button) = confirm_text(Action::Stop, &s, &[], Os::Windows);
-        assert_eq!((title.as_str(), button.as_str()), ("Stop **Print Spooler**?", "Stop service"));
-        assert_eq!(body, "Spooler is stopped. Programs that use it lose it until it is started again.");
-        let (_, body, _) = confirm_text(Action::Stop, &s, &["Fax".into()], Os::Windows);
-        assert!(body.ends_with("This running service depends on it and stops first: Fax."), "{body}");
-        let (title, body, button) = confirm_text(Action::Restart, &s, &["Fax".into(), "Other".into()], Os::Windows);
-        assert_eq!((title.as_str(), button.as_str()), ("Restart **Print Spooler**?", "Restart service"));
-        assert_eq!(body, "Spooler is stopped and started again. These running services depend on it and stop first: Fax, Other. They are started again afterwards.");
-        let cron = Service { name: "cron".into(), display: "Regular background program processing daemon".into(), ..Default::default() };
-        let (title, body, _) = confirm_text(Action::Stop, &cron, &[], Os::Linux);
-        assert_eq!(title, "Stop **cron**?");
-        assert!(body.ends_with("systemd also stops the units that require this one."));
-        let (_, body, _) = confirm_text(Action::Stop, &cron, &[], Os::MacOs);
-        assert!(body.contains("SIGTERM"));
-        assert!(confirm_text(Action::Restart, &cron, &[], Os::MacOs).1.ends_with("kills the running process and starts it again."));
-    }
-
-    #[test]
     fn command_lines() {
         assert_eq!(systemctl_args(Action::Start, "cron.service", false), ["start", "--no-ask-password", "--", "cron.service"]);
         assert_eq!(systemctl_args(Action::Stop, "-odd.service", false), ["stop", "--no-ask-password", "--", "-odd.service"]);
@@ -822,30 +742,6 @@ mod tests {
         assert_eq!(settled_text("A", ended(1067, 0), &msg), Err("A is stopped instead: message 1067 (error 1067)".into()));
         assert_eq!(settled_text("A", ended(1066, 42), &msg), Err("A is stopped instead (service-specific error 42)".into()));
         assert_eq!(settled_text("A", ended(0, 0), &msg), Err("A is stopped instead".into()));
-    }
-
-    #[test]
-    fn notes_say_what_the_list_read_after_shows() {
-        let a = Service { name: "A".into(), state: "Running", ..Default::default() };
-        let list = [a.clone()];
-        assert_eq!(after_note(&a, Action::Start, &Done::default(), &list), "A now reads as running");
-        let b = Service { name: "B".into(), ..Default::default() };
-        assert_eq!(after_note(&b, Action::Stop, &Done::default(), &list), "B is no longer listed");
-        let late = Done { note: Some("A is still stopping after 31 s".into()) };
-        assert_eq!(after_note(&a, Action::Stop, &late, &list), "Stop: A is still stopping after 31 s; A now reads as running");
-    }
-
-    /// A system and a user unit of the same name are two rows: the note after an action on one
-    /// reads that one, and the confirmation says which.
-    #[test]
-    fn notes_follow_the_scope_of_the_unit() {
-        let unit = |user: bool, state: &'static str| Service { name: "dbus".into(), state, control: Control::Systemd { unit: "dbus.service".into(), user, can_start: true, can_stop: true }, ..Default::default() };
-        let list = [unit(false, "Running"), unit(true, "Stopped")];
-        assert_eq!(after_note(&unit(true, "Running"), Action::Stop, &Done::default(), &list), "dbus (user) now reads as stopped");
-        assert_eq!(after_note(&unit(false, "Stopped"), Action::Start, &Done::default(), &list), "dbus now reads as running");
-        assert_eq!(after_note(&unit(true, "Running"), Action::Stop, &Done::default(), &list[..1]), "dbus (user) is no longer listed");
-        assert_eq!(confirm_text(Action::Stop, &unit(true, "Running"), &[], Os::Linux).0, "Stop **dbus (user)**?");
-        assert_eq!(confirm_text(Action::Stop, &unit(false, "Running"), &[], Os::Linux).0, "Stop **dbus**?");
     }
 
     // ---- Real-system tests: GitHub Actions runners only ----

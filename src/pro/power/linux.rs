@@ -2,7 +2,7 @@
 //! profile) and the cpufreq policies.
 
 use super::parse;
-use super::PowerInfo;
+use super::{Note, PowerInfo};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -28,10 +28,10 @@ pub fn read() -> Result<PowerInfo, String> {
     let supplies: Vec<parse::Supply> = subdirs("/sys/class/power_supply", "").iter().map(|d| parse::supply(&|k| attr(d, k))).collect();
     (info.ac_online, info.battery) = parse::combine(&supplies);
 
-    let profile_src = match crate::platform::run_capture("powerprofilesctl", &["list"], Duration::from_secs(5)).map(|t| parse::parse_profiles(&t)) {
+    info.note = match crate::platform::run_capture("powerprofilesctl", &["list"], Duration::from_secs(5)).map(|t| parse::parse_profiles(&t)) {
         Ok(list) if !list.is_empty() => {
             info.schemes = list.into_iter().map(|(id, active)| (id.clone(), parse::profile_title(&id), active)).collect();
-            "power-profiles-daemon"
+            Note::Daemon
         }
         _ => {
             let acpi = Path::new("/sys/firmware/acpi");
@@ -39,9 +39,9 @@ pub fn read() -> Result<PowerInfo, String> {
             let choices = attr(acpi, "platform_profile_choices").unwrap_or_default();
             info.schemes = choices.split_whitespace().map(|c| (c.to_string(), parse::profile_title(c), c == current)).collect();
             if info.schemes.is_empty() {
-                ""
+                Note::NoProfiles
             } else {
-                "the ACPI platform profile"
+                Note::PlatformProfile
             }
         }
     };
@@ -56,19 +56,17 @@ pub fn read() -> Result<PowerInfo, String> {
     let refs: Vec<parse::Attr> = readers.iter().map(|f| f as parse::Attr).collect();
     info.policy = parse::cpufreq_policy(&refs, &|k| attr(base, k));
 
-    info.note = match profile_src {
-        "" => "Read from sysfs. No power profiles are offered (power-profiles-daemon is not running).".into(),
-        src => format!("Profiles from {src}; switch them in the desktop's power settings or with powerprofilesctl."),
-    };
     Ok(info)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::Note;
+
     #[test]
     fn reads_without_error() {
         let p = super::read().unwrap();
-        assert!(!p.note.is_empty());
+        assert!(p.note != Note::None);
         assert!(p.schemes.iter().filter(|s| s.2).count() <= 1);
     }
 }

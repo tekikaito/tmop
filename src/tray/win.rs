@@ -5,7 +5,7 @@
 //! handlers (set once, in [`Tray::new`]) that queue them and wake the UI, which reads them
 //! with [`Tray::events`] in `App::logic`, also while the window is hidden.
 
-use super::{Event, Shortcut};
+use super::{Event, MenuWords, Shortcut, ShortcutError};
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::sync::mpsc::{channel, Receiver};
@@ -18,6 +18,9 @@ const EXIT_ID: &str = "tmop-tray-exit";
 
 pub struct Tray {
     icon: Option<TrayIcon>,
+    /// The words of the menu, and its two entries while there is an icon.
+    words: MenuWords,
+    entries: Option<[MenuItem; 2]>,
     /// Created on first use: until then TMOP has no hidden hotkey window at all.
     hotkeys: Option<GlobalHotKeyManager>,
     registered: Option<HotKey>,
@@ -60,21 +63,21 @@ impl Tray {
                 wake();
             }
         }));
-        Tray { icon: None, hotkeys: None, registered: None, events }
+        Tray { icon: None, words: MenuWords::default(), entries: None, hotkeys: None, registered: None, events }
     }
 
     /// Adds or removes the notification area icon.
     pub fn set_icon(&mut self, on: bool) -> Result<(), String> {
         if !on {
-            self.icon = None;
+            (self.icon, self.entries) = (None, None);
             return Ok(());
         }
         if self.icon.is_some() {
             return Ok(());
         }
         let menu = Menu::new();
-        let open = MenuItem::with_id(OPEN_ID, "Open TMOP", true, None);
-        let exit = MenuItem::with_id(EXIT_ID, "Exit", true, None);
+        let open = MenuItem::with_id(OPEN_ID, self.words.open, true, None);
+        let exit = MenuItem::with_id(EXIT_ID, self.words.exit, true, None);
         menu.append_items(&[&open, &PredefinedMenuItem::separator(), &exit]).map_err(|e| e.to_string())?;
         let icon = TrayIconBuilder::new()
             .with_id("tmop")
@@ -90,7 +93,19 @@ impl Tray {
         // flyout, so a failed check could reject a good icon. The Settings section tells
         // the user where to look instead (`ICON_HINT` in `ui/tray.rs`).
         self.icon = Some(icon);
+        self.entries = Some([open, exit]);
         Ok(())
+    }
+
+    /// The words of the menu from now on, also of the one that is there.
+    pub fn set_words(&mut self, words: MenuWords) {
+        if self.words != words {
+            self.words = words;
+            if let Some([open, exit]) = &self.entries {
+                open.set_text(words.open);
+                exit.set_text(words.exit);
+            }
+        }
     }
 
     pub fn has_icon(&self) -> bool {
@@ -99,14 +114,14 @@ impl Tray {
 
     /// Registers `shortcut` in place of the current one (`None`: none). On failure no
     /// shortcut is registered.
-    pub fn set_shortcut(&mut self, shortcut: Option<&Shortcut>) -> Result<(), String> {
+    pub fn set_shortcut(&mut self, shortcut: Option<&Shortcut>) -> Result<(), ShortcutError> {
         if let (Some(old), Some(m)) = (self.registered.take(), &self.hotkeys) {
             let _ = m.unregister(old);
         }
         let Some(s) = shortcut else { return Ok(()) };
-        let hotkey: HotKey = s.hotkey_text().parse().map_err(|_| format!("{} cannot be used as a shortcut.", s.label()))?;
+        let hotkey: HotKey = s.hotkey_text().parse().map_err(|_| ShortcutError::NotUsable)?;
         if self.hotkeys.is_none() {
-            self.hotkeys = Some(GlobalHotKeyManager::new().map_err(|e| e.to_string())?);
+            self.hotkeys = Some(GlobalHotKeyManager::new().map_err(|e| ShortcutError::System(e.to_string()))?);
         }
         let m = self.hotkeys.as_ref().expect("created above");
         match m.register(hotkey) {
@@ -115,8 +130,8 @@ impl Tray {
                 Ok(())
             }
             // ERROR_HOTKEY_ALREADY_REGISTERED, and Windows' own reserved combinations.
-            Err(global_hotkey::Error::AlreadyRegistered(_)) | Err(global_hotkey::Error::OsError(_)) => Err(format!("{} is taken: another program or Windows itself uses it. Choose another combination.", s.label())),
-            Err(e) => Err(e.to_string()),
+            Err(global_hotkey::Error::AlreadyRegistered(_)) | Err(global_hotkey::Error::OsError(_)) => Err(ShortcutError::Taken),
+            Err(e) => Err(ShortcutError::System(e.to_string())),
         }
     }
 
@@ -179,6 +194,16 @@ pub fn win_key_down() -> bool {
 mod tests {
     use super::*;
 
+    /// The entries of a menu that is there get the new words. No icon is made: the menu is never shown.
+    #[test]
+    fn a_menu_that_is_there_follows_the_language() {
+        let entry = |id, text| MenuItem::with_id(id, text, true, None);
+        let old = MenuWords::default();
+        let mut t = Tray { icon: None, words: old, entries: Some([entry(OPEN_ID, old.open), entry(EXIT_ID, old.exit)]), hotkeys: None, registered: None, events: channel().1 };
+        t.set_words(MenuWords { open: "made up", exit: "words" });
+        assert_eq!(t.entries.as_ref().unwrap().each_ref().map(|e| e.text()), ["made up", "words"]);
+    }
+
     /// Windows gives a combination to one window only: the second registration is refused with
     /// the "taken" message, and works once the first lets go. An odd combination nobody uses,
     /// held for a moment. It registers a real global shortcut, so like the other tests that
@@ -195,7 +220,7 @@ mod tests {
             return; // something on this machine holds it already
         }
         let e = second.set_shortcut(Some(&s)).unwrap_err();
-        assert_eq!(e, "Ctrl + Alt + Shift + F24 is taken: another program or Windows itself uses it. Choose another combination.");
+        assert_eq!(e, ShortcutError::Taken);
         first.set_shortcut(None).unwrap();
         second.set_shortcut(Some(&s)).unwrap();
         second.set_shortcut(None).unwrap();

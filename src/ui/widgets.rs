@@ -2,6 +2,8 @@
 //! smoothed curves; sparklines, rings and bars; the LED style of the popout meters;
 //! cards; buttons, tabs and chips; toggles; icons.
 
+use crate::tr;
+use crate::i18n::Lang;
 use super::hardware::Iso;
 use super::theme::{self, lighten, mix, with_alpha, Palette};
 use super::graph_map::{self, Placement, Trace, YScale};
@@ -1108,8 +1110,8 @@ pub fn parse_hex_color(text: &str) -> Option<Color32> {
 /// way to `#123456` would flash through `#112233`). While it reads nothing the text is drawn in
 /// the warning colour and `color` stays as it was, and when the field loses focus it shows
 /// `color` again. `key` tells the field apart from the page's other colours and gives it a
-/// stable id. Returns whether `color` changed.
-pub fn color_edit(ui: &mut Ui, pal: &Palette, key: impl std::hash::Hash + std::fmt::Debug, color: &mut Color32) -> bool {
+/// stable id; `hint` is the field's tooltip. Returns whether `color` changed.
+pub fn color_edit(ui: &mut Ui, pal: &Palette, key: impl std::hash::Hash + std::fmt::Debug, color: &mut Color32, hint: &str) -> bool {
     // Not an auto id: those count the widgets before the field, and a warning appearing in front
     // of it (typing `#123` can trigger one) would change the id and drop focus and the text.
     let id = color_hex_id(ui, key);
@@ -1119,7 +1121,7 @@ pub fn color_edit(ui: &mut Ui, pal: &Palette, key: impl std::hash::Hash + std::f
     let mut text = typed.clone().unwrap_or_else(|| theme::to_skin(*color).to_string());
     let ink = if typed.is_some() && parse_hex_color(&text).is_none() { pal.warn } else { pal.text_dim };
     let edit = egui::TextEdit::singleline(&mut text).id(id).desired_width(68.0 + 8.0).font(theme::mono(12.0)).text_color(ink);
-    let resp = ui.add(text_edit(edit, true)).on_hover_text("Hex colour, such as #5EEAD4 or 5eead4");
+    let resp = ui.add(text_edit(edit, true)).on_hover_text(hint);
     if (resp.changed() && is_full_hex(&text)) || resp.lost_focus() {
         if let Some(c) = parse_hex_color(&text).filter(|c| c != color) {
             *color = c;
@@ -1676,6 +1678,11 @@ pub fn badge(p: &egui::Painter, pos: Pos2, text: &str, pal: &Palette) -> Rect {
     p.rect_stroke(rect, 3.0, Stroke::new(1.0_f32, pal.raise(0.14)), egui::StrokeKind::Outside);
     tracked_text(p, rect.center(), Align2::CENTER_CENTER, text, theme::ui(10.0), pal.text_faint, 0.06);
     rect
+}
+
+/// A shortcut ("Ctrl+Shift+Esc") with the names the keys have on a keyboard of the language.
+pub fn keys(lang: Lang, shortcut: &str) -> String {
+    shortcut.replace("Ctrl", tr!(lang, key_ctrl)).replace("Shift", tr!(lang, key_shift)).replace("Del", tr!(lang, key_delete)).replace("Enter", tr!(lang, key_enter))
 }
 
 /// Keyboard hint ("Ctrl K"): mono 11 in a hairline box. `pos` is the left edge, vertically centred.
@@ -2501,7 +2508,7 @@ mod tests {
                             id.set(Some(field));
                             ui.memory_mut(|m| m.request_focus(field));
                         }
-                        color_edit(ui, &pal, "text", color);
+                        color_edit(ui, &pal, "text", color, "");
                     });
                 });
             })

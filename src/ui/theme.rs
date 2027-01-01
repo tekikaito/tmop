@@ -609,54 +609,91 @@ pub const OCEAN: Palette = Palette {
     decor: Some(Decor::Ocean),
 };
 
-/// A colour role of a [`Palette`]: its `.tmoptheme` key and its label in the editor.
+/// A colour role of a [`Palette`]. Its name in the editor is `settings_page::role_label`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Role {
-    pub key: &'static str,
-    pub label: &'static str,
+pub enum Role {
+    Chrome,
+    Body,
+    Sidebar,
+    SidebarRule,
+    Card,
+    CardStroke,
+    Panel,
+    PanelStroke,
+    Hover,
+    Selection,
+    Accent,
+    Text,
+    TextDim,
+    TextFaint,
+    Grid,
+    LedBg,
+    LedDim,
+    LedLit,
+    Ok,
+    Warn,
+    Control,
+    ControlStroke,
 }
 
-const fn role(key: &'static str, label: &'static str) -> Role {
-    Role { key, label }
+impl Role {
+    /// The key in a `.tmoptheme` file.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Role::Chrome => "chrome",
+            Role::Body => "body",
+            Role::Sidebar => "sidebar",
+            Role::SidebarRule => "sidebarRule",
+            Role::Card => "card",
+            Role::CardStroke => "cardStroke",
+            Role::Panel => "panel",
+            Role::PanelStroke => "panelStroke",
+            Role::Hover => "hover",
+            Role::Selection => "selection",
+            Role::Accent => "accent",
+            Role::Text => "text",
+            Role::TextDim => "textDim",
+            Role::TextFaint => "textFaint",
+            Role::Grid => "grid",
+            Role::LedBg => "ledBg",
+            Role::LedDim => "ledDim",
+            Role::LedLit => "ledLit",
+            Role::Ok => "ok",
+            Role::Warn => "warn",
+            Role::Control => "control",
+            Role::ControlStroke => "controlStroke",
+        }
+    }
 }
 
 /// All 22 roles, in file order.
 pub const ROLES: [Role; 22] = [
-    role("chrome", "Title and status bars"),
-    role("body", "Background"),
-    role("sidebar", "Sidebar"),
-    role("sidebarRule", "Sidebar rule"),
-    role("card", "Surface"),
-    role("cardStroke", "Surface border"),
-    role("panel", "Panel"),
-    role("panelStroke", "Panel border"),
-    role("hover", "Hover"),
-    role("selection", "Selection"),
-    role("accent", "Accent"),
-    role("text", "Text"),
-    role("textDim", "Secondary text"),
-    role("textFaint", "Hint text"),
-    role("grid", "Grid"),
-    role("ledBg", "LED background"),
-    role("ledDim", "LED unlit"),
-    role("ledLit", "LED lit"),
-    role("ok", "OK"),
-    role("warn", "Warning"),
-    role("control", "Control"),
-    role("controlStroke", "Control border"),
+    Role::Chrome,
+    Role::Body,
+    Role::Sidebar,
+    Role::SidebarRule,
+    Role::Card,
+    Role::CardStroke,
+    Role::Panel,
+    Role::PanelStroke,
+    Role::Hover,
+    Role::Selection,
+    Role::Accent,
+    Role::Text,
+    Role::TextDim,
+    Role::TextFaint,
+    Role::Grid,
+    Role::LedBg,
+    Role::LedDim,
+    Role::LedLit,
+    Role::Ok,
+    Role::Warn,
+    Role::Control,
+    Role::ControlStroke,
 ];
 
 /// The roles the editor shows by default; [`Palette::derived`] computes the others from them.
-pub const CORE_ROLES: [Role; 8] = [
-    role("body", "Background"),
-    role("card", "Surface"),
-    role("sidebar", "Sidebar"),
-    role("accent", "Accent"),
-    role("text", "Text"),
-    role("ok", "OK"),
-    role("warn", "Warning"),
-    role("grid", "Grid"),
-];
+pub const CORE_ROLES: [Role; 8] = [Role::Body, Role::Card, Role::Sidebar, Role::Accent, Role::Text, Role::Ok, Role::Warn, Role::Grid];
 
 /// Text roles that must stay readable (WCAG AA, 4.5:1) on every [`SURFACE_ROLES`] colour.
 pub const TEXT_ROLES: [&str; 2] = ["text", "textDim"];
@@ -915,8 +952,8 @@ impl Palette {
     }
 
     /// Roles whose [`Palette::worst_contrast`] is below [`MIN_CONTRAST`], with that contrast.
-    pub fn contrast_warnings(&self) -> Vec<(&'static str, f32)> {
-        ROLES.iter().filter_map(|r| self.worst_contrast(r.key).filter(|c| *c < MIN_CONTRAST).map(|c| (r.key, c))).collect()
+    pub fn contrast_warnings(&self) -> Vec<(Role, f32)> {
+        ROLES.iter().filter_map(|r| self.worst_contrast(r.key()).filter(|c| *c < MIN_CONTRAST).map(|c| (*r, c))).collect()
     }
 
     /// Tuned so Dark reproduces the old fixed LCD (#0A1626, rim #1A2C44, lit #9CB8D8, unlit #16263A).
@@ -1065,20 +1102,8 @@ impl Palette {
     }
 }
 
-/// Metrics with a colour of their own (`graphs.metricColors` keys), with their labels in
-/// Settings → Graphs.
-pub const METRICS: [(&str, &str); 10] = [
-    ("cpu", "CPU"),
-    ("disk", "Disk"),
-    ("memory", "Memory"),
-    ("network", "Network"),
-    ("gpu", "GPU"),
-    ("thermal", "Thermals"),
-    ("clock", "Clock"),
-    ("power", "Power"),
-    ("kernel", "Kernel"),
-    ("docker", "Docker"),
-];
+/// Metrics with a colour of their own (`graphs.metricColors` keys). Settings → Graphs has their names.
+pub const METRICS: [&str; 10] = ["cpu", "disk", "memory", "network", "gpu", "thermal", "clock", "power", "kernel", "docker"];
 
 // Fixed accent colours: the built-in metric colours, plus yellow for the middle of the
 // green/yellow/red ramps. Status and severity colours (ok/warning/danger ramps, process,
@@ -1204,7 +1229,7 @@ impl MetricColors {
     /// Overrides from a `graphs.metricColors` map, whether or not colour keying is on.
     pub fn from_map(map: &std::collections::BTreeMap<String, String>) -> Self {
         let mut m = Self::default();
-        for (i, (key, _)) in METRICS.iter().enumerate() {
+        for (i, key) in METRICS.iter().enumerate() {
             m.custom[i] = map.get(*key).and_then(|v| crate::skin::Color::parse(v)).map(from_skin);
         }
         m
@@ -1212,7 +1237,7 @@ impl MetricColors {
 
     /// These, with `more` for the metrics that have none.
     pub fn or(mut self, more: &[(&str, Color32)]) -> Self {
-        for (i, (key, _)) in METRICS.iter().enumerate() {
+        for (i, key) in METRICS.iter().enumerate() {
             self.custom[i] = self.custom[i].or_else(|| more.iter().find(|(k, _)| k == key).map(|m| m.1));
         }
         self
@@ -1225,7 +1250,7 @@ impl MetricColors {
 
     /// The override for `key`, if there is one.
     pub fn custom(&self, key: &str) -> Option<Color32> {
-        METRICS.iter().position(|(k, _)| *k == key).and_then(|i| self.custom[i])
+        METRICS.iter().position(|k| *k == key).and_then(|i| self.custom[i])
     }
 }
 

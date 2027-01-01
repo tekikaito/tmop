@@ -19,12 +19,12 @@
 /// names Michroma for compatibility with settings saved before the redesign; it now means
 /// "the design default", Inter Light (see [`is_built_in`]).
 pub const BUILT_IN: &str = "Michroma";
-/// The default's entry in the picker.
-pub const BUILT_IN_LABEL: &str = "Inter (default)";
+/// The family [`BUILT_IN`] shows, for the picker.
+pub const BUILT_IN_FAMILY: &str = "Inter";
 /// `appearance.displayFont` value of the embedded Michroma, the previous look.
 pub const CLASSIC: &str = "Michroma (classic)";
-/// Michroma's entry in the picker.
-pub const CLASSIC_LABEL: &str = "Michroma (built-in)";
+/// The family [`CLASSIC`] shows, for the picker.
+pub const CLASSIC_FAMILY: &str = "Michroma";
 
 // GDI's values (wingdi.h), kept here so the filter is the same on every platform.
 const RASTER_FONTTYPE: u32 = 0x1;
@@ -43,19 +43,6 @@ pub fn is_built_in(name: &str) -> bool {
 /// Whether `name` means the embedded Michroma.
 pub fn is_classic(name: &str) -> bool {
     name.trim().eq_ignore_ascii_case(CLASSIC)
-}
-
-/// The picker's text for `saved`; `missing` when it fell back to the default.
-pub fn picker_label(saved: &str, missing: bool) -> String {
-    if is_built_in(saved) {
-        BUILT_IN_LABEL.into()
-    } else if is_classic(saved) {
-        CLASSIC_LABEL.into()
-    } else if missing {
-        format!("{saved} (not installed)")
-    } else {
-        saved.into()
-    }
 }
 
 /// One face reported by `EnumFontFamiliesExW`.
@@ -336,15 +323,6 @@ mod tests {
         assert_eq!((file.map(|f| f.family), missing), (Some("Good".into()), false));
         let bad_index = |f: &str| Some(FontFile { family: f.into(), bytes: crate::ui::theme::MICHROMA.to_vec(), index: 3 });
         assert_eq!(resolve("Good", bad_index), (None, true));
-    }
-
-    #[test]
-    fn picker_labels() {
-        assert_eq!(picker_label("Michroma", false), BUILT_IN_LABEL);
-        assert_eq!(picker_label(CLASSIC, false), "Michroma (built-in)");
-        assert_eq!(picker_label("", true), BUILT_IN_LABEL);
-        assert_eq!(picker_label("Consolas", false), "Consolas");
-        assert_eq!(picker_label("Nope Sans", true), "Nope Sans (not installed)");
     }
 
     /// Against this machine's fonts: Arial is listed and loads, a face in a collection loads

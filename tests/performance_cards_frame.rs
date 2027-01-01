@@ -6,6 +6,7 @@
 //! nobody listens on and a pipe name of its own, before the app reads any of them.
 
 use eframe::egui::{self, pos2, vec2, Event, PointerButton, Pos2, Rect, Shape};
+use tmop::i18n::Lang;
 use tmop::metrics::{DiskDrive, GpuAdapter, History, Snapshot};
 use tmop::settings::{Settings, Window};
 use tmop::testenv::TempDir;
@@ -64,6 +65,7 @@ struct Run {
     app: App,
     snap: Snapshot,
     width: f32,
+    lang: Lang,
 }
 
 impl Run {
@@ -79,7 +81,7 @@ impl Run {
         let shot = tmop::shot::Plan::parse(&["--screenshot=unused.png".to_string(), "--wait=3600".to_string()]).unwrap();
         let launch = Launch { shot, start_page: Some(Page::Performance), ..Default::default() };
         let app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), s, String::new(), launch);
-        Self { ctx, app, snap: Snapshot::default(), width: WIDE }
+        Self { ctx, app, snap: Snapshot::default(), width: WIDE, lang: Lang::En }
     }
 
     /// `device` with `n` of its kind, everything at its default and the pointer away.
@@ -108,7 +110,7 @@ impl Run {
         let smooth = Smooth::default();
         let w = &self.app.settings.window;
         let (gpus_separated, disks_separated) = (w.gpus_separated && self.snap.gpu.adapters.len() >= 2, w.disks_separated && self.snap.disk.drives.len() >= 2);
-        let fd = FrameData { snap: &self.snap, taken: &self.snap, age: Default::default(), hist: &hist, rows: &[], smooth: &smooth, pal: tmop::ui::theme::DARK, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated, disks_separated };
+        let fd = FrameData { snap: &self.snap, taken: &self.snap, age: Default::default(), hist: &hist, rows: &[], smooth: &smooth, pal: tmop::ui::theme::DARK, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, lang: self.lang, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated, disks_separated };
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(input, |root| {
             egui::CentralPanel::default().show(root, |ui| app.performance_page(ui, &fd));
@@ -219,7 +221,7 @@ fn the_switch_does_what_the_menu_does(run: &mut Run) {
 
 /// Rule 255: at every width the switch stands clear of every other text, its place does not
 /// depend on the figures, and it is beside the value where there is room for it.
-fn the_switch_overlaps_nothing(run: &mut Run) {
+fn the_switch_overlaps_nothing(run: &mut Run, [grouped, separate]: [&str; 2]) {
     for d in DEVICES {
         for on in [false, true] {
             let mut own_row = Vec::new();
@@ -234,8 +236,8 @@ fn the_switch_overlaps_nothing(run: &mut Run) {
                     (run.snap.disk.read_bps, run.snap.disk.write_bps) = (Some(rate), Some(rate));
                     let seen = run.settled();
                     // The frame around the two labels.
-                    let frame = one(&seen, "grouped").union(one(&seen, "separate")).expand2(vec2(12.0, 8.0));
-                    for s in seen.iter().filter(|s| !["grouped", "separate"].contains(&s.text.as_str())) {
+                    let frame = one(&seen, grouped).union(one(&seen, separate)).expand2(vec2(12.0, 8.0));
+                    for s in seen.iter().filter(|s| ![grouped, separate].contains(&s.text.as_str())) {
                         assert!(!s.at.intersects(frame), "{d:?} separate {on} at {width}: {s:?} is over the switch at {frame:?}");
                     }
                     assert!(frame.right() < width as f32 - 8.0, "{d:?} at {width}: {frame:?}");
@@ -321,7 +323,10 @@ fn the_gpu_and_disk_cards() {
     let mut run = Run::new();
     offered_from_two_on(&mut run);
     the_switch_does_what_the_menu_does(&mut run);
-    the_switch_overlaps_nothing(&mut run);
+    the_switch_overlaps_nothing(&mut run, ["grouped", "separate"]);
+    run.lang = Lang::De;
+    the_switch_overlaps_nothing(&mut run, ["gruppiert", "einzeln"]);
+    run.lang = Lang::En;
     the_activity_card_folds(&mut run);
     the_menu_opens_the_card_from_elsewhere(&mut run);
 }

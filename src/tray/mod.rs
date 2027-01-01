@@ -59,6 +59,30 @@ pub enum Event {
     SecondStart,
 }
 
+/// The words of the icon's menu, which `ui::tray` gives in the language of the interface (#398).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuWords {
+    pub open: &'static str,
+    pub exit: &'static str,
+}
+
+impl Default for MenuWords {
+    fn default() -> Self {
+        MenuWords { open: "Open TMOP", exit: "Exit" }
+    }
+}
+
+/// Why a shortcut is not registered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShortcutError {
+    /// Windows knows no such combination.
+    NotUsable,
+    /// Another program, or Windows itself, has it.
+    Taken,
+    /// What the system said.
+    System(String),
+}
+
 /// What the window has to do about an [`Event`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -269,7 +293,7 @@ pub use win::{bring_to_front, cloak, win_key_down, Tray};
 
 #[cfg(not(windows))]
 mod stub {
-    use super::{Event, Shortcut};
+    use super::{Event, MenuWords, Shortcut, ShortcutError};
 
     /// No tray off Windows: the Settings section is hidden there.
     pub struct Tray;
@@ -281,11 +305,12 @@ mod stub {
         pub fn set_icon(&mut self, _on: bool) -> Result<(), String> {
             Err("not available on this system".into())
         }
+        pub fn set_words(&mut self, _words: MenuWords) {}
         pub fn has_icon(&self) -> bool {
             false
         }
-        pub fn set_shortcut(&mut self, _shortcut: Option<&Shortcut>) -> Result<(), String> {
-            Err("not available on this system".into())
+        pub fn set_shortcut(&mut self, _shortcut: Option<&Shortcut>) -> Result<(), ShortcutError> {
+            Err(ShortcutError::System("not available on this system".into()))
         }
         pub fn events(&self) -> Vec<Event> {
             Vec::new()

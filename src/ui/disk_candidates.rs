@@ -11,7 +11,9 @@ use super::theme;
 use super::widgets::{self, Button, ButtonSize, Icon};
 use super::{App, FrameData};
 use crate::assistant::ask::{Kind, Subject};
-use crate::platform::trash_word;
+use super::{candidate_words as words, disk_words};
+use crate::i18n::Lang;
+use crate::tr;
 use crate::pro::candidates::dupes::{self, DupFile, DupSet, Progress, Skips};
 use crate::pro::candidates::live::{checks_for, LastLook};
 use crate::pro::candidates::saved::{Compared, Recorder, Scan};
@@ -260,11 +262,11 @@ pub fn scan_gate(have_tree: bool, p: &ScanProgress) -> ScanGate {
 }
 
 /// The line shown instead of the groups (`None`: a complete scan, the groups are shown).
-pub fn gate_text(g: ScanGate) -> Option<&'static str> {
+pub fn gate_text(lang: Lang, g: ScanGate) -> Option<&'static str> {
     match g {
-        ScanGate::NoScan => Some("The candidates come from a scan. Pick a drive above or Scan"),
-        ScanGate::Running => Some("Scanning\u{2026} The candidates come from the finished scan"),
-        ScanGate::Stopped => Some("The scan was stopped. Candidates need a complete scan"),
+        ScanGate::NoScan => Some(tr!(lang, cand_no_scan)),
+        ScanGate::Running => Some(tr!(lang, cand_scan_running)),
+        ScanGate::Stopped => Some(tr!(lang, cand_scan_stopped)),
         ScanGate::Complete => None,
     }
 }
@@ -293,49 +295,68 @@ pub fn forget_in_sets(sets: &mut Vec<DupSet>, group: &mut Group, gone: &HashSet<
 }
 
 /// The levels present in `items`, as one line: "Check first", "Safe to remove / Check first".
-pub fn levels_text(items: &[candidates::Candidate]) -> String {
-    [Level::SafeToRemove, Level::CheckFirst, Level::YourDecision].into_iter().filter(|l| items.iter().any(|c| c.level == *l)).map(Level::label).collect::<Vec<_>>().join(" / ")
+pub fn levels_text(lang: Lang, items: &[candidates::Candidate]) -> String {
+    [Level::SafeToRemove, Level::CheckFirst, Level::YourDecision].into_iter().filter(|l| items.iter().any(|c| c.level == *l)).map(|l| words::level(lang, l)).collect::<Vec<_>>().join(" / ")
 }
 
 /// "1 item", "N items".
-pub fn items_text(n: usize) -> String {
-    widgets::counted(n as u64, "item", "items")
+pub fn items_text(lang: Lang, n: usize) -> String {
+    tr!(lang, items_count, n = n as u64)
 }
 
 /// The right block of a group row: (top line, line below). A group that could not be worked out
 /// says why. "Nothing found" only when everything was looked at: otherwise what was left out, or
 /// that what was found is protected.
-pub fn group_lines(g: &Group) -> (String, String) {
-    let with_note = |s: String| if g.note.is_empty() { s } else { format!("{s} \u{2022} {}", g.note) };
+pub fn group_lines(lang: Lang, g: &Group) -> (String, String) {
+    let note = words::note(lang, &g.note);
+    let with_note = |s: String| if note.is_empty() { s } else { format!("{s} \u{2022} {note}") };
     match &g.state {
-        GroupState::NotAvailable(why) | GroupState::NotRead(why) => (why.clone(), String::new()),
-        GroupState::Ready if g.items.is_empty() && g.blocked > 0 => ("Nothing to offer".into(), with_note(format!("{} found, but protected", items_text(g.blocked)))),
-        GroupState::Ready if g.items.is_empty() && g.note.is_empty() => ("Nothing found".into(), String::new()),
+        GroupState::NotAvailable(why) | GroupState::NotRead(why) => (words::note(lang, why), String::new()),
+        GroupState::Ready if g.items.is_empty() && g.blocked > 0 => (tr!(lang, cand_nothing_to_offer).into(), with_note(tr!(lang, cand_protected, n = g.blocked as u64))),
+        GroupState::Ready if g.items.is_empty() && g.note.is_empty() => (tr!(lang, cand_nothing_found).into(), String::new()),
         GroupState::Ready if g.items.is_empty() => match g.kind {
-            GroupKind::Leftovers | GroupKind::OldInstallers => (g.note.clone(), String::new()),
-            GroupKind::LargeUntouched | GroupKind::Duplicates => ("None in what was looked at".into(), g.note.clone()),
+            GroupKind::Leftovers | GroupKind::OldInstallers => (note, String::new()),
+            GroupKind::LargeUntouched | GroupKind::Duplicates => (tr!(lang, cand_none_looked_at).into(), note),
         },
-        GroupState::Ready => (format_bytes(g.bytes as f64), with_note(format!("{} \u{2022} {}", items_text(g.items.len()), levels_text(&g.items)))),
+        GroupState::Ready => (format_bytes(g.bytes as f64), with_note(format!("{} \u{2022} {}", items_text(lang, g.items.len()), levels_text(lang, &g.items)))),
     }
 }
 
 /// "Comparing 120 of 5000 files • 1.2 GB read • 3 sets so far".
-pub fn progress_text(p: &Progress) -> String {
-    format!("Comparing {} of {} files \u{2022} {} read \u{2022} {} so far", p.files_done, p.files_total, format_bytes(p.bytes_read as f64), widgets::counted(p.sets as u64, "set", "sets"))
+pub fn progress_text(lang: Lang, p: &Progress) -> String {
+    tr!(lang, cand_progress, done = p.files_done.to_string(), total = p.files_total.to_string(), read = format_bytes(p.bytes_read as f64), n = p.sets as u64)
 }
 
-/// The duplicates row: (top line, line below, button label). The button starts, cancels or
+/// The button of the duplicates row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DupButton {
+    Compare,
+    CompareAgain,
+    Cancel,
+}
+
+impl DupButton {
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            DupButton::Compare => tr!(lang, cand_compare),
+            DupButton::CompareAgain => tr!(lang, cand_compare_again),
+            DupButton::Cancel => tr!(lang, cancel),
+        }
+    }
+}
+
+/// The duplicates row: (top line, line below, button). The button starts, cancels or
 /// starts again; `None` when there is nothing to press.
-pub fn dup_lines(v: &DupView, have_tree: bool) -> (String, String, Option<&'static str>) {
+pub fn dup_lines(lang: Lang, v: &DupView, have_tree: bool) -> (String, String, Option<DupButton>) {
     match v {
-        _ if !have_tree => ("Run a scan first".into(), String::new(), None),
-        DupView::NotStarted => ("Not compared yet".into(), "Reads the files on this PC; nothing of their contents is stored or sent".into(), Some("Compare")),
-        DupView::Running(p) => ("Comparing\u{2026}".into(), progress_text(p), Some("Cancel")),
-        DupView::Cancelled => ("Cancelled".into(), "Nothing was kept from the partial run".into(), Some("Compare")),
-        DupView::Failed(e) => (e.clone(), String::new(), Some("Compare")),
+        _ if !have_tree => (tr!(lang, clean_scan_first).into(), String::new(), None),
+        DupView::NotStarted => (tr!(lang, cand_not_compared_yet).into(), tr!(lang, cand_compare_about).into(), Some(DupButton::Compare)),
+        DupView::Running(p) => (tr!(lang, cand_comparing).into(), progress_text(lang, p), Some(DupButton::Cancel)),
+        DupView::Cancelled => (tr!(lang, cand_cancelled).into(), tr!(lang, cand_cancelled_about).into(), Some(DupButton::Compare)),
+        DupView::Failed(e) => (words::note(lang, e), String::new(), Some(DupButton::Compare)),
         DupView::Done(g) => {
-            let (a, b) = group_lines(g);
-            (a, b, Some("Compare again"))
+            let (a, b) = group_lines(lang, g);
+            (a, b, Some(DupButton::CompareAgain))
         }
     }
 }
@@ -387,10 +408,10 @@ pub fn prune_choices(choices: &mut HashMap<PathBuf, bool>, groups: &[&Group]) {
 }
 
 /// The footer text: what is ticked, or that nothing is; and what a kept copy took out (`kept`).
-pub fn footer_text(n: usize, bytes: u64, kept: usize) -> String {
-    let mut s = if n == 0 && kept == 0 { "Nothing is ticked for you. Tick what you want to remove".to_string() } else { format!("{} selected \u{2022} {}", items_text(n), format_bytes(bytes as f64)) };
+pub fn footer_text(lang: Lang, n: usize, bytes: u64, kept: usize) -> String {
+    let mut s = if n == 0 && kept == 0 { tr!(lang, cand_nothing_ticked).to_string() } else { tr!(lang, cand_selected, size = format_bytes(bytes as f64), n = n as u64) };
     if kept > 0 {
-        s = format!("{s} \u{2022} {} left out: the kept copy of a duplicate is in {}", items_text(kept), if kept == 1 { "it" } else { "them" });
+        s = format!("{s} \u{2022} {}", tr!(lang, cand_kept_out, n = kept as u64));
     }
     s
 }
@@ -415,10 +436,10 @@ fn version_of(epoch: u64, runs: u64, running: bool) -> u64 {
 }
 
 /// Why the assistant cannot be asked about the list now.
-pub fn can_explain(worked_out: bool, items: usize) -> Result<(), &'static str> {
+pub fn can_explain(lang: Lang, worked_out: bool, items: usize) -> Result<(), &'static str> {
     match (worked_out, items) {
-        (false, _) => Err("The candidates are still being worked out"),
-        (true, 0) => Err("There is no candidate to ask about"),
+        (false, _) => Err(tr!(lang, cand_still_working)),
+        (true, 0) => Err(tr!(lang, cand_none_to_ask)),
         (true, _) => Ok(()),
     }
 }
@@ -431,6 +452,7 @@ impl App {
         let gate = scan_gate(tree.is_some(), progress);
         let scanning = gate == ScanGate::Running;
         let pal = fd.pal;
+        let lang = fd.lang;
         let p = ui.painter().clone();
         let epoch = self.pro.disk_epoch();
         let gen = self.pro.disk_tree.as_ref().map(|(_, g)| *g);
@@ -462,12 +484,12 @@ impl App {
 
         let st = theme::status(&pal);
         let c = &self.pro.cand;
-        let content = section_card(&p, rect, &pal, "Clean-up candidates", "");
+        let content = section_card(&p, rect, &pal, tr!(lang, cand_card), "");
         let mut want_scan = false;
         let version = list_version(epoch, &c.dupes);
         if self.assistant_ui.panel_shown(&self.settings.assistant, Kind::Cleanup) {
             let mut act = Act::Nothing;
-            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| act = assistant::panel(ui, &pal, &self.settings.assistant, &mut self.assistant_ui, Kind::Cleanup, Some(version), 0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| act = assistant::panel(ui, &pal, lang, &self.settings.assistant, &mut self.assistant_ui, Kind::Cleanup, Some(version), 0));
             match act {
                 Act::Ask(_) => self.ask_about_candidates(progress, tree, epoch, version),
                 Act::Settings => self.open_assistant_settings(),
@@ -475,12 +497,12 @@ impl App {
             }
             return false;
         }
-        if let Some(why) = gate_text(gate) {
+        if let Some(why) = gate_text(lang, gate) {
             let r = Rect::from_min_max(pos2(content.left(), content.top() + 10.0), content.max);
             empty_state(&p, r, &pal, why);
             if !scanning {
                 let br = Rect::from_center_size(r.center() + vec2(0.0, 40.0), vec2(92.0, 28.0));
-                ui.scope_builder(egui::UiBuilder::new().max_rect(br), |ui| want_scan = Button::new("Scan").icon(Icon::Play).size(ButtonSize::Compact).show(ui, &pal).clicked());
+                ui.scope_builder(egui::UiBuilder::new().max_rect(br), |ui| want_scan = Button::new(tr!(lang, scan)).icon(Icon::Play).size(ButtonSize::Compact).show(ui, &pal).clicked());
             }
             return want_scan;
         }
@@ -500,25 +522,26 @@ impl App {
         let found: u64 = shown.iter().map(|g| g.bytes).sum();
         let found_n: usize = shown.iter().map(|g| g.items.len()).sum();
         if c.groups.is_loading() || c.groups_for != Some(epoch) {
-            p.text(pos2(rect.left() + 22.0 + 190.0, rect.top() + 24.0), Align2::LEFT_CENTER, "Working out\u{2026}", theme::ui(12.0), pal.text_dim);
+            p.text(pos2(rect.left() + 22.0 + 190.0_f32.max(widgets::text_width(&p, &tr!(lang, cand_card).to_uppercase(), theme::semibold(12.0)) * 1.2 + 14.0), rect.top() + 24.0), Align2::LEFT_CENTER, tr!(lang, cand_working), theme::ui(12.0), pal.text_dim);
         }
 
         let mut ask = false;
         // While the assistant is off its button draws nothing (rule 208).
-        let can = can_explain(c.groups_for == Some(epoch) && !c.groups.is_loading(), found_n);
-        let w = assistant::button_width(&p, &self.settings.assistant, &self.assistant_ui, Kind::Cleanup);
+        let can = can_explain(lang, c.groups_for == Some(epoch) && !c.groups.is_loading(), found_n);
+        let w = assistant::button_width(&p, lang, &self.settings.assistant, &self.assistant_ui, Kind::Cleanup);
         let at = Rect::from_min_size(pos2(content.right() - w, rect.top() + 7.0), vec2(w, 28.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| ask = assistant::button(ui, &pal, &self.settings.assistant, &mut self.assistant_ui, Kind::Cleanup, can));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| ask = assistant::button(ui, &pal, lang, &self.settings.assistant, &mut self.assistant_ui, Kind::Cleanup, can));
 
-        let mut sel = StatTile::new("Selected", format_bytes(sel_bytes as f64), if targets.is_empty() { "Nothing selected".into() } else { items_text(targets.len()) });
+        let mut sel = StatTile::new(tr!(lang, clean_selected), format_bytes(sel_bytes as f64), if targets.is_empty() { tr!(lang, clean_none_selected).into() } else { items_text(lang, targets.len()) });
         if found > 0 {
             sel = sel.bar((sel_bytes as f32 / found as f32).min(1.0), pal.accent);
         }
-        let tiles = [sel, StatTile::new("Found", format_bytes(found as f64), items_text(found_n))];
+        let tiles = [sel, StatTile::new(tr!(lang, cand_found), format_bytes(found as f64), items_text(lang, found_n))];
         let tiles_h = stat_grid(&p, content, &pal, &tiles, 190.0);
         let foot = Rect::from_min_max(pos2(content.left(), content.bottom() - 40.0), content.max);
         let list = Rect::from_min_max(pos2(content.left(), content.top() + tiles_h + 14.0), pos2(content.right(), foot.top() - 10.0));
         let rules_ready = self.pro.del.rules.ok().is_some();
+        let level_w = [Level::SafeToRemove, Level::CheckFirst, Level::YourDecision].iter().map(|l| widgets::text_width(&p, words::level(lang, *l), theme::semibold(12.0)) + 2.0).fold(104.0, f32::max);
 
         let mut toggles: Vec<(PathBuf, bool)> = Vec::new();
         let mut expands: Vec<GroupKind> = Vec::new();
@@ -547,29 +570,29 @@ impl App {
                     let text_w = (r.width() - 46.0 - right_w - 34.0).max(60.0);
                     {
                         let p = ui.painter();
-                        widgets::text_fit(p, pos2(left, r.top() + 18.0), Align2::LEFT_CENTER, kind.title(), theme::semibold(13.0), pal.text, text_w);
-                        widgets::text_fit(p, pos2(left, r.top() + 38.0), Align2::LEFT_CENTER, kind.detail(), theme::ui(12.0), pal.text_dim, text_w);
+                        widgets::text_fit(p, pos2(left, r.top() + 18.0), Align2::LEFT_CENTER, words::title(lang, kind), theme::semibold(13.0), pal.text, text_w);
+                        widgets::text_fit(p, pos2(left, r.top() + 38.0), Align2::LEFT_CENTER, words::detail(lang, kind), theme::ui(12.0), pal.text_dim, text_w);
                     }
                     let rx = r.right() - 34.0;
                     let (top, sub, button) = if kind == GroupKind::Duplicates {
-                        dup_lines(&dup_view, true)
+                        dup_lines(lang, &dup_view, true)
                     } else {
                         match g {
                             Some(g) => {
-                                let (a, b) = group_lines(g);
+                                let (a, b) = group_lines(lang, g);
                                 (a, b, None)
                             }
-                            None => ("Working out\u{2026}".into(), String::new(), None),
+                            None => (tr!(lang, cand_working).into(), String::new(), None),
                         }
                     };
                     let mut text_right = rx;
-                    if let Some(label) = button {
-                        let bw = 120.0;
+                    if let Some(button) = button {
+                        let bw = (widgets::text_width(ui.painter(), button.label(lang), theme::ui(12.0)) + 28.0).max(120.0);
                         let br = Rect::from_min_size(pos2(rx - bw, r.center().y - 14.0), vec2(bw, 28.0));
-                        let enabled = label == "Cancel" || rules_ready;
+                        let enabled = button == DupButton::Cancel || rules_ready;
                         ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
                             ui.add_enabled_ui(enabled, |ui| {
-                                if Button::new(label).size(ButtonSize::Compact).show(ui, &pal).clicked() {
+                                if Button::new(button.label(lang)).size(ButtonSize::Compact).show(ui, &pal).clicked() {
                                     dup_button = true;
                                 }
                             });
@@ -583,8 +606,10 @@ impl App {
                     if !sub.is_empty() {
                         widgets::text_fit(p, pos2(text_right, r.top() + 38.0), Align2::RIGHT_CENTER, &sub, theme::ui(12.0), pal.text_dim, w);
                     }
-                    if !sub.is_empty() || g.is_some_and(|g| g.items.is_empty()) {
-                        resp.on_hover_text(if sub.is_empty() { top.as_str() } else { sub.as_str() }); // what was left out may not fit
+                    // What was left out may not fit, nor what the group says of itself.
+                    let more = if !sub.is_empty() { sub.as_str() } else if g.is_some_and(|g| g.items.is_empty()) { top.as_str() } else { "" };
+                    if let Some(all) = disk_words::hover(p, words::detail(lang, kind), text_w, more) {
+                        resp.on_hover_text(all);
                     }
                     if can_expand {
                         let open = c.expanded.contains(&kind);
@@ -596,6 +621,7 @@ impl App {
                         let lr = lr.translate(vec2(24.0, 0.0));
                         disk_list(ui, lr, ("candidate-list", kind), &pal, ITEM_H, n, |ui, i, r, resp| {
                             let it = &g.items[i];
+                            let reason = words::reason(lang, &it.reason);
                             let mut v = ticked(it, &c.choices);
                             let cb = Rect::from_center_size(pos2(r.left() + 14.0, r.center().y), vec2(18.0, 18.0));
                             if ui.put(cb, egui::Checkbox::without_text(&mut v)).changed() {
@@ -603,19 +629,19 @@ impl App {
                             } else if resp.clicked() {
                                 toggles.push((it.path.clone(), !v));
                             }
-                            resp.on_hover_text(it.reason.as_str());
+                            resp.on_hover_text(reason.as_str());
                             let p = ui.painter();
                             let (lx, rx) = (r.left() + 32.0, r.right() - 8.0);
-                            let (chip_w, size_w) = (104.0, 78.0);
+                            let (chip_w, size_w) = (level_w, 78.0);
                             let name_w = (rx - lx - chip_w - size_w - 16.0).max(40.0);
                             widgets::text_fit(p, pos2(lx, r.top() + 12.0), Align2::LEFT_CENTER, &it.path.display().to_string(), theme::mono(12.0), pal.text, name_w);
-                            widgets::text_fit(p, pos2(lx, r.top() + 29.0), Align2::LEFT_CENTER, &it.reason, theme::ui(11.0), pal.text_dim, name_w);
+                            widgets::text_fit(p, pos2(lx, r.top() + 29.0), Align2::LEFT_CENTER, &reason, theme::ui(11.0), pal.text_dim, name_w);
                             let col = match it.level {
                                 Level::SafeToRemove => st.ok,
                                 Level::CheckFirst => st.yellow,
                                 Level::YourDecision => st.info,
                             };
-                            widgets::text_fit(p, pos2(rx - size_w - 8.0, r.center().y), Align2::RIGHT_CENTER, it.level.label(), theme::semibold(12.0), col, chip_w);
+                            widgets::text_fit(p, pos2(rx - size_w - 8.0, r.center().y), Align2::RIGHT_CENTER, words::level(lang, it.level), theme::semibold(12.0), col, chip_w);
                             widgets::text_fit(p, pos2(rx, r.center().y), Align2::RIGHT_CENTER, &format_bytes(it.size as f64), theme::mono_medium(12.0), pal.text, size_w);
                         });
                     }
@@ -625,12 +651,13 @@ impl App {
 
         // Footer: what is ticked and the one action, to the Recycle Bin / Trash only.
         p.hline(foot.x_range(), foot.top(), Stroke::new(1.0_f32, pal.row_rule()));
-        let foot_text = if delete_safe { footer_text(targets.len(), sel_bytes, kept) } else { super::disk_delete::delete_off_reason() };
-        widgets::text_fit(&p, pos2(foot.left(), foot.center().y + 2.0), Align2::LEFT_CENTER, &foot_text, theme::ui(12.0), pal.text_faint, (foot.width() - 280.0).max(40.0));
+        let move_label = tr!(lang, cand_move, bin = disk_words::bin(lang));
+        let foot_text = if delete_safe { footer_text(lang, targets.len(), sel_bytes, kept) } else { super::disk_delete::delete_off_reason(lang) };
+        widgets::text_fit(&p, pos2(foot.left(), foot.center().y + 2.0), Align2::LEFT_CENTER, &foot_text, theme::ui(12.0), pal.text_faint, (foot.width() - (widgets::text_width(&p, &move_label, theme::ui(13.0)) + 60.0).max(280.0)).max(40.0));
         let can_go = delete_safe && !targets.is_empty() && self.pro.del.pending.is_none() && self.pro.clean.pending.is_none() && !self.pro.del.job.is_loading() && !c.dupes.running();
         let mut want_move = false;
         ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(foot.left(), foot.top() + 6.0), foot.max)).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-            ui.add_enabled_ui(can_go, |ui| want_move = Button::primary(&format!("Move selected to {}\u{2026}", trash_word())).show(ui, &pal).clicked());
+            ui.add_enabled_ui(can_go, |ui| want_move = Button::primary(&move_label).show(ui, &pal).clicked());
         });
 
         let listed_ready = c.groups_for == Some(epoch) && !c.groups.is_loading();
@@ -704,7 +731,7 @@ mod tests {
                 assert_eq!(version_of(a, b, c) == version_of(x, y, z), i == j);
             }
         }
-        assert_eq!([can_explain(false, 3).is_ok(), can_explain(true, 0).is_ok(), can_explain(true, 1).is_ok()], [false, false, true]);
+        assert_eq!([can_explain(Lang::En, false, 3).is_ok(), can_explain(Lang::En, true, 0).is_ok(), can_explain(Lang::En, true, 1).is_ok()], [false, false, true]);
     }
 
     /// The question has the list, and the comparison when there is one.
@@ -743,41 +770,41 @@ mod tests {
     #[test]
     fn group_lines_say_why_or_what() {
         let g = group(GroupKind::LargeUntouched, vec![cand("a", 1024, Level::CheckFirst), cand("b", 1024, Level::YourDecision)]);
-        assert_eq!(group_lines(&g), (format_bytes(2048.0), "2 items \u{2022} Check first / Your decision".to_string()));
-        assert_eq!(group_lines(&group(GroupKind::OldInstallers, vec![])), ("Nothing found".into(), String::new()));
+        assert_eq!(group_lines(Lang::En, &g), (format_bytes(2048.0), "2 items \u{2022} Check first / Your decision".to_string()));
+        assert_eq!(group_lines(Lang::En, &group(GroupKind::OldInstallers, vec![])), ("Nothing found".into(), String::new()));
         let na = Group::new(GroupKind::Leftovers, GroupState::NotAvailable(candidates::NOT_AVAILABLE.into()));
-        assert_eq!(group_lines(&na), ("Not available on this system yet".into(), String::new()), "never 'nothing found'");
+        assert_eq!(group_lines(Lang::En, &na), ("Not available on this system yet".into(), String::new()), "never 'nothing found'");
         let nr = Group::new(GroupKind::Leftovers, GroupState::NotRead("apps unreadable".into()));
-        assert_eq!(group_lines(&nr).0, "apps unreadable");
-        assert_eq!(levels_text(&[]), "");
-        assert_eq!(levels_text(&[cand("a", 1, Level::SafeToRemove)]), "Safe to remove");
-        assert_eq!([0, 1, 2].map(items_text), ["0 items", "1 item", "2 items"]);
+        assert_eq!(group_lines(Lang::En, &nr).0, "apps unreadable");
+        assert_eq!(levels_text(Lang::En, &[]), "");
+        assert_eq!(levels_text(Lang::En, &[cand("a", 1, Level::SafeToRemove)]), "Safe to remove");
+        assert_eq!([0, 1, 2].map(|n| items_text(Lang::En, n)), ["0 items", "1 item", "2 items"]);
     }
 
     #[test]
     fn duplicates_row_per_state() {
-        assert_eq!(dup_lines(&DupView::NotStarted, false), ("Run a scan first".into(), String::new(), None));
-        let (top, sub, b) = dup_lines(&DupView::NotStarted, true);
-        assert!(top == "Not compared yet" && sub.contains("nothing of their contents is stored or sent") && b == Some("Compare"));
+        assert_eq!(dup_lines(Lang::En, &DupView::NotStarted, false), ("Run a scan first".into(), String::new(), None));
+        let (top, sub, b) = dup_lines(Lang::En, &DupView::NotStarted, true);
+        assert!(top == "Not compared yet" && sub.contains("nothing of their contents is stored or sent") && b == Some(DupButton::Compare));
         let p = Progress { files_done: 1, files_total: 2, bytes_read: 0, sets: 1, skips: Skips::default() };
-        let (_, sub, b) = dup_lines(&DupView::Running(p.clone()), true);
-        assert_eq!((sub.as_str(), b), (progress_text(&p).as_str(), Some("Cancel")));
-        assert!(progress_text(&p).starts_with("Comparing 1 of 2 files") && progress_text(&p).ends_with("1 set so far"));
-        assert_eq!(dup_lines(&DupView::Cancelled, true).2, Some("Compare"));
-        assert_eq!(dup_lines(&DupView::Failed("x".into()), true).0, "x");
-        let (top, _, b) = dup_lines(&DupView::Done(group(GroupKind::Duplicates, vec![])), true);
-        assert_eq!((top.as_str(), b), ("Nothing found", Some("Compare again")));
+        let (_, sub, b) = dup_lines(Lang::En, &DupView::Running(p.clone()), true);
+        assert_eq!((sub.as_str(), b), (progress_text(Lang::En, &p).as_str(), Some(DupButton::Cancel)));
+        assert!(progress_text(Lang::En, &p).starts_with("Comparing 1 of 2 files") && progress_text(Lang::En, &p).ends_with("1 set so far"));
+        assert_eq!(dup_lines(Lang::En, &DupView::Cancelled, true).2, Some(DupButton::Compare));
+        assert_eq!(dup_lines(Lang::En, &DupView::Failed("x".into()), true).0, "x");
+        let (top, _, b) = dup_lines(Lang::En, &DupView::Done(group(GroupKind::Duplicates, vec![])), true);
+        assert_eq!((top.as_str(), b), ("Nothing found", Some(DupButton::CompareAgain)));
         // Something was left out: never "nothing found", and the reasons with their counts.
         let noted = |items| Group { note: "Not compared: cloud or offline files (3), files under 1 MB".into(), ..group(GroupKind::Duplicates, items) };
-        let (top, sub, _) = dup_lines(&DupView::Done(noted(vec![])), true);
+        let (top, sub, _) = dup_lines(Lang::En, &DupView::Done(noted(vec![])), true);
         assert_eq!((top.as_str(), sub.as_str()), ("None in what was looked at", "Not compared: cloud or offline files (3), files under 1 MB"));
-        let (_, sub, _) = dup_lines(&DupView::Done(noted(vec![cand("a", 1, Level::CheckFirst)])), true);
+        let (_, sub, _) = dup_lines(Lang::En, &DupView::Done(noted(vec![cand("a", 1, Level::CheckFirst)])), true);
         assert!(sub.starts_with("1 item") && sub.ends_with("files under 1 MB"), "{sub}");
         let left = Group { note: "3 folders could not be read".into(), ..group(GroupKind::Leftovers, vec![]) };
-        assert_eq!(group_lines(&left).0, "3 folders could not be read");
+        assert_eq!(group_lines(Lang::En, &left).0, "3 folders could not be read");
         // Found but protected is not "nothing found" either.
         let g = Group { blocked: 2, ..group(GroupKind::LargeUntouched, vec![]) };
-        assert_eq!(group_lines(&g).1, "2 items found, but protected");
+        assert_eq!(group_lines(Lang::En, &g).1, "2 items found, but protected");
     }
 
     #[test]
@@ -865,17 +892,17 @@ mod tests {
         assert_eq!(scan_gate(true, &p(false, false, false)), ScanGate::Stopped, "a tree without a finished scan is not trusted");
         assert_eq!(scan_gate(true, &p(true, false, false)), ScanGate::Running, "partial results of a running scan");
         assert_eq!(scan_gate(false, &p(false, false, false)), ScanGate::NoScan);
-        assert!(gate_text(ScanGate::Stopped).unwrap().contains("stopped") && gate_text(ScanGate::Stopped).unwrap().contains("complete scan"));
-        assert_eq!(gate_text(ScanGate::Complete), None);
+        assert!(gate_text(Lang::En, ScanGate::Stopped).unwrap().contains("stopped") && gate_text(Lang::En, ScanGate::Stopped).unwrap().contains("complete scan"));
+        assert_eq!(gate_text(Lang::En, ScanGate::Complete), None);
     }
 
     #[test]
     fn footer_words() {
-        assert!(footer_text(0, 0, 0).starts_with("Nothing is ticked"));
-        assert!(footer_text(2, 2048, 0).starts_with("2 items selected"));
-        assert!(footer_text(1, 1, 0).starts_with("1 item selected"));
-        assert!(footer_text(1, 1, 2).ends_with("2 items left out: the kept copy of a duplicate is in them"));
-        assert!(!footer_text(0, 0, 1).contains("Nothing is ticked"), "something is ticked, the kept copy took it out");
+        assert!(footer_text(Lang::En, 0, 0, 0).starts_with("Nothing is ticked"));
+        assert!(footer_text(Lang::En, 2, 2048, 0).starts_with("2 items selected"));
+        assert!(footer_text(Lang::En, 1, 1, 0).starts_with("1 item selected"));
+        assert!(footer_text(Lang::En, 1, 1, 2).ends_with("2 items left out: the kept copy of a duplicate is in them"));
+        assert!(!footer_text(Lang::En, 0, 0, 1).contains("Nothing is ticked"), "something is ticked, the kept copy took it out");
     }
 
     /// The duplicate worker: started on an empty tree, finishes, resets.

@@ -2,6 +2,10 @@
 //! process tree, trend columns, heat-map cells, real shell icons, the process details view and
 //! the actions.
 
+use super::age_words::AgeWords as _;
+use crate::tr;
+use crate::i18n::Lang;
+use crate::i18n::label;
 use super::icons::IconCache;
 use super::kit;
 use super::pro_pages::{page_layout, toolbar};
@@ -13,7 +17,7 @@ use super::widgets::{self, Button, ButtonKind, ButtonSize, Dot, Icon};
 use super::{App, FrameData};
 use crate::metrics::reading::{Total, NONE_TEXT};
 use crate::metrics::{Clock, History, SampleStamps, Series};
-use crate::pro::connections::{Conn, Proto};
+use crate::pro::connections::{Conn, Proto, Scope};
 use crate::platform::{Os, OS};
 use crate::process::group as pgroup;
 use crate::process::highlight::{self, Highlights, Mark};
@@ -54,11 +58,17 @@ const NET_HOT: f32 = 10.0 * 1048576.0;
 const POWER_HOT: f32 = 15.0;
 /// Width of the "Columns" button at the right end of the filter tabs.
 const COLUMNS_W: f32 = 140.0;
-/// The filter tabs; the fourth holds the OS's own processes ("Windows", else "System").
-/// What the Processes page and the Summary's app list say before the first sample has a process list.
-pub(super) const FIRST_LIST: &str = "Reading the processes\u{2026}";
+/// How many filter tabs there are, see [`views`].
+const VIEWS: usize = 6;
 
-const VIEWS: [&str; 6] = ["All", "Apps", "Background", process::os_group(), "Services", "Suspended"];
+/// The filter tabs; the fourth holds the OS's own processes ("Windows", else "System").
+fn views(lang: Lang) -> [&'static str; VIEWS] {
+    let own = match OS {
+        Os::Windows => process::os_group(),
+        _ => tr!(lang, view_system),
+    };
+    [tr!(lang, view_all), tr!(lang, view_apps), tr!(lang, view_background), own, tr!(lang, nav_services), tr!(lang, view_suspended)]
+}
 
 /// Column display order; the first entries are the ones shown by default.
 const ORDER: [Column; 25] = [
@@ -96,9 +106,9 @@ fn proc_table_id() -> egui::Id {
 
 /// The "Power (est.)" line of the process details: the estimate and the package figure it is a
 /// share of ("0.4 W of 31 W CPU package"), a dash without a reading.
-fn power_fact(w: Option<f32>, package_w: Option<f32>) -> String {
+fn power_fact(lang: Lang, w: Option<f32>, package_w: Option<f32>) -> String {
     match (w, package_w.filter(|p| p.is_finite())) {
-        (Some(_), Some(p)) => format!("{} of {} CPU package", process::power::format_watts(w), process::power::format_watts(Some(p))),
+        (Some(_), Some(p)) => tr!(lang, power_of_package, power = process::power::format_watts(w).to_string(), package = process::power::format_watts(Some(p)).to_string()),
         _ => process::power::format_watts(None),
     }
 }
@@ -123,7 +133,7 @@ pub struct ProcState {
     pub collapsed: HashSet<(u32, i64)>,
     /// Groups listing all their members instead of the first few.
     pub show_all: HashSet<(u32, i64)>,
-    /// Filter tab (index into [`VIEWS`]).
+    /// Filter tab (index into [`views`]).
     pub view: usize,
     /// The details view of the selected process replaces the list.
     pub details: bool,
@@ -146,6 +156,8 @@ pub struct ProcState {
     /// When the trend samples were taken (#208): one ring for all of them.
     spark_times: SampleStamps,
     conns_table: TableState,
+    /// The language of the column titles last frame.
+    titles_lang: Option<Lang>,
     /// The header search text seen last frame (editing it closes the details view).
     filter_seen: String,
     /// New and exited processes ("Highlight new and exited processes").
@@ -158,7 +170,7 @@ pub struct ProcState {
 
 #[derive(Debug, PartialEq)]
 enum Entry {
-    Group(&'static str, usize),
+    Group(Section, usize),
     Row { idx: usize, depth: usize, kids: usize, open: bool },
     /// "+ n more processes" of the group `key`.
     More { key: (u32, i64), n: usize },
@@ -631,11 +643,11 @@ fn build_model(rows: &[ProcessRow], k: &ModelKey) -> Model {
         // the empty table says the processes are being read (#243, rule 51).
         0 if rows.is_empty() => {}
         0 => {
-            built.entries.push(Entry::Group("Apps", live_apps));
+            built.entries.push(Entry::Group(Section::Apps, live_apps));
             for i in &groups.apps {
                 push_root(*i, &tctx, &mut built);
             }
-            built.entries.push(Entry::Group("Background processes", live_bg));
+            built.entries.push(Entry::Group(Section::Background, live_bg));
             for i in &groups.bg {
                 push_root(*i, &tctx, &mut built);
             }
@@ -701,7 +713,7 @@ struct Reveal {
 /// process, else it is *All*. Only what is closed on the way to the process is opened. The group
 /// lists all its members only if the row would be behind its "more" line. `None`: no tab has the
 /// process (it is gone, or not listed), so nothing changes.
-fn reveal(active: usize, tabs: [bool; VIEWS.len()], path: impl FnOnce(usize) -> JumpPath) -> Option<Reveal> {
+fn reveal(active: usize, tabs: [bool; VIEWS], path: impl FnOnce(usize) -> JumpPath) -> Option<Reveal> {
     let view = if tabs.get(active) == Some(&true) {
         active
     } else if tabs[0] {
@@ -717,9 +729,9 @@ fn reveal(active: usize, tabs: [bool; VIEWS.len()], path: impl FnOnce(usize) -> 
 
 /// Which tabs list row `i` of `rows`, as [`build_model`] fills them; `m` is the model of *All*
 /// without a search. None for a row that is not listed (TMOP itself, when hidden).
-fn tabs_of(m: &Model, rows: &[ProcessRow], i: usize, tree_view: bool) -> [bool; VIEWS.len()] {
+fn tabs_of(m: &Model, rows: &[ProcessRow], i: usize, tree_view: bool) -> [bool; VIEWS] {
     if !m.visible.contains(&i) {
-        return [false; VIEWS.len()];
+        return [false; VIEWS];
     }
     // The grouped list puts what runs below an app under *Apps*; the tree view picks by window.
     let app = if tree_view { rows[i].has_window } else { m.all.in_app[i] };
@@ -868,10 +880,10 @@ pub(super) fn key_once(ctx: &egui::Context, key: egui::Key) -> bool {
 }
 
 /// "1 s", "0.5 s" or "paused".
-fn interval_text(iv: Option<Duration>) -> String {
+fn interval_text(lang: Lang, iv: Option<Duration>) -> String {
     match iv {
         Some(d) => format!("{} s", d.as_secs_f32()),
-        None => "paused".into(),
+        None => tr!(lang, updates_paused).into(),
     }
 }
 
@@ -887,8 +899,24 @@ fn span_text(secs: f32) -> String {
 }
 
 /// "N apps · M processes" in the subtitle, each count singular for exactly one (#322).
-fn apps_processes_text(apps: usize, processes: usize) -> String {
-    format!("{} \u{b7} {}", widgets::counted(apps as u64, "app", "apps"), widgets::counted(processes as u64, "process", "processes"))
+fn apps_processes_text(lang: Lang, apps: usize, processes: usize) -> String {
+    format!("{} \u{b7} {}", tr!(lang, app_count, n = apps as u64), tr!(lang, processes, n = processes as u64))
+}
+
+/// The two parts of the *All* tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Section {
+    Apps,
+    Background,
+}
+
+impl Section {
+    fn title(self, lang: Lang) -> &'static str {
+        match self {
+            Section::Apps => tr!(lang, view_apps),
+            Section::Background => tr!(lang, background_processes),
+        }
+    }
 }
 
 /// The wash of a group row ("APPS · 142"): `text` at 2 % (5 of 255), premultiplied as egui does
@@ -912,34 +940,34 @@ fn row_label_color(pal: &Palette, wash: Color32) -> Color32 {
 }
 
 /// "+ 1 more process", "+ N more processes": the row that stands for hidden group members (#322).
-fn more_processes_text(n: usize) -> String {
-    format!("+ {n} more {}", widgets::noun(n as u64, "process", "processes"))
+fn more_processes_text(lang: Lang, n: usize) -> String {
+    tr!(lang, more_processes, n = n as u64)
 }
 
 /// Length of `n` samples as text; without a sampling interval (paused) the sample count.
-fn samples_text(n: usize, iv: Option<Duration>) -> String {
+fn samples_text(lang: Lang, n: usize, iv: Option<Duration>) -> String {
     match iv {
         Some(d) => span_text(n as f32 * d.as_secs_f32()),
-        None => widgets::counted(n as u64, "sample", "samples"),
+        None => tr!(lang, sample_count, n = n as u64),
     }
 }
 
 /// The time the trend columns show (#208): [`SPARK_LEN`] updates of the step their samples are
 /// placed by. That is the sampling interval while the samples are evenly spaced; paused, the
 /// interval sampled at before, as the history strip counts it. Without either, the sample count.
-fn trend_span(clock: Option<Clock<'_>>, iv: Option<Duration>) -> String {
-    samples_text(SPARK_LEN, clock.map(|c| Duration::from_secs_f32(c.step())).or(iv))
+fn trend_span(lang: Lang, clock: Option<Clock<'_>>, iv: Option<Duration>) -> String {
+    samples_text(lang, SPARK_LEN, clock.map(|c| Duration::from_secs_f32(c.step())).or(iv))
 }
 
 /// The time the detail sparklines of the selected process show ("Resources · last 1m", #210):
 /// the samples of `s` a sparkline `width` px wide shows, each counted as one update as before,
 /// so from the oldest of them to the newest plus one update. By the sample times where `clock`
 /// places them, else in updates of `iv` (a sample count while paused).
-fn sel_span(width: f32, s: Option<&Series>, clock: Option<Clock<'_>>, iv: Option<Duration>) -> String {
+fn sel_span(lang: Lang, width: f32, s: Option<&Series>, clock: Option<Clock<'_>>, iv: Option<Duration>) -> String {
     let n = s.map_or(0, |s| s.values.len());
     match (s, clock.filter(|c| n > 0 && c.covers(n))) {
         (Some(s), Some(c)) => span_text(widgets::spark_secs(width, s, Some(c), None).unwrap_or(0.0) + c.step()),
-        _ => samples_text(s.map_or(0, |s| widgets::spark_visible(width, s.values.len(), s.capacity)).max(1), iv),
+        _ => samples_text(lang, s.map_or(0, |s| widgets::spark_visible(width, s.values.len(), s.capacity)).max(1), iv),
     }
 }
 
@@ -1034,11 +1062,11 @@ fn history_strip(p: &egui::Painter, rect: Rect, fd: &FrameData<'_>, pal: &Palett
     };
     let cells = [
         StripTile { label: "CPU", value: &first, unit: first_unit, lines: vec![(&cpu, fd.metric("cpu"), (0.0, 100.0))], net: false },
-        StripTile { label: "Memory", value: &second, unit: second_unit, lines: vec![(&mem, fd.metric("memory"), auto_range(&mem, fd.snap.memory.total as f32 * 0.02))], net: false },
-        StripTile { label: "Disk", value: disk_v, unit: spaced(disk_u), lines: vec![(&disk, fd.metric("disk"), (0.0, disk.max().max(1024.0 * 1024.0)))], net: false },
-        StripTile { label: "Network", value: net_v, unit: spaced(net_u), lines: vec![(&rx, fd.metric("network"), (0.0, net_hi)), (&tx, fd.metric("network"), (0.0, net_hi))], net: true },
+        StripTile { label: tr!(fd.lang, strip_memory), value: &second, unit: second_unit, lines: vec![(&mem, fd.metric("memory"), auto_range(&mem, fd.snap.memory.total as f32 * 0.02))], net: false },
+        StripTile { label: tr!(fd.lang, strip_disk), value: disk_v, unit: spaced(disk_u), lines: vec![(&disk, fd.metric("disk"), (0.0, disk.max().max(1024.0 * 1024.0)))], net: false },
+        StripTile { label: tr!(fd.lang, device_network), value: net_v, unit: spaced(net_u), lines: vec![(&rx, fd.metric("network"), (0.0, net_hi)), (&tx, fd.metric("network"), (0.0, net_hi))], net: true },
     ];
-    let mark = fd.age.mark();
+    let mark = fd.age.mark(fd.lang);
     for (t, StripTile { label, value, unit, lines, net }) in tiles.iter().zip(cells) {
         widgets::tracked_text(p, pos2(t.left() + 14.0, t.top() + 12.0), Align2::LEFT_TOP, &label.to_uppercase(), theme::ui(11.0), pal.text_faint, 0.14);
         let ur = p.text(pos2(t.right() - 14.0, t.top() + 10.0), Align2::RIGHT_TOP, &unit, theme::mono(13.0), pal.text_faint);
@@ -1054,9 +1082,9 @@ fn history_strip(p: &egui::Painter, rect: Rect, fd: &FrameData<'_>, pal: &Palett
         let ay = graph.bottom() + 6.0;
         p.text(pos2(graph.left(), ay), Align2::LEFT_TOP, &left, theme::mono(10.0), pal.text_faint);
         // While the values are old, their age (rule 258): shorter than the text it stands in for.
-        let middle = mark.as_deref().unwrap_or(if net { "\u{2193} solid \u{b7} \u{2191} dashed" } else { mid.as_str() });
+        let middle = mark.as_deref().unwrap_or(if net { tr!(fd.lang, strip_network_lines) } else { mid.as_str() });
         p.text(pos2(graph.center().x, ay), Align2::CENTER_TOP, middle, theme::mono(10.0), pal.text_faint);
-        p.text(pos2(graph.right(), ay), Align2::RIGHT_TOP, "now", theme::mono(10.0), pal.text_faint);
+        p.text(pos2(graph.right(), ay), Align2::RIGHT_TOP, tr!(fd.lang, axis_now), theme::mono(10.0), pal.text_faint);
     }
 }
 
@@ -1068,6 +1096,17 @@ impl App {
     /// The parent/child tree replaces the list ("Tree view").
     fn tree_view(&self) -> bool {
         self.settings.window.process_tree_view
+    }
+
+    /// What the toolbar needs in one row: as it was laid out for the English labels, and more where the language needs it.
+    fn toolbar_width(&self, p: &egui::Painter, lang: Lang) -> f32 {
+        let of = |text: &str, font, more: f32| widgets::text_width(p, text, font) + more + 8.0;
+        let button = |text: &str, icon: f32| of(text, theme::semibold(13.0), 28.0 + icon);
+        let (run, file) = (self.caps.run_task, crate::pro::inuse::AVAILABLE);
+        let mut need = button(tr!(lang, end_task), 0.0) + button(tr!(lang, refresh), 24.0) + of(tr!(lang, group_by_app), theme::ui(13.0), 52.0) + of(tr!(lang, tree_view), theme::ui(13.0), 52.0);
+        need += if run { button(tr!(lang, run_new_task), 24.0) } else { 0.0 };
+        need += if file { button(tr!(lang, find_file_use), 24.0) } else { 0.0 };
+        need.max(if run { 610.0 } else { 490.0 } + if file { 210.0 } else { 0.0 })
     }
 
     /// CPU % as displayed: share of the whole machine, or of one core with "Per Core CPU
@@ -1111,7 +1150,7 @@ impl App {
     }
 
     pub fn processes_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         // The clock of the highlights: one reading per frame.
         let now = Instant::now();
         let hold = self.update_highlights(fd, now);
@@ -1167,7 +1206,7 @@ impl App {
             sort: self.sort,
             tree_on,
             tree_view,
-            view: proc.view.min(VIEWS.len() - 1),
+            view: proc.view.min(VIEWS - 1),
             expanded: proc.expanded.clone(),
             show_all: proc.show_all.clone(),
             collapsed: proc.collapsed.clone(),
@@ -1194,9 +1233,9 @@ impl App {
         let title_area = ui.max_rect();
         // The placeholder before the first sample has no process list yet: it says so, never
         // "0 apps \u{b7} 0 processes" (#243, rule 51).
-        let heading = if fd.snap.seq == 0 { FIRST_LIST.to_string() } else { apps_processes_text(all.apps.iter().filter(live).count(), live_apps + live_bg) };
-        let subtitle = format!("  {} \u{b7} {heading} \u{b7} sorted by {}", if iv.is_some() { format!("live \u{b7} {}", interval_text(iv)) } else { "paused".to_string() }, col.title());
-        let body = self.page_title(ui, &pal, "Processes", &subtitle);
+        let heading = if fd.snap.seq == 0 { tr!(lang, reading_processes).to_string() } else { apps_processes_text(lang, all.apps.iter().filter(live).count(), live_apps + live_bg) };
+        let subtitle = format!("  {} \u{b7} {heading} \u{b7} {}", if iv.is_some() { tr!(lang, live_every, interval = interval_text(lang, iv)) } else { interval_text(lang, iv) }, tr!(lang, sorted_by, column = column_title(lang, col)));
+        let body = self.page_title(ui, &pal, tr!(lang, nav_processes), &subtitle);
         let st = theme::status(&pal);
         {
             let c = pos2(title_area.left() + 1.0 + 4.0, title_area.top() + 44.0 + 8.0);
@@ -1212,21 +1251,21 @@ impl App {
         let mut run_task = false;
         let mut file_in_use = false;
         let mut end_task = false;
-        let (tools, area) = page_layout(body, (if self.caps.run_task { 610.0 } else { 490.0 }) + if crate::pro::inuse::AVAILABLE { 210.0 } else { 0.0 });
+        let (tools, area) = page_layout(body, self.toolbar_width(ui.painter(), lang));
         toolbar(ui, tools, |ui| {
             ui.add_enabled_ui(sel_row.is_some(), |ui| {
-                end_task = Button::primary("End task").show(ui, &pal).clicked();
+                end_task = Button::primary(tr!(lang, end_task)).show(ui, &pal).clicked();
             });
             if self.caps.run_task {
-                run_task = widgets::button(ui, "Run new task", &pal, Some(Icon::Play)).clicked();
+                run_task = widgets::button(ui, tr!(lang, run_new_task), &pal, Some(Icon::Play)).clicked();
             }
             if crate::pro::inuse::AVAILABLE {
-                file_in_use = widgets::button(ui, "Find what's using a file\u{2026}", &pal, Some(Icon::Search)).clicked();
+                file_in_use = widgets::button(ui, tr!(lang, find_file_use), &pal, Some(Icon::Search)).clicked();
             }
-            refresh = widgets::button(ui, "Refresh", &pal, Some(Icon::Refresh)).clicked();
+            refresh = widgets::button(ui, tr!(lang, refresh), &pal, Some(Icon::Refresh)).clicked();
             // Three views, one at a time: the list, grouped by app, or the tree.
-            toggle_tree = check_chip(ui, "Group by app", tree_on && !tree_view, &pal);
-            toggle_view = check_chip(ui, "Tree view", tree_view, &pal);
+            toggle_tree = check_chip(ui, tr!(lang, group_by_app), tree_on && !tree_view, &pal);
+            toggle_view = check_chip(ui, tr!(lang, tree_view), tree_view, &pal);
         });
         if toggle_tree {
             // From the tree view "Group by app" switches to the grouped list.
@@ -1260,7 +1299,7 @@ impl App {
             history_strip(ui.painter(), strip, fd, &pal, iv);
         }
         let tabs_rect = Rect::from_min_size(pos2(area.left(), strip.bottom() + if strip_h > 0.0 { 14.0 } else { 0.0 }), vec2(area.width(), 36.0));
-        let tab_items: Vec<(&str, Option<usize>)> = VIEWS.iter().zip(counts).map(|(l, c)| (*l, c.filter(|_| fd.snap.seq > 0))).collect();
+        let tab_items: Vec<(&str, Option<usize>)> = views(lang).iter().zip(counts).map(|(l, c)| (*l, c.filter(|_| fd.snap.seq > 0))).collect();
         // The tabs stop short of the Columns button; the hairline carries on under it.
         let tabs_only = Rect::from_min_max(tabs_rect.min, pos2(tabs_rect.right() - COLUMNS_W - 8.0, tabs_rect.bottom()));
         ui.painter().line_segment([pos2(tabs_only.right(), tabs_rect.bottom() - 0.5), pos2(tabs_rect.right(), tabs_rect.bottom() - 0.5)], Stroke::new(1.0_f32, pal.sidebar_rule));
@@ -1269,7 +1308,7 @@ impl App {
         }
         kit::row_ui(ui, Rect::from_min_max(pos2(tabs_rect.right() - COLUMNS_W, tabs_rect.top()), pos2(tabs_rect.right(), tabs_rect.bottom() - 2.0)), |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let resp = Button::ghost("Columns").icon(Icon::ChevronDown).size(ButtonSize::Compact).show(ui, &pal);
+                let resp = Button::ghost(tr!(lang, columns)).icon(Icon::ChevronDown).size(ButtonSize::Compact).show(ui, &pal);
                 let id = ui.make_persistent_id("proc-columns");
                 if resp.clicked() {
                     egui::Popup::toggle_id(ui.ctx(), id);
@@ -1279,14 +1318,14 @@ impl App {
                     let (caps, power_known) = (self.caps.proc, self.proc.power_known);
                     for c in ORDER.into_iter().filter(|c| *c != Column::Name && column_offered(*c, &caps, power_known)) {
                         let mut shown = self.column_visible(c);
-                        let mut resp = ui.checkbox(&mut shown, theme::button_text(c.title()));
+                        let mut resp = ui.checkbox(&mut shown, theme::button_text(column_title(lang, c)));
                         if c == Column::Power {
-                            resp = resp.on_hover_text(process::power::ABOUT);
+                            resp = resp.on_hover_text(tr!(lang, power_about));
                         }
                         if c == Column::Network {
                             let state = if crate::platform::is_elevated() { process::netio::state() } else { process::netio::State::NeedsAdmin };
                             // Off: the column is hidden, nothing to tell.
-                            if let Some(why) = (state != process::netio::State::Off).then(|| state.reason()).flatten() {
+                            if let Some(why) = (state != process::netio::State::Off).then(|| net_reason_text(lang, &state)).flatten() {
                                 resp = resp.on_hover_text(why);
                             }
                         }
@@ -1297,7 +1336,7 @@ impl App {
                     // Columns are moved by dragging their header, or from its context menu.
                     if !self.settings.window.process_table_column_order.is_empty() {
                         ui.separator();
-                        if kit::menu_item(ui, "Reset column order", None, false) {
+                        if kit::menu_item(ui, tr!(lang, table_reset_order), None, false) {
                             self.set_column_order(ui.ctx(), Vec::new());
                         }
                     }
@@ -1309,7 +1348,7 @@ impl App {
 
         let max_mem = visible.iter().filter_map(|i| rows[*i].private_working_set).max().unwrap_or(1).max(1) as f32;
         let max_io = visible.iter().flat_map(|i| [rows[*i].read_bps, rows[*i].write_bps]).flatten().fold(0.0f64, f64::max).max(1.0) as f32;
-        let span = trend_span(self.proc.spark_times.clock(), iv);
+        let span = trend_span(lang, self.proc.spark_times.clock(), iv);
         let proc_caps = self.caps.proc;
         // The pids that host a service, for "Go to services": unknown until the list is read (it is
         // started when a menu opens).
@@ -1322,13 +1361,13 @@ impl App {
         let svc_page = self.caps.inventory;
         let mut want_services = false;
         // Why the Network column has no figures, while it has none.
-        let net_reason = process::netio::state().reason();
+        let net_reason = net_reason_text(lang, &process::netio::state());
         let net_off = net_reason.is_some();
         // While it has: whether the session dropped events.
-        let net_note = net_reason.or_else(|| process::netio::events_lost().note());
+        let net_note = net_reason.or_else(|| net_lost_text(lang, process::netio::events_lost()));
         // What the "Power (est.)" column is, and the package power no process was given (#226).
         let package_w = fd.taken.cpu.power.as_ref().map(|p| p.watts);
-        let power_note = process::power::header_note(package_w, process::power::unattributed(fd.rows, package_w), fd.snap.cpu.power_idle_w);
+        let power_note = power_note_text(lang, package_w, process::power::unattributed(fd.rows, package_w), fd.snap.cpu.power_idle_w);
         // The columns in the order the user chose (Name stays first, it carries the tree); hidden
         // ones keep their place for when they return. `shown[place]` indexes `ORDER`, and each
         // trend column travels with its data column (`places`).
@@ -1349,9 +1388,18 @@ impl App {
             }
         }
         let mut reorder = table::HeaderReorder::new(shown.len(), 1, !saved_order.is_empty()).with_csv();
-        let relayout = table::take_relayout(ui.ctx(), proc_table_id()).is_some();
-        let titles: Vec<String> = cols.iter().map(|c| c.title(&span)).collect();
-        let widths: Vec<f32> = cols.iter().map(|c| c.width(&self.settings.window.process_table_column_widths)).collect();
+        // Once after another language was chosen, too: its titles need other widths, and those kept would be saved as chosen ones.
+        let relayout = table::take_relayout(ui.ctx(), proc_table_id()).is_some() | (self.proc.titles_lang.replace(lang).is_some_and(|l| l != lang));
+        let titles: Vec<String> = cols.iter().map(|c| c.title(lang, &span)).collect();
+        let widths: Vec<f32> = {
+            let saved = &self.settings.window.process_table_column_widths;
+            // A width that nobody chose has room for the title with its arrow.
+            let title_w = |t: &str| widgets::tracked_width(ui.painter(), &format!("{} \u{2193}", t.to_uppercase()), theme::semibold(11.0), 0.08) + 22.0;
+            // The column of the status has room for each of its words.
+            let status_w = || [Status::Running, Status::Suspended, Status::NotResponding].iter().map(|s| widgets::chip_width(ui.painter(), status_label(lang, *s), true) + 16.0).fold(0.0, f32::max);
+            let need = |c: &PCol, t: &str| title_w(t).max(if *c == PCol::Data(Column::Status) { status_w() } else { 0.0 });
+            cols.iter().zip(&titles).map(|(c, t)| if saved.contains_key(c.id()) || c.is_trend() { c.width(saved) } else { c.width(saved).max(need(c, t)) }).collect()
+        };
         let heights: Vec<f32> = built
             .entries
             .iter()
@@ -1486,7 +1534,7 @@ impl App {
                                 if resp.clicked() {
                                     sort_click = Some(c.base());
                                 }
-                                reorder.cell(ui, &pal, &resp, places[k], r);
+                                reorder.cell(ui, &pal, fd.lang, &resp, places[k], r);
                             });
                         }
                         header.col(|ui| {
@@ -1498,7 +1546,7 @@ impl App {
                     })
                     .body(|body| {
                         body.heterogeneous_rows(heights.iter().copied(), |mut row| match &entries[row.index()] {
-                            Entry::Group(name, n) => {
+                            Entry::Group(section, n) => {
                                 let wash = group_wash(&pal);
                                 let label = row_label_color(&pal, wash);
                                 for ci in 0..=cols.len() {
@@ -1510,7 +1558,7 @@ impl App {
                                         p.line_segment([pos2(r.left(), r.top() + 0.5), pos2(r.right(), r.top() + 0.5)], Stroke::new(1.0_f32, pal.row_rule()));
                                         if ci == 0 {
                                             let clip = p.with_clip_rect(r.expand2(vec2(600.0, 0.0)));
-                                            widgets::tracked_text(&clip, pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, &format!("{} \u{b7} {n}", name.to_uppercase()), theme::semibold(11.0), label, 0.12);
+                                            widgets::tracked_text(&clip, pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, &format!("{} \u{b7} {n}", section.title(lang).to_uppercase()), theme::semibold(11.0), label, 0.12);
                                         }
                                     });
                                 }
@@ -1524,7 +1572,7 @@ impl App {
                                         drawn_bottom.set(drawn_bottom.get().max(r.bottom()));
                                         ui.painter().rect_filled(r, 0.0, wash);
                                         if ci == 0 {
-                                            ui.painter().text(pos2(r.left() + 56.0, r.center().y), Align2::LEFT_CENTER, more_processes_text(*n), theme::ui(13.0), label);
+                                            ui.painter().text(pos2(r.left() + 56.0, r.center().y), Align2::LEFT_CENTER, more_processes_text(lang, *n), theme::ui(13.0), label);
                                         }
                                     });
                                 }
@@ -1556,14 +1604,14 @@ impl App {
                                 let cx = CellCtx { max_mem, max_io, selected: is_sel, depth: *depth, kids: *kids, open: *open, size: built.size.get(idx).copied().unwrap_or(1), agg, logical, per_core, trend, clock: trend_clock, mem_color, st, net_off, tree: tree_view, dim, mark, exited: ghost };
                                 for (ci, c) in cols.iter().enumerate() {
                                     row.col(|ui| {
-                                        if cell_ui(ui, r, *c, &pal, cx, icons, ci == 0, false) {
+                                        if cell_ui(ui, r, *c, &pal, lang, cx, icons, ci == 0, false) {
                                             toggle = Some(key);
                                         }
                                     });
                                 }
                                 row.col(|ui| {
                                     drawn_bottom.set(drawn_bottom.get().max(ui.max_rect().bottom()));
-                                    cell_ui(ui, r, PCol::Data(Column::Name), &pal, CellCtx { kids: 0, ..cx }, icons, false, true);
+                                    cell_ui(ui, r, PCol::Data(Column::Name), &pal, lang, CellCtx { kids: 0, ..cx }, icons, false, true);
                                 });
                                 let resp = row.response();
                                 if resp.clicked() || resp.secondary_clicked() {
@@ -1580,7 +1628,7 @@ impl App {
                                 }
                                 kit::context_menu(&resp, |ui| {
                                     if ghost {
-                                        exited_menu(ui, r);
+                                        exited_menu(ui, lang, r);
                                         return;
                                     }
                                     let svc = match (svc_page, &svc_pids) {
@@ -1589,7 +1637,7 @@ impl App {
                                         (true, Some(p)) => Svc::Pids(p),
                                     };
                                     want_services = svc_page;
-                                    if let Some(a) = action_menu(ui, r, &proc_caps, svc) {
+                                    if let Some(a) = action_menu(ui, lang, r, &proc_caps, svc) {
                                         menu_pick = Some((a, r.clone()));
                                     }
                                 });
@@ -1604,11 +1652,11 @@ impl App {
             });
         });
         if built.entries.is_empty() {
-            kit::empty_state(&p, table_rect.shrink2(vec2(0.0, 40.0)), &pal, if fd.snap.seq == 0 { FIRST_LIST } else { "No matching processes" });
+            kit::empty_state(&p, table_rect.shrink2(vec2(0.0, 40.0)), &pal, if fd.snap.seq == 0 { tr!(lang, reading_processes) } else { tr!(lang, processes_none_match) });
         }
         p.rect_stroke(table_rect, 8.0, Stroke::new(1.0_f32, pal.grid), egui::StrokeKind::Outside);
         if let Some(export) = reorder.csv_request() {
-            let text = csv_of(rows, live_n, entries, &built.agg, &cols, per_core, logical, net_off, &span);
+            let text = csv_of(rows, live_n, entries, &built.agg, &cols, per_core, logical, net_off);
             super::csv::deliver(ui.ctx(), export, text, "processes");
         }
         if let Some(order) = reorder.finish(ui, table_inner, &pal).and_then(|change| table::reordered(&order_ids, &saved_order, &shown, change)) {
@@ -1673,20 +1721,20 @@ impl App {
         if let (Some(r), Some((agg, n))) = (&sel_row, sel_info) {
             kit::floating_bar(ui, area, "proc-selection", |ui| {
                 ui.spacing_mut().item_spacing.x = 18.0;
-                ui.label(RichText::new(format!("{} selected", r.name)).font(theme::semibold(13.0)).color(pal.text));
+                ui.label(RichText::new(tr!(lang, process_selected, name = r.name.to_string())).font(theme::semibold(13.0)).color(pal.text));
                 // A dash after its name for no reading, "≥" for a lower bound (rules 46, 47).
                 let cpu = if agg.cpu.value().is_some() { agg.cpu.text(|c| format!("{:.1}% CPU", self.shown_cpu(c as f32, logical))) } else { format!("CPU {NONE_TEXT}") };
-                let mem = if agg.mem.value().is_some() { agg.mem.text(format_bytes) } else { format!("memory {NONE_TEXT}") };
-                let mut info = format!("{n} process{} \u{b7} {cpu} \u{b7} {mem}", if n == 1 { "" } else { "es" });
+                let mem = if agg.mem.value().is_some() { agg.mem.text(format_bytes) } else { tr!(lang, selection_no_memory, none = NONE_TEXT) };
+                let mut info = format!("{} \u{b7} {cpu} \u{b7} {mem}", tr!(lang, processes, n = n as u64));
                 if self.column_visible(Column::Power) {
-                    info.push_str(&format!(" \u{b7} {} (est.)", agg.power.text(|w| process::power::format_watts(Some(w as f32)))));
+                    info.push_str(&format!(" \u{b7} {}", tr!(lang, estimated_power, power = agg.power.text(|w| process::power::format_watts(Some(w as f32))))));
                 }
                 ui.label(RichText::new(info).font(theme::mono(12.0)).color(pal.text_dim));
-                let (label, action) = if r.status == Status::Suspended { ("Resume", Action::Resume) } else { ("Suspend", Action::Suspend) };
+                let (label, action) = if r.status == Status::Suspended { (tr!(lang, resume), Action::Resume) } else { (tr!(lang, suspend), Action::Suspend) };
                 if proc_caps.suspend && Button::new(label).size(ButtonSize::Medium).show(ui, &pal).clicked() {
                     requested = Some((action, r.clone()));
                 }
-                if Button::primary("End task").size(ButtonSize::Medium).show(ui, &pal).clicked() {
+                if Button::primary(tr!(lang, end_task)).size(ButtonSize::Medium).show(ui, &pal).clicked() {
                     requested = Some((Action::EndTask, r.clone()));
                 }
             });
@@ -1712,7 +1760,7 @@ impl App {
 
     /// The process details view: header with the actions, then the Summary or Network tab.
     fn details_view(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>, r: &ProcessRow, requested: &mut Option<(Action, ProcessRow)>) {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         let st = theme::status(&pal);
         let ctx = ui.ctx().clone();
         if self.pending.is_none() && !ctx.egui_wants_keyboard_input() && key_once(&ctx, egui::Key::Escape) {
@@ -1744,9 +1792,9 @@ impl App {
 
         // Breadcrumb.
         let crumb_font = theme::ui(13.0);
-        let back = Rect::from_min_size(pos2(x0, y), vec2(widgets::text_width(&p, "\u{2039} Processes", crumb_font.clone()), 20.0));
+        let back = Rect::from_min_size(pos2(x0, y), vec2(widgets::text_width(&p, tr!(lang, back_to_processes), crumb_font.clone()), 20.0));
         let back_resp = ui.interact(back, ui.scope_id().with("proc-back"), Sense::click());
-        p.text(back.left_center(), Align2::LEFT_CENTER, "\u{2039} Processes", crumb_font.clone(), if back_resp.hovered() { pal.text } else { pal.text_faint });
+        p.text(back.left_center(), Align2::LEFT_CENTER, tr!(lang, back_to_processes), crumb_font.clone(), if back_resp.hovered() { pal.text } else { pal.text_faint });
         let rest = p.text(pos2(back.right() + 8.0, y + 10.0), Align2::LEFT_CENTER, format!("/ {group_name} /"), crumb_font.clone(), pal.text_faint);
         p.text(pos2(rest.right() + 8.0, y + 10.0), Align2::LEFT_CENTER, &r.name, crumb_font, pal.text);
         if back_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -1760,20 +1808,20 @@ impl App {
         widgets::icon_box(&p, icon, &pal, tex, r.name.chars().next().unwrap_or('?'));
         let tx = icon.right() + 22.0;
         let caps = self.caps.proc;
-        let eff_off = format!("{}: off", process::efficiency_word());
+        let eff_off = tr!(lang, mode_is_on, mode = efficiency_name(lang));
         let buttons = [
-            (r.path.is_some().then_some("Open file location"), ButtonKind::Secondary, Some(Icon::Folder), Action::OpenFileLocation),
-            (caps.efficiency.then_some(if r.efficiency { eff_off.as_str() } else { process::efficiency_word() }), ButtonKind::Secondary, None, Action::Efficiency(!r.efficiency)),
-            (caps.suspend.then_some(if r.status == Status::Suspended { "Resume" } else { "Suspend" }), ButtonKind::Secondary, None, if r.status == Status::Suspended { Action::Resume } else { Action::Suspend }),
-            (Some("End task"), ButtonKind::Primary, None, Action::EndTask),
-            (Some("End task tree\u{2026}"), ButtonKind::Danger, None, Action::EndTree),
+            (r.path.is_some().then_some(tr!(lang, open_file_location)), ButtonKind::Secondary, Some(Icon::Folder), Action::OpenFileLocation),
+            (caps.efficiency.then_some(if r.efficiency { eff_off.as_str() } else { efficiency_name(lang) }), ButtonKind::Secondary, None, Action::Efficiency(!r.efficiency)),
+            (caps.suspend.then_some(if r.status == Status::Suspended { tr!(lang, resume) } else { tr!(lang, suspend) }), ButtonKind::Secondary, None, if r.status == Status::Suspended { Action::Resume } else { Action::Suspend }),
+            (Some(tr!(lang, end_task)), ButtonKind::Primary, None, Action::EndTask),
+            (Some(tr!(lang, end_task_tree)), ButtonKind::Danger, None, Action::EndTree),
         ];
         let btn_w: f32 = buttons.iter().filter_map(|b| b.0).map(|l| widgets::text_width(&p, l, theme::semibold(13.0)) + 28.0 + 8.0).sum::<f32>() + if r.path.is_some() { 22.0 } else { 0.0 };
         let inline = full.width() - (tx - full.left()) - btn_w > 380.0;
         let title_w = if inline { full.right() - btn_w - tx - 16.0 } else { full.right() - tx };
         let name_r = widgets::text_fit(&p, pos2(tx, y - 4.0), Align2::LEFT_TOP, &r.name, theme::light(36.0), pal.text, title_w - 120.0);
         p.text(pos2(name_r.right() + 12.0, name_r.bottom() - 8.0), Align2::LEFT_BOTTOM, format!("PID {}", r.pid), theme::mono(16.0), pal.text_faint);
-        widgets::text_fit(&p, pos2(tx, y + 42.0), Align2::LEFT_TOP, r.description.as_deref().unwrap_or("No description"), theme::ui(15.0), pal.text_dim, title_w);
+        widgets::text_fit(&p, pos2(tx, y + 42.0), Align2::LEFT_TOP, r.description.as_deref().unwrap_or(tr!(lang, no_description)), theme::ui(15.0), pal.text_dim, title_w);
         let (btn_rect, header_bottom) = if inline {
             (Rect::from_min_max(pos2(full.right() - btn_w - 4.0, y + 14.0), pos2(full.right(), y + 50.0)), y + 64.0)
         } else {
@@ -1801,14 +1849,14 @@ impl App {
 
         // Tabs.
         let tabs_rect = Rect::from_min_size(pos2(x0, y), vec2(full.right() - x0, 36.0));
-        let items: [(&str, Option<usize>); 2] = [("Summary", None), ("Network", Some(conns.len()))];
+        let items: [(&str, Option<usize>); 2] = [(tr!(lang, nav_summary), None), (tr!(lang, device_network), Some(conns.len()))];
         if let Some(t) = widgets::tab_bar(ui, tabs_rect, &pal, &items, self.proc.details_tab, None) {
             self.proc.details_tab = t;
         }
         let area = Rect::from_min_max(pos2(x0, tabs_rect.bottom() + 16.0), full.max);
 
         if self.proc.details_tab == 1 {
-            self.network_tab(ui, &pal, area, r, &conns, loading_conns);
+            self.network_tab(ui, &pal, lang, area, r, &conns, loading_conns);
             return;
         }
 
@@ -1817,11 +1865,11 @@ impl App {
         let logical = fd.snap.cpu.logical_count;
         let mut go_parent: Option<(u32, i64)> = None;
         let mut go_network = false;
-        let mut facts = self.facts(r, &group_name, group_n, parent.as_ref().map(|p| p.0.as_str()), logical, &st);
+        let mut facts = self.facts(lang, r, &group_name, group_n, parent.as_ref().map(|p| p.0.as_str()), logical, &st);
         if self.proc.power_known {
             // After the CPU line (#226).
-            let at = facts.iter().position(|f| f.0 == "CPU").map_or(facts.len(), |i| i + 1);
-            facts.insert(at, ("Power (est.)", power_fact(r.power_w, fd.taken.cpu.power.as_ref().map(|p| p.watts)), true, None));
+            let at = facts.iter().position(|f| f.0 == Fact::Cpu).map_or(facts.len(), |i| i + 1);
+            facts.insert(at, (Fact::Power, power_fact(lang, r.power_w, fd.taken.cpu.power.as_ref().map(|p| p.watts)), true, None));
         }
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
             egui::ScrollArea::vertical().id_salt("proc-details-scroll").auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
@@ -1834,8 +1882,8 @@ impl App {
                 let res_h = 156.0;
                 let shown_conns = conns.len().min(6);
                 let net_h = 18.0 + 22.0 + 30.0 + shown_conns.max(1) as f32 * 34.0 + 16.0;
-                let path_text = r.path.clone().unwrap_or_else(|| if r.pid <= 4 { NONE_TEXT.into() } else { "Access denied".into() });
-                let cmd_text = r.command_line.clone().unwrap_or_else(|| if r.pid <= 4 { NONE_TEXT.into() } else { "Access denied".into() });
+                let path_text = r.path.clone().unwrap_or_else(|| if r.pid <= 4 { NONE_TEXT.into() } else { tr!(lang, access_denied).into() });
+                let cmd_text = r.command_line.clone().unwrap_or_else(|| if r.pid <= 4 { NONE_TEXT.into() } else { tr!(lang, access_denied).into() });
                 let code_h = |t: &str| 20.0 + (p.layout(t.to_string(), theme::mono(12.0), pal.text_code(), (aside_w - 44.0 - 52.0).max(20.0)).size().y + 20.0).clamp(40.0, 150.0);
                 let (path_h, cmd_h) = (code_h(&path_text), code_h(&cmd_text));
                 let kv_h = facts.len() as f32 * 28.0;
@@ -1852,7 +1900,7 @@ impl App {
                 let spark_w = (main_w - 44.0 - 3.0 * 20.0) / 4.0;
                 // Placed by the time of each sample (#210), as is the span in the title.
                 let sel_clock = self.proc.sel_times.clock();
-                let inner = kit::section_card(&p, res, &pal, &format!("Resources \u{b7} last {}", sel_span(spark_w, self.proc.sel_cpu.as_ref(), sel_clock, interval)), unread_note(r));
+                let inner = kit::section_card(&p, res, &pal, &tr!(lang, resources_last, span = sel_span(lang, spark_w, self.proc.sel_cpu.as_ref(), sel_clock, interval)), unread_note(lang, r));
                 // GPU only where the system has per-process GPU figures (#243): not on macOS.
                 let gpu_col = self.caps.proc.gpu_details;
                 let cols = kit::hsplit(inner, if gpu_col { &[1.0; 4] } else { &[1.0; 3] }, 20.0);
@@ -1868,8 +1916,8 @@ impl App {
                 let gpu_hi = self.proc.sel_gpu.as_ref().map(|s| (s.max() * 1.25).max(5.0)).unwrap_or(5.0);
                 let mut cells = vec![
                     ResColumn { label: "CPU", value: &cpu_txt, unit: &cpu_unit, series: self.proc.sel_cpu.as_ref(), color: fd.metric("cpu"), range: (0.0, cpu_hi) },
-                    ResColumn { label: "Memory", value: split_unit(&mem_txt).0, unit: split_unit(&mem_txt).1, series: self.proc.sel_mem.as_ref(), color: fd.metric("memory"), range: mem_range },
-                    ResColumn { label: "Disk", value: split_unit(&disk_txt).0, unit: split_unit(&disk_txt).1, series: self.proc.sel_disk.as_ref(), color: fd.metric("disk"), range: (0.0, disk_hi) },
+                    ResColumn { label: tr!(lang, device_memory), value: split_unit(&mem_txt).0, unit: split_unit(&mem_txt).1, series: self.proc.sel_mem.as_ref(), color: fd.metric("memory"), range: mem_range },
+                    ResColumn { label: tr!(lang, device_disk), value: split_unit(&disk_txt).0, unit: split_unit(&disk_txt).1, series: self.proc.sel_disk.as_ref(), color: fd.metric("disk"), range: (0.0, disk_hi) },
                 ];
                 if gpu_col {
                     cells.push(ResColumn { label: "GPU", value: &gpu_txt, unit: &gpu_unit, series: self.proc.sel_gpu.as_ref(), color: fd.metric("gpu"), range: (0.0, gpu_hi) });
@@ -1885,21 +1933,21 @@ impl App {
 
                 // Connections.
                 let net = Rect::from_min_size(pos2(main.left(), res.bottom() + 16.0), vec2(main_w, net_h));
-                let inner = kit::section_card(&p, net, &pal, "Network connections", "");
-                let link = p.text(pos2(net.right() - 22.0, net.top() + 14.0), Align2::RIGHT_TOP, "Network tab \u{2192}", theme::ui(13.0), st.info);
+                let inner = kit::section_card(&p, net, &pal, tr!(lang, network_connections), "");
+                let link = p.text(pos2(net.right() - 22.0, net.top() + 14.0), Align2::RIGHT_TOP, tr!(lang, network_tab_link), theme::ui(13.0), st.info);
                 let link_resp = ui.interact(link.expand(4.0), ui.scope_id().with("proc-net-link"), Sense::click());
                 if link_resp.hovered() {
-                    p.text(link.right_top(), Align2::RIGHT_TOP, "Network tab \u{2192}", theme::ui(13.0), theme::lighten(st.info, 0.25));
+                    p.text(link.right_top(), Align2::RIGHT_TOP, tr!(lang, network_tab_link), theme::ui(13.0), theme::lighten(st.info, 0.25));
                 }
                 if link_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     go_network = true;
                 }
                 let xs = [inner.left(), inner.left() + inner.width() * 0.44, inner.left() + inner.width() * 0.58, inner.left() + inner.width() * 0.76];
-                for (x, h) in xs.iter().zip(["Remote", "Port", "Protocol", "State"]) {
+                for (x, h) in xs.iter().zip([tr!(lang, conn_remote), tr!(lang, conn_port), tr!(lang, conn_protocol), tr!(lang, conn_state)]) {
                     widgets::tracked_text(&p, pos2(*x, inner.top() + 2.0), Align2::LEFT_TOP, &h.to_uppercase(), theme::ui(11.0), pal.text_faint, 0.08);
                 }
                 if conns.is_empty() {
-                    let text = if loading_conns { "Reading connection tables\u{2026}" } else { "No network connections" };
+                    let text = if loading_conns { tr!(lang, reading_connections) } else { tr!(lang, no_connections) };
                     p.text(pos2(inner.left(), inner.top() + 30.0 + 17.0), Align2::LEFT_CENTER, text, theme::ui(13.0), pal.text_faint);
                 }
                 for (k, cn) in conns.iter().take(6).enumerate() {
@@ -1921,16 +1969,18 @@ impl App {
                     } else {
                         (st.warn, Dot::Half)
                     };
-                    widgets::status_text(&p, pos2(xs[3], cy), cn.state_name(), color, dot);
+                    widgets::status_text(&p, pos2(xs[3], cy), conn_state(lang, cn), color, dot);
                 }
 
                 // Facts.
-                let inner = kit::section_card(&p, aside, &pal, "About this process", "");
-                let items: Vec<(String, String, bool, Option<Color32>)> = facts.iter().map(|f| (f.0.to_string(), f.1.clone(), f.2, f.3)).collect();
-                let bottom = kit::kv_grid(&p, Rect::from_min_size(inner.min, vec2(inner.width(), kv_h + 1.0)), &pal, &items, 104.0, 28.0);
-                if let (Some((name, key)), Some(row)) = (&parent, facts.iter().position(|f| f.0 == "Parent")) {
-                    let label_w = widgets::text_width(&p, &format!("{name} ({})", r.parent_pid), theme::mono(12.0));
-                    let hit = Rect::from_min_size(pos2(inner.left() + 104.0, inner.top() + row as f32 * 28.0), vec2(label_w, 28.0));
+                let inner = kit::section_card(&p, aside, &pal, tr!(lang, about_process), "");
+                let items: Vec<(String, String, bool, Option<Color32>)> = facts.iter().map(|f| (f.0.label(lang).to_string(), f.1.clone(), f.2, f.3)).collect();
+                // As wide as the longest label of the language needs, 104 at least.
+                let label_w = items.iter().map(|i| widgets::text_width(&p, &i.0, theme::ui(13.0)) + 16.0).fold(104.0, f32::max);
+                let bottom = kit::kv_grid(&p, Rect::from_min_size(inner.min, vec2(inner.width(), kv_h + 1.0)), &pal, &items, label_w, 28.0);
+                if let (Some((name, key)), Some(row)) = (&parent, facts.iter().position(|f| f.0 == Fact::Parent)) {
+                    let link_w = widgets::text_width(&p, &format!("{name} ({})", r.parent_pid), theme::mono(12.0));
+                    let hit = Rect::from_min_size(pos2(inner.left() + label_w, inner.top() + row as f32 * 28.0), vec2(link_w, 28.0));
                     let resp = ui.interact(hit, ui.scope_id().with("proc-parent"), Sense::click());
                     if resp.hovered() {
                         let y = hit.center().y + 8.0;
@@ -1941,8 +1991,8 @@ impl App {
                     }
                 }
                 let top = bottom + 16.0;
-                let _ = kit::code_box(ui, Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), path_h)), &pal, "Path", &path_text);
-                let _ = kit::code_box(ui, Rect::from_min_size(pos2(inner.left(), top + path_h + 14.0), vec2(inner.width(), cmd_h)), &pal, "Command line", &cmd_text);
+                let _ = kit::code_box(ui, lang, Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), path_h)), &pal, tr!(lang, path), &path_text);
+                let _ = kit::code_box(ui, lang, Rect::from_min_size(pos2(inner.left(), top + path_h + 14.0), vec2(inner.width(), cmd_h)), &pal, tr!(lang, command_line), &cmd_text);
             });
         });
         if go_network {
@@ -1954,12 +2004,13 @@ impl App {
     }
 
     /// Rows of "About this process": label, text, mono, colour.
-    fn facts(&self, r: &ProcessRow, group: &str, group_n: usize, parent: Option<&str>, logical: usize, st: &theme::Status) -> Vec<(&'static str, String, bool, Option<Color32>)> {
+    #[allow(clippy::too_many_arguments)]
+    fn facts(&self, lang: Lang, r: &ProcessRow, group: &str, group_n: usize, parent: Option<&str>, logical: usize, st: &theme::Status) -> Vec<(Fact, String, bool, Option<Color32>)> {
         let dash = || NONE_TEXT.to_string();
-        let started = started_text(r.create_time, SystemTime::now());
-        let kind = if r.has_window { "App" } else { "Background" };
+        let started = started_text(lang, r.create_time, SystemTime::now());
+        let kind = if r.has_window { tr!(lang, consumers_app) } else { tr!(lang, view_background) };
         let ty = match r.user.as_deref() {
-            Some(u) if !u.is_empty() => format!("{kind} \u{b7} runs as {u}"),
+            Some(u) if !u.is_empty() => tr!(lang, runs_as, kind = kind, user = u),
             _ => kind.to_string(),
         };
         let parent_text = match (r.parent_pid, parent) {
@@ -1970,41 +2021,46 @@ impl App {
         let caps = self.caps.proc;
         // Each figure a dash where TMOP could not read it (rule 46).
         let num = |v: Option<u32>| v.map_or_else(dash, |v| v.to_string());
-        let threads = if caps.handles { format!("{} \u{b7} {} {}", num(r.threads), num(r.handles), process::handles_word()) } else { num(r.threads) };
+        let threads = match OS {
+            _ if !caps.handles => num(r.threads),
+            Os::Windows => tr!(lang, threads_handles, threads = num(r.threads), handles = num(r.handles)),
+            _ => tr!(lang, threads_files, threads = num(r.threads), files = num(r.handles)),
+        };
         let mut facts = vec![
-            ("App", format!("{group} \u{b7} {group_n} process{}", if group_n == 1 { "" } else { "es" }), false, None),
-            ("Parent", parent_text, true, parent.map(|_| st.info)),
-            ("Started", started, true, None),
-            ("Type", ty, false, None),
-            ("Priority", priority_text(r), false, None),
-            ("Threads", threads, true, None),
-            ("Status", r.status.label().to_string(), false, None),
-            ("Architecture", if r.arch.is_empty() { dash() } else { r.arch.to_string() }, false, None),
-            ("CPU", format!("{} \u{b7} {}", r.cpu().text(|c| format!("{:.1}%", self.shown_cpu(c, logical))), r.cpu_total().text(format_cpu_time)), true, None),
-            ("Working set", format!("{} (peak {})", r.working().text(|v| format_bytes(v as f64)), r.peak_memory().text(|v| format_bytes(v as f64))), true, None),
-            ("Commit", r.commit_size().text(|v| format_bytes(v as f64)), true, None),
-            ("Page faults", r.faults().text(|v| v.to_string()), true, None),
-            ("Session", r.session_id.to_string(), true, None),
+            (Fact::App, format!("{group} \u{b7} {}", tr!(lang, processes, n = group_n as u64)), false, None),
+            (Fact::Parent, parent_text, true, parent.map(|_| st.info)),
+            (Fact::Started, started, true, None),
+            (Fact::Type, ty, false, None),
+            (Fact::Priority, priority_text(lang, r), false, None),
+            (Fact::Threads, threads, true, None),
+            (Fact::Status, status_label(lang, r.status).to_string(), false, None),
+            (Fact::Architecture, if r.arch.is_empty() { dash() } else { r.arch.to_string() }, false, None),
+            (Fact::Cpu, format!("{} \u{b7} {}", r.cpu().text(|c| format!("{:.1}%", self.shown_cpu(c, logical))), r.cpu_total().text(format_cpu_time)), true, None),
+            (Fact::WorkingSet, tr!(lang, working_set_peak, now = r.working().text(|v| format_bytes(v as f64)), peak = r.peak_memory().text(|v| format_bytes(v as f64))), true, None),
+            (Fact::Commit, r.commit_size().text(|v| format_bytes(v as f64)), true, None),
+            (Fact::PageFaults, r.faults().text(|v| v.to_string()), true, None),
+            (Fact::Session, r.session_id.to_string(), true, None),
         ];
-        facts.retain(|f| (f.0 != "Architecture" || caps.arch) && (f.0 != "Session" || caps.session));
+        facts.retain(|f| (f.0 != Fact::Architecture || caps.arch) && (f.0 != Fact::Session || caps.session));
         facts
     }
 
     /// The Network tab: the process's connections in a table.
-    fn network_tab(&mut self, ui: &mut egui::Ui, pal: &Palette, area: Rect, r: &ProcessRow, conns: &[Conn], loading: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn network_tab(&mut self, ui: &mut egui::Ui, pal: &Palette, lang: Lang, area: Rect, r: &ProcessRow, conns: &[Conn], loading: bool) {
         if conns.is_empty() {
-            kit::empty_state(ui.painter(), area.shrink2(vec2(0.0, 40.0)), pal, if loading { "Reading connection tables\u{2026}" } else { "No network connections for this process" });
+            kit::empty_state(ui.painter(), area.shrink2(vec2(0.0, 40.0)), pal, if loading { tr!(lang, reading_connections) } else { tr!(lang, no_connections_process) });
             return;
         }
         let st = theme::status(pal);
-        let cols = [Col::text("Protocol", 100.0), Col::text("Local address", 250.0), Col::text("Remote address", 270.0), Col::text("State", 140.0), Col::text("Scope", 120.0)];
+        let cols = [Col::text("Protocol", 100.0).titled(label::conn_protocol).rigid(), Col::text("Local address", 250.0).titled(label::conn_local_address), Col::text("Remote address", 270.0).titled(label::conn_remote_address), Col::text("State", 140.0).titled(label::conn_state), Col::text("Scope", 120.0).titled(label::conn_scope)];
         let mut order: Vec<usize> = (0..conns.len()).collect();
         self.proc.conns_table.sort(conns, &mut order, |a, b, col| match col {
             0 => a.proto.cmp(&b.proto),
             1 => a.local.cmp(&b.local).then(a.local_port.cmp(&b.local_port)),
             2 => a.remote.cmp(&b.remote).then(a.remote_port.cmp(&b.remote_port)),
             3 => a.state_name().cmp(b.state_name()),
-            _ => a.scope().cmp(b.scope()),
+            _ => a.scope().name().cmp(b.scope().name()),
         });
         let key = |i: usize| format!("{:?}{}{}{}", conns[i].proto, conns[i].local_text(), conns[i].remote_text(), r.pid);
         let cell = |i: usize, col: usize| -> TableCell {
@@ -2023,16 +2079,16 @@ impl App {
                     } else {
                         st.warn
                     };
-                    TableCell::new(c.state_name()).dot(color)
+                    TableCell::new(conn_state(lang, c)).csv(c.state_name()).dot(color)
                 }
                 _ => {
                     let s = c.scope();
-                    TableCell::new(s).color(if s == "Internet" { st.info } else { pal.text_dim })
+                    TableCell::new(scope_name(lang, s)).csv(s.name()).color(if s == Scope::Internet { st.info } else { pal.text_dim })
                 }
             }
         };
         let icons = &mut self.icons;
-        table::show(ui, area, "proc-conn-table", pal, &cols, &order, &mut self.proc.conns_table, &key, &cell, icons);
+        table::show(ui, area, "proc-conn-table", pal, lang, &cols, &order, &mut self.proc.conns_table, &key, &cell, icons);
     }
 
     /// Whether the column is offered at all: the backend fills it, and for "Power (est.)" the CPU
@@ -2078,6 +2134,46 @@ impl App {
     }
 }
 
+/// A line of "About this process".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fact {
+    App,
+    Parent,
+    Started,
+    Type,
+    Priority,
+    Threads,
+    Status,
+    Architecture,
+    Cpu,
+    Power,
+    WorkingSet,
+    Commit,
+    PageFaults,
+    Session,
+}
+
+impl Fact {
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Fact::App => tr!(lang, consumers_app),
+            Fact::Parent => tr!(lang, fact_parent),
+            Fact::Started => tr!(lang, fact_started),
+            Fact::Type => tr!(lang, fact_type),
+            Fact::Priority => column_title(lang, Column::Priority),
+            Fact::Threads => column_title(lang, Column::Threads),
+            Fact::Status => column_title(lang, Column::Status),
+            Fact::Architecture => column_title(lang, Column::Architecture),
+            Fact::Cpu => column_title(lang, Column::Cpu),
+            Fact::Power => column_title(lang, Column::Power),
+            Fact::WorkingSet => tr!(lang, fact_working_set),
+            Fact::Commit => tr!(lang, fact_commit),
+            Fact::PageFaults => column_title(lang, Column::PageFaults),
+            Fact::Session => column_title(lang, Column::Session),
+        }
+    }
+}
+
 /// One column of the Resources card in the details view.
 struct ResColumn<'a> {
     label: &'static str,
@@ -2119,25 +2215,67 @@ fn app_group(rows: &[ProcessRow], by_pid: &HashMap<u32, usize>, i: usize) -> (St
     (app_label(&rows[root]), members.len())
 }
 
+/// The state of a connection. The passing states of TCP keep the names that the protocol gives them.
+pub(super) fn conn_state(lang: Lang, c: &Conn) -> &'static str {
+    match (c.proto, c.state) {
+        (Proto::Udp, _) => tr!(lang, conn_open),
+        (Proto::Tcp, 1) => tr!(lang, conn_closed),
+        (Proto::Tcp, 2) => tr!(lang, conn_listening),
+        (Proto::Tcp, 5) => tr!(lang, conn_established),
+        (Proto::Tcp, 3..=4 | 6..=12) => c.state_name(),
+        (Proto::Tcp, _) => tr!(lang, conn_unknown),
+    }
+}
+
+/// Where the other end of a connection is.
+pub(super) fn scope_name(lang: Lang, s: Scope) -> &'static str {
+    match s {
+        Scope::Local => tr!(lang, scope_local),
+        Scope::LinkLocal => tr!(lang, scope_link_local),
+        Scope::Loopback | Scope::Lan | Scope::Multicast | Scope::Internet => s.name(),
+    }
+}
+
+/// The status of a process.
+pub(super) fn status_label(lang: Lang, s: Status) -> &'static str {
+    match s {
+        Status::Running => tr!(lang, status_running),
+        Status::Suspended => tr!(lang, view_suspended),
+        Status::NotResponding => tr!(lang, status_not_responding),
+    }
+}
+
+/// The name of a priority class.
+pub(super) fn priority_name(lang: Lang, p: Priority) -> &'static str {
+    match p {
+        Priority::Idle => tr!(lang, priority_low),
+        Priority::BelowNormal => tr!(lang, priority_below_normal),
+        Priority::Normal => tr!(lang, priority_normal),
+        Priority::AboveNormal => tr!(lang, priority_above_normal),
+        Priority::High => tr!(lang, priority_high),
+        Priority::Realtime => tr!(lang, priority_realtime),
+    }
+}
+
 /// Priority class of a process, else its number.
-fn priority_text(r: &ProcessRow) -> String {
-    Priority::from_row(r).map(|p| p.label().to_string()).unwrap_or_else(|| r.base_priority.to_string())
+fn priority_text(lang: Lang, r: &ProcessRow) -> String {
+    Priority::from_row(r).map(|p| priority_name(lang, p).to_string()).unwrap_or_else(|| r.base_priority.to_string())
 }
 
 const FILETIME_UNIX: i64 = 116_444_736_000_000_000;
 
 /// "5 min ago", "5 h 02 m ago", "3 d 4 h ago".
-fn ago_text(secs: u64) -> String {
+fn ago_text(lang: Lang, secs: u64) -> String {
     match secs {
-        0..=59 => format!("{secs} s ago"),
-        60..=3599 => format!("{} min ago", secs / 60),
-        3600..=86_399 => format!("{} h {:02} m ago", secs / 3600, secs % 3600 / 60),
-        _ => format!("{} d {} h ago", secs / 86_400, secs % 86_400 / 3600),
+        0..=59 => tr!(lang, ago_seconds, seconds = secs.to_string()),
+        60..=3599 => tr!(lang, ago_minutes, minutes = (secs / 60).to_string()),
+        3600..=86_399 => tr!(lang, ago_hours, hours = (secs / 3600).to_string(), minutes = format!("{:02}", secs % 3600 / 60)),
+        _ => tr!(lang, ago_days, days = (secs / 86_400).to_string(), hours = (secs % 86_400 / 3600).to_string()),
     }
 }
 
 /// "Today 09:14 \u{b7} 5 h 02 m ago" from a creation FILETIME (a dash when unknown).
-fn started_text(create_time: i64, now: SystemTime) -> String {
+fn started_text(lang: Lang, create_time: i64, now: SystemTime) -> String {
     let dash = || NONE_TEXT.to_string();
     let Some(ticks) = create_time.checked_sub(FILETIME_UNIX).filter(|t| *t > 0) else { return dash() };
     let Some(started) = UNIX_EPOCH.checked_add(Duration::from_nanos((ticks as u64).saturating_mul(100))) else { return dash() };
@@ -2148,15 +2286,45 @@ fn started_text(create_time: i64, now: SystemTime) -> String {
     let (date, time) = stamp.split_at(10);
     let day_of = |t: SystemTime| crate::pro::diskspace::local_stamp(t).get(..10).map(str::to_string);
     let day = if day_of(now).as_deref() == Some(date) {
-        "Today".to_string()
+        tr!(lang, today).to_string()
     } else if now.checked_sub(Duration::from_secs(86_400)).and_then(day_of).as_deref() == Some(date) {
-        "Yesterday".to_string()
+        tr!(lang, yesterday).to_string()
     } else {
         date.to_string()
     };
     match now.duration_since(started) {
-        Ok(d) => format!("{day} {} \u{b7} {}", time.trim(), ago_text(d.as_secs())),
+        Ok(d) => format!("{day} {} \u{b7} {}", time.trim(), ago_text(lang, d.as_secs())),
         Err(_) => format!("{day} {}", time.trim()),
+    }
+}
+
+/// The title of a column. [`Column::title`] is the English one, which a CSV file has.
+pub(super) fn column_title(lang: Lang, c: Column) -> &'static str {
+    match c {
+        // The same in every language.
+        Column::Pid | Column::Cpu | Column::Gpu => c.title(),
+        Column::Name => tr!(lang, col_name),
+        Column::Status => tr!(lang, col_status),
+        Column::User => tr!(lang, col_user),
+        Column::Memory => tr!(lang, device_memory),
+        Column::DiskRead => tr!(lang, col_disk_read),
+        Column::DiskWrite => tr!(lang, col_disk_write),
+        Column::PeakMemory => tr!(lang, col_peak_memory),
+        Column::PageFaults => tr!(lang, col_page_faults),
+        Column::Architecture => tr!(lang, col_architecture),
+        Column::CommandLine => tr!(lang, col_command),
+        Column::Description => tr!(lang, col_description),
+        Column::Disk => tr!(lang, device_disk),
+        Column::Threads => tr!(lang, col_threads),
+        Column::Handles => tr!(lang, col_handles),
+        Column::Session => tr!(lang, col_session),
+        Column::Priority => tr!(lang, col_priority),
+        Column::ParentPid => tr!(lang, col_parent_pid),
+        Column::CpuTime => tr!(lang, col_cpu_time),
+        Column::Commit => tr!(lang, col_commit),
+        Column::Path => tr!(lang, col_path),
+        Column::Network => tr!(lang, device_network),
+        Column::Power => tr!(lang, col_power),
     }
 }
 
@@ -2190,11 +2358,19 @@ impl PCol {
     fn right(self) -> bool {
         matches!(self, PCol::Data(c) if c.numeric() && c != Column::Pid)
     }
-    fn title(self, span: &str) -> String {
+    /// The name in a CSV file: the English one of the column, whatever the header shows. The trend columns have none, they only draw.
+    fn csv_name(self) -> Option<&'static str> {
         match self {
-            PCol::Data(c) => c.title().to_string(),
-            PCol::CpuTrend => format!("CPU \u{b7} {span}"),
-            PCol::MemTrend => format!("Mem \u{b7} {span}"),
+            PCol::Data(c) => Some(c.title()),
+            PCol::CpuTrend | PCol::MemTrend => None,
+        }
+    }
+    /// The title in the header; [`Column::title`] is what the CSV file says.
+    fn title(self, lang: Lang, span: &str) -> String {
+        match self {
+            PCol::Data(c) => column_title(lang, c).to_string(),
+            PCol::CpuTrend => format!("{} \u{b7} {span}", column_title(lang, Column::Cpu)),
+            PCol::MemTrend => tr!(lang, col_memory_trend, span = span),
         }
     }
     fn width(self, saved: &std::collections::BTreeMap<String, u32>) -> f32 {
@@ -2253,7 +2429,7 @@ const NESTED_WASH: f32 = 0.025;
 /// Draws one cell. Returns true when the tree chevron was clicked. `first` / `filler` tell the
 /// selection frame which edges to close.
 #[allow(clippy::too_many_arguments)]
-fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, cx: CellCtx<'_>, icons: &mut IconCache, first: bool, filler: bool) -> bool {
+fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, lang: Lang, cx: CellCtx<'_>, icons: &mut IconCache, first: bool, filler: bool) -> bool {
     let rect = ui.max_rect();
     let a = cx.agg.unwrap_or_else(|| Agg::own(r));
     let c = pc.base();
@@ -2417,7 +2593,7 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, cx: CellC
                 x = br.right() + 8.0;
             }
             if eco {
-                p.with_clip_rect(rect).text(pos2(x, cy), Align2::LEFT_CENTER, "eco", theme::ui(11.0), pal.text_faint);
+                p.with_clip_rect(rect).text(pos2(x, cy), Align2::LEFT_CENTER, tr!(lang, eco_mark), theme::ui(11.0), pal.text_faint);
             }
         }
         PCol::Data(Column::Pid) => {
@@ -2425,25 +2601,25 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, cx: CellC
             ui.painter().text(pos2(rect.left() + 10.0, cy), Align2::LEFT_CENTER, text, font, color);
         }
         PCol::Data(Column::Status) if cx.exited => {
-            ui.painter().with_clip_rect(rect).text(pos2(rect.left() + 10.0, cy), Align2::LEFT_CENTER, "Exited", theme::ui(13.0), cx.st.danger_text);
+            ui.painter().with_clip_rect(rect).text(pos2(rect.left() + 10.0, cy), Align2::LEFT_CENTER, tr!(lang, status_exited), theme::ui(13.0), cx.st.danger_text);
         }
         PCol::Data(Column::Status) => {
             let p = ui.painter().with_clip_rect(rect);
             match r.status {
                 Status::Running => {
-                    p.text(pos2(rect.left() + 10.0, cy), Align2::LEFT_CENTER, r.status.label(), theme::ui(13.0), if child { pal.text_faint } else { pal.text_dim });
+                    p.text(pos2(rect.left() + 10.0, cy), Align2::LEFT_CENTER, status_label(lang, r.status), theme::ui(13.0), if child { pal.text_faint } else { pal.text_dim });
                 }
                 Status::NotResponding => {
-                    widgets::chip(&p, pos2(rect.left() + 8.0, cy), r.status.label(), cx.st.danger_text, Some(Icon::Octagon));
+                    widgets::chip(&p, pos2(rect.left() + 8.0, cy), status_label(lang, r.status), cx.st.danger_text, Some(Icon::Octagon));
                 }
                 Status::Suspended => {
                     widgets::draw_icon(&p, Rect::from_center_size(pos2(rect.left() + 17.0, cy), vec2(12.0, 12.0)), Icon::Pause, pal.text_faint);
-                    p.text(pos2(rect.left() + 29.0, cy), Align2::LEFT_CENTER, r.status.label(), theme::ui(13.0), pal.text_faint);
+                    p.text(pos2(rect.left() + 29.0, cy), Align2::LEFT_CENTER, status_label(lang, r.status), theme::ui(13.0), pal.text_faint);
                 }
             }
         }
         PCol::Data(c) => {
-            let text = cell_text(r, c, &cx);
+            let text = if denied(r, c) { tr!(lang, access_denied).to_string() } else { cell_text(r, c, &cx) };
             // A dash is quieter than a figure: the table reads no noisier for it.
             let color = if text == NONE_TEXT && !cx.selected { pal.text_faint } else { color };
             // The yellow of a hot figure stays only where it reads on the cell (rule 137).
@@ -2489,9 +2665,9 @@ fn cell_text(r: &ProcessRow, c: Column, cx: &CellCtx<'_>) -> String {
 /// indentation. Only live processes are exported: the rows from index `live` on (exited processes
 /// still listed for a moment) are left out.
 #[allow(clippy::too_many_arguments)]
-fn csv_of(rows: &[ProcessRow], live: usize, entries: &[Entry], agg: &HashMap<usize, Agg>, cols: &[PCol], per_core: bool, logical: usize, net_off: bool, span: &str) -> String {
+fn csv_of(rows: &[ProcessRow], live: usize, entries: &[Entry], agg: &HashMap<usize, Agg>, cols: &[PCol], per_core: bool, logical: usize, net_off: bool) -> String {
     let data: Vec<Column> = cols.iter().filter_map(|c| if let PCol::Data(c) = c { Some(*c) } else { None }).collect();
-    let header: Vec<String> = cols.iter().filter(|c| !c.is_trend()).map(|c| c.title(span)).collect();
+    let header: Vec<&str> = cols.iter().filter_map(|c| c.csv_name()).collect();
     let mut lines = Vec::new();
     for e in entries {
         if let Entry::Row { idx, depth, kids, open } = e {
@@ -2518,17 +2694,29 @@ fn chevron(ui: &mut egui::Ui, r: &ProcessRow, pal: &Palette, center: egui::Pos2,
 /// Why a process's figures are dashes, said once in its details (#243, rule 46): another
 /// account's process TMOP may not read all of without root. Empty for a process read in full; a
 /// rate of the first sample is not a reason (the counters it checks are no rates).
-fn unread_note(r: &ProcessRow) -> &'static str {
+fn unread_note(lang: Lang, r: &ProcessRow) -> &'static str {
     let unread = r.cpu_total().value().is_none() || r.memory().value().is_none() || r.handle_count().value().is_none();
     match (unread, OS) {
         (false, _) => "",
-        (true, Os::Windows) => "Some figures need administrator rights",
-        (true, _) => "Some figures need root to read",
+        (true, Os::Windows) => tr!(lang, some_need_admin),
+        (true, _) => tr!(lang, some_need_root),
     }
 }
 
+/// Whether the cell says that TMOP may not read the text. The first processes of the system have none.
+fn denied(r: &ProcessRow, c: Column) -> bool {
+    let missing = match c {
+        Column::User => r.user.is_none(),
+        Column::CommandLine => r.command_line.is_none(),
+        Column::Path => r.path.is_none(),
+        _ => false,
+    };
+    missing && r.pid > 4
+}
+
+/// A cell as a CSV file has it: its words are English (rule 226).
 pub fn cell(r: &ProcessRow, c: Column) -> String {
-    let denied = || if r.pid <= 4 { String::new() } else { "Access denied".to_string() };
+    let denied = || if denied(r, c) { process::ACCESS_DENIED.to_string() } else { String::new() };
     match c {
         Column::Name => r.name.clone(),
         Column::Pid => r.pid.to_string(),
@@ -2586,46 +2774,46 @@ enum Svc<'a> {
 
 /// The context menu of an exited process still listed: what it was, and nothing to pick (no
 /// action, no details). Returns nothing by design.
-fn exited_menu(ui: &mut egui::Ui, r: &ProcessRow) {
+fn exited_menu(ui: &mut egui::Ui, lang: Lang, r: &ProcessRow) {
     kit::menu_header(ui, &format!("{} \u{b7} PID {}", r.name, r.pid));
     ui.add_enabled_ui(false, |ui| {
-        kit::menu_item(ui, "Exited \u{b7} no actions", None, false);
+        kit::menu_item(ui, tr!(lang, exited_no_actions), None, false);
     });
 }
 
 /// The context menu of a process; `caps` leaves out what the backend cannot do.
-fn action_menu(ui: &mut egui::Ui, r: &ProcessRow, caps: &process::ProcCaps, svc: Svc<'_>) -> Option<MenuPick> {
+fn action_menu(ui: &mut egui::Ui, lang: Lang, r: &ProcessRow, caps: &process::ProcCaps, svc: Svc<'_>) -> Option<MenuPick> {
     let mut out = None;
     kit::menu_header(ui, &format!("{} \u{b7} PID {}", r.name, r.pid));
-    if kit::menu_item(ui, "End task", Some("Del"), false) {
+    if kit::menu_item(ui, tr!(lang, end_task), Some(&widgets::keys(lang, "Del")), false) {
         out = Some(MenuPick::Do(Action::EndTask));
     }
-    if kit::menu_item(ui, "End task tree\u{2026}", Some("\u{21e7} Del"), true) {
+    if kit::menu_item(ui, tr!(lang, end_task_tree), Some(&widgets::keys(lang, "\u{21e7} Del")), true) {
         out = Some(MenuPick::Do(Action::EndTree));
     }
     if caps.suspend {
-        let (label, action) = if r.status == Status::Suspended { ("Resume", Action::Resume) } else { ("Suspend", Action::Suspend) };
+        let (label, action) = if r.status == Status::Suspended { (tr!(lang, resume), Action::Resume) } else { (tr!(lang, suspend), Action::Suspend) };
         if kit::menu_item(ui, label, None, false) {
             out = Some(MenuPick::Do(action));
         }
     }
-    let eff_off = format!("{}: turn off", process::efficiency_word());
-    if caps.efficiency && kit::menu_item(ui, if r.efficiency { &eff_off } else { process::efficiency_word() }, None, false) {
+    let eff_off = tr!(lang, mode_turn_off, mode = efficiency_name(lang));
+    if caps.efficiency && kit::menu_item(ui, if r.efficiency { &eff_off } else { efficiency_name(lang) }, None, false) {
         out = Some(MenuPick::Do(Action::Efficiency(!r.efficiency)));
     }
     ui.separator();
-    ui.menu_button(RichText::new("Set priority").font(theme::ui(13.0)), |ui| {
+    ui.menu_button(RichText::new(tr!(lang, set_priority)).font(theme::ui(13.0)), |ui| {
         for p in Priority::ALL.into_iter().filter(|p| Action::SetPriority(*p).supported(caps)) {
-            if kit::menu_item(ui, p.label(), None, false) {
+            if kit::menu_item(ui, priority_name(lang, p), None, false) {
                 out = Some(MenuPick::Do(Action::SetPriority(p)));
             }
         }
     });
-    if caps.affinity && kit::menu_item(ui, "Set affinity\u{2026}", None, false) {
+    if caps.affinity && kit::menu_item(ui, tr!(lang, set_affinity), None, false) {
         out = Some(MenuPick::Affinity);
     }
     if caps.signals {
-        ui.menu_button(RichText::new("Send signal").font(theme::ui(13.0)), |ui| {
+        ui.menu_button(RichText::new(tr!(lang, send_signal)).font(theme::ui(13.0)), |ui| {
             for s in process::Signal::ALL {
                 if kit::menu_item(ui, &s.label(), None, false) {
                     out = Some(MenuPick::Do(Action::Signal(s)));
@@ -2634,16 +2822,16 @@ fn action_menu(ui: &mut egui::Ui, r: &ProcessRow, caps: &process::ProcCaps, svc:
         });
     }
     ui.separator();
-    if kit::menu_item(ui, "View details", Some("Enter"), false) {
+    if kit::menu_item(ui, tr!(lang, view_details), Some(&widgets::keys(lang, "Enter")), false) {
         out = Some(MenuPick::Details);
     }
-    if ui.add_enabled_ui(r.path.is_some(), |ui| kit::menu_item(ui, "Open file location", None, false)).inner {
+    if ui.add_enabled_ui(r.path.is_some(), |ui| kit::menu_item(ui, tr!(lang, open_file_location), None, false)).inner {
         out = Some(MenuPick::Do(Action::OpenFileLocation));
     }
-    if caps.properties && ui.add_enabled_ui(r.path.is_some(), |ui| kit::menu_item(ui, "Properties", None, false)).inner {
+    if caps.properties && ui.add_enabled_ui(r.path.is_some(), |ui| kit::menu_item(ui, tr!(lang, properties), None, false)).inner {
         out = Some(MenuPick::Do(Action::Properties));
     }
-    if kit::menu_item(ui, "Search online", None, false) {
+    if kit::menu_item(ui, tr!(lang, search_online), None, false) {
         out = Some(MenuPick::Search);
     }
     let hosts = match svc {
@@ -2652,14 +2840,14 @@ fn action_menu(ui: &mut egui::Ui, r: &ProcessRow, caps: &process::ProcCaps, svc:
         Svc::Pids(p) => process::hosts_services(p.iter().copied(), r.pid).then_some(true),
     };
     if let Some(hosts) = hosts {
-        if ui.add_enabled_ui(hosts, |ui| kit::menu_item(ui, "Go to services", None, false)).inner {
+        if ui.add_enabled_ui(hosts, |ui| kit::menu_item(ui, tr!(lang, go_to_services), None, false)).inner {
             out = Some(MenuPick::Services);
         }
     }
-    if caps.dump && ui.add_enabled_ui(r.pid != 0 && r.pid != std::process::id(), |ui| kit::menu_item(ui, "Create dump file", None, false)).inner {
+    if caps.dump && ui.add_enabled_ui(r.pid != 0 && r.pid != std::process::id(), |ui| kit::menu_item(ui, tr!(lang, create_dump), None, false)).inner {
         out = Some(MenuPick::Dump);
     }
-    ui.menu_button(RichText::new("Copy").font(theme::ui(13.0)), |ui| {
+    ui.menu_button(RichText::new(tr!(lang, copy)).font(theme::ui(13.0)), |ui| {
         let copy = |ui: &mut egui::Ui, label: &str, text: String| {
             if kit::menu_item(ui, label, None, false) {
                 ui.ctx().copy_text(text);
@@ -2667,22 +2855,117 @@ fn action_menu(ui: &mut egui::Ui, r: &ProcessRow, caps: &process::ProcCaps, svc:
         };
         copy(ui, "PID", r.pid.to_string());
         if let Some(p) = &r.path {
-            copy(ui, "Path", p.clone());
+            copy(ui, tr!(lang, path), p.clone());
         }
         if let Some(c) = &r.command_line {
-            copy(ui, "Command line", c.clone());
+            copy(ui, tr!(lang, command_line), c.clone());
         }
-        copy(ui, "Name", r.name.clone());
+        copy(ui, tr!(lang, col_name), r.name.clone());
     });
     out
+}
+
+/// Why the Network column has no figures; `None` while the counters run.
+fn net_reason_text(lang: Lang, s: &process::netio::State) -> Option<String> {
+    use process::netio::State;
+    Some(match s {
+        State::Running => return None,
+        State::Unsupported => tr!(lang, net_unsupported).into(),
+        State::NeedsAdmin => tr!(lang, net_needs_admin).into(),
+        State::Off => tr!(lang, net_starting).into(),
+        State::Elsewhere => tr!(lang, net_elsewhere).into(),
+        State::Stopped => tr!(lang, net_stopped).into(),
+        State::Failed(e) => tr!(lang, net_failed, error = e.as_str()),
+    })
+}
+
+/// That the figures are a little low, once network events were lost.
+fn net_lost_text(lang: Lang, lost: process::netio::Lost) -> Option<String> {
+    (lost.events > 0 || lost.buffers > 0).then(|| tr!(lang, net_lost, events = lost.events.to_string(), buffers = lost.buffers.to_string()))
+}
+
+/// The hover text of "Power (est.)": what it is, where the rest of the package power went in the newest sample, and the
+/// idle level it was measured against (`idle_w`, `None` while not known yet).
+fn power_note_text(lang: Lang, package_w: Option<f32>, unattributed_w: Option<f32>, idle_w: Option<f32>) -> String {
+    use process::power::{format_watts, valid, IDLE_MIN_READINGS};
+    let about = tr!(lang, power_about);
+    let idle = match valid(idle_w) {
+        Some(i) => tr!(lang, power_idle, watts = format_watts(Some(i))),
+        None => tr!(lang, power_idle_unknown, updates = IDLE_MIN_READINGS.to_string()),
+    };
+    match (valid(package_w), unattributed_w) {
+        (Some(p), Some(u)) => {
+            // The package figure is itself an estimate (rule 45).
+            let package = crate::metrics::reading::Reading::estimated(Some(p)).text(|w| format_watts(Some(w)));
+            format!("{about}\n\n{}\n{idle}", tr!(lang, power_package_now, package = package, rest = format_watts(Some(u))))
+        }
+        _ => format!("{about}\n\n{}", tr!(lang, power_no_reading)),
+    }
+}
+
+/// What [`process::efficiency_word`] is called in `lang`.
+pub(super) fn efficiency_name(lang: Lang) -> &'static str {
+    use crate::platform::{Os, OS};
+    match OS {
+        Os::Linux => tr!(lang, idle_priority),
+        Os::MacOs => tr!(lang, background_priority),
+        _ => tr!(lang, efficiency_mode),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The hover text of "Power (est.)" says what the figure is, what is not in it and which idle level it was measured against.
+    #[test]
+    fn the_power_column_explains_itself() {
+        let note = power_note_text(Lang::En, Some(31.2), Some(29.9), Some(29.4));
+        assert!(note.starts_with(tr!(Lang::En, power_about)) && note.contains("UPS") && note.contains("CPU package now: 31 W (est.) \u{b7} system idle / not attributed: 30 W\n"), "{note}");
+        assert!(note.contains("Idle level in use: 29 W, learned while TMOP runs."), "the session-dependent level is shown: {note}");
+        let note = power_note_text(Lang::En, Some(31.2), Some(30.9), None);
+        assert!(note.contains("not known yet (TMOP needs 10 updates)") && note.contains("share of the CPU's capacity"), "{note}");
+        assert!(power_note_text(Lang::En, None, None, Some(29.0)).ends_with("No CPU power reading in the newest sample."));
+    }
+
+    /// Each reason why the Network column has no figures has its own words, and none while the counters run.
+    #[test]
+    fn the_network_column_says_why_it_is_empty() {
+        use process::netio::{Lost, State};
+        assert_eq!(net_reason_text(Lang::En, &State::Running), None);
+        let states = [State::Unsupported, State::NeedsAdmin, State::Off, State::Elsewhere, State::Stopped, State::Failed("code 5".into())];
+        let starts = ["This system reports no", "Network use per process needs TMOP running as administrator", "Starting", "Network use per process is being measured by another TMOP window", "The network counters stopped", "The network counters could not start: code 5"];
+        for (s, start) in states.iter().zip(starts) {
+            assert!(net_reason_text(Lang::En, s).unwrap().starts_with(start), "{s:?}");
+        }
+        assert_eq!(net_lost_text(Lang::En, Lost::default()), None);
+        assert_eq!(net_lost_text(Lang::En, Lost { events: 3, buffers: 1 }).as_deref(), Some("Events lost: 3, buffers lost: 1 \u{2014} the figures may be a little low"));
+    }
+
+    /// The names that a CSV file, `--dump` and the MCP server have are the English ones of the page.
+    #[test]
+    fn the_english_names_are_those_of_the_code() {
+        for c in ORDER {
+            assert_eq!(column_title(Lang::En, c), c.title());
+        }
+        for s in [Status::Running, Status::Suspended, Status::NotResponding] {
+            assert_eq!(status_label(Lang::En, s), s.label());
+        }
+        for p in Priority::ALL {
+            assert_eq!(priority_name(Lang::En, p), p.label());
+        }
+        for s in [Scope::Local, Scope::Loopback, Scope::Lan, Scope::LinkLocal, Scope::Multicast, Scope::Internet] {
+            assert_eq!(scope_name(Lang::En, s), s.name());
+        }
+        let conn = |proto, state| Conn { proto, local: "127.0.0.1".parse().unwrap(), local_port: 1, remote: None, remote_port: 0, state, pid: 1 };
+        for c in (0..=13).map(|s| conn(Proto::Tcp, s)).chain([conn(Proto::Udp, 0)]) {
+            assert_eq!(conn_state(Lang::En, &c), c.state_name());
+        }
+        assert_eq!(views(Lang::En), ["All", "Apps", "Background", process::os_group(), "Services", "Suspended"]);
+    }
+
     /// The tabs given by their index, the rest not having the process.
-    fn tabs(has: &[usize]) -> [bool; VIEWS.len()] {
+    fn tabs(has: &[usize]) -> [bool; VIEWS] {
         std::array::from_fn(|i| has.contains(&i))
     }
 
@@ -2764,7 +3047,7 @@ mod tests {
     fn the_tabs_of_a_process() {
         let rows = jump_sample();
         let m = build_model(&rows, &jump_key(&rows));
-        let of = |i: usize, tree| (0..VIEWS.len()).filter(|v| tabs_of(&m, &rows, i, tree)[*v]).collect::<Vec<_>>();
+        let of = |i: usize, tree| (0..VIEWS).filter(|v| tabs_of(&m, &rows, i, tree)[*v]).collect::<Vec<_>>();
         assert_eq!(of(0, false), [0, 1]);
         assert_eq!(of(3, false), [0, 1]);
         assert_eq!(of(3, true), [0, 2]);
@@ -2782,7 +3065,7 @@ mod tests {
         for pid in [100, 101, 102, 103, 110, 113, 200, 201] {
             let target = (pid, i64::from(pid));
             for (tree_on, tree_view) in [(true, false), (false, false), (true, true)] {
-                for view in 0..VIEWS.len() {
+                for view in 0..VIEWS {
                     let mut proc = ProcState { view, ..Default::default() };
                     proc.collapsed.extend([(100, 100), (101, 101), (102, 102), bystander]);
                     let k = ModelKey { tree_on, tree_view, view, collapsed: proc.collapsed.clone(), ..jump_key(&rows) };
@@ -2837,11 +3120,11 @@ mod tests {
     /// Counts in the Processes subtitle, the "more" row and the paused span (#322).
     #[test]
     fn process_counts_words() {
-        assert_eq!(apps_processes_text(0, 0), "0 apps \u{b7} 0 processes");
-        assert_eq!(apps_processes_text(1, 1), "1 app \u{b7} 1 process");
-        assert_eq!(apps_processes_text(2, 2), "2 apps \u{b7} 2 processes");
-        assert_eq!([0, 1, 2].map(more_processes_text), ["+ 0 more processes", "+ 1 more process", "+ 2 more processes"]);
-        assert_eq!([0, 1, 2].map(|n| samples_text(n, None)), ["0 samples", "1 sample", "2 samples"]);
+        assert_eq!(apps_processes_text(Lang::En, 0, 0), "0 apps \u{b7} 0 processes");
+        assert_eq!(apps_processes_text(Lang::En, 1, 1), "1 app \u{b7} 1 process");
+        assert_eq!(apps_processes_text(Lang::En, 2, 2), "2 apps \u{b7} 2 processes");
+        assert_eq!([0, 1, 2].map(|n| more_processes_text(Lang::En, n)), ["+ 0 more processes", "+ 1 more process", "+ 2 more processes"]);
+        assert_eq!([0, 1, 2].map(|n| samples_text(Lang::En, n, None)), ["0 samples", "1 sample", "2 samples"]);
     }
 
     fn row(pid: u32, ppid: u32, ct: i64, name: &str) -> ProcessRow {
@@ -2854,11 +3137,11 @@ mod tests {
     #[test]
     fn the_details_say_why_figures_are_missing() {
         let full = ProcessRow { cpu_time: Some(1), handles: Some(3), ..row(10, 1, 1, "a") };
-        assert_eq!(unread_note(&full), "");
-        assert_eq!(unread_note(&ProcessRow { cpu_pct: None, io_bps: None, read_bps: None, ..full.clone() }), "");
+        assert_eq!(unread_note(Lang::En, &full), "");
+        assert_eq!(unread_note(Lang::En, &ProcessRow { cpu_pct: None, io_bps: None, read_bps: None, ..full.clone() }), "");
         let other = ProcessRow { handles: None, ..full.clone() };
-        assert!(unread_note(&other).starts_with("Some figures need"));
-        assert!(unread_note(&ProcessRow { pid: 50, name: "launchd".into(), ..Default::default() }).starts_with("Some figures need"));
+        assert!(unread_note(Lang::En, &other).starts_with("Some figures need"));
+        assert!(unread_note(Lang::En, &ProcessRow { pid: 50, name: "launchd".into(), ..Default::default() }).starts_with("Some figures need"));
     }
 
     /// The CSV of the Processes table lists the data columns in the order shown (no trends), a
@@ -2869,14 +3152,14 @@ mod tests {
         a.cpu_pct = Some(12.3);
         let b = row(11, 10, 2, "child, one");
         let rows = vec![a, b];
-        let entries = vec![Entry::Group("Apps", 1), Entry::Row { idx: 0, depth: 0, kids: 1, open: false }, Entry::More { key: (10, 1), n: 3 }];
+        let entries = vec![Entry::Group(Section::Apps, 1), Entry::Row { idx: 0, depth: 0, kids: 1, open: false }, Entry::More { key: (10, 1), n: 3 }];
         let agg: HashMap<usize, Agg> = HashMap::from([(0, Agg { cpu: Total::of(Some(20.0)), mem: Total::of(Some((3 << 20) as f64)), ..Default::default() })]);
         let cols = [PCol::Data(Column::Name), PCol::Data(Column::Cpu), PCol::CpuTrend, PCol::Data(Column::Pid), PCol::Data(Column::Memory)];
         // The PID of a collapsed group is not a figure: an empty cell, as no reading is.
-        assert_eq!(csv_of(&rows, rows.len(), &entries, &agg, &cols, false, 4, false, "60 s"), format!("Name,CPU,PID,Memory\r\n'=evil.exe,20.0%,,{}\r\n", format_bytes((3 << 20) as f64)));
+        assert_eq!(csv_of(&rows, rows.len(), &entries, &agg, &cols, false, 4, false), format!("Name,CPU,PID,Memory\r\n'=evil.exe,20.0%,,{}\r\n", format_bytes((3 << 20) as f64)));
         // An open group lists its own figures and PID, and a child its name quoted.
         let entries = vec![Entry::Row { idx: 1, depth: 1, kids: 0, open: false }];
-        assert_eq!(csv_of(&rows, rows.len(), &entries, &HashMap::new(), &cols[..2], true, 4, false, ""), "Name,CPU\r\n\"child, one\",0.0%\r\n");
+        assert_eq!(csv_of(&rows, rows.len(), &entries, &HashMap::new(), &cols[..2], true, 4, false), "Name,CPU\r\n\"child, one\",0.0%\r\n");
     }
 
     /// A small tree: init > shell > (cargo > rustc, vim), and a lone root.
@@ -2988,11 +3271,11 @@ mod tests {
         let rows = tree_sample();
         let cols = [PCol::Data(Column::Name), PCol::Data(Column::Pid), PCol::Data(Column::Cpu)];
         let tree = tree_of_sample(&rows, &HashSet::new());
-        let csv = csv_of(&rows, rows.len(), &tree_entries(&tree, false), &HashMap::new(), &cols, false, 4, false, "");
+        let csv = csv_of(&rows, rows.len(), &tree_entries(&tree, false), &HashMap::new(), &cols, false, 4, false);
         assert_eq!(csv, "Name,PID,CPU\r\ninit,1,0.0%\r\nshell,2,0.0%\r\ncargo,3,2.5%\r\nrustc,4,40.0%\r\nvim,5,0.0%\r\nlone,9,0.0%\r\n");
         let collapsed: HashSet<(u32, i64)> = [(3, 3)].into_iter().collect();
         let tree = tree_of_sample(&rows, &collapsed);
-        let csv = csv_of(&rows, rows.len(), &tree_entries(&tree, false), &HashMap::new(), &cols, false, 4, false, "");
+        let csv = csv_of(&rows, rows.len(), &tree_entries(&tree, false), &HashMap::new(), &cols, false, 4, false);
         assert_eq!(csv, "Name,PID,CPU\r\ninit,1,0.0%\r\nshell,2,0.0%\r\ncargo,3,2.5%\r\nvim,5,0.0%\r\nlone,9,0.0%\r\n");
     }
 
@@ -3078,7 +3361,7 @@ mod tests {
                         let (rect, _) = ui.allocate_exact_size(vec2(400.0, ROW_H), Sense::hover());
                         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                             for (k, pc) in cols.iter().enumerate() {
-                                cell_ui(ui, &rows[t.index], *pc, &pal, cx_of(t), &mut icons, k == 0, false);
+                                cell_ui(ui, &rows[t.index], *pc, &pal, Lang::En, cx_of(t), &mut icons, k == 0, false);
                             }
                         });
                     }
@@ -3095,7 +3378,7 @@ mod tests {
             ctx.run_ui(egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))), ..Default::default() }, |root| {
                 egui::CentralPanel::default().show(root, |ui| {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(cell), |ui| {
-                        toggled = cell_ui(ui, &rows[2], PCol::Data(Column::Name), &pal, cx_of(&node), &mut icons, true, false);
+                        toggled = cell_ui(ui, &rows[2], PCol::Data(Column::Name), &pal, Lang::En, cx_of(&node), &mut icons, true, false);
                     });
                 });
             })
@@ -3119,7 +3402,7 @@ mod tests {
             ctx.run_ui(egui::RawInput { events, screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))), ..Default::default() }, |root| {
                 egui::CentralPanel::default().show(root, |ui| {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(cell), |ui| {
-                        toggled = cell_ui(ui, &rows[2], PCol::Data(Column::Name), &pal, CellCtx { kids, ..cx_of(&deep) }, &mut icons, true, false);
+                        toggled = cell_ui(ui, &rows[2], PCol::Data(Column::Name), &pal, Lang::En, CellCtx { kids, ..cx_of(&deep) }, &mut icons, true, false);
                     });
                 });
             })
@@ -3272,7 +3555,7 @@ mod tests {
     fn the_network_column_stays_and_says_why() {
         assert!(column_offered(Column::Network, &crate::platform::Caps::WINDOWS.proc, false));
         assert!(!column_offered(Column::Network, &crate::platform::Caps::LINUX.proc, false));
-        assert_eq!(process::netio::State::NeedsAdmin.reason().as_deref(), Some("Network use per process needs TMOP running as administrator"));
+        assert_eq!(net_reason_text(Lang::En, &process::netio::State::NeedsAdmin).as_deref(), Some("Network use per process needs TMOP running as administrator"));
         let r = row(10, 1, 5, "app.exe");
         let cx = CellCtx { max_mem: 1.0, max_io: 1.0, selected: false, depth: 0, kids: 0, open: false, size: 1, agg: None, logical: 4, per_core: false, trend: None, clock: None, mem_color: Color32::TRANSPARENT, st: theme::status(&theme::DARK), net_off: true, tree: false, dim: false, mark: None, exited: false };
         assert_eq!(cell_text(&r, Column::Network, &cx), NONE_TEXT);
@@ -3306,9 +3589,9 @@ mod tests {
         assert!((all - 15.0).abs() < 1e-3, "the 15 W above idle, all of it: {all}");
         let entries = vec![Entry::Row { idx: 0, depth: 0, kids: 1, open: false }, Entry::Row { idx: 2, depth: 0, kids: 0, open: false }];
         let cols = [PCol::Data(Column::Name), PCol::Data(Column::Power)];
-        let csv = csv_of(&rows, rows.len(), &entries, &g.aggs, &cols, false, 16, false, "");
+        let csv = csv_of(&rows, rows.len(), &entries, &g.aggs, &cols, false, 16, false);
         assert_eq!(csv, format!("Name,Power (est.)\r\nsvchost.exe,{}\r\nbusy.exe,{}\r\n", process::power::format_watts(Some(total)), process::power::format_watts(rows[2].power_w)));
-        assert_eq!(power_fact(rows[2].power_w, Some(44.0)), format!("{} of 44 W CPU package", process::power::format_watts(rows[2].power_w)));
+        assert_eq!(power_fact(Lang::En, rows[2].power_w, Some(44.0)), format!("{} of 44 W CPU package", process::power::format_watts(rows[2].power_w)));
 
         // An exited member still listed adds nothing; a sample without a reading shows dashes.
         let shown = vec![rows[0].clone(), rows[2].clone(), rows[1].clone()];
@@ -3317,10 +3600,10 @@ mod tests {
         process::power::split(&mut rows, None, Some(29.0), 0.0);
         let g = group_rows(Os::Windows, &rows, &visible, true, Column::Power, true, rows.len());
         assert_eq!(g.aggs[&0].power.value(), None);
-        let csv = csv_of(&rows, rows.len(), &entries, &g.aggs, &cols, false, 16, false, "");
+        let csv = csv_of(&rows, rows.len(), &entries, &g.aggs, &cols, false, 16, false);
         // No reading is an empty CSV cell (rule 46).
         assert_eq!(csv, "Name,Power (est.)\r\nsvchost.exe,\r\nbusy.exe,\r\n");
-        assert_eq!(power_fact(None, None), "\u{2014}");
+        assert_eq!(power_fact(Lang::En, None, None), "\u{2014}");
         // Sorting rows with and without a figure (an exited row keeps its last one) is a total order.
         let mut mixed: Vec<ProcessRow> = (0..50u32).map(|k| ProcessRow { power_w: (k % 3 != 0).then_some(k as f32), ..row(100 + k, 1, k as i64, "p") }).collect();
         mixed.sort_by(|a, b| process::compare(a, b, Column::Power));
@@ -3335,7 +3618,7 @@ mod tests {
         theme::install_fonts(&ctx, None);
         let mut text_w = 0.0;
         ctx.run_ui(egui::RawInput::default(), |ui| {
-            let label = format!("{} \u{2193}", PCol::Data(Column::Power).title("").to_uppercase());
+            let label = format!("{} \u{2193}", PCol::Data(Column::Power).title(Lang::En, "").to_uppercase());
             text_w = widgets::tracked_width(ui.painter(), &label, theme::semibold(11.0), 0.08);
         })
         .drop_without_applying_deltas();
@@ -3517,7 +3800,7 @@ mod tests {
         push_root(at((10, 5)), &t, &mut b);
         assert_eq!(b.agg[&at((10, 5))].cpu.value(), Some(3.0));
         let cols = [PCol::Data(Column::Name), PCol::Data(Column::Cpu), PCol::Data(Column::Memory)];
-        let csv = csv_of(&shown, live.len(), &b.entries, &b.agg, &cols, false, 4, false, "");
+        let csv = csv_of(&shown, live.len(), &b.entries, &b.agg, &cols, false, 4, false);
         assert_eq!(csv, format!("Name,CPU,Memory\r\napp.exe,3.0%,{}\r\n", format_bytes(300.0)));
         // With every row live the same group totals everything.
         let g = group_rows(Os::Windows, &shown, &visible, true, Column::Cpu, true, shown.len());
@@ -3531,7 +3814,7 @@ mod tests {
         let shown = h.shown_rows(&live);
         let entries: Vec<Entry> = (0..shown.len()).map(|idx| Entry::Row { idx, depth: 0, kids: 0, open: false }).collect();
         let cols = [PCol::Data(Column::Name), PCol::Data(Column::Pid)];
-        let csv = csv_of(&shown, live.len(), &entries, &HashMap::new(), &cols, false, 4, false, "");
+        let csv = csv_of(&shown, live.len(), &entries, &HashMap::new(), &cols, false, 4, false);
         assert_eq!(csv, "Name,PID\r\ninit,1\r\napp.exe,10\r\nchild.exe,11\r\nnew holder of 20,20\r\n");
     }
 
@@ -3670,19 +3953,19 @@ mod tests {
         let mut hist = History::new(8);
         let mut times = SampleStamps::default();
         let mut spark = HashMap::new();
-        assert_eq!(trend_span(times.clock(), Some(Duration::from_secs(1))), "60s");
-        assert_eq!(trend_span(times.clock(), None), "60 samples");
+        assert_eq!(trend_span(Lang::En, times.clock(), Some(Duration::from_secs(1))), "60s");
+        assert_eq!(trend_span(Lang::En, times.clock(), None), "60 samples");
         for (k, (t, iv)) in [(0.0, Duration::from_secs(1)), (2.0, Duration::from_secs(2)), (2.5, Duration::from_millis(500))].into_iter().enumerate() {
             hist.push_at(&Snapshot::default(), t, Some(iv));
             update_trends(&mut spark, &mut times, &hist, k as u64 + 1, &[], &[]);
         }
-        assert_eq!(trend_span(times.clock(), Some(Duration::from_millis(500))), "30s");
+        assert_eq!(trend_span(Lang::En, times.clock(), Some(Duration::from_millis(500))), "30s");
         // Paused: a refresh keeps the step it was sampled at.
         hist.push_at(&Snapshot::default(), 9.0, None);
         update_trends(&mut spark, &mut times, &hist, 4, &[], &[]);
-        assert_eq!(trend_span(times.clock(), None), "30s");
+        assert_eq!(trend_span(Lang::En, times.clock(), None), "30s");
         // The clock wins over an interval just changed in the settings (the next sample is not in).
-        assert_eq!(trend_span(times.clock(), Some(Duration::from_secs(2))), "30s");
+        assert_eq!(trend_span(Lang::En, times.clock(), Some(Duration::from_secs(2))), "30s");
     }
 
     #[test]
@@ -3690,12 +3973,12 @@ mod tests {
         assert_eq!(span_text(15.0), "15s");
         assert_eq!(span_text(7.5), "7.5s");
         assert_eq!(span_text(120.0), "2m");
-        assert_eq!(samples_text(60, Some(Duration::from_millis(500))), "30s");
-        assert_eq!(samples_text(60, None), "60 samples");
-        assert_eq!(interval_text(Some(Duration::from_millis(500))), "0.5 s");
-        assert_eq!(ago_text(30), "30 s ago");
-        assert_eq!(ago_text(5 * 3600 + 2 * 60), "5 h 02 m ago");
-        assert_eq!(ago_text(3 * 86_400 + 4 * 3600), "3 d 4 h ago");
+        assert_eq!(samples_text(Lang::En, 60, Some(Duration::from_millis(500))), "30s");
+        assert_eq!(samples_text(Lang::En, 60, None), "60 samples");
+        assert_eq!(interval_text(Lang::En, Some(Duration::from_millis(500))), "0.5 s");
+        assert_eq!(ago_text(Lang::En, 30), "30 s ago");
+        assert_eq!(ago_text(Lang::En, 5 * 3600 + 2 * 60), "5 h 02 m ago");
+        assert_eq!(ago_text(Lang::En, 3 * 86_400 + 4 * 3600), "3 d 4 h ago");
     }
 
     /// Follows the selected process `r` (none: `None`) at a new sample of `hist` taken at `t`
@@ -3740,8 +4023,8 @@ mod tests {
             assert_eq!(cpu.values.len(), count.min(SEL_LEN));
             assert!(clock.is_some_and(|c| c.covers(cpu.values.len()) && c.step() == step as f32));
             for width in [60.0, 149.0, 300.0] {
-                let old_title = samples_text(widgets::spark_visible(width, cpu.values.len(), cpu.capacity).max(1), iv);
-                assert_eq!(sel_span(width, Some(cpu), clock, iv), old_title, "step {step}, {count} samples, {width} px");
+                let old_title = samples_text(Lang::En, widgets::spark_visible(width, cpu.values.len(), cpu.capacity).max(1), iv);
+                assert_eq!(sel_span(Lang::En, width, Some(cpu), clock, iv), old_title, "step {step}, {count} samples, {width} px");
                 let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(width, 36.0));
                 for (s, range) in [(&proc.sel_cpu, (0.0, 30.0)), (&proc.sel_mem, auto_range(proc.sel_mem.as_ref().unwrap(), 1.0)), (&proc.sel_disk, (0.0, 5e5)), (&proc.sel_gpu, (0.0, 5.0))] {
                     let s = s.as_ref().unwrap();
@@ -3786,7 +4069,7 @@ mod tests {
         let ages: Vec<_> = proc.sel_times.clock().expect("a clock").ages().collect();
         assert_eq!(ages, vec![(0.0, false), (1.0, false), (2.0, false), (2.5, false), (3.0, false)]);
         // From 0 s to 6 s plus one update of 2 s; five samples at 2 s would say 10 s.
-        assert_eq!(sel_span(300.0, proc.sel_cpu.as_ref(), proc.sel_times.clock(), two), "8s");
+        assert_eq!(sel_span(Lang::En, 300.0, proc.sel_cpu.as_ref(), proc.sel_times.clock(), two), "8s");
         // Five samples while another page was open, then the Processes page again.
         for t in [8.0, 10.0, 12.0, 14.0, 16.0] {
             sel_sample(&mut proc, &mut hist, &mut seq, t, two, Some(&r), false);
@@ -3799,15 +4082,15 @@ mod tests {
         }
         let ages: Vec<_> = proc.sel_times.clock().expect("a clock").ages().collect();
         assert_eq!(ages[..2], [(0.0, true), (6.0, false)], "a gap, not a line across the 12 s");
-        assert_eq!(sel_span(300.0, proc.sel_cpu.as_ref(), proc.sel_times.clock(), two), "20s");
+        assert_eq!(sel_span(Lang::En, 300.0, proc.sel_cpu.as_ref(), proc.sel_times.clock(), two), "20s");
         // A pause of the history itself (a refresh while paused) is a gap too; the title keeps
         // the step sampled at before instead of falling back to a sample count.
         sel_sample(&mut proc, &mut hist, &mut seq, 30.0, None, Some(&r), true);
         let ages: Vec<_> = proc.sel_times.clock().expect("a clock").ages().collect();
         assert_eq!(ages[0], (0.0, true));
-        assert_eq!(sel_span(300.0, proc.sel_cpu.as_ref(), proc.sel_times.clock(), None), "32s");
+        assert_eq!(sel_span(Lang::En, 300.0, proc.sel_cpu.as_ref(), proc.sel_times.clock(), None), "32s");
         // A narrow sparkline shows only the newest samples, and so does its title.
-        assert_eq!(sel_span(1.0, proc.sel_cpu.as_ref(), proc.sel_times.clock(), None), "2s");
+        assert_eq!(sel_span(Lang::En, 1.0, proc.sel_cpu.as_ref(), proc.sel_times.clock(), None), "2s");
     }
 
     /// Another selected process starts with empty rings and no stamps, so nothing of the one
@@ -3821,7 +4104,7 @@ mod tests {
         let (mut a, mut b) = (row(7, 1, 70, "a.exe"), row(8, 1, 80, "b.exe"));
         a.cpu_pct = Some(1.0);
         b.cpu_pct = Some(2.0);
-        assert_eq!(sel_span(149.0, None, proc.sel_times.clock(), one), "1s");
+        assert_eq!(sel_span(Lang::En, 149.0, None, proc.sel_times.clock(), one), "1s");
         for t in 0..5 {
             sel_sample(&mut proc, &mut hist, &mut seq, t as f64, one, Some(&a), true);
         }
@@ -3838,7 +4121,7 @@ mod tests {
         assert_eq!(ages, vec![(0.0, false)], "no stamps of `a`, and no gap before the first");
         sel_sample(&mut proc, &mut hist, &mut seq, 7.0, one, Some(&b), true);
         assert_eq!(proc.sel_times.clock().expect("a clock").ages().collect::<Vec<_>>(), vec![(0.0, false), (1.0, false)]);
-        assert_eq!(sel_span(149.0, proc.sel_cpu.as_ref(), proc.sel_times.clock(), one), "2s");
+        assert_eq!(sel_span(Lang::En, 149.0, proc.sel_cpu.as_ref(), proc.sel_times.clock(), one), "2s");
         // Deselected (or gone) for a while, then selected again: a fresh start, not a gap.
         sel_sample(&mut proc, &mut hist, &mut seq, 8.0, one, None, true);
         assert_eq!(proc.sel_key, None);
@@ -3850,9 +4133,9 @@ mod tests {
     #[test]
     fn start_time_from_a_filetime() {
         let now = SystemTime::now();
-        assert_eq!(started_text(0, now), "\u{2014}");
+        assert_eq!(started_text(Lang::En, 0, now), "\u{2014}");
         let ft = FILETIME_UNIX + (now.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64 - 600) * 10_000_000;
-        let s = started_text(ft, now);
+        let s = started_text(Lang::En, ft, now);
         assert!(s.ends_with("10 min ago"), "{s}");
     }
 
@@ -3896,7 +4179,7 @@ mod tests {
         for _ in 0..2 {
             ctx.run_ui(egui::RawInput::default(), |root| {
                 egui::CentralPanel::default().show(root, |ui| {
-                    let fd = FrameData { snap: &snap, taken: &snap, age: Default::default(), hist: &hist, rows: &[], smooth: &smooth, pal, metric_colors: theme::MetricColors::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: true, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+                    let fd = FrameData { snap: &snap, taken: &snap, age: Default::default(), hist: &hist, rows: &[], smooth: &smooth, pal, lang: crate::i18n::Lang::En, metric_colors: theme::MetricColors::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: true, lasting: Default::default(), gpus_separated: false, disks_separated: false };
                     history_strip(ui.painter(), Rect::from_min_size(pos2(10.0, 10.0), vec2(900.0, STRIP_H)), &fd, &pal, Some(Duration::from_secs(1)));
                     history_strip(ui.painter(), Rect::from_min_size(pos2(10.0, 130.0), vec2(900.0, STRIP_H)), &fd, &pal, None);
                     let mut r = row(10, 4, 1, "chrome.exe");
@@ -3928,15 +4211,15 @@ mod tests {
                         let (rect, _) = ui.allocate_exact_size(vec2(300.0, ROW_H), Sense::hover());
                         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                             for pc in [PCol::Data(Column::Name), PCol::Data(Column::Pid), PCol::Data(Column::Status), PCol::Data(Column::Cpu), PCol::CpuTrend, PCol::MemTrend, PCol::Data(Column::Description)] {
-                                cell_ui(ui, &r, pc, &pal, cx, &mut icons, true, false);
+                                cell_ui(ui, &r, pc, &pal, Lang::En, cx, &mut icons, true, false);
                             }
-                            cell_ui(ui, &r, PCol::Data(Column::Name), &pal, cx, &mut icons, false, true);
+                            cell_ui(ui, &r, PCol::Data(Column::Name), &pal, Lang::En, cx, &mut icons, false, true);
                         });
                     }
                     let mut out = None;
-                    egui::Area::new(egui::Id::unique("menu-smoke")).show(&ctx, |ui| out = action_menu(ui, &r, &crate::platform::Caps::WINDOWS.proc, Svc::Pids(&[1, 2])));
+                    egui::Area::new(egui::Id::unique("menu-smoke")).show(&ctx, |ui| out = action_menu(ui, Lang::En, &r, &crate::platform::Caps::WINDOWS.proc, Svc::Pids(&[1, 2])));
                     assert!(out.is_none());
-                    egui::Area::new(egui::Id::unique("exited-menu-smoke")).show(&ctx, |ui| exited_menu(ui, &r));
+                    egui::Area::new(egui::Id::unique("exited-menu-smoke")).show(&ctx, |ui| exited_menu(ui, Lang::En, &r));
                 });
             }).drop_without_applying_deltas();
         }
@@ -3946,9 +4229,9 @@ mod tests {
     fn base_priority_names() {
         let at = |v| ProcessRow { base_priority: v, ..Default::default() };
         let (normal, high) = if cfg!(windows) { (8, 13) } else { (0, -10) };
-        assert_eq!(priority_text(&at(normal)), "Normal");
-        assert_eq!(priority_text(&at(high)), "High");
-        assert_eq!(priority_text(&at(7)), "7");
+        assert_eq!(priority_text(Lang::En, &at(normal)), "Normal");
+        assert_eq!(priority_text(Lang::En, &at(high)), "High");
+        assert_eq!(priority_text(Lang::En, &at(7)), "7");
     }
 
     #[test]
@@ -4010,7 +4293,7 @@ mod props {
         /// (#370, rules 155 and 156), the tab stays if it listed the process already, and nothing
         /// is opened that is not above the process.
         #[test]
-        fn a_jump_lists_the_row(rows in forest(), pick in any::<prop::sample::Index>(), view in 0usize..VIEWS.len(), tree_on in any::<bool>(), tree_view in any::<bool>(), closed in any::<u16>()) {
+        fn a_jump_lists_the_row(rows in forest(), pick in any::<prop::sample::Index>(), view in 0usize..VIEWS, tree_on in any::<bool>(), tree_view in any::<bool>(), closed in any::<u16>()) {
             let i = pick.index(rows.len());
             let target = (rows[i].pid, 1);
             let folds: HashSet<(u32, i64)> = rows.iter().enumerate().filter(|(n, _)| closed & (1 << n) != 0).map(|(_, r)| (r.pid, 1)).collect();

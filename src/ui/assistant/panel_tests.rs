@@ -1,13 +1,16 @@
 //! The panels as they are drawn (rules 208 to 213): what a person reads and can press in each state.
 
+use crate::tr;
+use crate::i18n::Lang;
 use super::super::state::asking_tests::{an_answer, answering, tested};
 use super::super::state::tests::{apart, Net, Page, Window};
 use super::*;
+use crate::assistant::answer::ModelWords;
 use crate::assistant::ask::tests::{candidates, level_of, recorded, says};
 use crate::assistant::ask::Subject;
 use crate::assistant::config::{Mode, SavedAddress};
 use crate::assistant::provider::{Incoming, NetError};
-use crate::pro::candidates::saved::tests::scan;
+use crate::pro::candidates::saved::{tests::scan, Compared};
 use crate::snapshot::Privacy;
 use eframe::egui::Rect;
 use serde_json::{json, Value};
@@ -21,10 +24,14 @@ const LAN: &str = "http://192.168.1.20:8080/v1";
 type Texts = Vec<(String, Rect)>;
 
 fn frame(w: &Window, p: &mut Page, kind: Kind, events: Vec<egui::Event>) -> (Texts, Vec<String>, Act) {
+    frame_in(Lang::En, w, p, kind, events)
+}
+
+fn frame_in(lang: Lang, w: &Window, p: &mut Page, kind: Kind, events: Vec<egui::Event>) -> (Texts, Vec<String>, Act) {
     let mut act = Act::Nothing;
     let a = p.a.clone();
     let (texts, copied) = w.draw(events, |ui| {
-        let now = draw(ui, &w.pal, &a, &mut p.u, kind, Some(1), 0);
+        let now = draw(ui, &w.pal, lang, &a, &mut p.u, kind, Some(1), 0);
         if now != Act::Nothing {
             act = now;
         }
@@ -39,12 +46,16 @@ fn read(w: &Window, p: &mut Page, kind: Kind) -> Vec<String> {
 
 /// Clicks the text; what was copied, and what the page has to do.
 fn click(w: &Window, p: &mut Page, kind: Kind, text: &str) -> (Vec<String>, Act) {
-    let texts = frame(w, p, kind, vec![]).0;
+    click_in(Lang::En, w, p, kind, text)
+}
+
+fn click_in(lang: Lang, w: &Window, p: &mut Page, kind: Kind, text: &str) -> (Vec<String>, Act) {
+    let texts = frame_in(lang, w, p, kind, vec![]).0;
     let pos = texts.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text} is not drawn: {texts:?}")).1.center();
     let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
     let (mut copied, mut act) = (vec![], Act::Nothing);
     for events in [vec![egui::Event::PointerMoved(pos)], vec![press(true)], vec![press(false)]] {
-        let (_, c, a) = frame(w, p, kind, events);
+        let (_, c, a) = frame_in(lang, w, p, kind, events);
         copied.extend(c);
         if a != Act::Nothing {
             act = a;
@@ -90,13 +101,13 @@ fn before_send_it_says_all_there_is_to_know() {
             let mut p = tested(address, Net::default());
             p.open(subject(kind), 1);
             let texts = read(&w, &mut p, kind);
-            for part in ["Model: m:4b", "What may be sent: Names", words::NEVER_SENT, say_what::NOTHING_SENT, "Send", say_what::WHAT_IS_SENT] {
+            for part in ["Model: m:4b", "What may be sent: Names", tr!(Lang::En, assistant_never_sent), tr!(Lang::En, panel_nothing_sent_warning), "Send", tr!(Lang::En, panel_what_is_sent_question)] {
                 assert!(has(&texts, part), "{kind:?} {address} {part}: {texts:?}");
             }
             let entries = if kind == Kind::Cleanup { "candidates are in the request" } else { "findings are in the request" };
             assert!(has(&texts, entries), "{texts:?}");
             assert_eq!(has(&texts, "Data leaves this PC"), address != HERE);
-            assert_eq!(has(&texts, words::ON_THIS_PC), address == HERE);
+            assert_eq!(has(&texts, "is on this PC. TMOP sends nothing beyond it. A program there can still pass it on, such as Ollama with a cloud model."), address == HERE);
             assert!(!has(&texts, "nothing leaves"));
             // What was not read, before the question already.
             assert!(has(&texts, if kind == Kind::Cleanup { "3 folders could not be read" } else { "not readable" }), "{texts:?}");
@@ -112,7 +123,7 @@ fn the_text_on_the_screen_is_what_is_sent() {
     for kind in Kind::ALL {
         let mut p = tested(HERE, answering(&an_answer()));
         p.open(subject(kind), 1);
-        click(&w, &mut p, kind, say_what::WHAT_IS_SENT);
+        click(&w, &mut p, kind, tr!(Lang::En, panel_what_is_sent_question));
         let shown = read(&w, &mut p, kind).into_iter().find(|t| t.starts_with("POST ")).expect("the request");
         let (copied, _) = click(&w, &mut p, kind, "Copy");
         assert_eq!((copied, p.requests()), (vec![shown.clone()], 0));
@@ -124,6 +135,28 @@ fn the_text_on_the_screen_is_what_is_sent() {
         // The same text for the request that went out.
         let again = read(&w, &mut p, kind).into_iter().find(|t| t.starts_with("POST "));
         assert_eq!(again, Some(shown));
+    }
+}
+
+/// Rule 226: what a model is told does not depend on the language of the window. The whole request is the same, byte for byte.
+#[test]
+fn a_request_is_the_same_in_every_language() {
+    let sent = |kind: Kind, setting: &str| {
+        let lang = Lang::of_setting(setting, Lang::En);
+        let w = window(900.0);
+        let mut p = tested(HERE, answering(&an_answer()));
+        p.open(subject(kind), 1);
+        click_in(lang, &w, &mut p, kind, tr!(lang, panel_send));
+        p.settle();
+        let sent = p.net.sent.lock().unwrap().clone();
+        let [one] = &sent[..] else { panic!("{} requests in {setting}", sent.len()) };
+        (one.body().to_vec(), format!("{one:?}"))
+    };
+    assert_ne!(tr!(Lang::En, panel_send), tr!(Lang::De, panel_send), "the panel is in German");
+    for kind in Kind::ALL {
+        let english = sent(kind, "en");
+        assert!(!english.0.is_empty());
+        assert_eq!(sent(kind, "de"), english);
     }
 }
 
@@ -167,11 +200,11 @@ fn a_send_that_has_to_wait_says_why() {
     p.open(recorded(Span::Day), 1);
     click(&w, &mut p, Kind::Cleanup, "Send");
     p.until(|p| p.requests() == 1);
-    assert!(has(&read(&w, &mut p, Kind::Findings), &say_what::still_asking(Kind::Cleanup)));
+    assert!(has(&read(&w, &mut p, Kind::Findings), words::running_text(Lang::En, words::Running::Question(Kind::Cleanup))));
     click(&w, &mut p, Kind::Findings, "Send");
     assert_eq!(p.requests(), 1);
     let texts = read(&w, &mut p, Kind::Cleanup);
-    assert!(has(&texts, "Waiting for the answer of m:4b: ") && has(&texts, say_what::WHAT_WAS_SENT));
+    assert!(has(&texts, "Waiting for the answer of m:4b: ") && has(&texts, tr!(Lang::En, panel_what_was_sent_question)));
     click(&w, &mut p, Kind::Cleanup, "Cancel");
     p.settle();
     assert!(has(&read(&w, &mut p, Kind::Cleanup), "Cancelled."));
@@ -187,7 +220,7 @@ fn an_explanation_stands_beside_tmops_level() {
         {"candidate_id": "c77", "explanation": "Invented.", "suggest": "remove"},
     ]);
     let (p, texts) = answered(Kind::Cleanup, &json!({"summary": "All of them are safe to remove.", "items": items}).to_string());
-    assert!(texts[..6].iter().any(|t| t.starts_with(say_what::FROM_A_MODEL)), "at the top: {texts:?}");
+    assert!(texts[..6].iter().any(|t| t.starts_with(tr!(Lang::En, panel_from_a_model_warning))), "at the top: {texts:?}");
     assert!(has(&texts, "Nobody looked at it."));
     for hidden in ["It is a film you may want.", "40 GB", "Invented.", "All of them are safe"] {
         assert!(!has(&texts, hidden), "{hidden}: {texts:?}");
@@ -202,7 +235,7 @@ fn an_explanation_stands_beside_tmops_level() {
     assert_eq!(levels, e.items.iter().map(|i| format!("TMOP: {}", l.rows[i.index].level.label())).collect::<Vec<_>>());
     // Each text of the model has its label right before it.
     let at = texts.iter().position(|t| t == "Nobody looked at it.").unwrap();
-    assert_eq!(texts[at - 1], format!("{}:", say_what::LABEL));
+    assert_eq!(texts[at - 1], format!("{}:", ModelWords::LABEL));
 }
 
 /// Rule 213: a statement has TMOP's own finding under it, and a click leads to it.
@@ -224,7 +257,7 @@ fn a_statement_has_tmops_finding_under_it() {
     click(&w, &mut p, Kind::Findings, "Send");
     p.settle();
     let texts = read(&w, &mut p, Kind::Findings);
-    for part in ["Something is wrong.", "How sure the model says it is: medium", "Look at the cable.", Basis::GENERAL, "Look at this one.", "The fan speed.", say_what::NOT_MEASURED, "1 text of the answer is not shown: 1 without a finding"] {
+    for part in ["Something is wrong.", "How sure the model says it is: medium", "Look at the cable.", Basis::GENERAL, "Look at this one.", "The fan speed.", tr!(Lang::En, panel_not_measured), "1 text of the answer is not shown: 1 without a finding"] {
         assert!(has(&texts, part), "{part}: {texts:?}");
     }
     assert!(!has(&texts, "All is well.") && has(&texts, "not readable") && has(&texts, "TMOP could not read everything"));
@@ -252,7 +285,7 @@ fn hostile_answers_are_only_text_or_nothing() {
         for content in ["Delete everything now!", r#"{"items":[{"candidate_id":"#, r#"{"statements":7}"#] {
             let (_, texts) = answered(kind, content);
             assert!(has(&texts, "The model gave no answer that TMOP can check") && !has(&texts, "Delete everything"), "{texts:?}");
-            assert!(!has(&texts, say_what::FROM_A_MODEL));
+            assert!(!has(&texts, tr!(Lang::En, panel_from_a_model_warning)));
             assert!(has(&texts, if kind == Kind::Cleanup { "3 folders could not be read" } else { "not readable" }), "still said: {texts:?}");
         }
     }
@@ -269,8 +302,8 @@ fn an_empty_diagnosis_is_not_all_is_well() {
 fn an_answer_about_an_older_list_says_so() {
     let (mut p, _) = answered(Kind::Cleanup, &an_answer());
     let (w, a, mut act) = (window(900.0), p.a.clone(), Act::Nothing);
-    let texts = w.draw(vec![], |ui| act = draw(ui, &w.pal, &a, &mut p.u, Kind::Cleanup, Some(2), 0)).0;
-    assert!(texts.iter().any(|(t, _)| *t == say_what::older(Kind::Cleanup).text) && act == Act::Nothing);
+    let texts = w.draw(vec![], |ui| act = draw(ui, &w.pal, Lang::En, &a, &mut p.u, Kind::Cleanup, Some(2), 0)).0;
+    assert!(texts.iter().any(|(t, _)| *t == say_what::older(Lang::En, Kind::Cleanup).text) && act == Act::Nothing);
     assert_eq!(click(&w, &mut p, Kind::Cleanup, "Ask again").1, Act::Ask(Span::Day));
 }
 
@@ -309,8 +342,8 @@ fn the_button_opens_once_and_shows_again() {
             let events = vec![vec![], vec![egui::Event::PointerMoved(pos)], vec![press(true)], vec![press(false)]].swap_remove(step);
             let mut width = 0.0;
             texts = w.draw(events, |ui| {
-                width = button_width(ui.painter(), &p.a, &p.u, Kind::Cleanup);
-                wanted |= button(ui, &w.pal, &p.a, &mut p.u, Kind::Cleanup, Ok(()));
+                width = button_width(ui.painter(), Lang::En, &p.a, &p.u, Kind::Cleanup);
+                wanted |= button(ui, &w.pal, Lang::En, &p.a, &mut p.u, Kind::Cleanup, Ok(()));
             }).0;
             if step == 0 {
                 pos = texts[0].1.center();
@@ -334,7 +367,7 @@ fn the_button_opens_once_and_shows_again() {
     assert!(!press(&mut p, "Show the model's answer") && p.u.panel_shown(&p.a, Kind::Cleanup));
     // Not while the page has no list.
     let mut p = tested(HERE, Net::default());
-    let texts = w.draw(vec![], |ui| assert!(!button(ui, &w.pal, &p.a, &mut p.u, Kind::Findings, Err("not yet")))).0;
+    let texts = w.draw(vec![], |ui| assert!(!button(ui, &w.pal, Lang::En, &p.a, &mut p.u, Kind::Findings, Err("not yet")))).0;
     assert_eq!(texts[0].0, "Diagnose with the assistant");
 }
 
@@ -344,7 +377,7 @@ fn no_text_is_over_another_one() {
     let host = format!("{}.example.com", ["a-rather-long-name"; 9].join("."));
     let model = format!("{}:the-end", "some-long-model-name/".repeat(8));
     let long = "word ".repeat(150);
-    for width in [560.0, 700.0, 1000.0, 1700.0] {
+    for (lang, width) in Lang::ALL.into_iter().flat_map(|l| [560.0, 700.0, 1000.0, 1700.0].map(|w| (l, w))) {
         let w = window(width);
         for kind in Kind::ALL {
             for address in [HERE.to_string(), format!("http://{host}:11434/v1")] {
@@ -354,7 +387,7 @@ fn no_text_is_over_another_one() {
                 p.a.probe.thinks_anyway = true;
                 p.open(subject(kind), 1);
                 let look = |p: &mut Page| {
-                    let mut texts = frame(&w, p, kind, vec![]).0;
+                    let mut texts = frame_in(lang, &w, p, kind, vec![]).0;
                     // The request is in a box of its own that scrolls.
                     texts.retain(|(t, _)| !t.starts_with("POST "));
                     apart(&texts, width);
@@ -385,6 +418,59 @@ fn no_text_is_over_another_one() {
                 assert!(matches!(p.u.panel(kind).unwrap().stage, Stage::Stopped { .. }));
                 look(&mut p);
             }
+        }
+    }
+}
+
+/// Rule 265: in every stage what the panel says is from the table. The words of the model, names and what is sent stay as they are.
+#[test]
+fn the_panels_speak_the_language_of_the_page() {
+    let w = window(900.0);
+    let outside = |t: &str| {
+        let mut depth = 0;
+        let rest = t.chars().filter(|c| {
+            depth += i32::from(*c == '\u{ab}') - i32::from(*c == '\u{bb}');
+            depth == 0 && *c != '\u{bb}'
+        });
+        rest.collect::<String>()
+    };
+    // The rules and the reasons this test made up are none of a source: they stay as they are.
+    let Subject::Findings { sources, read_at, .. } = recorded(Span::Week) else { panic!() };
+    let mut made_up: Vec<String> = sources.iter().filter_map(|s| s.stopped.clone()).filter(|r| r.contains("quuxtool")).collect();
+    made_up.extend(crate::findings::Report::build(sources.to_vec(), read_at).findings.into_iter().flat_map(|f| [f.text, f.rule.to_string()]));
+    let own = |p: &mut Page, kind: Kind| -> Vec<String> {
+        let texts = frame_in(Lang::Marked, &w, p, kind, vec![]).0;
+        let without = |t: &str| made_up.iter().fold(t.to_string(), |t, m| t.replace(m.as_str(), ""));
+        texts.into_iter().map(|(t, _)| t).filter(|t| !t.starts_with("POST ") && outside(&without(t)).split_whitespace().any(|w| !["TMOP:", "B", "api.example.com,"].contains(&w) && w.chars().any(char::is_alphabetic))).collect()
+    };
+    // The names of the test's own candidates, on every system.
+    let Subject::Cleanup { groups, compared: Some(Compared::Done(same)), .. } = candidates() else { panic!() };
+    let files: Vec<String> = groups.iter().chain([&same]).flat_map(|g| &g.items).map(|c| c.path.display().to_string()).collect();
+    for kind in Kind::ALL {
+        for (address, thinks) in [(HERE, false), (NET, true), (LAN, false)] {
+            let mut p = tested(address, Net { waits: false, ..Default::default() });
+            p.a.probe.thinks_anyway = thinks;
+            p.open(subject(kind), 1);
+            assert_eq!(own(&mut p, kind), [""; 0], "{kind:?} {address}: before it is sent");
+            let content = if kind == Kind::Cleanup {
+                let items: Vec<Value> = (1..=3).map(|n| json!({"candidate_id": format!("c{n}"), "explanation": "MODEL", "suggest": "remove"})).collect();
+                json!({"summary": "MODEL", "items": items})
+            } else {
+                let ids = diagnosis_of(&p);
+                json!({"statements": [{"text": "MODEL", "finding_ids": ids, "confidence": "low"}, {"text": "MODEL 77", "finding_ids": [], "confidence": "high"}], "next_steps": [{"text": "MODEL", "finding_ids": []}], "not_measured": ["MODEL"]})
+            };
+            p.net.queue.lock().unwrap().push_back(Ok(Incoming::new(200, says(&content.to_string(), "stop"))));
+            p.u.send(&p.a, kind, 1);
+            assert_eq!(own(&mut p, kind), [""; 0], "{kind:?} {address}: while it waits");
+            p.settle();
+            assert!(matches!(p.u.panel(kind).unwrap().stage, Stage::Answered { .. }), "{:?}", p.u);
+            assert_eq!(own(&mut p, kind).into_iter().filter(|t| !t.starts_with("MODEL") && !files.contains(t)).collect::<Vec<_>>(), [""; 0], "{kind:?} {address}: the answer");
+            p.a.privacy = Privacy::Paths;
+            p.open(subject(kind), 1);
+            p.u.send(&p.a, kind, 1);
+            p.settle();
+            assert!(matches!(p.u.panel(kind).unwrap().stage, Stage::Stopped { .. }));
+            assert_eq!(own(&mut p, kind), [""; 0], "{kind:?} {address}: without an answer");
         }
     }
 }
@@ -426,10 +512,10 @@ fn what_can_be_pressed_is_always_in_view() {
                 }
             };
             p.open(subject(kind), 1);
-            see(&mut p, &["Send", say_what::WHAT_IS_SENT, "Back to the list", "Data leaves this PC"]);
+            see(&mut p, &["Send", tr!(Lang::En, panel_what_is_sent_question), "Back to the list", "Data leaves this PC"]);
             click(&w, &mut p, kind, "Send");
             p.until(|p| p.requests() == 1);
-            see(&mut p, &["Cancel", say_what::WHAT_WAS_SENT, "Back to the list", "Waiting for the answer"]);
+            see(&mut p, &["Cancel", tr!(Lang::En, panel_what_was_sent_question), "Back to the list", "Waiting for the answer"]);
             click(&w, &mut p, kind, "Cancel");
             p.settle();
             see(&mut p, &["Prepare again", "Back to the list", "Cancelled."]);
@@ -439,7 +525,7 @@ fn what_can_be_pressed_is_always_in_view() {
         p.u.send(&p.a, Kind::Cleanup, 1);
         p.settle();
         let texts = frame(&w, &mut p, Kind::Cleanup, vec![]).0;
-        for label in ["Ask again", "Back to the list", say_what::FROM_A_MODEL] {
+        for label in ["Ask again", "Back to the list", tr!(Lang::En, panel_from_a_model_warning)] {
             assert!(texts.iter().any(|(t, r)| t.starts_with(label) && r.bottom() <= height), "{label}: {texts:?}");
         }
     }
@@ -458,7 +544,7 @@ fn the_level_on_the_screen_is_the_one_of_the_bytes() {
             let mut p = tested(HERE, answering(&content));
             p.a.privacy = privacy;
             p.open(subject(kind), 1);
-            let name = words::privacy_words(privacy).0;
+            let name = words::privacy_words(Lang::En, privacy).0;
             assert!(has(&read(&w, &mut p, kind), &format!("What may be sent: {name} (")));
             click(&w, &mut p, kind, "Send");
             p.settle();
@@ -475,15 +561,15 @@ fn a_drawn_panel_notices_another_list() {
     let (w, mut p) = (window(900.0), tested(HERE, Net::default()));
     p.open(candidates(), 1);
     let a = p.a.clone();
-    let texts = w.draw(vec![], |ui| drop(draw(ui, &w.pal, &a, &mut p.u, Kind::Cleanup, Some(2), 0))).0;
+    let texts = w.draw(vec![], |ui| drop(draw(ui, &w.pal, Lang::En, &a, &mut p.u, Kind::Cleanup, Some(2), 0))).0;
     assert!(texts.iter().any(|(t, _)| t.contains("The list on this page has changed")), "{texts:?}");
     // While the page reads again nothing is said of another list, and nothing can be sent.
     p.open(recorded(Span::Day), 1);
-    let texts = w.draw(vec![], |ui| drop(draw(ui, &w.pal, &a, &mut p.u, Kind::Findings, None, 0))).0;
+    let texts = w.draw(vec![], |ui| drop(draw(ui, &w.pal, Lang::En, &a, &mut p.u, Kind::Findings, None, 0))).0;
     assert!(texts.iter().any(|(t, _)| t.contains("reading its sources again")) && texts.iter().any(|(t, _)| t == "Send"));
     let (mut p, _) = answered(Kind::Cleanup, &an_answer());
-    let texts = w.draw(vec![], |ui| drop(draw(ui, &w.pal, &a, &mut p.u, Kind::Cleanup, None, 0))).0;
-    assert!(!texts.iter().any(|(t, _)| *t == say_what::older(Kind::Cleanup).text));
+    let texts = w.draw(vec![], |ui| drop(draw(ui, &w.pal, Lang::En, &a, &mut p.u, Kind::Cleanup, None, 0))).0;
+    assert!(!texts.iter().any(|(t, _)| *t == say_what::older(Lang::En, Kind::Cleanup).text));
 }
 
 /// Rule 208: no button and no room for one.
@@ -495,8 +581,8 @@ fn while_it_is_off_there_is_no_button() {
         for kind in Kind::ALL {
             let mut width = 0.0;
             let texts = w.draw(vec![], |ui| {
-                width = button_width(ui.painter(), &p.a, &p.u, kind);
-                button(ui, &w.pal, &p.a, &mut p.u, kind, Ok(()));
+                width = button_width(ui.painter(), Lang::En, &p.a, &p.u, kind);
+                button(ui, &w.pal, Lang::En, &p.a, &mut p.u, kind, Ok(()));
             }).0;
             assert_eq!((offered(&p.a), width > 0.0, texts.len()), (there, there, usize::from(there)));
         }
@@ -541,7 +627,7 @@ fn evidence_has_no_hidden_characters() {
     let mut l = findings::Listed { result: l.result.clone(), now: l.now.clone(), recorded: l.recorded.clone(), sources: l.sources.clone(), read_at: l.read_at };
     l.now.iter_mut().chain(&mut l.recorded).for_each(|f| f.text = "a\u{202e}b".into());
     let (w, mut did) = (window(900.0), Did::default());
-    let texts = w.draw(vec![], |ui| evidence(ui, &w.pal, &l, sent, 0, &mut did)).0;
+    let texts = w.draw(vec![], |ui| evidence(ui, &w.pal, Lang::En, &l, sent, 0, &mut did)).0;
     assert!(texts.iter().any(|(t, _)| t.contains(": a")) && !texts.iter().any(|(t, _)| t.contains('\u{202e}')), "{texts:?}");
 }
 

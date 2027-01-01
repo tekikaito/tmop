@@ -456,7 +456,7 @@ fn what_this_machine_chooses() {
     let faces = installed.candidates();
     let ranges: usize = faces.iter().map(|f| f.coverage.ranges()).sum();
     println!("{} faces in {:?}, {ranges} ranges", faces.len(), start.elapsed());
-    let order = fallback::han_order(&fallback::system_tags());
+    let order = fallback::han_order(&crate::platform::languages::preferred());
     println!("order {order:?}");
     for c in "中语語の한ไทअעع→😀𠀀ဗកሀ\u{fffff}".chars() {
         let Some(i) = fallback::choose(c, &faces, &order, |_| false) else {

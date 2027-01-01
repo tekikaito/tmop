@@ -2,17 +2,21 @@
 //! see [`chrome`]), the pages, and the skinnable popout window.
 
 pub mod affinity_dialog;
+pub mod alert_words;
 pub mod apps_page;
+mod age_words;
 pub mod assistant;
 pub mod bench_page;
 pub mod chrome;
 pub mod compact;
 pub mod connections_page;
 pub mod csv;
+mod candidate_words;
 mod cut_icons;
 pub mod decor;
 pub mod disk_candidates;
 pub mod disk_cleanup;
+mod disk_words;
 pub mod disk_delete;
 pub mod disk_drives;
 pub mod diskspace_page;
@@ -22,12 +26,14 @@ pub mod graph_map;
 pub mod ground;
 pub mod drivers_page;
 pub mod elide;
+mod finding_words;
 pub mod findings_page;
 mod flat_icons;
 pub mod hardware;
 pub mod health;
 pub mod icons;
 pub mod inventory_pages;
+pub mod inventory_words;
 pub mod kit;
 pub mod performance;
 pub mod placement;
@@ -52,15 +58,17 @@ pub mod widgets;
 pub mod window_mode;
 
 use crate::docker::model::EngineStatus;
+use crate::i18n::Lang;
 use crate::metrics::age::Age;
 use crate::metrics::reading::{Reading, NONE_TEXT};
 use crate::metrics::{history_capacity, History, Sampler, Snapshot};
 use crate::palette::{self, PaletteCatalog};
-use crate::platform::Caps;
+use crate::platform::{Caps, Os};
 use crate::pro::{bench::Bench, recorder::Recorder};
 use crate::process::{Column, ProcessRow};
 use crate::settings::{self, Settings};
 use crate::skin::{self, SkinCatalog};
+use crate::tr;
 use eframe::egui::{self, Color32, Key, Sense, ViewportBuilder, ViewportCommand, ViewportId};
 use std::time::{Duration, Instant};
 use theme::{MetricColors, Palette};
@@ -189,26 +197,31 @@ impl Page {
             Page::Settings => "settings",
         }
     }
-    pub fn title(self) -> &'static str {
+    /// The name of the page.
+    pub fn title(self, lang: Lang) -> &'static str {
         match self {
-            Page::Summary => "Summary",
-            Page::Performance => "Performance",
-            Page::Processes => "Processes",
-            Page::Docker => "Docker",
-            Page::SystemInfo => "System Info",
-            Page::AppHistory => "App history",
-            Page::StartupApps => "Startup apps",
-            Page::Users => "Users",
-            Page::Services => "Services",
-            Page::PowerFreq => "Power & Freq",
-            Page::FlightRecorder => "Flight Recorder",
-            Page::Connections => "Connections",
-            Page::InstalledApps => "Installed Apps",
-            Page::Drivers => crate::pro::drivers::DRIVERS_TITLE,
-            Page::DiskSpace => "Disk Space",
-            Page::Benchmarks => "Benchmarks",
-            Page::Findings => "Findings",
-            Page::Settings => "Settings",
+            Page::Summary => tr!(lang, nav_summary),
+            Page::Performance => tr!(lang, nav_performance),
+            Page::Processes => tr!(lang, nav_processes),
+            Page::Docker => tr!(lang, nav_docker),
+            Page::SystemInfo => tr!(lang, nav_system_info),
+            Page::AppHistory => tr!(lang, nav_app_history),
+            Page::StartupApps => tr!(lang, nav_startup_apps),
+            Page::Users => tr!(lang, nav_users),
+            Page::Services => tr!(lang, nav_services),
+            Page::PowerFreq => tr!(lang, nav_power),
+            Page::FlightRecorder => tr!(lang, nav_flight_recorder),
+            Page::Connections => tr!(lang, nav_connections),
+            Page::InstalledApps => tr!(lang, nav_installed_apps),
+            Page::Drivers => match crate::platform::OS {
+                Os::Linux => tr!(lang, nav_kernel_modules),
+                Os::MacOs => tr!(lang, nav_kernel_extensions),
+                Os::Windows | Os::Other => tr!(lang, nav_drivers),
+            },
+            Page::DiskSpace => tr!(lang, nav_disk_space),
+            Page::Benchmarks => tr!(lang, nav_benchmarks),
+            Page::Findings => tr!(lang, nav_findings),
+            Page::Settings => tr!(lang, nav_settings),
         }
     }
     pub fn icon(self) -> Icon {
@@ -233,27 +246,31 @@ impl Page {
             Page::Settings => Icon::Gear,
         }
     }
-    /// Short name under the rail icon.
-    pub fn rail_label(self) -> &'static str {
+    /// Short name under the rail icon: it has to fit the entry, which a test of [`chrome`] measures.
+    pub fn rail_label(self, lang: Lang) -> &'static str {
         match self {
-            Page::Summary => "Summary",
-            Page::Performance => "Perform.",
-            Page::Processes => "Processes",
-            Page::Docker => "Docker",
-            Page::SystemInfo => "System",
-            Page::AppHistory => "History",
-            Page::StartupApps => "Startup",
-            Page::Users => "Users",
-            Page::Services => "Services",
-            Page::PowerFreq => "Power",
-            Page::FlightRecorder => "Recorder",
-            Page::Connections => "Connect.",
-            Page::InstalledApps => "Apps",
-            Page::Drivers => crate::pro::drivers::DRIVERS_RAIL,
-            Page::DiskSpace => "Disk",
-            Page::Benchmarks => "Bench",
-            Page::Findings => "Findings",
-            Page::Settings => "Settings",
+            Page::Summary => tr!(lang, rail_summary),
+            Page::Performance => tr!(lang, rail_performance),
+            Page::Processes => tr!(lang, rail_processes),
+            Page::Docker => tr!(lang, rail_docker),
+            Page::SystemInfo => tr!(lang, rail_system_info),
+            Page::AppHistory => tr!(lang, rail_app_history),
+            Page::StartupApps => tr!(lang, rail_startup_apps),
+            Page::Users => tr!(lang, rail_users),
+            Page::Services => tr!(lang, rail_services),
+            Page::PowerFreq => tr!(lang, rail_power),
+            Page::FlightRecorder => tr!(lang, rail_flight_recorder),
+            Page::Connections => tr!(lang, rail_connections),
+            Page::InstalledApps => tr!(lang, rail_installed_apps),
+            Page::Drivers => match crate::platform::OS {
+                Os::Linux => tr!(lang, rail_kernel_modules),
+                Os::MacOs => tr!(lang, rail_kernel_extensions),
+                Os::Windows | Os::Other => tr!(lang, rail_drivers),
+            },
+            Page::DiskSpace => tr!(lang, rail_disk_space),
+            Page::Benchmarks => tr!(lang, rail_benchmarks),
+            Page::Findings => tr!(lang, rail_findings),
+            Page::Settings => tr!(lang, rail_settings),
         }
     }
     /// The pages with a keyboard shortcut: the key that opens the page when pressed with Ctrl
@@ -302,14 +319,14 @@ impl Device {
             Device::Docker => "docker",
         }
     }
-    pub fn title(self) -> &'static str {
+    pub fn title(self, lang: Lang) -> &'static str {
         match self {
             Device::Cpu => "CPU",
-            Device::Memory => "Memory",
-            Device::Disk => "Disk",
-            Device::Network => "Network",
+            Device::Memory => tr!(lang, device_memory),
+            Device::Disk => tr!(lang, device_disk),
+            Device::Network => tr!(lang, device_network),
             Device::Gpu => "GPU",
-            Device::Thermal => "Thermals",
+            Device::Thermal => tr!(lang, metric_thermals),
             Device::Docker => "Docker",
         }
     }
@@ -434,10 +451,10 @@ impl Smooth {
 /// The CPU's speed in one short text, for a card footer or a popout line: the current clock
 /// `live` ("4.80 GHz") when there is one, else the base clock labelled as such ("Base 3.40
 /// GHz"), never passed off as the current one (#243, rule 38); `None` without either.
-pub fn speed_text(live: Reading<u32>, base_mhz: Option<u32>) -> Option<String> {
+pub fn speed_text(lang: Lang, live: Reading<u32>, base_mhz: Option<u32>) -> Option<String> {
     match live.value() {
         Some(_) => Some(live.text(crate::metrics::reading::ghz)),
-        None => base_mhz.filter(|b| *b > 0).map(|b| format!("Base {}", crate::metrics::reading::ghz(b))),
+        None => base_mhz.filter(|b| *b > 0).map(|b| tr!(lang, base_clock, clock = crate::metrics::reading::ghz(b))),
     }
 }
 
@@ -468,6 +485,8 @@ pub struct FrameData<'a> {
     pub rows: &'a [ProcessRow],
     pub smooth: &'a Smooth,
     pub pal: Palette,
+    /// The language of the texts (#398).
+    pub lang: Lang,
     /// Metric colours with the user's overrides (see [`FrameData::metric`]).
     pub metric_colors: MetricColors,
     pub bloom: f32,
@@ -636,6 +655,8 @@ pub struct App {
     pub sampler: Sampler,
     /// What the alerts on the sampler thread read; kept current from the settings every frame.
     alert_cfg: std::sync::Arc<std::sync::Mutex<crate::alerts::Config>>,
+    /// The language of the notifications, kept current in the same way.
+    alert_lang: std::sync::Arc<std::sync::Mutex<Lang>>,
     /// The history on disk (#338): fed on the sampler thread, written on its own thread.
     pub history: crate::history::Handle,
     pub page: Page,
@@ -678,6 +699,8 @@ pub struct App {
     /// Installed fonts for characters TMOP's own fonts do not have (#397).
     system_fonts: crate::fonts::provider::SystemFonts,
     pub font_list: settings_page::FontList,
+    /// The language for `appearance.language: system`, read at the start.
+    pub system_lang: Lang,
     last_seq: u64,
     last_sample_at: Instant,
     /// When updates last went on after a pause; `None` while paused.
@@ -800,6 +823,11 @@ fn sampler_hook(alerts: impl Fn(&Snapshot, &[ProcessRow]) + Send + 'static, repa
 }
 
 impl App {
+    /// The language of the interface (#398).
+    pub fn lang(&self) -> Lang {
+        Lang::of_setting(&self.settings.appearance.language, self.system_lang)
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings, status: String, launch: Launch) -> Self {
         let popout_only = launch.popout_only;
         let settings_maximized = settings.window.maximized;
@@ -808,7 +836,13 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         csv::set_owner(&ctx, main_hwnd(cc));
         let alert_cfg = std::sync::Arc::new(std::sync::Mutex::new(crate::alerts::Config::from_settings(&settings.alerts, settings.fahrenheit())));
-        let alerts_hook = crate::alerts::hook(alert_cfg.clone());
+        let system_lang = Lang::of_tags(&crate::platform::languages::preferred());
+        let lang = Lang::of_setting(&settings.appearance.language, system_lang);
+        let alert_lang = std::sync::Arc::new(std::sync::Mutex::new(lang));
+        let alerts_hook = {
+            let lang = alert_lang.clone();
+            crate::alerts::hook(alert_cfg.clone(), move |n| alert_words::notice_text(*lang.lock().unwrap_or_else(|e| e.into_inner()), n))
+        };
         let mut settings = settings;
         let own_title_bar = !popout_only && crate::platform::desktop::own_title_bar();
         // The mode used last is the one TMOP now starts in, also when an argument picked it.
@@ -839,9 +873,10 @@ impl App {
         let device = launch.start_device.as_deref().and_then(|d| Device::ALL.into_iter().find(|x| x.key() == d)).unwrap_or(Device::Cpu);
         // A normal settings load needs no message.
         let mut status = if status.ends_with("(Loaded)") { String::new() } else { status };
-        let failed: Vec<String> = [(catalog.errors.len(), "skin"), (palettes.errors.len(), "palette")].into_iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}(s)")).collect();
+        let (skins, pals) = (catalog.errors.len() as u64, palettes.errors.len() as u64);
+        let failed: Vec<String> = [(skins > 0).then(|| tr!(lang, skins_failed, n = skins)), (pals > 0).then(|| tr!(lang, palettes_failed, n = pals))].into_iter().flatten().collect();
         if !failed.is_empty() {
-            status = format!("{} failed to load", failed.join(" and "));
+            status = failed.join(" \u{b7} ");
         }
         let settings_popout_on = settings.popout.mode != "off";
         cc.egui_ctx.options_mut(|o| {
@@ -866,7 +901,7 @@ impl App {
         let shot = launch.shot.is_some();
         let owns_tray = crate::tray::owns_tray(caps.tray, popout_only, replace.listening()) && !shot;
         let role = tray::Role { owns_tray, other_copy: caps.tray && !popout_only && !owns_tray && !shot, replacing: launch.replacing };
-        let tray_ui = tray::TrayUi::new(&cc.egui_ctx, main_hwnd(cc), &settings.tray, role, launch.tray && !shot);
+        let tray_ui = tray::TrayUi::new(&cc.egui_ctx, main_hwnd(cc), &settings.tray, role, launch.tray && !shot, lang);
         let mut app = Self {
             caps,
             software_gl,
@@ -889,6 +924,7 @@ impl App {
             palette_ui: settings_page::PaletteUi::new(main_hwnd(cc)),
             sampler,
             alert_cfg,
+            alert_lang,
             history,
             page,
             device,
@@ -915,6 +951,7 @@ impl App {
             display_font,
             system_fonts,
             font_list: settings_page::FontList::default(),
+            system_lang,
             last_seq: 0,
             last_sample_at: Instant::now(),
             resumed_at: None,
@@ -969,7 +1006,7 @@ impl App {
                 app.recorder.dir = d;
             }
             if let Err(e) = app.recorder.start(secs.map(Duration::from_secs)) {
-                app.status = format!("Recording: {e}");
+                app.status = tr!(lang, recording_failed, error = e.to_string());
             }
         }
         if let Some(tests) = launch.bench {
@@ -1160,7 +1197,7 @@ impl App {
             Ok(()) if switched => self.pro.cand.recorder.tidy(),
             Ok(()) => {}
             Err(e) => {
-                self.status = format!("Could not save settings: {e}");
+                self.status = tr!(self.lang(), settings_not_saved, error = e.to_string());
                 // The list is kept as the file says, so the switch must not show anything else; when the
                 // file does not say, what it showed before the click.
                 let before = self.settings.candidates.keep_list != switched;
@@ -1292,6 +1329,7 @@ impl App {
         let mut new_skin: Option<String> = None;
         let opacity_setting = self.settings.popout.opacity as f32;
         let fahrenheit = self.settings.fahrenheit();
+        let lang = fd.lang;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::TRANSPARENT)).show(root, |ui| {
             let rect = ui.max_rect();
             let hovered = ctx.input(|i| i.pointer.hover_pos().map(|p| rect.contains(p)).unwrap_or(false));
@@ -1305,7 +1343,7 @@ impl App {
             close |= ev.close;
             let catalog = &self.catalog;
             let skin_menu = |ui: &mut egui::Ui, new_skin: &mut Option<String>, close: &mut bool| {
-                ui.label(egui::RichText::new("Skin").strong());
+                ui.label(egui::RichText::new(tr!(lang, popout_skins)).strong());
                 for k in &catalog.skins {
                     if ui.radio(k.id == skin.id, theme::button_text(&k.name)).clicked() {
                         *new_skin = Some(k.id.clone());
@@ -1313,7 +1351,7 @@ impl App {
                     }
                 }
                 ui.separator();
-                if ui.button(theme::button_text("Close popout")).clicked() {
+                if ui.button(theme::button_text(tr!(lang, popout_close))).clicked() {
                     *close = true;
                     ui.close();
                 }
@@ -1783,7 +1821,7 @@ impl App {
         self.icons.poll(ctx);
         self.engine_poll();
         let mut compact = !self.popout_only && self.modes.draws_compact(ctx.content_rect().size() * ctx.zoom_factor());
-        self.docker.poll(self.page == Page::Docker && !compact);
+        self.docker.poll(self.page == Page::Docker && !compact, self.lang());
         self.docker.refresh_snap();
         self.refresh_docker_perf();
         if (self.page == Page::Docker && !self.docker_visible()) || !self.page.supported(&self.caps) {
@@ -1843,7 +1881,7 @@ impl App {
         // The drives are asked for their temperature only while the Disk or Thermals view lists it:
         // not for the popout alone, nor while hidden in the notification area with the popout open.
         crate::metrics::drive_temp::set_wanted(!compact && drive_temps_shown(self.popout_only, self.tray_ui.vis.hidden, self.page, self.device));
-        let fd = FrameData { snap: &snap, taken: &taken, age, hist: &hist, rows: &rows, smooth: &smooth, pal, metric_colors: self.metric_colors(), bloom: self.bloom(), phase, glide: hf && interval.is_some(), time: ctx.input(|i| i.time), show_self: self.settings.general.show_self_in_reports, lasting, gpus_separated, disks_separated };
+        let fd = FrameData { snap: &snap, taken: &taken, age, hist: &hist, rows: &rows, smooth: &smooth, pal, lang: self.lang(), metric_colors: self.metric_colors(), bloom: self.bloom(), phase, glide: hf && interval.is_some(), time: ctx.input(|i| i.time), show_self: self.settings.general.show_self_in_reports, lasting, gpus_separated, disks_separated };
 
         if self.popout_only {
             let skin = self.current_skin();
@@ -1939,6 +1977,7 @@ impl App {
             if *shared != cfg {
                 *shared = cfg;
             }
+            *self.alert_lang.lock().unwrap_or_else(|e| e.into_inner()) = self.lang();
         }
         // Another TMOP may have switched the history off: the switch here follows.
         self.settings_dirty |= self.history.sync(&mut self.settings.history);
@@ -2239,7 +2278,7 @@ mod tests {
         #[test]
         fn the_speed_line_never_passes_the_base_off_as_current(live in proptest::option::of(0..8000u32), base in proptest::option::of(0..8000u32)) {
             let r = Reading::measured(live.filter(|m| *m > 0));
-            let got = speed_text(r, base);
+            let got = speed_text(Lang::En, r, base);
             match (live.filter(|m| *m > 0), base.filter(|b| *b > 0)) {
                 (Some(m), _) => proptest::prop_assert_eq!(got, Some(crate::metrics::reading::ghz(m))),
                 (None, Some(b)) => proptest::prop_assert_eq!(got, Some(format!("Base {}", crate::metrics::reading::ghz(b)))),
@@ -2559,6 +2598,10 @@ mod tests {
         let (header, ..) = late(&mut app, ms(300_000));
         assert!(has(&header, NONE_TEXT) && !header.iter().any(|t| t.ends_with('%')), "gone: {header:?}");
         assert!(has(&header, "5 min ago") && has(&header, "No new readings") && !header.iter().any(|t| t.contains("healthy")), "the status bar: {header:?}");
+        let english = std::mem::replace(&mut app.settings.appearance.language, "de".into());
+        let (header, ..) = late(&mut app, ms(300_000));
+        assert!(has(&header, "vor 5 min") && has(&header, "Keine Messwerte") && !header.iter().any(|t| t.contains("OK")), "the status bar in German: {header:?}");
+        app.settings.appearance.language = english;
         app.settings.general.update_speed = "paused".into();
         late(&mut app, ms(100));
         let (header, ..) = late(&mut app, ms(30_000));

@@ -1,6 +1,8 @@
 //! Sortable, virtualised data table in the style of the Processes page, shared by the
 //! inventory and advanced pages.
 
+use crate::tr;
+use crate::i18n::{Label, Lang};
 use super::theme::{self, with_alpha, Palette};
 use super::widgets;
 use super::graph_map;
@@ -18,7 +20,11 @@ pub const TALL_ROW_H: f32 = 40.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Col {
-    pub title: &'static str,
+    /// What the column is called in the settings (its place, chosen by dragging) and in a CSV file: English, and not to be
+    /// changed, as saved orders name it.
+    pub key: &'static str,
+    /// The title in the header; without one the key, for a page that is not translated yet.
+    pub title: Option<Label>,
     pub width: f32,
     pub numeric: bool,
     /// Keeps its width when the table is too narrow for all columns (see [`fit_widths`]).
@@ -30,23 +36,32 @@ pub struct Col {
 
 impl Col {
     /// Text that may be shortened with an ellipsis when the table is narrow (names, paths).
-    pub const fn text(title: &'static str, width: f32) -> Self {
-        Self { title, width, numeric: false, rigid: false, two_line: false }
+    pub const fn text(key: &'static str, width: f32) -> Self {
+        Self { key, title: None, width, numeric: false, rigid: false, two_line: false }
     }
     /// Right-aligned numbers in mono; the first click sorts descending. Keeps its width: a
     /// number cut off reads as another.
-    pub const fn num(title: &'static str, width: f32) -> Self {
-        Self { title, width, numeric: true, rigid: true, two_line: false }
+    pub const fn num(key: &'static str, width: f32) -> Self {
+        Self { key, title: None, width, numeric: true, rigid: true, two_line: false }
     }
     /// A trend column: the cells' [`Spark`] drawn 84 x 24. Keeps its width.
-    pub const fn spark(title: &'static str, width: f32) -> Self {
-        Self { title, width, numeric: false, rigid: true, two_line: false }
+    pub const fn spark(key: &'static str, width: f32) -> Self {
+        Self { key, title: None, width, numeric: false, rigid: true, two_line: false }
     }
     /// A text column that keeps its width: a short word from a fixed set ("Running", "Manual"),
     /// which says nothing once it is cut to "Runn…".
     pub const fn rigid(mut self) -> Self {
         self.rigid = true;
         self
+    }
+    /// With a title of the text table, in the language of the page.
+    pub const fn titled(mut self, title: Label) -> Self {
+        self.title = Some(title);
+        self
+    }
+    /// What the header says.
+    pub fn shown(&self, lang: Lang) -> &'static str {
+        self.title.map_or(self.key, |t| t.show(lang))
     }
     /// See [`Col::two_line`].
     pub const fn two_line(mut self, on: bool) -> Self {
@@ -84,6 +99,8 @@ impl Spark {
 #[derive(Clone, Debug, Default)]
 pub struct Cell {
     pub text: String,
+    /// What a CSV file has in place of a translated `text`: the English word (rule 226).
+    pub csv: Option<std::borrow::Cow<'static, str>>,
     pub color: Option<Color32>,
     /// 0..1 heat-map intensity behind the cell (an accent wash).
     pub heat: f32,
@@ -107,6 +124,10 @@ pub struct Cell {
 impl Cell {
     pub fn new(text: impl Into<String>) -> Self {
         Self { text: text.into(), ..Default::default() }
+    }
+    pub fn csv(mut self, english: impl Into<std::borrow::Cow<'static, str>>) -> Self {
+        self.csv = Some(english.into());
+        self
     }
     pub fn color(mut self, c: Color32) -> Self {
         self.color = Some(c);
@@ -198,6 +219,7 @@ pub fn show(
     rect: Rect,
     id: &str,
     pal: &Palette,
+    lang: Lang,
     cols: &[Col],
     order: &[usize],
     state: &mut TableState,
@@ -205,7 +227,7 @@ pub fn show(
     cell: &dyn Fn(usize, usize) -> Cell,
     icons: &mut super::icons::IconCache,
 ) -> Option<usize> {
-    show_with_menu(ui, rect, id, pal, cols, order, state, key, cell, icons, None)
+    show_with_menu(ui, rect, id, pal, lang, cols, order, state, key, cell, icons, None)
 }
 
 /// Share of its asked-for width a column keeps at least when the table is narrow; what still
@@ -281,7 +303,7 @@ fn active_table() -> egui::Id {
 /// line and says what the row is.
 const PINNED: usize = 1;
 
-/// The column orders the user chose, by table id: for each table the column titles in the order
+/// The column orders the user chose, by table id: for each table the column keys in the order
 /// shown. Kept in the egui context so that every table reaches them without the settings; the
 /// app carries them to and from `window.tableColumnOrder` with [`sync_orders`].
 #[derive(Clone, Default)]
@@ -473,7 +495,7 @@ impl HeaderReorder {
     /// Registers the header cell `rect` of the column at `place` with its response `resp`
     /// (sensing [`HeaderReorder::sense`]) and adds the column's context menu. Several cells may
     /// share a place (a trend column travels with its data column).
-    pub fn cell(&mut self, ui: &egui::Ui, pal: &Palette, resp: &egui::Response, place: usize, rect: Rect) {
+    pub fn cell(&mut self, ui: &egui::Ui, pal: &Palette, lang: Lang, resp: &egui::Response, place: usize, rect: Rect) {
         let Some(slot) = self.headers.get_mut(place) else { return };
         *slot = Some(slot.map_or(rect, |r| r.union(rect)));
         let last = self.headers.len() - 1;
@@ -487,17 +509,17 @@ impl HeaderReorder {
         if left || right || changed || csv {
             let (pick, csv_pick) = (&mut self.pick, &mut self.csv_pick);
             super::kit::context_menu(resp, |ui| {
-                if left && super::kit::menu_item(ui, "Move left", None, false) {
+                if left && super::kit::menu_item(ui, tr!(lang, table_move_left), None, false) {
                     *pick = Some(Reorder::Move { from: place, to: place - 1 });
                 }
-                if right && super::kit::menu_item(ui, "Move right", None, false) {
+                if right && super::kit::menu_item(ui, tr!(lang, table_move_right), None, false) {
                     *pick = Some(Reorder::Move { from: place, to: place + 1 });
                 }
                 if changed {
                     if left || right {
                         ui.separator();
                     }
-                    if super::kit::menu_item(ui, "Reset column order", None, false) {
+                    if super::kit::menu_item(ui, tr!(lang, table_reset_order), None, false) {
                         *pick = Some(Reorder::Reset);
                     }
                 }
@@ -505,10 +527,10 @@ impl HeaderReorder {
                     if left || right || changed {
                         ui.separator();
                     }
-                    if super::kit::menu_item(ui, "Copy table as CSV", None, false) {
+                    if super::kit::menu_item(ui, tr!(lang, table_copy_csv), None, false) {
                         *csv_pick = Some(super::csv::Export::Copy);
                     }
-                    if super::kit::menu_item(ui, "Save table as CSV\u{2026}", None, false) {
+                    if super::kit::menu_item(ui, tr!(lang, table_save_csv), None, false) {
                         *csv_pick = Some(super::csv::Export::Save);
                     }
                 }
@@ -586,6 +608,7 @@ pub fn show_with_menu(
     rect: Rect,
     id: &str,
     pal: &Palette,
+    lang: Lang,
     cols: &[Col],
     order: &[usize],
     state: &mut TableState,
@@ -603,6 +626,11 @@ pub fn show_with_menu(
     let row_h = if cols.first().is_some_and(|c| c.two_line) { TALL_ROW_H } else { ROW_H };
     // The selection keys, for the table that was clicked last.
     let table_id = egui::Id::unique(("tmop-table", id));
+    // Titles of another language have other widths: the columns are laid out anew, once, as if the table was new.
+    let of_lang = table_id.with("tmop-titles");
+    if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(of_lang, lang), lang)) != lang {
+        request_relayout(ui.ctx(), table_id, Vec::new());
+    }
     let mut scroll_to = None;
     if ui.data(|d| d.get_temp::<egui::Id>(active_table())) == Some(table_id) {
         if let Some(nav) = nav_key(ui.ctx()) {
@@ -620,21 +648,37 @@ pub fn show_with_menu(
     let inner = rect.shrink(1.0);
     // The columns in the order shown: `shown[place]` is the caller's column index, which sorting
     // and `cell` keep using.
-    let titles: Vec<&str> = cols.iter().map(|c| c.title).collect();
+    let keys: Vec<&str> = cols.iter().map(|c| c.key).collect();
     let saved = saved_order(ui.ctx(), id);
-    let shown = column_order(&titles, &saved, PINNED);
+    let shown = column_order(&keys, &saved, PINNED);
     let logical = cols;
-    let placed: Vec<Col> = shown.iter().map(|i| logical[*i]).collect();
+    let mut placed: Vec<Col> = shown.iter().map(|i| logical[*i]).collect();
+    // The widths asked for have room for the English titles. A translated one brings its own, with the arrow of the sort.
+    let title_w = |c: &Col| {
+        let title = c.shown(lang);
+        if title == c.key { 0.0 } else { super::widgets::tracked_width(ui.painter(), &format!("{} \u{2193}", title.to_uppercase()), theme::semibold(11.0), 0.08) + 22.0 }
+    };
+    let title_widths: Vec<f32> = placed.iter().map(title_w).collect();
+    for (c, w) in placed.iter_mut().zip(&title_widths) {
+        c.width = c.width.max(*w);
+    }
     let cols = &placed[..];
     let mut reorder_ui = HeaderReorder::new(cols.len(), PINNED, !saved.is_empty()).with_csv();
-    // Right after a move the columns keep the widths they had, by title.
+    // Right after a move the columns keep the widths they had, by key.
     let relayout = take_relayout(ui.ctx(), table_id);
     // What the columns get is less than the box: the lines between them and the scroll bar of the
     // rows take their share. Without that a table that was fitted still scrolled sideways (#427).
     let around = cols.len().saturating_sub(1) as f32 * ui.visuals().table_resize_stroke().width + ui.spacing().scroll.allocated_width();
-    let mut widths = fit_widths(cols, inner.width() - around);
+    let room = inner.width() - around;
+    let mut widths = fit_widths(cols, room);
+    // Columns shrunk below their title get it back, but not at the price of a sideways scroll the table can do without.
+    let with_titles: Vec<f32> = widths.iter().zip(&title_widths).map(|(w, title)| w.max(*title)).collect();
+    let needs = |w: &[f32]| w.split_last().map_or(0.0, |(last, rest)| rest.iter().sum::<f32>() + last.min(120.0));
+    if needs(&with_titles) <= room || needs(&widths) > room {
+        widths = with_titles;
+    }
     for (w, c) in widths.iter_mut().zip(cols) {
-        if let Some((_, k)) = relayout.iter().flatten().find(|(title, _)| title == c.title) {
+        if let Some((_, k)) = relayout.iter().flatten().find(|(key, _)| key == c.key) {
             *w = *k;
         }
     }
@@ -677,7 +721,7 @@ pub fn show_with_menu(
                             p.line_segment([pos2(r.left(), r.bottom() - 0.5), pos2(r.right(), r.bottom() - 0.5)], Stroke::new(1.0_f32, pal.panel_stroke));
                             let sorted = sort_col == i;
                             let arrow = if !sorted { "" } else if desc { " \u{2193}" } else { " \u{2191}" };
-                            let label = format!("{}{arrow}", c.title.to_uppercase());
+                            let label = format!("{}{arrow}", c.shown(lang).to_uppercase());
                             let (font, color) = if sorted { (theme::semibold(11.0), pal.accent) } else { (theme::ui(11.0), pal.text_faint) };
                             if c.numeric {
                                 widgets::tracked_text(p, pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, &label, font, color, 0.08);
@@ -691,7 +735,7 @@ pub fn show_with_menu(
                             if resp.clicked() {
                                 sort_click = Some(i);
                             }
-                            reorder_ui.cell(ui, pal, &resp, place, r);
+                            reorder_ui.cell(ui, pal, lang, &resp, place, r);
                         });
                     }
                 })
@@ -803,11 +847,14 @@ pub fn show_with_menu(
     });
     ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0_f32, pal.grid), egui::StrokeKind::Outside);
     if let Some(export) = reorder_ui.csv_request() {
-        let text = csv_text(&titles, &shown, order, &|item, col| cell(item, col).text);
+        let text = csv_text(&keys, &shown, order, &|item, col| {
+            let c = cell(item, col);
+            c.csv.map_or(c.text, String::from)
+        });
         super::csv::deliver(ui.ctx(), export, text, id.strip_suffix("-table").unwrap_or(id));
     }
-    let header_widths: Vec<(String, f32)> = cols.iter().zip(reorder_ui.rects()).filter_map(|(c, r)| Some((c.title.to_string(), (*r)?.width()))).collect();
-    if let Some(order) = reorder_ui.finish(ui, inner, pal).and_then(|change| reordered(&titles, &saved, &shown, change)) {
+    let header_widths: Vec<(String, f32)> = cols.iter().zip(reorder_ui.rects()).filter_map(|(c, r)| Some((c.key.to_string(), (*r)?.width()))).collect();
+    if let Some(order) = reorder_ui.finish(ui, inner, pal).and_then(|change| reordered(&keys, &saved, &shown, change)) {
         set_order(ui.ctx(), id, order);
         request_relayout(ui.ctx(), table_id, header_widths);
     }
@@ -827,12 +874,12 @@ pub fn show_with_menu(
 }
 
 /// The table as CSV text: the header line, then a line per item of `order` (as filtered and
-/// sorted), with the columns in the order shown. `titles` are the columns' titles as the caller
+/// sorted), with the columns in the order shown. `keys` are the columns' keys as the caller
 /// counts them, `shown[place]` the caller's column at each place, and `text(item, col)` the text
 /// of a cell (empty for a cell that only draws, like a trend). A cell without a reading ("—") is
 /// an empty cell, as in every CSV TMOP writes (#243, rule 50).
-pub fn csv_text(titles: &[&str], shown: &[usize], order: &[usize], text: &dyn Fn(usize, usize) -> String) -> String {
-    let header: Vec<&str> = shown.iter().map(|c| titles[*c]).collect();
+pub fn csv_text(keys: &[&str], shown: &[usize], order: &[usize], text: &dyn Fn(usize, usize) -> String) -> String {
+    let header: Vec<&str> = shown.iter().map(|c| keys[*c]).collect();
     let cell = |item: usize, c: usize| Some(text(item, c)).filter(|t| t != crate::metrics::reading::NONE_TEXT).unwrap_or_default();
     let rows: Vec<Vec<String>> = order.iter().map(|item| shown.iter().map(|c| cell(*item, *c)).collect()).collect();
     super::csv::document(&header, &rows)
@@ -950,12 +997,44 @@ mod tests {
                 ctx.run_ui(egui::RawInput::default(), |root| {
                     egui::CentralPanel::default().show(root, |ui| {
                         let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(700.0, 300.0));
-                        show(ui, rect, "t", &pal, &cols, &order, &mut state, &|i| i.to_string(), &cell, &mut icons);
+                        show(ui, rect, "t", &pal, Lang::En, &cols, &order, &mut state, &|i| i.to_string(), &cell, &mut icons);
                     });
                 }).drop_without_applying_deltas();
             }
         }
         assert_eq!((state.sort, state.desc), (1, true));
+    }
+
+    /// Another language lays the columns out anew: the widths of the titles before are not kept.
+    #[test]
+    fn a_table_starts_over_with_the_titles_of_another_language() {
+        let ctx = egui::Context::default();
+        let pal = theme::DARK;
+        pal.apply(&ctx);
+        theme::install_fonts(&ctx, None);
+        let mut icons = super::super::icons::IconCache::new(&ctx);
+        let mut state = TableState::default();
+        let mut second_at = |lang: Lang| {
+            let cols = [Col::text("Name", 100.0), Col::text("Path", 200.0)];
+            let mut at = None;
+            for _ in 0..3 {
+                let out = ctx.run_ui(egui::RawInput::default(), |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(700.0, 300.0));
+                        show(ui, rect, "over", &pal, lang, &cols, &[0], &mut state, &|i| i.to_string(), &|_, c| Cell::new(["first", "second"][c]), &mut icons);
+                    });
+                });
+                at = out.shapes.iter().find_map(|s| if let egui::Shape::Text(t) = &s.shape { (t.galley.text() == "second").then_some(t.pos.x) } else { None });
+                out.drop_without_applying_deltas();
+            }
+            at.expect("the second column is drawn")
+        };
+        let first = second_at(Lang::En);
+        request_relayout(&ctx, egui::Id::unique(("tmop-table", "over")), vec![("Name".into(), 300.0)]);
+        let wide = second_at(Lang::En);
+        assert!((wide - first - 200.0).abs() < 1.0, "{first} {wide}");
+        assert_eq!(second_at(Lang::En), wide, "the same language keeps them");
+        assert_eq!(second_at(Lang::De), first);
     }
 
     /// A table with fewer rows than its box has room for keeps the lines between its columns down
@@ -975,7 +1054,7 @@ mod tests {
         let draw = |order: &[usize], state: &mut TableState, icons: &mut super::super::icons::IconCache| {
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen, ..Default::default() }, |root| {
                 egui::CentralPanel::default().show(root, |ui| {
-                    show(ui, rect, "short", &pal, &cols, order, state, &|i| i.to_string(), &|i, c| Cell::new(format!("{i}:{c}")), icons);
+                    show(ui, rect, "short", &pal, Lang::En, &cols, order, state, &|i| i.to_string(), &|i, c| Cell::new(format!("{i}:{c}")), icons);
                 });
             });
             out.textures_delta.clear();
@@ -1045,8 +1124,8 @@ mod tests {
             ctx.run_ui(egui::RawInput { events, ..Default::default() }, |root| {
                 egui::CentralPanel::default().show(root, |ui| {
                     let cell = |i: usize, _: usize| Cell::new(format!("row {i}"));
-                    show(ui, Rect::from_min_size(pos2(10.0, 10.0), vec2(400.0, 200.0)), "a", &pal, &cols, &order, a, &|i| i.to_string(), &cell, &mut icons);
-                    show(ui, Rect::from_min_size(pos2(10.0, 220.0), vec2(400.0, 200.0)), "b", &pal, &cols, &order, b, &|i| i.to_string(), &cell, &mut icons);
+                    show(ui, Rect::from_min_size(pos2(10.0, 10.0), vec2(400.0, 200.0)), "a", &pal, Lang::En, &cols, &order, a, &|i| i.to_string(), &cell, &mut icons);
+                    show(ui, Rect::from_min_size(pos2(10.0, 220.0), vec2(400.0, 200.0)), "b", &pal, Lang::En, &cols, &order, b, &|i| i.to_string(), &cell, &mut icons);
                 });
             })
             .drop_without_applying_deltas();
@@ -1141,7 +1220,7 @@ mod tests {
             ctx.run_ui(egui::RawInput { events, ..Default::default() }, |root| {
                 egui::CentralPanel::default().show(root, |ui| {
                     let cell = |i: usize, c: usize| Cell::new(format!("{i}:{c}"));
-                    show(ui, Rect::from_min_size(pos2(10.0, 10.0), vec2(700.0, 200.0)), "t", &pal, &cols, &order, state, &|i| i.to_string(), &cell, &mut icons);
+                    show(ui, Rect::from_min_size(pos2(10.0, 10.0), vec2(700.0, 200.0)), "t", &pal, Lang::En, &cols, &order, state, &|i| i.to_string(), &cell, &mut icons);
                 });
             })
             .drop_without_applying_deltas();
@@ -1253,7 +1332,7 @@ mod tests {
             let mut out = ctx.run_ui(input, |root| {
                 egui::CentralPanel::default().show(root, |ui| {
                     let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(500.0, 300.0));
-                    show(ui, rect, "csv-test-table", &pal, &cols, &[0, 1], &mut state, &|i| i.to_string(), &|i, c| Cell::new(format!("{i}{c}")), &mut icons);
+                    show(ui, rect, "csv-test-table", &pal, Lang::En, &cols, &[0, 1], &mut state, &|i| i.to_string(), &|i, c| Cell::new(format!("{i}{c}")), &mut icons);
                 });
             });
             out.textures_delta.clear();

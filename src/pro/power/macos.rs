@@ -3,7 +3,7 @@
 //! mode.
 
 use super::parse;
-use super::PowerInfo;
+use super::{Note, PowerInfo};
 use crate::platform::run_capture;
 use std::time::Duration;
 
@@ -28,15 +28,17 @@ pub fn read() -> Result<PowerInfo, String> {
         let active = &info.schemes[usize::from(low)];
         (info.scheme_guid, info.scheme_name) = (active.0.clone(), active.1.clone());
     }
-    info.note = "Read from pmset; change these in System Settings \u{2192} Battery (or Energy).".into();
+    info.note = Note::Pmset;
     Ok(info)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::Note;
+
     #[test]
     fn reads_without_error() {
         let p = super::read().unwrap();
-        assert!(!p.note.is_empty());
+        assert!(p.note != Note::None);
     }
 }

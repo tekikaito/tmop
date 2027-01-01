@@ -5,18 +5,21 @@
 //! detail aside and the context menu of its rows) are built from the same [`Act`] lists, see
 //! [`current_acts`]. A chosen [`Intent`] is carried out by [`act`] once the frame is drawn.
 
+use crate::i18n::{label, Label, Lang, PROGRAMS};
+use crate::tr;
 use super::dialogs::{self, PendingAction};
 use super::wizards::Wizard;
-use super::{now_unix, DockerUi, Snap, Tab};
+use super::{now_unix, words, DockerUi, Snap, Tab};
 use crate::docker::backend::{ContainerAction, NoticeKind, PruneKind};
-use crate::docker::model::{format_age, format_bytes, Container, ContainerState, EngineStatus, Image, Network, Stack, Volume};
+use crate::docker::model::{format_bytes, Container, ContainerState, EngineStatus, Image, Network, Stack, Volume};
 use crate::docker::stack::{local_compose_file, open_in_editor, StackAction};
 use crate::metrics::reading::NONE_TEXT;
 use crate::process::format_rate;
 use crate::ui::icons::IconCache;
 use crate::ui::kit;
 use crate::ui::table::{self, cmp_f, cmp_str, Cell, Col, TableState};
-use crate::ui::theme::Palette;
+use crate::ui::theme::{self, Palette};
+use crate::ui::widgets;
 use crate::ui::{App, FrameData};
 use eframe::egui::{self, Color32, Rect};
 use std::cell::RefCell;
@@ -32,33 +35,33 @@ const PRIORITY_VOLUMES: [usize; 6] = [0, 3, 4, 1, 5, 2];
 const PRIORITY_NETWORKS: [usize; 6] = [0, 4, 1, 3, 2, 5];
 
 const COLS_CONTAINERS: [Col; 9] = [
-    Col::text("Name", 160.0),
-    Col::text("State", 90.0).rigid(),
-    Col::text("Image", 170.0),
-    Col::num("CPU %", 60.0),
-    Col::num("Memory", 80.0),
-    Col::num("Net rx / tx", 150.0),
-    Col::text("Ports", 160.0),
-    Col::text("Age", 100.0),
-    Col::text("Stack", 100.0),
+    Col::text("Name", 160.0).titled(label::col_name),
+    Col::text("State", 90.0).titled(label::conn_state).rigid(),
+    Col::text("Image", 170.0).titled(label::docker_col_image),
+    Col::num("CPU %", 60.0).titled(label::docker_col_cpu),
+    Col::num("Memory", 80.0).titled(label::strip_memory),
+    Col::num("Net rx / tx", 150.0).titled(label::docker_col_net),
+    Col::text("Ports", 160.0).titled(label::docker_col_ports),
+    Col::text("Age", 100.0).titled(label::docker_col_age),
+    Col::text("Stack", 100.0).titled(label::docker_col_stack),
 ];
-const COLS_STACKS: [Col; 5] = [Col::text("Name", 200.0), Col::num("Services", 80.0), Col::num("Running", 80.0), Col::text("Compose file", 300.0), Col::text("Working dir", 300.0)];
-const COLS_IMAGES: [Col; 5] = [Col::text("Repository:tag", 260.0), Col::text("Id", 110.0), Col::num("Size", 90.0), Col::num("Containers", 90.0), Col::text("Age", 120.0)];
+const COLS_STACKS: [Col; 5] = [Col::text("Name", 200.0).titled(label::col_name), Col::num("Services", 80.0).titled(label::docker_col_services), Col::num("Running", 80.0).titled(label::docker_col_running), Col::text("Compose file", 300.0).titled(label::docker_col_compose), Col::text("Working dir", 300.0).titled(label::docker_col_working_dir)];
+const COLS_IMAGES: [Col; 5] = [Col::text("Repository:tag", 260.0).titled(label::docker_col_repository), Col::text("Id", 110.0).titled(label::docker_col_id), Col::num("Size", 90.0).titled(label::size), Col::num("Containers", 90.0).titled(label::containers), Col::text("Age", 120.0).titled(label::docker_col_age)];
 const COLS_VOLUMES: [Col; 6] = [
-    Col::text("Name", 220.0),
-    Col::text("Driver", 90.0),
-    Col::text("Mountpoint", 300.0),
-    Col::num("Size", 90.0),
-    Col::num("Used by", 80.0),
-    Col::text("Stack", 120.0),
+    Col::text("Name", 220.0).titled(label::col_name),
+    Col::text("Driver", 90.0).titled(label::docker_col_driver),
+    Col::text("Mountpoint", 300.0).titled(label::docker_col_mountpoint),
+    Col::num("Size", 90.0).titled(label::size),
+    Col::num("Used by", 80.0).titled(label::docker_col_used_by),
+    Col::text("Stack", 120.0).titled(label::docker_col_stack),
 ];
 const COLS_NETWORKS: [Col; 6] = [
-    Col::text("Name", 180.0),
-    Col::text("Driver", 90.0),
-    Col::text("Scope", 80.0),
-    Col::text("Subnets", 200.0),
-    Col::num("Containers", 90.0),
-    Col::text("Stack", 120.0),
+    Col::text("Name", 180.0).titled(label::col_name),
+    Col::text("Driver", 90.0).titled(label::docker_col_driver),
+    Col::text("Scope", 80.0).titled(label::docker_col_scope),
+    Col::text("Subnets", 200.0).titled(label::docker_col_subnets),
+    Col::num("Containers", 90.0).titled(label::containers),
+    Col::text("Stack", 120.0).titled(label::docker_col_stack),
 ];
 
 /// What a toolbar button or menu item asks for. Carried out by [`act`].
@@ -72,27 +75,86 @@ pub(super) enum Intent {
     OpenFile(PathBuf),
 }
 
+/// What a button or menu line does. What it says is [`Verb::label`], which nothing else looks at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Verb {
+    Start,
+    Stop,
+    Restart,
+    Pause,
+    Unpause,
+    Remove,
+    Down,
+    RunImage,
+    Run,
+    Pull,
+    ComposeUp,
+    OpenCompose,
+    Export,
+    Import,
+    PruneStopped,
+    PruneDangling,
+    PruneUnused,
+    Prune,
+}
+
+impl Verb {
+    #[cfg(test)]
+    const ALL: [Verb; 18] = [Verb::Start, Verb::Stop, Verb::Restart, Verb::Pause, Verb::Unpause, Verb::Remove, Verb::Down, Verb::RunImage, Verb::Run, Verb::Pull, Verb::ComposeUp, Verb::OpenCompose, Verb::Export, Verb::Import, Verb::PruneStopped, Verb::PruneDangling, Verb::PruneUnused, Verb::Prune];
+
+    pub(super) fn label(self) -> Label {
+        match self {
+            Verb::Start => label::svc_start,
+            Verb::Stop => label::svc_stop,
+            Verb::Restart => label::svc_restart,
+            Verb::Pause => label::docker_pause,
+            Verb::Unpause => label::docker_unpause,
+            Verb::Remove => label::docker_remove_dots,
+            Verb::Down => label::docker_down_dots,
+            Verb::RunImage => label::docker_run_image_dots,
+            Verb::Run => label::docker_run_dots,
+            Verb::Pull => label::docker_pull_dots,
+            Verb::ComposeUp => label::docker_compose_up_dots,
+            Verb::OpenCompose => label::docker_open_compose,
+            Verb::Export => label::docker_export_dots,
+            Verb::Import => label::docker_import_dots,
+            Verb::PruneStopped => label::docker_prune_stopped_dots,
+            Verb::PruneDangling => label::docker_prune_dangling_dots,
+            Verb::PruneUnused => label::docker_prune_unused_dots,
+            Verb::Prune => label::docker_prune_dots,
+        }
+    }
+
+    /// Whether it destroys something (shown as a red outline button).
+    pub(super) fn is_danger(self) -> bool {
+        match self {
+            Verb::Remove | Verb::Down | Verb::PruneStopped | Verb::PruneDangling | Verb::PruneUnused | Verb::Prune => true,
+            Verb::Start | Verb::Stop | Verb::Restart | Verb::Pause | Verb::Unpause | Verb::RunImage | Verb::Run | Verb::Pull | Verb::ComposeUp | Verb::OpenCompose | Verb::Export | Verb::Import => false,
+        }
+    }
+}
+
 /// One toolbar button or menu line. `reason` explains why it cannot run; `None` means enabled.
 pub(super) enum Act {
     Sep,
-    Item { label: &'static str, reason: Option<&'static str>, intent: Option<Intent> },
+    Item { verb: Verb, reason: Option<Label>, intent: Option<Intent> },
 }
 
-fn item(label: &'static str, reason: Option<&'static str>, intent: Option<Intent>) -> Act {
-    Act::Item { label, reason, intent }
+fn item(verb: Verb, reason: Option<Label>, intent: Option<Intent>) -> Act {
+    Act::Item { verb, reason, intent }
 }
 
 /// Draws the table of the current tab (not the engine tab).
 pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<'_>) {
-    let pal = fd.pal;
+    let (pal, lang) = (fd.pal, fd.lang);
     let d = &mut app.docker.ui;
     let icons = &mut app.icons;
     let intent = match d.tab {
-        Tab::Containers => containers(d, icons, ui, rect, &pal),
-        Tab::Stacks => stacks(d, icons, ui, rect, &pal),
-        Tab::Images => images(d, icons, ui, rect, &pal),
-        Tab::Volumes => volumes(d, icons, ui, rect, &pal),
-        Tab::Networks => networks(d, icons, ui, rect, &pal),
+        Tab::Containers => containers(d, icons, ui, rect, &pal, lang),
+        Tab::Stacks => stacks(d, icons, ui, rect, &pal, lang),
+        Tab::Images => images(d, icons, ui, rect, &pal, lang),
+        Tab::Volumes => volumes(d, icons, ui, rect, &pal, lang),
+        Tab::Networks => networks(d, icons, ui, rect, &pal, lang),
         Tab::Engine => None,
     };
     if let Some(intent) = intent {
@@ -114,11 +176,11 @@ pub(super) fn act(app: &mut App, intent: Intent) {
 }
 
 /// Text for an empty table: the reason when the engine is not connected, else `none`.
-fn empty_text(snap: &Snap, none: &'static str) -> &'static str {
+fn empty_text(snap: &Snap, none: Label) -> Label {
     match snap.status {
         EngineStatus::Connected => none,
-        EngineStatus::Unreachable => "Engine not reachable\nStart Docker Desktop or pick another host.",
-        EngineStatus::Connecting | EngineStatus::Unknown => "Connecting...",
+        EngineStatus::Unreachable => label::docker_empty_unreachable,
+        EngineStatus::Connecting | EngineStatus::Unknown => label::docker_connecting_dots,
     }
 }
 
@@ -144,11 +206,32 @@ fn is_busy(snap: &Snap, keys: &[&str]) -> bool {
     busy_label(&snap.busy, keys).is_some()
 }
 
-fn with_busy(name: &str, busy: Option<&str>) -> String {
-    match busy {
-        Some(label) => format!("{name} ({label}...)"),
+/// A name with what is being done to it, on the page and for the CSV.
+fn with_busy(lang: Lang, name: &str, busy: Option<&str>) -> Cell {
+    let said = |lang| match busy {
+        Some(what) => tr!(lang, docker_busy, name = name, what = words::busy(lang, what)),
         None => name.to_string(),
+    };
+    Cell::new(said(lang)).csv(said(PROGRAMS))
+}
+
+fn age(lang: Lang, created: i64, now: i64) -> Cell {
+    Cell::new(words::age(lang, created, now)).csv(words::age(PROGRAMS, created, now))
+}
+
+/// `cols` with column `col` wide enough for every one of `words` in another language than the one its width was chosen for.
+fn with_room<const N: usize>(ui: &egui::Ui, lang: Lang, mut cols: [Col; N], col: usize, words: impl Iterator<Item = String>) -> [Col; N] {
+    if lang != PROGRAMS {
+        // The dot of a state, and the room on both sides.
+        let widest = words.map(|w| widgets::text_width(ui.painter(), &w, theme::ui(13.0))).fold(0.0, f32::max) + 33.0;
+        cols[col].width = cols[col].width.max(widest);
     }
+    cols
+}
+
+/// Ages with the longest words and figures.
+fn long_ages(lang: Lang) -> impl Iterator<Item = String> {
+    [59 * 60, 23 * 3600, 999 * 86_400].into_iter().map(move |s| words::age(lang, 0, s))
 }
 
 fn state_color(s: ContainerState, pal: &Palette) -> Color32 {
@@ -161,30 +244,25 @@ fn state_color(s: ContainerState, pal: &Palette) -> Color32 {
 }
 
 /// Why an action cannot run: read-only host, busy object, or no row chosen.
-fn blocked(snap: &Snap, selected: bool, busy: bool) -> Option<&'static str> {
-    read_only_reason(snap).or(busy.then_some("This object is busy")).or((!selected).then_some("Select a row first"))
+fn blocked(snap: &Snap, selected: bool, busy: bool) -> Option<Label> {
+    read_only_reason(snap).or(busy.then_some(label::docker_why_busy)).or((!selected).then_some(label::docker_why_no_row))
 }
 
 /// Why an action that changes the host cannot run.
-fn read_only_reason(snap: &Snap) -> Option<&'static str> {
-    snap.read_only.then_some("This host is read-only")
-}
-
-/// Whether `label` names an action that destroys something (shown as a red outline button).
-pub(super) fn is_danger(label: &str) -> bool {
-    ["Remove", "Down", "Prune"].iter().any(|v| label.starts_with(v))
+fn read_only_reason(snap: &Snap) -> Option<Label> {
+    snap.read_only.then_some(label::docker_why_read_only)
 }
 
 /// Draws the entries of a context menu. Returns the intent of the clicked entry.
-fn menu_ui(ui: &mut egui::Ui, acts: Vec<Act>) -> Option<Intent> {
+fn menu_ui(ui: &mut egui::Ui, lang: Lang, acts: Vec<Act>) -> Option<Intent> {
     let mut out = None;
     for a in acts {
         match a {
             Act::Sep => {
                 ui.separator();
             }
-            Act::Item { label, reason, intent } => {
-                if ui.add_enabled_ui(reason.is_none(), |ui| kit::menu_item(ui, label, None, is_danger(label))).inner {
+            Act::Item { verb, reason, intent } => {
+                if ui.add_enabled_ui(reason.is_none(), |ui| kit::menu_item(ui, verb.label().show(lang), None, verb.is_danger())).inner {
                     out = intent;
                 }
             }
@@ -217,6 +295,7 @@ fn draw_table<T>(
     rect: Rect,
     id: &str,
     pal: &Palette,
+    lang: Lang,
     cols: &[Col],
     priority: &[usize],
     state: &mut TableState,
@@ -227,18 +306,18 @@ fn draw_table<T>(
     key: impl Fn(&T) -> String,
     cell: impl Fn(&T, usize) -> Cell,
     icons: &mut IconCache,
-    empty: &str,
+    empty: Label,
     acts_of: &dyn Fn(&T) -> Vec<Act>,
 ) -> Option<Intent> {
     if items.is_empty() {
-        kit::empty_state(ui.painter(), rect, pal, empty);
+        kit::empty_state(ui.painter(), rect, pal, empty.show(lang));
         *selected = None;
         return None;
     }
     let mut order: Vec<usize> = (0..items.len()).filter(|&i| keep(&items[i])).collect();
     state.sort(items, &mut order, &cmp);
     if order.is_empty() {
-        kit::empty_state(ui.painter(), rect, pal, "No matches for the filter");
+        kit::empty_state(ui.painter(), rect, pal, tr!(lang, docker_no_match));
         return None;
     }
     let key_of = |i: usize| key(&items[i]);
@@ -247,7 +326,7 @@ fn draw_table<T>(
     let cell_of = |i: usize, col: usize| cell(&items[i], vis[col.min(vis.len() - 1)]);
     let chosen: RefCell<Option<Intent>> = RefCell::new(None);
     let menu = |i: usize, ui: &mut egui::Ui| {
-        if let Some(intent) = menu_ui(ui, acts_of(&items[i])) {
+        if let Some(intent) = menu_ui(ui, lang, acts_of(&items[i])) {
             *chosen.borrow_mut() = Some(intent);
         }
     };
@@ -255,7 +334,7 @@ fn draw_table<T>(
     let all_sort = state.sort;
     let shown_sort = vis.iter().position(|&c| c == all_sort).unwrap_or(usize::MAX);
     state.sort = shown_sort;
-    let activated = table::show_with_menu(ui, rect, id, pal, &vcols, &order, state, &key_of, &cell_of, icons, Some(&menu));
+    let activated = table::show_with_menu(ui, rect, id, pal, lang, &vcols, &order, state, &key_of, &cell_of, icons, Some(&menu));
     state.sort = if state.sort == shown_sort { all_sort } else { vis.get(state.sort).copied().unwrap_or(all_sort) };
     if let Some(i) = activated {
         state.selected = Some(key_of(i));
@@ -283,24 +362,24 @@ fn container_acts(snap: &Snap, c: Option<&Container>) -> Vec<Act> {
     let running = c.is_some_and(|c| c.state.is_running());
     let paused = c.is_some_and(|c| c.state == ContainerState::Paused);
     let on = |action: ContainerAction| c.map(|c| Intent::Run(PendingAction::Container { id: c.id.clone(), name: c.name.clone(), action }));
-    let not_running = (!running && !paused).then_some("Not running");
+    let not_running = (!running && !paused).then_some(label::docker_why_not_running);
     vec![
-        item("Start", base.or(running.then_some("Already running")), on(ContainerAction::Start)),
-        item("Stop", base.or(not_running), on(ContainerAction::Stop)),
-        item("Restart", base.or(not_running), on(ContainerAction::Restart)),
+        item(Verb::Start, base.or(running.then_some(label::docker_why_running)), on(ContainerAction::Start)),
+        item(Verb::Stop, base.or(not_running), on(ContainerAction::Stop)),
+        item(Verb::Restart, base.or(not_running), on(ContainerAction::Restart)),
         if paused {
-            item("Unpause", base, on(ContainerAction::Unpause))
+            item(Verb::Unpause, base, on(ContainerAction::Unpause))
         } else {
-            item("Pause", base.or((!running).then_some("Not running")), on(ContainerAction::Pause))
+            item(Verb::Pause, base.or((!running).then_some(label::docker_why_not_running)), on(ContainerAction::Pause))
         },
-        item("Remove...", base, on(ContainerAction::Remove { force: running, volumes: false })),
+        item(Verb::Remove, base, on(ContainerAction::Remove { force: running, volumes: false })),
         Act::Sep,
         item(
-            "Run image...",
+            Verb::RunImage,
             read_only_reason(snap),
             Some(Intent::Wizard(Wizard::RunImage { image: c.map(|c| c.image.clone()).unwrap_or_default() })),
         ),
-        item("Prune stopped...", read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::Containers)))),
+        item(Verb::PruneStopped, read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::Containers)))),
     ]
 }
 
@@ -342,7 +421,7 @@ fn volume_order(a: &Volume, b: &Volume, col: usize, desc: bool) -> Ordering {
     }
 }
 
-fn containers(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect, pal: &Palette) -> Option<Intent> {
+fn containers(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect, pal: &Palette, lang: Lang) -> Option<Intent> {
     let with_terminal = d.detail.terminals.container_ids();
     let DockerUi { snap, filter, containers: state, selected_container, .. } = d;
     let snap: &Snap = snap;
@@ -354,19 +433,22 @@ fn containers(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: 
     let cpu = |c: &Container| stat(c).filter(|_| c.state.is_running()).and_then(|s| s.cpu().value()).map(f64::from);
     let mem = |c: &Container| stat(c).filter(|_| c.state.is_running()).and_then(|s| s.mem_used().value()).map(|v| v as f64);
     let net = |c: &Container| stat(c).filter(|_| c.state.is_running()).and_then(|s| Some(s.net_rx().value()? + s.net_tx().value()?));
+    let states = words::STATES.iter().map(|&s| words::state(lang, s).to_string());
+    let cols = with_room(ui, lang, with_room(ui, lang, COLS_CONTAINERS, 1, states), 7, long_ages(lang));
     let from_menu = draw_table(
         ui,
         rect,
         "docker-containers",
         pal,
-        &COLS_CONTAINERS,
+        lang,
+        &cols,
         &PRIORITY_CONTAINERS,
         state,
         selected_container,
         &snap.containers,
         |c| {
             let ports = ports_text(c);
-            table::matches(f, &[c.name.as_str(), c.image.as_str(), c.state.label(), c.stack.as_deref().unwrap_or(""), ports.as_str()])
+            table::matches(f, &[c.name.as_str(), c.image.as_str(), c.state.label(), words::state(lang, c.state), c.stack.as_deref().unwrap_or(""), ports.as_str()])
         },
         |a, b, col| {
             container_order(a, b, col, desc, &|c, col| match col {
@@ -381,7 +463,7 @@ fn containers(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: 
             let dash = || Cell::new("-").dim(pal);
             match col {
                 0 => {
-                    let mut cell = Cell::new(with_busy(&c.name, busy)).mono().color(pal.text);
+                    let mut cell = with_busy(lang, &c.name, busy).mono().color(pal.text);
                     if with_terminal.contains(&c.id) {
                         cell = cell.dot(pal.accent);
                     }
@@ -391,7 +473,7 @@ fn containers(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: 
                         cell
                     }
                 }
-                1 => Cell::new(c.state.label()).dot(state_color(c.state, pal)).color(state_color(c.state, pal)),
+                1 => Cell::new(words::state(lang, c.state)).csv(c.state.label()).dot(state_color(c.state, pal)).color(state_color(c.state, pal)),
                 2 => Cell::new(c.image.clone()).mono(),
                 // A running container's figure without a reading (the first stats message has
                 // no CPU share or rates; a figure the engine does not send) is "—", never 0.
@@ -411,12 +493,12 @@ fn containers(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: 
                     None => dash(),
                 },
                 6 => Cell::new(ports_text(c)).mono(),
-                7 => Cell::new(c.created.map_or_else(|| NONE_TEXT.to_string(), |t| format_age(t, now))).dim(pal),
+                7 => c.created.map_or_else(|| Cell::new(NONE_TEXT), |t| age(lang, t, now)).dim(pal),
                 _ => Cell::new(c.stack.clone().unwrap_or_else(|| "-".into())).dim(pal),
             }
         },
         icons,
-        empty_text(snap, "No containers"),
+        empty_text(snap, label::docker_none_containers),
         &|c: &Container| container_acts(snap, Some(c)),
     );
     from_menu
@@ -429,25 +511,25 @@ fn stack_acts(snap: &Snap, s: Option<&Stack>) -> Vec<Act> {
     let running = s.map_or(0, |s| s.running);
     let local = s.and_then(local_compose_file);
     vec![
-        item("Start", base, run(StackAction::Start)),
-        item("Stop", base.or((running == 0).then_some("Nothing is running")), run(StackAction::Stop)),
-        item("Restart", base, run(StackAction::Restart)),
-        item("Down...", base, run(StackAction::Down { volumes: false })),
+        item(Verb::Start, base, run(StackAction::Start)),
+        item(Verb::Stop, base.or((running == 0).then_some(label::docker_why_none_running)), run(StackAction::Stop)),
+        item(Verb::Restart, base, run(StackAction::Restart)),
+        item(Verb::Down, base, run(StackAction::Down { volumes: false })),
         Act::Sep,
         item(
-            "Up from compose file...",
+            Verb::ComposeUp,
             read_only_reason(snap),
             Some(Intent::Wizard(Wizard::ComposeUp { stack: s.map(|s| s.name.clone()) })),
         ),
         item(
-            "Open compose file",
-            if s.is_none() { Some("Select a row first") } else { local.is_none().then_some("No compose file on this machine") },
+            Verb::OpenCompose,
+            if s.is_none() { Some(label::docker_why_no_row) } else { local.is_none().then_some(label::docker_why_no_compose) },
             local.map(Intent::OpenFile),
         ),
     ]
 }
 
-fn stacks(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect, pal: &Palette) -> Option<Intent> {
+fn stacks(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect, pal: &Palette, lang: Lang) -> Option<Intent> {
     let DockerUi { snap, filter, stacks: state, selected_stack, .. } = d;
     let snap: &Snap = snap;
     let f: &str = filter.as_str();
@@ -456,6 +538,7 @@ fn stacks(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect
         rect,
         "docker-stacks",
         pal,
+        lang,
         &COLS_STACKS,
         &PRIORITY_STACKS,
         state,
@@ -478,7 +561,7 @@ fn stacks(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect
             _ => Cell::new(s.working_dir.clone().unwrap_or_else(|| "-".into())).dim(pal),
         },
         icons,
-        empty_text(snap, "No Compose stacks"),
+        empty_text(snap, label::docker_none_stacks),
         &|s: &Stack| stack_acts(snap, Some(s)),
     );
     from_menu
@@ -492,20 +575,20 @@ fn image_acts(snap: &Snap, i: Option<&Image>) -> Vec<Act> {
         i.map(|i| Intent::Run(intent(i.id.clone(), i.display_name())))
     };
     vec![
-        item("Pull image...", read_only_reason(snap), Some(Intent::Wizard(Wizard::PullImage))),
+        item(Verb::Pull, read_only_reason(snap), Some(Intent::Wizard(Wizard::PullImage))),
         item(
-            "Run...",
+            Verb::Run,
             base,
             name.as_ref().map(|n| Intent::Wizard(Wizard::RunImage { image: n.clone() })),
         ),
-        item("Remove...", base, on(|id, name| PendingAction::Image { id, name })),
+        item(Verb::Remove, base, on(|id, name| PendingAction::Image { id, name })),
         Act::Sep,
-        item("Prune dangling...", read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::Images)))),
-        item("Prune unused...", read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::ImagesAll)))),
+        item(Verb::PruneDangling, read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::Images)))),
+        item(Verb::PruneUnused, read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::ImagesAll)))),
     ]
 }
 
-fn images(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect, pal: &Palette) -> Option<Intent> {
+fn images(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect, pal: &Palette, lang: Lang) -> Option<Intent> {
     let DockerUi { snap, filter, images: state, selected_image, .. } = d;
     let snap: &Snap = snap;
     let desc = state.desc;
@@ -516,7 +599,8 @@ fn images(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect
         rect,
         "docker-images",
         pal,
-        &COLS_IMAGES,
+        lang,
+        &with_room(ui, lang, COLS_IMAGES, 4, long_ages(lang)),
         &PRIORITY_IMAGES,
         state,
         selected_image,
@@ -530,9 +614,9 @@ fn images(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect
                 0 => {
                     let name = i.display_name();
                     if name == "<none>" || i.dangling {
-                        Cell::new(with_busy("<none>", busy)).dim(pal)
+                        with_busy(lang, "<none>", busy).dim(pal)
                     } else {
-                        let cell = Cell::new(with_busy(&name, busy));
+                        let cell = with_busy(lang, &name, busy);
                         if busy.is_some() {
                             cell.dim(pal)
                         } else {
@@ -543,11 +627,11 @@ fn images(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect
                 1 => Cell::new(i.short_id.clone()).dim(pal),
                 2 => Cell::new(format_bytes(i.size)),
                 3 => Cell::new(i.container_count().text(|n| n.to_string())),
-                _ => Cell::new(format_age(i.created, now)),
+                _ => age(lang, i.created, now),
             }
         },
         icons,
-        empty_text(snap, "No images"),
+        empty_text(snap, label::docker_none_images),
         &|i: &Image| image_acts(snap, Some(i)),
     );
     from_menu
@@ -558,18 +642,18 @@ fn volume_acts(snap: &Snap, v: Option<&Volume>) -> Vec<Act> {
     let base = blocked(snap, v.is_some(), busy);
     let name = v.map(|v| v.name.clone());
     vec![
-        item("Remove...", base, name.clone().map(|name| Intent::Run(PendingAction::Volume { name }))),
+        item(Verb::Remove, base, name.clone().map(|name| Intent::Run(PendingAction::Volume { name }))),
         item(
-            "Export...",
-            v.is_none().then_some("Select a row first"),
+            Verb::Export,
+            v.is_none().then_some(label::docker_why_no_row),
             name.map(|volume| Intent::Wizard(Wizard::ExportVolume { volume })),
         ),
-        item("Import...", read_only_reason(snap), Some(Intent::Wizard(Wizard::ImportVolume { volume: v.map(|v| v.name.clone()) }))),
-        item("Prune...", read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::Volumes)))),
+        item(Verb::Import, read_only_reason(snap), Some(Intent::Wizard(Wizard::ImportVolume { volume: v.map(|v| v.name.clone()) }))),
+        item(Verb::Prune, read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::Volumes)))),
     ]
 }
 
-fn volumes(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect, pal: &Palette) -> Option<Intent> {
+fn volumes(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect, pal: &Palette, lang: Lang) -> Option<Intent> {
     let DockerUi { snap, filter, volumes: state, selected_volume, .. } = d;
     let snap: &Snap = snap;
     let desc = state.desc;
@@ -579,6 +663,7 @@ fn volumes(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rec
         rect,
         "docker-volumes",
         pal,
+        lang,
         &COLS_VOLUMES,
         &PRIORITY_VOLUMES,
         state,
@@ -591,7 +676,7 @@ fn volumes(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rec
             let busy = busy_label(&snap.busy, &[v.name.as_str()]);
             match col {
                 0 => {
-                    let cell = Cell::new(with_busy(&v.name, busy));
+                    let cell = with_busy(lang, &v.name, busy);
                     if busy.is_some() {
                         cell.dim(pal)
                     } else {
@@ -606,7 +691,7 @@ fn volumes(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rec
             }
         },
         icons,
-        empty_text(snap, "No volumes"),
+        empty_text(snap, label::docker_none_volumes),
         &|v: &Volume| volume_acts(snap, Some(v)),
     );
     from_menu
@@ -615,14 +700,14 @@ fn volumes(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rec
 fn network_acts(snap: &Snap, n: Option<&Network>) -> Vec<Act> {
     let busy = n.is_some_and(|n| is_busy(snap, &[n.id.as_str(), n.name.as_str()]));
     let base = blocked(snap, n.is_some(), busy);
-    let builtin = n.is_some_and(|n| n.is_builtin()).then_some("Built-in networks cannot be removed");
+    let builtin = n.is_some_and(|n| n.is_builtin()).then_some(label::docker_why_builtin);
     vec![
-        item("Remove...", base.or(builtin), n.map(|n| Intent::Run(PendingAction::Network { id: n.id.clone(), name: n.name.clone() }))),
-        item("Prune...", read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::Networks)))),
+        item(Verb::Remove, base.or(builtin), n.map(|n| Intent::Run(PendingAction::Network { id: n.id.clone(), name: n.name.clone() }))),
+        item(Verb::Prune, read_only_reason(snap), Some(Intent::Run(PendingAction::Prune(PruneKind::Networks)))),
     ]
 }
 
-fn networks(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect, pal: &Palette) -> Option<Intent> {
+fn networks(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Rect, pal: &Palette, lang: Lang) -> Option<Intent> {
     let DockerUi { snap, filter, networks: state, selected_network, .. } = d;
     let snap: &Snap = snap;
     let f: &str = filter.as_str();
@@ -631,6 +716,7 @@ fn networks(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Re
         rect,
         "docker-networks",
         pal,
+        lang,
         &COLS_NETWORKS,
         &PRIORITY_NETWORKS,
         state,
@@ -650,7 +736,7 @@ fn networks(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Re
             let busy = busy_label(&snap.busy, &[n.id.as_str(), n.name.as_str()]);
             match col {
                 0 => {
-                    let cell = Cell::new(with_busy(&n.name, busy));
+                    let cell = with_busy(lang, &n.name, busy);
                     if busy.is_some() {
                         cell.dim(pal)
                     } else {
@@ -665,7 +751,7 @@ fn networks(d: &mut DockerUi, icons: &mut IconCache, ui: &mut egui::Ui, rect: Re
             }
         },
         icons,
-        empty_text(snap, "No networks"),
+        empty_text(snap, label::docker_none_networks),
         &|n: &Network| network_acts(snap, Some(n)),
     );
     from_menu
@@ -688,11 +774,9 @@ mod tests {
     /// Destructive actions are the ones drawn as red outlines.
     #[test]
     fn danger_actions() {
-        for label in ["Remove...", "Down...", "Prune stopped..."] {
-            assert!(is_danger(label), "{label}");
-        }
-        for label in ["Start", "Stop", "Run image...", "Pull image...", "Export..."] {
-            assert!(!is_danger(label), "{label}");
+        for verb in Verb::ALL {
+            // The names say it too, in English.
+            assert_eq!(verb.is_danger(), ["Remove", "Down", "Prune"].iter().any(|v| verb.label().show(Lang::En).starts_with(v)), "{verb:?}");
         }
     }
 
@@ -700,14 +784,14 @@ mod tests {
     #[test]
     fn no_selection_leaves_the_actions_that_need_no_row() {
         let d = DockerUi::default();
-        let enabled: Vec<&str> = current_acts(&d)
+        let enabled: Vec<Verb> = current_acts(&d)
             .iter()
             .filter_map(|a| match a {
-                Act::Item { label, reason: None, .. } => Some(*label),
+                Act::Item { verb, reason: None, .. } => Some(*verb),
                 _ => None,
             })
             .collect();
-        assert_eq!(enabled, vec!["Run image...", "Prune stopped..."]);
+        assert_eq!(enabled, [Verb::RunImage, Verb::PruneStopped]);
     }
 
     /// Lists the indices of `items` as the table shows them for column `col` and direction `desc`.

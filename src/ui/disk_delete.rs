@@ -1,6 +1,9 @@
 //! Disk Space deletion UI: row selection, context menu, the confirm dialog, the worker results
 //! and the "Restart as administrator" panel. The rules live in [`crate::pro::diskdelete`].
 
+use super::disk_words::{self, reason};
+use crate::i18n::{Lang, Piece};
+use crate::{tr, tr_pieces};
 use super::pro_pages::confirm_row;
 use super::theme::{self, Palette};
 use super::widgets::{self, draw_icon, Button, ButtonKind, ButtonSize, Icon};
@@ -11,7 +14,7 @@ use crate::pro::diskdelete::{self, Assessed, ItemMeta, Mode, Report, Rules, Targ
 use crate::pro::trash;
 use crate::pro::diskspace::Tree;
 use crate::pro::Loader;
-use crate::platform::{file_manager, os_name, trash_word};
+use crate::platform::{os_name, OS};
 use crate::process::{format_bytes, ProcessRow};
 use eframe::egui::{self, pos2, vec2, Align2, Rect, RichText, Sense, Stroke};
 use super::widgets::ScrollArea029 as _;
@@ -216,19 +219,18 @@ pub struct MenuOut {
 // ---------------------------------------------------------------- pure helpers
 
 /// Why Disk Space deletes and Clean up are unavailable while `Caps::delete_safe` is off.
-pub fn delete_off_reason() -> String {
-    format!("Deleting is not available on {} yet: the safety checks that protect system and personal folders are still being built.", os_name())
+pub fn delete_off_reason(lang: Lang) -> String {
+    tr!(lang, delete_off_long, system = os_name())
 }
 
-/// (first line, destination line, permanent) of the confirm dialog. `has_bin` false: some items
+/// (destination line, permanent) of the confirm dialog. `has_bin` false: some items
 /// of a Recycle have no bin and are skipped; a Recycle never turns into a permanent delete.
-pub fn summary_text(n: usize, size: u64, mode: Mode, has_bin: bool, capped: bool) -> (String, String, bool) {
-    let first = format!("{n} item{} \u{2022} {}", if n == 1 { "" } else { "s" }, format_bytes(size as f64));
+pub fn summary_text(lang: Lang, mode: Mode, has_bin: bool, capped: bool) -> (String, bool) {
     match (mode, has_bin) {
-        (Mode::Recycle, true) if !capped => (first, format!("Items go to the {}, but large items may be deleted permanently by {}.", trash_word(), os_name()), true),
-        (Mode::Recycle, true) => (first, format!("Items go to the {} and can be restored.", trash_word()), false),
-        (Mode::Recycle, false) => (first, format!("Items with no {} on their volume are skipped and left where they are; nothing is deleted permanently.", trash_word()), false),
-        (Mode::Permanent, _) => (first, "Items are deleted permanently. This cannot be undone.".into(), true),
+        (Mode::Recycle, true) if !capped => (tr!(lang, goes_to_bin_large_warning, bin = disk_words::bin(lang), system = os_name()), true),
+        (Mode::Recycle, true) => (tr!(lang, goes_to_bin, bin = disk_words::bin(lang)), false),
+        (Mode::Recycle, false) => (tr!(lang, goes_without_bin_warning, bin = disk_words::bin(lang)), false),
+        (Mode::Permanent, _) => (tr!(lang, goes_for_good_warning).into(), true),
     }
 }
 
@@ -241,7 +243,7 @@ pub fn offers_permanent(mode: Mode, has_bin: bool, assessed: bool, recycle_only:
 /// The words of the confirm dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ConfirmText {
-    title: String,
+    title: Vec<Piece>,
     dest: String,
     goes_to: &'static str,
     button: String,
@@ -251,38 +253,37 @@ struct ConfirmText {
 /// What the confirm dialog says for `n` items. `assessed`: the check is done. A request from the
 /// Candidates view (`recycle_only`) never speaks of a permanent delete, also not while the check
 /// still runs and it is not known what the bin keeps.
-fn confirm_text(n: usize, size: u64, mode: Mode, has_bin: bool, capped: bool, assessed: bool, recycle_only: bool) -> ConfirmText {
-    let (_, mut dest, mut permanent) = summary_text(n, size, mode, has_bin, capped);
+fn confirm_text(lang: Lang, n: usize, mode: Mode, has_bin: bool, capped: bool, assessed: bool, recycle_only: bool) -> ConfirmText {
+    let (mut dest, mut permanent) = summary_text(lang, mode, has_bin, capped);
     if recycle_only {
         permanent = false;
         dest = match (assessed, has_bin) {
-            (false, _) => format!("Checking what can go to the {}\u{2026}", trash_word()),
-            (true, true) => format!("Items go to the {} and can be restored. Space is freed when the bin is emptied.", trash_word()),
-            (true, false) => format!("Items the {} may not keep are skipped and left where they are.", trash_word()),
+            (false, _) => tr!(lang, bin_checking, bin = disk_words::bin(lang)),
+            (true, true) => tr!(lang, goes_to_bin_later, bin = disk_words::bin(lang)),
+            (true, false) => tr!(lang, goes_unsure_warning, bin = disk_words::bin(lang)),
         };
     }
-    let items = format!("{n} item{}", if n == 1 { "" } else { "s" });
     let title = if permanent {
-        format!("Delete **{items}** permanently?")
+        tr_pieces!(lang, delete_permanently_question, n = n as u64)
     } else if assessed && mode == Mode::Recycle && !has_bin && n == 0 {
-        format!("Can't move these items to the {}", trash_word())
+        tr_pieces!(lang, move_to_bin_impossible, bin = disk_words::bin(lang))
     } else {
-        format!("Move **{items}** to the {}?", trash_word())
+        tr_pieces!(lang, move_to_bin_question, bin = disk_words::bin(lang), n = n as u64)
     };
-    let button = if permanent { "Delete permanently".to_string() } else { format!("Move to {}", trash_word()) };
-    ConfirmText { title, dest, goes_to: if permanent { "Deleted for good" } else { trash_word() }, button, permanent }
+    let button = if permanent { tr!(lang, delete_permanently_warning).to_string() } else { tr!(lang, move_to_bin, bin = disk_words::bin(lang)) };
+    ConfirmText { title, dest, goes_to: if permanent { tr!(lang, deleted_for_good_warning) } else { disk_words::bin(lang) }, button, permanent }
 }
 
 /// What a finished job did: (status line, first line of the skipped-items dialog). Moving to the
 /// bin frees nothing yet. `clean`: a Clean up, which also empties and purges.
-fn done_text(rep: &Report, clean: bool) -> (String, String) {
+fn done_text(lang: Lang, rep: &Report, clean: bool) -> (String, String) {
     let (n, skipped, size) = (rep.deleted.len(), rep.skipped.len(), format_bytes(rep.freed as f64));
     if rep.mode == Mode::Recycle && !clean {
-        let moved = format!("{n} item{} ({size}) moved to the {}; space is freed when the bin is emptied", if n == 1 { "" } else { "s" }, trash_word());
-        let status = if n == 0 { "Nothing was moved".to_string() } else { moved.clone() };
-        (status, format!("{moved}. {skipped} skipped"))
+        let moved = tr!(lang, items_moved, size = size, bin = disk_words::bin(lang), n = n as u64);
+        let status = if n == 0 { tr!(lang, nothing_moved).to_string() } else { moved.clone() };
+        (status, tr!(lang, moved_and_skipped, moved = moved, skipped = skipped.to_string()))
     } else {
-        (format!("{size} freed"), format!("{n} deleted, {skipped} skipped ({size} freed)"))
+        (tr!(lang, space_freed, size = size.as_str()), tr!(lang, deleted_and_skipped, deleted = n.to_string(), skipped = skipped.to_string(), size = size))
     }
 }
 
@@ -323,28 +324,28 @@ pub fn file_target(t: &Tree, idx: usize) -> Option<Target> {
 /// Context menu of one item. Delete entries are greyed with the reason when deleting is off
 /// (`delete_safe` false) or the rules are loaded and block the item; otherwise the dialog does
 /// the full check.
-pub fn item_menu(ui: &mut egui::Ui, t: &Target, rules: Option<&Rules>, delete_safe: bool, out: &mut MenuOut) {
+pub fn item_menu(ui: &mut egui::Ui, lang: Lang, t: &Target, rules: Option<&Rules>, delete_safe: bool, out: &mut MenuOut) {
     out.want_rules = delete_safe;
-    if ui.button(theme::button_text(format!("Show in {}", file_manager()))).clicked() {
+    if ui.button(theme::button_text(disk_words::show_in(lang, OS))).clicked() {
         kit::reveal_or_report(ui.ctx(), &t.path);
         ui.close();
     }
-    if ui.button(theme::button_text("Copy path")).clicked() {
+    if ui.button(theme::button_text(tr!(lang, copy_path))).clicked() {
         ui.ctx().copy_text(t.path.display().to_string());
         ui.close();
     }
     ui.separator();
     let blocked = if !delete_safe {
-        Some(delete_off_reason())
+        Some(delete_off_reason(lang))
     } else {
         rules.and_then(|r| match diskdelete::classify(&t.path, ItemMeta { is_dir: t.is_dir, size: t.size }, r) {
-            Verdict::Blocked(why) => Some(why),
+            Verdict::Blocked(why) => Some(reason(lang, &why)),
             _ => None,
         })
     };
     // No file-system I/O here (the menu is drawn every frame): whether the item's volume has a
     // bin is asked by the dialog's background check, which skips it with the reason.
-    for (label, mode) in [(format!("Move to {}", trash_word()), Mode::Recycle), ("Delete permanently\u{2026}".to_string(), Mode::Permanent)] {
+    for (label, mode) in [(tr!(lang, move_to_bin, bin = disk_words::bin(lang)), Mode::Recycle), (tr!(lang, delete_permanently_more_warning).to_string(), Mode::Permanent)] {
         let r = ui.add_enabled(blocked.is_none(), egui::Button::new(theme::button_text(label)));
         let r = match &blocked {
             Some(why) => r.on_disabled_hover_text(why),
@@ -367,7 +368,7 @@ pub fn paint_selected(p: &egui::Painter, r: Rect, pal: &Palette) {
 /// The warnings and the skipped items of a delete / clean up confirmation, in a scroll area:
 /// each warning with its reasons, then "Will be skipped" with why. Nothing is drawn when both are
 /// empty.
-pub fn verdict_lists(ui: &mut egui::Ui, pal: &Palette, warns: &[&Assessed], blocked: &[&Assessed]) {
+pub fn verdict_lists(ui: &mut egui::Ui, pal: &Palette, lang: Lang, warns: &[&Assessed], blocked: &[&Assessed]) {
     if warns.is_empty() && blocked.is_empty() {
         return;
     }
@@ -380,16 +381,16 @@ pub fn verdict_lists(ui: &mut egui::Ui, pal: &Palette, warns: &[&Assessed], bloc
                 draw_icon(ui.painter(), r, Icon::Warning, st.yellow);
                 ui.vertical(|ui| {
                     ui.add(egui::Label::new(RichText::new(a.target.path.display().to_string()).font(theme::mono(12.0)).color(pal.text)).truncate());
-                    ui.add(egui::Label::new(RichText::new(reasons.join(" \u{2022} ")).font(theme::ui(12.0)).color(pal.text_dim)).wrap());
+                    ui.add(egui::Label::new(RichText::new(reasons.iter().map(|r| reason(lang, r)).collect::<Vec<_>>().join(" \u{2022} ")).font(theme::ui(12.0)).color(pal.text_dim)).wrap());
                 });
             });
         }
         if warns.len() > 40 {
-            ui.label(RichText::new(format!("+{} more with warnings", warns.len() - 40)).font(theme::ui(12.0)).color(pal.text_faint));
+            ui.label(RichText::new(tr!(lang, more_warnings, count = (warns.len() - 40).to_string())).font(theme::ui(12.0)).color(pal.text_faint));
         }
         if !blocked.is_empty() {
             ui.add_space(4.0);
-            ui.label(RichText::new("Will be skipped").font(theme::semibold(13.0)).color(pal.text));
+            ui.label(RichText::new(tr!(lang, will_be_skipped)).font(theme::semibold(13.0)).color(pal.text));
             for a in blocked.iter().take(40) {
                 let Verdict::Blocked(why) = &a.verdict else { continue };
                 ui.horizontal_top(|ui| {
@@ -397,7 +398,7 @@ pub fn verdict_lists(ui: &mut egui::Ui, pal: &Palette, warns: &[&Assessed], bloc
                     draw_icon(ui.painter(), r, Icon::Shield, pal.text_faint);
                     ui.vertical(|ui| {
                         ui.add(egui::Label::new(RichText::new(a.target.path.display().to_string()).font(theme::mono(12.0)).color(pal.text_dim)).truncate());
-                        ui.label(RichText::new(why).font(theme::ui(12.0)).color(pal.text_faint));
+                        ui.label(RichText::new(reason(lang, why)).font(theme::ui(12.0)).color(pal.text_faint));
                     });
                 });
             }
@@ -407,7 +408,7 @@ pub fn verdict_lists(ui: &mut egui::Ui, pal: &Palette, warns: &[&Assessed], bloc
 }
 
 /// Paths in an inset box (the first `max`, then "+n more").
-pub fn path_box<'a>(ui: &mut egui::Ui, pal: &Palette, paths: impl ExactSizeIterator<Item = &'a std::path::Path>, max: usize) {
+pub fn path_box<'a>(ui: &mut egui::Ui, pal: &Palette, lang: Lang, paths: impl ExactSizeIterator<Item = &'a std::path::Path>, max: usize) {
     let total = paths.len();
     widgets::stroke_outside(egui::Frame::new().fill(pal.well()).stroke(Stroke::new(1.0_f32, pal.row_rule())).corner_radius(6).inner_margin(egui::Margin::symmetric(12, 8))).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
@@ -415,7 +416,7 @@ pub fn path_box<'a>(ui: &mut egui::Ui, pal: &Palette, paths: impl ExactSizeItera
             ui.add(egui::Label::new(RichText::new(p.display().to_string()).font(theme::mono(12.0)).color(pal.text_code())).truncate());
         }
         if total > max {
-            ui.label(RichText::new(format!("+{} more", total - max)).font(theme::ui(12.0)).color(pal.text_faint));
+            ui.label(RichText::new(tr!(lang, more_items, count = (total - max).to_string())).font(theme::ui(12.0)).color(pal.text_faint));
         }
     });
 }
@@ -460,13 +461,13 @@ impl DiskDeleteUi {
     }
 
     /// Context menu of row `i`. A right-clicked row outside the selection replaces it.
-    pub fn row_menu(&mut self, resp: &egui::Response, i: usize, mk: &dyn Fn(usize) -> Option<Target>, rules: Option<&Rules>, out: &mut MenuOut) {
+    pub fn row_menu(&mut self, lang: Lang, resp: &egui::Response, i: usize, mk: &dyn Fn(usize) -> Option<Target>, rules: Option<&Rules>, out: &mut MenuOut) {
         if resp.secondary_clicked() && !self.sel.rows.contains(&i) {
             self.sel.select_only(i);
         }
         kit::context_menu(resp, |ui| {
             if let Some(t) = mk(i) {
-                item_menu(ui, &t, rules, self.delete_safe, out);
+                item_menu(ui, lang, &t, rules, self.delete_safe, out);
             }
         });
     }
@@ -474,7 +475,7 @@ impl DiskDeleteUi {
     /// Bottom bar, Del / Shift+Del and menu requests for a list of `len` rows. `mk` and `size_of`
     /// describe row i; `menu` is what a context menu asked for this frame.
     #[allow(clippy::too_many_arguments)]
-    pub fn finish(&mut self, ui: &mut egui::Ui, pal: &Palette, bar: Rect, len: usize, size_of: &dyn Fn(usize) -> u64, mk: &dyn Fn(usize) -> Option<Target>, menu: Option<Mode>, epoch: u64, rows: &[ProcessRow]) {
+    pub fn finish(&mut self, ui: &mut egui::Ui, pal: &Palette, lang: Lang, bar: Rect, len: usize, size_of: &dyn Fn(usize) -> u64, mk: &dyn Fn(usize) -> Option<Target>, menu: Option<Mode>, epoch: u64, rows: &[ProcessRow]) {
         let picked = self.sel.sorted(len);
         let mut mode = menu;
         if !picked.is_empty() {
@@ -483,16 +484,16 @@ impl DiskDeleteUi {
             // of the way of a dialog that is open for this selection.
             if self.pending.is_none() && !self.job.is_loading() {
                 kit::floating_bar(ui, bar.translate(vec2(0.0, 12.0)), "disk-selection", |ui| {
-                    ui.label(RichText::new(format!("{} selected \u{2022} {}", picked.len(), format_bytes(total as f64))).font(theme::semibold(13.0)).color(pal.text));
+                    ui.label(RichText::new(tr!(lang, rows_selected, count = picked.len().to_string(), size = format_bytes(total as f64))).font(theme::semibold(13.0)).color(pal.text));
                     ui.add_space(8.0);
                     if !self.delete_safe {
-                        ui.add(egui::Label::new(RichText::new(format!("Deleting is not available on {} yet", os_name())).font(theme::ui(12.0)).color(pal.text_faint))).on_hover_text(delete_off_reason());
+                        ui.add(egui::Label::new(RichText::new(tr!(lang, delete_off, system = os_name())).font(theme::ui(12.0)).color(pal.text_faint))).on_hover_text(delete_off_reason(lang));
                         return;
                     }
-                    if Button::new(&format!("Move to {}", trash_word())).size(ButtonSize::Medium).show(ui, pal).clicked() {
+                    if Button::new(&tr!(lang, move_to_bin, bin = disk_words::bin(lang))).size(ButtonSize::Medium).show(ui, pal).clicked() {
                         mode = Some(Mode::Recycle);
                     }
-                    if Button::danger("Delete permanently").size(ButtonSize::Medium).show(ui, pal).clicked() {
+                    if Button::danger(tr!(lang, delete_permanently_warning)).size(ButtonSize::Medium).show(ui, pal).clicked() {
                         mode = Some(Mode::Permanent);
                     }
                 });
@@ -515,20 +516,20 @@ impl DiskDeleteUi {
 impl App {
     /// Amber banner at the top of Disk Space while TMOP is not elevated (Windows: the relaunch
     /// needs `Caps::elevate_relaunch`).
-    pub fn disk_admin_panel(&mut self, ui: &mut egui::Ui, rect: Rect, pal: &Palette) {
+    pub fn disk_admin_panel(&mut self, ui: &mut egui::Ui, rect: Rect, pal: &Palette, lang: Lang) {
         let st = theme::status(pal);
         let p = ui.painter().clone();
         widgets::tinted_card(&p, rect, pal, st.warn);
         draw_icon(&p, Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), vec2(18.0, 18.0)), Icon::Alert, st.warn);
         let busy = self.pro.del.relaunch.is_loading();
-        let btn_w = 210.0;
+        let btn_w = widgets::text_width(&p, tr!(lang, restart_as_admin), theme::ui(12.0)).max(150.0) + 60.0;
         let txt_w = (rect.width() - 46.0 - btn_w - 28.0).max(40.0);
-        widgets::text_fit(&p, pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, "Not running as administrator: slower scan, some folders unreadable, protected files can't be deleted.", theme::ui(13.0), st.yellow, txt_w);
+        widgets::text_fit(&p, pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, tr!(lang, disk_not_admin), theme::ui(13.0), st.yellow, txt_w);
         let btn = Rect::from_min_max(pos2(rect.right() - btn_w - 8.0, rect.top()), pos2(rect.right() - 8.0, rect.bottom()));
         let mut clicked = false;
         ui.scope_builder(egui::UiBuilder::new().max_rect(btn).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
             ui.add_enabled_ui(!busy, |ui| {
-                clicked = Button::new("Restart as administrator").icon(Icon::Shield).size(ButtonSize::Small).show(ui, pal).clicked();
+                clicked = Button::new(tr!(lang, restart_as_admin)).icon(Icon::Shield).size(ButtonSize::Small).show(ui, pal).clicked();
             });
         });
         if clicked {
@@ -539,6 +540,7 @@ impl App {
 
     /// Polls the delete workers and shows the dialogs. Called every frame.
     pub fn disk_delete_dialogs(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let lang = self.lang();
         // --- elevation relaunch
         if self.pro.del.relaunch.poll() {
             match self.pro.del.relaunch.get() {
@@ -582,7 +584,7 @@ impl App {
                 Some(out) => self.disk_job_done(out),
                 None => {
                     self.pro.del.moving = false;
-                    self.status = self.pro.del.job.error().unwrap_or("delete failed").to_string();
+                    self.status = self.pro.del.job.error().map_or_else(|| tr!(lang, delete_failed).to_string(), str::to_string);
                 }
             }
         }
@@ -601,7 +603,7 @@ impl App {
                 }
             }
         }
-        let (status, head) = done_text(&rep, out.clean.is_some());
+        let (status, head) = done_text(self.lang(), &rep, out.clean.is_some());
         let d = &mut self.pro.del;
         d.moving = false;
         if rep.mode == Mode::Permanent || out.clean.is_some() {
@@ -622,6 +624,7 @@ impl App {
     }
 
     fn disk_confirm_window(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let lang = self.lang();
         let Some(p) = self.pro.del.pending.as_mut() else { return };
         let st = theme::status(pal);
         let assessed = p.assessed.as_deref();
@@ -630,7 +633,7 @@ impl App {
             None => p.targets.iter().collect(),
         };
         let size: u64 = all.iter().map(|t| t.size).sum();
-        let ConfirmText { title, dest, goes_to, button, permanent } = confirm_text(all.len(), size, p.mode, p.has_bin, p.bin_capped, assessed.is_some(), p.recycle_only);
+        let ConfirmText { title, dest, goes_to, button, permanent } = confirm_text(lang, all.len(), p.mode, p.has_bin, p.bin_capped, assessed.is_some(), p.recycle_only);
         let warns: Vec<&Assessed> = assessed.map(|a| a.iter().filter(|x| matches!(x.verdict, Verdict::Warn(_))).collect()).unwrap_or_default();
         let blocked: Vec<&Assessed> = assessed.map(|a| a.iter().filter(|x| matches!(x.verdict, Verdict::Blocked(_))).collect()).unwrap_or_default();
         let skipped_in_use = assessed.map(diskdelete::in_use_skipped).unwrap_or(0);
@@ -642,42 +645,42 @@ impl App {
         let no_bin = assessed.is_some() && p.mode == Mode::Recycle && !p.has_bin;
         let mut go_permanent = false;
         let icon = if permanent { (Icon::Octagon, st.danger) } else if no_bin { (Icon::Alert, st.warn) } else { (Icon::Disk, st.info) };
-        let warn_count = if assessed.is_none() { "Checking\u{2026}".to_string() } else if warns.is_empty() { "None".to_string() } else { warns.len().to_string() };
+        let warn_count = if assessed.is_none() { tr!(lang, warnings_checking).to_string() } else if warns.is_empty() { tr!(lang, warnings_none).to_string() } else { warns.len().to_string() };
         kit::dialog(ctx, "disk-delete", |ui| {
             kit::dialog_header(ui, pal, Some(icon), &title, &dest);
             ui.add_space(12.0);
             kit::fact_box(
                 ui,
                 pal,
-                &[("Items", &n.to_string(), None), ("Size", &format_bytes(size as f64), None), ("Goes to", goes_to, Some(if permanent { st.danger_text } else { st.ok })), ("Warnings", &warn_count, (!warns.is_empty()).then_some(st.yellow))],
+                &[(tr!(lang, fact_items), &n.to_string(), None), (tr!(lang, size), &format_bytes(size as f64), None), (tr!(lang, fact_goes_to), goes_to, Some(if permanent { st.danger_text } else { st.ok })), (tr!(lang, fact_warnings), &warn_count, (!warns.is_empty()).then_some(st.yellow))],
             );
             ui.add_space(10.0);
-            path_box(ui, pal, all.iter().map(|t| t.path.as_path()), 5);
+            path_box(ui, pal, lang, all.iter().map(|t| t.path.as_path()), 5);
             ui.add_space(8.0);
             if assessed.is_none() {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("Checking safety\u{2026}").color(pal.text_dim));
+                    ui.label(RichText::new(tr!(lang, checking_safety)).color(pal.text_dim));
                 });
             }
             if skipped_in_use > 0 {
-                ui.label(RichText::new(super::disk_cleanup::in_use_skipped_text(skipped_in_use as u64, diskdelete::IN_USE_CAP)).font(theme::ui(12.0)).color(st.yellow));
+                ui.label(RichText::new(super::disk_cleanup::in_use_skipped_text(lang, skipped_in_use as u64, diskdelete::IN_USE_CAP)).font(theme::ui(12.0)).color(st.yellow));
                 ui.add_space(4.0);
             }
-            verdict_lists(ui, pal, &warns, &blocked);
+            verdict_lists(ui, pal, lang, &warns, &blocked);
             if !warns.is_empty() {
-                ui.checkbox(&mut ack, theme::button_text("I know what I'm doing"));
+                ui.checkbox(&mut ack, theme::button_text(tr!(lang, i_know_warning)));
                 ui.add_space(4.0);
             }
             if offers_permanent(p.mode, p.has_bin, assessed.is_some(), p.recycle_only) {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Items without a {} can only be deleted for good.", trash_word())).font(theme::ui(12.0)).color(pal.text_dim));
+                    ui.label(RichText::new(tr!(lang, only_for_good_warning, bin = disk_words::bin(lang))).font(theme::ui(12.0)).color(pal.text_dim));
                     // It turns the whole selection into a permanent delete (shown again to confirm).
-                    go_permanent = Button::danger("Delete all permanently instead\u{2026}").size(ButtonSize::Small).show(ui, pal).clicked();
+                    go_permanent = Button::danger(tr!(lang, delete_all_instead_warning)).size(ButtonSize::Small).show(ui, pal).clicked();
                 });
                 ui.add_space(4.0);
             }
-            answer = confirm_row(ui, pal, "Cancel", &button, if permanent { ButtonKind::DangerFill } else { ButtonKind::Primary }, ok_to_go);
+            answer = confirm_row(ui, pal, tr!(lang, cancel), &button, if permanent { ButtonKind::DangerFill } else { ButtonKind::Primary }, ok_to_go);
         });
         p.ack = ack;
         if go_permanent {
@@ -708,7 +711,7 @@ impl App {
             return;
         }
         if self.pro.del.job.is_loading() {
-            self.status = "A delete is already running; try again when it has finished".into();
+            self.status = tr!(self.lang(), delete_running).into();
             return;
         }
         let Some(p) = self.pro.del.pending.take() else { return };
@@ -727,8 +730,9 @@ impl App {
 
     fn disk_progress_and_result_windows(&mut self, ctx: &egui::Context, pal: &Palette) {
         let st = theme::status(pal);
+        let lang = self.lang();
         if self.pro.del.job.is_loading() {
-            let title = if self.pro.del.moving { format!("**Moving** to the {}\u{2026}", trash_word()) } else { "**Deleting**\u{2026}".to_string() };
+            let title = if self.pro.del.moving { tr_pieces!(lang, moving_to_bin, bin = disk_words::bin(lang)) } else { tr_pieces!(lang, deleting) };
             kit::dialog(ctx, "disk-deleting", |ui| {
                 kit::dialog_header(ui, pal, None, &title, "");
                 ui.add_space(6.0);
@@ -739,17 +743,17 @@ impl App {
         let Some((head, rep)) = &self.pro.del.result else { return };
         let mut close = false;
         kit::dialog(ctx, "disk-skipped", |ui| {
-            kit::dialog_header(ui, pal, Some((Icon::Alert, st.warn)), "Some items were **skipped**", head);
+            kit::dialog_header(ui, pal, Some((Icon::Alert, st.warn)), &tr_pieces!(lang, items_skipped), head);
             ui.add_space(10.0);
             egui::ScrollArea::vertical().max_height(300.0).auto_shrink([true, true]).show_029(ui, [false, true], |ui| {
                 for (t, why) in &rep.skipped {
-                    ui.add(egui::Label::new(RichText::new(t.path.display().to_string()).font(theme::mono(12.0)).color(pal.text)).truncate());
-                    ui.label(RichText::new(why).font(theme::ui(12.0)).color(pal.text_dim));
+                    ui.add(egui::Label::new(RichText::new(disk_words::skipped_name(lang, &t.path)).font(theme::mono(12.0)).color(pal.text)).truncate());
+                    ui.label(RichText::new(reason(lang, why)).font(theme::ui(12.0)).color(pal.text_dim));
                     ui.add_space(2.0);
                 }
             });
             ui.add_space(8.0);
-            close = kit::dialog_buttons(ui, pal, &[kit::DialogButton::Secondary("Close")]).is_some();
+            close = kit::dialog_buttons(ui, pal, &[kit::DialogButton::Secondary(tr!(lang, close))]).is_some();
         });
         if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.pro.del.result = None;
@@ -760,6 +764,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::trash_word;
     use crate::pro::candidates::live::ItemCheck;
     use crate::pro::candidates::{GroupKind, Level};
     use crate::pro::diskspace::{FileRec, Names, Node, ScanMethod, NO_PARENT};
@@ -806,14 +811,14 @@ mod tests {
 
     #[test]
     fn dialog_summary_text() {
-        let (a, b, perm) = summary_text(1, 1024, Mode::Recycle, true, true);
-        assert!(a.starts_with("1 item ") && b.contains(trash_word()) && !perm);
+        let (b, perm) = summary_text(Lang::En, Mode::Recycle, true, true);
+        assert!(b.contains(trash_word()) && !perm);
         // No bin for some items: they are skipped, never deleted permanently instead.
-        let (a, b, perm) = summary_text(3, 0, Mode::Recycle, false, true);
-        assert!(a.starts_with("3 items") && b.contains(&format!("no {}", trash_word())) && b.contains("nothing is deleted permanently") && !perm);
-        let (_, b, perm) = summary_text(2, 0, Mode::Permanent, true, true);
+        let (b, perm) = summary_text(Lang::En, Mode::Recycle, false, true);
+        assert!(b.contains(&format!("no {}", trash_word())) && b.contains("nothing is deleted permanently") && !perm);
+        let (b, perm) = summary_text(Lang::En, Mode::Permanent, true, true);
         assert!(b.contains("cannot be undone") && perm);
-        let (_, b, _) = summary_text(1, 0, Mode::Recycle, true, false);
+        let (b, _) = summary_text(Lang::En, Mode::Recycle, true, false);
         assert!(b.contains("may be deleted permanently") && !b.contains("can be restored"));
     }
 
@@ -853,11 +858,11 @@ mod tests {
         assert!(!offers_permanent(Mode::Recycle, true, true, false) && !offers_permanent(Mode::Recycle, false, false, false) && !offers_permanent(Mode::Permanent, false, true, false));
         // Not in any state of the dialog, also while the check runs and nothing is known yet.
         for (n, has_bin, capped, assessed) in (0..24).map(|i| (i / 8, i & 1 != 0, i & 2 != 0, i & 4 != 0)) {
-            let t = confirm_text(n, 5, Mode::Recycle, has_bin, capped, assessed, true);
+            let t = confirm_text(Lang::En, n, Mode::Recycle, has_bin, capped, assessed, true);
             let all = format!("{t:?}").replace("permanent: false", "").to_lowercase();
             assert!(!t.permanent && !all.contains("permanent") && !all.contains("for good"), "{t:?}");
         }
-        assert!(confirm_text(3, 5, Mode::Permanent, true, true, true, false).permanent);
+        assert!(confirm_text(Lang::En, 3, Mode::Permanent, true, true, true, false).permanent);
     }
 
     /// The hand-over from the confirmed dialog to the worker: a Candidates request always carries
@@ -904,14 +909,14 @@ mod tests {
     fn a_move_to_the_bin_is_not_freed_space() {
         let t = Target { path: "a".into(), size: 1024, is_dir: false, node: None, file: None };
         let rep = |mode| Report { mode, deleted: vec![t.clone()], freed: 1024, ..Default::default() };
-        let (status, head) = done_text(&rep(Mode::Recycle), false);
+        let (status, head) = done_text(Lang::En, &rep(Mode::Recycle), false);
         for s in [&status, &head] {
             assert!(s.contains(&format!("moved to the {}; space is freed when the bin is emptied", trash_word())) && !s.contains("deleted"), "{s}");
         }
-        let (status, head) = done_text(&rep(Mode::Permanent), false);
+        let (status, head) = done_text(Lang::En, &rep(Mode::Permanent), false);
         assert!(status.ends_with("freed") && head.contains("1 deleted"));
-        assert!(done_text(&rep(Mode::Recycle), true).0.ends_with("freed"), "a Clean up also empties");
-        assert_eq!(done_text(&Report::default(), false).0, "Nothing was moved");
+        assert!(done_text(Lang::En, &rep(Mode::Recycle), true).0.ends_with("freed"), "a Clean up also empties");
+        assert_eq!(done_text(Lang::En, &Report::default(), false).0, "Nothing was moved");
     }
 
     #[test]

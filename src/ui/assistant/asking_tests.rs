@@ -194,8 +194,8 @@ fn one_request_at_a_time() {
     assert_eq!((p.u.may_send(&p.a, Kind::Cleanup, 1), p.u.may_send(&p.a, Kind::Findings, 1), p.u.may_test(&p.a)), (Ok(()), Ok(()), Ok(())));
     p.u.send(&p.a, Kind::Cleanup, 1);
     p.until(|p| p.requests() == 1);
-    let said = panel_words::still_asking(Kind::Cleanup);
-    assert_eq!((p.u.may_send(&p.a, Kind::Findings, 1), p.u.may_test(&p.a)), (Err(said.clone()), Err(said)));
+    let running = words::Running::Question(Kind::Cleanup);
+    assert_eq!((p.u.may_send(&p.a, Kind::Findings, 1), p.u.may_test(&p.a)), (Err(NotNow::Running(running)), Err(words::CannotTest::Running(running))));
     p.u.send(&p.a, Kind::Findings, 1);
     p.u.start_test(&p.a);
     let calls = p.calls.load(SeqCst);
@@ -212,7 +212,7 @@ fn one_request_at_a_time() {
     assert_eq!(p.u.may_send(&p.a, Kind::Findings, 1), Ok(()));
     // The other way round: while the test runs.
     p.u.start_test(&p.a);
-    assert_eq!(p.u.may_send(&p.a, Kind::Findings, 1), Err(panel_words::STILL_TESTING.into()));
+    assert_eq!(p.u.may_send(&p.a, Kind::Findings, 1), Err(NotNow::Testing));
     p.u.send(&p.a, Kind::Findings, 1);
     assert!(matches!(p.stage(Kind::Findings), Stage::Ready(_)));
     p.u.cancel_test();
@@ -262,7 +262,7 @@ fn a_late_answer_is_dropped() {
         assert!(p.u.busy(), "it is still ending");
         // Back again: the old request still counts as one, and its answer does not come back.
         p.a = before;
-        assert_eq!(p.u.may_test(&p.a), Err(panel_words::STILL_ENDING.into()));
+        assert_eq!(p.u.may_test(&p.a), Err(words::CannotTest::Running(words::Running::Ending)));
         release.send(()).unwrap();
         p.settle();
         assert!(!p.u.panel(Kind::Cleanup).is_some_and(|p| matches!(p.stage, Stage::Answered { .. })), "{change}");
@@ -346,7 +346,7 @@ fn nothing_is_sent_while_the_page_reads_again() {
     let mut p = tested(HERE, Net::default());
     p.open(recorded(Span::Day), 1);
     p.u.send(&p.a, Kind::Findings, None);
-    assert!(p.u.may_send(&p.a, Kind::Findings, None).unwrap_err().contains("reading"));
+    assert_eq!(p.u.may_send(&p.a, Kind::Findings, None), Err(NotNow::PageReads));
     p.settle();
     assert!(matches!(p.stage(Kind::Findings), Stage::Ready(_)) && p.requests() == 0);
 }

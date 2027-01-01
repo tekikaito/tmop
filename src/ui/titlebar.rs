@@ -3,6 +3,8 @@
 //! move, double-click to maximize), window buttons sit at its right end, and the window edges
 //! resize it. Elsewhere the window manager's decorations are used and none of this is drawn.
 
+use crate::tr;
+use crate::i18n::Lang;
 use super::theme::Palette;
 use eframe::egui::{self, pos2, vec2, Color32, Id, LayerId, Order, Pos2, Rect, ResizeDirection, Sense, Stroke, ViewportCommand};
 
@@ -82,15 +84,15 @@ pub fn drag_area(ui: &mut egui::Ui, rect: Rect) {
 
 /// Minimize, maximize (restore) and close at the right of the header, ending at `right` and
 /// centred on `cy`, with a rule left of them. Returns the x left of the rule.
-pub fn window_buttons(ui: &mut egui::Ui, right: f32, cy: f32, pal: &Palette) -> f32 {
-    let left = buttons(ui, right, cy, BUTTON, pal);
+pub fn window_buttons(ui: &mut egui::Ui, right: f32, cy: f32, pal: &Palette, lang: Lang) -> f32 {
+    let left = buttons(ui, right, cy, BUTTON, pal, lang);
     let rule = left - 10.0;
     ui.painter().line_segment([pos2(rule + 0.5, cy - 12.0), pos2(rule + 0.5, cy + 12.0)], Stroke::new(1.0_f32, pal.sidebar_rule));
     rule
 }
 
 /// The three buttons alone, `size` high and wide. Returns the x of the leftmost one's left edge.
-pub fn buttons(ui: &mut egui::Ui, right: f32, cy: f32, size: f32, pal: &Palette) -> f32 {
+pub fn buttons(ui: &mut egui::Ui, right: f32, cy: f32, size: f32, pal: &Palette, lang: Lang) -> f32 {
     let maximized = filled(ui.ctx());
     let order = [WindowButton::Minimize, WindowButton::Maximize, WindowButton::Close];
     let left = right - 3.0 * size - 2.0 * BUTTON_GAP;
@@ -112,10 +114,10 @@ pub fn buttons(ui: &mut egui::Ui, right: f32, cy: f32, size: f32, pal: &Palette)
         };
         draw_glyph(p, rect.center(), kind, maximized, color);
         let tip = match kind {
-            WindowButton::Minimize => "Minimize",
-            WindowButton::Maximize if maximized => "Restore",
-            WindowButton::Maximize => "Maximize",
-            WindowButton::Close => "Close",
+            WindowButton::Minimize => tr!(lang, window_minimize),
+            WindowButton::Maximize if maximized => tr!(lang, window_restore),
+            WindowButton::Maximize => tr!(lang, window_maximize),
+            WindowButton::Close => tr!(lang, close),
         };
         if resp.on_hover_text(tip).clicked() {
             ui.ctx().send_viewport_cmd(match kind {
@@ -208,7 +210,7 @@ mod tests {
                 egui::CentralPanel::default().show(root, |ui| {
                     let full = ui.max_rect();
                     drag_area(ui, full);
-                    let left = window_buttons(ui, full.right() - 12.0, full.top() + 36.0, &pal);
+                    let left = window_buttons(ui, full.right() - 12.0, full.top() + 36.0, &pal, Lang::En);
                     assert!((full.right() - 12.0 - left - (3.0 * BUTTON + 2.0 * BUTTON_GAP + 10.0)).abs() < 0.01);
                 });
                 frame(&ctx, &pal);

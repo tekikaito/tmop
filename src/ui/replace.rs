@@ -2,18 +2,17 @@
 //! registration that points at a deleted copy, the confirmation dialog, and Task Manager
 //! launches handed over by later copies. The registry work is in [`crate::taskmgr`].
 
+use crate::{tr, tr_pieces};
+use crate::i18n::Lang;
 use super::kit::{self, DialogButton};
 use super::settings_page::{note, toggle_row_hint};
 use super::theme::{self, Palette};
 use super::widgets::{self, Button, ButtonSize, Icon};
 use super::App;
 use crate::pro::Loader;
-use crate::taskmgr::{self, AdminFlag, State};
+use crate::taskmgr::{self, AdminFlag, ChangeError, OpenError, Risk, State};
 use eframe::egui::{self, RichText};
 use std::time::{Duration, Instant};
-
-/// Why Task Manager launches fail while TMOP.exe is set to run as administrator.
-const ADMIN_FLAG_TEXT: &str = "TMOP is set to run as administrator (Properties \u{2192} Compatibility), so Windows refuses to open it from Ctrl+Shift+Esc or the taskbar (\u{201c}The requested operation requires elevation\u{201d}).";
 
 pub struct ReplaceUi {
     /// Last state read from the registry.
@@ -61,15 +60,15 @@ impl ReplaceUi {
         self.read_at = Instant::now();
     }
 
-    fn start(&mut self, on: bool) {
+    fn start(&mut self, lang: Lang, on: bool) {
         // Decided when the result comes in (see `replace_poll`).
         self.turned_on = false;
         self.pending_on = on;
         self.pending_change = true;
         self.job.start(move || {
             taskmgr::set(on)
-                .map(|()| if on { "TMOP now opens in place of Windows Task Manager".to_string() } else { "Windows Task Manager is restored".to_string() })
-                .map_err(|e| format!("Task Manager setting not changed: {e}"))
+                .map(|()| if on { tr!(lang, taskmgr_replaced).to_string() } else { tr!(lang, taskmgr_restored).to_string() })
+                .map_err(|e| tr!(lang, taskmgr_not_changed, error = change_error(lang, &e)))
         });
     }
 
@@ -80,12 +79,55 @@ impl ReplaceUi {
         self.inbox.as_ref().and_then(|i| i.take())
     }
 
-    fn start_clear_admin_flag(&mut self) {
-        self.job.start(|| {
+    fn start_clear_admin_flag(&mut self, lang: Lang) {
+        self.job.start(move || {
             taskmgr::clear_admin_flag()
-                .map(|()| "TMOP no longer runs as administrator, so Ctrl+Shift+Esc and the taskbar can open it".to_string())
-                .map_err(|e| format!("Run-as-administrator setting not removed: {e}"))
+                .map(|()| tr!(lang, admin_flag_removed).to_string())
+                .map_err(|e| tr!(lang, admin_flag_not_removed, error = change_error(lang, &e)))
         });
+    }
+}
+
+fn change_error(lang: Lang, e: &ChangeError) -> String {
+    match e {
+        ChangeError::Blocked => tr!(lang, taskmgr_blocked).into(),
+        ChangeError::NotOurs => tr!(lang, taskmgr_not_ours).into(),
+        ChangeError::NoPermission => tr!(lang, no_permission).into(),
+        ChangeError::System(e) => e.clone(),
+    }
+}
+
+/// Why the real Task Manager was not opened.
+fn open_error(lang: Lang, e: &OpenError) -> String {
+    match e {
+        OpenError::NotElevated(e) => change_error(lang, e),
+        OpenError::NotStarted(e) => tr!(lang, taskmgr_not_started, error = e.as_str()),
+    }
+}
+
+/// Why this copy is a poor one to register.
+fn risk_text(lang: Lang, risk: Risk) -> &'static str {
+    match risk {
+        Risk::Downloads => tr!(lang, taskmgr_risk_downloads),
+        Risk::Temporary => tr!(lang, taskmgr_risk_temporary),
+        Risk::Removable => tr!(lang, taskmgr_risk_removable),
+    }
+}
+
+/// The text of a banner with the buttons called `names` behind it, or below it where the line has no room for them.
+fn banner_row(ui: &mut egui::Ui, pal: &Palette, text: &str, names: &[&str], buttons: impl FnOnce(&mut egui::Ui)) {
+    ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+    let buttons_w: f32 = names.iter().map(|n| widgets::text_width(ui.painter(), n, theme::semibold(13.0)) + 32.0).sum();
+    let beside = widgets::text_width(ui.painter(), text, theme::ui(13.0)) + buttons_w <= ui.available_width();
+    let label = RichText::new(text).font(theme::ui(13.0)).color(pal.text);
+    if beside {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            buttons(ui);
+        });
+    } else {
+        ui.label(label);
+        ui.horizontal(buttons);
     }
 }
 
@@ -117,11 +159,12 @@ impl App {
         if !self.caps.taskmgr_replace || !self.replace.state.is_tmop() {
             return false;
         }
+        let lang = self.lang();
         let busy = self.replace.job.is_loading();
-        let clicked = ui.add_enabled_ui(!busy, |ui| super::kit::menu_item(ui, "Open Windows Task Manager", None, false)).inner;
+        let clicked = ui.add_enabled_ui(!busy, |ui| super::kit::menu_item(ui, tr!(self.lang(), menu_windows_task_manager), None, false)).inner;
         if clicked {
             // Off the UI thread: Task Manager may need an elevated start, which waits for UAC.
-            self.replace.job.start(|| taskmgr::open_real().map(|()| String::new()));
+            self.replace.job.start(move || taskmgr::open_real().map(|()| String::new()).map_err(|e| open_error(lang, &e)));
         }
         ui.separator();
         clicked
@@ -134,7 +177,7 @@ impl App {
             return;
         }
         if let State::OtherTmop { path, exists: false } = &self.replace.state {
-            let text = format!("Ctrl+Shift+Esc is set to open TMOP at {}, which no longer exists, so no task manager opens.", path.display());
+            let text = tr!(self.lang(), taskmgr_gone, path = path.display().to_string());
             self.missing_exe_banner(root, pal, text);
         } else if self.replace.admin_flag.is_some() {
             self.admin_flag_banner(root, pal);
@@ -147,18 +190,17 @@ impl App {
     }
 
     fn admin_flag_banner(&mut self, root: &mut egui::Ui, pal: &Palette) {
+        let lang = self.lang();
         let busy = self.replace.job.is_loading();
         let (mut fix, mut dismiss) = (false, false);
         egui::Panel::top("taskmgr-banner").resizable(false).frame(Self::banner_frame(pal)).show_separator_line(false).show(root, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-                ui.label(RichText::new(ADMIN_FLAG_TEXT).font(theme::ui(13.0)).color(pal.text));
-                ui.add_enabled_ui(!busy, |ui| fix = Button::new("Fix it").size(ButtonSize::Small).show(ui, pal).clicked());
-                dismiss = Button::ghost("Dismiss").size(ButtonSize::Small).show(ui, pal).clicked();
+            banner_row(ui, pal, tr!(lang, admin_flag_set), &[tr!(lang, fix_it), tr!(lang, dismiss)], |ui| {
+                ui.add_enabled_ui(!busy, |ui| fix = Button::new(tr!(lang, fix_it)).size(ButtonSize::Small).show(ui, pal).clicked());
+                dismiss = Button::ghost(tr!(lang, dismiss)).size(ButtonSize::Small).show(ui, pal).clicked();
             });
         });
         if fix {
-            self.replace.start_clear_admin_flag();
+            self.replace.start_clear_admin_flag(lang);
         }
         if dismiss {
             self.replace.banner_dismissed = true;
@@ -166,22 +208,21 @@ impl App {
     }
 
     fn missing_exe_banner(&mut self, root: &mut egui::Ui, pal: &Palette, text: String) {
+        let lang = self.lang();
         let frame = Self::banner_frame(pal);
         let busy = self.replace.job.is_loading();
         let (mut repoint, mut restore, mut dismiss) = (false, false, false);
         egui::Panel::top("taskmgr-banner").resizable(false).frame(frame).show_separator_line(false).show(root, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-                ui.label(RichText::new(text).font(theme::ui(13.0)).color(pal.text));
+            banner_row(ui, pal, &text, &[tr!(lang, taskmgr_use_this_copy), tr!(lang, taskmgr_restore), tr!(lang, dismiss)], |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
-                    repoint = Button::new("Use this copy").size(ButtonSize::Small).show(ui, pal).clicked();
-                    restore = Button::new("Restore Windows Task Manager").size(ButtonSize::Small).show(ui, pal).clicked();
+                    repoint = Button::new(tr!(lang, taskmgr_use_this_copy)).size(ButtonSize::Small).show(ui, pal).clicked();
+                    restore = Button::new(tr!(lang, taskmgr_restore)).size(ButtonSize::Small).show(ui, pal).clicked();
                 });
-                dismiss = Button::ghost("Dismiss").size(ButtonSize::Small).show(ui, pal).clicked();
+                dismiss = Button::ghost(tr!(lang, dismiss)).size(ButtonSize::Small).show(ui, pal).clicked();
             });
         });
         if repoint || restore {
-            self.replace.start(repoint);
+            self.replace.start(lang, repoint);
         }
         if dismiss {
             self.replace.banner_dismissed = true;
@@ -195,80 +236,92 @@ impl App {
         }
         let busy = self.replace.job.is_loading();
         let mut on = self.replace.state == State::Ours;
-        let explain = "Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe open TMOP for every user on this PC. To undo it without TMOP, see the README or run TMOP.exe --restore-taskmgr.";
-        let changed = ui.add_enabled_ui(!busy, |ui| toggle_row_hint(ui, pal, &mut on, "Open TMOP instead of Windows Task Manager", explain)).inner;
+        let lang = self.lang();
+        let explain = tr!(lang, taskmgr_replace_hint);
+        let changed = ui.add_enabled_ui(!busy, |ui| toggle_row_hint(ui, pal, &mut on, tr!(lang, taskmgr_replace), explain)).inner;
         if changed {
             if on {
                 self.replace.confirm = Some(self.confirm_text());
             } else {
-                self.replace.start(false);
+                self.replace.start(lang, false);
             }
         }
         ui.add_space(4.0);
         ui.spacing_mut().item_spacing.y = 4.0;
         if busy {
-            note(ui, pal, "Waiting for administrator permission\u{2026}");
+            note(ui, pal, tr!(lang, waiting_for_permission));
         }
         match &self.replace.state {
-            State::Default if taskmgr::reverted(self.replace.turned_on, &self.replace.state) => note(ui, pal, taskmgr::BLOCKED_TEXT),
+            State::Default if taskmgr::reverted(self.replace.turned_on, &self.replace.state) => note(ui, pal, tr!(lang, taskmgr_blocked)),
             State::Default | State::Ours => {}
-            State::OtherTmop { path, exists: true } => note(ui, pal, &format!("Task Manager currently opens another copy of TMOP: {}", path.display())),
-            State::OtherTmop { path, exists: false } => note(ui, pal, &format!("Task Manager is set to open {}, which no longer exists.", path.display())),
-            State::Foreign(v) => note(ui, pal, &format!("Another program replaces Task Manager: {v}")),
+            State::OtherTmop { path, exists: true } => note(ui, pal, &tr!(lang, taskmgr_other_copy, path = path.display().to_string())),
+            State::OtherTmop { path, exists: false } => note(ui, pal, &tr!(lang, taskmgr_other_gone, path = path.display().to_string())),
+            State::Foreign(v) => note(ui, pal, &tr!(lang, taskmgr_foreign, command = v.to_string())),
         }
         if self.replace.admin_flag.is_some() {
-            note(ui, pal, ADMIN_FLAG_TEXT);
+            note(ui, pal, tr!(lang, admin_flag_set));
             let mut fix = false;
             ui.add_space(4.0);
-            ui.add_enabled_ui(!busy, |ui| fix = Button::new("Stop running TMOP as administrator").size(ButtonSize::Medium).show(ui, pal).clicked());
+            ui.add_enabled_ui(!busy, |ui| fix = Button::new(tr!(lang, admin_flag_remove)).size(ButtonSize::Medium).show(ui, pal).clicked());
             if fix {
-                self.replace.start_clear_admin_flag();
+                self.replace.start_clear_admin_flag(lang);
             }
         }
         if matches!(self.replace.state, State::OtherTmop { .. }) {
             let mut restore = false;
             ui.add_space(4.0);
-            ui.add_enabled_ui(!busy, |ui| restore = Button::new("Restore Windows Task Manager").size(ButtonSize::Medium).show(ui, pal).clicked());
+            ui.add_enabled_ui(!busy, |ui| restore = Button::new(tr!(lang, taskmgr_restore)).size(ButtonSize::Medium).show(ui, pal).clicked());
             if restore {
-                self.replace.start(false);
+                self.replace.start(lang, false);
             }
         }
         ui.add_space(8.0);
     }
 
     fn confirm_text(&self) -> String {
+        let lang = self.lang();
         let exe = taskmgr::this_exe().display().to_string();
         let mut t = String::from(
-            "Ctrl+Shift+Esc, the taskbar menu and taskmgr.exe will open TMOP instead of Windows Task Manager, for every user on this PC. Windows will ask for administrator permission.",
+            tr!(lang, taskmgr_confirm),
         );
-        t.push_str(&format!("\n\nThis copy is registered: {exe}\nBefore moving or deleting it, turn this off again (or run TMOP.exe --restore-taskmgr)."));
+        t.push_str(&format!("\n\n{}", tr!(lang, taskmgr_confirm_copy, path = exe)));
         if taskmgr::this_exe_runs_as_admin() {
-            t.push_str("\n\nTMOP is set to run as administrator (Properties \u{2192} Compatibility). Windows cannot start such a program from Ctrl+Shift+Esc or the taskbar, so this setting is removed. You can still right-click TMOP and choose Run as administrator.");
+            t.push_str("\n\n");
+            t.push_str(tr!(lang, taskmgr_confirm_admin));
         }
-        if let Some(w) = taskmgr::location_warning() {
-            t.push_str(&format!("\n\n{w}"));
+        if let Some(w) = taskmgr::risk() {
+            t.push_str(&format!("\n\n{}", risk_text(lang, w)));
         }
         match &self.replace.state {
-            State::Foreign(v) => t.push_str(&format!("\n\nThis replaces the program that currently opens instead of Task Manager: {v}")),
-            State::OtherTmop { path, .. } => t.push_str(&format!("\n\nThis replaces the other TMOP copy at {}.", path.display())),
+            State::Foreign(v) => t.push_str(&format!("\n\n{}", tr!(lang, taskmgr_confirm_foreign, command = v.as_str()))),
+            State::OtherTmop { path, .. } => t.push_str(&format!("\n\n{}", tr!(lang, taskmgr_confirm_other, path = path.display().to_string()))),
             _ => {}
         }
         t
     }
 
+    /// Shows the replacement as `state` and `admin_flag` have it, with the question before turning it on if `ask`; the tests
+    /// draw it. Nothing of the system changes.
+    #[doc(hidden)]
+    pub fn show_replacement(&mut self, state: State, admin_flag: Option<AdminFlag>, ask: bool) {
+        (self.replace.state, self.replace.admin_flag, self.replace.read_at, self.replace.banner_dismissed) = (state, admin_flag, Instant::now(), false);
+        self.replace.confirm = ask.then(|| self.confirm_text());
+    }
+
     pub fn replace_dialog(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(text) = self.replace.confirm.clone() else { return };
+        let lang = self.lang();
         // The first paragraph is the question's body; the rest (what is registered, warnings) goes below it.
         let (lead, rest) = text.split_once("\n\n").unwrap_or((text.as_str(), ""));
         let warn = theme::status(pal).warn;
         let answer = kit::dialog(ctx, "replace-taskmgr", |ui| {
-            kit::dialog_header(ui, pal, Some((Icon::Alert, warn)), "Open TMOP instead of **Windows Task Manager**?", lead);
+            kit::dialog_header(ui, pal, Some((Icon::Alert, warn)), &tr_pieces!(lang, taskmgr_replace_question), lead);
             for paragraph in rest.split("\n\n").filter(|p| !p.is_empty()) {
                 ui.add_space(8.0);
                 ui.label(RichText::new(paragraph).font(theme::ui(13.0)).color(pal.text_dim));
             }
             ui.add_space(12.0);
-            kit::dialog_buttons(ui, pal, &[DialogButton::Ghost("Cancel"), DialogButton::Primary("Continue")])
+            kit::dialog_buttons(ui, pal, &[DialogButton::Ghost(tr!(lang, cancel)), DialogButton::Primary(tr!(lang, continue_))])
         })
         .flatten()
         .map(|i| i == 1)
@@ -277,8 +330,34 @@ impl App {
         if let Some(yes) = answer {
             self.replace.confirm = None;
             if yes {
-                self.replace.start(true);
+                self.replace.start(lang, true);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the page says is what `--restore-taskmgr` says, in every language with what the system said in it.
+    #[test]
+    fn each_reason_has_its_words() {
+        use ChangeError::*;
+        let errors = [Blocked, NotOurs, NoPermission, System("made-up reason".into())];
+        for e in &errors {
+            assert_eq!(change_error(Lang::En, e), e.to_string());
+            assert_eq!(open_error(Lang::En, &OpenError::NotElevated(e.clone())), e.to_string());
+        }
+        let not_started = OpenError::NotStarted("made-up reason".into());
+        assert_eq!(open_error(Lang::En, &not_started), not_started.to_string());
+        for lang in Lang::ALL {
+            assert!(open_error(lang, &not_started).ends_with(": made-up reason"));
+            let mut all: Vec<String> = errors.iter().map(|e| change_error(lang, e)).chain([Risk::Downloads, Risk::Temporary, Risk::Removable].map(|r| risk_text(lang, r).to_string())).collect();
+            all.sort();
+            all.dedup();
+            assert_eq!(all.len(), 7, "{lang:?}: {all:?}");
+        }
+        assert!(risk_text(Lang::En, Risk::Downloads).contains("your Downloads folder") && risk_text(Lang::En, Risk::Temporary).contains("a temporary folder") && risk_text(Lang::En, Risk::Removable).contains("a removable drive"));
     }
 }

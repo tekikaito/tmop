@@ -131,9 +131,9 @@ fn finish(apps: &mut Vec<App>) {
     apps.sort_by_key(|a| a.name.to_lowercase());
 }
 
-/// The sources in a list, most entries first, as "dpkg, Flatpak and Snap".
-pub fn sources(apps: &[App]) -> String {
-    let mut counts: Vec<(&str, usize)> = Vec::new();
+/// The sources, most entries first: dpkg, Flatpak, Snap.
+pub fn sources(apps: &[App]) -> Vec<&'static str> {
+    let mut counts: Vec<(&'static str, usize)> = Vec::new();
     for a in apps {
         let base = a.scope.split(" (").next().unwrap_or(a.scope);
         match counts.iter_mut().find(|c| c.0 == base) {
@@ -142,12 +142,7 @@ pub fn sources(apps: &[App]) -> String {
         }
     }
     counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-    let names: Vec<&str> = counts.iter().map(|c| c.0).collect();
-    match names.split_last() {
-        None => String::new(),
-        Some((last, [])) => last.to_string(),
-        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
-    }
+    counts.into_iter().map(|c| c.0).collect()
 }
 
 #[cfg(test)]
@@ -182,9 +177,9 @@ mod tests {
     #[test]
     fn source_lists() {
         let app = |scope| App { scope, ..Default::default() };
-        assert_eq!(sources(&[]), "");
-        assert_eq!(sources(&[app("Snap")]), "Snap");
-        assert_eq!(sources(&[app("Snap"), app("dpkg"), app("dpkg"), app("dpkg"), app("Flatpak (user)"), app("Flatpak")]), "dpkg, Flatpak and Snap");
+        assert_eq!(sources(&[]), [""; 0]);
+        assert_eq!(sources(&[app("Snap")]), ["Snap"]);
+        assert_eq!(sources(&[app("Snap"), app("dpkg"), app("dpkg"), app("dpkg"), app("Flatpak (user)"), app("Flatpak")]), ["dpkg", "Flatpak", "Snap"]);
         let named = |name: &str, scope| App { name: name.into(), key: "x".into(), scope, ..Default::default() };
         let mut list = vec![named("b", "dpkg"), named("B", "dpkg"), named("a", "Snap")];
         finish(&mut list);

@@ -7,10 +7,13 @@
 //! through [`TerminalSessions::pump`].
 
 use super::detail::{Toasts, TOOLBAR_H};
+use super::words;
 use crate::docker::backend::{Engine, NoticeKind};
 use crate::docker::exec::{split_command, ExecOptions, ExecSession};
 use crate::docker::model::Container;
 use crate::terminal::{sink_for, Emulator, Transport, TransportState};
+use crate::i18n::{label, Label, Lang};
+use crate::tr;
 use crate::ui::kit;
 use crate::ui::terminal::{grid_for, TerminalView};
 use crate::ui::theme::{self, Palette};
@@ -242,14 +245,15 @@ pub fn terminal_tab(
     ui: &mut egui::Ui,
     rect: Rect,
     pal: &Palette,
+    lang: Lang,
     toasts: &mut Toasts,
 ) {
     let split = kit::vsplit(rect, &[TOOLBAR_H, -1.0], 4.0);
     let grid = grid_for(ui, body_rect(rect));
     let blocked = if !running {
-        Some("Container is not running")
+        Some(label::docker_why_container)
     } else if read_only {
-        Some("Context is read-only")
+        Some(label::docker_why_context)
     } else {
         None
     };
@@ -264,7 +268,7 @@ pub fn terminal_tab(
             }
         }
         ui.add_space(6.0);
-        if gated_button(ui, "New session", pal, blocked) {
+        if gated_button(ui, lang, label::docker_new_session, pal, blocked) {
             action = Action::New(ExecOptions::default());
         }
         let drop = drop_button(ui, pal);
@@ -274,9 +278,9 @@ pub fn terminal_tab(
         }
         kit::popup_below_widget(ui, menu_id, &drop, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
             ui.set_min_width(MENU_W);
-            ui.add(widgets::text_edit(TextEdit::singleline(&mut cs.command).hint_text("Command (empty = bash, then sh)").desired_width(MENU_W + 8.0).font(theme::ui(13.0)), true));
-            ui.add(widgets::text_edit(TextEdit::singleline(&mut cs.user).hint_text("User (optional)").desired_width(MENU_W + 8.0).font(theme::ui(13.0)), true));
-            if gated_button(ui, "Start", pal, blocked) {
+            ui.add(widgets::text_edit(TextEdit::singleline(&mut cs.command).hint_text(tr!(lang, docker_session_command)).desired_width(MENU_W + 8.0).font(theme::ui(13.0)), true));
+            ui.add(widgets::text_edit(TextEdit::singleline(&mut cs.user).hint_text(tr!(lang, docker_session_user)).desired_width(MENU_W + 8.0).font(theme::ui(13.0)), true));
+            if gated_button(ui, lang, label::svc_start, pal, blocked) {
                 let command = Some(split_command(&cs.command)).filter(|c| !c.is_empty());
                 let user = Some(cs.user.trim().to_string()).filter(|u| !u.is_empty());
                 action = Action::New(ExecOptions { command, user, ..ExecOptions::default() });
@@ -285,16 +289,16 @@ pub fn terminal_tab(
         });
         if let Some(s) = cs.sessions.get(cs.active) {
             if matches!(s.transport.state(), TransportState::Ended(_)) {
-                if gated_button(ui, "Restart", pal, blocked) {
+                if gated_button(ui, lang, label::svc_restart, pal, blocked) {
                     action = Action::Restart(cs.active);
                 }
-                if widgets::button(ui, "Close", pal, None).clicked() {
+                if widgets::button(ui, tr!(lang, close), pal, None).clicked() {
                     action = Action::Close(cs.active);
                 }
             }
         }
         if let Some(shell) = cs.sessions.get(cs.active).and_then(|s| s.transport.shell()) {
-            ui.painter().text(pos2(split[0].right() - 8.0, split[0].center().y), Align2::RIGHT_CENTER, format!("shell: {shell}"), theme::ui(12.0), pal.text_dim);
+            ui.painter().text(pos2(split[0].right() - 8.0, split[0].center().y), Align2::RIGHT_CENTER, tr!(lang, docker_session_shell, shell = shell), theme::ui(12.0), pal.text_dim);
         }
     });
 
@@ -312,12 +316,12 @@ pub fn terminal_tab(
         }
         Action::New(options) => {
             if let Err(e) = state.open(engine, ctx, id, options, grid) {
-                toasts.push((NoticeKind::Error, format!("{name}: {e}")));
+                toasts.push((NoticeKind::Error, tr!(lang, docker_session_failed, name = name, error = words::said(lang, &e))));
             }
         }
         Action::Restart(i) => {
             if let Err(e) = state.restart(engine, ctx, id, i, grid) {
-                toasts.push((NoticeKind::Error, format!("{name}: {e}")));
+                toasts.push((NoticeKind::Error, tr!(lang, docker_session_failed, name = name, error = words::said(lang, &e))));
             }
         }
     }
@@ -327,9 +331,9 @@ pub fn terminal_tab(
             cs.active = cs.active.min(cs.sessions.len() - 1);
             let i = cs.active;
             let s = &mut cs.sessions[i];
-            s.view.show(ui, split[1], pal, &s.emulator, &mut s.transport);
+            s.view.show(ui, split[1], pal, lang, &s.emulator, &mut s.transport, &|why| words::said(lang, why));
         }
-        None => kit::empty_state(ui.painter(), split[1], pal, "No terminal session - click New session to open a shell in the container"),
+        None => kit::empty_state(ui.painter(), split[1], pal, tr!(lang, docker_session_none)),
     }
 }
 
@@ -380,18 +384,18 @@ fn status_color(state: &TransportState, pal: &Palette) -> Color32 {
 
 /// A toolbar button that is dimmed and ignores clicks while `blocked` gives the reason.
 /// Returns true when it was clicked and is usable.
-fn gated_button(ui: &mut egui::Ui, label: &str, pal: &Palette, blocked: Option<&str>) -> bool {
+fn gated_button(ui: &mut egui::Ui, lang: Lang, label: Label, pal: &Palette, blocked: Option<Label>) -> bool {
     let resp = ui
         .scope(|ui| {
             if blocked.is_some() {
                 ui.set_opacity(DIMMED);
             }
-            widgets::button(ui, label, pal, None)
+            widgets::button(ui, label.show(lang), pal, None)
         })
         .inner;
     let clicked = resp.clicked();
     if let Some(reason) = blocked {
-        resp.on_hover_text(reason);
+        resp.on_hover_text(reason.show(lang));
     }
     clicked && blocked.is_none()
 }

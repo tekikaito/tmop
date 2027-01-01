@@ -44,9 +44,6 @@ pub const IDLE_MIN_READINGS: usize = 10;
 pub const IDLE_PERCENTILE: f32 = 0.05;
 
 /// What two sentences say about the column: its header, the Columns menu.
-pub const ABOUT: &str = "Estimate: the CPU's own power figure above its idle level, split by CPU time. \
-                         It leaves out the screen, graphics card and disks, so it is less than what a UPS or wall meter sees.";
-
 /// The package readings of the recent past and the split of each sample (one per sampler).
 #[derive(Clone, Debug, Default)]
 pub struct PowerSplit {
@@ -80,7 +77,7 @@ impl PowerSplit {
     }
 }
 
-fn valid(w: Option<f32>) -> Option<f32> {
+pub(crate) fn valid(w: Option<f32>) -> Option<f32> {
     w.filter(|w| w.is_finite() && *w >= 0.0)
 }
 
@@ -128,23 +125,6 @@ pub fn format_watts(w: Option<f32>) -> String {
         Some(w) if w < 9.95 => format!("{:.1} W", w.max(0.0)),
         Some(w) => format!("{w:.0} W"),
         None => crate::metrics::reading::NONE_TEXT.to_string(),
-    }
-}
-
-/// The header's hover text: [`ABOUT`], where the rest of the package power went in the newest
-/// sample, and the idle level it was measured against (`idle_w`, `None` while not known yet).
-pub fn header_note(package_w: Option<f32>, unattributed_w: Option<f32>, idle_w: Option<f32>) -> String {
-    let idle = match valid(idle_w) {
-        Some(i) => format!("Idle level in use: {}, learned while TMOP runs. The higher it is, the fewer watts the same work shows.", format_watts(Some(i))),
-        None => format!("The idle level is not known yet (TMOP needs {IDLE_MIN_READINGS} updates): until then each program gets only its share of the CPU's capacity, which is less."),
-    };
-    match (valid(package_w), unattributed_w) {
-        (Some(p), Some(u)) => {
-            // The package figure is itself an estimate (rule 45).
-            let package = crate::metrics::reading::Reading::estimated(Some(p)).text(|w| format_watts(Some(w)));
-            format!("{ABOUT}\n\nCPU package now: {package} \u{b7} system idle / not attributed: {}\n{idle}", format_watts(Some(u)))
-        }
-        _ => format!("{ABOUT}\n\nNo CPU power reading in the newest sample."),
     }
 }
 
@@ -295,12 +275,6 @@ mod tests {
         assert_eq!(format_watts(Some(-0.0)), "0.0 W");
         assert_eq!(format_watts(None), "\u{2014}");
         assert_eq!(format_watts(Some(f32::NAN)), "\u{2014}");
-        let note = header_note(Some(31.2), Some(29.9), Some(29.4));
-        assert!(note.starts_with(ABOUT) && note.contains("UPS") && note.contains("CPU package now: 31 W (est.) \u{b7} system idle / not attributed: 30 W\n"), "{note}");
-        assert!(note.contains("Idle level in use: 29 W, learned while TMOP runs."), "the session-dependent level is shown: {note}");
-        let note = header_note(Some(31.2), Some(30.9), None);
-        assert!(note.contains("not known yet (TMOP needs 10 updates)") && note.contains("share of the CPU's capacity"), "{note}");
-        assert!(header_note(None, None, Some(29.0)).ends_with("No CPU power reading in the newest sample."));
     }
 
     /// Power above idle is split by all the CPU's work, not only the listed processes': work no

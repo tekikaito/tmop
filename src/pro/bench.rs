@@ -123,6 +123,20 @@ pub struct BenchResult {
     pub buffered: bool,
 }
 
+/// What a run has to say.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Message {
+    #[default]
+    None,
+    Starting,
+    /// The test in progress, which its description explains.
+    Test,
+    /// What failed, and in which test where it was one of them.
+    Failed(Option<Test>, String),
+    Cancelled,
+    Finished,
+}
+
 /// Live state of a run, shared with the UI.
 #[derive(Clone, Debug, Default)]
 pub struct Progress {
@@ -132,7 +146,7 @@ pub struct Progress {
     pub fraction: f32,
     /// Throughput samples of the current test (unit of the test), about every 100 ms.
     pub live: Vec<f32>,
-    pub message: String,
+    pub message: Message,
     pub cancelled: bool,
 }
 
@@ -174,6 +188,15 @@ impl Bench {
         self.shared.lock().map(|g| g.progress.clone()).unwrap_or_default()
     }
 
+    /// Shows `progress` as if a run were there, `None` for none; the tests draw it. No test runs.
+    #[doc(hidden)]
+    pub fn show(&mut self, progress: Option<Progress>) {
+        self.running.store(progress.as_ref().is_some_and(|p| p.running.is_some()), Ordering::Relaxed);
+        if let Ok(mut g) = self.shared.lock() {
+            g.progress = progress.unwrap_or_default();
+        }
+    }
+
     /// Starts the given tests in order on a worker thread. `disk_dir` hosts the temp file.
     pub fn start(&mut self, tests: Vec<Test>, disk_dir: PathBuf) {
         if self.is_running() || tests.is_empty() {
@@ -183,7 +206,7 @@ impl Bench {
         self.cancel.store(false, Ordering::Relaxed);
         self.running.store(true, Ordering::Relaxed);
         if let Ok(mut g) = self.shared.lock() {
-            g.progress = Progress { queue: tests.clone(), message: "Starting".into(), ..Default::default() };
+            g.progress = Progress { queue: tests.clone(), message: Message::Starting, ..Default::default() };
         }
         let shared = self.shared.clone();
         let cancel = self.cancel.clone();
@@ -242,12 +265,26 @@ fn set_progress(shared: &Mutex<Shared>, f: impl FnOnce(&mut Progress)) {
     }
 }
 
+/// Keeps the result of `t`. When it failed, what there is to say about it.
+fn take_outcome(t: Test, outcome: Result<(f64, String), String>, buffered: bool, cancelled: bool, shared: &Mutex<Shared>) -> Option<Message> {
+    match outcome {
+        Ok((value, detail)) if !cancelled && value.is_finite() && value > 0.0 => {
+            if let Ok(mut g) = shared.lock() {
+                g.results.push(BenchResult { test: t, value, when: super::display_stamp(), detail, buffered });
+            }
+            None
+        }
+        Ok(_) => None,
+        Err(e) => Some(Message::Failed(Some(t), e)),
+    }
+}
+
 fn run_all(tests: &[Test], disk_dir: &Path, shared: &Mutex<Shared>, cancel: &AtomicBool) {
     // Disk read/random need the file written by the write test; the guard is shared.
     let mut disk_file: Option<TempFile> = None;
     // The first failure of the run: the message of a later test and the end of the run would
     // write over it, so it is put back at the end. The first one, as later disk tests fail of it.
-    let mut failure: Option<String> = None;
+    let mut failure: Option<Message> = None;
     for (i, t) in tests.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -257,7 +294,7 @@ fn run_all(tests: &[Test], disk_dir: &Path, shared: &Mutex<Shared>, cancel: &Ato
             p.queue = tests[i + 1..].to_vec();
             p.fraction = 0.0;
             p.live.clear();
-            p.message = t.description().into();
+            p.message = Message::Test;
         });
         let live = |frac: f32, sample: Option<f32>| {
             set_progress(shared, |p| {
@@ -281,7 +318,7 @@ fn run_all(tests: &[Test], disk_dir: &Path, shared: &Mutex<Shared>, cancel: &Ato
                     match TempFile::create(disk_dir) {
                         Ok(f) => disk_file = Some(f),
                         Err(e) => {
-                            failure.get_or_insert(e);
+                            failure.get_or_insert(Message::Failed(None, e));
                             continue;
                         }
                     }
@@ -296,17 +333,8 @@ fn run_all(tests: &[Test], disk_dir: &Path, shared: &Mutex<Shared>, cancel: &Ato
                 r
             }
         };
-        let cancelled = cancel.load(Ordering::Relaxed);
-        match outcome {
-            Ok((value, detail)) if !cancelled && value.is_finite() && value > 0.0 => {
-                if let Ok(mut g) = shared.lock() {
-                    g.results.push(BenchResult { test: *t, value, when: super::display_stamp(), detail, buffered });
-                }
-            }
-            Ok(_) => {}
-            Err(e) => {
-                failure.get_or_insert(format!("{}: {e}", t.title()));
-            }
+        if let Some(failed) = take_outcome(*t, outcome, buffered, cancel.load(Ordering::Relaxed), shared) {
+            failure.get_or_insert(failed);
         }
     }
     drop(disk_file); // deletes the temp file
@@ -316,7 +344,7 @@ fn run_all(tests: &[Test], disk_dir: &Path, shared: &Mutex<Shared>, cancel: &Ato
         p.queue.clear();
         p.fraction = 1.0;
         p.cancelled = cancelled;
-        p.message = failure.unwrap_or_else(|| if cancelled { "Cancelled".into() } else { "Finished".into() });
+        p.message = failure.unwrap_or(if cancelled { Message::Cancelled } else { Message::Finished });
     });
 }
 
@@ -746,6 +774,17 @@ mod tests {
     use super::*;
     use crate::testenv::TempDir;
 
+    /// A failed test is named in the message and leaves no result; a cancelled one leaves neither.
+    #[test]
+    fn a_failed_test_is_named() {
+        let shared = Mutex::new(Shared::default());
+        assert_eq!(take_outcome(Test::DiskRead, Ok((5.0, "made up".into())), false, true, &shared), None);
+        assert_eq!(take_outcome(Test::DiskRead, Err("made up".into()), false, false, &shared), Some(Message::Failed(Some(Test::DiskRead), "made up".into())));
+        assert!(shared.lock().unwrap().results.is_empty());
+        assert_eq!(take_outcome(Test::DiskWrite, Ok((5.0, "made up".into())), true, false, &shared), None);
+        assert_eq!(shared.lock().unwrap().results.iter().map(|r| (r.test, r.value, r.buffered)).collect::<Vec<_>>(), [(Test::DiskWrite, 5.0, true)]);
+    }
+
     #[test]
     fn cycle_visits_every_slot() {
         let n = 1000;
@@ -810,7 +849,7 @@ mod tests {
         run_all(&[Test::DiskWrite, Test::DiskRead], &dir, &shared, &AtomicBool::new(false));
         let g = shared.lock().unwrap();
         assert!(g.results.is_empty() && g.progress.running.is_none());
-        assert!(g.progress.message.contains("in-the-way"), "{}", g.progress.message);
+        assert!(matches!(&g.progress.message, Message::Failed(None, e) if e.contains("in-the-way")), "{:?}", g.progress.message);
     }
 
     #[test]

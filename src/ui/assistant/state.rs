@@ -5,9 +5,9 @@
 #[path = "asking.rs"]
 mod asking;
 
-pub use asking::{Panel, Stage, Stopped};
+pub use asking::{NotNow, Panel, Stage, Stopped};
 
-use super::words::{self, Has, Memory, StepState, Work};
+use super::words::{self, CannotTest, Ended, Has, Memory, StepState, Work};
 use crate::assistant::address::Address;
 use crate::assistant::config::{self, Assistant, Changed, Effective, Probe, SavedAddress};
 use crate::assistant::connect::NotReady;
@@ -261,7 +261,7 @@ pub struct Test {
     pub steps: [StepState; 4],
     pub has_key: bool,
     /// Why no step ran.
-    pub stopped: Option<String>,
+    pub stopped: Option<Ended>,
     cancel: Cancel,
     told: Option<Receiver<Told>>,
 }
@@ -510,10 +510,10 @@ impl AssistantUi {
     }
 
     /// Whether *Test* can be pressed, or why not.
-    pub fn may_test(&self, settings: &Assistant) -> Result<(), String> {
+    pub fn may_test(&self, settings: &Assistant) -> Result<(), CannotTest> {
         words::may_test(settings, self.keys.has, self.keys.job.is_some())?;
         // One request at a time, whoever asks.
-        self.panels.running().map_or(Ok(()), Err)
+        self.panels.running().map_or(Ok(()), |r| Err(CannotTest::Running(r)))
     }
 
     pub fn start_test(&mut self, settings: &Assistant) {
@@ -561,7 +561,7 @@ impl AssistantUi {
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     if let Some(t) = &mut self.test {
-                        (t.told, t.stopped) = (None, Some("The test ended without a result.".into()));
+                        (t.told, t.stopped) = (None, Some(Ended::Lost));
                     }
                 }
             }
@@ -596,7 +596,7 @@ impl AssistantUi {
             Told::Done(done) => {
                 test.told = None;
                 match done {
-                    Err(why) => test.stopped = Some(format!("Nothing was sent. {why}.")),
+                    Err(why) => test.stopped = Some(Ended::NotReady(why)),
                     Ok(report) => {
                         if let Some(mut list) = report.models {
                             let left_out = list.len().saturating_sub(MAX_LIST);

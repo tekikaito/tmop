@@ -5,7 +5,9 @@
 use crate::metrics::reading::{pct0, Total};
 use crate::alerts::{MAX_GAP, MAX_MISSING};
 use crate::metrics::{History, Snapshot};
+use crate::i18n::{with_mark, Lang, PROGRAMS};
 use crate::process::ProcessRow;
+use crate::{tr, tr_pieces};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -41,7 +43,7 @@ pub struct Health {
     /// "Everything looks good.", "Memory is almost full."
     pub headline: String,
     /// The part of the headline to highlight ("good", "almost full"); a substring of it.
-    pub emphasis: &'static str,
+    pub emphasis: String,
     pub detail: String,
     /// What the verdict is about; `None` when everything is fine.
     pub bottleneck: Option<Bottleneck>,
@@ -450,40 +452,55 @@ pub fn busiest_app(rows: &[ProcessRow]) -> Option<(String, Total)> {
 /// readings are being taken, so it does not read "Memory looks good." for one sample and change
 /// to "Everything looks good." with the second at every start.
 ///
-/// Returns the headline, the part of it to highlight and the closing sentence.
-pub fn good_verdict(memory: bool, cpu: bool, disk: bool, first: bool) -> (String, &'static str, String) {
-    let parts = [("Memory", "the memory", memory), ("CPU", "the CPU", cpu), ("disk", "the disk", disk)];
-    let missing: Vec<&str> = parts.iter().filter(|p| !p.2).map(|p| p.1).collect();
-    let (one, many) = if first { ("is measured from the next sample on.", "are measured from the next sample on.") } else { ("has no reading.", "have no reading.") };
-    let note = match missing.as_slice() {
-        [] => "No resource is under pressure.".to_string(),
-        [m] => upper_first(&format!("{m} {one}")),
-        [rest @ .., last] => upper_first(&format!("{} and {last} {many}", rest.join(", "))),
+/// Returns the headline, the part of it to highlight and the closing sentence, in `lang`. Each combination is a sentence
+/// of its own, as other languages do not build them from the same parts.
+pub fn good_verdict(lang: Lang, memory: bool, cpu: bool, disk: bool, first: bool) -> (String, String, String) {
+    let note = match (memory, cpu, disk, first) {
+        (true, true, true, _) => tr!(lang, note_no_pressure),
+        (false, true, true, false) => tr!(lang, note_none_memory),
+        (true, false, true, false) => tr!(lang, note_none_cpu),
+        (true, true, false, false) => tr!(lang, note_none_disk),
+        (false, false, true, false) => tr!(lang, note_none_memory_cpu),
+        (false, true, false, false) => tr!(lang, note_none_memory_disk),
+        (true, false, false, false) => tr!(lang, note_none_cpu_disk),
+        (false, false, false, false) => tr!(lang, note_none_all),
+        (false, true, true, true) => tr!(lang, note_next_memory),
+        (true, false, true, true) => tr!(lang, note_next_cpu),
+        (true, true, false, true) => tr!(lang, note_next_disk),
+        (false, false, true, true) => tr!(lang, note_next_memory_cpu),
+        (false, true, false, true) => tr!(lang, note_next_memory_disk),
+        (true, false, false, true) => tr!(lang, note_next_cpu_disk),
+        (false, false, false, true) => tr!(lang, note_next_all),
     };
-    if first && !missing.is_empty() {
-        return ("Taking the first readings.".into(), "", note);
-    }
-    let good: Vec<&str> = parts.iter().filter(|p| p.2).map(|p| p.0).collect();
-    let headline = match good.as_slice() {
-        [] => return ("Nothing could be read.".into(), "", note),
-        [_, _, _, ..] => "Everything looks good.".to_string(),
-        [g] => format!("{g} looks good."),
-        [a, b] => upper_first(&format!("{a} and {b} look good.")),
+    let headline = match (memory, cpu, disk) {
+        (true, true, true) => tr_pieces!(lang, health_good),
+        _ if first => tr_pieces!(lang, health_first),
+        (true, false, false) => tr_pieces!(lang, health_good_memory),
+        (false, true, false) => tr_pieces!(lang, health_good_cpu),
+        (false, false, true) => tr_pieces!(lang, health_good_disk),
+        (true, true, false) => tr_pieces!(lang, health_good_memory_cpu),
+        (true, false, true) => tr_pieces!(lang, health_good_memory_disk),
+        (false, true, true) => tr_pieces!(lang, health_good_cpu_disk),
+        (false, false, false) => tr_pieces!(lang, health_nothing_read),
     };
-    (headline, "good", note)
+    let (headline, emphasis) = with_mark(headline);
+    (headline, emphasis, note.to_string())
 }
 
-fn upper_first(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
-}
-
-/// " This has lasted 3 min." for a level that has held for `held` (rule 52); nothing under 10 s.
-fn lasted(held: Duration) -> String {
+/// "This has lasted 3 min." for a level that has held for `held` (rule 52); nothing under 10 s.
+fn lasted(lang: Lang, held: Duration) -> Option<String> {
     match held {
-        d if d >= Duration::from_secs(60) => format!(" This has lasted {} min.", d.as_secs() / 60),
-        d if d >= Duration::from_secs(10) => format!(" This has lasted {} s.", d.as_secs()),
-        _ => String::new(),
+        d if d >= Duration::from_secs(60) => Some(tr!(lang, lasted_minutes, time = (d.as_secs() / 60).to_string())),
+        d if d >= Duration::from_secs(10) => Some(tr!(lang, lasted_seconds, time = d.as_secs().to_string())),
+        _ => None,
+    }
+}
+
+/// An app's total for a sentence: [`Total::words`] in `lang`, so "at least" for a lower bound (rule 47).
+pub(super) fn total_words(lang: Lang, t: Total, fmt: impl Fn(f64) -> String) -> String {
+    match t.value() {
+        Some(v) if t.partial() => tr!(lang, at_least, value = fmt(v)),
+        _ => t.words(fmt),
     }
 }
 
@@ -494,37 +511,47 @@ pub fn health(snap: &Snapshot, rows: &[ProcessRow], lasting: Lasting) -> Health 
     health_with(snap, busiest_app(rows), lasting)
 }
 
-/// [`health`] with the busiest app (name, CPU %) given by the caller, e.g. smoothed over several samples.
+/// [`health`] with the busiest app (name, CPU %) given by the caller, e.g. smoothed over several samples. English: what
+/// programs read (`--json`, the MCP server) comes from here (rule 226).
 pub fn health_with(snap: &Snapshot, busiest: Option<(String, Total)>, lasting: Lasting) -> Health {
+    health_in(PROGRAMS, snap, busiest, lasting)
+}
+
+/// [`health_with`] in the language of the page.
+pub fn health_in(lang: Lang, snap: &Snapshot, busiest: Option<(String, Total)>, lasting: Lasting) -> Health {
     // No memory reading (the placeholder, a failed read) says nothing about the memory (rule 51).
     let mem = snap.memory.used().value();
     // A sample without a CPU share or disk reading says nothing about the CPU or the disk (#243):
     // neither is under pressure, and a good verdict says what it covers (rule 41).
     let cpu_level = snap.cpu.total().value().map_or(Level::Good, |c| settled(level_of(c, CPU_LEVELS), lasting.cpu));
     let disk_level = snap.disk.active().value().map_or(Level::Good, |d| settled(level_of(d, DISK_LEVELS), lasting.disk));
+    let memory = snap.memory.used().text(pct0);
     let cpu = snap.cpu.total().text(pct0);
     let disk = snap.disk.active().text(pct0);
     let levels = [(mem.map_or(Level::Good, |m| level_of(m, MEMORY_LEVELS)), 0), (cpu_level, 1), (disk_level, 2)];
     // The worst resource decides; on a tie memory beats CPU beats disk.
     let (level, which) = levels.iter().rev().fold((Level::Good, 0), |best, &(l, i)| if l >= best.0 && l != Level::Good { (l, i) } else { best });
     // "at least" where some of its processes have no reading (rule 47).
-    let busy = busiest.as_ref().map(|(n, c)| format!("{n} is the busiest app right now ({} CPU).", c.words(|v| format!("{v:.0}%"))));
-    let (headline, emphasis, detail) = match (level, which) {
+    let busy = busiest.as_ref().map(|(n, c)| tr!(lang, detail_busiest, app = n.as_str(), share = total_words(lang, *c, |v| format!("{v:.0}%"))));
+    let windows = crate::platform::OS == crate::platform::Os::Windows;
+    // The headline with its mark, and the sentences under it.
+    let (headline, sentences) = match (level, which) {
         (Level::Good, _) => {
-            let (headline, emphasis, note) = good_verdict(snap.memory.used().value().is_some(), snap.cpu.total().value().is_some(), snap.disk.active().value().is_some(), snap.seq <= 1);
-            (headline, emphasis, format!("{} {note}", busy.unwrap_or_default()).trim().to_string())
+            let (headline, emphasis, note) = good_verdict(lang, mem.is_some(), snap.cpu.total().value().is_some(), snap.disk.active().value().is_some(), snap.seq <= 1);
+            ((headline, emphasis), [busy, Some(note), None])
         }
-        (Level::Elevated, 0) => ("Memory is getting full.".into(), "getting full", format!("{} of memory is in use. {}", snap.memory.used().text(pct0), busy.unwrap_or_default()).trim().to_string()),
-        (Level::Critical, 0) => (
-            "Memory is almost full.".into(),
-            "almost full",
-            format!("{} of memory is in use, so {} moves data to disk to free some, which makes apps feel slow.{}", snap.memory.used().text(pct0), crate::platform::os_subject(), lasted(lasting.at_level[1])),
-        ),
-        (Level::Elevated, 1) => ("CPU is busy.".into(), "busy", format!("The processor is at {cpu}. {}", busy.unwrap_or_default()).trim().to_string()),
-        (Level::Critical, 1) => ("CPU is under heavy load.".into(), "under heavy load", format!("The processor is at {cpu}. {}{}", busy.unwrap_or_default(), lasted(lasting.at_level[0])).trim().to_string()),
-        (Level::Elevated, _) => ("Disk is busy.".into(), "busy", format!("The disk is active {disk} of the time. {}", busy.unwrap_or_default()).trim().to_string()),
-        (Level::Critical, _) => ("Disk is saturated.".into(), "saturated", format!("The disk is active {disk} of the time, so anything waiting for it feels slow.{}", lasted(lasting.at_level[2]))),
+        (Level::Elevated, 0) => (with_mark(tr_pieces!(lang, health_memory_filling)), [Some(tr!(lang, detail_memory, share = memory)), busy, None]),
+        (Level::Critical, 0) => {
+            let detail = if windows { tr!(lang, detail_memory_full_windows, share = memory) } else { tr!(lang, detail_memory_full, share = memory) };
+            (with_mark(tr_pieces!(lang, health_memory_full)), [Some(detail), lasted(lang, lasting.at_level[1]), None])
+        }
+        (Level::Elevated, 1) => (with_mark(tr_pieces!(lang, health_cpu_busy)), [Some(tr!(lang, detail_cpu, share = cpu)), busy, None]),
+        (Level::Critical, 1) => (with_mark(tr_pieces!(lang, health_cpu_loaded)), [Some(tr!(lang, detail_cpu, share = cpu)), busy, lasted(lang, lasting.at_level[0])]),
+        (Level::Elevated, _) => (with_mark(tr_pieces!(lang, health_disk_busy)), [Some(tr!(lang, detail_disk, share = disk)), busy, None]),
+        (Level::Critical, _) => (with_mark(tr_pieces!(lang, health_disk_loaded)), [Some(tr!(lang, detail_disk_loaded, share = disk)), lasted(lang, lasting.at_level[2]), None]),
     };
+    let (headline, emphasis) = headline;
+    let detail = sentences.into_iter().flatten().collect::<Vec<_>>().join(" ");
     let bottleneck = match (level, which) {
         (Level::Good, _) => None,
         (_, 0) => Some(Bottleneck::Memory),
@@ -688,7 +715,7 @@ mod tests {
     fn verdict_names_the_worst_resource() {
         let rows = [row(1, "chrome.exe", 18.0, Some("Chrome"))];
         let good = health(&snap(40.0, 20.0, 5.0), &rows, Lasting::default());
-        assert_eq!((good.level, good.headline.as_str(), good.emphasis, good.bottleneck), (Level::Good, "Everything looks good.", "good", None));
+        assert_eq!((good.level, good.headline.as_str(), good.emphasis.as_str(), good.bottleneck), (Level::Good, "Everything looks good.", "good", None));
         assert!(good.detail.starts_with("Chrome is the busiest app right now (18% CPU)."), "{}", good.detail);
         assert_eq!((good.busiest.as_deref(), good.busiest_cpu), (Some("Chrome"), 18.0));
         let slow = health(&snap(93.0, 97.0, 10.0), &rows, LONG);
@@ -1010,10 +1037,10 @@ mod tests {
     /// The time is said from 10 s on, in minutes from 60 s on (M19).
     #[test]
     fn lasted_starts_at_ten_seconds() {
-        assert_eq!(lasted(Duration::from_millis(9_999)), "");
-        assert_eq!(lasted(SECS(10)), " This has lasted 10 s.");
-        assert_eq!(lasted(Duration::from_millis(59_999)), " This has lasted 59 s.");
-        assert_eq!(lasted(SECS(60)), " This has lasted 1 min.");
+        assert_eq!(lasted(Lang::En, Duration::from_millis(9_999)), None);
+        assert_eq!(lasted(Lang::En, SECS(10)).as_deref(), Some("This has lasted 10 s."));
+        assert_eq!(lasted(Lang::En, Duration::from_millis(59_999)).as_deref(), Some("This has lasted 59 s."));
+        assert_eq!(lasted(Lang::En, SECS(60)).as_deref(), Some("This has lasted 1 min."));
     }
 
     /// Rule 41: without a CPU or disk reading the verdict does not say everything looks good; it
@@ -1025,7 +1052,7 @@ mod tests {
         let mut s = snap(40.0, 20.0, 5.0);
         s.disk.active_pct = None;
         let h = health(&s, &rows, LONG);
-        assert_eq!((h.level, h.headline.as_str(), h.emphasis, h.bottleneck), (Level::Good, "Memory and CPU look good.", "good", None));
+        assert_eq!((h.level, h.headline.as_str(), h.emphasis.as_str(), h.bottleneck), (Level::Good, "Memory and CPU look good.", "good", None));
         assert_eq!(h.detail, "Chrome is the busiest app right now (18% CPU). The disk has no reading.");
         s.cpu.total_pct = None;
         let h = health(&s, &[], LONG);
@@ -1072,7 +1099,7 @@ mod tests {
             let h = health(&s, &[], LONG);
             assert_eq!((h.level, h.headline.as_str(), h.detail.as_str()), (Level::Good, "Taking the first readings.", "The CPU and the disk are measured from the next sample on."), "seq {seq}");
             assert!(!h.headline.contains("good"), "{}", h.headline);
-            assert!(h.headline.contains(h.emphasis));
+            assert!(h.headline.contains(&h.emphasis));
             assert!(!h.judged(), "no verdict yet");
         }
         // Windows' first sample has a disk reading from PDH, not yet a CPU share.
@@ -1090,11 +1117,43 @@ mod tests {
         assert_eq!(health(&s, &[], LONG).headline, "Memory and disk look good.");
     }
 
+    /// Rule 223: the verdict in German: whole sentences, "mindestens" for a lower bound, the time, and the English one
+    /// unchanged for what programs read.
+    #[test]
+    fn the_verdict_in_german() {
+        let mail = |partial| {
+            let mut t = Total::of(Some(18.0));
+            if partial {
+                t = [t, Total::of(None)].into_iter().sum();
+            }
+            Some(("Mail".to_string(), t))
+        };
+        let de = |s: &Snapshot, b, l| {
+            let h = health_in(Lang::De, s, b, l);
+            assert!(h.headline.contains(&h.emphasis) && !h.headline.contains('*'), "{}", h.headline);
+            (h.headline, h.emphasis, h.detail)
+        };
+        let good = de(&snap(40.0, 20.0, 5.0), mail(false), LONG);
+        assert_eq!((good.0.as_str(), good.1.as_str(), good.2.as_str()), ("Alles in Ordnung.", "in Ordnung", "Mail ist gerade die aktivste App (18% CPU). Keine Ressource ist stark ausgelastet."));
+        let lasting = Lasting { at_level: [SECS(120), SECS(30), SECS(5), SECS(0)], ..LONG };
+        assert_eq!(de(&snap(40.0, 99.0, 5.0), mail(true), lasting).2, "Der Prozessor ist zu 99% ausgelastet. Mail ist gerade die aktivste App (mindestens 18% CPU). Das dauert seit 2 Min. an.");
+        let full = de(&snap(95.0, 20.0, 5.0), None, lasting);
+        assert_eq!((full.0.as_str(), full.1.as_str()), ("Der Arbeitsspeicher ist fast voll.", "fast voll"));
+        assert!(full.2.starts_with("95% des Arbeitsspeichers sind belegt.") && full.2.ends_with("Das dauert seit 30 s an."), "{}", full.2);
+        assert_eq!(full.2.contains("Windows"), cfg!(windows));
+        assert_eq!(de(&snap(40.0, 20.0, 95.0), None, lasting).0, "Der Datenträger ist voll ausgelastet.");
+        let mut s = snap(40.0, 20.0, 5.0);
+        s.disk.active_pct = None;
+        let part = de(&s, None, LONG);
+        assert_eq!((part.0.as_str(), part.2.as_str()), ("Arbeitsspeicher und CPU in Ordnung.", "Der Datenträger hat keinen Messwert."));
+        assert_eq!(health_with(&s, mail(true), LONG).detail, "Mail is the busiest app right now (at least 18% CPU). The disk has no reading.");
+    }
+
     #[test]
     fn the_emphasis_is_part_of_the_headline() {
         for s in [snap(10.0, 10.0, 10.0), snap(80.0, 10.0, 10.0), snap(95.0, 10.0, 10.0), snap(10.0, 85.0, 10.0), snap(10.0, 99.0, 10.0), snap(10.0, 10.0, 65.0), snap(10.0, 10.0, 95.0)] {
             let h = health(&s, &[], LONG);
-            assert!(h.headline.contains(h.emphasis), "{} / {}", h.headline, h.emphasis);
+            assert!(h.headline.contains(&h.emphasis), "{} / {}", h.headline, h.emphasis);
         }
     }
 }

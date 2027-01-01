@@ -125,7 +125,27 @@ impl std::fmt::Display for RunError {
     }
 }
 
+/// Whether wsl.exe may be started: in the program, and in the tests that are there to run it.
+fn may_start() -> bool {
+    #[cfg(test)]
+    if REAL.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    crate::platform::outside::is_program()
+}
+
+/// Set by the ignored tests that need a real WSL.
+#[cfg(test)]
+pub(super) static REAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn not_in_a_test() -> std::io::Error {
+    std::io::Error::other("not started in a test")
+}
+
 fn run_cmd(args: &[&str], stdin: Option<&[u8]>, timeout: Duration) -> Result<RawOutput, RunError> {
+    if !may_start() {
+        return Err(RunError::Spawn(not_in_a_test()));
+    }
     let mut cmd = Command::new(wsl_path());
     cmd.args(args)
         .creation_flags(CREATE_NO_WINDOW)
@@ -329,8 +349,11 @@ pub fn exec_input(distro: &str, argv: &[&str], stdin_bytes: &[u8], timeout: Dura
     run_cmd(&exec_args(distro, argv), Some(stdin_bytes), timeout).map(RawOutput::into_exec).map_err(|e| e.to_string())
 }
 
-/// Starts `argv` in the distro with piped stdin and stdout (stderr discarded), killed when dropped.
+/// Starts `argv` in the distro with piped stdin and stdout (stderr discarded), killed when dropped. In a test nothing is started.
 pub fn spawn_exec(distro: &str, argv: &[&str]) -> std::io::Result<tokio::process::Child> {
+    if !may_start() {
+        return Err(not_in_a_test());
+    }
     tokio::process::Command::new(wsl_path())
         .args(exec_args(distro, argv))
         .stdin(Stdio::piped())
@@ -467,9 +490,19 @@ mod tests {
         assert_eq!(unc_path("tmop-engine", "/etc/docker"), PathBuf::from(r"\\wsl$\tmop-engine\etc\docker"));
     }
 
+    /// The check at the start of TMOP and every page of a test come through here: no test starts wsl.exe by itself.
+    #[test]
+    fn a_test_starts_no_wsl() {
+        assert!(matches!(run_cmd(&["--version"], None, SHORT_TIMEOUT), Err(RunError::Spawn(e)) if e.kind() == std::io::ErrorKind::Other));
+        assert!(matches!(check(), Err(WslProblem::Failed(_))));
+        assert!(spawn_exec("made-up", &["true"]).is_err_and(|e| e.to_string() == not_in_a_test().to_string()));
+        assert!(!crate::docker::stack::compose_available());
+    }
+
     #[test]
     #[ignore = "runs wsl.exe (read-only)"]
     fn check_finds_wsl_on_this_machine() {
+        REAL.store(true, std::sync::atomic::Ordering::Relaxed);
         let version = check().expect("wsl --version");
         println!("WSL version: {version}");
         assert!(is_version(&version));
@@ -478,6 +511,7 @@ mod tests {
     #[test]
     #[ignore = "runs wsl.exe (read-only)"]
     fn list_contains_ubuntu() {
+        REAL.store(true, std::sync::atomic::Ordering::Relaxed);
         let rows = list().expect("wsl -l -v");
         println!("{rows:?}");
         assert!(rows.iter().any(|e| e.name == "Ubuntu"));

@@ -773,13 +773,15 @@ fn a_length_that_is_no_number_is_no_answer() {
 /// bound before it was connected. Not bound, it would not do: Linux gives the port of such a socket out again for
 /// a connection to another address, so one to that very port can get it for its own end and then talks to itself
 /// (#442). Not connected, it would not do either: macOS does not refuse a connection to it but says nothing.
-fn nobody() -> (SocketAddr, TcpStream) {
+/// The listener stays open, too: without it the connection is reset, and Linux then gives the port back, bound or
+/// not, as nobody asked for that very number. The next listener of another test may get it.
+fn nobody() -> (SocketAddr, (TcpStream, TcpListener)) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let taken = tokio::net::TcpSocket::new_v4().unwrap();
     taken.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap();
     let taken = runtime.block_on(taken.connect(listener.local_addr().unwrap())).unwrap().into_std().unwrap();
-    (taken.local_addr().unwrap(), taken)
+    (taken.local_addr().unwrap(), (taken, listener))
 }
 
 #[test]
@@ -796,7 +798,7 @@ fn nobody_there_is_no_connection() {
 fn a_connection_to_nobody_never_reaches_itself() {
     let reached = |addr: SocketAddr| (0..200_000).any(|_| TcpStream::connect(addr).is_ok());
     let (addr, _taken) = nobody();
-    assert!(!reached(addr), "connected to itself");
+    assert!(!reached(addr), "connected to itself, or to somebody");
     // One to a client's end that was not bound does, so the range was gone through.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();

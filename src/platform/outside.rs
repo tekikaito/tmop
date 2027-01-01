@@ -40,14 +40,23 @@ pub fn allow() {
     ALLOWED.store(true, Ordering::Relaxed);
 }
 
+/// Whether this is the program and no test. A test must not start WSL or Docker on the PC it runs on, so what starts one of
+/// them on its own (a check when TMOP starts, or while a page is drawn) asks here first.
+pub fn is_program() -> bool {
+    ALLOWED.load(Ordering::Relaxed)
+}
+
 /// Does `act` in the program. Elsewhere it writes `request` down and answers `instead`.
 pub fn through<T>(request: Request, instead: T, act: impl FnOnce() -> T) -> T {
-    if ALLOWED.load(Ordering::Relaxed) {
+    if is_program() {
         return act();
     }
     REFUSED.lock().unwrap_or_else(|e| e.into_inner()).push(request);
     instead
 }
+
+/// What [`ShowError::Missing`] says before the path.
+pub const NOTHING_AT: &str = "There is no file or folder at ";
 
 /// Why a file or folder was not shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,7 +80,7 @@ impl ShowError {
 impl std::fmt::Display for ShowError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ShowError::Missing(path) => write!(f, "There is no file or folder at {}", path.display()),
+            ShowError::Missing(path) => write!(f, "{NOTHING_AT}{}", path.display()),
             ShowError::Failed(e) => f.write_str(e),
         }
     }
@@ -104,9 +113,15 @@ pub fn take() -> Vec<Request> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    /// What was written down so far. Not [`take`]: the tests of this process run at the same time, and one would take away
+    /// what another looks for.
+    pub(crate) fn written_down() -> Vec<Request> {
+        REFUSED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 
     /// The ways to show something outside, or to start a program.
     const WAYS: [&str; 17] = [
@@ -211,7 +226,7 @@ mod tests {
             assert_eq!(e, Err(ShowError::Missing(gone.clone())));
         }
         assert_eq!(ShowError::Missing(gone.clone()).message(&gone), format!("There is no file or folder at {}", gone.display()));
-        let seen = take();
+        let seen = written_down();
         assert!(!seen.contains(&Request::Reveal(gone.clone())) && !seen.contains(&Request::Open(gone.clone())), "{seen:?}");
         // An empty path and a path below a file are nothing, too.
         std::fs::write(dir.join("file"), "x").unwrap();
@@ -234,7 +249,7 @@ mod tests {
         assert_eq!(crate::ui::kit::file_dialog(d).recv().unwrap(), None);
         assert_eq!(crate::launch::run("made-up program", true), Ok(crate::launch::Outcome::Cancelled));
         // Other tests of this process may ask, too.
-        let seen = take();
+        let seen = written_down();
         for want in [Request::Reveal(path.clone()), Request::Open(path), Request::Notify("made-up title".into()), Request::Browse("https://example.invalid/made-up".into()), Request::FileDialog, Request::Run("made-up program".into())] {
             assert!(seen.contains(&want), "{want:?} is not in {seen:?}");
         }

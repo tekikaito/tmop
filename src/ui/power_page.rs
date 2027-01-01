@@ -1,33 +1,35 @@
 //! Power & Freq page: clocks, CPU package power, battery and the active power plan.
 
+mod words;
+
 use super::hardware::Iso;
 use super::kit::{self, empty_state, hsplit, section_card, vsplit, StatTile};
 use super::pro_pages::{fmt_span, list_row, page_layout, swatch_legend, tile_rects, toolbar, RowLook, Swatch};
 use super::theme::{self, with_alpha};
 use super::widgets::{self, draw_graph, tracked_text, Graph, GraphLine, Icon, ScrollArea029 as _};
 use super::{App, FrameData};
+use super::age_words::AgeWords as _;
+use crate::i18n::Lang;
 use crate::metrics::cpu_power::{CpuPower, SOURCE_HWINFO, SOURCE_POWERCAP, SOURCE_WINDOWS};
-use crate::metrics::reading::{Kind, Reading, NONE_CAPTION};
+use crate::metrics::reading::{Kind, Reading};
 use crate::metrics::Series;
-use crate::platform::Os;
+use crate::platform::{Os, OS};
 use crate::pro::power::{Battery, PowerInfo};
+use crate::tr;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense};
 use std::time::Duration;
-
-/// What the page says where the power reading is not there yet.
-const LOADING: &str = "Reading power policy\u{2026}";
 
 /// Tiles are at least this wide.
 const TILE_W: f32 = 190.0;
 
 impl App {
     pub fn power_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         let st = theme::status(&pal);
-        let body = self.page_title(ui, &pal, "Power & Freq", &format!("clocks, battery and the active {}", crate::pro::power::scheme_words().0.to_lowercase()));
+        let body = self.page_title(ui, &pal, tr!(lang, nav_power), words::subtitle(lang, OS));
         let (tools, area) = page_layout(body, 100.0);
         let mut refresh = false;
-        toolbar(ui, tools, |ui| refresh = widgets::button(ui, "Refresh", &pal, Some(Icon::Refresh)).clicked());
+        toolbar(ui, tools, |ui| refresh = widgets::button(ui, tr!(lang, refresh), &pal, Some(Icon::Refresh)).clicked());
         self.pro.power.poll();
         if refresh || self.pro.power.stale(Duration::from_secs(10)) {
             self.pro.power.start(crate::pro::power::read);
@@ -43,26 +45,25 @@ impl App {
         let battery = info.as_ref().and_then(|i| i.battery.clone());
 
         // The battery tile draws its own icon and (coloured) sub line.
-        let mut tiles = battery_tiles(power_read(info.as_ref(), error.as_deref()));
+        let mut tiles = battery_tiles(lang, power_read(info.as_ref(), error.as_deref()));
         // No clock tiles or cards where the OS reports no clocks (Apple Silicon).
         let clocks = self.caps.clocks;
         if clocks {
             let (value, bar) = clock_tile(cur, max);
-            let mut clock = StatTile::new("Clock", value, "Average of all logical processors");
+            let mut clock = StatTile::new(tr!(lang, metric_clock), value, tr!(lang, clock_average_about));
             if let Some(frac) = bar {
                 clock = clock.bar(frac, pal.accent);
             }
-            tiles.push(clock.aged(fd.age));
+            tiles.push(clock.aged(lang, fd.age));
             let (value, bar) = fastest_tile(fastest, max);
-            let mut core = StatTile::new("Fastest core", value, fastest_sub(fastest.map(|f| f.0), base as u32));
+            let mut core = StatTile::new(tr!(lang, fastest_core), value, fastest_sub(lang, fastest.map(|f| f.0), base as u32));
             if let Some(frac) = bar {
                 core = core.bar(frac, st.warn);
             }
-            tiles.push(core.aged(fd.age));
+            tiles.push(core.aged(lang, fd.age));
         }
-        let (scheme, schemes) = crate::pro::power::scheme_words();
-        let (value, sub) = scheme_tile(info.as_ref(), error.as_deref(), schemes);
-        tiles.push(StatTile::new(scheme, value, sub));
+        let (value, sub) = scheme_tile(lang, OS, info.as_ref(), error.as_deref());
+        tiles.push(StatTile::new(words::scheme(lang, OS), value, sub));
         let (_, tiles_h) = tile_rects(area, tiles.len(), TILE_W);
         // A window too low for the cards scrolls instead of squeezing them to nothing.
         let content_h = area.height().max(min_content_height(tiles_h, clocks, fd.hist.has_cpu_power()));
@@ -76,18 +77,17 @@ impl App {
 
     #[allow(clippy::too_many_arguments)]
     fn power_body(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>, area: Rect, tiles: &[StatTile], battery: Option<&Battery>, info: &Option<PowerInfo>, base: f32, max: f32) {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         let st = theme::status(&pal);
         let p = ui.painter().clone();
         let clocks = self.caps.clocks;
-        let (scheme, schemes) = crate::pro::power::scheme_words();
         let (rects, tiles_h) = tile_rects(area, tiles.len(), TILE_W);
         for (i, (r, t)) in rects.iter().zip(tiles).enumerate() {
             t.show(&p, *r, &pal);
             if let (0, Some(b)) = (i, battery) {
                 // No charge reading: the outline alone, never an empty battery drawn as 0%.
                 battery_icon(&p, Rect::from_min_size(pos2(r.right() - 16.0 - 54.0, r.top() + 14.0), vec2(54.0, 36.0)), pal.text_rail(), st.ok, b.charge().value().map_or(0.0, |c| c as f32 / 100.0));
-                let sub = battery_sub(b, info.as_ref().and_then(|i| i.ac_online));
+                let sub = battery_sub(lang, b, info.as_ref().and_then(|i| i.ac_online));
                 widgets::text_fit(&p, pos2(r.left() + 16.0, r.top() + 62.0), Align2::LEFT_TOP, &sub, theme::ui(12.0), st.ok, r.width() - 32.0);
             }
         }
@@ -113,12 +113,13 @@ impl App {
             // By the sample as taken, so the card stays when that is too old to show (rule 258).
             let scale = bar_scale(max, &fd.smooth.per_core_mhz).or_else(|| bar_scale(max, &fd.taken.cpu.per_core_mhz.iter().map(|m| *m as f32).collect::<Vec<_>>()));
             // The title and the right-hand text share the card's width: the long form only where it fits.
-            let fits = |s: &str| widgets::text_width(&p, "PER-CORE CLOCK", theme::semibold(11.0)) * 1.3 + widgets::text_width(&p, s, theme::mono(12.0)) + 44.0 + 24.0 <= mid[1].width();
-            let right = per_core_header(n, scale, max, fits);
-            let content = section_card(&p, mid[1], &pal, "Per-core clock", &right);
+            let per_core = tr!(lang, per_core_clock);
+            let fits = |s: &str| widgets::text_width(&p, &per_core.to_uppercase(), theme::semibold(11.0)) * 1.3 + widgets::text_width(&p, s, theme::mono(12.0)) + 44.0 + 24.0 <= mid[1].width();
+            let right = per_core_header(lang, n, scale, max, fits);
+            let content = section_card(&p, mid[1], &pal, per_core, &right);
             match scale {
                 Some(scale) if n > 0 => self.core_bars(ui, content, fd, scale),
-                _ => empty_state(&p, content, &pal, "This system does not report per-core clocks"),
+                _ => empty_state(&p, content, &pal, tr!(lang, no_per_core_clocks)),
             }
             rows[1]
         } else if power {
@@ -130,36 +131,32 @@ impl App {
         };
 
         let low = hsplit(low_row, &[3.0, 2.0], 14.0);
-        let policy_title = match crate::platform::OS {
-            Os::Linux => "CPU frequency policy",
-            Os::MacOs => "Power settings",
-            _ => "Processor power policy",
-        };
-        let content = section_card(&p, low[0], &pal, policy_title, info.as_ref().map(|i| i.scheme_name.as_str()).unwrap_or(""));
-        match policy_card(info.as_ref(), self.pro.power.error()) {
+        let content = section_card(&p, low[0], &pal, words::policy_title(lang, OS), info.as_ref().map_or("", |i| active_scheme(lang, OS, i)));
+        match policy_card(lang, OS, info.as_ref(), self.pro.power.error()) {
             PolicyCard::Table { rows, split } => {
                 let x_dc = content.right();
                 // Every column is as wide as its widest text where that fits. Where it does
                 // not (a narrow window), names and values wrap to a second line, and what is
                 // still cut shows whole on hover (#424).
                 let width_of = |text: &str, font: egui::FontId| widgets::text_width(&p, text, font);
-                let col_w = |f: &dyn Fn(&crate::pro::power::PolicyRow) -> &str, head: &str| rows.iter().map(|r| width_of(f(r), theme::mono(12.0))).fold(head.len() as f32 * 8.0, f32::max);
-                let (ac_head, dc_head) = policy_heads(split);
-                let name_need = rows.iter().map(|r| width_of(r.name, theme::ui(13.0))).fold(0.0, f32::max);
-                let ac_need = col_w(&|r| r.ac.as_str(), ac_head);
-                let dc_need = dc_head.map(|h| col_w(&|r| r.dc.as_str(), h));
+                let texts: Vec<[String; 2]> = rows.iter().map(|r| [&r.ac, &r.dc].map(|v| words::value(lang, v))).collect();
+                let col_w = |col: usize, head: &str| texts.iter().map(|t| width_of(&t[col], theme::mono(12.0))).fold(head.chars().count() as f32 * 8.0, f32::max);
+                let (ac_head, dc_head) = policy_heads(lang, split);
+                let name_need = rows.iter().map(|r| width_of(words::setting(lang, r.setting), theme::ui(13.0))).fold(0.0, f32::max);
+                let ac_need = col_w(0, ac_head);
+                let dc_need = dc_head.map(|h| col_w(1, h));
                 let (name_w, dc_w) = policy_widths(content.width(), name_need, ac_need, dc_need);
                 let x_ac = dc_w.map_or(x_dc, |w| x_dc - w - 24.0);
                 let ac_w = x_ac - content.left() - name_w - 16.0;
                 let head = |x: f32, anchor: Align2, text: &str| {
                     tracked_text(&p, pos2(x, content.top() + 10.0), anchor, &text.to_uppercase(), theme::semibold(11.0), pal.text_faint, 0.08);
                 };
-                head(content.left(), Align2::LEFT_CENTER, "Setting");
+                head(content.left(), Align2::LEFT_CENTER, tr!(lang, setting));
                 head(x_ac, Align2::RIGHT_CENTER, ac_head);
                 if let Some(h) = dc_head {
                     head(x_dc, Align2::RIGHT_CENTER, h);
                 }
-                for (k, row) in rows.iter().enumerate() {
+                for (k, (row, [ac, dc])) in rows.iter().zip(&texts).enumerate() {
                     let top = content.top() + 24.0 + k as f32 * 30.0;
                     if top + 30.0 > content.bottom() + 1.0 {
                         break;
@@ -169,20 +166,20 @@ impl App {
                     let cell = |x: f32, align: egui::Align, text: &str, font: egui::FontId, width: f32, column: usize| {
                         policy_value(ui, &p, pos2(x, y), align, text, font, pal.text_table(), width, ("policy-cell", k, column));
                     };
-                    cell(content.left(), egui::Align::LEFT, row.name, theme::ui(13.0), name_w, 0);
-                    cell(x_ac, egui::Align::RIGHT, &row.ac, theme::mono(12.0), ac_w, 1);
+                    cell(content.left(), egui::Align::LEFT, words::setting(lang, row.setting), theme::ui(13.0), name_w, 0);
+                    cell(x_ac, egui::Align::RIGHT, ac, theme::mono(12.0), ac_w, 1);
                     if let Some(w) = dc_w {
-                        cell(x_dc, egui::Align::RIGHT, &row.dc, theme::mono(12.0), w, 2);
+                        cell(x_dc, egui::Align::RIGHT, dc, theme::mono(12.0), w, 2);
                     }
                 }
             }
-            PolicyCard::Text(text) => empty_state(&p, content, &pal, text),
+            PolicyCard::Text(text) => empty_state(&p, content, &pal, &text),
         }
 
-        let content = section_card(&p, low[1], &pal, &format!("{scheme}s"), "");
+        let content = section_card(&p, low[1], &pal, words::schemes(lang, OS), "");
         let list = Rect::from_min_max(content.min, pos2(content.right(), content.bottom() - 20.0));
         if info.as_ref().is_some_and(|i| i.schemes.is_empty()) {
-            empty_state(&p, list, &pal, &format!("No {schemes} offered"));
+            empty_state(&p, list, &pal, words::none_offered(lang, OS));
         }
         if let Some(i) = &info {
             for (k, (guid, name, active)) in i.schemes.iter().enumerate() {
@@ -191,20 +188,20 @@ impl App {
                     break;
                 }
                 list_row(&p, r, &pal, if *active { RowLook::Marked(pal.accent) } else { RowLook::Plain }, false);
-                widgets::text_fit(&p, pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, if name.is_empty() { guid } else { name }, theme::ui(13.0), pal.text, r.width() - 100.0);
+                widgets::text_fit(&p, pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, if name.is_empty() { guid } else { words::scheme_name(lang, OS, guid, name) }, theme::ui(13.0), pal.text, r.width() - 100.0);
                 if *active {
-                    tracked_text(&p, pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, "ACTIVE", theme::ui(11.0), pal.accent, 0.1);
+                    tracked_text(&p, pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, tr!(lang, scheme_active), theme::ui(11.0), pal.accent, 0.1);
                 }
             }
         }
-        let note = info.as_ref().map(|i| i.note.as_str()).filter(|n| !n.is_empty()).unwrap_or(crate::pro::power::DEFAULT_NOTE);
+        let note = words::note(lang, info.as_ref().map(|i| i.note).filter(|n| *n != Default::default()).unwrap_or(crate::pro::power::DEFAULT_NOTE));
         widgets::text_fit(&p, pos2(content.left(), content.bottom()), Align2::LEFT_BOTTOM, note, theme::ui(11.0), pal.text_faint, content.width());
     }
 
     /// The "Clock history" card: average clock and fastest core over the history, the base clock
     /// as a dashed line.
     fn clock_history(&self, ui: &egui::Ui, rect: Rect, fd: &FrameData<'_>, base: f32) {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         let st = theme::status(&pal);
         let p = ui.painter().clone();
         let n = fd.hist.clock.values.len();
@@ -217,19 +214,19 @@ impl App {
         };
         let span = secs.map(|s| fmt_span(s.round() as u64)).filter(|_| n > 1);
         let title = match span {
-            Some(s) => format!("Clock history \u{b7} {s}"),
-            None => "Clock history".into(),
+            Some(s) => tr!(lang, clock_history_over, span = s),
+            None => tr!(lang, clock_history).to_string(),
         };
-        let content = section_card(&p, rect, &pal, &title, &fd.age.before(&fd.smooth.clock().text(crate::metrics::reading::ghz)));
+        let content = section_card(&p, rect, &pal, &title, &fd.age.before(lang, &fd.smooth.clock().text(crate::metrics::reading::ghz)));
         let graph = Rect::from_min_max(pos2(content.left() + 38.0, content.top() + 4.0), pos2(content.right(), content.bottom() - 28.0));
         if n < 2 || graph.height() < 20.0 {
-            empty_state(&p, content, &pal, "Collecting samples\u{2026}");
+            empty_state(&p, content, &pal, tr!(lang, collecting_samples));
             return;
         }
         // No current clock in the whole history (a system without a live one, #243): say so, not
         // an empty graph that reads as 0 GHz.
         if !fd.hist.clock.values.iter().any(|v| v.is_finite()) {
-            empty_state(&p, content, &pal, "This system does not report the current clock");
+            empty_state(&p, content, &pal, tr!(lang, no_current_clock));
             return;
         }
         let fastest = Some(&fd.hist.clock_max).filter(|s| s.max() > 0.0);
@@ -266,8 +263,8 @@ impl App {
         if let Some(f) = fastest {
             trace(f, st.warn, 1.2, 0.0);
         }
-        let mut legend = vec![("Average", Swatch::Line(pal.accent)), ("Fastest core", Swatch::Line(st.warn))];
-        let base_label = format!("Base {:.1} GHz", base / 1000.0);
+        let mut legend = vec![(tr!(lang, clock_average), Swatch::Line(pal.accent)), (tr!(lang, fastest_core), Swatch::Line(st.warn))];
+        let base_label = tr!(lang, base_clock, clock = format!("{:.1} GHz", base / 1000.0));
         if base > 0.0 {
             legend.push((base_label.as_str(), Swatch::Dashed(pal.text_faint)));
         }
@@ -291,7 +288,7 @@ impl App {
             let h = (mhz / (max * 1.25)).clamp(0.0, 1.0) * region.height();
             let bar = Rect::from_min_max(pos2(x, region.bottom() - h), pos2(x + w, region.bottom()));
             p.rect_filled(bar, 1.0, if i == hot { with_alpha(st.warn, 0.9) } else { pal.accent });
-            ui.interact(col, ui.scope_id().with(("core-bar", i)), Sense::hover()).on_hover_text(fd.age.before(&format!("Core {i}: {}", core_clock(*mhz).text(crate::metrics::reading::ghz))));
+            ui.interact(col, ui.scope_id().with(("core-bar", i)), Sense::hover()).on_hover_text(fd.age.before(fd.lang, &tr!(fd.lang, core_at, core = i.to_string(), clock = core_clock(*mhz).text(crate::metrics::reading::ghz))));
         }
         let label = |i: usize| {
             let x = region.left() + i as f32 * (w + gap) + w / 2.0;
@@ -376,7 +373,7 @@ fn min_content_height(tiles_h: f32, clocks: bool, power: bool) -> f32 {
 /// The "CPU package power" card: watts over the history, on the clock history's time axis, with
 /// where the figure comes from. Drawn only where the history has a reading.
 fn cpu_power_card(ui: &egui::Ui, rect: Rect, fd: &FrameData<'_>, smooth: bool) {
-    let pal = fd.pal;
+    let (pal, lang) = (fd.pal, fd.lang);
     let p = ui.painter().clone();
     let series = &fd.hist.cpu_power;
     let n = series.values.len();
@@ -387,11 +384,11 @@ fn cpu_power_card(ui: &egui::Ui, rect: Rect, fd: &FrameData<'_>, smooth: bool) {
         (v, u) if u.is_empty() => v,
         (v, u) => format!("{v} {u}"),
     };
-    let content = section_card(&p, rect, &pal, &watts.label("CPU package power"), &fd.age.before(&right));
-    ui.interact(rect, ui.scope_id().with("cpu-power-card"), Sense::hover()).on_hover_text(power_tooltip(now));
+    let content = section_card(&p, rect, &pal, &if watts.kind() == Kind::Estimated { tr!(lang, estimated_power, power = tr!(lang, package_power)) } else { tr!(lang, package_power).to_string() }, &fd.age.before(lang, &right));
+    ui.interact(rect, ui.scope_id().with("cpu-power-card"), Sense::hover()).on_hover_text(power_tooltip(lang, now));
     let graph = Rect::from_min_max(pos2(content.left() + 38.0, content.top() + 4.0), pos2(content.right(), content.bottom() - 28.0));
     if n < 2 || graph.height() < 20.0 {
-        empty_state(&p, content, &pal, "Collecting samples\u{2026}");
+        empty_state(&p, content, &pal, tr!(lang, collecting_samples));
         return;
     }
     let hi = series.max().max(10.0);
@@ -418,10 +415,10 @@ fn cpu_power_card(ui: &egui::Ui, rect: Rect, fd: &FrameData<'_>, smooth: bool) {
     g.clock = fd.hist.sample_clock();
     draw_graph(&p, graph, &g);
     let packages = now.filter(|w| w.packages.len() > 1).map(|w| w.packages.iter().map(|(k, v)| format!("CPU {k} {v:.1} W")).collect::<Vec<_>>().join(" \u{b7} "));
-    let label = packages.unwrap_or_else(|| "Package (W)".to_string());
+    let label = packages.unwrap_or_else(|| tr!(lang, package_watts).to_string());
     swatch_legend(&p, &pal, pos2(graph.left(), content.bottom() - 8.0), &[(label.as_str(), Swatch::Line(color))]);
     if let Some(w) = now {
-        let source = format!("Source: {}", w.source);
+        let source = tr!(lang, reading_source, source = w.source);
         let room = graph.width() - widgets::text_width(&p, &label, theme::ui(12.0)) - 60.0;
         if room > 80.0 {
             widgets::text_fit(&p, pos2(graph.right(), content.bottom() - 8.0), Align2::RIGHT_CENTER, &source, theme::ui(11.0), pal.text_faint, room);
@@ -435,28 +432,27 @@ fn power_step(hi: f32) -> f32 {
 }
 
 /// What the power card says on hover: what the figure is and who reports it.
-fn power_tooltip(now: Option<&CpuPower>) -> String {
-    let by = match now.map(|w| w.source) {
-        Some(SOURCE_WINDOWS) => "as Windows' processor driver reports it",
-        Some(SOURCE_POWERCAP) => "as the Linux kernel reports it (powercap)",
-        Some(SOURCE_HWINFO) => "as HWiNFO reports it",
-        _ => "as the system reports it",
-    };
-    format!("An estimate of the power the CPU package draws: the processor's own model (RAPL), {by}. Not measured at the wall or the power supply.")
+fn power_tooltip(lang: Lang, now: Option<&CpuPower>) -> &'static str {
+    match now.map(|w| w.source) {
+        Some(SOURCE_WINDOWS) => tr!(lang, package_power_about_windows),
+        Some(SOURCE_POWERCAP) => tr!(lang, package_power_about_linux),
+        Some(SOURCE_HWINFO) => tr!(lang, package_power_about_hwinfo),
+        _ => tr!(lang, package_power_about_system),
+    }
 }
 
 /// The "Fastest core" tile's sub line. A base clock of 0 is no reading, never "0.00 GHz": with
-/// nothing else to say the caption is [`NONE_CAPTION`] (rule 50).
-fn fastest_sub(core: Option<usize>, base_mhz: u32) -> String {
+/// nothing else to say the caption is "No reading" (rule 50).
+fn fastest_sub(lang: Lang, core: Option<usize>, base_mhz: u32) -> String {
     let mut parts = Vec::new();
     if base_mhz > 0 {
-        parts.push(format!("Base {:.2} GHz", base_mhz as f32 / 1000.0));
+        parts.push(tr!(lang, base_clock, clock = format!("{:.2} GHz", base_mhz as f32 / 1000.0)));
     }
     if let Some(c) = core {
-        parts.push(format!("core {c}"));
+        parts.push(tr!(lang, core_number, core = c.to_string()));
     }
     if parts.is_empty() {
-        NONE_CAPTION.into()
+        tr!(lang, no_reading).into()
     } else {
         parts.join(" \u{b7} ")
     }
@@ -496,24 +492,28 @@ fn fastest_tile(fastest: Option<(usize, u32)>, max: f32) -> (String, Option<f32>
     (value, bar)
 }
 
-/// "1 plan", "2 plans": `n` and the word `plural`, which loses its trailing "s" for exactly one
-/// (0 and 2 or more keep the plural, as "0 plans" would).
-fn counted(n: usize, plural: &str) -> String {
-    widgets::counted(n as u64, plural.strip_suffix('s').unwrap_or(plural), plural)
+/// The active scheme's name, empty while the system names none.
+fn active_scheme(lang: Lang, os: Os, info: &PowerInfo) -> &str {
+    words::scheme_name(lang, os, &info.scheme_guid, &info.scheme_name)
 }
 
-/// The power scheme tile's value and sub line (`schemes` is the plural, "plans"; `error` is the
+/// What the page says where nothing was read: why the read failed, or that the first one still runs.
+fn not_read(lang: Lang, error: Option<&str>) -> String {
+    error.map_or(tr!(lang, reading_power_policy).to_string(), |e| tr!(lang, read_failed, error = e))
+}
+
+/// The power scheme tile's value and sub line (`error` is the
 /// failed read's error, if any): the active scheme's name, "—" while there is none (nothing read
 /// yet, a failed read, or the system names none); under it "N plans installed" ("1 plan
 /// installed" for exactly one), "No plans offered" for an empty list; where nothing was read,
 /// the error of a failed read, in the policy card's wording ([`policy_card`]), or "Reading power
 /// policy…" while the first read runs (#318).
-fn scheme_tile(info: Option<&PowerInfo>, error: Option<&str>, schemes: &str) -> (String, String) {
-    let value = info.map(|i| i.scheme_name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| crate::metrics::reading::NONE_TEXT.into());
+fn scheme_tile(lang: Lang, os: Os, info: Option<&PowerInfo>, error: Option<&str>) -> (String, String) {
+    let value = info.map(|i| active_scheme(lang, os, i)).filter(|n| !n.is_empty()).unwrap_or(crate::metrics::reading::NONE_TEXT).to_string();
     let sub = match info {
-        Some(i) if i.schemes.is_empty() => format!("No {schemes} offered"),
-        Some(i) => format!("{} installed", counted(i.schemes.len(), schemes)),
-        None => error.unwrap_or(LOADING).to_string(),
+        Some(i) if i.schemes.is_empty() => words::none_offered(lang, os).into(),
+        Some(i) => words::installed(lang, os, i.schemes.len()),
+        None => not_read(lang, error),
     };
     (value, sub)
 }
@@ -521,9 +521,9 @@ fn scheme_tile(info: Option<&PowerInfo>, error: Option<&str>, schemes: &str) -> 
 /// The text at the right of the "Per-core clock" heading: nothing without cores; "N cores · max
 /// X GHz" ("1 core" for exactly one) where a maximum is reported, the bars have a scale and it `fits` beside the title; else
 /// "N cores" where that fits; else nothing.
-fn per_core_header(n: usize, scale: Option<f32>, max: f32, fits: impl Fn(&str) -> bool) -> String {
-    let short = counted(n, "cores");
-    let long = format!("{short} \u{b7} max {:.1} GHz", max / 1000.0);
+fn per_core_header(lang: Lang, n: usize, scale: Option<f32>, max: f32, fits: impl Fn(&str) -> bool) -> String {
+    let short = tr!(lang, cores_count, n = n as u64);
+    let long = tr!(lang, cores_count_max, n = n as u64, clock = format!("{:.1} GHz", max / 1000.0));
     match (n, scale) {
         (0, _) => String::new(),
         (_, Some(_)) if max > 0.0 && fits(&long) => long,
@@ -538,38 +538,30 @@ enum PolicyCard<'a> {
     /// The policy rows, with a second value column ("On battery") when `split`.
     Table { rows: &'a [crate::pro::power::PolicyRow], split: bool },
     /// A line in place of the table.
-    Text(&'a str),
+    Text(String),
 }
 
 /// The policy card: the table where the read gave policy rows, two value columns only when some
 /// row has an "On battery" value (the OS splits by power source; Linux does not); when the read
-/// finished without rows, that the system does not report them ([`policy_empty_text`]), never a
+/// finished without rows, that the system does not report them ([`words::no_policy`]), never a
 /// loading text for ever; before a read finished, the error of a failed read or "Reading power
 /// policy…".
-fn policy_card<'a>(info: Option<&'a PowerInfo>, error: Option<&'a str>) -> PolicyCard<'a> {
+fn policy_card<'a>(lang: Lang, os: Os, info: Option<&'a PowerInfo>, error: Option<&str>) -> PolicyCard<'a> {
     match info {
         Some(i) if !i.policy.is_empty() => PolicyCard::Table { rows: &i.policy, split: i.policy.iter().any(|r| !r.dc.is_empty()) },
         // The read finished with no policy rows: say so instead of loading for ever.
-        Some(_) => PolicyCard::Text(policy_empty_text()),
-        None => PolicyCard::Text(error.unwrap_or(LOADING)),
+        Some(_) => PolicyCard::Text(words::no_policy(lang, os).into()),
+        None => PolicyCard::Text(not_read(lang, error)),
     }
 }
 
 /// The value columns' headings of the policy table: "Plugged in" and "On battery" when split,
 /// else one column, "Current".
-fn policy_heads(split: bool) -> (&'static str, Option<&'static str>) {
+fn policy_heads(lang: Lang, split: bool) -> (&'static str, Option<&'static str>) {
     if split {
-        ("Plugged in", Some("On battery"))
+        (tr!(lang, plugged_in), Some(tr!(lang, on_battery)))
     } else {
-        ("Current", None)
-    }
-}
-
-/// What the policy card says when the read finished without any policy rows.
-fn policy_empty_text() -> &'static str {
-    match crate::platform::OS {
-        Os::Linux => "Not reported by this system (no cpufreq driver)",
-        _ => "Not reported by this system",
+        (tr!(lang, current_value), None)
     }
 }
 
@@ -625,29 +617,28 @@ fn power_read<'a>(info: Option<&'a PowerInfo>, error: Option<&'a str>) -> PowerR
 /// otherwise, also where the source is not reported: a PC without a battery runs on external
 /// power, and "No battery reported" under it shows what that rests on. "—" is for nothing read.
 /// With a battery and an unknown source the source is "—".
-fn battery_tiles(read: PowerRead<'_>) -> Vec<StatTile> {
+fn battery_tiles(lang: Lang, read: PowerRead<'_>) -> Vec<StatTile> {
     let (battery, ac) = match read {
-        PowerRead::NotYet => return vec![StatTile::new("Power source", crate::metrics::reading::NONE_TEXT, LOADING)],
-        PowerRead::Failed(e) => return vec![StatTile::new("Power source", crate::metrics::reading::NONE_TEXT, e)],
+        PowerRead::NotYet => return vec![StatTile::new(tr!(lang, power_source), crate::metrics::reading::NONE_TEXT, not_read(lang, None))],
+        PowerRead::Failed(e) => return vec![StatTile::new(tr!(lang, power_source), crate::metrics::reading::NONE_TEXT, not_read(lang, Some(e)))],
         PowerRead::Read { battery, ac } => (battery, ac),
     };
     let Some(b) = battery else {
         let value = match ac {
-            Some(true) => "AC",
-            Some(false) => "Battery",
-            None => "AC",
+            Some(true) | None => tr!(lang, mains_power),
+            Some(false) => tr!(lang, battery),
         };
-        return vec![StatTile::new("Power source", value, "No battery reported")];
+        return vec![StatTile::new(tr!(lang, power_source), value, tr!(lang, no_battery))];
     };
     let source = match ac {
-        Some(true) => "Plugged in",
-        Some(false) => "On battery",
+        Some(true) => tr!(lang, plugged_in),
+        Some(false) => tr!(lang, on_battery),
         None => crate::metrics::reading::NONE_TEXT,
     };
-    let mut tiles = vec![StatTile::new("Battery", b.charge().text(|p| format!("{p}%")), ""), StatTile::new("Power source", source, battery_time(b))];
-    if let Some((value, sub)) = health_tile(b) {
+    let mut tiles = vec![StatTile::new(tr!(lang, battery), b.charge().text(|p| format!("{p}%")), ""), StatTile::new(tr!(lang, power_source), source, battery_time(lang, b))];
+    if let Some((value, sub)) = health_tile(lang, b) {
         // The fuel gauge's learned full-charge capacity: an estimate (rule 45).
-        tiles.push(StatTile::new(Kind::Estimated.label("Battery health"), value, sub));
+        tiles.push(StatTile::new(tr!(lang, battery_health), value, sub));
     }
     tiles
 }
@@ -655,29 +646,29 @@ fn battery_tiles(read: PowerRead<'_>) -> Vec<StatTile> {
 /// The "Battery" tile's sub line: the direction and the rate where the system gives one; only
 /// the direction without a rate, never a made-up 0 W. "Idle" only for a rate of 0 the system
 /// reported.
-fn battery_sub(b: &Battery, ac: Option<bool>) -> String {
+fn battery_sub(lang: Lang, b: &Battery, ac: Option<bool>) -> String {
     match b.rate_w().value() {
-        Some(w) if w > 0.0 => format!("Charging {w:.1} W"),
-        Some(w) if w < 0.0 => format!("Discharging {:.1} W", -w),
-        _ if b.charging => "Charging".into(),
-        Some(_) => "Idle".into(),
-        None if ac == Some(false) => "Discharging".into(),
+        Some(w) if w > 0.0 => tr!(lang, charging_at, power = format!("{w:.1} W")),
+        Some(w) if w < 0.0 => tr!(lang, discharging_at, power = format!("{:.1} W", -w)),
+        _ if b.charging => tr!(lang, charging).into(),
+        Some(_) => tr!(lang, battery_idle).into(),
+        None if ac == Some(false) => tr!(lang, discharging).into(),
         None => String::new(),
     }
 }
 
 /// The "Battery health" tile's value and sub line, `None` (no tile) when the design capacity
 /// (or the driver's relative health) is unknown. Over 100% is shown as it is.
-fn health_tile(b: &Battery) -> Option<(String, String)> {
+fn health_tile(lang: Lang, b: &Battery) -> Option<(String, String)> {
     let percent = b.health()?;
-    let capacities = b.design_mwh.zip(b.full_mwh).map(|(d, f)| format!("{:.1} of {:.1} Wh design", f as f64 / 1000.0, d as f64 / 1000.0));
-    let cycles = b.cycles.map(|c| if c == 1 { "1 cycle".to_string() } else { format!("{c} cycles") });
+    let capacities = b.design_mwh.zip(b.full_mwh).map(|(d, f)| tr!(lang, of_design, full = format!("{:.1}", f as f64 / 1000.0), design = format!("{:.1}", d as f64 / 1000.0)));
+    let cycles = b.cycles.map(|c| tr!(lang, battery_cycles, n = u64::from(c)));
     let sub: Vec<String> = capacities.into_iter().chain(cycles).collect();
     Some((format!("{percent}%"), sub.join(" \u{b7} ")))
 }
 
 /// What the "Power source" tile says under "Plugged in" / "On battery".
-fn battery_time(b: &Battery) -> String {
+fn battery_time(lang: Lang, b: &Battery) -> String {
     if b.charging {
         // From the rate only when the system gives it and the capacities (#243, rule 49).
         let by_rate = match (b.rate_mw, b.remaining_mwh, b.full_mwh) {
@@ -686,13 +677,13 @@ fn battery_time(b: &Battery) -> String {
         };
         match b.seconds_left.map(|s| s / 60).or(by_rate) {
             // The OS's or this division's guess at the rate staying as it is: an estimate (rule 45).
-            Some(m) => Reading::estimated(Some(m)).text(|m| format!("full in {m} min")),
-            None => "Charging".into(),
+            Some(m) => tr!(lang, battery_full_in, minutes = m.to_string()),
+            None => tr!(lang, charging).into(),
         }
-    } else if b.seconds_left.is_some() {
-        b.time_left().text(|s| format!("{} h {} min left", s / 3600, s / 60 % 60))
+    } else if let Some(s) = b.seconds_left {
+        tr!(lang, battery_left, hours = (s / 3600).to_string(), minutes = (s / 60 % 60).to_string())
     } else if b.charge().value() == Some(100) {
-        "Fully charged".into()
+        tr!(lang, fully_charged).into()
     } else {
         String::new()
     }
@@ -719,9 +710,9 @@ mod tests {
 
     #[test]
     fn unreported_values_are_not_zero() {
-        assert_eq!(fastest_sub(Some(3), 0), "core 3");
-        assert_eq!(fastest_sub(Some(2), 2600), "Base 2.60 GHz \u{b7} core 2");
-        assert_eq!(fastest_sub(None, 0), "No reading");
+        assert_eq!(fastest_sub(Lang::En, Some(3), 0), "core 3");
+        assert_eq!(fastest_sub(Lang::En, Some(2), 2600), "Base 2.60 GHz \u{b7} core 2");
+        assert_eq!(fastest_sub(Lang::En, None, 0), "No reading");
         assert_eq!(bar_scale(0.0, &[0.0, 0.0]), None);
         assert_eq!(bar_scale(0.0, &[2100.0, 2400.0]), Some(2400.0));
         assert_eq!(bar_scale(3000.0, &[2100.0]), Some(3000.0));
@@ -734,10 +725,10 @@ mod tests {
     fn power_axis_and_tooltip() {
         assert_eq!([4.0, 10.0, 24.9, 34.6, 88.0, 120.0, 230.0, 480.0, 900.0, 4000.0].map(power_step), [5.0, 5.0, 5.0, 10.0, 20.0, 25.0, 50.0, 100.0, 200.0, 1000.0]);
         let w = |source| CpuPower { watts: 30.0, packages: vec![(0, 30.0)], source };
-        assert!(power_tooltip(Some(&w(SOURCE_WINDOWS))).contains("Windows' processor driver"));
-        assert!(power_tooltip(Some(&w(SOURCE_POWERCAP))).contains("Linux kernel"));
-        assert!(power_tooltip(Some(&w(SOURCE_HWINFO))).contains("HWiNFO"));
-        assert!(power_tooltip(None).contains("RAPL"));
+        assert!(power_tooltip(Lang::En, Some(&w(SOURCE_WINDOWS))).contains("Windows' processor driver"));
+        assert!(power_tooltip(Lang::En, Some(&w(SOURCE_POWERCAP))).contains("Linux kernel"));
+        assert!(power_tooltip(Lang::En, Some(&w(SOURCE_HWINFO))).contains("HWiNFO"));
+        assert!(power_tooltip(Lang::En, None).contains("RAPL"));
     }
 
     /// The card draws headless with no samples, with gaps, one package and two.
@@ -755,7 +746,7 @@ mod tests {
             snap.cpu.power = (i % 5 != 2).then(|| CpuPower { watts: 20.0 + i as f32, packages: if i > 8 { vec![(0, 10.0), (1, 10.0 + i as f32)] } else { vec![(0, 20.0 + i as f32)] }, source: SOURCE_WINDOWS });
             hist.push(&snap);
             for (w, h) in [(560.0, 150.0), (300.0, 60.0)] {
-                let fd = FrameData { snap: &snap, taken: &snap, age: Default::default(), hist: &hist, rows: &[], smooth: &smooth, pal, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+                let fd = FrameData { snap: &snap, taken: &snap, age: Default::default(), hist: &hist, rows: &[], smooth: &smooth, pal, lang: crate::i18n::Lang::En, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
                 ctx.run_ui(egui::RawInput::default(), |root| {
                     egui::CentralPanel::default().show(root, |ui| cpu_power_card(ui, Rect::from_min_size(pos2(10.0, 10.0), vec2(w, h)), &fd, i % 2 == 0));
                 })
@@ -793,39 +784,23 @@ mod tests {
         let none = crate::metrics::reading::NONE_TEXT.to_string();
         let plans = |names: &[&str]| names.iter().enumerate().map(|(k, n)| (format!("guid-{k}"), n.to_string(), k == 0)).collect::<Vec<_>>();
         let info = PowerInfo { scheme_name: "Balanced".into(), schemes: plans(&["Balanced", "Quiet"]), ..Default::default() };
-        assert_eq!(scheme_tile(Some(&info), None, "plans"), ("Balanced".to_string(), "2 plans installed".to_string()));
+        assert_eq!(scheme_tile(Lang::En, Os::Windows, Some(&info), None), ("Balanced".to_string(), "2 plans installed".to_string()));
         // One scheme is counted, not "none offered" (its wording is a recorded fault, not locked in).
-        let one = |word: &str| scheme_tile(Some(&PowerInfo { schemes: plans(&["Balanced"]), ..info.clone() }), None, word).1;
-        assert_eq!(one("plans"), "1 plan installed", "one scheme: the singular (#318)");
-        assert_eq!(one("modes"), "1 mode installed");
-        assert_eq!(one("profiles"), "1 profile installed");
-        assert_eq!(scheme_tile(Some(&PowerInfo { schemes: Vec::new(), ..info.clone() }), None, "modes"), ("Balanced".to_string(), "No modes offered".to_string()));
-        assert_eq!(scheme_tile(Some(&PowerInfo { scheme_name: String::new(), ..info.clone() }), None, "plans"), (none.clone(), "2 plans installed".to_string()), "no name: a dash");
-        assert_eq!(scheme_tile(None, None, "plans"), (none.clone(), "Reading power policy\u{2026}".to_string()), "not read yet: loading");
+        let one = |os: Os| scheme_tile(Lang::En, os, Some(&PowerInfo { schemes: plans(&["Balanced"]), ..info.clone() }), None).1;
+        assert_eq!(one(Os::Windows), "1 plan installed", "one scheme: the singular (#318)");
+        assert_eq!(one(Os::MacOs), "1 mode installed");
+        assert_eq!(one(Os::Linux), "1 profile installed");
+        assert_eq!(scheme_tile(Lang::En, Os::MacOs, Some(&PowerInfo { schemes: Vec::new(), ..info.clone() }), None), ("Balanced".to_string(), "No modes offered".to_string()));
+        assert_eq!(scheme_tile(Lang::En, Os::Windows, Some(&PowerInfo { scheme_name: String::new(), ..info.clone() }), None), (none.clone(), "2 plans installed".to_string()), "no name: a dash");
+        assert_eq!(scheme_tile(Lang::En, Os::Windows, None, None), (none.clone(), "Reading power policy\u{2026}".to_string()), "not read yet: loading");
         // A failed read (#318): a dash and the error the policy card shows, not the loading text.
-        assert_eq!(scheme_tile(None, Some("pmset failed with exit code 1"), "modes"), (none.clone(), "pmset failed with exit code 1".to_string()));
-        assert_eq!(scheme_tile(None, Some("pmset failed with exit code 1"), "modes").1, match policy_card(None, Some("pmset failed with exit code 1")) {
+        assert_eq!(scheme_tile(Lang::En, Os::MacOs, None, Some("pmset failed with exit code 1")), (none.clone(), "pmset failed with exit code 1".to_string()));
+        assert_eq!(scheme_tile(Lang::En, Os::MacOs, None, Some("pmset failed with exit code 1")).1, match policy_card(Lang::En, OS, None, Some("pmset failed with exit code 1")) {
             PolicyCard::Text(t) => t,
             PolicyCard::Table { .. } => unreachable!(),
         }, "the same words as the policy card");
         // A result wins over an error left from an earlier read.
-        assert_eq!(scheme_tile(Some(&info), Some("old"), "plans").1, "2 plans installed");
-    }
-
-    /// "1 plan", "N plans" (#318): the singular for exactly one, the plural for 0 and 2 or more.
-    #[test]
-    fn counted_words() {
-        assert_eq!(counted(0, "plans"), "0 plans");
-        assert_eq!(counted(1, "plans"), "1 plan");
-        assert_eq!(counted(2, "plans"), "2 plans");
-        assert_eq!(counted(11, "cores"), "11 cores");
-        assert_eq!(counted(1, "cores"), "1 core");
-        assert_eq!(counted(1, "modes"), "1 mode");
-        assert_eq!(counted(1, "profiles"), "1 profile");
-        assert_eq!(counted(1, "x"), "1 x", "a word without a plural s is kept");
-        // The OS's own words: the singular is the last word of the scheme's name.
-        let (name, plural) = crate::pro::power::scheme_words();
-        assert_eq!(counted(1, plural), format!("1 {}", name.rsplit(' ').next().unwrap().to_lowercase()));
+        assert_eq!(scheme_tile(Lang::En, Os::Windows, Some(&info), Some("old")).1, "2 plans installed");
     }
 
     /// The text beside "Per-core clock" (#301): the long form only with a maximum, a scale and
@@ -835,34 +810,34 @@ mod tests {
         let all = |_: &str| true;
         let no_room = |_: &str| false;
         let short_only = |s: &str| s.len() <= 10;
-        assert_eq!(per_core_header(8, Some(5000.0), 5000.0, all), "8 cores \u{b7} max 5.0 GHz");
-        assert_eq!(per_core_header(8, Some(4200.0), 0.0, all), "8 cores", "no maximum reported: the short form");
-        assert_eq!(per_core_header(8, None, 5000.0, all), "8 cores", "no bars: the short form");
-        assert_eq!(per_core_header(8, Some(5000.0), 5000.0, short_only), "8 cores", "no room for the long form");
-        assert_eq!(per_core_header(8, Some(5000.0), 5000.0, no_room), "");
-        assert_eq!(per_core_header(0, Some(5000.0), 5000.0, all), "", "no cores, nothing");
-        assert_eq!(per_core_header(1, Some(5000.0), f32::NAN, all), "1 core", "a NaN maximum is none; one core is singular (#318)");
-        assert_eq!(per_core_header(1, Some(5000.0), 5000.0, all), "1 core \u{b7} max 5.0 GHz");
-        assert_eq!(per_core_header(256, Some(5000.0), 5049.0, all), "256 cores \u{b7} max 5.0 GHz");
+        assert_eq!(per_core_header(Lang::En, 8, Some(5000.0), 5000.0, all), "8 cores \u{b7} max 5.0 GHz");
+        assert_eq!(per_core_header(Lang::En, 8, Some(4200.0), 0.0, all), "8 cores", "no maximum reported: the short form");
+        assert_eq!(per_core_header(Lang::En, 8, None, 5000.0, all), "8 cores", "no bars: the short form");
+        assert_eq!(per_core_header(Lang::En, 8, Some(5000.0), 5000.0, short_only), "8 cores", "no room for the long form");
+        assert_eq!(per_core_header(Lang::En, 8, Some(5000.0), 5000.0, no_room), "");
+        assert_eq!(per_core_header(Lang::En, 0, Some(5000.0), 5000.0, all), "", "no cores, nothing");
+        assert_eq!(per_core_header(Lang::En, 1, Some(5000.0), f32::NAN, all), "1 core", "a NaN maximum is none; one core is singular (#318)");
+        assert_eq!(per_core_header(Lang::En, 1, Some(5000.0), 5000.0, all), "1 core \u{b7} max 5.0 GHz");
+        assert_eq!(per_core_header(Lang::En, 256, Some(5000.0), 5049.0, all), "256 cores \u{b7} max 5.0 GHz");
     }
 
     /// The policy card (#301): the table with one or two value columns, the "not reported" line
     /// after a read without rows, the error, or the loading line.
     #[test]
     fn the_policy_card() {
-        use crate::pro::power::PolicyRow;
-        let row = |dc: &str| PolicyRow { name: "Maximum processor state", ac: "100%".into(), dc: dc.into() };
+        use crate::pro::power::{PolicyRow, PolicyValue, Setting};
+        let row = |dc: &str| PolicyRow { setting: Setting::MaxState, ac: PolicyValue::Figure("100%".into()), dc: if dc.is_empty() { PolicyValue::Empty } else { PolicyValue::Figure(dc.into()) } };
         let both = PowerInfo { policy: vec![row(""), row("80%")], ..Default::default() };
-        assert_eq!(policy_card(Some(&both), None), PolicyCard::Table { rows: &both.policy, split: true }, "one row with a battery value splits the table");
+        assert_eq!(policy_card(Lang::En, OS, Some(&both), None), PolicyCard::Table { rows: &both.policy, split: true }, "one row with a battery value splits the table");
         let one = PowerInfo { policy: vec![row(""), row("")], ..Default::default() };
-        assert_eq!(policy_card(Some(&one), Some("ignored")), PolicyCard::Table { rows: &one.policy, split: false }, "one value per setting (Linux): one column");
+        assert_eq!(policy_card(Lang::En, OS, Some(&one), Some("ignored")), PolicyCard::Table { rows: &one.policy, split: false }, "one value per setting (Linux): one column");
         let empty = PowerInfo::default();
-        assert_eq!(policy_card(Some(&empty), None), PolicyCard::Text(policy_empty_text()), "read, no rows: not loading for ever");
-        assert!(policy_empty_text().starts_with("Not reported by this system"));
-        assert_eq!(policy_card(None, Some("Access is denied.")), PolicyCard::Text("Access is denied."), "a failed read says why");
-        assert_eq!(policy_card(None, None), PolicyCard::Text("Reading power policy\u{2026}"));
-        assert_eq!(policy_heads(true), ("Plugged in", Some("On battery")));
-        assert_eq!(policy_heads(false), ("Current", None));
+        assert_eq!(policy_card(Lang::En, OS, Some(&empty), None), PolicyCard::Text(words::no_policy(Lang::En, OS).into()), "read, no rows: not loading for ever");
+        assert!(words::no_policy(Lang::En, OS).starts_with("Not reported by this system"));
+        assert_eq!(policy_card(Lang::En, OS, None, Some("Access is denied.")), PolicyCard::Text("Access is denied.".into()), "a failed read says why");
+        assert_eq!(policy_card(Lang::En, OS, None, None), PolicyCard::Text("Reading power policy\u{2026}".into()));
+        assert_eq!(policy_heads(Lang::En, true), ("Plugged in", Some("On battery")));
+        assert_eq!(policy_heads(Lang::En, false), ("Current", None));
     }
 
     /// Rule 241: the columns of the policy table never take more than the card, and take what
@@ -890,14 +865,14 @@ mod tests {
     #[test]
     fn battery_text() {
         let b = Battery { percent: Some(82), charging: true, rate_mw: Some(41_200), remaining_mwh: Some(40_000), full_mwh: Some(50_000), seconds_left: None, ..Default::default() };
-        assert_eq!(battery_time(&b), "full in 14 min (est.)");
-        assert_eq!(battery_time(&Battery { seconds_left: Some(1500), ..b.clone() }), "full in 25 min (est.)");
-        assert_eq!(battery_time(&Battery { charging: false, seconds_left: Some(5400), ..b.clone() }), "1 h 30 min left (est.)");
-        assert_eq!(battery_time(&Battery { charging: false, percent: Some(100), ..b.clone() }), "Fully charged");
+        assert_eq!(battery_time(Lang::En, &b), "full in 14 min (est.)");
+        assert_eq!(battery_time(Lang::En, &Battery { seconds_left: Some(1500), ..b.clone() }), "full in 25 min (est.)");
+        assert_eq!(battery_time(Lang::En, &Battery { charging: false, seconds_left: Some(5400), ..b.clone() }), "1 h 30 min left (est.)");
+        assert_eq!(battery_time(Lang::En, &Battery { charging: false, percent: Some(100), ..b.clone() }), "Fully charged");
         // Without a rate (or a capacity) no time is made up, and an unknown charge is not full.
-        assert_eq!(battery_time(&Battery { rate_mw: None, ..b.clone() }), "Charging");
-        assert_eq!(battery_time(&Battery { full_mwh: None, ..b.clone() }), "Charging");
-        assert_eq!(battery_time(&Battery { charging: false, percent: None, ..b }), "");
+        assert_eq!(battery_time(Lang::En, &Battery { rate_mw: None, ..b.clone() }), "Charging");
+        assert_eq!(battery_time(Lang::En, &Battery { full_mwh: None, ..b.clone() }), "Charging");
+        assert_eq!(battery_time(Lang::En, &Battery { charging: false, percent: None, ..b }), "");
     }
 
     fn read<'a>(battery: Option<&'a Battery>, ac: Option<bool>) -> PowerRead<'a> {
@@ -914,7 +889,7 @@ mod tests {
     #[test]
     fn the_power_source_tile_per_state() {
         let one = |r: PowerRead<'_>| {
-            let tiles = battery_tiles(r);
+            let tiles = battery_tiles(Lang::En, r);
             assert_eq!(tiles.len(), 1, "one tile");
             assert_eq!(tiles[0].label, "Power source");
             (tiles[0].value.clone(), tiles[0].sub.clone())
@@ -926,12 +901,12 @@ mod tests {
         assert_eq!(one(read(None, Some(false))), ("Battery".to_string(), "No battery reported".to_string()));
         assert_eq!(one(read(None, None)), ("AC".to_string(), "No battery reported".to_string()), "no battery, source not reported: AC (external power)");
         let b = Battery { percent: Some(82), charging: true, rate_mw: Some(41_200), remaining_mwh: Some(40_000), full_mwh: Some(50_000), ..Default::default() };
-        let on_mains = battery_tiles(read(Some(&b), Some(true)));
+        let on_mains = battery_tiles(Lang::En, read(Some(&b), Some(true)));
         assert_eq!(labels(&on_mains), ["Battery", "Power source"]);
         assert_eq!((on_mains[0].value.as_str(), on_mains[1].value.as_str(), on_mains[1].sub.as_str()), ("82%", "Plugged in", "full in 14 min (est.)"));
-        let off = battery_tiles(read(Some(&Battery { charging: false, seconds_left: Some(5400), ..b.clone() }), Some(false)));
+        let off = battery_tiles(Lang::En, read(Some(&Battery { charging: false, seconds_left: Some(5400), ..b.clone() }), Some(false)));
         assert_eq!((off[1].value.as_str(), off[1].sub.as_str()), ("On battery", "1 h 30 min left (est.)"));
-        let unknown = battery_tiles(read(Some(&b), None));
+        let unknown = battery_tiles(Lang::En, read(Some(&b), None));
         assert_eq!(unknown[1].value, crate::metrics::reading::NONE_TEXT, "a battery with an unknown source: a dash");
     }
 
@@ -951,38 +926,38 @@ mod tests {
     #[test]
     fn unknown_battery_figures_show_no_number() {
         let unknown = Battery { charging: false, ..Default::default() };
-        let tiles = battery_tiles(read(Some(&unknown), Some(false)));
+        let tiles = battery_tiles(Lang::En, read(Some(&unknown), Some(false)));
         assert_eq!((tiles[0].label.as_str(), tiles[0].value.as_str()), ("Battery", "\u{2014}"));
         assert_eq!(tiles[1].sub, "", "no time, no \"Fully charged\"");
-        assert_eq!(battery_sub(&unknown, Some(false)), "Discharging");
-        assert_eq!(battery_sub(&unknown, Some(true)), "");
-        assert_eq!(battery_sub(&Battery { charging: true, ..unknown.clone() }, Some(true)), "Charging");
-        assert_eq!(battery_sub(&Battery { rate_mw: Some(0), ..unknown.clone() }, Some(true)), "Idle");
-        assert_eq!(battery_sub(&Battery { rate_mw: Some(-9_200), ..unknown.clone() }, Some(false)), "Discharging 9.2 W");
-        assert_eq!(battery_sub(&Battery { charging: true, rate_mw: Some(41_200), ..unknown }, Some(true)), "Charging 41.2 W");
+        assert_eq!(battery_sub(Lang::En, &unknown, Some(false)), "Discharging");
+        assert_eq!(battery_sub(Lang::En, &unknown, Some(true)), "");
+        assert_eq!(battery_sub(Lang::En, &Battery { charging: true, ..unknown.clone() }, Some(true)), "Charging");
+        assert_eq!(battery_sub(Lang::En, &Battery { rate_mw: Some(0), ..unknown.clone() }, Some(true)), "Idle");
+        assert_eq!(battery_sub(Lang::En, &Battery { rate_mw: Some(-9_200), ..unknown.clone() }, Some(false)), "Discharging 9.2 W");
+        assert_eq!(battery_sub(Lang::En, &Battery { charging: true, rate_mw: Some(41_200), ..unknown }, Some(true)), "Charging 41.2 W");
     }
 
     #[test]
     fn health_tile_only_with_a_design_capacity() {
         let worn = Battery { percent: Some(64), full_mwh: Some(41_200), design_mwh: Some(47_500), cycles: Some(312), ..Default::default() };
-        let tiles = battery_tiles(read(Some(&worn), Some(false)));
+        let tiles = battery_tiles(Lang::En, read(Some(&worn), Some(false)));
         assert_eq!(labels(&tiles), ["Battery", "Power source", "Battery health (est.)"]);
         assert_eq!((tiles[2].value.as_str(), tiles[2].sub.as_str()), ("87%", "41.2 of 47.5 Wh design \u{b7} 312 cycles"));
         // No cycle count: the cycle part is left out, no "0 cycles".
-        assert_eq!(health_tile(&Battery { cycles: None, ..worn.clone() }), Some(("87%".into(), "41.2 of 47.5 Wh design".into())));
-        assert_eq!(health_tile(&Battery { cycles: Some(1), ..worn.clone() }).unwrap().1, "41.2 of 47.5 Wh design \u{b7} 1 cycle");
+        assert_eq!(health_tile(Lang::En, &Battery { cycles: None, ..worn.clone() }), Some(("87%".into(), "41.2 of 47.5 Wh design".into())));
+        assert_eq!(health_tile(Lang::En, &Battery { cycles: Some(1), ..worn.clone() }).unwrap().1, "41.2 of 47.5 Wh design \u{b7} 1 cycle");
         // A new cell above its design is shown as it is.
-        assert_eq!(health_tile(&Battery { full_mwh: Some(52_000), design_mwh: Some(50_000), ..worn.clone() }).unwrap().0, "104%");
+        assert_eq!(health_tile(Lang::En, &Battery { full_mwh: Some(52_000), design_mwh: Some(50_000), ..worn.clone() }).unwrap().0, "104%");
         // Unknown design (or no full charge to compare): no tile at all.
         let unknown = Battery { design_mwh: None, ..worn.clone() };
-        assert_eq!(health_tile(&unknown), None);
-        assert_eq!(labels(&battery_tiles(read(Some(&unknown), Some(true)))), ["Battery", "Power source"]);
-        assert_eq!(health_tile(&Battery { full_mwh: None, ..worn.clone() }), None);
-        assert_eq!(health_tile(&Battery { design_mwh: Some(0), ..worn.clone() }), None);
+        assert_eq!(health_tile(Lang::En, &unknown), None);
+        assert_eq!(labels(&battery_tiles(Lang::En, read(Some(&unknown), Some(true)))), ["Battery", "Power source"]);
+        assert_eq!(health_tile(Lang::En, &Battery { full_mwh: None, ..worn.clone() }), None);
+        assert_eq!(health_tile(Lang::En, &Battery { design_mwh: Some(0), ..worn.clone() }), None);
         // Relative capacities (Windows): the percent only, plus the cycles where known.
         let relative = Battery { full_mwh: None, design_mwh: None, relative_health: Some(93), cycles: None, ..worn };
-        assert_eq!(health_tile(&relative), Some(("93%".into(), String::new())));
+        assert_eq!(health_tile(Lang::En, &relative), Some(("93%".into(), String::new())));
         // No battery: only the power source.
-        assert_eq!(labels(&battery_tiles(read(None, Some(true)))), ["Power source"]);
+        assert_eq!(labels(&battery_tiles(Lang::En, read(None, Some(true)))), ["Power source"]);
     }
 }

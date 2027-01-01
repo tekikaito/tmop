@@ -11,6 +11,8 @@ pub use panel::{button, button_width, draw as panel, offered, Act};
 pub use state::AssistantUi;
 pub use words::{badge, Badge};
 
+use crate::tr;
+use crate::i18n::Lang;
 use state::MAX_LIST;
 
 use super::elide::elide_start;
@@ -78,24 +80,24 @@ fn small(ui: &mut egui::Ui, pal: &Palette, label: &str, enabled: bool) -> bool {
 }
 
 /// The rows of the section. `now` in seconds since 1970. `dirty` is set when the settings changed.
-pub fn rows(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant, u: &mut AssistantUi, now: u64, dirty: &mut bool) {
-    if draw_rows(ui, pal, a, u, now) {
+pub fn rows(ui: &mut egui::Ui, pal: &Palette, lang: Lang, a: &mut Assistant, u: &mut AssistantUi, now: u64, dirty: &mut bool) {
+    if draw_rows(ui, pal, lang, a, u, now) {
         u.edited(dirty);
     }
     u.press_when_ready(a);
 }
 
-fn draw_rows(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant, u: &mut AssistantUi, now: u64) -> bool {
+fn draw_rows(ui: &mut egui::Ui, pal: &Palette, lang: Lang, a: &mut Assistant, u: &mut AssistantUi, now: u64) -> bool {
     u.sync(a);
     let mut changed = false;
-    hint(ui, pal, words::INTRO);
-    row_hint(ui, pal, "Use", "", |ui| {
-        let labels = words::MODES.map(|(_, label)| label);
-        let active = words::MODES.iter().position(|(m, _)| *m == a.mode).unwrap_or(0);
+    hint(ui, pal, tr!(lang, assistant_intro));
+    row_hint(ui, pal, tr!(lang, assistant_use), "", |ui| {
+        let labels = words::MODES.map(|m| words::mode_name(lang, m));
+        let active = words::MODES.iter().position(|m| *m == a.mode).unwrap_or(0);
         if let Some(i) = widgets::segmented(ui, &labels, active, pal, false) {
             // What is still in a field comes first, so the new mode is for the address that can be seen.
             u.commit(a);
-            a.mode = words::MODES[i].0;
+            a.mode = words::MODES[i];
             // Off: a key that is still in its field goes at once.
             u.sync(a);
             changed = true;
@@ -105,21 +107,21 @@ fn draw_rows(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant, u: &mut Assist
         ui.add_space(8.0);
         return changed;
     }
-    changed |= address_rows(ui, pal, a, u);
-    changed |= model_row(ui, pal, a, u);
+    changed |= address_rows(ui, pal, lang, a, u);
+    changed |= model_row(ui, pal, lang, a, u);
     if matches!(a.effective(), Effective::On(_)) {
-        key_rows(ui, pal, a, u);
+        key_rows(ui, pal, lang, a, u);
     }
-    changed |= privacy_rows(ui, pal, a);
-    test_rows(ui, pal, a, u, now);
+    changed |= privacy_rows(ui, pal, lang, a);
+    test_rows(ui, pal, lang, a, u, now);
     ui.add_space(8.0);
     changed
 }
 
-fn address_rows(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant, u: &mut AssistantUi) -> bool {
+fn address_rows(ui: &mut egui::Ui, pal: &Palette, lang: Lang, a: &mut Assistant, u: &mut AssistantUi) -> bool {
     let mut changed = false;
     if a.mode == Mode::Local {
-        row_hint(ui, pal, "Program", "", |ui| {
+        row_hint(ui, pal, tr!(lang, assistant_program), "", |ui| {
             // Right to left: the last one first.
             for (i, (word, name, _)) in words::PRESETS.iter().enumerate().rev() {
                 let kind = if *word == a.preset { widgets::ButtonKind::Primary } else { widgets::ButtonKind::Secondary };
@@ -129,28 +131,28 @@ fn address_rows(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant, u: &mut Ass
             }
         });
         // Below the buttons: beside them it has no room in a small window.
-        hint(ui, pal, words::PRESETS_HINT);
+        hint(ui, pal, tr!(lang, assistant_presets_hint));
     }
-    row_hint(ui, pal, "Address", "", |ui| {
+    row_hint(ui, pal, tr!(lang, assistant_address), "", |ui| {
         if field(ui, pal, "assistant-address", &mut u.address, words::PRESETS[0].2, false).lost_focus() {
             changed |= u.commit(a);
         }
     });
-    for line in words::address_lines(&u.address, a.mode) {
+    for line in words::address_lines(lang, &u.address, a.mode) {
         say(ui, pal, &line);
     }
-    if let Some(badge) = badge(a) {
+    if let Some(badge) = badge(lang, a) {
         warning(ui, pal, &format!("{}.", badge.text()));
     }
     changed
 }
 
-fn model_row(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant, u: &mut AssistantUi) -> bool {
+fn model_row(ui: &mut egui::Ui, pal: &Palette, lang: Lang, a: &mut Assistant, u: &mut AssistantUi) -> bool {
     let mut changed = false;
     let mut picked = None;
-    row_hint(ui, pal, "Model", "", |ui| {
+    row_hint(ui, pal, tr!(lang, assistant_model), "", |ui| {
         if let Some(list) = u.models(a).filter(|l| !l.is_empty()) {
-            egui::ComboBox::from_id_salt("assistant-models").width(130.0).selected_text(theme::button_text("Pick from list")).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("assistant-models").width(130.0).selected_text(theme::button_text(tr!(lang, assistant_pick))).show_ui(ui, |ui| {
                 for name in list {
                     if ui.selectable_label(*name == a.model, theme::button_text(name)).clicked() {
                         picked = Some(name.clone());
@@ -167,18 +169,18 @@ fn model_row(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant, u: &mut Assist
     }
     let left_out = u.models_left_out(a);
     if left_out > 0 {
-        say(ui, pal, &Line { tone: Tone::Plain, text: format!("The list has the first {MAX_LIST} models; {left_out} more are left out. You can type any name.") });
+        say(ui, pal, &Line { tone: Tone::Plain, text: tr!(lang, assistant_list_short, shown = MAX_LIST.to_string(), left_out = left_out.to_string()) });
     }
     let line = match model_name(&u.model) {
-        None => Line { tone: Tone::Warn, text: format!("This is no name of a model: it is longer than {MAX_MODEL} characters or has one that cannot be seen.") },
-        Some("") => Line { tone: Tone::Plain, text: "The name as the service writes it. Without one, the test below reads the list of models to pick from.".into() },
+        None => Line { tone: Tone::Warn, text: tr!(lang, assistant_no_name, longest = MAX_MODEL.to_string()) },
+        Some("") => Line { tone: Tone::Plain, text: tr!(lang, assistant_name_hint).into() },
         Some(_) => return changed,
     };
     say(ui, pal, &line);
     changed
 }
 
-fn key_rows(ui: &mut egui::Ui, pal: &Palette, a: &Assistant, u: &mut AssistantUi) {
+fn key_rows(ui: &mut egui::Ui, pal: &Palette, lang: Lang, a: &Assistant, u: &mut AssistantUi) {
     let Effective::On(address) = a.effective() else { return };
     let rule = address.key_rule();
     let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 52.0));
@@ -186,20 +188,20 @@ fn key_rows(ui: &mut egui::Ui, pal: &Palette, a: &Assistant, u: &mut AssistantUi
         u.look(a);
     }
     let offered = words::key_controls(u.keys.kind(), u.keys.has(), rule, u.occupied());
-    row_hint(ui, pal, "Key", "", |ui| {
+    row_hint(ui, pal, tr!(lang, assistant_key), "", |ui| {
         if offered.store {
             // The row is laid out from the right, so its buttons come first. Tab goes in this order.
             let layer = ui.layer_id();
             ui.memory_mut(|m| m.interested_in_focus(Id::unique(KEY_FIELD), layer));
         }
-        if offered.read_again && small(ui, pal, "Read again", true) {
+        if offered.read_again && small(ui, pal, tr!(lang, read_again), true) {
             u.look_again(a);
         }
-        if offered.remove && small(ui, pal, "Remove", true) {
+        if offered.remove && small(ui, pal, tr!(lang, remove), true) {
             u.remove_key(a);
         }
         if offered.store {
-            if small(ui, pal, "Store", !u.keys.draft.is_empty()) {
+            if small(ui, pal, tr!(lang, store), !u.keys.draft.is_empty()) {
                 u.store_key(a);
             }
             if key_field(ui, pal, u) {
@@ -207,30 +209,30 @@ fn key_rows(ui: &mut egui::Ui, pal: &Palette, a: &Assistant, u: &mut AssistantUi
             }
         }
     });
-    say(ui, pal, &words::key_line(u.keys.kind(), u.keys.has(), u.keys.work(), u.keys.memory()));
+    say(ui, pal, &words::key_line(lang, u.keys.kind(), u.keys.has(), u.keys.work(), u.keys.memory()));
     if let Some((work, e)) = u.keys.trouble() {
-        say(ui, pal, &Line { tone: Tone::Warn, text: words::key_trouble(work, e) });
+        say(ui, pal, &Line { tone: Tone::Warn, text: words::key_trouble(lang, work, e) });
         if work == Work::Set && words::offer_memory(u.keys.kind(), e) && !u.keys.draft.is_empty() {
-            if small(ui, pal, "Keep it until TMOP closes", !u.occupied()) {
+            if small(ui, pal, tr!(lang, key_keep), !u.occupied()) {
                 u.keep_in_memory(a);
             }
             ui.add_space(6.0);
         }
     }
     if let Some(id) = u.keys.elsewhere().filter(|_| u.keys.has() != Some(Ok(true))) {
-        say(ui, pal, &words::key_elsewhere(id));
+        say(ui, pal, &words::key_elsewhere(lang, id));
     }
-    match words::key_on_the_way(rule, u.keys.has()) {
+    match words::key_on_the_way(lang, rule, u.keys.has()) {
         Some((true, text)) => warning(ui, pal, &text),
         Some((false, text)) => say(ui, pal, &Line { tone: Tone::Plain, text }),
         None => {}
     }
 }
 
-fn privacy_rows(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant) -> bool {
+fn privacy_rows(ui: &mut egui::Ui, pal: &Palette, lang: Lang, a: &mut Assistant) -> bool {
     let mut changed = false;
-    row_hint(ui, pal, "What may be sent", "", |ui| {
-        let labels = Privacy::ALL.map(|p| words::privacy_words(p).0);
+    row_hint(ui, pal, tr!(lang, assistant_may_be_sent), "", |ui| {
+        let labels = Privacy::ALL.map(|p| words::privacy_words(lang, p).0);
         let active = Privacy::ALL.iter().position(|p| *p == a.privacy).unwrap_or(0);
         if let Some(i) = widgets::segmented(ui, &labels, active, pal, false) {
             a.privacy = Privacy::ALL[i];
@@ -238,37 +240,37 @@ fn privacy_rows(ui: &mut egui::Ui, pal: &Palette, a: &mut Assistant) -> bool {
         }
     });
     for level in Privacy::ALL {
-        let (name, what) = words::privacy_words(level);
+        let (name, what) = words::privacy_words(lang, level);
         let color = if level == a.privacy { pal.text } else { pal.text_faint };
         ui.label(RichText::new(format!("{name}: {what}.")).font(theme::ui(12.0)).color(color));
         ui.add_space(3.0);
     }
-    hint(ui, pal, words::NEVER_SENT);
+    hint(ui, pal, tr!(lang, assistant_never_sent));
     changed
 }
 
-fn test_rows(ui: &mut egui::Ui, pal: &Palette, a: &Assistant, u: &mut AssistantUi, now: u64) {
+fn test_rows(ui: &mut egui::Ui, pal: &Palette, lang: Lang, a: &Assistant, u: &mut AssistantUi, now: u64) {
     let running = u.testing();
     let may = u.may_test(a);
-    row_hint(ui, pal, "Test", words::TEST_HINT, |ui| {
+    row_hint(ui, pal, tr!(lang, assistant_test), tr!(lang, assistant_test_hint), |ui| {
         if running {
             let cancelling = u.test.as_ref().is_some_and(state::Test::cancelling);
-            if small(ui, pal, if cancelling { "Cancelling\u{2026}" } else { "Cancel" }, !cancelling) {
+            if small(ui, pal, if cancelling { tr!(lang, cancelling) } else { tr!(lang, cancel) }, !cancelling) {
                 u.cancel_test();
             }
-        } else if ui.add_enabled_ui(may.is_ok(), |ui| Button::primary("Test").size(ButtonSize::Medium).show(ui, pal).clicked()).inner {
+        } else if ui.add_enabled_ui(may.is_ok(), |ui| Button::primary(tr!(lang, test)).size(ButtonSize::Medium).show(ui, pal).clicked()).inner {
             u.start_test(a);
         }
     });
     if let (Err(why), false) = (&may, running) {
-        say(ui, pal, &Line { tone: Tone::Plain, text: format!("Not possible now. {why}") });
+        say(ui, pal, &Line { tone: Tone::Plain, text: tr!(lang, test_not_now, reason = words::cannot_test(lang, why)) });
     }
     match &u.test {
-        Some(t) if t.stopped.is_some() => say(ui, pal, &Line { tone: Tone::Warn, text: t.stopped.clone().unwrap_or_default() }),
+        Some(state::Test { stopped: Some(ended), .. }) => say(ui, pal, &Line { tone: Tone::Warn, text: words::ended_text(lang, ended) }),
         Some(t) => {
             for (step, state) in Step::ALL.into_iter().zip(&t.steps) {
-                say(ui, pal, &words::step_line(step, state, &t.address, t.has_key));
-                if let Some(line) = words::step_foreign_words(state) {
+                say(ui, pal, &words::step_line(lang, step, state, &t.address, t.has_key));
+                if let Some(line) = words::step_foreign_words(lang, state) {
                     say(ui, pal, &line);
                 }
             }
@@ -276,7 +278,7 @@ fn test_rows(ui: &mut egui::Ui, pal: &Palette, a: &Assistant, u: &mut AssistantU
         None => {}
     }
     if !running {
-        say(ui, pal, &words::last_test(a, now));
+        say(ui, pal, &words::last_test(lang, a, now));
     }
 }
 
@@ -290,7 +292,7 @@ pub fn header_badge(p: &egui::Painter, right: f32, cy: f32, room: f32, badge: &B
     let font = theme::semibold(12.0);
     let wide = |s: &str| widgets::text_width(p, s, font.clone());
     let (around, room) = (AROUND, room.clamp(*BADGE_WIDTH.start(), *BADGE_WIDTH.end()));
-    let head = format!("{}{}", words::BADGE, elide_start(&badge.host, room - around - wide(words::BADGE), &wide));
+    let head = format!("{} {}", badge.lead, elide_start(&badge.host, room - around - wide(badge.lead) - wide(" "), &wide));
     let rect = Rect::from_min_max(pos2((right - wide(&head) - around).max(right - room), cy - 20.0), pos2(right, cy + 20.0));
     p.rect_filled(rect, 6.0, wash(pal));
     p.rect_stroke(rect, 6.0, Stroke::new(1.0_f32, warn), egui::StrokeKind::Inside);
@@ -303,7 +305,7 @@ pub fn header_badge(p: &egui::Painter, right: f32, cy: f32, room: f32, badge: &B
 
 /// How wide the whole text of the badge is, at most the largest width.
 fn badge_want(p: &egui::Painter, badge: &Badge) -> f32 {
-    let text = widgets::text_width(p, &format!("{}{}", words::BADGE, badge.host), theme::semibold(12.0));
+    let text = widgets::text_width(p, &format!("{} {}", badge.lead, badge.host), theme::semibold(12.0));
     (text + AROUND).min(*BADGE_WIDTH.end())
 }
 
@@ -322,7 +324,7 @@ pub fn badge_room(left: f32, right: f32, gap: f32, search: f32) -> f32 {
 }
 
 /// The badge with its hover and its click.
-pub fn badge_response(ui: &egui::Ui, rect: Rect, badge: &Badge) -> Response {
-    let tip = format!("{}. This stays while the assistant uses this address. Click to change it.", badge.text());
+pub fn badge_response(ui: &egui::Ui, lang: Lang, rect: Rect, badge: &Badge) -> Response {
+    let tip = format!("{}. {}", badge.text(), tr!(lang, badge_hint));
     ui.interact(rect, ui.scope_id().with("hdr-assistant"), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }

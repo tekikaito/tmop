@@ -172,8 +172,8 @@ impl Store {
     }
 
     /// The day file that could not be deleted, while it is there: its name and the reason.
-    pub fn undeleted(&self) -> Option<String> {
-        self.undeleted.as_ref().map(|(p, e)| format!("could not delete {}: {e}", p.file_name().unwrap_or_default().to_string_lossy()))
+    pub fn undeleted(&self) -> Option<Problem> {
+        self.undeleted.as_ref().map(|(p, e)| Problem::NotDeleted { file: p.file_name().unwrap_or_default().to_string_lossy().into_owned(), error: e.clone() })
     }
 
     /// Whether the lock this store holds is still the lock of its folder: the lock file is
@@ -412,7 +412,31 @@ pub enum Writing {
     /// Another TMOP writes; this one does not.
     OtherTmop,
     /// Writing failed; the reason.
-    Failed(String),
+    Failed(NotWritten),
+}
+
+/// Why nothing is written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotWritten {
+    /// The writer thread did not start.
+    NoThread,
+    /// The size limit is reached.
+    Full,
+    /// What the system said.
+    System(String),
+}
+
+/// What went wrong beside the writing, with what the system said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// Switching on could not be saved.
+    OnNotSaved(String),
+    /// Switching off could not be saved: it may be on again after a restart.
+    OffNotSaved(String),
+    /// Not every file could be deleted when all of them should be.
+    NotEmptied(String),
+    /// A file that is too old is still there.
+    NotDeleted { file: String, error: String },
 }
 
 /// The history as Settings shows it.
@@ -429,7 +453,7 @@ pub struct Status {
     pub rows_dropped: u64,
     /// Something the user should know that does not stop the writing (or the being off): the off
     /// marker could not be written or removed, or a file could not be deleted.
-    pub problem: Option<String>,
+    pub problem: Option<Problem>,
     /// The size limit, not the days to keep, deleted files (rule 89).
     pub size_limited: bool,
 }
@@ -535,7 +559,7 @@ impl Handle {
         let s = shared.clone();
         let thread = std::thread::Builder::new().name("tmop-history".into()).spawn(move || run(Store::new(dir), rx, &s, retry, guard)).ok();
         if thread.is_none() {
-            lock(&shared.status).writing = Writing::Failed("the writer thread did not start".into());
+            lock(&shared.status).writing = Writing::Failed(NotWritten::NoThread);
         }
         Self { tx, shared, thread }
     }
@@ -629,7 +653,7 @@ fn run(mut store: Store, rx: Receiver<Cmd>, shared: &Shared, retry: Duration, mu
     let started = Instant::now();
     let (mut written, mut dropped) = (0u64, 0u64);
     // Why the last row was not written; the last trouble with the off marker; with Delete history.
-    let (mut error, mut marker_error, mut delete_error) = (None::<String>, None::<String>, None::<String>);
+    let (mut error, mut marker_error, mut delete_error) = (None::<NotWritten>, None::<Problem>, None::<Problem>);
     let mut role = Role::Other;
     let mut first = true;
     let mut off_pruned: Option<Instant> = None;
@@ -649,8 +673,8 @@ fn run(mut store: Store, rx: Receiver<Cmd>, shared: &Shared, retry: Duration, mu
         let keep = guard.look(started.elapsed().as_secs_f64(), today).then_some(keep_days);
         if let Some(Cmd::UserSwitch(on)) = &cmd {
             marker_error = set_off_marker(store.dir(), !on).err().map(|e| match on {
-                true => format!("switching on could not be saved: {e}"),
-                false => format!("switching off could not be saved, it may be on again after a restart: {e}"),
+                true => Problem::OnNotSaved(e.to_string()),
+                false => Problem::OffNotSaved(e.to_string()),
             });
             lock(&shared.switch).done();
         }
@@ -666,14 +690,14 @@ fn run(mut store: Store, rx: Receiver<Cmd>, shared: &Shared, retry: Duration, mu
                 Ok(Append::NotWriter | Append::Duplicate) => dropped += 1,
                 Ok(Append::Full) => {
                     dropped += 1;
-                    error = Some("the size limit is reached".into());
+                    error = Some(NotWritten::Full);
                 }
                 Err(e) => {
                     dropped += 1;
-                    error = Some(e.to_string());
+                    error = Some(NotWritten::System(e.to_string()));
                 }
             },
-            Some(Cmd::Delete) => delete_error = store.delete_all().err().map(|e| format!("could not delete every file: {e}")),
+            Some(Cmd::Delete) => delete_error = store.delete_all().err().map(|e| Problem::NotEmptied(e.to_string())),
             _ => {}
         }
         let enabled = shared.enabled();
@@ -695,7 +719,7 @@ fn run(mut store: Store, rx: Receiver<Cmd>, shared: &Shared, retry: Duration, mu
             (Role::Writer, Some(e)) => Writing::Failed(e.clone()),
             (Role::Writer, None) => Writing::Writing,
             (Role::Other, _) => Writing::OtherTmop,
-            (Role::Failed(e), _) => Writing::Failed(e.clone()),
+            (Role::Failed(e), _) => Writing::Failed(NotWritten::System(e.clone())),
         };
         let bytes = size(store.dir());
         let mut st = lock(&shared.status);
@@ -1035,7 +1059,7 @@ mod tests {
             assert_eq!(s.append(&row(T0 + m * 60, 1.0), TODAY, None).unwrap(), Append::Written, "minute {m}");
         }
         assert!(size(&dir) <= 5 * line && ages().contains(&5) && !ages().contains(&4), "{:?}", ages());
-        assert_eq!(s.undeleted().as_deref(), Some("could not delete 2025-12-20.tmh: held open"));
+        assert_eq!(s.undeleted(), Some(Problem::NotDeleted { file: "2025-12-20.tmh".into(), error: "held open".into() }));
         // By age: the stuck file is passed over, the other old one goes, the row is written.
         assert_eq!(s.append(&row(T0 + 120, 1.0), TODAY, Some(1)).unwrap(), Append::Written);
         assert_eq!(ages(), [0, 5]);
@@ -1180,7 +1204,7 @@ mod tests {
         wait_for(&h, "on", |s| s.writing == Writing::Writing);
         h.user_switched(false);
         let s = wait_for(&h, "off", |s| s.writing == Writing::Off);
-        assert!(s.problem.is_some_and(|p| p.starts_with("switching off could not be saved")));
+        assert!(s.problem.is_some_and(|p| matches!(p, Problem::OffNotSaved(_))));
         std::fs::remove_dir(dir.join(OFF_MARKER)).unwrap();
         h.user_switched(false);
         wait_for(&h, "saved now", |s| s.problem.is_none());
@@ -1209,7 +1233,7 @@ mod tests {
         File::create(day(1)).unwrap().set_len(MAX_FILE).unwrap(); // full
         h.send_row(row(now + 86_400, 1.0));
         let s = wait_for(&h, "full", |s| s.rows_dropped == 2);
-        assert_eq!((s.rows_written, s.writing), (0, Writing::Failed("the size limit is reached".into())));
+        assert_eq!((s.rows_written, s.writing), (0, Writing::Failed(NotWritten::Full)));
         h.stop_and_wait();
         let _ = std::fs::remove_dir_all(&dir);
     }

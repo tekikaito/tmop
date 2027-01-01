@@ -76,32 +76,33 @@ pub fn state(store: &dyn RunStore, exe: &Path, resolve: impl Fn(&Path) -> Option
     classify(store.read().as_deref(), store.approved(), exe, resolve)
 }
 
+/// Why the entry is not as asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetError {
+    /// Written, and gone or different when read again.
+    NotKept,
+    /// Still there after it was removed.
+    NotRemoved,
+    /// What the system said.
+    System(String),
+}
+
 /// Turns the entry on (for `exe`) or off, then reads it back: some security software lets the
 /// write succeed and undoes it, or refuses it. Returns the state read back.
-pub fn set(store: &mut dyn RunStore, on: bool, exe: &Path, resolve: impl Fn(&Path) -> Option<PathBuf>) -> Result<State, String> {
+pub fn set(store: &mut dyn RunStore, on: bool, exe: &Path, resolve: impl Fn(&Path) -> Option<PathBuf>) -> Result<State, SetError> {
     if on {
-        store.write(&command(exe))?;
+        store.write(&command(exe)).map_err(SetError::System)?;
     } else {
-        store.remove()?;
+        store.remove().map_err(SetError::System)?;
     }
     let after = state(store, exe, resolve);
     let ok = if on { matches!(after, State::On { .. }) } else { after == State::Off };
     if ok {
         Ok(after)
     } else if on {
-        Err("Windows or your security software did not keep the start-up entry.".into())
+        Err(SetError::NotKept)
     } else {
-        Err("The start-up entry could not be removed.".into())
-    }
-}
-
-/// The text Settings shows under the switch, if any.
-pub fn describe(state: &State) -> Option<String> {
-    match state {
-        State::Off | State::On { approved: true } => None,
-        State::On { approved: false } => Some("The entry is switched off in Startup apps (Windows Settings \u{2192} Apps \u{2192} Startup), so Windows does not start TMOP.".into()),
-        State::Stale { path, exists: true } => Some(format!("Windows starts another copy of TMOP: {}", path.display())),
-        State::Stale { path, exists: false } => Some(format!("Windows is set to start {}, which no longer exists. Was TMOP moved?", path.display())),
+        Err(SetError::NotRemoved)
     }
 }
 
@@ -290,17 +291,8 @@ mod tests {
     #[test]
     fn a_dropped_or_refused_write_is_reported() {
         let mut store = Fake { approved: true, drops_writes: true, ..Default::default() };
-        assert!(set(&mut store, true, &exe(), exists).unwrap_err().contains("did not keep"));
+        assert!(set(&mut store, true, &exe(), exists).unwrap_err() == SetError::NotKept);
         let mut store = Fake { approved: true, refuses: true, ..Default::default() };
-        assert_eq!(set(&mut store, true, &exe(), exists), Err("Access is denied.".into()));
-    }
-
-    #[test]
-    fn describes_what_needs_saying() {
-        assert_eq!(describe(&State::Off), None);
-        assert_eq!(describe(&State::On { approved: true }), None);
-        assert!(describe(&State::On { approved: false }).unwrap().contains("Startup apps"));
-        let gone = State::Stale { path: PathBuf::from(r"D:\Old\TMOP.exe"), exists: false };
-        assert!(describe(&gone).unwrap().contains(r"D:\Old\TMOP.exe, which no longer exists"));
+        assert_eq!(set(&mut store, true, &exe(), exists), Err(SetError::System("Access is denied.".into())));
     }
 }

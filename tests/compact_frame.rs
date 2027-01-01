@@ -1,6 +1,6 @@
 //! The compact mode in the real app, without a window (#441): the page at its sizes, themes and
 //! scales with readings that are there, missing or long, its dialogs in the smallest window, and
-//! the ways into it and out of it. The readings and the processes are made up; every dialog is
+//! the ways into it and out of it. The page, its dialogs and the header are also looked at in German. The readings and the processes are made up; every dialog is
 //! answered with "Cancel".
 //!
 //! One test in a file of its own: it points this process at a scratch folder, a Docker host
@@ -22,6 +22,20 @@ const USUAL: (f32, f32) = (380.0, 528.0);
 const PID: u32 = 900_000_000;
 /// The bar with no app picked.
 const NONE: &str = "Select an app to end it";
+/// What the test looks for, in English and in German.
+const GERMAN: [(&str, &str); 11] = [
+    (NONE, "Zum Beenden App ausw\u{e4}hlen"),
+    ("MEMORY", "RAM"),
+    ("NETWORK", "NETZWERK"),
+    ("End task", "Task beenden"),
+    ("Cancel", "Abbrechen"),
+    ("all 12 processes", "alle 12 Prozesse"),
+    ("End only web.made (900000002)", "Nur web.made (900000002) beenden"),
+    ("End all 12 processes", "Alle 12 Prozesse beenden"),
+    ("End studio.made", "studio.made beenden"),
+    ("frees about", "wird etwa frei"),
+    ("Settings", "Einstellungen"),
+];
 
 /// Private folders for everything the app reads or writes.
 fn private_env() -> TempDir {
@@ -126,6 +140,12 @@ struct Run {
 }
 
 impl Run {
+    /// `text` in the language of the page.
+    fn say(&self, text: &'static str) -> &'static str {
+        let german = GERMAN.iter().find(|(en, _)| *en == text).filter(|_| self.app.settings.appearance.language == "de");
+        german.map_or(text, |(_, de)| de)
+    }
+
     fn new(compact: bool) -> Self {
         let ctx = egui::Context::default();
         let mut s = Settings::default();
@@ -260,7 +280,7 @@ fn pages(run: &mut Run, wrong: &mut Vec<String>) {
                     "nothing" => vec!["\u{2014}"],
                     _ => vec!["37"],
                 });
-                here.extend(wanted.iter().filter(|w| !has(&seen, w)).map(|w| format!("missing: {w:?}")));
+                here.extend(wanted.iter().map(|w| run.say(w)).filter(|w| !has(&seen, w)).map(|w| format!("missing: {w:?}")));
                 // Only names, the verdict and the last footer may be cut short, never a figure.
                 here.extend(seen.iter().filter(|s| s.cut && s.text.starts_with(|c: char| c.is_ascii_digit() || c == '\u{2265}')).map(|s| format!("cut short: {:?}", s.text)));
                 // The GPU's last reading, not one of now, is faint; every other figure is not.
@@ -269,7 +289,7 @@ fn pages(run: &mut Run, wrong: &mut Vec<String>) {
                 if what == "no GPU" && seen.iter().any(|s| s.text.contains("GPU")) {
                     here.push("a GPU is shown".into());
                 }
-                if ["Processes", "Settings", "Ctrl K"].iter().any(|t| has(&seen, t)) {
+                if ["Processes", "Prozesse", run.say("Settings"), "Ctrl K", "Strg K"].iter().any(|t| has(&seen, t)) {
                     here.push("a part of the full view is shown".into());
                 }
                 wrong.extend(here.into_iter().map(|w| format!("{what}, {theme}, {}x{} at {scale}: {w}", size.0, size.1)));
@@ -285,10 +305,11 @@ fn dialogs(run: &mut Run, wrong: &mut Vec<String>) {
         ("all", "Web Browser", "all 12 processes", vec!["Cancel", "End only web.made (900000002)", "End all 12 processes"]),
         ("all", "Image Studio", "studio.made", vec!["Cancel", "End studio.made"]),
     ] {
+        let (title, buttons) = (run.say(title), buttons.into_iter().map(|b| run.say(b)).collect::<Vec<_>>());
         (run.what, run.size) = (what, USUAL);
         run.settled();
         run.pick(app);
-        let seen = run.press("End task");
+        let seen = run.press(run.say("End task"));
         if !seen.iter().any(|s| s.text.replace("**", "").contains(title)) {
             wrong.push(format!("{app}: no dialog that says {title:?}: {:?}", seen.iter().map(|s| &s.text).collect::<Vec<_>>()));
         }
@@ -320,28 +341,30 @@ fn dialogs(run: &mut Run, wrong: &mut Vec<String>) {
             for _ in 0..10 {
                 run.frame(Vec::new());
             }
-            found |= run.settled().iter().any(|s| s.text.to_lowercase().starts_with("frees about") && s.ink.height() >= s.whole.height() - 0.5);
+            found |= run.settled().iter().any(|s| s.text.to_lowercase().starts_with(run.say("frees about")) && s.ink.height() >= s.whole.height() - 0.5);
         }
         if !found {
             wrong.push(format!("{app}: the end of the dialog cannot be reached"));
         }
-        let seen = run.press("Cancel");
+        let seen = run.press(run.say("Cancel"));
         assert!(!seen.iter().any(|s| s.text.contains(title) && s.text.contains('?')), "{app}: the dialog is still there");
         run.size = USUAL;
         // The same row again: nothing is picked.
-        assert!(has(&run.pick(app), NONE), "{app} is still picked");
+        let none = run.say(NONE);
+        assert!(has(&run.pick(app), none), "{app} is still picked");
     }
 }
 
 /// The app picked exits: nothing is picked, also when it is started again at once.
 fn exits(run: &mut Run, wrong: &mut Vec<String>) {
     run.size = USUAL;
-    assert!(has(&run.settled(), NONE));
+    let none = run.say(NONE);
+    assert!(has(&run.settled(), none));
     // Once gone it comes back at the end of the calm order, so that is last.
     for again in [true, false] {
         let seen = run.pick("Music Player");
         // In the list and in the bar.
-        if has(&seen, NONE) || seen.iter().filter(|s| s.text == "Music Player").count() != 2 {
+        if has(&seen, none) || seen.iter().filter(|s| s.text == "Music Player").count() != 2 {
             wrong.push("the app is not picked".into());
         }
         let mut rows = processes(false);
@@ -354,7 +377,7 @@ fn exits(run: &mut Run, wrong: &mut Vec<String>) {
         }
         run.rows = Some(rows);
         let seen = run.settled();
-        if !has(&seen, NONE) || seen.iter().filter(|s| s.text == "Music Player").count() != usize::from(again) {
+        if !has(&seen, none) || seen.iter().filter(|s| s.text == "Music Player").count() != usize::from(again) {
             wrong.push(format!("still picked after its exit (started again: {again})"));
         }
         run.rows = None;
@@ -371,7 +394,7 @@ fn own_title_bar(run: &mut Run, wrong: &mut Vec<String>) {
         (run.what, run.size) = (what, size);
         let seen = run.settled();
         wrong.extend(misplaced(&seen, size).into_iter().chain(controls_over_each_other(run, f32::INFINITY)).map(|w| format!("own title bar, {what}, {size:?}: {w}")));
-        if !has(&seen, "TMOP") || !has(&seen, "NETWORK") {
+        if !has(&seen, "TMOP") || !has(&seen, run.say("NETWORK")) {
             wrong.push(format!("own title bar, {what}, {size:?}: a part is missing"));
         }
         if seen.iter().any(|s| s.text != "TMOP" && s.ink.top() < 30.0) {
@@ -405,7 +428,7 @@ fn full_header(run: &mut Run, wrong: &mut Vec<String>) {
         run.size = (width, 600.0);
         let seen: Vec<Seen> = run.settled().into_iter().filter(|s| s.ink.top() < 64.0).collect();
         let name = format!("header at {width}, own title bar {own}");
-        if !has(&seen, "Ctrl K") {
+        if !has(&seen, "Ctrl K") && !has(&seen, "Strg K") {
             wrong.push(format!("{name}: not drawn"));
         }
         wrong.extend(misplaced(&seen, run.size).into_iter().map(|w| format!("{name}: {w}")));
@@ -495,14 +518,25 @@ fn the_compact_mode_holds_together() {
     let home = private_env();
     let mut wrong = Vec::new();
     let mut run = Run::new(true);
-    pages(&mut run, &mut wrong);
-    dialogs(&mut run, &mut wrong);
-    exits(&mut run, &mut wrong);
-    own_title_bar(&mut run, &mut wrong);
-    recording(&mut run, &home, &mut wrong);
+    for language in ["en", "de"] {
+        run.app.settings.appearance.language = language.into();
+        let mut here = Vec::new();
+        pages(&mut run, &mut here);
+        dialogs(&mut run, &mut here);
+        exits(&mut run, &mut here);
+        own_title_bar(&mut run, &mut here);
+        recording(&mut run, &home, &mut here);
+        wrong.extend(here.into_iter().map(|w| format!("{language}: {w}")));
+    }
+    run.app.settings.appearance.language = "en".into();
     switches(&mut run);
     tiles_open_performance(&mut run);
-    full_header(&mut run, &mut wrong);
+    for language in ["en", "de"] {
+        run.app.settings.appearance.language = language.into();
+        let mut here = Vec::new();
+        full_header(&mut run, &mut here);
+        wrong.extend(here.into_iter().map(|w| format!("{language}: {w}")));
+    }
     let wrong: std::collections::BTreeSet<String> = wrong.into_iter().collect();
     assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.into_iter().take(40).collect::<Vec<_>>().join("\n"));
 }

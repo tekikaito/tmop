@@ -184,9 +184,14 @@ pub struct ComposeRun {
 /// Number of trailing output lines kept in the error text of a failed run.
 const ERROR_TAIL_LINES: usize = 6;
 
+const NOT_IN_A_TEST: &str = "not started in a test";
+
 /// Starts `docker compose up -d` in the compose file's directory and pumps its output on a
-/// thread named `tmop-compose`.
+/// thread named `tmop-compose`. In a test nothing is started.
 pub fn compose_up(compose_file: &Path, project: Option<&str>, context: &str) -> Result<ComposeRun, String> {
+    if !crate::platform::outside::is_program() {
+        return Err(format!("Could not start docker: {NOT_IN_A_TEST}"));
+    }
     let dir = compose_file
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -258,8 +263,12 @@ fn failure_text(output: &str, status: &str) -> String {
     tail.join("\n")
 }
 
-/// True when `docker compose version` succeeds. The answer is cached for the process lifetime.
+/// True when `docker compose version` succeeds. The answer is cached for the process lifetime. In a test it is false and
+/// nothing is started.
 pub fn compose_available() -> bool {
+    if !crate::platform::outside::is_program() {
+        return false;
+    }
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
         let mut cmd = Command::new("docker");
@@ -304,6 +313,13 @@ mod tests {
         assert_eq!(StackAction::Restart.label(), "Restart");
         assert_eq!(StackAction::Down { volumes: false }.label(), "Down");
         assert_eq!(StackAction::Down { volumes: true }.label(), "Down (with volumes)");
+    }
+
+    #[test]
+    fn a_test_starts_no_docker() {
+        assert!(!compose_available());
+        let e = compose_up(Path::new("made-up/compose.yaml"), None, "").err();
+        assert_eq!(e, Some("Could not start docker: not started in a test".into()));
     }
 
     #[test]

@@ -1,25 +1,23 @@
 //! Window chrome: the header bar, the navigation rail, the status bar and the page title block.
 
+use crate::lowpower::{self, Why};
 use super::theme::{self, Palette};
 use super::widgets::{self, draw_icon, Icon};
 use super::{fmt_clock, fmt_hms, kit, App, Page, HEADER_H, PAGE_PAD, RAIL_W, STATUS_H, TOP_BAR_H};
+use crate::i18n::Lang;
+use super::age_words::AgeWords as _;
 use crate::metrics::age::Age;
 use crate::metrics::reading::{pct0, NONE_TEXT};
 use crate::metrics::Snapshot;
+use crate::tr;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Key, Rect, Response, Sense, Stroke};
 use std::time::{Duration, Instant};
 
-/// The hover of a header readout that is a GPU's last reading (#243, rule 44).
-pub(super) const HELD_READOUT: &str = "The GPU is idle and read only now and then: this is its last reading.";
-
-/// The status bar's first words while nothing is wrong.
-const HEALTHY: &str = "Native providers healthy";
-
 /// The hover text of a readout that is not of now, which is drawn faint: a GPU's held reading
 /// (rule 44) or a value that is old (rule 258).
-fn readout_hint(held: bool, age: Age) -> Option<String> {
-    let old = age.mark().map(|m| format!("Last reading, {m}."));
-    old.or_else(|| held.then(|| HELD_READOUT.to_string()))
+fn readout_hint(lang: Lang, held: bool, age: Age) -> Option<String> {
+    let old = age.mark(lang).map(|m| tr!(lang, last_reading_warning, age = m));
+    old.or_else(|| held.then(|| tr!(lang, header_gpu_held).to_string()))
 }
 
 /// Header width below which it drops the live readouts: a window of 1100 px.
@@ -118,6 +116,7 @@ impl App {
     /// theme and overflow buttons. `gpu_shown`: [`super::FrameData::gpu_shown`].
     pub(super) fn header_bar(&mut self, root: &mut egui::Ui, pal: &Palette, snap: &Snapshot, gpu_shown: bool, age: Age) {
         let ctx = root.ctx().clone();
+        let lang = self.lang();
         let focus = std::mem::take(&mut self.focus_search);
         let frame = egui::Frame::new();
         egui::Panel::top("header").exact_size(TOP_BAR_H).resizable(false).frame(frame).show_separator_line(false).show(root, |ui| {
@@ -133,7 +132,7 @@ impl App {
             // Right: buttons, then the readouts.
             let mut right = full.right() - 28.0;
             if self.own_title_bar {
-                right = super::titlebar::window_buttons(ui, full.right() - 12.0, cy, pal) - 10.0;
+                right = super::titlebar::window_buttons(ui, full.right() - 12.0, cy, pal, lang) - 10.0;
             }
             let button = |x: f32| Rect::from_min_size(pos2(x, cy - 20.0), vec2(40.0, 40.0));
             let dots_rect = button(right - 40.0);
@@ -146,7 +145,7 @@ impl App {
             // A disk without a reading this sample (the first one, a failed read) keeps its place
             // with a dash (#243), so the header does not jump.
             if snap.disk_known() || !snap.disk.drives.is_empty() {
-                readouts.push(("DISK", self.smooth.disk_share().text(pct0), false));
+                readouts.push((tr!(lang, header_disk), self.smooth.disk_share().text(pct0), false));
             }
             // The same for a GPU without a reading (asleep, no counters this sample); none where
             // there is no GPU at all (#243, rule 42, `FrameData::gpu_shown`).
@@ -157,12 +156,12 @@ impl App {
             }
             // While data can leave this PC the header says so (#342, rule 199). It comes before the readouts of the
             // machine and the search, which keeps its smallest width.
-            let badge = super::assistant::badge(&self.settings.assistant);
+            let badge = super::assistant::badge(lang, &self.settings.assistant);
             let show_readouts = full.width() >= READOUTS_MIN_W && super::assistant::readouts_can_stay(&p, badge.as_ref(), left + 8.0, right, readouts_width(&p, &readouts), 20.0, SEARCH_MIN_W);
             if show_readouts {
                 let (mut x, slot) = (right, readout_slot(&p));
                 for (label, value, held) in readouts.iter().rev() {
-                    let hint = readout_hint(*held, age);
+                    let hint = readout_hint(lang, *held, age);
                     x -= slot;
                     let color = if hint.is_some() { pal.text_faint } else { pal.text };
                     let text = readout_value(&p, value, slot, color);
@@ -181,7 +180,7 @@ impl App {
             if let Some(badge) = badge {
                 let room = super::assistant::badge_room(left + 8.0, right, 20.0, SEARCH_MIN_W);
                 let rect = super::assistant::header_badge(&p, right, cy, room, &badge, pal);
-                if super::assistant::badge_response(ui, rect, &badge).clicked() {
+                if super::assistant::badge_response(ui, lang, rect, &badge).clicked() {
                     self.open_assistant_settings();
                 }
                 right = rect.left();
@@ -204,7 +203,8 @@ impl App {
                 draw_icon(&p, Rect::from_center_size(pos2(search.left() + 22.0, cy), vec2(16.0, 16.0)), Icon::Search, pal.text_faint);
                 let id = Id::unique("global-search");
                 // The key that matters next: Ctrl+K to get here, Esc to drop the search typed.
-                let key = if ui.memory(|m| m.has_focus(id)) && !self.filter.is_empty() { "Esc" } else { "Ctrl K" };
+                let key = if ui.memory(|m| m.has_focus(id)) && !self.filter.is_empty() { "Esc".to_string() } else { widgets::keys(lang, "Ctrl K") };
+                let key = key.as_str();
                 let hint_w = if w >= 300.0 { widgets::key_hint(&p, pos2(search.right() - 14.0 - widgets::text_width(&p, key, theme::mono(11.0)) - 12.0, cy), key, pal).width() + 14.0 } else { 0.0 };
                 let edit = Rect::from_min_max(pos2(search.left() + 38.0, cy - 12.0), pos2(search.right() - 12.0 - hint_w, cy + 12.0));
                 let resp = ui.put(
@@ -212,7 +212,7 @@ impl App {
                     widgets::text_edit(
                         egui::TextEdit::singleline(&mut self.filter)
                             .id(id)
-                            .hint_text(egui::RichText::new("Search processes by name, PID, user, description").color(pal.text_faint))
+                            .hint_text(egui::RichText::new(tr!(lang, header_search)).color(pal.text_faint))
                             .font(theme::ui(14.0))
                             .align(egui::Align2::LEFT_CENTER)
                             .desired_width(edit.width() + 8.0),
@@ -230,29 +230,31 @@ impl App {
             // Pin: always on top.
             let on_top = self.settings.window.always_on_top;
             if let Some(pin_rect) = pin_rect {
-                if icon_button(ui, pin_rect, "hdr-pin", Icon::Pin, pal, on_top, if on_top { "Always on top: on" } else { "Always on top" }).clicked() {
+                if icon_button(ui, pin_rect, "hdr-pin", Icon::Pin, pal, on_top, if on_top { tr!(lang, header_on_top_on) } else { tr!(lang, header_on_top) }).clicked() {
                     self.settings.window.always_on_top = !on_top;
                     self.settings_dirty = true;
                 }
             }
             // The compact mode (#441); an open dialog comes first.
-            if icon_button(ui, compact_rect, "hdr-compact", Icon::Compact, pal, false, "Compact mode").clicked() && !kit::dialog_open(ui.ctx()) {
+            if icon_button(ui, compact_rect, "hdr-compact", Icon::Compact, pal, false, tr!(lang, compact_mode)).clicked() && !kit::dialog_open(ui.ctx()) {
                 self.set_window_mode(super::window_mode::Mode::Compact);
             }
             // Theme: the other polarity.
-            let (icon, polarity) = if pal.dark { (Icon::Moon, "light") } else { (Icon::Sun, "dark") };
+            let icon = if pal.dark { Icon::Moon } else { Icon::Sun };
             // The button always lands on the built-in theme of the other polarity.
-            let tip = match self.settings.appearance.theme.as_str() {
-                "dark" | "light" => format!("Switch to {polarity} theme"),
-                _ => format!("Switch to the built-in {polarity} theme (your palette stays available in Settings)"),
+            let tip = match (self.settings.appearance.theme.as_str(), pal.dark) {
+                ("dark" | "light", true) => tr!(lang, header_theme_light),
+                ("dark" | "light", false) => tr!(lang, header_theme_dark),
+                (_, true) => tr!(lang, header_theme_built_in_light),
+                (_, false) => tr!(lang, header_theme_built_in_dark),
             };
-            if icon_button(ui, theme_rect, "hdr-theme", icon, pal, false, &tip).clicked() {
+            if icon_button(ui, theme_rect, "hdr-theme", icon, pal, false, tip).clicked() {
                 self.settings.appearance.theme = if pal.dark { "light" } else { "dark" }.into();
                 self.settings_dirty = true;
-                self.palette_ui.note_theme_change(&self.palettes);
+                self.palette_ui.note_theme_change(lang, &self.palettes);
             }
             // Overflow menu.
-            let dots = icon_button(ui, dots_rect, "hdr-dots", Icon::Dots, pal, false, "More");
+            let dots = icon_button(ui, dots_rect, "hdr-dots", Icon::Dots, pal, false, tr!(lang, header_more));
             let menu_id = ui.scope_id().with("hdr-menu");
             if dots.clicked() {
                 egui::Popup::toggle_id(ui.ctx(), menu_id);
@@ -260,16 +262,16 @@ impl App {
             let mut close = false;
             kit::popup_below_widget(ui, menu_id, &dots, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
                 ui.set_min_width(240.0);
-                if kit::menu_item(ui, "Refresh now", Some("F5"), false) {
+                if kit::menu_item(ui, tr!(lang, menu_refresh), Some("F5"), false) {
                     self.sampler.refresh();
                     close = true;
                 }
                 close |= self.replace_menu_item(ui);
-                if crate::pro::inuse::AVAILABLE && kit::menu_item(ui, "Find what's using a file\u{2026}", None, false) {
+                if crate::pro::inuse::AVAILABLE && kit::menu_item(ui, tr!(lang, menu_file_in_use), None, false) {
                     self.open_file_in_use();
                     close = true;
                 }
-                let label = if self.popout_open { "Popout: On" } else { "Popout: Off" };
+                let label = if self.popout_open { tr!(lang, menu_popout_on) } else { tr!(lang, menu_popout_off) };
                 if kit::menu_item(ui, label, None, false) {
                     let open = !self.popout_open;
                     self.set_popout(open);
@@ -281,13 +283,13 @@ impl App {
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     let line = |ui: &mut egui::Ui, text: egui::RichText| ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
                     line(ui, egui::RichText::new(format!("{} ({})", crate::APP_NAME, crate::APP_LONG_NAME)).font(theme::semibold(13.0)).color(pal.text));
-                    line(ui, egui::RichText::new(format!("A skinnable system monitor for {}.", crate::platform::os_name())).font(theme::ui(12.0)).color(pal.text_dim));
+                    line(ui, egui::RichText::new(tr!(lang, menu_about, system = crate::platform::os_name().to_string())).font(theme::ui(12.0)).color(pal.text_dim));
                     // Wrapped, so that this long line does not widen the menu.
                     ui.set_max_width(ABOUT_PRIVACY_WIDTH);
-                    ui.add(egui::Label::new(egui::RichText::new(ABOUT_PRIVACY_LINE).font(theme::ui(12.0)).color(pal.text_dim)).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(tr!(lang, about_privacy)).font(theme::ui(12.0)).color(pal.text_dim)).wrap());
                 });
                 ui.separator();
-                if kit::menu_item(ui, "Exit", None, false) {
+                if kit::menu_item(ui, tr!(lang, exit), None, false) {
                     self.quit(&ctx);
                 }
             });
@@ -323,6 +325,7 @@ impl App {
     /// The 84 px navigation rail over the window's whole height: the T, every page, then Settings and
     /// the popout toggle at the bottom.
     pub(super) fn rail(&mut self, root: &mut egui::Ui, pal: &Palette) {
+        let lang = self.lang();
         egui::Panel::left("rail").exact_size(RAIL_W).resizable(false).frame(egui::Frame::new()).show_separator_line(false).show(root, |ui| {
             let mut full = ui.max_rect();
             if self.own_title_bar {
@@ -388,20 +391,20 @@ impl App {
                 if !rail_entry_visible(rect.top(), rect.bottom(), nav_rect.top(), nav_rect.bottom()) {
                     continue;
                 }
-                let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &clip, rect, rect, page.id(), page.icon(), page.rail_label(), self.page == page, pal);
-                let tip = if page.shortcut().is_empty() { page.title().to_string() } else { format!("{}  {}", page.title(), page.shortcut()) };
+                let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &clip, rect, rect, page.id(), page.icon(), page.rail_label(lang), self.page == page, pal);
+                let tip = if page.shortcut().is_empty() { page.title(lang).to_string() } else { format!("{}  {}", page.title(lang), widgets::keys(lang, page.shortcut())) };
                 if resp.on_hover_text(tip).clicked() {
                     self.page = page;
                 }
             }
             let settings = Rect::from_min_size(pos2(x, bottom_top), vec2(RAIL_ITEM.0, item_h));
-            let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &p, settings, settings, "nav-settings", Icon::Gear, "Settings", self.page == Page::Settings, pal);
-            if resp.on_hover_text(format!("Settings  {}", Page::Settings.shortcut())).clicked() {
+            let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &p, settings, settings, "nav-settings", Icon::Gear, Page::Settings.rail_label(lang), self.page == Page::Settings, pal);
+            if resp.on_hover_text(format!("{}  {}", Page::Settings.title(lang), widgets::keys(lang, Page::Settings.shortcut()))).clicked() {
                 self.page = Page::Settings;
             }
             let popout = Rect::from_min_size(pos2(x, bottom_top + step), vec2(RAIL_ITEM.0, item_h));
-            let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &p, popout, popout, "nav-popout", Icon::Popout, "Popout", self.popout_open, pal);
-            if resp.on_hover_text(if self.popout_open { "Close the popout" } else { "Open the popout" }).clicked() {
+            let resp = Self::rail_item(self.settings.appearance.flat_icons, ui, &p, popout, popout, "nav-popout", Icon::Popout, tr!(lang, rail_popout), self.popout_open, pal);
+            if resp.on_hover_text(if self.popout_open { tr!(lang, rail_popout_close) } else { tr!(lang, rail_popout_open) }).clicked() {
                 let open = !self.popout_open;
                 self.set_popout(open);
             }
@@ -417,6 +420,7 @@ impl App {
     }
 
     pub(super) fn status_bar(&mut self, root: &mut egui::Ui, pal: &Palette, snap: &Snapshot, age: Age) {
+        let lang = self.lang();
         // Transient messages fade out after a while; the provider line stays.
         let message = self.fresh_status();
         // A screenshot run shows no address.
@@ -436,42 +440,51 @@ impl App {
             x += 10.0;
             // Low-power mode says so (#194): what it reduces, and whether the battery turned it on.
             if let Some(why) = self.low_power() {
-                let chip = widgets::chip(p, pos2(x, r.center().y), "Low power", pal.accent, None);
-                let tip = crate::lowpower::tooltip(why, self.settings.update_speed().interval(), self.recorder.is_recording());
+                let chip = widgets::chip(p, pos2(x, r.center().y), tr!(lang, low_power), pal.accent, None);
+                let tip = low_power_tip(lang, why, self.settings.update_speed().interval(), self.recorder.is_recording());
                 let resp = ui.interact(chip, ui.scope_id().with("status-low-power"), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
                 if resp.clicked() {
                     self.page = Page::Settings;
-                    self.pending_section = super::settings_page::section_index("General", &self.caps);
+                    self.pending_section = super::settings_page::Section::General.place(&self.caps);
                 }
                 x = chip.right() + 10.0;
             }
             let p = ui.painter();
             let mut parts: Vec<(String, Color32)> = vec![
-                (if gone { "No new readings".to_string() } else if healthy { HEALTHY.to_string() } else { snap.errors[0].clone() }, pal.text_faint),
-                (process_count_text(snap.process_count), pal.text_faint),
+                (if gone { tr!(lang, gone_status_warning).to_string() } else if healthy { tr!(lang, status_healthy).to_string() } else { snap.errors[0].clone() }, pal.text_faint),
+                (process_count_text(lang, snap.process_count), pal.text_faint),
             ];
             if let Some(ip) = &self.ip.0 {
                 parts.push((format!("IP {ip}"), pal.accent));
             }
-            parts.push((format!("Generation {}", snap.seq), pal.text_faint));
+            parts.push((tr!(lang, status_generation, number = snap.seq.to_string()), pal.text_faint));
             if self.settings.window.uptime_visible {
-                parts.push((format!("Up {}", snap.uptime.map_or_else(|| NONE_TEXT.to_string(), fmt_hms)), pal.text_faint));
+                parts.push((tr!(lang, status_uptime, time = snap.uptime.map_or_else(|| NONE_TEXT.to_string(), fmt_hms).to_string()), pal.text_faint));
             }
+            let facts = parts.len();
             // After the figures of the sample, so none of them moves (rule 258).
-            parts.extend(age.ago().map(|m| (m, pal.text_faint)));
+            let ago = age.ago(lang);
+            let ago_w = ago.as_ref().map_or(0.0, |m| 22.0 + widgets::text_width(p, m, theme::mono(11.0)));
+            parts.extend(ago.map(|m| (m, pal.text_faint)));
             if let Some(message) = message {
                 parts.push((message, pal.text));
             }
             let right_reserved = 300.0;
-            let clip = p.with_clip_rect(Rect::from_min_max(r.min, pos2(r.right() - right_reserved, r.bottom())));
+            let end = r.right() - right_reserved;
+            let clip = p.with_clip_rect(Rect::from_min_max(r.min, pos2(end, r.bottom())));
             for (i, (s, c)) in parts.iter().enumerate() {
+                // A figure that is cut off reads as another one. It is left out where a language or a long address takes its room.
+                // The age of the figures has its place before them (rule 258).
+                if (2..facts).contains(&i) && x + 12.0 + widgets::text_width(p, s, theme::mono(11.0)) + ago_w > end {
+                    continue;
+                }
                 if i > 0 {
                     clip.text(pos2(x, r.center().y), Align2::LEFT_CENTER, "\u{b7}", theme::mono(11.0), pal.text_faint);
                     x += 12.0;
                 }
                 let rr = clip.text(pos2(x, r.center().y), Align2::LEFT_CENTER, s, theme::mono(11.0), *c);
                 // What follows stays where it was.
-                let room = if gone && i == 0 { widgets::text_width(p, HEALTHY, theme::mono(11.0)) } else { 0.0 };
+                let room = if gone && i == 0 { widgets::text_width(p, tr!(lang, status_healthy), theme::mono(11.0)) } else { 0.0 };
                 x += rr.width().max(room) + 10.0;
             }
             // Recorder transport and clock.
@@ -513,16 +526,16 @@ impl App {
             p.line_segment([pos2(ball.x + 17.5, r.top() + 6.0), pos2(ball.x + 17.5, r.bottom() - 6.0)], Stroke::new(1.0_f32, pal.panel_stroke));
             if rec_resp.clicked() && !rec {
                 if let Err(e) = self.recorder.start(None) {
-                    self.status = format!("Recording: {e}");
+                    self.status = tr!(lang, recording_failed, error = e.to_string());
                 }
             }
             if stop_resp.clicked() && rec {
                 if let Some(path) = self.recorder.stop() {
-                    self.status = format!("Recording saved to {}", path.display());
+                    self.status = tr!(lang, recording_saved, path = path.display().to_string());
                 }
             }
-            rec_resp.on_hover_text(if rec { "Recording" } else { "Start recording to the recordings folder" });
-            stop_resp.on_hover_text("Stop recording");
+            rec_resp.on_hover_text(if rec { tr!(lang, recording_runs) } else { tr!(lang, recording_start) });
+            stop_resp.on_hover_text(tr!(lang, recording_stop));
         });
     }
 
@@ -544,7 +557,7 @@ impl App {
 
     pub(super) fn open_assistant_settings(&mut self) {
         self.page = Page::Settings;
-        self.pending_section = super::settings_page::section_index(super::settings_page::ASSISTANT, &self.caps);
+        self.pending_section = super::settings_page::Section::Assistant.place(&self.caps);
     }
 
     /// Ctrl+K focuses the header search on the next frame.
@@ -553,21 +566,33 @@ impl App {
     }
 }
 
+/// The tooltip of the "Low power" chip in the status bar: why the mode is on and what it does, with the sample interval in
+/// use when that is not the user's own.
+fn low_power_tip(lang: Lang, why: Why, configured: Option<Duration>, recording: bool) -> String {
+    let secs = |d: Duration| format!("{:.2}", d.as_secs_f32()).trim_end_matches('0').trim_end_matches('.').to_string();
+    let reason = match why {
+        Why::Setting => tr!(lang, low_power_on),
+        Why::Battery => tr!(lang, low_power_on_battery),
+    };
+    let does = match (lowpower::interval(configured, true, recording), configured) {
+        _ if recording => tr!(lang, low_power_recording).to_string(),
+        (None, _) => tr!(lang, low_power_paused).to_string(),
+        (Some(d), Some(c)) if d != c => tr!(lang, low_power_every_instead, seconds = secs(d), set = secs(c)),
+        (Some(d), _) => tr!(lang, low_power_every, seconds = secs(d)),
+    };
+    format!("{reason}\n{does}")
+}
+
 /// The process count in the status bar: "1 process", "N processes"; the dash without a reading
 /// ("— processes", as before). Exactly one is singular (#322).
-fn process_count_text(n: Option<usize>) -> String {
+fn process_count_text(lang: Lang, n: Option<usize>) -> String {
     match n {
-        Some(n) => widgets::counted(n as u64, "process", "processes"),
-        None => format!("{NONE_TEXT} processes"),
+        Some(n) => tr!(lang, processes, n = n as u64),
+        None => tr!(lang, processes_unknown).to_string(),
     }
 }
 
-/// The last line of the More menu (#334), also on Settings, About. It must stay true on every system and with every setting: TMOP can make
-/// internet requests (update check, Docker engine, added Docker hosts, the assistant when it is switched on; see the README, "Privacy"), so it says what
-/// TMOP does not do, not that it has no network access.
-pub(super) const ABOUT_PRIVACY_LINE: &str = "No telemetry, no licensing. TMOP sends data to a model only when you switch on the assistant and press Send (or Test).";
-
-/// The width at which [`ABOUT_PRIVACY_LINE`] wraps in the More menu.
+/// The width at which the text `about_privacy` wraps in the More menu.
 const ABOUT_PRIVACY_WIDTH: f32 = 260.0;
 
 #[cfg(test)]
@@ -575,32 +600,45 @@ mod tests {
     use super::*;
     use crate::ui::flat_icons::painted_bounds;
 
+    #[test]
+    fn the_tooltip_says_why_and_what() {
+        let t = low_power_tip(Lang::En, Why::Battery, Some(Duration::from_millis(500)), false);
+        assert!(t.contains("battery") && t.contains("every 1 s instead of 0.5 s") && t.contains("no glide"), "{t}");
+        let t = low_power_tip(Lang::En, Why::Setting, Some(Duration::from_secs(2)), false);
+        assert!(!t.contains("battery") && t.contains("every 2 s") && !t.contains("instead"), "{t}");
+        assert!(low_power_tip(Lang::En, Why::Setting, Some(Duration::from_millis(500)), true).contains("set rate while recording"));
+        assert!(low_power_tip(Lang::En, Why::Setting, None, false).contains("paused"));
+    }
+
     /// Rules 44 and 258: a faint readout says why on hover, a current one has nothing to say.
     #[test]
     fn a_readout_that_is_not_of_now_says_so() {
-        assert_eq!(readout_hint(false, Age::Now), None);
-        assert_eq!(readout_hint(true, Age::Now).as_deref(), Some(HELD_READOUT));
-        for held in [false, true] {
-            assert_eq!(readout_hint(held, Age::Old(12)).as_deref(), Some("Last reading, 12 s ago."));
+        for (lang, old) in [(Lang::En, "Last reading, 12 s ago."), (Lang::De, "Letzter Messwert, vor 12 s.")] {
+            assert_eq!(readout_hint(lang, false, Age::Now), None);
+            assert_eq!(readout_hint(lang, true, Age::Now).as_deref(), Some(tr!(lang, header_gpu_held)));
+            for held in [false, true] {
+                assert_eq!(readout_hint(lang, held, Age::Old(12)).as_deref(), Some(old));
+            }
+            assert_eq!(readout_hint(lang, false, Age::Gone(30)), None, "a dash needs no age");
         }
-        assert_eq!(readout_hint(false, Age::Gone(30)), None, "a dash needs no age");
     }
 
     /// The More menu's last line (#334) does not claim "no network access": TMOP does make some requests.
     #[test]
     fn about_line_does_not_claim_no_network() {
-        assert!(!ABOUT_PRIVACY_LINE.to_lowercase().contains("no network"));
-        assert!(ABOUT_PRIVACY_LINE.ends_with("TMOP sends data to a model only when you switch on the assistant and press Send (or Test)."));
+        let line = tr!(Lang::En, about_privacy);
+        assert!(!line.to_lowercase().contains("no network"));
+        assert!(line.ends_with("TMOP sends data to a model only when you switch on the assistant and press Send (or Test)."));
     }
 
     /// The status bar's process count (#322): "1 process", "0 processes", "2 processes", a dash without a reading.
     #[test]
     fn process_count_words() {
-        assert_eq!(process_count_text(Some(0)), "0 processes");
-        assert_eq!(process_count_text(Some(1)), "1 process");
-        assert_eq!(process_count_text(Some(2)), "2 processes");
-        assert_eq!(process_count_text(Some(312)), "312 processes");
-        assert_eq!(process_count_text(None), format!("{NONE_TEXT} processes"));
+        assert_eq!(process_count_text(Lang::En, Some(0)), "0 processes");
+        assert_eq!(process_count_text(Lang::En, Some(1)), "1 process");
+        assert_eq!(process_count_text(Lang::En, Some(2)), "2 processes");
+        assert_eq!(process_count_text(Lang::En, Some(312)), "312 processes");
+        assert_eq!(process_count_text(Lang::En, None), format!("{NONE_TEXT} processes"));
     }
 
     /// The squeezed sidebar entry (a short window: `RAIL_MIN_STEP` less the gap), with either set of icons:
@@ -611,9 +649,10 @@ mod tests {
         assert_eq!(RAIL_MIN_STEP - RAIL_GAP, 36.0);
         for height in [36.0, 39.9, 40.0, 43.9, 44.0, 46.0] {
         let entry = Rect::from_min_size(pos2(12., 40.), vec2(RAIL_ITEM.0, height));
-        let mut items: Vec<(Icon, &str)> = Page::NAV.iter().map(|p| (p.icon(), p.rail_label())).collect();
+        let mut items: Vec<(Icon, &str)> = Page::NAV.iter().map(|p| (p.icon(), p.rail_label(Lang::En))).collect();
         items.extend([(Icon::Gear, "Settings"), (Icon::Popout, "Popout")]);
-        for (icon, label) in items {
+        for (icon, label) in &items {
+            let icon = *icon;
             for (active, flat) in [(false, true), (true, true), (false, false), (true, false)] {
                 let (_, label_rect) = painted_bounds(|p| rail_art(flat, p, entry, icon, label, active, Color32::WHITE, Color32::WHITE));
                 let glyph = rail_glyph(entry);
@@ -631,6 +670,34 @@ mod tests {
             }
         }
         }
+    }
+
+    /// Rule 229: the short names of every language and every system fit the sidebar entry, also in the heavier type of the
+    /// page shown.
+    #[test]
+    fn rail_labels_fit_in_every_language() {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx, None);
+        let mut wide = Vec::new();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            for lang in Lang::ALL {
+                let labels = [
+                    tr!(lang, rail_kernel_modules),
+                    tr!(lang, rail_kernel_extensions),
+                    tr!(lang, rail_drivers),
+                    tr!(lang, rail_popout),
+                ];
+                for label in Page::NAV.into_iter().chain([Page::Findings, Page::Settings]).map(|p| p.rail_label(lang)).chain(labels) {
+                    let w = [theme::ui(10.0), theme::semibold(10.0)].map(|f| widgets::tracked_width(ui.painter(), label, f, 0.04)).into_iter().fold(0.0, f32::max);
+                    assert!(w > 5.0, "{label:?} was measured");
+                    if w > RAIL_ITEM.0 {
+                        wide.push(format!("{label}: {w}"));
+                    }
+                }
+            }
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(wide, Vec::<String>::new());
     }
 
     #[test]

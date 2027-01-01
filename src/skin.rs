@@ -341,18 +341,6 @@ impl Quadrant {
             Self::Power => "power",
         }
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Cpu => "CPU",
-            Self::Gpu => "GPU",
-            Self::Disk => "DISK",
-            Self::Network => "NET",
-            Self::Memory => "MEM",
-            Self::Thermal => "TEMP",
-            Self::Power => "POWER",
-        }
-    }
 }
 
 /// Where a skin came from.

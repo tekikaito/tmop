@@ -2,7 +2,9 @@
 //! actions that run as tasks on the worker. [`request`] is the entry point for every action
 //! chosen from a toolbar or a context menu; [`show`] runs once per frame at the end of the page.
 
-use super::{engine_wizard, wizards, Snap};
+use crate::i18n::{label, Label, Lang, Piece};
+use crate::tr;
+use super::{engine_wizard, wizards, words, Snap};
 use crate::docker::backend::{Command, ContainerAction, NoticeKind, PruneKind, Task};
 use crate::docker::stack::{stack_action, StackAction};
 use crate::ui::kit;
@@ -23,12 +25,13 @@ pub enum PendingAction {
     Stack { name: String, action: StackAction },
 }
 
-/// A confirmation waiting for the user.
+/// A confirmation waiting for the user. [`question`] has its words, which are made when it is drawn.
 #[derive(Debug)]
 pub struct Confirm {
-    pub title: String,
-    /// Question and context lines, such as "Remove container nginx-1?" and "Host: desktop-linux".
-    pub lines: Vec<String>,
+    /// Name of the host it would run on.
+    pub host: String,
+    /// The container to remove is running.
+    pub running: bool,
     pub action: PendingAction,
     /// Text typed into the confirmation field.
     pub typed: String,
@@ -36,7 +39,7 @@ pub struct Confirm {
     pub require: Option<String>,
     pub danger: bool,
     /// Checkboxes such as "Force"; the value is read when the action runs.
-    pub options: Vec<(String, bool)>,
+    pub options: Vec<(Label, bool)>,
 }
 
 /// A stack action running on the worker. `ids` are the containers marked busy until it ends.
@@ -56,8 +59,9 @@ pub struct DialogState {
 
 /// Runs an action chosen from a toolbar or menu: asks first when the action needs it.
 pub fn request(app: &mut App, action: PendingAction) {
+    let lang = app.lang();
     if app.docker.ui.snap.read_only {
-        app.docker.ui.toast(NoticeKind::Error, "This host is read-only");
+        app.docker.ui.toast(NoticeKind::Error, tr!(lang, docker_why_read_only));
         return;
     }
     if needs_confirm(&action) {
@@ -84,73 +88,69 @@ fn is_running(snap: &Snap, id: &str) -> bool {
 
 /// Builds the confirmation for `action` on `host`.
 fn confirm_for(host: &str, snap: &Snap, action: PendingAction) -> Confirm {
-    let host_line = format!("Host: {host}");
-    let (title, lines, options, require) = match &action {
-        PendingAction::Container { id, name, action: ContainerAction::Remove { .. } } => {
-            let mut lines = vec![format!("Remove container {name}?"), host_line];
-            if is_running(snap, id) {
-                lines.push("The container is running and will be killed.".into());
-            }
-            let options = vec![("Also remove anonymous volumes".to_string(), false), ("Force".to_string(), false)];
-            ("Remove container".to_string(), lines, options, None)
-        }
-        PendingAction::Image { name, .. } => {
-            let lines = vec![format!("Remove image {name}?"), host_line];
-            ("Remove image".to_string(), lines, vec![("Force".to_string(), false)], None)
-        }
-        PendingAction::Volume { name } => {
-            let lines = vec![format!("Remove volume {name}?"), host_line, "Its data is lost.".into()];
-            ("Remove volume".to_string(), lines, Vec::new(), Some(name.clone()))
-        }
-        PendingAction::Network { name, .. } => {
-            let lines = vec![format!("Remove network {name}?"), host_line];
-            ("Remove network".to_string(), lines, Vec::new(), None)
-        }
-        PendingAction::Prune(kind) => (prune_title(kind).to_string(), vec![prune_text(kind, host)], Vec::new(), None),
-        PendingAction::Stack { name, action: StackAction::Down { .. } } => {
-            let lines = vec![format!("Stop and remove the containers and networks of stack {name}?"), host_line];
-            ("Down stack".to_string(), lines, vec![("Also remove volumes".to_string(), false)], None)
-        }
-        _ => ("Confirm".to_string(), vec![host_line], Vec::new(), None),
+    let options: &[Label] = match &action {
+        PendingAction::Container { action: ContainerAction::Remove { .. }, .. } => &[label::docker_remove_anonymous, label::docker_force],
+        PendingAction::Image { .. } => &[label::docker_force],
+        PendingAction::Stack { action: StackAction::Down { .. }, .. } => &[label::docker_remove_volumes],
+        _ => &[],
     };
-    Confirm { title, lines, action, typed: String::new(), require, danger: true, options }
+    let require = match &action {
+        PendingAction::Volume { name } => Some(name.clone()),
+        _ => None,
+    };
+    let running = matches!(&action, PendingAction::Container { id, .. } if is_running(snap, id));
+    Confirm { host: host.to_string(), running, typed: String::new(), require, danger: true, options: options.iter().map(|o| (*o, false)).collect(), action }
 }
 
-fn prune_title(kind: &PruneKind) -> &'static str {
-    match kind {
-        PruneKind::Containers => "Prune containers",
-        PruneKind::Images => "Prune dangling images",
-        PruneKind::ImagesAll => "Prune unused images",
-        PruneKind::Volumes => "Prune volumes",
-        PruneKind::Networks => "Prune networks",
-        PruneKind::BuildCache => "Prune build cache",
-    }
-}
-
-fn prune_text(kind: &PruneKind, host: &str) -> String {
-    match kind {
-        PruneKind::Containers => format!("Removes all stopped containers on {host}."),
-        PruneKind::Images => format!("Removes dangling images (untagged and unused) on {host}."),
-        PruneKind::ImagesAll => format!("Removes all images not used by a container on {host}."),
-        PruneKind::Volumes => format!("Removes all volumes not used by a container on {host}. Their data is lost."),
-        PruneKind::Networks => format!("Removes all networks not used by a container on {host}."),
-        PruneKind::BuildCache => format!("Removes the build cache on {host}."),
-    }
+/// The title of a confirmation, the question and what else there is to know before it is answered.
+fn question(lang: Lang, c: &Confirm) -> (&'static str, String, Vec<String>) {
+    let host = c.host.as_str();
+    let mut more = vec![tr!(lang, docker_on_host, host = host)];
+    let (title, question) = match &c.action {
+        PendingAction::Container { name, action: ContainerAction::Remove { .. }, .. } => {
+            if c.running {
+                more.push(tr!(lang, docker_running_killed_warning).into());
+            }
+            (tr!(lang, docker_remove_container), tr!(lang, docker_remove_container_question, name = name))
+        }
+        PendingAction::Image { name, .. } => (tr!(lang, docker_remove_image), tr!(lang, docker_remove_image_question, name = name)),
+        PendingAction::Volume { name } => {
+            more.push(tr!(lang, docker_data_lost_warning).into());
+            (tr!(lang, docker_remove_volume), tr!(lang, docker_remove_volume_question, name = name))
+        }
+        PendingAction::Network { name, .. } => (tr!(lang, docker_remove_network), tr!(lang, docker_remove_network_question, name = name)),
+        PendingAction::Prune(kind) => {
+            // The sentence names the host itself.
+            more.clear();
+            match kind {
+                PruneKind::Containers => (tr!(lang, docker_prune_containers), tr!(lang, docker_prune_containers_warning, host = host)),
+                PruneKind::Images => (tr!(lang, docker_prune_dangling), tr!(lang, docker_prune_dangling_warning, host = host)),
+                PruneKind::ImagesAll => (tr!(lang, docker_prune_images), tr!(lang, docker_prune_images_warning, host = host)),
+                PruneKind::Volumes => (tr!(lang, docker_prune_volumes), tr!(lang, docker_prune_volumes_warning, host = host)),
+                PruneKind::Networks => (tr!(lang, docker_prune_networks), tr!(lang, docker_prune_networks_warning, host = host)),
+                PruneKind::BuildCache => (tr!(lang, docker_prune_cache), tr!(lang, docker_prune_cache_warning, host = host)),
+            }
+        }
+        PendingAction::Stack { name, action: StackAction::Down { .. } } => (tr!(lang, docker_down_stack), tr!(lang, docker_down_question, name = name)),
+        _ => (tr!(lang, docker_confirm), more.remove(0)),
+    };
+    (title, question, more)
 }
 
 /// Button text of the confirmation.
-fn verb(action: &PendingAction) -> &'static str {
+fn verb(action: &PendingAction) -> Label {
     match action {
-        PendingAction::Container { .. } | PendingAction::Image { .. } | PendingAction::Volume { .. } | PendingAction::Network { .. } => "Remove",
-        PendingAction::Prune(_) => "Prune",
-        PendingAction::Stack { .. } => "Down",
+        PendingAction::Container { .. } | PendingAction::Image { .. } | PendingAction::Volume { .. } | PendingAction::Network { .. } => label::remove,
+        PendingAction::Prune(_) => label::docker_prune,
+        PendingAction::Stack { .. } => label::docker_down,
     }
 }
 
 /// Carries out an action. `options` are the confirmation checkboxes, in the order they were built.
-fn execute(app: &mut App, action: PendingAction, options: &[(String, bool)]) {
+fn execute(app: &mut App, action: PendingAction, options: &[(Label, bool)]) {
+    let lang = app.lang();
     if app.docker.ui.snap.read_only {
-        app.docker.ui.toast(NoticeKind::Error, "This host is read-only");
+        app.docker.ui.toast(NoticeKind::Error, tr!(lang, docker_why_read_only));
         return;
     }
     let opt = |i: usize| options.get(i).is_some_and(|o| o.1);
@@ -192,15 +192,16 @@ fn stack_progress(action: StackAction) -> &'static str {
 
 /// Starts a stack action on the worker runtime and marks the stack's containers busy.
 fn run_stack(app: &mut App, name: String, action: StackAction) {
+    let lang = app.lang();
     let snap = &app.docker.ui.snap;
     let Some(stack) = snap.stacks.iter().find(|s| s.name == name).cloned() else {
-        app.docker.ui.toast(NoticeKind::Error, format!("Stack {name} is gone"));
+        app.docker.ui.toast(NoticeKind::Error, tr!(lang, docker_stack_gone, name = name));
         return;
     };
     let (containers, networks, volumes) = (snap.containers.clone(), snap.networks.clone(), snap.volumes.clone());
     let Some(backend) = app.docker.backend.as_ref() else { return };
     let Some(engine) = backend.engine() else {
-        app.docker.ui.toast(NoticeKind::Error, "Not connected to Docker");
+        app.docker.ui.toast(NoticeKind::Error, tr!(lang, docker_not_connected));
         return;
     };
     let ids = stack.containers.clone();
@@ -213,7 +214,7 @@ fn run_stack(app: &mut App, name: String, action: StackAction) {
 }
 
 /// Collects finished stack tasks: clears their busy marks, toasts the result and refreshes.
-fn poll_stack_tasks(app: &mut App) {
+fn poll_stack_tasks(app: &mut App, lang: Lang) {
     let tasks = std::mem::take(&mut app.docker.ui.dialogs.stack_tasks);
     let mut running = Vec::new();
     let mut done = Vec::new();
@@ -232,26 +233,25 @@ fn poll_stack_tasks(app: &mut App) {
             b.send(Command::Refresh);
         }
         match result {
-            Ok(text) => app.docker.ui.toast(NoticeKind::Success, text),
-            Err(text) => app.docker.ui.toast(NoticeKind::Error, format!("{}: {text}", t.stack)),
+            Ok(text) => app.docker.ui.toast(NoticeKind::Success, words::said(lang, &text)),
+            Err(text) => app.docker.ui.toast(NoticeKind::Error, format!("{}: {}", t.stack, words::said(lang, &text))),
         }
     }
 }
 
 /// Draws the confirmation window, if one is pending.
-fn confirm_window(app: &mut App, ctx: &egui::Context, pal: &Palette) {
+fn confirm_window(app: &mut App, ctx: &egui::Context, pal: &Palette, lang: Lang) {
     let enter = ctx.input(|i| i.key_pressed(Key::Enter));
     let escape = ctx.input(|i| i.key_pressed(Key::Escape));
     let Some(c) = app.docker.ui.dialogs.confirm.as_mut() else { return };
-    let title = c.title.clone();
     let ready = c.require.as_ref().is_none_or(|r| c.typed == *r);
-    let verb = verb(&c.action);
+    let verb = verb(&c.action).show(lang);
     let danger = c.danger;
     let mut answer: Option<bool> = None;
-    let (question, context) = c.lines.split_first().map(|(q, rest)| (q.clone(), rest.to_vec())).unwrap_or_default();
+    let (title, question, context) = question(lang, c);
     kit::dialog(ctx, "docker-confirm", |ui| {
         let tone = if danger { theme::status(pal).danger } else { pal.accent };
-        kit::dialog_header(ui, pal, Some((if danger { Icon::Octagon } else { Icon::Alert }, tone)), &title, &question);
+        kit::dialog_header(ui, pal, Some((if danger { Icon::Octagon } else { Icon::Alert }, tone)), &[Piece::words(title)], &question);
         for line in &context {
             ui.add_space(4.0);
             ui.label(RichText::new(line.as_str()).font(theme::ui(13.0)).color(pal.text_dim));
@@ -259,17 +259,17 @@ fn confirm_window(app: &mut App, ctx: &egui::Context, pal: &Palette) {
         if !c.options.is_empty() {
             ui.add_space(10.0);
             for (label, value) in c.options.iter_mut() {
-                ui.checkbox(value, theme::button_text(label.as_str()));
+                ui.checkbox(value, theme::button_text(label.show(lang)));
             }
         }
         if c.require.is_some() {
             ui.add_space(10.0);
-            ui.add(widgets::text_edit(egui::TextEdit::singleline(&mut c.typed).hint_text("Type the volume name to confirm").desired_width(f32::INFINITY), true));
+            ui.add(widgets::text_edit(egui::TextEdit::singleline(&mut c.typed).hint_text(tr!(lang, docker_type_volume_warning)).desired_width(f32::INFINITY), true));
         }
         ui.add_space(12.0);
         // The verb stays disabled until the volume name is typed.
         let go = if danger { ButtonKind::DangerFill } else { ButtonKind::Primary };
-        match wizards::footer(ui, pal, &[(ButtonKind::Ghost, "Cancel", true), (go, verb, ready)]) {
+        match wizards::footer(ui, pal, &[(ButtonKind::Ghost, tr!(lang, cancel), true), (go, verb, ready)]) {
             Some(0) => answer = Some(false),
             Some(_) => answer = Some(true),
             None => {}
@@ -294,12 +294,12 @@ fn confirm_window(app: &mut App, ctx: &egui::Context, pal: &Palette) {
 
 /// Draws any open dialog. Called from the Docker page each frame.
 pub fn show(app: &mut App, ctx: &egui::Context, fd: &FrameData<'_>) {
-    poll_stack_tasks(app);
+    poll_stack_tasks(app, fd.lang);
     if !app.docker.ui.dialogs.stack_tasks.is_empty() {
         // Task completion does not wake the UI, so poll again shortly.
         ctx.request_repaint_after(Duration::from_millis(200));
     }
-    confirm_window(app, ctx, &fd.pal);
+    confirm_window(app, ctx, &fd.pal, fd.lang);
     wizards::show(app, ctx, fd);
     if app.caps.engine {
         engine_wizard::show(app, ctx, fd);

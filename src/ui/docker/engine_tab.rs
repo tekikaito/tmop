@@ -1,7 +1,9 @@
 //! Engine tab of the Docker page: engine facts, recent engine events and the TMOP engine card
 //! (set-up, progress, start/stop, updates, removal and the engine's settings).
 
-use super::{engine_wizard, wizards, Snap};
+use crate::i18n::Lang;
+use crate::tr;
+use super::{engine_wizard, wizards, words, Snap};
 use crate::docker::backend::NoticeKind;
 use crate::docker::model::{format_bytes, EngineStatus};
 use crate::engine::config::Limits;
@@ -45,36 +47,36 @@ pub struct EngineTabState {
 
 /// Draws the engine tab in `rect`.
 pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<'_>) {
-    let pal = fd.pal;
+    let (pal, lang) = (fd.pal, fd.lang);
     let snap = &app.docker.ui.snap;
     let p = ui.painter().clone();
     let cols = kit::hsplit(rect, &[1.0, 1.0], 14.0);
 
     // Engine facts, with the engine's warnings underneath.
-    let left = kit::section_card(&p, cols[0], &pal, "Engine", "");
+    let left = kit::section_card(&p, cols[0], &pal, tr!(lang, docker_engine), "");
     match &snap.info {
         Some(info) => {
             let or_dash = |s: &str| if s.is_empty() { "-".to_string() } else { s.to_string() };
             // Versions, paths and counts read as code.
             let mut items = vec![
-                ("Name".to_string(), or_dash(&info.name), false, None),
-                ("Server version".to_string(), or_dash(&info.server_version), true, None),
-                ("API version".to_string(), or_dash(&info.api_version), true, None),
-                ("OS".to_string(), or_dash(&info.os), false, None),
-                ("Architecture".to_string(), or_dash(&info.arch), true, None),
-                ("Kernel".to_string(), or_dash(&info.kernel), true, None),
-                ("CPUs".to_string(), info.cpus().text(|v| v.to_string()), true, None),
-                ("Memory".to_string(), info.mem_total().text(format_bytes), true, None),
-                ("Storage driver".to_string(), or_dash(&info.driver), true, None),
-                ("Docker root".to_string(), or_dash(&info.docker_root), true, None),
-                ("Cgroup version".to_string(), or_dash(&info.cgroup_version), true, None),
-                ("Images".to_string(), info.images().text(|v| v.to_string()), true, None),
-                ("Swarm".to_string(), or_dash(&info.swarm), false, None),
+                (tr!(lang, col_name).to_string(), or_dash(&info.name), false, None),
+                (tr!(lang, engine_server_version).to_string(), or_dash(&info.server_version), true, None),
+                (tr!(lang, engine_api_version).to_string(), or_dash(&info.api_version), true, None),
+                (tr!(lang, engine_os).to_string(), or_dash(&info.os), false, None),
+                (tr!(lang, col_architecture).to_string(), or_dash(&info.arch), true, None),
+                (tr!(lang, metric_kernel).to_string(), or_dash(&info.kernel), true, None),
+                (tr!(lang, engine_cpus).to_string(), info.cpus().text(|v| v.to_string()), true, None),
+                (tr!(lang, device_memory).to_string(), info.mem_total().text(format_bytes), true, None),
+                (tr!(lang, engine_storage_driver).to_string(), or_dash(&info.driver), true, None),
+                (tr!(lang, engine_root).to_string(), or_dash(&info.docker_root), true, None),
+                (tr!(lang, engine_cgroup).to_string(), or_dash(&info.cgroup_version), true, None),
+                (tr!(lang, docker_images).to_string(), info.images().text(|v| v.to_string()), true, None),
+                (tr!(lang, engine_swarm).to_string(), or_dash(&info.swarm), false, None),
             ];
             // The row of the counts by state is left out when the engine gave none of them (rule 68).
-            if let Some(text) = info.containers_by_state() {
-                let at = items.iter().position(|r| r.0 == "Images").unwrap_or(items.len());
-                items.insert(at, ("Containers".to_string(), text, true, None));
+            if let Some(text) = words::by_state(lang, info) {
+                let at = items.len() - 2;
+                items.insert(at, (tr!(lang, containers).to_string(), text, true, None));
             }
             let bottom = kit::kv_grid(&p, left, &pal, &items, 130.0, 22.0);
             let mut y = bottom + 8.0;
@@ -86,16 +88,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<'_>) {
                 y += 16.0;
             }
         }
-        None => kit::empty_state(&p, left, &pal, engine_status_text(snap)),
+        None => kit::empty_state(&p, left, &pal, engine_status_text(lang, snap)),
     }
 
     // Recent events on top, the TMOP engine card below; in a short window the events give way
     // (down to a heading and a row) so the engine card keeps room for its controls.
     let (events_h, _) = kit::card_pair_heights(cols[1].height(), 14.0, EVENTS_H, EVENTS_MIN_H, ENGINE_CARD_H);
     let right = kit::vsplit(cols[1], &[events_h, -1.0], 14.0);
-    let events = kit::section_card(&p, right[0], &pal, "Recent events", "");
+    let events = kit::section_card(&p, right[0], &pal, tr!(lang, engine_events), "");
     if snap.events.is_empty() {
-        kit::empty_state(&p, events, &pal, "No events yet");
+        kit::empty_state(&p, events, &pal, tr!(lang, engine_no_events));
     }
     let time_w = 90.0;
     let kind_w = 90.0;
@@ -107,7 +109,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<'_>) {
         }
         let mid = y + EVENT_ROW_H / 2.0;
         let mut x = events.left();
-        text_fit(&p, pos2(x, mid), Align2::LEFT_CENTER, &ago(e.at), theme::mono(11.0), pal.text_faint, time_w - 8.0);
+        text_fit(&p, pos2(x, mid), Align2::LEFT_CENTER, &ago(lang, e.at), theme::mono(11.0), pal.text_faint, time_w - 8.0);
         x += time_w;
         text_fit(&p, pos2(x, mid), Align2::LEFT_CENTER, &e.kind, theme::ui(12.0), pal.text_dim, kind_w - 8.0);
         x += kind_w;
@@ -117,34 +119,34 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, rect: Rect, fd: &FrameData<'_>) {
         y += EVENT_ROW_H;
     }
 
-    let tm = kit::section_card(&p, right[1], &pal, "TMOP engine", "");
-    engine_card(app, ui, tm, &pal);
+    let tm = kit::section_card(&p, right[1], &pal, tr!(lang, engine_tmop), "");
+    engine_card(app, ui, tm, &pal, lang);
 }
 
 /// Empty-state text for the engine card.
-fn engine_status_text(snap: &Snap) -> &'static str {
+fn engine_status_text(lang: Lang, snap: &Snap) -> &'static str {
     match snap.status {
-        EngineStatus::Connected => "No engine information",
-        EngineStatus::Unreachable => "Engine not reachable",
-        EngineStatus::Connecting | EngineStatus::Unknown => "Connecting...",
+        EngineStatus::Connected => tr!(lang, engine_no_info),
+        EngineStatus::Unreachable => tr!(lang, docker_unreachable),
+        EngineStatus::Connecting | EngineStatus::Unknown => tr!(lang, docker_connecting_dots),
     }
 }
 
 /// "12 s ago" style age of an event.
-fn ago(at: Instant) -> String {
+fn ago(lang: Lang, at: Instant) -> String {
     let s = at.elapsed().as_secs();
     if s < 60 {
-        format!("{s} s ago")
+        tr!(lang, engine_seconds_ago, seconds = s.to_string())
     } else if s < 3600 {
-        format!("{} min ago", s / 60)
+        tr!(lang, engine_minutes_ago, minutes = (s / 60).to_string())
     } else {
-        format!("{} h ago", s / 3600)
+        tr!(lang, engine_hours_ago, hours = (s / 3600).to_string())
     }
 }
 
 /// The TMOP engine card: scrollable, drawn by the engine phase.
-fn engine_card(app: &mut App, ui: &mut egui::Ui, rect: Rect, pal: &Palette) {
-    let status = app.docker.engine.status();
+fn engine_card(app: &mut App, ui: &mut egui::Ui, rect: Rect, pal: &Palette, lang: Lang) {
+    let status = app.docker.engine_status();
     {
         // The drafts start from the engine's own limits the first time the tab is drawn.
         let tab = &mut app.docker.ui.engine_tab;
@@ -157,7 +159,7 @@ fn engine_card(app: &mut App, ui: &mut egui::Ui, rect: Rect, pal: &Palette) {
     let mut open_wizard = false;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::LEFT)), |ui| {
         egui::ScrollArea::vertical().id_salt("engine-card").auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
-            card_body(app, ui, pal, &status, &mut open_wizard);
+            card_body(app, ui, pal, lang, &status, &mut open_wizard);
         });
     });
     if open_wizard {
@@ -166,53 +168,53 @@ fn engine_card(app: &mut App, ui: &mut egui::Ui, rect: Rect, pal: &Palette) {
 }
 
 /// Card content by phase: unsupported, set-up, progress, or the installed engine's controls.
-fn card_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette, st: &Status, open_wizard: &mut bool) {
+fn card_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette, lang: Lang, st: &Status, open_wizard: &mut bool) {
     if st.phase == Phase::Unsupported {
-        ui.label(RichText::new("TMOP's own engine is available on Windows only.").font(theme::ui(12.5)).color(pal.text_dim));
+        ui.label(RichText::new(tr!(lang, engine_windows_only)).font(theme::ui(12.5)).color(pal.text_dim));
         return;
     }
     if let Some(e) = &st.error {
-        ui.label(RichText::new(e).font(theme::ui(12.0)).color(pal.warn));
+        ui.label(RichText::new(words::said(lang, e)).font(theme::ui(12.0)).color(pal.warn));
     }
     match st.phase {
-        Phase::Installing | Phase::Updating | Phase::Removing | Phase::Starting | Phase::Stopping => progress_body(app, ui, pal, st),
-        Phase::Stopped | Phase::Running => installed_body(app, ui, pal, st),
-        _ if st.installed_version.is_some() => installed_body(app, ui, pal, st),
-        _ => setup_body(app, ui, pal, st, open_wizard),
+        Phase::Installing | Phase::Updating | Phase::Removing | Phase::Starting | Phase::Stopping => progress_body(app, ui, pal, lang, st),
+        Phase::Stopped | Phase::Running => installed_body(app, ui, pal, lang, st),
+        _ if st.installed_version.is_some() => installed_body(app, ui, pal, lang, st),
+        _ => setup_body(app, ui, pal, lang, st, open_wizard),
     }
 }
 
 /// Not installed (or a failed set-up): what it is, the WSL status and the set-up entry points.
-fn setup_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette, st: &Status, open_wizard: &mut bool) {
+fn setup_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette, lang: Lang, st: &Status, open_wizard: &mut bool) {
     ui.label(
-        RichText::new("Run Docker without Docker Desktop. TMOP downloads a small Linux system (about 140 MB) from GitHub and runs it in WSL 2.")
+        RichText::new(tr!(lang, engine_about))
             .font(theme::ui(12.5))
             .color(pal.text_dim),
     );
-    wsl_line(ui, pal, &st.wsl);
+    wsl_line(ui, pal, lang, &st.wsl);
     ui.horizontal(|ui| {
-        if wizards::enabled_button(ui, "Set up engine...", pal, !st.busy) {
+        if wizards::enabled_button(ui, tr!(lang, engine_set_up_dots), pal, !st.busy) {
             *open_wizard = true;
         }
-        if st.wsl == WslCheck::Missing && widgets::button(ui, "Install WSL...", pal, None).clicked() {
+        if st.wsl == WslCheck::Missing && widgets::button(ui, tr!(lang, engine_install_wsl), pal, None).clicked() {
             if let Err(e) = app.docker.engine.install_wsl() {
-                app.docker.ui.toast(NoticeKind::Error, e);
+                app.docker.ui.toast(NoticeKind::Error, words::said(lang, &e));
             }
         }
     });
     if st.wsl == WslCheck::Missing {
-        ui.label(RichText::new("Windows asks for permission; restart your PC when it finishes.").font(theme::ui(12.0)).color(pal.text_faint));
+        ui.label(RichText::new(tr!(lang, engine_wsl_restart)).font(theme::ui(12.0)).color(pal.text_faint));
     }
 }
 
 /// Progress of a running operation, with Cancel while the set-up downloads.
-fn progress_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette, st: &Status) {
-    let step = st.progress.as_ref().map(|p| p.step.clone()).unwrap_or_else(|| phase_text(st.phase).to_string());
+fn progress_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette, lang: Lang, st: &Status) {
+    let step = st.progress.as_ref().map(|p| words::said(lang, &p.step)).unwrap_or_else(|| phase_text(lang, st.phase).to_string());
     ui.label(RichText::new(step).font(theme::ui(12.5)).color(pal.text));
     let bar = match st.progress.as_ref().filter(|p| p.total > 0) {
         Some(p) => {
             let fraction = (p.done as f32 / p.total as f32).clamp(0.0, 1.0);
-            egui::ProgressBar::new(fraction).text(format!("{} / {} MB", p.done / MIB, p.total / MIB))
+            egui::ProgressBar::new(fraction).text(tr!(lang, engine_megabytes, done = (p.done / MIB).to_string(), all = (p.total / MIB).to_string()))
         }
         None => {
             // Unknown total: the bar keeps sweeping until the step reports a size.
@@ -222,143 +224,143 @@ fn progress_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette, st: &Status) {
         }
     };
     ui.add(bar.desired_width(ui.available_width().min(420.0)));
-    if st.phase == Phase::Installing && widgets::button(ui, "Cancel", pal, None).clicked() {
+    if st.phase == Phase::Installing && widgets::button(ui, tr!(lang, cancel), pal, None).clicked() {
         app.docker.engine.cancel();
     }
 }
 
 /// Status line and the controls of an installed engine.
-fn installed_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette, st: &Status) {
+fn installed_body(app: &mut App, ui: &mut egui::Ui, pal: &Palette, lang: Lang, st: &Status) {
     let running = st.phase == Phase::Running;
-    let relay = if st.relay_running { "relay running" } else { "relay not running" };
     // The stored version is the release tag, which already starts with `v`.
-    let version = st.installed_version.clone().unwrap_or_default();
-    let state = if running { "running" } else { "stopped" };
-    let line = format!("Engine {version} - {state} - {relay} - context `{}`", st.context_name);
+    let (version, context) = (st.installed_version.as_deref().unwrap_or_default(), st.context_name.as_str());
+    let line = match (running, st.relay_running) {
+        (true, true) => tr!(lang, engine_line_running, version = version, context = context),
+        (true, false) => tr!(lang, engine_line_running_alone, version = version, context = context),
+        (false, true) => tr!(lang, engine_line_stopped, version = version, context = context),
+        (false, false) => tr!(lang, engine_line_stopped_alone, version = version, context = context),
+    };
     ui.label(RichText::new(line).font(theme::ui(12.5)).color(pal.text));
     let busy = st.busy;
     ui.horizontal_wrapped(|ui| {
-        if !running && wizards::enabled_button(ui, "Start", pal, !busy) {
+        if !running && wizards::enabled_button(ui, tr!(lang, svc_start), pal, !busy) {
             app.docker.engine.start();
         }
         if running {
-            if wizards::enabled_button(ui, "Stop", pal, !busy) {
+            if wizards::enabled_button(ui, tr!(lang, svc_stop), pal, !busy) {
                 app.docker.engine.stop();
             }
-            if wizards::enabled_button(ui, "Restart", pal, !busy) {
+            if wizards::enabled_button(ui, tr!(lang, svc_restart), pal, !busy) {
                 app.docker.engine.restart();
             }
         }
         if let Some(v) = &st.update_available {
-            if wizards::enabled_button(ui, &format!("Update to {v}"), pal, !busy) {
+            if wizards::enabled_button(ui, &tr!(lang, engine_update_to, version = v), pal, !busy) {
                 app.docker.engine.update();
             }
         }
-        if wizards::enabled_button(ui, "Open data folder", pal, !busy) {
+        if wizards::enabled_button(ui, tr!(lang, engine_open_folder), pal, !busy) {
             if let Err(e) = kit::reveal(&st.data_dir) {
                 app.docker.ui.toast(NoticeKind::Error, e.to_string());
             }
         }
-        if wizards::enabled_button(ui, "Remove engine...", pal, !busy) {
+        if wizards::enabled_button(ui, tr!(lang, engine_remove_dots), pal, !busy) {
             app.docker.ui.engine_tab.confirm_remove = true;
         }
     });
 
     if app.docker.ui.engine_tab.confirm_remove {
         ui.label(
-            RichText::new(format!(
-                "This removes the engine, its data folder and all containers, images and volumes stored in it. The `{}` Docker context, the PATH entry and the autostart entry are removed too.",
-                st.context_name
-            ))
+            RichText::new(tr!(lang, engine_remove_warning, context = &st.context_name))
             .font(theme::ui(12.0))
             .color(pal.warn),
         );
         ui.horizontal(|ui| {
-            if wizards::enabled_button(ui, "Remove", pal, !busy) {
+            if wizards::enabled_button(ui, tr!(lang, remove), pal, !busy) {
                 app.docker.ui.engine_tab.confirm_remove = false;
                 app.docker.engine.remove();
             }
-            if widgets::button(ui, "Keep", pal, None).clicked() {
+            if widgets::button(ui, tr!(lang, engine_keep), pal, None).clicked() {
                 app.docker.ui.engine_tab.confirm_remove = false;
             }
         });
     }
 
     ui.add_space(6.0);
-    if let Some(on) = switch_row(ui, pal, !busy, "Start engine at login", st.autostart) {
+    if let Some(on) = switch_row(ui, pal, !busy, tr!(lang, engine_at_login), st.autostart) {
         if let Err(e) = app.docker.engine.set_autostart(on) {
-            app.docker.ui.toast(NoticeKind::Error, e);
+            app.docker.ui.toast(NoticeKind::Error, words::said(lang, &e));
         }
     }
-    if let Some(on) = switch_row(ui, pal, !busy, "Publish ports on this PC only", st.ports_local_only) {
+    if let Some(on) = switch_row(ui, pal, !busy, tr!(lang, engine_local_ports), st.ports_local_only) {
         app.docker.engine.set_ports_local_only(on);
     }
     if !st.ports_local_only {
-        help_line(ui, pal, "Off: containers' published ports are reachable from your network. Windows asks once for permission to allow them through the firewall.");
+        help_line(ui, pal, tr!(lang, engine_ports_warning));
         ui.horizontal(|ui| {
             ui.add_space(HELP_INDENT);
-            if wizards::enabled_button(ui, "Allow in firewall...", pal, !busy) {
+            if wizards::enabled_button(ui, tr!(lang, engine_firewall), pal, !busy) {
                 if let Err(e) = app.docker.engine.add_firewall_rule() {
-                    app.docker.ui.toast(NoticeKind::Error, e);
+                    app.docker.ui.toast(NoticeKind::Error, words::said(lang, &e));
                 }
             }
         });
     }
-    if let Some(on) = switch_row(ui, pal, !busy, "Use TMOP as default Docker", st.default_docker) {
+    if let Some(on) = switch_row(ui, pal, !busy, tr!(lang, engine_default), st.default_docker) {
         if let Err(e) = app.docker.engine.set_default_docker(on) {
-            app.docker.ui.toast(NoticeKind::Error, e);
+            app.docker.ui.toast(NoticeKind::Error, words::said(lang, &e));
         }
     }
     let bin_dir = Overrides::from_env().bin_dir();
     help_line(
         ui,
         pal,
-        &format!("Installs the docker command into {} and makes `{}` the current context. Can be switched off again.", bin_dir.display(), st.context_name),
+        &tr!(lang, engine_default_hint, folder = bin_dir.display().to_string(), context = &st.context_name),
     );
-    if let Some(on) = switch_row(ui, pal, true, "Check for engine updates on start", app.settings.docker.engine_update_check) {
+    if let Some(on) = switch_row(ui, pal, true, tr!(lang, engine_check_updates), app.settings.docker.engine_update_check) {
         app.settings.docker.engine_update_check = on;
         app.settings_dirty = true;
     }
 
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("CPUs").font(theme::ui(13.0)).color(pal.text_dim));
-        ui.add_enabled(!busy, egui::DragValue::new(&mut app.docker.ui.engine_tab.cpus).range(0..=256)).on_hover_text("0 = unlimited");
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(tr!(lang, engine_cpus)).font(theme::ui(13.0)).color(pal.text_dim));
+        ui.add_enabled(!busy, egui::DragValue::new(&mut app.docker.ui.engine_tab.cpus).range(0..=256)).on_hover_text(tr!(lang, engine_unlimited));
         ui.add_space(8.0);
-        ui.label(RichText::new("Memory (GB)").font(theme::ui(13.0)).color(pal.text_dim));
-        ui.add_enabled(!busy, egui::DragValue::new(&mut app.docker.ui.engine_tab.memory_gb).range(0..=1024)).on_hover_text("0 = unlimited");
+        ui.label(RichText::new(tr!(lang, engine_memory_gb)).font(theme::ui(13.0)).color(pal.text_dim));
+        ui.add_enabled(!busy, egui::DragValue::new(&mut app.docker.ui.engine_tab.memory_gb).range(0..=1024)).on_hover_text(tr!(lang, engine_unlimited));
         ui.add_space(8.0);
-        if wizards::enabled_button(ui, "Apply", pal, !busy) {
+        if wizards::enabled_button(ui, tr!(lang, engine_apply), pal, !busy) {
             let tab = &app.docker.ui.engine_tab;
             let limits = Limits { cpus: tab.cpus, memory_mb: tab.memory_gb * 1024 };
             app.docker.engine.set_limits(limits);
         }
     });
 
-    egui::CollapsingHeader::new(RichText::new("Advanced").font(theme::ui(13.0)).color(pal.text_dim))
+    egui::CollapsingHeader::new(RichText::new(tr!(lang, engine_advanced)).font(theme::ui(13.0)).color(pal.text_dim))
         .id_salt("engine-advanced")
         .default_open(false)
         .show(ui, |ui| {
             help_line(
                 ui,
                 pal,
-                "Applies to ALL WSL distributions on this PC, not only the TMOP engine. Your existing .wslconfig is backed up first. Takes effect after the WSL VM restarts.",
+                tr!(lang, engine_wslconfig_warning),
             );
             ui.horizontal(|ui| {
-                ui.label(RichText::new(".wslconfig memory (GB)").font(theme::ui(13.0)).color(pal.text_dim));
-                ui.add_enabled(!busy, egui::DragValue::new(&mut app.docker.ui.engine_tab.wsl_memory_gb).range(0..=1024)).on_hover_text("0 = WSL default");
+                ui.label(RichText::new(tr!(lang, engine_wslconfig_memory)).font(theme::ui(13.0)).color(pal.text_dim));
+                ui.add_enabled(!busy, egui::DragValue::new(&mut app.docker.ui.engine_tab.wsl_memory_gb).range(0..=1024)).on_hover_text(tr!(lang, engine_wsl_default));
                 ui.add_space(8.0);
-                ui.label(RichText::new("Processors").font(theme::ui(13.0)).color(pal.text_dim));
-                ui.add_enabled(!busy, egui::DragValue::new(&mut app.docker.ui.engine_tab.wsl_processors).range(0..=256)).on_hover_text("0 = WSL default");
+                ui.label(RichText::new(tr!(lang, engine_processors)).font(theme::ui(13.0)).color(pal.text_dim));
+                ui.add_enabled(!busy, egui::DragValue::new(&mut app.docker.ui.engine_tab.wsl_processors).range(0..=256)).on_hover_text(tr!(lang, engine_wsl_default));
             });
-            if wizards::enabled_button(ui, "Apply to .wslconfig", pal, !busy) {
+            if wizards::enabled_button(ui, tr!(lang, engine_wslconfig_apply), pal, !busy) {
                 let tab = &app.docker.ui.engine_tab;
                 let memory = (tab.wsl_memory_gb > 0).then_some(tab.wsl_memory_gb);
                 let processors = (tab.wsl_processors > 0).then_some(tab.wsl_processors);
                 match app.docker.engine.apply_wslconfig(memory, processors) {
-                    Ok(Some(backup)) => app.docker.ui.toast(NoticeKind::Success, format!("Saved .wslconfig (backup: {})", backup.display())),
-                    Ok(None) => app.docker.ui.toast(NoticeKind::Success, "Saved .wslconfig"),
-                    Err(e) => app.docker.ui.toast(NoticeKind::Error, e),
+                    Ok(Some(backup)) => app.docker.ui.toast(NoticeKind::Success, tr!(lang, engine_wslconfig_backup, path = backup.display().to_string())),
+                    Ok(None) => app.docker.ui.toast(NoticeKind::Success, tr!(lang, engine_wslconfig_saved)),
+                    Err(e) => app.docker.ui.toast(NoticeKind::Error, words::said(lang, &e)),
                 }
             }
         });
@@ -386,23 +388,23 @@ fn help_line(ui: &mut egui::Ui, pal: &Palette, text: &str) {
 }
 
 /// WSL status line; a missing or outdated WSL is shown in the warning colour.
-pub(super) fn wsl_line(ui: &mut egui::Ui, pal: &Palette, wsl: &WslCheck) {
+pub(super) fn wsl_line(ui: &mut egui::Ui, pal: &Palette, lang: Lang, wsl: &WslCheck) {
     let (text, color) = match wsl {
-        WslCheck::Unknown => ("Checking WSL...".to_string(), pal.text_faint),
-        WslCheck::Ready { version } => (format!("WSL {version} found"), pal.text_dim),
-        WslCheck::Missing => ("WSL is not installed".to_string(), pal.warn),
-        WslCheck::Outdated(note) => (note.clone(), pal.warn),
+        WslCheck::Unknown => (tr!(lang, engine_wsl_checking).to_string(), pal.text_faint),
+        WslCheck::Ready { version } => (tr!(lang, engine_wsl_found, version = version), pal.text_dim),
+        WslCheck::Missing => (tr!(lang, engine_wsl_missing).to_string(), pal.warn),
+        WslCheck::Outdated(note) => (words::said(lang, note), pal.warn),
     };
     ui.label(RichText::new(text).font(theme::ui(12.5)).color(color));
 }
 
-fn phase_text(phase: Phase) -> &'static str {
+fn phase_text(lang: Lang, phase: Phase) -> &'static str {
     match phase {
-        Phase::Installing => "Installing...",
-        Phase::Updating => "Updating...",
-        Phase::Removing => "Removing...",
-        Phase::Starting => "Starting...",
-        Phase::Stopping => "Stopping...",
-        _ => "Working...",
+        Phase::Installing => tr!(lang, engine_installing),
+        Phase::Updating => tr!(lang, engine_updating),
+        Phase::Removing => tr!(lang, engine_removing),
+        Phase::Starting => tr!(lang, engine_starting),
+        Phase::Stopping => tr!(lang, engine_stopping),
+        _ => tr!(lang, docker_working),
     }
 }

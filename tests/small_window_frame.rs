@@ -13,11 +13,12 @@ use tmop::pro::candidates::{Candidate, Group, GroupKind, GroupState, Level};
 use tmop::pro::cleanup::{Category, CleanItem, Measured};
 use tmop::pro::diskdelete::{Rules, SystemPaths};
 use tmop::pro::diskspace::{Tree, Volume};
-use tmop::pro::drivers::{control::Control, Service};
+use tmop::pro::drivers::{control::{Action, Control, Done}, Service};
 use tmop::pro::Loader;
 use tmop::settings::Settings;
 use tmop::testenv::TempDir;
 use tmop::ui::disk_cleanup::{DiskMode, Fixed};
+use tmop::ui::inventory_words::ServiceNote;
 use tmop::ui::{App, Launch, Page};
 
 /// The smallest window TMOP allows (`with_min_inner_size` in `main`).
@@ -277,7 +278,7 @@ fn services(run: &mut Run, wrong: &mut Vec<String>) {
     run.app.page = Page::Services;
     run.app.caps.inventory = true;
     run.app.pro.inv.services_pid = Some(900_001);
-    run.app.pro.inv.svc_note = Some("svc0.made is running".into());
+    run.app.pro.inv.svc_note = Some(ServiceNote::of(list[0].clone(), Action::Start, Done { note: None }, &list));
     for (what, selected) in [("services", None), ("services, one selected", Some(list[0].key()))] {
         run.app.pro.inv.services_table.selected = selected;
         put(&mut run.app.pro.inv.services, list.clone());

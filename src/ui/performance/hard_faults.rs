@@ -1,9 +1,10 @@
 //! The hard-fault graph of the Memory card (#218): pages read back from disk per second, from
 //! [`crate::metrics::faults`]. Kept apart from the card so the card only calls in here.
 
-use super::{legend_row, plot, PlotCtx, PlotLine};
+use super::{legend_row, plot, words, PlotCtx, PlotLine};
 use crate::metrics::faults::FaultSource;
 use crate::metrics::{History, Snapshot, SOURCES};
+use crate::tr;
 use crate::ui::graph_map;
 use crate::ui::theme;
 use crate::ui::widgets;
@@ -56,21 +57,24 @@ pub(super) fn rate_text(v: Option<f32>) -> String {
 
 /// The fact for the card's list, when the graph shows.
 pub(super) fn fact(fd: &FrameData<'_>) -> Option<(String, String)> {
-    let src = shown(fd.snap, fd.hist)?;
-    Some((src.label.to_string(), rate_text(fd.snap.memory.hard_faults)))
+    shown(fd.snap, fd.hist)?;
+    Some((words::hard_faults(fd.lang).0.to_string(), rate_text(fd.snap.memory.hard_faults)))
 }
 
 /// The "Pages read" fact to put beside [`fact`] and its tooltip, where the system counts the
 /// pages apart from the reads (Windows) and the graph shows.
 pub(super) fn pages_read_fact(fd: &FrameData<'_>) -> Option<((String, String), &'static str)> {
-    let about = shown(fd.snap, fd.hist)?.pages_read?;
-    Some((("Pages read".to_string(), rate_text(fd.snap.memory.pages_read)), about))
+    shown(fd.snap, fd.hist)?.pages_read?;
+    Some(((tr!(fd.lang, pages_read).to_string(), rate_text(fd.snap.memory.pages_read)), tr!(fd.lang, pages_read_about)))
 }
 
 /// Draws the graph and its legend at (`x`, `y`), `w` wide; returns the height used (0 where the
 /// system has no such figure).
 pub(super) fn section(ui: &mut egui::Ui, pc: &PlotCtx<'_>, fd: &FrameData<'_>, x: f32, y: f32, w: f32) -> f32 {
-    let Some(src) = shown(fd.snap, fd.hist) else { return 0.0 };
+    if shown(fd.snap, fd.hist).is_none() {
+        return 0.0;
+    }
+    let (_, legend, about) = words::hard_faults(fd.lang);
     let pal = fd.pal;
     let p = ui.painter().clone();
     let c = theme::status(&pal).warn;
@@ -85,11 +89,10 @@ pub(super) fn section(ui: &mut egui::Ui, pc: &PlotCtx<'_>, fd: &FrameData<'_>, x
     let mut cy = y + 6.0;
     let (ph, hover) = plot(ui, pc, "hard-faults", x, cy, w, GRAPH_H, GUTTER, &labels, &lines, &readout);
     cy += ph + 10.0;
-    let legend = format!("{} per second", src.label);
-    legend_row(&p, &pal, x + GUTTER, cy + 12.0, &[(legend.as_str(), c, false)], hover.as_deref(), x + w);
+    legend_row(&p, &pal, x + GUTTER, cy + 12.0, &[(legend, c, false)], hover.as_deref(), x + w);
     // The legend explains the figure on hover; the graph keeps its own hover readout.
-    let tip = Rect::from_min_size(pos2(x + GUTTER, cy), vec2(22.0 + widgets::text_width(&p, &legend, theme::ui(12.0)), 24.0));
-    ui.interact(tip, ui.scope_id().with("hard-faults-about"), Sense::hover()).on_hover_text(src.about);
+    let tip = Rect::from_min_size(pos2(x + GUTTER, cy), vec2(22.0 + widgets::text_width(&p, legend, theme::ui(12.0)), 24.0));
+    ui.interact(tip, ui.scope_id().with("hard-faults-about"), Sense::hover()).on_hover_text(about);
     cy += 24.0;
     cy - y
 }
@@ -135,8 +138,8 @@ mod tests {
         assert_eq!(hist.hard_faults.max(), 2500.0);
         assert_eq!(axis_top(hist.hard_faults.max()), 4000.0);
         let smooth = crate::ui::Smooth::default();
-        let fd = FrameData { snap: &snap, taken: &snap, age: Default::default(), hist: &hist, rows: &[], smooth: &smooth, pal, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
-        let pc = PlotCtx { pal: &pal, smooth: true, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: one, phase: 0.0, glide: false, clock: hist.sample_clock(), old: None };
+        let fd = FrameData { snap: &snap, taken: &snap, age: Default::default(), hist: &hist, rows: &[], smooth: &smooth, pal, lang: crate::i18n::Lang::En, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+        let pc = PlotCtx { lang: crate::i18n::Lang::En, pal: &pal, smooth: true, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: one, phase: 0.0, glide: false, clock: hist.sample_clock(), old: None };
         let mut heights = Vec::new();
         for i in 0..3 {
             let mut input = egui::RawInput::default();
@@ -174,7 +177,7 @@ mod tests {
         let smooth = crate::ui::Smooth::default();
         let pal = theme::DARK;
         let fact_of = |snap: &Snapshot, hist: &History| {
-            let fd = FrameData { snap, taken: snap, age: Default::default(), hist, rows: &[], smooth: &smooth, pal, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+            let fd = FrameData { snap, taken: snap, age: Default::default(), hist, rows: &[], smooth: &smooth, pal, lang: crate::i18n::Lang::En, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
             pages_read_fact(&fd)
         };
         let counted = SOURCES.hard_faults.and_then(|s| s.pages_read);

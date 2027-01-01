@@ -12,6 +12,32 @@ pub enum Proto {
     Udp,
 }
 
+/// Where the other end of a connection is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// No other end yet, and not only for this computer.
+    Local,
+    Loopback,
+    Lan,
+    LinkLocal,
+    Multicast,
+    Internet,
+}
+
+impl Scope {
+    /// The English name, as in a CSV file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Scope::Loopback => "Loopback",
+            Scope::Lan => "LAN",
+            Scope::LinkLocal => "Link-local",
+            Scope::Multicast => "Multicast",
+            Scope::Internet => "Internet",
+            Scope::Local => "Local",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Conn {
     pub proto: Proto,
@@ -51,14 +77,14 @@ impl Conn {
         }
     }
 
-    pub fn scope(&self) -> &'static str {
+    pub fn scope(&self) -> Scope {
         match self.remote {
             Some(r) if !r.is_unspecified() => classify(&r),
             _ => {
                 if self.local.is_loopback() {
-                    "Loopback"
+                    Scope::Loopback
                 } else {
-                    "Local"
+                    Scope::Local
                 }
             }
         }
@@ -91,38 +117,38 @@ pub fn endpoint(ip: &IpAddr, port: u16) -> String {
 }
 
 /// Loopback / LAN / link-local / internet, decided locally.
-/// 100.64.0.0/10 is "LAN" here, as private overlay networks use it. The assistant counts it as the internet
+/// 100.64.0.0/10 is Scope::Lan here, as private overlay networks use it. The assistant counts it as the internet
 /// (`ipv4_place` in `crate::assistant::address`), since an internet provider can share it between strangers
 /// and a key must not go to one in plain text. This is only a label.
-pub fn classify(ip: &IpAddr) -> &'static str {
+pub fn classify(ip: &IpAddr) -> Scope {
     match ip {
         IpAddr::V4(a) => {
             if a.is_loopback() {
-                "Loopback"
+                Scope::Loopback
             } else if a.is_private() || (a.octets()[0] == 100 && (a.octets()[1] & 0xC0) == 64) {
-                "LAN"
+                Scope::Lan
             } else if a.is_link_local() {
-                "Link-local"
+                Scope::LinkLocal
             } else if a.is_multicast() || a.is_broadcast() {
-                "Multicast"
+                Scope::Multicast
             } else {
-                "Internet"
+                Scope::Internet
             }
         }
         IpAddr::V6(a) => {
             let s = a.segments();
             if a.is_loopback() {
-                "Loopback"
+                Scope::Loopback
             } else if (s[0] & 0xffc0) == 0xfe80 {
-                "Link-local"
+                Scope::LinkLocal
             } else if (s[0] & 0xfe00) == 0xfc00 {
-                "LAN"
+                Scope::Lan
             } else if a.is_multicast() {
-                "Multicast"
+                Scope::Multicast
             } else if let Some(v4) = a.to_ipv4_mapped() {
                 classify(&IpAddr::V4(v4))
             } else {
-                "Internet"
+                Scope::Internet
             }
         }
     }
@@ -542,15 +568,15 @@ mod tests {
         assert_eq!(c.remote_text(), "93.184.216.34:50000");
         assert_eq!(c.pid, 1234);
         assert!(c.is_established());
-        assert_eq!(c.scope(), "Internet");
+        assert_eq!(c.scope(), Scope::Internet);
     }
 
     #[test]
     fn classifies_addresses() {
-        assert_eq!(classify(&"192.168.1.2".parse().unwrap()), "LAN");
-        assert_eq!(classify(&"::1".parse().unwrap()), "Loopback");
-        assert_eq!(classify(&"fe80::1".parse().unwrap()), "Link-local");
-        assert_eq!(classify(&"1.1.1.1".parse().unwrap()), "Internet");
+        assert_eq!(classify(&"192.168.1.2".parse().unwrap()), Scope::Lan);
+        assert_eq!(classify(&"::1".parse().unwrap()), Scope::Loopback);
+        assert_eq!(classify(&"fe80::1".parse().unwrap()), Scope::LinkLocal);
+        assert_eq!(classify(&"1.1.1.1".parse().unwrap()), Scope::Internet);
     }
 
     #[test]
@@ -596,10 +622,10 @@ mod tests {
         assert_eq!(rows.len(), 3);
         let (listen, inode) = &rows[0];
         assert!(listen.is_listen());
-        assert_eq!((listen.local_text(), listen.remote_text(), *inode, listen.scope()), ("127.0.0.1:631".into(), "\u{2014}".into(), 23456, "Loopback"));
+        assert_eq!((listen.local_text(), listen.remote_text(), *inode, listen.scope()), ("127.0.0.1:631".into(), "\u{2014}".into(), 23456, Scope::Loopback));
         let (est, inode) = &rows[1];
         assert!(est.is_established());
-        assert_eq!((est.local_text(), est.remote_text(), *inode, est.scope()), ("192.168.1.2:50000".into(), "93.184.216.34:443".into(), 98765, "Internet"));
+        assert_eq!((est.local_text(), est.remote_text(), *inode, est.scope()), ("192.168.1.2:50000".into(), "93.184.216.34:443".into(), 98765, Scope::Internet));
         assert_eq!((rows[2].0.state_name(), rows[2].1), ("Time wait", 0));
         let udp6 = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n  \
             0: 00000000000000000000000000000000:14E9 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 00000000   104        0 3456 2 0000000000000000 0\n  \
@@ -632,8 +658,8 @@ mod tests {
         let c = parse_lsof(out);
         assert_eq!(c.len(), 5, "{c:?}");
         assert_eq!((c[0].pid, c[0].local_text(), c[0].is_listen(), c[0].remote_text()), (321, "[::]:631".into(), true, "\u{2014}".into()));
-        assert_eq!((c[1].pid, c[1].local_text(), c[1].scope()), (321, "127.0.0.1:631".into(), "Loopback"));
-        assert_eq!((c[2].pid, c[2].remote_text(), c[2].is_established(), c[2].scope()), (400, "17.57.144.20:5223".into(), true, "Internet"));
+        assert_eq!((c[1].pid, c[1].local_text(), c[1].scope()), (321, "127.0.0.1:631".into(), Scope::Loopback));
+        assert_eq!((c[2].pid, c[2].remote_text(), c[2].is_established(), c[2].scope()), (400, "17.57.144.20:5223".into(), true, Scope::Internet));
         assert_eq!((c[3].proto, c[3].local_text(), c[3].remote, c[3].state_name()), (Proto::Udp, "[fe80::1]:123".into(), None, "Open"));
         assert_eq!(c[4].local_text(), "0.0.0.0:0");
         assert!(parse_lsof("").is_empty());

@@ -10,9 +10,12 @@ use super::table::{self, cmp_str, Cell, Col, TableState};
 use super::theme::{self};
 use super::widgets::{self, Button, ButtonSize, Icon};
 use super::{App, FrameData};
+use super::{inventory_words as words, Page};
+use crate::i18n::{label, Lang};
 use crate::platform::{Os, OS};
 use crate::pro::drivers::{self, Kind, Service};
 use crate::process::{format_bytes, format_rate};
+use crate::tr;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, Layout, Rect, Sense};
 use std::path::{Path, PathBuf};
 
@@ -20,24 +23,28 @@ use std::path::{Path, PathBuf};
 const BLOCK_GAP: f32 = 16.0;
 /// Page width from which the service panel sits right of the table.
 const ASIDE_MIN_PAGE_W: f32 = 1100.0;
+/// Room beside the text of a cell: the margins, and the dot of the State column.
+const WORD_FRAME: f32 = 24.0;
+const DOT_W: f32 = 14.0;
 /// Height of the selected-driver bar.
 const DRIVER_BAR_H: f32 = 62.0;
 
 impl App {
     pub fn drivers_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
         let pal = fd.pal;
+        let lang = fd.lang;
         self.pro.drivers.poll();
-        let source = drivers::source(Kind::Drivers);
+        let source = words::source(lang, Kind::Drivers, OS);
         let subtitle = match self.pro.drivers.ok() {
-            Some(l) => format!("{source} \u{b7} {}", entries_text(l.len())),
+            Some(l) => format!("{source} \u{b7} {}", tr!(lang, entries_count, n = l.len() as u64)),
             None => source.to_string(),
         };
-        let body = self.page_title(ui, &pal, drivers::DRIVERS_TITLE, &subtitle);
+        let body = self.page_title(ui, &pal, Page::Drivers.title(lang), &subtitle);
         let mut refresh = false;
-        let (tools, area) = page_layout(body, 360.0);
+        let (tools, area) = page_layout(body, words::toolbar_width(ui.painter(), words::DRIVERS_FRAME, &[tr!(lang, refresh)]));
         toolbar(ui, tools, |ui| {
-            refresh = widgets::button(ui, "Refresh", &pal, Some(Icon::Refresh)).clicked();
-            widgets::search_box(ui, &mut self.pro.drivers_table.filter, "Filter by name, company or path", 240.0, &pal);
+            refresh = widgets::button(ui, tr!(lang, refresh), &pal, Some(Icon::Refresh)).clicked();
+            widgets::search_box(ui, &mut self.pro.drivers_table.filter, tr!(lang, drivers_filter), 240.0, &pal);
         });
         if refresh || (self.pro.drivers.get().is_none() && !self.pro.drivers.is_loading()) {
             self.pro.drivers.start(|| drivers::read(Kind::Drivers));
@@ -50,7 +57,7 @@ impl App {
 
 /// The stat tiles above the table. Windows counts start modes and svchost groups; Linux and
 /// macOS count references (modules, kexts) and failed jobs (services).
-fn tiles(pal: &theme::Palette, list: &[Service], drivers: bool) -> Vec<kit::StatTile> {
+fn tiles(lang: Lang, pal: &theme::Palette, list: &[Service], drivers: bool) -> Vec<kit::StatTile> {
     let st = theme::status(pal);
     let count = |f: &dyn Fn(&Service) -> bool| list.iter().filter(|s| f(s)).count();
     let running = count(&|s| s.running);
@@ -58,39 +65,39 @@ fn tiles(pal: &theme::Palette, list: &[Service], drivers: bool) -> Vec<kit::Stat
     let disabled = count(&|s| drivers::is_disabled(&s.start));
     let third = count(&|s| s.third_party);
     let n = list.len().max(1) as f32;
-    let what = drivers::noun(if drivers { Kind::Drivers } else { Kind::Services });
+    let kind = if drivers { Kind::Drivers } else { Kind::Services };
     let purple = theme::darken_for(pal, theme::PURPLE);
     let indigo = theme::darken_for(pal, theme::INDIGO);
-    let mut running_tile = kit::StatTile::new(if drivers && OS != Os::Windows { "Loaded" } else { "Running" }, running.to_string(), format!("of {} {what}", list.len())).bar(running as f32 / n, st.ok);
+    let mut running_tile = kit::StatTile::new(words::word(lang, if drivers && OS != Os::Windows { "Loaded" } else { "Running" }), running.to_string(), words::of_all(lang, kind, OS, list.len())).bar(running as f32 / n, st.ok);
     if drivers {
         running_tile = running_tile.icon(super::hardware::Hardware::Cpu);
     }
     let mut tiles = vec![running_tile];
     match (OS, drivers) {
         (Os::Windows, _) => {
-            tiles.push(kit::StatTile::new("Stopped", (list.len() - running).to_string(), format!("{disabled} disabled")).bar((list.len() - running) as f32 / n, st.warn));
-            tiles.push(kit::StatTile::new("Start at boot", auto.to_string(), "Boot, system or automatic").bar(auto as f32 / n, indigo));
+            tiles.push(kit::StatTile::new(tr!(lang, svc_stopped), (list.len() - running).to_string(), tr!(lang, svc_disabled_count, count = disabled.to_string())).bar((list.len() - running) as f32 / n, st.warn));
+            tiles.push(kit::StatTile::new(tr!(lang, svc_at_boot), auto.to_string(), tr!(lang, svc_at_boot_about)).bar(auto as f32 / n, indigo));
             if drivers {
-                tiles.push(kit::StatTile::new("Third party", third.to_string(), "Not signed by Microsoft (company name)").bar(third as f32 / n, purple));
+                tiles.push(kit::StatTile::new(tr!(lang, third_party), third.to_string(), tr!(lang, third_party_about)).bar(third as f32 / n, purple));
             } else {
                 let shared = count(&|s| s.kind == "Shared process" && s.running);
-                tiles.push(kit::StatTile::new("Shared hosts", shared.to_string(), "Running in svchost groups").bar(shared as f32 / n, purple));
+                tiles.push(kit::StatTile::new(tr!(lang, svc_shared_hosts), shared.to_string(), tr!(lang, svc_shared_hosts_about)).bar(shared as f32 / n, purple));
             }
         }
         (_, true) => {
             let used = count(&|s| s.start == "In use");
             let unused = list.len() - used;
-            tiles.push(kit::StatTile::new("In use", used.to_string(), "Referenced by the kernel or other modules").bar(used as f32 / n, indigo));
-            tiles.push(kit::StatTile::new("Unused", unused.to_string(), "Loaded, reference count zero").bar(unused as f32 / n, st.warn));
-            let why = if OS == Os::MacOs { "Bundle id outside com.apple" } else { "Out of tree or proprietary" };
-            tiles.push(kit::StatTile::new("Third party", third.to_string(), why).bar(third as f32 / n, purple));
+            tiles.push(kit::StatTile::new(tr!(lang, in_use), used.to_string(), tr!(lang, use_in_use_about)).bar(used as f32 / n, indigo));
+            tiles.push(kit::StatTile::new(tr!(lang, use_unused), unused.to_string(), tr!(lang, use_unused_about)).bar(unused as f32 / n, st.warn));
+            let why = if OS == Os::MacOs { tr!(lang, third_party_mac) } else { tr!(lang, third_party_linux) };
+            tiles.push(kit::StatTile::new(tr!(lang, third_party), third.to_string(), why).bar(third as f32 / n, purple));
         }
         (_, false) => {
-            tiles.push(kit::StatTile::new("Stopped", (list.len() - running).to_string(), format!("{disabled} disabled")).bar((list.len() - running) as f32 / n, st.warn));
-            let why = if OS == Os::MacOs { "Run at load or kept alive" } else { "Enabled units" };
-            tiles.push(kit::StatTile::new("Start at boot", auto.to_string(), why).bar(auto as f32 / n, indigo));
+            tiles.push(kit::StatTile::new(tr!(lang, svc_stopped), (list.len() - running).to_string(), tr!(lang, svc_disabled_count, count = disabled.to_string())).bar((list.len() - running) as f32 / n, st.warn));
+            let why = if OS == Os::MacOs { tr!(lang, svc_at_boot_mac) } else { tr!(lang, svc_at_boot_linux) };
+            tiles.push(kit::StatTile::new(tr!(lang, svc_at_boot), auto.to_string(), why).bar(auto as f32 / n, indigo));
             let failed = count(&|s| s.state == "Failed");
-            tiles.push(kit::StatTile::new("Failed", failed.to_string(), "Last run ended with an error").bar(failed as f32 / n, st.danger));
+            tiles.push(kit::StatTile::new(tr!(lang, svc_failed), failed.to_string(), tr!(lang, svc_failed_about)).bar(failed as f32 / n, st.danger));
         }
     }
     tiles
@@ -116,7 +123,45 @@ enum Field {
 /// (start mode vs use, company vs author). Services have no version; Linux services say which
 /// manager a unit belongs to, right after its name.
 fn columns(drivers: bool) -> Vec<(Field, Col)> {
+    let mut cols = english_columns(drivers);
+    for (_, col) in &mut cols {
+        if let Some(title) = title(col.key) {
+            *col = col.titled(title);
+        }
+    }
+    cols
+}
+
+/// What the page calls the column with this key.
+fn title(key: &str) -> Option<crate::i18n::Label> {
+    Some(match key {
+        "Name" => label::col_name,
+        "Description" => label::col_description,
+        "Status" => label::col_status,
+        "Use" => label::col_use,
+        "Type" => label::fact_type,
+        "Author" => label::col_author,
+        "Version" => label::apps_version,
+        "File" => label::col_file,
+        "Bundle id" => label::col_bundle_id,
+        "Vendor" => label::info_manufacturer_vendor,
+        "Bundle" => label::col_bundle,
+        "Unit" => label::col_unit,
+        "Start" => label::col_start,
+        "Program" => label::col_program,
+        "Label" => label::col_label,
+        "Program path" => label::col_program_path,
+        "Company" => label::col_company,
+        "Image path" => label::col_path,
+        "Display name" => label::col_display_name,
+        "Scope" => label::apps_scope_col,
+        _ => return None,
+    })
+}
+
+fn english_columns(drivers: bool) -> Vec<(Field, Col)> {
     use Field::*;
+    // The key of each column, which files keep, and its title.
     let h: [&'static str; 8] = match (OS, drivers) {
         (Os::Linux, true) => ["Name", "Description", "Status", "Use", "Type", "Author", "Version", "File"],
         (Os::MacOs, true) => ["Bundle id", "Name", "Status", "Use", "Type", "Vendor", "Version", "Bundle"],
@@ -170,12 +215,14 @@ pub fn driver_like_page(
     menu: Option<table::RowMenu<'_>>,
 ) -> Option<(u32, i64)> {
     let pal = &fd.pal;
+    let lang = fd.lang;
     let st = theme::status(pal);
     let p = ui.painter().clone();
-    let tiles_h = kit::stat_grid(&p, area, pal, &tiles(pal, list, drivers), 170.0);
+    let tiles_h = kit::stat_grid(&p, area, pal, &tiles(lang, pal, list, drivers), 170.0);
     let rest = Rect::from_min_max(pos2(area.left(), area.top() + tiles_h + BLOCK_GAP), area.max);
     if list.is_empty() {
-        empty_state(&p, rest, pal, error.unwrap_or(drivers::reading(if drivers { Kind::Drivers } else { Kind::Services })));
+        let reading = words::reading(lang, if drivers { Kind::Drivers } else { Kind::Services }, OS);
+        empty_state(&p, rest, pal, &error.map_or(reading.to_string(), |e| tr!(lang, read_failed, error = e)));
         return None;
     }
 
@@ -193,10 +240,11 @@ pub fn driver_like_page(
         (Rect::from_min_max(rest.min, pos2(rest.right(), rest.bottom() - h - gap)), Rect::from_min_max(pos2(rest.left(), rest.bottom() - h), rest.max))
     };
 
-    // The filter also finds the word "user" or "system" of a Linux unit's scope.
-    let mut order: Vec<usize> = (0..list.len()).filter(|i| only_pid.is_none_or(|p| list[*i].pid == p) && table::matches(&state.filter, &[&list[*i].name, &list[*i].display, &list[*i].company, &list[*i].path, list[*i].scope()])).collect();
+    // The filter also finds the word "user" or "system" of a Linux unit's scope, as shown and in English.
+    let mut order: Vec<usize> = (0..list.len()).filter(|i| only_pid.is_none_or(|p| list[*i].pid == p) && table::matches(&state.filter, &[&list[*i].name, &list[*i].display, &list[*i].company, &list[*i].path, words::word(lang, list[*i].scope()), list[*i].scope()])).collect();
     let columns = columns(drivers);
     let map = |col: usize| columns.get(col).map_or(Field::Path, |c| c.0);
+    // States and types sort by their English words, so the order is the same in every language.
     state.sort(list, &mut order, |a, b, col| match map(col) {
         Field::Name => cmp_str(&a.name, &b.name),
         Field::Display => cmp_str(&a.display, &b.display),
@@ -214,13 +262,26 @@ pub fn driver_like_page(
         Field::Path => cmp_str(&a.path, &b.path),
         Field::Scope => a.scope().cmp(b.scope()).then_with(|| cmp_str(&a.name, &b.name)),
     });
-    let cols: Vec<Col> = columns.iter().map(|c| c.1).collect();
+    // The status, the start mode and the type are shown whole, whatever the language calls them.
+    let word_w = |text: &str| widgets::text_width(&p, text, theme::ui(13.0)) + WORD_FRAME;
+    let cols: Vec<Col> = columns
+        .iter()
+        .map(|(field, col)| {
+            let widest = |of: &dyn Fn(&Service) -> &str, dot: f32, least: f32| list.iter().map(of).collect::<std::collections::BTreeSet<_>>().into_iter().map(|w| word_w(words::word(lang, w)) + dot).fold(least, f32::max);
+            match field {
+                Field::State => Col { width: widest(&|s| s.state, DOT_W, col.width), ..*col },
+                Field::Start => Col { width: widest(&|s| &s.start, 0.0, col.width), ..*col },
+                Field::Kind => Col { width: widest(&|s| &s.kind, 0.0, 70.0), rigid: true, ..*col },
+                _ => *col,
+            }
+        })
+        .collect();
     let purple = theme::darken_for(pal, theme::PURPLE);
     let cell = |i: usize, col: usize| -> Cell {
         let s = &list[i];
         match map(col) {
             Field::Name => Cell::new(&s.name).mono().color(pal.text),
-            Field::Scope => Cell::new(s.scope()).color(if s.is_user_unit() { pal.text_table() } else { pal.text_dim }),
+            Field::Scope => words::word_cell(lang, s.scope()).color(if s.is_user_unit() { pal.text_table() } else { pal.text_dim }),
             Field::Display => Cell::new(if drivers && !s.description.is_empty() { &s.description } else { &s.display }).color(pal.text_table()),
             Field::State => {
                 let c = match s.state {
@@ -229,10 +290,10 @@ pub fn driver_like_page(
                     _ if s.running => st.ok,
                     _ => pal.text_faint,
                 };
-                Cell::new(s.state).dot(c).color(c)
+                words::word_cell(lang, s.state).dot(c).color(c)
             }
-            Field::Start => Cell::new(&s.start).color(if drivers::is_disabled(&s.start) { st.danger } else { pal.text_dim }),
-            Field::Kind => Cell::new(&s.kind).dim(pal),
+            Field::Start => words::word_cell(lang, &s.start).color(if drivers::is_disabled(&s.start) { st.danger } else { pal.text_dim }),
+            Field::Kind => words::word_cell(lang, &s.kind).dim(pal),
             Field::CompanyOrPid => {
                 if drivers {
                     Cell::new(&s.company).color(if s.third_party { purple } else { pal.text_dim })
@@ -246,7 +307,7 @@ pub fn driver_like_page(
     };
     // A system and a user unit may share a name: rows are told apart by their key.
     let key = |i: usize| list[i].key();
-    if let Some(i) = table::show_with_menu(ui, table_rect, if drivers { "drivers-table" } else { "services-table" }, pal, &cols, &order, state, &key, &cell, icons, menu) {
+    if let Some(i) = table::show_with_menu(ui, table_rect, if drivers { "drivers-table" } else { "services-table" }, pal, fd.lang, &cols, &order, state, &key, &cell, icons, menu) {
         let path = PathBuf::from(&list[i].path);
         if !list[i].path.is_empty() {
             kit::reveal_or_report(ui.ctx(), &path);
@@ -255,7 +316,7 @@ pub fn driver_like_page(
 
     let selected = state.selected.as_ref().and_then(|k| list.iter().find(|s| &s.key() == k));
     if drivers {
-        driver_bar(ui, side_rect, pal, selected);
+        driver_bar(ui, side_rect, pal, lang, selected);
         None
     } else if side_rect.height() < 1.0 {
         None
@@ -265,16 +326,11 @@ pub fn driver_like_page(
 }
 
 /// Bar under the Drivers table: the selected driver's file, its maker and two actions.
-fn driver_bar(ui: &mut egui::Ui, rect: Rect, pal: &theme::Palette, driver: Option<&Service>) {
+fn driver_bar(ui: &mut egui::Ui, rect: Rect, pal: &theme::Palette, lang: Lang, driver: Option<&Service>) {
     let p = ui.painter().clone();
     widgets::card(&p, rect, pal);
     let Some(s) = driver else {
-        let one = match OS {
-            Os::Linux => "module",
-            Os::MacOs => "extension",
-            _ => "driver",
-        };
-        p.text(pos2(rect.left() + 18.0, rect.center().y), Align2::LEFT_CENTER, format!("Select a {one} to see its file."), theme::ui(13.0), pal.text_faint);
+        p.text(pos2(rect.left() + 18.0, rect.center().y), Align2::LEFT_CENTER, words::select_driver(lang, OS), theme::ui(13.0), pal.text_faint);
         return;
     };
     let file = Path::new(&s.path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| s.name.clone());
@@ -286,17 +342,17 @@ fn driver_bar(ui: &mut egui::Ui, rect: Rect, pal: &theme::Palette, driver: Optio
         facts.push(s.version.clone());
     }
     // Off Windows the column holds the use ("In use"), not a start mode.
-    facts.push(if OS == Os::Windows { format!("{} start", s.start) } else { s.start.clone() });
+    facts.push(if OS == Os::Windows { tr!(lang, driver_start, mode = words::word(lang, &s.start)) } else { words::word(lang, &s.start).to_string() });
     let buttons_w = 330.0;
     let name = widgets::text_fit(&p, pos2(rect.left() + 18.0, rect.center().y), Align2::LEFT_CENTER, &file, theme::mono_medium(13.0), pal.text, (rect.width() - buttons_w - 60.0).max(80.0) * 0.5);
     widgets::text_fit(&p, pos2(name.right() + 16.0, rect.center().y), Align2::LEFT_CENTER, &facts.join(" \u{b7} "), theme::ui(13.0), pal.text_dim, (rect.right() - buttons_w - name.right() - 32.0).max(40.0));
     let exists = !s.path.is_empty() && Path::new(&s.path).exists();
     let r = Rect::from_min_max(pos2(rect.right() - 18.0 - buttons_w, rect.center().y - 17.0), pos2(rect.right() - 18.0, rect.center().y + 17.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)), |ui| {
-        if Button::ghost("Copy path").size(ButtonSize::Medium).show(ui, pal).clicked() {
+        if Button::ghost(tr!(lang, copy_path)).size(ButtonSize::Medium).show(ui, pal).clicked() {
             ui.ctx().copy_text(s.path.clone());
         }
-        let open = ui.add_enabled_ui(exists, |ui| Button::new("Open file location").size(ButtonSize::Medium).show(ui, pal).clicked()).inner;
+        let open = ui.add_enabled_ui(exists, |ui| Button::new(tr!(lang, open_file_location)).size(ButtonSize::Medium).show(ui, pal).clicked()).inner;
         if open {
             kit::reveal_or_report(ui.ctx(), Path::new(&s.path));
         }
@@ -321,11 +377,12 @@ fn detail_row(p: &egui::Painter, pal: &theme::Palette, pos: egui::Pos2, width: f
 /// The panel next to the Services table: what the selected service does and where it runs.
 fn service_panel(ui: &mut egui::Ui, rect: Rect, fd: &FrameData<'_>, svc: Option<&Service>, info: &mut InfoCache) -> Option<(u32, i64)> {
     let pal = &fd.pal;
+    let lang = fd.lang;
     let st = theme::status(pal);
     let p = ui.painter().clone();
-    let content = kit::section_card(&p, rect, pal, "What does this service do?", "");
+    let content = kit::section_card(&p, rect, pal, tr!(lang, svc_about), "");
     let Some(s) = svc else {
-        empty_state(&p, content, pal, "Select a service in the list.");
+        empty_state(&p, content, pal, tr!(lang, svc_select));
         return None;
     };
     let facts = info.get(&s.name, &s.path).clone();
@@ -355,8 +412,9 @@ fn service_panel(ui: &mut egui::Ui, rect: Rect, fd: &FrameData<'_>, svc: Option<
     let para_top = head.bottom() + 12.0;
     let para_h = (actions.top() - 14.0 - details_h - para_top).max(0.0);
     // Off Windows the list itself carries what is known (unit file and documentation).
-    let described = facts.description.as_deref().or_else(|| Some(s.description.as_str()).filter(|d| !d.is_empty()));
-    let text = described.unwrap_or("No description provided by the service.");
+    let unit = words::unit_text(lang, s);
+    let described = facts.description.as_deref().or_else(|| Some(unit.as_str()).filter(|d| !d.is_empty()));
+    let text = described.unwrap_or(tr!(lang, svc_no_description));
     let color = if described.is_some() { pal.text_table() } else { pal.text_faint };
     let line_h = 19.5;
     let mut job = egui::text::LayoutJob::single_section(text.to_string(), egui::TextFormat { font_id: theme::ui(13.0), color, line_height: Some(line_h), ..Default::default() });
@@ -371,10 +429,10 @@ fn service_panel(ui: &mut egui::Ui, rect: Rect, fd: &FrameData<'_>, svc: Option<
     let w = content.width();
     {
         let label_y = y + 9.0;
-        widgets::text_fit(&p, pos2(x, label_y), Align2::LEFT_CENTER, "Process", theme::ui(13.0), pal.text_dim, 88.0);
+        widgets::text_fit(&p, pos2(x, label_y), Align2::LEFT_CENTER, tr!(lang, process_title), theme::ui(13.0), pal.text_dim, 88.0);
         match (s.pid, process_row) {
             (0, _) => {
-                p.text(pos2(x + 96.0, label_y), Align2::LEFT_CENTER, "Not running", theme::ui(13.0), pal.text_faint);
+                p.text(pos2(x + 96.0, label_y), Align2::LEFT_CENTER, tr!(lang, svc_not_running), theme::ui(13.0), pal.text_faint);
             }
             (pid, None) => {
                 p.text(pos2(x + 96.0, label_y), Align2::LEFT_CENTER, format!("PID {pid}"), theme::mono(12.0), pal.text_table());
@@ -401,46 +459,37 @@ fn service_panel(ui: &mut egui::Ui, rect: Rect, fd: &FrameData<'_>, svc: Option<
         let res = format!(
             "{} \u{b7} {} \u{b7} {}",
             r.cpu().value().map_or_else(|| format!("CPU {none}"), |c| format!("{c:.1}% CPU")),
-            r.memory().value().map_or_else(|| format!("memory {none}"), |m| format_bytes(m as f64)),
-            r.disk().value().map_or_else(|| format!("disk {none}"), format_rate)
+            r.memory().value().map_or_else(|| tr!(lang, svc_memory_none, none = none), |m| format_bytes(m as f64)),
+            r.disk().value().map_or_else(|| tr!(lang, svc_disk_none, none = none), format_rate)
         );
-        y += detail_row(&p, pal, pos2(x, y), w, "Resources", &res, true, None, 1);
+        y += detail_row(&p, pal, pos2(x, y), w, tr!(lang, svc_resources), &res, true, None, 1);
     }
     if !facts.company.is_empty() {
         let c = drivers::third_party_company(&facts.company).then(|| theme::darken_for(pal, theme::PURPLE));
-        y += detail_row(&p, pal, pos2(x, y), w, "Company", &facts.company, false, c, 1);
+        y += detail_row(&p, pal, pos2(x, y), w, tr!(lang, col_company), &facts.company, false, c, 1);
     }
     if !s.path.is_empty() {
-        detail_row(&p, pal, pos2(x, y), w, "Image path", &s.path, true, None, 3);
+        detail_row(&p, pal, pos2(x, y), w, tr!(lang, col_path), &s.path, true, None, 3);
     }
 
     // Actions.
     let exists = !s.path.is_empty() && Path::new(&s.path).exists();
     super::kit::row_ui(ui, actions, |ui| {
-        let open = ui.add_enabled_ui(exists, |ui| Button::new("Open file location").show(ui, pal).clicked()).inner;
+        let open = ui.add_enabled_ui(exists, |ui| Button::new(tr!(lang, open_file_location)).show(ui, pal).clicked()).inner;
         if open {
             kit::reveal_or_report(ui.ctx(), Path::new(&s.path));
         }
-        if Button::ghost("Copy name").show(ui, pal).clicked() {
+        if Button::ghost(tr!(lang, copy_name)).show(ui, pal).clicked() {
             ui.ctx().copy_text(s.name.clone());
         }
     });
     goto
 }
 
-/// "1 entry", "N entries" (#322): the count in the page subtitle.
-fn entries_text(n: usize) -> String {
-    widgets::counted(n as u64, "entry", "entries")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn subtitle_entries_words() {
-        assert_eq!([0, 1, 2].map(entries_text), ["0 entries", "1 entry", "2 entries"]);
-    }
     use crate::metrics::{History, Snapshot};
     use crate::process::ProcessRow;
 
@@ -478,7 +527,7 @@ mod tests {
         ];
         let (snap, hist, smooth) = (Snapshot::default(), History::new(8), super::super::Smooth::default());
         let rows = vec![ProcessRow { pid: 2112, name: "svchost.exe".into(), create_time: 7, cpu_pct: Some(0.1), ..Default::default() }];
-        let fd = FrameData { snap: &snap, taken: &snap, age: Default::default(), hist: &hist, rows: &rows, smooth: &smooth, pal, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+        let fd = FrameData { snap: &snap, taken: &snap, age: Default::default(), hist: &hist, rows: &rows, smooth: &smooth, pal, lang: crate::i18n::Lang::En, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
         let mut info = InfoCache::default();
         for (width, drivers, selected) in [(1500.0, false, None), (1500.0, false, Some("Dnscache")), (900.0, false, Some("Spooler")), (1500.0, true, None), (900.0, true, Some("Spooler"))] {
             let mut state = TableState { selected: selected.map(String::from), ..Default::default() };
@@ -500,7 +549,7 @@ mod tests {
     #[test]
     fn tiles_count_per_os() {
         let pal = theme::DARK;
-        let values = |list: &[Service], drivers: bool| tiles(&pal, list, drivers).iter().map(|t| t.value.clone()).collect::<Vec<_>>();
+        let values = |list: &[Service], drivers: bool| tiles(Lang::En, &pal, list, drivers).iter().map(|t| t.value.clone()).collect::<Vec<_>>();
         let win = vec![
             service("Dnscache", "Running", "Automatic", "Shared process", 2112, ""),
             service("Spooler", "Paused", "Boot", "Own process", 900, "Vendor"),
@@ -531,11 +580,11 @@ mod tests {
         assert_eq!(scoped, OS == Os::Linux);
         if scoped {
             assert_eq!(fields(false)[..2], [Field::Name, Field::Scope]);
-            assert_eq!(columns(false)[1].1.title, "Scope");
+            assert_eq!(columns(false)[1].1.key, "Scope");
         }
         assert!(!fields(true).contains(&Field::Scope) && !fields(false).contains(&Field::Version));
         for drivers in [true, false] {
-            let titles: Vec<&str> = columns(drivers).iter().map(|c| c.1.title).collect();
+            let titles: Vec<&str> = columns(drivers).iter().map(|c| c.1.key).collect();
             assert!(titles.iter().all(|t| !t.is_empty()), "{titles:?}");
             assert_eq!(titles.iter().collect::<std::collections::HashSet<_>>().len(), titles.len(), "{titles:?}");
         }
@@ -546,7 +595,7 @@ mod tests {
     /// Linux services have Scope after the unit name and are otherwise unchanged.
     #[test]
     fn columns_are_unchanged_apart_from_scope() {
-        let shape = |drivers| columns(drivers).iter().map(|(_, c)| (c.title, c.width, c.numeric, c.rigid)).collect::<Vec<_>>();
+        let shape = |drivers| columns(drivers).iter().map(|(_, c)| (c.key, c.width, c.numeric, c.rigid)).collect::<Vec<_>>();
         let (name, display, path) = match OS {
             Os::Linux => ("Unit", "Description", "Program"),
             Os::MacOs => ("Label", "Program", "Program path"),
@@ -578,7 +627,7 @@ mod tests {
         let unit = |user: bool, pid| Service { name: "dbus".into(), display: "D-Bus".into(), state: "Running", running: true, pid, control: Control::Systemd { unit: "dbus.service".into(), user, can_start: true, can_stop: true }, ..Default::default() };
         let list = vec![unit(false, 10), unit(true, 20)];
         let (snap, hist, smooth) = (Snapshot::default(), History::new(8), super::super::Smooth::default());
-        let fd = FrameData { snap: &snap, taken: &snap, age: Default::default(), hist: &hist, rows: &[], smooth: &smooth, pal, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
+        let fd = FrameData { snap: &snap, taken: &snap, age: Default::default(), hist: &hist, rows: &[], smooth: &smooth, pal, lang: crate::i18n::Lang::En, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
         let mut info = InfoCache::default();
         let mut state = TableState { selected: Some(list[1].key()), filter: "user".into(), ..Default::default() };
         ctx.run_ui(egui::RawInput::default(), |root| {

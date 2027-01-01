@@ -1,11 +1,12 @@
 //! What the pages and the popout show when no new sample comes (#426, rule 258), in the real app
 //! without a window: old values stay where they are and are marked with their age, then they are
-//! dashes. The readings and their age are made up.
+//! dashes, in English and in German. The readings and their age are made up.
 //!
 //! One test in a file of its own: it points this process at a scratch folder, a Docker host
 //! nobody listens on and a pipe name of its own, before the app reads any of them.
 
 use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, Shape};
+use tmop::i18n::Lang;
 use tmop::metrics::age::Age;
 use tmop::metrics::cpu_power::CpuPower;
 use tmop::metrics::drive_temp::DriveTemp;
@@ -18,6 +19,9 @@ use tmop::ui::{popout, App, Device, FrameData, Launch, Page, Smooth};
 /// Every made-up measurement prints with one of these figures (the second where the memory is almost
 /// full), and nothing else does.
 const MARKED: [&str; 2] = ["73", "93"];
+
+/// What the German pages say of now, in the words of [`Run::check`].
+const GERMAN_CLAIMS: [&str; 10] = ["gerade nennenswert", "in Ordnung", "fast voll", "Kritisch", " belegt mit ", "ist die aktivste", "Arbeitsspeichers", "Keine Temperaturquelle", "keinen Takt pro Kern", "aktuellen Takt nicht"];
 
 fn private_env() -> TempDir {
     let home = TempDir::new("old-values");
@@ -112,7 +116,8 @@ struct Seen {
 
 impl Seen {
     fn is_mark(&self) -> bool {
-        self.text.to_lowercase().contains("12 s ago")
+        let text = self.text.to_lowercase();
+        text.contains("12 s ago") || text.contains("vor 12 s")
     }
 }
 
@@ -150,6 +155,7 @@ struct Run {
     app: App,
     icons: tmop::ui::icons::IconCache,
     taken: Snapshot,
+    lang: Lang,
 }
 
 impl Run {
@@ -169,7 +175,7 @@ impl Run {
         let mut app = App::new(&eframe::CreationContext::_new_kittest(ctx.clone()), s, String::new(), launch);
         (app.caps.clocks, app.caps.thermal, app.caps.gpu_engines) = (true, true, true);
         app.perf.figure.on = true;
-        Self { icons: tmop::ui::icons::IconCache::new(&ctx), ctx, app, taken: made_up() }
+        Self { icons: tmop::ui::icons::IconCache::new(&ctx), ctx, app, taken: made_up(), lang: Lang::En }
     }
 
     /// `view` once it has come to rest.
@@ -192,7 +198,7 @@ impl Run {
         for _ in 0..n {
             let time = self.ctx.input(|i| i.time) + 0.5;
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height))), time: Some(time), max_texture_side: Some(4096), ..Default::default() };
-            let fd = FrameData { snap: &snap, taken: &taken, age, hist: &hist, rows: &rows, smooth: &smooth, pal: tmop::ui::theme::DARK, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time, show_self: false, lasting: Default::default(), gpus_separated: separated, disks_separated: separated };
+            let fd = FrameData { snap: &snap, taken: &taken, age, hist: &hist, rows: &rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang: self.lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time, show_self: false, lasting: Default::default(), gpus_separated: separated, disks_separated: separated };
             let (app, icons) = (&mut self.app, &mut self.icons);
             let mut out = self.ctx.run_ui(input, |root| {
                 egui::CentralPanel::default().show(root, |ui| match view {
@@ -219,7 +225,7 @@ impl Run {
     }
 
     fn check(&mut self, what: &str, view: &View, width: f32) {
-        let what = format!("{what} at {width}");
+        let what = format!("{what} at {width}, {:?}", self.lang);
         let now = self.draw(view, width, Age::Now);
         assert!(!now.iter().any(Seen::is_mark) && !now.is_empty(), "{what}: {now:?}");
         // The power plan is read beside the page: its answer must not come between two frames compared here.
@@ -260,17 +266,23 @@ impl Run {
             assert!(!MARKED.iter().any(|m| g.text.contains(m)) && !g.text.contains("NaN"), "{what}: {g:?} is an old value");
             assert!(!["0", "0%", "0 B/s", "0 B", "0.00 GHz", "0 \u{b0}C"].contains(&g.text.as_str()) || now.iter().any(|n| n.text == g.text && n.at == g.at), "{what}: {g:?} shows a value as zero");
         }
-        let label = |s: &&Seen| s.text.chars().all(|c| c.is_ascii_uppercase() || c == ' ' || c == '?') && s.text.len() > 3;
+        let label = |s: &&Seen| s.text.chars().all(|c| c.is_uppercase() || c == ' ' || c == '?') && s.text.len() > 3;
         for n in now.iter().filter(label) {
             assert!(gone.iter().any(|g| g.text == n.text && g.at.min.distance(n.at.min) < 0.1), "{what}: {n:?} has moved or left");
         }
 
         // Nothing is said of now from what was read before.
-        for claim in ["right now", "good", "almost full", "Critical", "is holding", "is the busiest", "of memory is in use", "No temperature source", "does not report"] {
+        let (claims, said): (&[&str], &str) = match self.lang {
+            Lang::De => (&GERMAN_CLAIMS, "Seit 30 s keine neuen Messwerte."),
+            _ => (&["right now", "good", "almost full", "Critical", "is holding", "is the busiest", "of memory is in use", "No temperature source", "does not report"], "No new readings for 30 s."),
+        };
+        for claim in claims {
             assert!(!gone.iter().any(|g| g.text.contains(claim)), "{what}: {claim:?} in {gone:?}");
         }
         if matches!(view, View::Page(Page::Summary, ..) | View::Compact(_)) {
-            assert!(gone.iter().any(|g| g.text == "No new readings for 30 s."), "{what}: {gone:?}");
+            // The narrow window has no room for the German sentence, which is in the tooltip there.
+            let short = matches!(view, View::Compact(_)) && self.lang == Lang::De && gone.iter().any(|g| g.text == "Keine Messwerte");
+            assert!(short || gone.iter().any(|g| g.text == said), "{what}: {gone:?}");
         }
 
         // The next sample: as before.
@@ -285,6 +297,15 @@ impl Run {
 fn old_values_are_marked_and_then_gone() {
     let _home = private_env();
     let mut run = Run::new();
+    for lang in [Lang::En, Lang::De] {
+        run.lang = lang;
+        the_pages_and_the_popout(&mut run);
+    }
+}
+
+fn the_pages_and_the_popout(run: &mut Run) {
+    run.taken = made_up();
+    run.app.perf.core_view = Default::default();
     // From less than the page gets in the smallest window TMOP allows (900 less the rail).
     for width in [780.0, 1000.0, 1300.0, 1800.0] {
         run.check("Summary", &View::Page(Page::Summary, Device::Cpu, false), width);
@@ -292,13 +313,22 @@ fn old_values_are_marked_and_then_gone() {
         run.check("Power", &View::Page(Page::PowerFreq, Device::Cpu, false), width);
         run.check("Processes", &View::Page(Page::Processes, Device::Cpu, false), width);
         for d in Device::ALL.into_iter().filter(|d| *d != Device::Docker) {
-            run.check(d.title(), &View::Page(Page::Performance, d, false), width);
-            run.check(&format!("{}, separate", d.title()), &View::Page(Page::Performance, d, true), width);
+            run.check(d.title(run.lang), &View::Page(Page::Performance, d, false), width);
+            run.check(&format!("{}, separate", d.title(run.lang)), &View::Page(Page::Performance, d, true), width);
         }
     }
+    // The GPU page as on a system of the other kind, with or without figures per process.
+    run.app.caps.proc.gpu ^= true;
+    for width in [780.0, 1000.0, 1300.0, 1800.0] {
+        run.check("GPU, other system", &View::Page(Page::Performance, Device::Gpu, false), width);
+    }
+    run.app.caps.proc.gpu ^= true;
     // The labels of the drawing beside the graph are faint with the values below them.
-    let title = |run: &mut Run, age| run.draw(&View::Page(Page::Performance, Device::Gpu, false), 1300.0, age).into_iter().find(|s| s.text == "Busiest engine").expect("the drawing's label");
-    let (now, old) = (title(&mut run, Age::Now), title(&mut run, Age::Old(12)));
+    let title = |run: &mut Run, age| {
+        let label = if run.lang == Lang::De { "Aktivstes Modul" } else { "Busiest engine" };
+        run.draw(&View::Page(Page::Performance, Device::Gpu, false), 1300.0, age).into_iter().find(|s| s.text == label).expect("the drawing's label")
+    };
+    let (now, old) = (title(run, Age::Now), title(run, Age::Old(12)));
     assert!(now.at == old.at && old.color == tmop::ui::theme::DARK.text_faint && now.color != old.color, "{now:?} {old:?}");
     // The panel around the page takes 16 of each: from the smallest window on, with and without a list.
     run.app.own_title_bar = false;

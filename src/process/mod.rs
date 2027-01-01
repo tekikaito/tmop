@@ -492,6 +492,7 @@ impl Column {
         }
     }
 
+    /// Its English name, which is also its header in a CSV file.
     pub fn title(self) -> &'static str {
         match self {
             Column::Name => "Name",
@@ -794,6 +795,7 @@ impl Column {
 }
 
 pub mod actions {
+    use super::{ActionError, Done};
     use super::{caps, imp, mark_efficiency, tree_of, Action, Priority, ProcCaps, ProcessRow, Signal};
 
     /// The primitives [`run`] drives: the backend's `sys` functions, or a fake in tests. `start`
@@ -850,22 +852,22 @@ pub mod actions {
     }
 
     /// Runs `action` against `row`; `rows` is needed for process trees.
-    pub fn run(action: Action, row: &ProcessRow, rows: &[ProcessRow]) -> Result<String, String> {
+    pub fn run(action: Action, row: &ProcessRow, rows: &[ProcessRow]) -> Result<Done, ActionError> {
         run_with(&Native, &caps(), action, row, rows)
     }
 
     /// Ends the processes of `listed` (PID and start time, children first) that are still in `rows`,
     /// each for itself: one that has exited since does not keep the others alive.
-    pub(crate) fn end_listed(sys: &impl Sys, listed: &[(u32, i64)], rows: &[ProcessRow]) -> Result<String, String> {
+    pub(crate) fn end_listed(sys: &impl Sys, listed: &[(u32, i64)], rows: &[ProcessRow]) -> Result<Done, ActionError> {
         let left = still_there(listed, rows);
         if left.is_empty() {
-            return Err(if listed.len() == 1 { "the process has already exited" } else { "the processes have already exited" }.into());
+            return Err(ActionError::Exited { all: listed.len() > 1 });
         }
-        let failed: Vec<String> = left.iter().filter_map(|r| end(sys, r.pid, r.create_time).err().map(|e| format!("{}: {e}", r.pid))).collect();
+        let failed: Vec<(u32, ActionError)> = left.iter().filter_map(|r| end(sys, r.pid, r.create_time).err().map(|e| (r.pid, e))).collect();
         if failed.is_empty() {
-            Ok(format!("Ended {} process(es)", left.len()))
+            Ok(Done::All(left.len()))
         } else {
-            Err(failed.join("; "))
+            Err(ActionError::Each(failed))
         }
     }
 
@@ -874,39 +876,93 @@ pub mod actions {
         listed.iter().filter_map(|l| rows.iter().find(|r| (r.pid, r.create_time) == *l)).cloned().collect()
     }
 
-    fn end(sys: &impl Sys, pid: u32, start: i64) -> Result<(), String> {
+    fn end(sys: &impl Sys, pid: u32, start: i64) -> Result<(), ActionError> {
         if pid == std::process::id() {
-            return Err("refusing to terminate TMOP itself".into());
+            return Err(ActionError::EndsTmop);
         }
-        sys.terminate(pid, start)
+        sys.terminate(pid, start).map_err(ActionError::from)
     }
 
-    pub(crate) fn run_with(sys: &impl Sys, caps: &ProcCaps, action: Action, row: &ProcessRow, rows: &[ProcessRow]) -> Result<String, String> {
+    pub(crate) fn run_with(sys: &impl Sys, caps: &ProcCaps, action: Action, row: &ProcessRow, rows: &[ProcessRow]) -> Result<Done, ActionError> {
         if !action.supported(caps) {
-            return Err(format!("not available on {}", crate::platform::os_name()));
+            return Err(ActionError::NotAvailable);
         }
         let start_of = |pid: u32| if pid == row.pid { row.create_time } else { rows.iter().find(|r| r.pid == pid).map_or(0, |r| r.create_time) };
         match action {
-            Action::EndTask => end(sys, row.pid, start_of(row.pid)).map(|_| format!("Ended {} ({})", row.name, row.pid)),
-            Action::EndTree => end_listed(sys, &tree_of(rows, row.pid).into_iter().map(|p| (p, start_of(p))).collect::<Vec<_>>(), rows),
-            Action::Suspend => sys.suspend(row.pid, row.create_time).map(|_| format!("Suspended {}", row.name)),
-            Action::Resume => sys.resume(row.pid, row.create_time).map(|_| format!("Resumed {}", row.name)),
-            Action::SetPriority(p) => sys.set_priority(row.pid, row.create_time, p).map(|_| format!("{} priority: {}", row.name, p.label())),
+            Action::EndTask => end(sys, row.pid, start_of(row.pid))?,
+            Action::EndTree => return end_listed(sys, &tree_of(rows, row.pid).into_iter().map(|p| (p, start_of(p))).collect::<Vec<_>>(), rows),
+            Action::Suspend => sys.suspend(row.pid, row.create_time)?,
+            Action::Resume => sys.resume(row.pid, row.create_time)?,
+            Action::SetPriority(p) => sys.set_priority(row.pid, row.create_time, p)?,
             Action::Efficiency(on) => {
                 sys.set_efficiency(row.pid, row.create_time, on)?;
                 mark_efficiency((row.pid, row.create_time), on);
-                Ok(format!("{} {} for {}", super::efficiency_word(), if on { "on" } else { "off" }, row.name))
             }
-            Action::OpenFileLocation => match &row.path {
-                Some(p) => sys.open_location(p).map(|_| String::new()),
-                None => Err("Image path unavailable".into()),
-            },
-            Action::Properties => match &row.path {
-                Some(p) => sys.properties(p).map(|_| String::new()),
-                None => Err("Image path unavailable".into()),
-            },
-            Action::Signal(sig) if row.pid == std::process::id() => Err(format!("refusing to send {} to TMOP itself", sig.name())),
-            Action::Signal(sig) => sys.signal(row.pid, row.create_time, sig).map(|_| format!("Sent {} to {} ({})", sig.name(), row.name, row.pid)),
+            Action::OpenFileLocation => sys.open_location(row.path.as_ref().ok_or(ActionError::NoPath)?)?,
+            Action::Properties => sys.properties(row.path.as_ref().ok_or(ActionError::NoPath)?)?,
+            Action::Signal(sig) if row.pid == std::process::id() => return Err(ActionError::SignalsTmop(sig)),
+            Action::Signal(sig) => sys.signal(row.pid, row.create_time, sig)?,
+        }
+        Ok(Done::All(1))
+    }
+}
+
+/// What came of an action that was not refused. The page has the words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Done {
+    /// It was done to so many processes.
+    All(usize),
+    /// Linux, as root: `asked` processes were asked to end, and `left` of them still run.
+    StillRunning { asked: usize, left: usize },
+}
+
+/// Why an action was not done, or not to all of its processes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActionError {
+    /// The backend of this system cannot do it.
+    NotAvailable,
+    /// It would end TMOP itself.
+    EndsTmop,
+    /// All it was asked for had exited before; `all`: there were several.
+    Exited { all: bool },
+    /// It would send a signal to TMOP itself.
+    SignalsTmop(Signal),
+    /// The path of the program is not known.
+    NoPath,
+    /// The system refused it for lack of rights, see [`ACCESS_DENIED`].
+    Denied,
+    /// Nothing is at the path of the program.
+    Missing(String),
+    /// Of several processes these were not ended, each for its own reason.
+    Each(Vec<(u32, ActionError)>),
+    /// What the system or the backend said, in English.
+    System(String),
+}
+
+impl From<String> for ActionError {
+    fn from(e: String) -> Self {
+        if e == ACCESS_DENIED {
+            ActionError::Denied
+        } else if let Some(path) = e.strip_prefix(crate::platform::outside::NOTHING_AT) {
+            ActionError::Missing(path.into())
+        } else {
+            ActionError::System(e)
+        }
+    }
+}
+
+impl std::fmt::Display for ActionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            ActionError::NotAvailable => write!(f, "not available on {}", crate::platform::os_name()),
+            ActionError::EndsTmop => f.write_str("refusing to terminate TMOP itself"),
+            ActionError::Exited { all } => f.write_str(if *all { "the processes have already exited" } else { "the process has already exited" }),
+            ActionError::SignalsTmop(s) => write!(f, "refusing to send {} to TMOP itself", s.name()),
+            ActionError::NoPath => f.write_str("Image path unavailable"),
+            ActionError::Denied => f.write_str(ACCESS_DENIED),
+            ActionError::Missing(path) => write!(f, "{}{path}", crate::platform::outside::NOTHING_AT),
+            ActionError::Each(failed) => f.write_str(&failed.iter().map(|(pid, e)| format!("{pid}: {e}")).collect::<Vec<_>>().join("; ")),
+            ActionError::System(e) => f.write_str(e),
         }
     }
 }
@@ -987,7 +1043,7 @@ pub mod elevated {
     /// Runs `action` on `row` as administrator; [`Action::EndTree`] ends exactly `rows`. Blocks until the
     /// authorization prompt is answered; call it off the UI thread.
     #[cfg(not(target_os = "linux"))]
-    pub fn run(_action: Action, _row: &ProcessRow, _rows: &[ProcessRow]) -> Result<String, String> {
+    pub fn run(_action: Action, _row: &ProcessRow, _rows: &[ProcessRow]) -> Result<super::Done, String> {
         Err(format!("not available on {}", crate::platform::os_name()))
     }
 }
@@ -1133,7 +1189,7 @@ mod tests {
     fn properties_need_a_path_and_the_cap() {
         let sys = FakeSys::default();
         let mut r = row(5, 1, 1);
-        assert_eq!(actions::run_with(&sys, &ALL_CAPS, Action::Properties, &r, &[]).unwrap_err(), "Image path unavailable");
+        assert_eq!(actions::run_with(&sys, &ALL_CAPS, Action::Properties, &r, &[]).unwrap_err(), ActionError::NoPath);
         r.path = Some("C:\\x\\a.exe".into());
         assert!(actions::run_with(&sys, &ALL_CAPS, Action::Properties, &r, &[]).is_ok());
         assert_eq!(sys.calls(), vec!["properties C:\\x\\a.exe"]);
@@ -1148,22 +1204,22 @@ mod tests {
         let rows = [row(900_001, 0, 10)];
         let sys = FakeSys::default();
         let unix = Caps::LINUX.proc;
-        assert_eq!(actions::run_with(&sys, &unix, Action::Signal(Signal::Hup), &rows[0], &rows).unwrap(), "Sent SIGHUP to p900001 (900001)");
-        assert_eq!(actions::run_with(&sys, &Caps::MACOS.proc, Action::Signal(Signal::Kill), &rows[0], &rows).unwrap(), "Sent SIGKILL to p900001 (900001)");
+        assert_eq!(actions::run_with(&sys, &unix, Action::Signal(Signal::Hup), &rows[0], &rows).unwrap(), Done::All(1));
+        assert_eq!(actions::run_with(&sys, &Caps::MACOS.proc, Action::Signal(Signal::Kill), &rows[0], &rows).unwrap(), Done::All(1));
         // Exactly one call each: no CONT before, no KILL after.
         assert_eq!(sys.calls(), ["signal 900001@10 HUP", "signal 900001@10 KILL"]);
         for caps in [Caps::WINDOWS.proc, Caps::OTHER.proc] {
             for s in Signal::ALL {
                 assert!(!Action::Signal(s).supported(&caps));
-                assert!(actions::run_with(&sys, &caps, Action::Signal(s), &rows[0], &rows).unwrap_err().starts_with("not available on"));
+                assert!(actions::run_with(&sys, &caps, Action::Signal(s), &rows[0], &rows).unwrap_err() == ActionError::NotAvailable);
             }
         }
         assert_eq!(sys.calls().len(), 2);
         // A refusal comes back as the backend's error (the retry keys on it); TMOP itself is never signalled.
         let refusing = FakeSys { fail: vec![900_001], ..Default::default() };
-        assert_eq!(actions::run_with(&refusing, &unix, Action::Signal(Signal::Usr1), &rows[0], &rows).unwrap_err(), ACCESS_DENIED);
+        assert_eq!(actions::run_with(&refusing, &unix, Action::Signal(Signal::Usr1), &rows[0], &rows).unwrap_err(), ActionError::Denied);
         let me = row(std::process::id(), 1, 5);
-        assert!(actions::run_with(&sys, &unix, Action::Signal(Signal::Term), &me, &[]).unwrap_err().contains("TMOP itself"));
+        assert_eq!(actions::run_with(&sys, &unix, Action::Signal(Signal::Term), &me, &[]).unwrap_err(), ActionError::SignalsTmop(Signal::Term));
         assert_eq!(sys.calls().len(), 2);
     }
 
@@ -1194,15 +1250,16 @@ mod tests {
     /// Rule 239 for the actions of a process: a program file that is gone is said, and nothing is asked of the system.
     #[test]
     fn a_program_file_that_is_gone_is_not_asked_for() {
-        use crate::platform::outside::{take, Request};
+        use crate::platform::outside::{tests::written_down, Request};
         let dir = crate::testenv::TempDir::new("gone-program");
         let gone = dir.join("gone.exe").display().to_string();
         let row = ProcessRow { pid: 0, name: "gone.exe".into(), path: Some(gone.clone()), ..Default::default() };
-        let words = format!("There is no file or folder at {gone}");
-        assert_eq!(actions::run(Action::OpenFileLocation, &row, &[]), Err(words.clone()));
+        let missing = ActionError::Missing(gone.clone());
+        assert_eq!(missing.to_string(), format!("There is no file or folder at {gone}"));
+        assert_eq!(actions::run(Action::OpenFileLocation, &row, &[]), Err(missing.clone()));
         #[cfg(windows)]
-        assert_eq!(actions::run(Action::Properties, &row, &[]), Err(words));
-        let seen = take();
+        assert_eq!(actions::run(Action::Properties, &row, &[]), Err(missing));
+        let seen = written_down();
         assert!(!seen.contains(&Request::Reveal(gone.clone().into())) && !seen.contains(&Request::Properties(gone)), "{seen:?}");
     }
 
@@ -1213,22 +1270,22 @@ mod tests {
         // A tree with TMOP inside: everything else ends, children first; TMOP and a refused pid fail.
         let rows = vec![row(900_001, 0, 10), row(900_002, 900_001, 20), row(me, 900_001, 30), row(900_003, 900_002, 40)];
         let sys = FakeSys { fail: vec![900_003], ..Default::default() };
-        let err = run_with(&sys, &ALL_CAPS, Action::EndTree, &rows[0], &rows).unwrap_err();
+        let err = run_with(&sys, &ALL_CAPS, Action::EndTree, &rows[0], &rows).unwrap_err().to_string();
         assert_eq!(sys.calls(), ["terminate 900003@40", "terminate 900002@20", "terminate 900001@10"]);
         assert!(err.contains("900003: Access denied") && err.contains(&format!("{me}: refusing")), "{err}");
         let sys = FakeSys::default();
-        assert_eq!(run_with(&sys, &ALL_CAPS, Action::EndTask, &rows[1], &rows).unwrap(), "Ended p900002 (900002)");
+        assert_eq!(run_with(&sys, &ALL_CAPS, Action::EndTask, &rows[1], &rows).unwrap(), Done::All(1));
         assert!(run_with(&sys, &ALL_CAPS, Action::EndTask, &rows[2], &rows).is_err());
-        assert_eq!(run_with(&sys, &ALL_CAPS, Action::SetPriority(Priority::High), &rows[1], &rows).unwrap(), "p900002 priority: High");
-        assert_eq!(run_with(&sys, &ALL_CAPS, Action::Suspend, &rows[1], &rows).unwrap(), "Suspended p900002");
-        assert_eq!(run_with(&sys, &ALL_CAPS, Action::OpenFileLocation, &rows[1], &rows).unwrap_err(), "Image path unavailable");
+        assert_eq!(run_with(&sys, &ALL_CAPS, Action::SetPriority(Priority::High), &rows[1], &rows).unwrap(), Done::All(1));
+        assert_eq!(run_with(&sys, &ALL_CAPS, Action::Suspend, &rows[1], &rows).unwrap(), Done::All(1));
+        assert_eq!(run_with(&sys, &ALL_CAPS, Action::OpenFileLocation, &rows[1], &rows).unwrap_err(), ActionError::NoPath);
         let with_path = ProcessRow { path: Some("/x/y".into()), ..rows[1].clone() };
         assert!(run_with(&sys, &ALL_CAPS, Action::OpenFileLocation, &with_path, &rows).is_ok());
         assert_eq!(sys.calls(), ["terminate 900002@20", "priority 900002 High", "suspend 900002", "open /x/y"]);
 
         // Efficiency mode is remembered per (pid, creation time) until turned off.
         let key = (rows[1].pid, rows[1].create_time);
-        assert!(run_with(&sys, &ALL_CAPS, Action::Efficiency(true), &rows[1], &rows).unwrap().ends_with(" on for p900002"));
+        assert_eq!(run_with(&sys, &ALL_CAPS, Action::Efficiency(true), &rows[1], &rows).unwrap(), Done::All(1));
         assert!(efficiency_marks().contains(&key));
         run_with(&sys, &ALL_CAPS, Action::Efficiency(false), &rows[1], &rows).unwrap();
         assert!(!efficiency_marks().contains(&key));
@@ -1241,7 +1298,7 @@ mod tests {
         let none = crate::platform::Caps::OTHER.proc;
         let sys = FakeSys::default();
         for a in [Action::Suspend, Action::Resume, Action::Efficiency(true), Action::SetPriority(Priority::Realtime)] {
-            assert!(run_with(&sys, &none, a, &rows[1], &rows).unwrap_err().starts_with("not available on"));
+            assert!(run_with(&sys, &none, a, &rows[1], &rows).unwrap_err() == ActionError::NotAvailable);
         }
         assert!(sys.calls().is_empty());
         assert!(Action::SetPriority(Priority::Idle).supported(&none) && Action::EndTree.supported(&none));

@@ -31,12 +31,15 @@ fn dash_after(limit: f64) -> f64 {
 /// slow reading must not put off the mark and the dash.
 const READING_ALLOWED: Duration = Duration::from_secs(2);
 
-/// `secs` as it is written: "45 s", from two minutes on "3 min".
-fn span(secs: u64) -> String {
-    if secs < 120 { format!("{secs} s") } else { format!("{} min", secs / 60) }
+/// An age as it is written: in seconds, from two minutes on in minutes. The page has the words
+/// (`ui::age_words`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Span {
+    Seconds(u64),
+    Minutes(u64),
 }
 
-/// Seconds until [`span`] of an age of `since` seconds changes.
+/// Seconds until the [`Span`] of an age of `since` seconds changes.
 fn until_next(since: f64) -> f64 {
     if since < 120.0 { 1.0 - since.fract() } else { 60.0 - since % 60.0 }
 }
@@ -57,19 +60,9 @@ impl Age {
         }
     }
 
-    /// "12 s ago" for a value that is marked as old.
-    pub fn mark(self) -> Option<String> {
-        self.is_old().then(|| self.ago()).flatten()
-    }
-
-    /// The same also for one that is gone, for the places that say when the last sample was.
-    pub fn ago(self) -> Option<String> {
-        self.secs().map(|s| format!("{} ago", span(s)))
-    }
-
-    /// "No new readings for 30 s." in place of a statement made from readings that are gone.
-    pub fn no_readings(self) -> Option<String> {
-        self.secs().filter(|_| self.is_gone()).map(|s| format!("No new readings for {}.", span(s)))
+    /// How long ago a sample that is not of now was.
+    pub fn span(self) -> Option<Span> {
+        self.secs().map(|s| if s < 120 { Span::Seconds(s) } else { Span::Minutes(s / 60) })
     }
 
     pub fn is_old(self) -> bool {
@@ -85,20 +78,6 @@ impl Age {
         match self {
             Age::Now => None,
             Age::Old(s) | Age::Gone(s) => Some(s),
-        }
-    }
-
-    /// `title` with the mark after it.
-    pub fn after(self, title: &str) -> String {
-        self.mark().map_or_else(|| title.to_string(), |m| format!("{title} \u{b7} {m}"))
-    }
-
-    /// `text` with the mark in front, as "Held \u{b7} " goes in front of a held reading (rule 44).
-    pub fn before(self, text: &str) -> String {
-        match self.mark() {
-            Some(m) if text.is_empty() => m,
-            Some(m) => format!("{m} \u{b7} {text}"),
-            None => text.to_string(),
         }
     }
 }
@@ -279,11 +258,9 @@ mod tests {
     }
 
     #[test]
-    fn a_long_time_is_said_in_minutes() {
-        assert_eq!(Age::Gone(119).ago().as_deref(), Some("119 s ago"));
-        assert_eq!(Age::Gone(120).ago().as_deref(), Some("2 min ago"));
-        assert_eq!(Age::Gone(30).no_readings().as_deref(), Some("No new readings for 30 s."));
-        assert_eq!((Age::Old(5).no_readings(), Age::Gone(30).mark(), Age::Now.ago()), (None, None, None));
+    fn a_long_time_is_in_minutes() {
+        assert_eq!((Age::Old(119).span(), Age::Gone(120).span(), Age::Gone(179).span()), (Some(Span::Seconds(119)), Some(Span::Minutes(2)), Some(Span::Minutes(2))));
+        assert_eq!(Age::Now.span(), None);
         assert!((until_next(130.0) - 50.0).abs() < 1e-9 && (until_next(9.75) - 0.25).abs() < 1e-9);
     }
 
@@ -306,12 +283,5 @@ mod tests {
         }
         let old = (1..10).map(Age::Old);
         assert_eq!(seen, [Age::Now].into_iter().chain(old).chain([10, 11, 12].map(Age::Gone)).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn the_mark_goes_in_front() {
-        assert_eq!(Age::Old(12).before("R 1 B/s"), "12 s ago \u{b7} R 1 B/s");
-        assert_eq!(Age::Old(12).before(""), "12 s ago");
-        assert_eq!((Age::Now.before("a"), Age::Gone(9).before("a")), ("a".to_string(), "a".to_string()));
     }
 }

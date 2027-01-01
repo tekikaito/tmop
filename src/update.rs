@@ -256,19 +256,7 @@ impl Method {
         }
     }
 
-    /// What to do with [`Method::command`], for the dialog.
-    pub fn instructions(self, repo: &str) -> String {
-        match self {
-            Method::InPlace => String::new(),
-            Method::InstallCommand => "Installed with the install command? Run it again in a terminal to update. Otherwise download the new version from the release page.".into(),
-            Method::Homebrew => "TMOP was installed with Homebrew. To update, run this in a terminal:".into(),
-            Method::Scoop => "TMOP was installed with Scoop. To update, run this in a terminal:".into(),
-            Method::Nix => format!("TMOP runs from the Nix store. To update, run `nix flake update tmop` if it is an input of your flake, or `nix run github:{repo} --refresh`. TMOP does not replace its own files here."),
-            Method::SystemPackage => "TMOP was installed from a .deb or .rpm package. To update, download the new .deb or .rpm from the release page and install it with your package manager. TMOP does not replace its own files here.".into(),
-        }
-    }
-
-    /// True when the dialog only shows [`Method::instructions`] and has nothing to copy or run.
+    /// True when the dialog only shows what to do and has nothing to copy or run.
     pub fn hint_only(self) -> bool {
         matches!(self, Method::Nix | Method::SystemPackage)
     }
@@ -601,11 +589,6 @@ mod tests {
         assert!(!Method::InstallCommand.hint_only() && !Method::InPlace.hint_only() && !Method::Homebrew.hint_only() && !Method::Scoop.hint_only());
         assert_eq!(Method::Nix.command(r), None);
         assert_eq!(Method::SystemPackage.command(r), None);
-        let nix = Method::Nix.instructions(r);
-        assert!(nix.contains("nix flake update tmop") && nix.contains("nix run github:tekikaito/tmop --refresh"));
-        let pkg = Method::SystemPackage.instructions(r);
-        assert!(pkg.contains(".deb") && pkg.contains(".rpm") && pkg.contains("release page"));
-        assert_eq!(Method::InstallCommand.instructions(r), "Installed with the install command? Run it again in a terminal to update. Otherwise download the new version from the release page.");
     }
 
     #[test]

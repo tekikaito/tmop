@@ -10,6 +10,8 @@ use crate::terminal::emulator::{Flags, NamedColor};
 use crate::terminal::{
     encode_key, encode_paste, encode_text, CellColor, CellInfo, CursorShape, Emulator, KeyModes, SelectionKind, Transport, TransportState,
 };
+use crate::i18n::Lang;
+use crate::tr;
 use crate::ui::theme::{self, Palette};
 use crate::ui::widgets;
 use altgr::altgr_char;
@@ -158,9 +160,10 @@ impl TerminalView {
 
     /// Draws the terminal into `rect` and handles its input.
     ///
-    /// Keeps the emulator and the transport sized to `rect`. Returns true when the user
+    /// `ended` says in `lang` why a session ended. Keeps the emulator and the transport sized to `rect`. Returns true when the user
     /// clicked or typed in the terminal, so the caller can mark the tab active.
-    pub fn show(&mut self, ui: &mut egui::Ui, rect: Rect, pal: &Palette, emulator: &Arc<Mutex<Emulator>>, transport: &mut dyn Transport) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(&mut self, ui: &mut egui::Ui, rect: Rect, pal: &Palette, lang: Lang, emulator: &Arc<Mutex<Emulator>>, transport: &mut dyn Transport, ended: &dyn Fn(&str) -> String) -> bool {
         let font = theme::mono(self.font_size);
         let (cell_w, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
         let inner = rect.shrink(PAD);
@@ -273,7 +276,7 @@ impl TerminalView {
             }
         }
 
-        self.paint(ui, rect, inner, pal, emulator, transport, &font, cell_w, row_h, focused);
+        self.paint(ui, rect, inner, pal, lang, emulator, transport, ended, &font, cell_w, row_h, focused);
         clicked || !out.is_empty()
     }
 
@@ -285,8 +288,10 @@ impl TerminalView {
         rect: Rect,
         inner: Rect,
         pal: &Palette,
+        lang: Lang,
         emulator: &Arc<Mutex<Emulator>>,
         transport: &dyn Transport,
+        ended: &dyn Fn(&str) -> String,
         font: &FontId,
         cell_w: f32,
         row_h: f32,
@@ -355,14 +360,14 @@ impl TerminalView {
 
         match transport.state() {
             TransportState::Starting => {
-                painter.text(inner.center(), Align2::CENTER_CENTER, "Connecting\u{2026}", theme::ui(13.0), pal.text_dim);
+                painter.text(inner.center(), Align2::CENTER_CENTER, tr!(lang, docker_connecting), theme::ui(13.0), pal.text_dim);
                 ui.ctx().request_repaint_after(STARTING_POLL);
             }
             TransportState::Ended(text) => {
                 let bar = Rect::from_min_max(pos2(rect.min.x, rect.max.y - row_h - 6.0), rect.max);
                 painter.rect_filled(bar, 0.0, pal.panel);
                 painter.line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0_f32, pal.panel_stroke));
-                let msg = format!("Session ended \u{2014} {text}");
+                let msg = tr!(lang, session_ended, why = ended(&text));
                 painter.text(pos2(bar.min.x + PAD + 2.0, bar.center().y), Align2::LEFT_CENTER, &msg, theme::ui(12.0), pal.warn);
             }
             TransportState::Running => {}

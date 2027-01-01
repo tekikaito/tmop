@@ -1,5 +1,5 @@
 //! The themes' drawings in the real app, without a window (#460): at many window sizes no drawing
-//! is under a text, the switch in the settings and a see-through background take them away, and a
+//! is under a text in English and in German, the switch in the settings and a see-through background take them away, and a
 //! theme without drawings has none. The readings and the processes are made up.
 //!
 //! One test in a file of its own: it points this process at a scratch folder, a Docker host
@@ -44,6 +44,7 @@ fn row(n: u32, name: &str) -> ProcessRow {
 
 struct Look<'a> {
     theme: &'a str,
+    language: &'a str,
     page: Page,
     size: (f32, f32),
     on: bool,
@@ -64,6 +65,7 @@ fn frame(look: &Look) -> (Vec<Triangle>, Vec<(String, Rect)>) {
     s.popout.mode = "off".into();
     s.appearance.high_frequency_visuals = false;
     s.appearance.theme = look.theme.into();
+    s.appearance.language = look.language.into();
     s.appearance.decorations = look.on;
     s.appearance.background_opacity = look.opacity as _;
     s.appearance.background_transparency = look.opacity < 100;
@@ -139,17 +141,18 @@ fn drawings_keep_away_from_texts_and_can_be_switched_off() {
     std::thread::scope(|scope| {
         for theme in &themes {
             scope.spawn(move || {
-                for page in [Page::Summary, Page::Performance] {
+                for (language, page) in ["en", "de"].into_iter().flat_map(|l| [(l, Page::Summary), (l, Page::Performance)]) {
                     for size in sizes {
-                        let look = Look { theme, page, size, on: true, opacity: 100, cpu: 11.0 };
+                        let look = Look { theme, language, page, size, on: true, opacity: 100, cpu: 11.0 };
                         let (shapes, texts) = drawings(look);
-                        assert!(texts.len() > 20, "{theme} {page:?} {size:?}: the page is not there");
+                        assert!(texts.len() > 20, "{theme} {language} {page:?} {size:?}: the page is not there");
+                        assert_eq!(texts.iter().any(|t| t.0 == "\u{dc}bersicht"), language == "de", "{theme} {page:?} {size:?}: not in {language}");
                         if size == sizes[0] {
-                            assert!(!shapes.is_empty(), "{theme} {page:?}: no drawing");
+                            assert!(!shapes.is_empty(), "{theme} {language} {page:?}: no drawing");
                         }
                         for (text, rect) in &texts {
                             // One unit is the soft edge.
-                            assert!(!shapes.iter().any(|t| meet(t, rect.shrink(1.0))), "{theme} {page:?} {size:?}: a drawing is at {text:?} {rect:?}");
+                            assert!(!shapes.iter().any(|t| meet(t, rect.shrink(1.0))), "{theme} {language} {page:?} {size:?}: a drawing is at {text:?} {rect:?}");
                         }
                     }
                 }
@@ -157,16 +160,16 @@ fn drawings_keep_away_from_texts_and_can_be_switched_off() {
         }
     });
     // Under pressure the page is for what is wrong.
-    let shown = |cpu| drawings(Look { theme: "forest", page: Page::Summary, size: sizes[0], on: true, opacity: 100, cpu }).0.len();
+    let shown = |cpu| drawings(Look { theme: "forest", language: "en", page: Page::Summary, size: sizes[0], on: true, opacity: 100, cpu }).0.len();
     assert!(shown(11.0) > 0);
     assert_eq!(shown(99.0), 0);
     // See-through, the page's ground has no drawings: what is behind the window shows there.
-    let through = drawings(Look { theme: "forest", page: Page::Performance, size: sizes[0], on: true, opacity: 60, cpu: 11.0 }).0;
+    let through = drawings(Look { theme: "forest", language: "en", page: Page::Performance, size: sizes[0], on: true, opacity: 60, cpu: 11.0 }).0;
     assert!(through.is_empty(), "{}", through.len());
     // The other themes have none, whatever the switch says.
     for theme in ["dark", "light", "classic-dark"] {
         for page in [Page::Summary, Page::Performance] {
-            assert!(drawings(Look { theme, page, size: sizes[0], on: true, opacity: 100, cpu: 11.0 }).0.is_empty(), "{theme} {page:?}");
+            assert!(drawings(Look { theme, language: "en", page, size: sizes[0], on: true, opacity: 100, cpu: 11.0 }).0.is_empty(), "{theme} {page:?}");
         }
     }
 }

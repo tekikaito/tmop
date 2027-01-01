@@ -273,6 +273,11 @@ impl<T: Value> Reading<T> {
         }
     }
 
+    /// How the field's values come about, for a label in another language.
+    pub fn kind(self) -> Kind {
+        self.kind
+    }
+
     /// The label of this field: `base`, followed by [`ESTIMATE_MARK`] for an estimate ("Power
     /// (est.)"). By the field's kind, so it does not change with the value (no layout jump).
     pub fn label(self, base: &str) -> String {
@@ -688,18 +693,21 @@ mod wording {
 
     /// (file, spelling, how many times, why it stays). The count makes an exception cover the
     /// occurrences it was written for, not every later one in the same file.
-    const ALLOWED: [(&str, &str, usize, &str); 11] = [
+    const ALLOWED: [(&str, &str, usize, &str); 14] = [
         ("src/metrics/reading.rs", "\"\\u{2014}\"", 1, "the definition of NONE_TEXT"),
         ("src/metrics/reading.rs", "n/a", 1, "the definition of NONE_PLAIN"),
-        ("src/ui/performance.rs", "n/a", 3, "the Docker panel's host and engine, reworded with #269"),
+        ("src/i18n/texts.rs", "n/a", 1, "the Docker panel's host and engine, reworded with #269"),
         ("src/pro/drivers.rs", "\"Unknown\"", 3, "a service state or start type Windows reports that has no name"),
         ("src/pro/drivers/linux.rs", "\"Unknown\"", 2, "a unit state systemd reports that has no name"),
         ("src/pro/drivers/macos.rs", "\"Unknown\"", 1, "launchd does not show the state: the state shown, and the key control.rs matches"),
         ("src/pro/drivers/control.rs", "\"Unknown\"", 2, "matches the state above"),
         ("src/pro/connections.rs", "\"Unknown\"", 1, "a TCP state code without a name"),
+        ("src/i18n/texts.rs", "\"Unknown\"", 2, "the words of the same TCP state code and of the same state of a service"),
+        ("src/ui/inventory_words.rs", "\"Unknown\"", 2, "matches the states and the firmware type of the readers above"),
+        ("src/ui/inventory_words/tests.rs", "\"Unknown\"", 1, "the same state in the list of the test"),
         ("src/pro/inventory.rs", "\"Unknown\"", 1, "the firmware type Windows reports as unknown"),
         ("src/pro/power.rs", "\"Unknown\"", 1, "a boost policy value without a name"),
-        ("src/ui/power_page.rs", "not reported", 2, "the one sentence of a card whose figures this system never gives"),
+        ("src/i18n/texts.rs", "not reported", 2, "the one sentence of a card whose figures this system never gives"),
     ];
 
     fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {

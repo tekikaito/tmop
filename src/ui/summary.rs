@@ -5,15 +5,18 @@
 use super::hardware::Hardware;
 use super::disk_drives::{self, disk_menu};
 use super::gpu_activity::{gpu_menu, GpuMenu};
-use super::health::{self, app_groups, level_of, AppGroup, Bottleneck, Health, Level, CPU_LEVELS, DISK_LEVELS, GPU_LEVELS, MEMORY_LEVELS};
+use super::health::{self, app_groups, level_of, total_words, AppGroup, Bottleneck, Health, Level, CPU_LEVELS, DISK_LEVELS, GPU_LEVELS, MEMORY_LEVELS};
 use super::theme::{self, lighten, with_alpha, Status};
 use super::widgets::{self, Button, Icon};
 use super::performance::PerfState;
 use super::{kit, App, Device, FrameData, Page};
+use super::age_words::AgeWords as _;
+use crate::i18n::Lang;
 use crate::metrics::reading::{pct0, Total, NONE_TEXT};
 use crate::metrics::{GpuRead, History, Series};
 use crate::pro::recorder::EventKind;
 use crate::process::{format_bytes, format_rate, Action, Column, ProcessRow};
+use crate::{tr, tr_pieces};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke};
 use super::widgets::ScrollArea029 as _;
 use std::sync::Arc;
@@ -162,7 +165,7 @@ impl App {
         let pal = fd.pal;
         let now = Instant::now();
         // The findings link reads the loader: a read started on the Findings page finishes here too.
-        let findings = super::findings_page::polled_link(&mut self.pro.findings, crate::findings::now_secs(), super::findings_page::local_offset());
+        let findings = super::findings_page::polled_link(fd.lang, &mut self.pro.findings, crate::findings::now_secs(), super::findings_page::local_offset());
         let (v, groups) = self.assess(fd, now);
         let area = ui.max_rect();
         // The warm backdrop comes from the window's background (#291): while see-through the
@@ -221,7 +224,7 @@ impl App {
         let s = fd.taken;
         let levels = resource_levels(s, &fd.lasting);
         let st = &mut self.summary;
-        let health = health::health_with(s, busiest, fd.lasting);
+        let health = health::health_in(fd.lang, s, busiest, fd.lasting);
         if st.dismissed_until.is_some_and(|t| now >= t) {
             st.dismissed_until = None;
         }
@@ -247,7 +250,7 @@ impl App {
     /// The health hero. Returns its height.
     #[allow(clippy::too_many_arguments)]
     fn hero(&self, ui: &mut egui::Ui, fd: &FrameData<'_>, x: f32, y: f32, w: f32, v: &Verdict, findings: &super::findings_page::Link, go: &mut Option<Go>) -> f32 {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         let st = theme::status(&pal);
         let h = &v.health;
         let p = ui.painter().clone();
@@ -255,24 +258,24 @@ impl App {
         let inner_w = w - 2.0 * pad_x;
         let key_color = level_color(&st, h.level);
         // What the button does.
-        let (label, primary, action) = hero_action(v.pressure, h.bottleneck);
+        let (label, primary, action) = hero_action(lang, v.pressure, h.bottleneck);
         // The explanation opens below the card and closes again; the resource's users are on another page.
         let (icon, trail) = match (primary, v.explain) {
             (true, _) => (Icon::List, Icon::ChevronRight),
             (false, true) => (Icon::Chart, Icon::ChevronUp),
             (false, false) => (Icon::Chart, Icon::ChevronDown),
         };
-        let button = PageButton { label: &label, icon: Some(icon), trail: Some(trail), primary, open: !primary && v.explain, flat: self.settings.appearance.flat_icons };
+        let button = PageButton { label, icon: Some(icon), trail: Some(trail), primary, open: !primary && v.explain, flat: self.settings.appearance.flat_icons };
         let bw = button.width(&p);
         let wide = inner_w - ring - 36.0 - bw - 36.0 >= 320.0;
         let text_w = if wide { inner_w - ring - 36.0 - bw - 36.0 } else { (inner_w - ring - 36.0).max(200.0) };
 
         // Headline with the key word highlighted, the detail and the legend.
-        let (pre, post) = match h.headline.find(h.emphasis) {
+        let (pre, post) = match h.headline.find(&h.emphasis) {
             Some(i) => (&h.headline[..i], &h.headline[i + h.emphasis.len()..]),
             None => (h.headline.as_str(), ""),
         };
-        let h1 = rich(&p, &[(pre, theme::light(44.0), pal.text), (h.emphasis, theme::ui(44.0), key_color), (post, theme::light(44.0), pal.text)], text_w, 46.0);
+        let h1 = rich(&p, &[(pre, theme::light(44.0), pal.text), (h.emphasis.as_str(), theme::ui(44.0), key_color), (post, theme::light(44.0), pal.text)], text_w, 46.0);
         // A drawing stands between the text and the button, not while something is wrong.
         let decor = self.decor().filter(|_| wide && !v.pressure);
         let para_w = text_w.min(if decor.is_some() { 530.0 } else { 580.0 });
@@ -284,11 +287,11 @@ impl App {
         let disk_c = ring_color(&st, fd.metric("disk"), v.levels[2]);
         let gpu_c = ring_color(&st, fd.metric("gpu"), v.levels[3]);
         let gpu = fd.gpu_shown();
-        let gone = fd.age.no_readings();
+        let gone = fd.age.no_readings(fd.lang);
         let mut items = vec![
             (format!("CPU {}", fd.smooth.cpu_share().text(pct0)), cpu_c, v.levels[0]),
-            (format!("Memory {}", fd.smooth.memory_share().text(pct0)), mem_c, v.levels[1]),
-            (format!("Disk {}", fd.smooth.disk_share().text(pct0)), disk_c, v.levels[2]),
+            (format!("{} {}", tr!(lang, device_memory), fd.smooth.memory_share().text(pct0)), mem_c, v.levels[1]),
+            (format!("{} {}", tr!(lang, device_disk), fd.smooth.disk_share().text(pct0)), disk_c, v.levels[2]),
         ];
         // No GPU at all: no GPU item and no ring, rather than a dash (#243, rule 42).
         if gpu {
@@ -343,14 +346,14 @@ impl App {
         // Text column.
         let tx = rect.left() + pad_x + ring + 36.0;
         let mut ty = rect.top() + pad_y + (main_h - text_h) / 2.0;
-        let mut label_text = if v.pressure { "SYSTEM HEALTH \u{b7} PRESSURE" } else { "SYSTEM HEALTH" }.to_string();
+        let mut label_text = if v.pressure { tr!(lang, hero_title_pressure) } else { tr!(lang, hero_title) }.to_uppercase();
         // The recorded problems (#336), at the top right: a link to the Findings page.
         let link = findings.text();
         let link_need = widgets::text_width(&p, link, theme::ui(12.0)) + 4.0;
         // How old the values are (rule 258), where the link keeps its width beside it; the cards below
         // say it in any case.
         if fd.age.is_old() {
-            let marked = fd.age.after(&label_text);
+            let marked = fd.age.after(lang, &label_text);
             if tx + widgets::tracked_width(&p, &marked, theme::ui(11.0), 0.16) + 24.0 + link_need <= rect.right() - pad_x {
                 label_text = marked;
             }
@@ -403,7 +406,7 @@ impl App {
     /// One card per resource; a click opens its Performance page. Returns the height.
     #[allow(clippy::too_many_arguments)]
     fn resource_cards(&self, ui: &mut egui::Ui, fd: &FrameData<'_>, x: f32, y: f32, w: f32, v: &Verdict, go: &mut Option<Go>) -> f32 {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         let s = fd.snap;
         let p = ui.painter().clone();
         let net = net_total(fd.hist);
@@ -412,8 +415,11 @@ impl App {
         // Under the CPU: the CPU's and the board's readings, not a GPU's.
         let temp = s.thermal.board_max_c().map(|c| self.temp(c));
         // The current clock, else the base clock marked as such (#243, rule 38).
-        let cpu_footer = cpu_footer(super::speed_text(s.cpu.clock(), s.cpu.base_mhz), temp);
-        let gpu_footer = gpu_footer(&s.gpu);
+        // The shorter word for the base clock, where the age of an old value leaves no room for the longer one.
+        let base = s.cpu.base_mhz.filter(|b| *b > 0 && s.cpu.clock().value().is_none());
+        let shorter = base.map(|b| cpu_footer(Some(tr!(lang, cpu_base_clock, clock = crate::metrics::reading::ghz(b))), temp.clone()));
+        let cpu_footer = cpu_footer(super::speed_text(lang, s.cpu.clock(), s.cpu.base_mhz), temp);
+        let gpu_footer = gpu_footer(lang, &s.gpu);
         // No reading: a dash and no unit (#243, rule 39).
         let (net_value, net_unit) = split_unit(&s.network.total().text(format_rate));
         let disk_value = fd.smooth.disk_share().text_unit(|v| format!("{v:.0}"), "%");
@@ -431,7 +437,7 @@ impl App {
                 .filter_map(|(i, a)| {
                     let series = fd.hist.gpu_adapter(&a.id)?;
                     let color = lc(fd.metric("gpu"), fd.taken.gpu.adapters[i].utilization().value().map_or(Level::Good, |u| level_of(u, GPU_LEVELS)));
-                    let memory = gpu_memory_footer(a.dedicated_used, a.dedicated_total, a.shared_used, a.unified).map(|m| format!("{m} \u{b7} ")).unwrap_or_default();
+                    let memory = gpu_memory_footer(lang, a.dedicated_used, a.dedicated_total, a.shared_used, a.unified).map(|m| format!("{m} \u{b7} ")).unwrap_or_default();
                     Some(Res {
                         label: format!("GPU {i}"),
                         device: Device::Gpu,
@@ -441,7 +447,7 @@ impl App {
                         hardware: Hardware::Gpu,
                         lines: vec![(series, color, (0.0, 100.0))],
                         // Asleep said first, where the footer is never cut off (rule 44).
-                        footer: format!("{}{memory}{}", read_mark(a.read), a.name),
+                        footer: format!("{}{memory}{}", read_mark(lang, a.read), a.name),
                         one: Some(a.id.clone()),
                     })
                 })
@@ -468,28 +474,28 @@ impl App {
                     let series = fd.hist.disk_drive(&d.id)?;
                     let color = lc(fd.metric("disk"), taken.active().value().map_or(Level::Good, |a| level_of(a, DISK_LEVELS)));
                     Some(Res {
-                        label: d.name.clone(),
+                        label: disk_drives::drive_name(lang, d),
                         device: Device::Disk,
                         frac: frac(d.active().bar()),
                         color,
                         value: d.active().text_unit(|v| format!("{v:.0}"), "%"),
                         hardware: Hardware::Disk,
                         lines: vec![(&series.active, color, (0.0, 100.0))],
-                        footer: disk_drives::drive_footer(d),
+                        footer: disk_drives::drive_footer(lang, d),
                         one: Some(d.id.clone()),
                     })
                 })
                 .collect()
         } else {
             vec![Res {
-                label: "Disk".into(),
+                label: tr!(lang, device_disk).to_string(),
                 device: Device::Disk,
                 frac: frac(fd.smooth.disk_share().bar()),
                 color: lc(fd.metric("disk"), v.levels[2]),
                 value: disk_value,
                 hardware: Hardware::Disk,
                 lines: vec![(&fd.hist.disk, lc(fd.metric("disk"), v.levels[2]), (0.0, 100.0))],
-                footer: format!("R {} \u{b7} W {}", s.disk.read().text(format_rate), s.disk.write().text(format_rate)),
+                footer: tr!(lang, disk_rates, read = s.disk.read().text(format_rate), write = s.disk.write().text(format_rate)),
                 one: None,
             }]
         };
@@ -506,7 +512,7 @@ impl App {
                 one: None,
             },
             Res {
-                label: "Memory".into(),
+                label: tr!(lang, device_memory).to_string(),
                 device: Device::Memory,
                 frac: frac(fd.smooth.memory_share().bar()),
                 color: lc(fd.metric("memory"), v.levels[1]),
@@ -517,7 +523,7 @@ impl App {
                 one: None,
             },
             Res {
-                label: "Network".into(),
+                label: tr!(lang, device_network).to_string(),
                 device: Device::Network,
                 frac: frac(fd.smooth.net_share().bar()),
                 color: fd.metric("network"),
@@ -536,7 +542,7 @@ impl App {
         for (i, c) in cards.iter().enumerate() {
             let (col, row) = (i % cols, i / cols);
             let r = Rect::from_min_size(pos2(x + col as f32 * (cw + GAP_X), y + row as f32 * (RESOURCE_CARD_H + GAP_X)), vec2(cw, RESOURCE_CARD_H));
-            let resp = ui.interact(r, ui.scope_id().with(("res", &c.label)), Sense::click());
+            let resp = ui.interact(r, ui.scope_id().with(("res", c.device.key(), &c.one)), Sense::click());
             if c.device == Device::Gpu {
                 kit::context_menu(&resp, |ui| {
                     if let Some(m) = gpu_menu(ui, fd, self.settings.window.gpu_activity_expanded) {
@@ -558,14 +564,15 @@ impl App {
             let ring_c = pos2(r.left() + 20.0 + 26.0, r.top() + 20.0 + 26.0);
             widgets::ring(&p, ring_c, 27.0 * 52.0 / 64.0, 4.0 * 52.0 / 64.0, c.frac, c.color, with_alpha(pal.text, 0.08));
             let tx = r.left() + 20.0 + 52.0 + 14.0;
-            widgets::tracked_text(&p, pos2(tx, r.top() + 21.0), Align2::LEFT_TOP, &c.label.to_uppercase(), theme::ui(11.0), pal.text_faint, 0.14);
+            let label = label_fit(&p, pos2(tx, r.top() + 21.0), &c.label.to_uppercase(), pal.text_faint, r.right() - 12.0 - tx);
             let num = p.text(pos2(tx, r.top() + 34.0), Align2::LEFT_TOP, &c.value.0, theme::light(30.0), fd.value_pal().text);
             let mut end = num.right();
             if !c.value.1.is_empty() {
                 end = p.text(pos2(num.right() + 3.0, num.bottom() - 7.0), Align2::LEFT_BOTTOM, &c.value.1, theme::ui(16.0), pal.text_faint).right();
             }
             let icon = Rect::from_min_size(pos2(r.right() - 20.0 - 72.0, r.top() + 22.0), vec2(72.0, 48.0));
-            if end + 4.0 < icon.left() + 14.0 {
+            // The label is beside the drawing too, and long in some languages.
+            if end.max(label.right()) + 4.0 < icon.left() + 14.0 {
                 let flat = super::flat_icons::for_hardware(c.hardware);
                 if let Some(glyph) = flat.filter(|_| self.settings.appearance.flat_icons) {
                     let side = icon.width().min(icon.height());
@@ -580,7 +587,12 @@ impl App {
             } else {
                 widgets::sparkline_timed(&p, spark, &c.lines, 0.12, false, fd.hist.sample_clock());
             }
-            widgets::text_fit(&p, pos2(r.left() + 20.0, spark.bottom() + 10.0), Align2::LEFT_TOP, &fd.age.before(&c.footer), theme::mono(12.0), pal.text_faint, r.width() - 40.0);
+            let mut footer = fd.age.before(lang, &c.footer);
+            let fits = |t: &str| widgets::text_width(&p, t, theme::mono(12.0)) <= r.width() - 40.0;
+            if let Some(short) = shorter.as_ref().filter(|_| c.device == Device::Cpu && !fits(&footer)).map(|t| fd.age.before(lang, t)).filter(|t| fits(t)) {
+                footer = short;
+            }
+            widgets::text_fit(&p, pos2(r.left() + 20.0, spark.bottom() + 10.0), Align2::LEFT_TOP, &footer, theme::mono(12.0), pal.text_faint, r.width() - 40.0);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 *go = Some(match &c.one {
                     Some(id) if c.device == Device::Disk => Go::Disk(id.clone()),
@@ -619,15 +631,16 @@ impl App {
     }
 
     fn top_consumers(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>, rect: Rect, order: &[&AppGroup], go: &mut Option<Go>) {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         let st = theme::status(&pal);
         let p = ui.painter().clone();
-        let c = kit::section_card(&p, rect, &pal, "Top consumers", "");
+        let c = kit::section_card(&p, rect, &pal, tr!(lang, consumers), "");
+        let all = tr!(lang, consumers_all);
         // "All processes" link at the right of the heading.
-        let link = p.text(pos2(rect.right() - 22.0, rect.top() + 15.0), Align2::RIGHT_TOP, "All processes \u{2192}", theme::ui(13.0), st.info);
+        let link = p.text(pos2(rect.right() - 22.0, rect.top() + 15.0), Align2::RIGHT_TOP, all, theme::ui(13.0), st.info);
         let lr = ui.interact(link.expand(4.0), ui.scope_id().with("all-processes"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         if lr.hovered() {
-            p.text(link.right_top(), Align2::RIGHT_TOP, "All processes \u{2192}", theme::ui(13.0), lighten(st.info, 0.25));
+            p.text(link.right_top(), Align2::RIGHT_TOP, all, theme::ui(13.0), lighten(st.info, 0.25));
         }
         if lr.clicked() {
             *go = Some(Go::Processes);
@@ -642,12 +655,17 @@ impl App {
         }
         edges.reverse();
         let app_w = (c.width() - table_w).max(120.0);
-        tracked_header(&p, pos2(c.left(), c.top() + 16.0), "APP", Align2::LEFT_CENTER, &pal);
-        for ((title, _), e) in cols.iter().zip(&edges) {
-            tracked_header(&p, pos2(e - 12.0, c.top() + 16.0), &title.to_uppercase(), Align2::RIGHT_CENTER, &pal);
+        tracked_header(&p, pos2(c.left(), c.top() + 16.0), &tr!(lang, consumers_app).to_uppercase(), Align2::LEFT_CENTER, &pal);
+        for ((col, _), e) in cols.iter().zip(&edges) {
+            let title = consumer_title(lang, *col).to_uppercase();
+            let lines = title.split('\n').count();
+            for (i, line) in title.split('\n').enumerate() {
+                let dy = (i as f32 - (lines - 1) as f32 / 2.0) * 13.0;
+                tracked_header(&p, pos2(e - 12.0, c.top() + 16.0 + dy), line, Align2::RIGHT_CENTER, &pal);
+            }
         }
         if order.is_empty() {
-            kit::empty_state(&p, Rect::from_min_max(pos2(c.left(), c.top() + 32.0), c.max), &pal, consumers_empty(fd.snap.seq));
+            kit::empty_state(&p, Rect::from_min_max(pos2(c.left(), c.top() + 32.0), c.max), &pal, consumers_empty(lang, fd.snap.seq));
             return;
         }
         // The whole CPU's share, the scale of the bars; no bars in a sample without one (#243).
@@ -667,12 +685,12 @@ impl App {
                 p.rect_filled(icon_rect, 6.0, pal.raise(0.08));
             }
             widgets::icon_box(&p, icon_rect, &pal, tex, g.name.chars().next().unwrap_or('?'));
-            let sub = if g.count == 1 { "1 process".to_string() } else { format!("{} processes", g.count) };
+            let sub = tr!(lang, processes, n = g.count as u64);
             let sub_w = widgets::text_width(&p, &sub, theme::ui(12.0));
             let name = widgets::text_fit(&p, pos2(row.left() + 40.0, cy), Align2::LEFT_CENTER, &g.name, theme::semibold(13.0), pal.text, (app_w - 40.0 - sub_w - 20.0).max(40.0));
             p.text(pos2(name.right() + 8.0, cy), Align2::LEFT_CENTER, sub, theme::ui(12.0), pal.text_faint);
-            for (ci, ((title, _), e)) in cols.iter().zip(&edges).enumerate() {
-                let (text, dim) = consumer_cell(title, g);
+            for (ci, ((col, _), e)) in cols.iter().zip(&edges).enumerate() {
+                let (text, dim) = consumer_cell(*col, g);
                 let color = if dim { pal.text_faint } else { pal.text_table() };
                 let tr = p.text(pos2(e - 12.0, cy), Align2::RIGHT_CENTER, text, theme::mono(12.0), color);
                 if let (0, Some(share)) = (ci, consumer_bar(g.cpu, busy_total)) {
@@ -691,14 +709,14 @@ impl App {
         let pal = fd.pal;
         let st = theme::status(&pal);
         let p = ui.painter().clone();
-        let c = kit::section_card(&p, rect, &pal, "Timeline", "");
+        let c = kit::section_card(&p, rect, &pal, tr!(fd.lang, timeline), "");
         if events.is_empty() {
-            kit::empty_state(&p, c, &pal, "Process starts and exits appear here");
+            kit::empty_state(&p, c, &pal, tr!(fd.lang, timeline_empty));
             return;
         }
         for (i, e) in events.iter().enumerate() {
             let ey = c.top() + 4.0 + i as f32 * EVENT_H;
-            let (ink, text) = event_line(&e.kind, &e.text);
+            let (ink, text) = event_line(fd.lang, &e.kind, &e.text);
             let color = match ink {
                 EventInk::Ok => st.ok,
                 EventInk::Danger => st.danger,
@@ -719,7 +737,7 @@ impl App {
         let pal = fd.pal;
         let st = theme::status(&pal);
         let p = ui.painter().clone();
-        let (lead, says) = doing_says(groups, v.health.bottleneck, fd.snap.seq);
+        let (lead, says) = doing_says(fd.lang, groups, v.health.bottleneck, fd.snap.seq);
         let hot = hot_color(doing_hot(v.health.bottleneck, &v.levels), &st, pal.text);
         let (pad_x, pad_y) = (32.0, 26.0);
         let text_w = (w - 2.0 * pad_x).min(860.0);
@@ -735,16 +753,16 @@ impl App {
             .collect();
         let parts: Vec<(&str, FontId, Color32)> = sentence.iter().map(|(t, f, c)| (t.as_str(), f.clone(), *c)).collect();
         let big = rich(&p, &parts, text_w, 31.0);
-        let second = doing_second(v.health.bottleneck, v.levels[2], if fd.age.is_gone() { fd.taken.disk.active() } else { fd.smooth.disk_share() }, fd.taken);
+        let second = doing_second(fd.lang, v.health.bottleneck, v.levels[2], if fd.age.is_gone() { fd.taken.disk.active() } else { fd.smooth.disk_share() }, fd.taken);
         let para = second.as_deref().map(|t| rich(&p, &[(t, theme::ui(15.0), pal.text_dim)], text_w.min(820.0), 22.5));
         let h = pad_y + 13.0 + 16.0 + big.size().y + para.as_ref().map_or(0.0, |g| 16.0 + g.size().y) + 20.0 + BUTTON_H + pad_y;
         let rect = Rect::from_min_size(pos2(x, y), vec2(w, h));
         widgets::card(&p, rect, &pal);
         let mut cy = rect.top() + pad_y;
-        widgets::tracked_text(&p, pos2(rect.left() + pad_x, cy), Align2::LEFT_TOP, &fd.age.after("WHAT IS MY PC DOING?"), theme::semibold(11.0), pal.text_faint, 0.16);
+        widgets::tracked_text(&p, pos2(rect.left() + pad_x, cy), Align2::LEFT_TOP, &fd.age.after(fd.lang, &tr!(fd.lang, doing).to_uppercase()), theme::semibold(11.0), pal.text_faint, 0.16);
         cy += 13.0 + 16.0;
         // Nothing is said of a sample that is gone (rule 258); the card keeps its size.
-        let gone = fd.age.no_readings();
+        let gone = fd.age.no_readings(fd.lang);
         let sentence = gone.as_ref().map_or_else(|| big.clone(), |text| fitted(&p, text, 22.0, pal.text, text_w, big.size().y));
         p.galley(pos2(rect.left() + pad_x, cy), sentence, pal.text);
         cy += big.size().y;
@@ -759,7 +777,7 @@ impl App {
         let row = Rect::from_min_size(pos2(rect.left() + pad_x, cy), vec2(rect.width() - 2.0 * pad_x, BUTTON_H));
         kit::row_ui(ui, row, |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            for (label, ghost, action) in doing_buttons(lead, v.health.level) {
+            for (label, ghost, action) in doing_buttons(fd.lang, lead, v.health.level) {
                 let resp = if ghost {
                     Button::ghost(&label).show(ui, &pal)
                 } else {
@@ -778,7 +796,7 @@ impl App {
     /// "Where the memory went" and the four resource tiles. Returns the height.
     #[allow(clippy::too_many_arguments)]
     fn memory_row(&self, ui: &mut egui::Ui, fd: &FrameData<'_>, x: f32, y: f32, w: f32, v: &Verdict, groups: &[AppGroup], with_tiles: bool, go: &mut Option<Go>) -> f32 {
-        let pal = fd.pal;
+        let (pal, lang) = (fd.pal, fd.lang);
         let st = theme::status(&pal);
         let p = ui.painter().clone();
         let s = fd.snap;
@@ -798,7 +816,7 @@ impl App {
             (with_alpha(pal.text, 0.22), pal.text),
             (with_alpha(st.ok, 0.4), st.ok),
         ];
-        let parts: Vec<(String, Total, Color32, Color32)> = memory_parts(groups, &s.memory).into_iter().zip(colors).map(|((label, bytes), (color, value_color))| (label, if fd.age.is_gone() { Total::of(None) } else { bytes }, color, value_color)).collect();
+        let parts: Vec<(String, Total, Color32, Color32)> = memory_parts(lang, groups, &s.memory).into_iter().zip(colors).map(|((label, bytes), (color, value_color))| (label, if fd.age.is_gone() { Total::of(None) } else { bytes }, color, value_color)).collect();
         let inner_w = lw - 52.0;
         let gcols = (((inner_w + GAP_X) / (120.0 + GAP_X)).floor() as usize).clamp(1, parts.len());
         let grows = parts.len().div_ceil(gcols);
@@ -809,8 +827,8 @@ impl App {
 
         let left = Rect::from_min_size(pos2(x, y), vec2(lw, h));
         widgets::card(&p, left, &pal);
-        widgets::tracked_text(&p, pos2(left.left() + 26.0, left.top() + 22.0), Align2::LEFT_TOP, "WHERE THE MEMORY WENT", theme::semibold(11.0), pal.text_faint, 0.16);
-        p.text(pos2(left.right() - 26.0, left.top() + 22.0), Align2::RIGHT_TOP, fd.age.mark().unwrap_or_else(|| installed_text(s.memory.total_bytes())), theme::mono(12.0), pal.text_faint);
+        widgets::tracked_text(&p, pos2(left.left() + 26.0, left.top() + 22.0), Align2::LEFT_TOP, &tr!(lang, memory_card).to_uppercase(), theme::semibold(11.0), pal.text_faint, 0.16);
+        p.text(pos2(left.right() - 26.0, left.top() + 22.0), Align2::RIGHT_TOP, fd.age.mark(lang).unwrap_or_else(|| installed_text(lang, s.memory.total_bytes())), theme::mono(12.0), pal.text_faint);
         let bar = Rect::from_min_size(pos2(left.left() + 26.0, left.top() + 22.0 + 13.0 + 16.0), vec2(inner_w, 14.0));
         let fill = memory_bar(&parts.iter().map(|(_, b, _, _)| *b).collect::<Vec<_>>(), &s.memory);
         let weights: Vec<(f32, Color32)> = fill.weights.iter().zip(&parts).map(|(w, (_, _, c, _))| (*w, *c)).collect();
@@ -837,8 +855,8 @@ impl App {
         let tw = (tiles_w - GAP_X) / 2.0;
         let mut tiles = vec![
             ("CPU", Device::Cpu, fd.smooth.cpu_share().text(|v| format!("{v:.0}")), 0usize, String::new()),
-            ("Memory", Device::Memory, fd.smooth.memory_share().text(|v| format!("{v:.0}")), 1, s.memory.available_bytes().value().map(|a| format!("{} free", format_bytes(a as f64))).unwrap_or_default()),
-            ("Disk", Device::Disk, fd.smooth.disk_share().text(|v| format!("{v:.0}")), 2, String::new()),
+            (tr!(lang, device_memory), Device::Memory, fd.smooth.memory_share().text(|v| format!("{v:.0}")), 1, s.memory.available_bytes().value().map(|a| tr!(lang, memory_free_size, size = format_bytes(a as f64))).unwrap_or_default()),
+            (tr!(lang, device_disk), Device::Disk, fd.smooth.disk_share().text(|v| format!("{v:.0}")), 2, String::new()),
         ];
         // No GPU at all: no GPU tile; the disk tile then takes the whole row (#243, rule 42).
         if fd.gpu_shown() {
@@ -850,7 +868,7 @@ impl App {
             let span = if i + 1 == n && n % 2 == 1 { 2.0 * tw + GAP_X } else { tw };
             let r = Rect::from_min_size(pos2(tiles_x + col as f32 * (tw + GAP_X), tiles_y + row as f32 * (th + GAP_X)), vec2(span, th));
             let level = v.levels[*li];
-            let resp = ui.interact(r, ui.scope_id().with(("tile", *label)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let resp = ui.interact(r, ui.scope_id().with(("tile", dev.key())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if *dev == Device::Gpu {
                 kit::context_menu(&resp, |ui| {
                     if let Some(m) = gpu_menu(ui, fd, self.settings.window.gpu_activity_expanded) {
@@ -873,7 +891,7 @@ impl App {
             if resp.hovered() {
                 p.rect_stroke(r, 10.0, Stroke::new(1.0_f32, pal.raise(0.14)), egui::StrokeKind::Outside);
             }
-            widgets::tracked_text(&p, pos2(r.left() + 18.0, r.top() + 18.0), Align2::LEFT_TOP, &label.to_uppercase(), theme::ui(11.0), pal.text_faint, 0.14);
+            label_fit(&p, pos2(r.left() + 18.0, r.top() + 18.0), &label.to_uppercase(), pal.text_faint, r.width() - 30.0);
             let nr = p.text(pos2(r.left() + 18.0, r.top() + 18.0 + 13.0 + 8.0), Align2::LEFT_TOP, value, theme::light(28.0), fd.value_pal().text);
             if value != crate::metrics::reading::NONE_TEXT {
                 p.text(pos2(nr.right() + 3.0, nr.bottom() - 6.0), Align2::LEFT_BOTTOM, "%", theme::ui(15.0), pal.text_faint);
@@ -881,7 +899,7 @@ impl App {
             // The last level keeps its colour, but is not said of a sample that is gone (rule 258).
             let said = if fd.age.is_gone() { Level::Good } else { level };
             let asleep = *li == 3 && !s.gpu.known() && s.gpu.not_read_now() == Some(GpuRead::Asleep);
-            let (line, tone, bold) = tile_status(said, asleep, value, free_text, fd.lasting.at_level[*li]);
+            let (line, tone, bold) = tile_status(lang, said, asleep, value, free_text, fd.lasting.at_level[*li]);
             let color = match tone {
                 Tone::Faint => pal.text_faint,
                 Tone::Warn => st.warn,
@@ -894,7 +912,7 @@ impl App {
                 lx += 14.0;
             }
             let font = if bold { theme::semibold(12.0) } else { theme::ui(12.0) };
-            widgets::text_fit(&p, pos2(lx, ly), Align2::LEFT_CENTER, &fd.age.before(&line), font, color, r.right() - lx - 12.0);
+            widgets::text_fit(&p, pos2(lx, ly), Align2::LEFT_CENTER, &fd.age.before(lang, &line), font, color, r.right() - lx - 12.0);
             if resp.clicked() {
                 *go = Some(Go::Device(*dev));
             }
@@ -1005,11 +1023,11 @@ struct Res<'a> {
 /// figures are all "—"; "Held" for one whose figures are all its last reading. A held temperature
 /// alone (Windows asks an idle laptop GPU for it only now and then) is not marked here: this card
 /// shows no temperature, and its utilisation and memory are live.
-fn read_mark(read: GpuRead) -> &'static str {
+fn read_mark(lang: Lang, read: GpuRead) -> String {
     match read {
-        GpuRead::Asleep => "Asleep \u{b7} ",
-        GpuRead::Held => "Held \u{b7} ",
-        GpuRead::Now | GpuRead::HeldTemps => "",
+        GpuRead::Asleep => format!("{} \u{b7} ", tr!(lang, gpu_asleep)),
+        GpuRead::Held => format!("{} \u{b7} ", tr!(lang, gpu_held)),
+        GpuRead::Now | GpuRead::HeldTemps => String::new(),
     }
 }
 
@@ -1033,27 +1051,27 @@ fn resource_levels(s: &crate::metrics::Snapshot, lasting: &health::Lasting) -> [
 /// leads. Under pressure with a resource to blame it is "Show memory users" (CPU, disk) and
 /// opens Processes sorted by that resource, busiest first; else "What is my PC doing?", which
 /// opens or closes the explanation.
-fn hero_action(pressure: bool, bottleneck: Option<Bottleneck>) -> (String, bool, Go) {
+fn hero_action(lang: Lang, pressure: bool, bottleneck: Option<Bottleneck>) -> (&'static str, bool, Go) {
     match (pressure, bottleneck) {
         (true, Some(b)) => {
-            let col = match b {
-                Bottleneck::Memory => Column::Memory,
-                Bottleneck::Cpu => Column::Cpu,
-                Bottleneck::Disk => Column::Disk,
+            let (label, col) = match b {
+                Bottleneck::Memory => (tr!(lang, hero_show_memory), Column::Memory),
+                Bottleneck::Cpu => (tr!(lang, hero_show_cpu), Column::Cpu),
+                Bottleneck::Disk => (tr!(lang, hero_show_disk), Column::Disk),
             };
-            (format!("Show {} users", noun(b)), true, Go::Sort(col))
+            (label, true, Go::Sort(col))
         }
-        _ => ("What is my PC doing?".to_string(), false, Go::ToggleExplain),
+        _ => (tr!(lang, hero_doing), false, Go::ToggleExplain),
     }
 }
 
 /// The quiet button at the end of "What is my PC doing?": with nothing wrong "Hide" closes the
 /// explanation; otherwise "This is expected" keeps the hero neutral for [`DISMISS`].
-fn explain_close(level: Level) -> (&'static str, Go) {
+fn explain_close(lang: Lang, level: Level) -> (&'static str, Go) {
     if level == Level::Good {
-        ("Hide", Go::ToggleExplain)
+        (tr!(lang, doing_hide), Go::ToggleExplain)
     } else {
-        ("This is expected", Go::Dismiss)
+        (tr!(lang, doing_expected), Go::Dismiss)
     }
 }
 
@@ -1073,15 +1091,15 @@ fn cpu_footer(clock: Option<String>, temp: Option<String>) -> String {
 /// with no utilisation, "No reading" for any other GPU without a utilisation, and with a
 /// utilisation the name of the GPU when there is just one (a dash for several). "Held · " goes
 /// first when the utilisation shown is a GPU's last reading, not one of now (rule 44).
-pub(super) fn gpu_footer(g: &crate::metrics::GpuSample) -> String {
+pub(super) fn gpu_footer(lang: Lang, g: &crate::metrics::GpuSample) -> String {
     let one_name = (g.adapters.len() == 1).then(|| g.adapters[0].name.clone());
-    let footer = gpu_memory_footer(g.dedicated_used, g.dedicated_total, g.shared_used, g.unified()).unwrap_or_else(|| match (g.known(), g.not_read_now()) {
-        (false, Some(GpuRead::Asleep)) => "Asleep".to_string(),
-        (false, _) => crate::metrics::reading::NONE_CAPTION.to_string(),
+    let footer = gpu_memory_footer(lang, g.dedicated_used, g.dedicated_total, g.shared_used, g.unified()).unwrap_or_else(|| match (g.known(), g.not_read_now()) {
+        (false, Some(GpuRead::Asleep)) => tr!(lang, gpu_asleep).to_string(),
+        (false, _) => tr!(lang, no_reading).to_string(),
         (true, _) => one_name.unwrap_or_else(|| crate::metrics::reading::NONE_TEXT.to_string()),
     });
     if g.utilization_held() {
-        format!("Held \u{b7} {footer}")
+        format!("{} \u{b7} {footer}", tr!(lang, gpu_held))
     } else {
         footer
     }
@@ -1090,15 +1108,24 @@ pub(super) fn gpu_footer(g: &crate::metrics::GpuSample) -> String {
 /// The columns of Top consumers with their widths, left to right: CPU and Memory always; Disk on
 /// a card at least 520 points wide; GPU there too, but only where the system has per-process GPU
 /// figures and a GPU is shown at all (#243, rule 42), as on the Processes page.
-fn consumer_columns(card_w: f32, proc_gpu: bool, gpu_shown: bool) -> Vec<(&'static str, f32)> {
-    let mut cols = vec![("CPU", 150.0), ("Memory", 92.0)];
+fn consumer_columns(card_w: f32, proc_gpu: bool, gpu_shown: bool) -> Vec<(Column, f32)> {
+    let mut cols = vec![(Column::Cpu, 150.0), (Column::Memory, 92.0)];
     if card_w >= 520.0 {
-        cols.push(("Disk", 92.0));
+        cols.push((Column::Disk, 92.0));
         if proc_gpu && gpu_shown {
-            cols.push(("GPU", 64.0));
+            cols.push((Column::Gpu, 64.0));
         }
     }
     cols
+}
+
+/// The heading of a Top consumers column ([`consumer_columns`]); a long word may be on two lines.
+fn consumer_title(lang: Lang, col: Column) -> &'static str {
+    match col {
+        Column::Memory => tr!(lang, consumers_memory),
+        Column::Disk => tr!(lang, consumers_disk),
+        col => super::processes::column_title(lang, col),
+    }
 }
 
 /// One figure of a Top consumers row and whether it is dimmed. Each is the app's total, a lower
@@ -1108,7 +1135,7 @@ fn consumer_columns(card_w: f32, proc_gpu: bool, gpu_shown: bool) -> Vec<(&'stat
 /// as any other value of the column. Disk and GPU figures that show as 0 are dimmed, so the
 /// columns stay quiet where most apps do nothing; the dimming follows the text shown, so a value
 /// and the next smaller one never differ in more than their digits.
-pub(super) fn consumer_cell(col: &str, g: &AppGroup) -> (String, bool) {
+pub(super) fn consumer_cell(col: Column, g: &AppGroup) -> (String, bool) {
     // The text, dimmed for no reading, or with `idle` also where the figure shows as 0. A
     // reading of -0.0 is 0 (`v + 0.0` turns -0.0 into 0.0 and changes no other value), never
     // "-0 B/s".
@@ -1118,10 +1145,10 @@ pub(super) fn consumer_cell(col: &str, g: &AppGroup) -> (String, bool) {
         (t.text(fmt), dim)
     };
     match col {
-        "CPU" => cell(g.cpu, &|c| health::cpu_text(c as f32), false),
-        "Memory" => cell(g.memory, &format_bytes, false),
-        "Disk" => cell(g.io_bps, &format_rate, true),
-        "GPU" => cell(g.gpu, &|v| format!("{v:.0}%"), true),
+        Column::Cpu => cell(g.cpu, &|c| health::cpu_text(c as f32), false),
+        Column::Memory => cell(g.memory, &format_bytes, false),
+        Column::Disk => cell(g.io_bps, &format_rate, true),
+        Column::Gpu => cell(g.gpu, &|v| format!("{v:.0}%"), true),
         _ => (crate::metrics::reading::NONE_TEXT.to_string(), true),
     }
 }
@@ -1137,13 +1164,13 @@ fn consumer_bar(cpu: Total, busy_total: Option<f32>) -> Option<f32> {
 }
 
 /// What Top consumers says when it has no app to list: before the first sample that the
-/// processes are being read ([`super::processes::FIRST_LIST`], rule 51), afterwards "No
+/// processes are being read (rule 51), afterwards "No
 /// processes".
-pub(super) fn consumers_empty(seq: u64) -> &'static str {
+pub(super) fn consumers_empty(lang: Lang, seq: u64) -> &'static str {
     if seq == 0 {
-        super::processes::FIRST_LIST
+        tr!(lang, reading_processes)
     } else {
-        "No processes"
+        tr!(lang, consumers_none)
     }
 }
 
@@ -1159,7 +1186,7 @@ pub(super) fn consumers_empty(seq: u64) -> &'static str {
 /// rules 33, 50, 51). The five are always there, so the card keeps its layout; a part without a
 /// reading shows "—", as "Other apps" does when no member has a reading, and its stretch of the
 /// bar stays empty ([`memory_bar`]).
-fn memory_parts(groups: &[AppGroup], m: &crate::metrics::MemorySample) -> [(String, Total); 5] {
+fn memory_parts(lang: Lang, groups: &[AppGroup], m: &crate::metrics::MemorySample) -> [(String, Total); 5] {
     let top = largest_memory(groups);
     // Sums of what the processes' readings give: a lower bound, marked, when some process's
     // memory could not be read (rule 47).
@@ -1169,11 +1196,11 @@ fn memory_parts(groups: &[AppGroup], m: &crate::metrics::MemorySample) -> [(Stri
     let (cache, free) = m.cache_and_free();
     let (cache, free) = (cache.value(), free.value());
     [
-        (top.map_or("Largest app".to_string(), |g| clip(&g.name, 22)), top.map_or(Total::of(None), |g| g.memory)),
-        ("Other apps".to_string(), apps),
+        (top.map_or_else(|| tr!(lang, memory_largest).to_string(), |g| clip(&g.name, 22)), top.map_or(Total::of(None), |g| g.memory)),
+        (tr!(lang, memory_other_apps).to_string(), apps),
         (crate::process::os_group().to_string(), windows),
-        ("Cache".to_string(), Total::of(cache.map(|c| c as f64))),
-        ("Free".to_string(), Total::of(free.map(|f| f as f64))),
+        (tr!(lang, memory_cache).to_string(), Total::of(cache.map(|c| c as f64))),
+        (tr!(lang, memory_free).to_string(), Total::of(free.map(|f| f as f64))),
     ]
 }
 
@@ -1190,8 +1217,8 @@ fn memory_bar(parts: &[Total], m: &crate::metrics::MemorySample) -> widgets::Bar
 /// when physical memory was not read (the placeholder, a failed read), never "0 B installed"
 /// (#306, rule 51). Left out rather than "— installed", as the Performance page's "total physical
 /// memory" line and the Hardware page's "installed" caption do.
-fn installed_text(total: crate::metrics::reading::Reading<u64>) -> String {
-    total.value().map(|t| format!("{} installed", format_bytes(t as f64))).unwrap_or_default()
+fn installed_text(lang: Lang, total: crate::metrics::reading::Reading<u64>) -> String {
+    total.value().map(|t| tr!(lang, memory_installed, size = format_bytes(t as f64))).unwrap_or_default()
 }
 
 /// How a status line is coloured: quiet, warning or danger.
@@ -1207,14 +1234,14 @@ enum Tone {
 /// not "Normal", rule 41), else "Normal". Elevated: how long it has lasted, timed by sample
 /// stamps (rule 52). Critical, bold: the free memory where the tile has that figure, else how
 /// long it has lasted.
-fn tile_status(level: Level, gpu_asleep: bool, value: &str, free_text: &str, held: Duration) -> (String, Tone, bool) {
+fn tile_status(lang: Lang, level: Level, gpu_asleep: bool, value: &str, free_text: &str, held: Duration) -> (String, Tone, bool) {
     match level {
-        Level::Good if gpu_asleep => ("Asleep".to_string(), Tone::Faint, false),
-        Level::Good if value == crate::metrics::reading::NONE_TEXT => (crate::metrics::reading::NONE_CAPTION.to_string(), Tone::Faint, false),
-        Level::Good => ("Normal".to_string(), Tone::Faint, false),
-        Level::Elevated => (format!("Elevated \u{b7} {}", age(held)), Tone::Warn, false),
-        Level::Critical if !free_text.is_empty() => (format!("Critical \u{b7} {free_text}"), Tone::Danger, true),
-        Level::Critical => (format!("Critical \u{b7} {}", age(held)), Tone::Danger, true),
+        Level::Good if gpu_asleep => (tr!(lang, gpu_asleep).to_string(), Tone::Faint, false),
+        Level::Good if value == crate::metrics::reading::NONE_TEXT => (tr!(lang, no_reading).to_string(), Tone::Faint, false),
+        Level::Good => (tr!(lang, tile_normal).to_string(), Tone::Faint, false),
+        Level::Elevated => (tr!(lang, tile_elevated, time = age(held)), Tone::Warn, false),
+        Level::Critical if !free_text.is_empty() => (tr!(lang, tile_critical, state = free_text), Tone::Danger, true),
+        Level::Critical => (tr!(lang, tile_critical, state = age(held)), Tone::Danger, true),
     }
 }
 
@@ -1233,8 +1260,8 @@ enum Ink {
 /// processes" for an app of more than one process, then ".". With nothing under pressure: "<app>
 /// is the busiest app, using <CPU> of the processor and <memory> of memory.", the figures
 /// semibold but not coloured. Each figure is the app's total in words: "at least" for a lower
-/// bound (rule 47), "—" for no reading (rule 50). Empty parts are left in; the text layout skips
-/// them.
+/// bound (rule 47), "—" for no reading (rule 50). Each sentence is one text of its own ([`tr_pieces`](crate::tr_pieces)),
+/// so another language can put the app and the figure where they belong.
 ///
 /// Without such an app the sentence speaks of the resource under pressure (#317): memory, the
 /// disk, else (CPU pressure, or none) the processor. It says only what the readings support
@@ -1248,60 +1275,45 @@ enum Ink {
 ///   memory reading yet.", "No app has a disk reading yet.", "No app has a processor reading
 ///   yet."; later, when no reading is still to come: "No app's memory could be read.", "No app's
 ///   disk use could be read.", "No app's processor use could be read."
-fn doing_sentence(lead: Option<&AppGroup>, b: Option<Bottleneck>, read: Read, first: bool) -> Vec<(String, Ink)> {
-    let procs = |g: &AppGroup| if g.count == 1 { "1 process".to_string() } else { format!("{} processes", g.count) };
-    match lead {
-        Some(g) => match b {
-            Some(Bottleneck::Memory) => vec![
-                (g.name.clone(), Ink::Bold),
-                (" is holding ".into(), Ink::Light),
-                (g.memory.words(format_bytes), Ink::Hot),
-                (" of memory".into(), Ink::Light),
-                (if g.count > 1 { format!(" across {}", procs(g)) } else { String::new() }, Ink::Light),
-                (".".into(), Ink::Light),
-            ],
-            Some(Bottleneck::Cpu) => vec![
-                (g.name.clone(), Ink::Bold),
-                (" is using ".into(), Ink::Light),
-                (g.cpu.words(cpu_words), Ink::Hot),
-                (" of the processor".into(), Ink::Light),
-                (if g.count > 1 { format!(" across {}", procs(g)) } else { String::new() }, Ink::Light),
-                (".".into(), Ink::Light),
-            ],
-            Some(Bottleneck::Disk) => vec![
-                (g.name.clone(), Ink::Bold),
-                (" is reading and writing ".into(), Ink::Light),
-                (g.io_bps.words(format_rate), Ink::Hot),
-                (if g.count > 1 { format!(" across {}", procs(g)) } else { String::new() }, Ink::Light),
-                (".".into(), Ink::Light),
-            ],
-            None => vec![
-                (g.name.clone(), Ink::Bold),
-                (" is the busiest app, using ".into(), Ink::Light),
-                (g.cpu.words(cpu_words), Ink::Bold),
-                (" of the processor and ".into(), Ink::Light),
-                (g.memory.words(format_bytes), Ink::Bold),
-                (" of memory.".into(), Ink::Light),
-            ],
-        },
-        None => {
-            let text = match (b, read, first) {
-                (Some(Bottleneck::Memory), Read::AllApps, _) => "No app is holding a noticeable amount of memory right now.",
-                (Some(Bottleneck::Memory), Read::SomeApps, _) => "No app TMOP can read is holding a noticeable amount of memory right now.",
-                (Some(Bottleneck::Memory), Read::NoApp, true) => "No app has a memory reading yet.",
-                (Some(Bottleneck::Memory), Read::NoApp, false) => "No app's memory could be read.",
-                (Some(Bottleneck::Disk), Read::AllApps, _) => "No app is reading or writing a noticeable amount right now.",
-                (Some(Bottleneck::Disk), Read::SomeApps, _) => "No app TMOP can read is reading or writing a noticeable amount right now.",
-                (Some(Bottleneck::Disk), Read::NoApp, true) => "No app has a disk reading yet.",
-                (Some(Bottleneck::Disk), Read::NoApp, false) => "No app's disk use could be read.",
-                (Some(Bottleneck::Cpu) | None, Read::AllApps, _) => "No app is using noticeable processor time right now.",
-                (Some(Bottleneck::Cpu) | None, Read::SomeApps, _) => "No app TMOP can read is using noticeable processor time right now.",
-                (Some(Bottleneck::Cpu) | None, Read::NoApp, true) => "No app has a processor reading yet.",
-                (Some(Bottleneck::Cpu) | None, Read::NoApp, false) => "No app's processor use could be read.",
-            };
-            vec![(text.into(), Ink::Light)]
-        }
-    }
+fn doing_sentence(lang: Lang, lead: Option<&AppGroup>, b: Option<Bottleneck>, read: Read, first: bool) -> Vec<(String, Ink)> {
+    let Some(g) = lead else {
+        let text = match (b, read, first) {
+            (Some(Bottleneck::Memory), Read::AllApps, _) => tr!(lang, doing_none_memory),
+            (Some(Bottleneck::Memory), Read::SomeApps, _) => tr!(lang, doing_none_memory_readable),
+            (Some(Bottleneck::Memory), Read::NoApp, true) => tr!(lang, doing_none_memory_yet),
+            (Some(Bottleneck::Memory), Read::NoApp, false) => tr!(lang, doing_none_memory_unread),
+            (Some(Bottleneck::Disk), Read::AllApps, _) => tr!(lang, doing_none_disk),
+            (Some(Bottleneck::Disk), Read::SomeApps, _) => tr!(lang, doing_none_disk_readable),
+            (Some(Bottleneck::Disk), Read::NoApp, true) => tr!(lang, doing_none_disk_yet),
+            (Some(Bottleneck::Disk), Read::NoApp, false) => tr!(lang, doing_none_disk_unread),
+            (Some(Bottleneck::Cpu) | None, Read::AllApps, _) => tr!(lang, doing_none_cpu),
+            (Some(Bottleneck::Cpu) | None, Read::SomeApps, _) => tr!(lang, doing_none_cpu_readable),
+            (Some(Bottleneck::Cpu) | None, Read::NoApp, true) => tr!(lang, doing_none_cpu_yet),
+            (Some(Bottleneck::Cpu) | None, Read::NoApp, false) => tr!(lang, doing_none_cpu_unread),
+        };
+        return vec![(text.to_string(), Ink::Light)];
+    };
+    let app = g.name.as_str();
+    let (n, across) = (g.count as u64, g.count > 1);
+    let memory = || total_words(lang, g.memory, format_bytes);
+    let cpu = || total_words(lang, g.cpu, cpu_words);
+    let disk = || total_words(lang, g.io_bps, format_rate);
+    let pieces = match b {
+        Some(Bottleneck::Memory) if across => tr_pieces!(lang, doing_memory_across, app = app, size = memory(), n = n),
+        Some(Bottleneck::Memory) => tr_pieces!(lang, doing_memory, app = app, size = memory()),
+        Some(Bottleneck::Cpu) if across => tr_pieces!(lang, doing_cpu_across, app = app, share = cpu(), n = n),
+        Some(Bottleneck::Cpu) => tr_pieces!(lang, doing_cpu, app = app, share = cpu()),
+        Some(Bottleneck::Disk) if across => tr_pieces!(lang, doing_disk_across, app = app, rate = disk(), n = n),
+        Some(Bottleneck::Disk) => tr_pieces!(lang, doing_disk, app = app, rate = disk()),
+        None => tr_pieces!(lang, doing_calm, app = app, share = cpu(), size = memory()),
+    };
+    let figure = if b.is_some() { Ink::Hot } else { Ink::Bold };
+    let ink = |arg| match arg {
+        Some("app") => Ink::Bold,
+        Some("size" | "share" | "rate") => figure,
+        _ => Ink::Light,
+    };
+    pieces.into_iter().map(|p| (p.text, ink(p.arg))).collect()
 }
 
 /// What "What is my PC doing?" says for these apps and the bottleneck `b`: the app behind it
@@ -1309,9 +1321,9 @@ fn doing_sentence(lead: Option<&AppGroup>, b: Option<Bottleneck>, read: Read, fi
 /// the resource when there is none ([`doing_sentence`], [`doing_read`]). `seq` is the sample's
 /// number: up to 1 is the first sample after start (as [`super::health::good_verdict`] takes
 /// it), when readings are still to come.
-fn doing_says(groups: &[AppGroup], b: Option<Bottleneck>, seq: u64) -> (Option<&AppGroup>, Vec<(String, Ink)>) {
+fn doing_says(lang: Lang, groups: &[AppGroup], b: Option<Bottleneck>, seq: u64) -> (Option<&AppGroup>, Vec<(String, Ink)>) {
     let lead = leader(groups, b);
-    (lead, doing_sentence(lead, b, doing_read(groups, b), seq <= 1))
+    (lead, doing_sentence(lang, lead, b, doing_read(groups, b), seq <= 1))
 }
 
 /// The figure of an app the "What is my PC doing?" sentence is about for the bottleneck `b`: its
@@ -1401,12 +1413,16 @@ fn hot_color(tone: Tone, st: &Status, text: Color32) -> Color32 {
 /// nothing under pressure: the verdict's closing sentence ([`doing_note`]), which speaks only of
 /// the readings it has (rule 41). Under CPU or disk pressure, or memory pressure with a quiet
 /// disk: no line. The disk share is the eased one the card shows ("—" without a reading).
-fn doing_second(b: Option<Bottleneck>, disk: Level, disk_share: crate::metrics::reading::Reading<f32>, s: &crate::metrics::Snapshot) -> Option<String> {
+fn doing_second(lang: Lang, b: Option<Bottleneck>, disk: Level, disk_share: crate::metrics::reading::Reading<f32>, s: &crate::metrics::Snapshot) -> Option<String> {
     match b {
-        Some(Bottleneck::Memory) if disk != Level::Good => Some(format!("Disk activity is also high ({}); with memory this full, {} may be {}.", disk_share.text(pct0), crate::platform::os_subject(), crate::platform::paging_word())),
+        Some(Bottleneck::Memory) if disk != Level::Good => Some(if crate::platform::OS == crate::platform::Os::Windows {
+            tr!(lang, doing_disk_too_windows, share = disk_share.text(pct0))
+        } else {
+            tr!(lang, doing_disk_too, share = disk_share.text(pct0))
+        }),
         // Only of the inputs it has (#243, rule 41): "The disk has no reading." when one is
         // missing, the first readings before the second sample.
-        None => Some(doing_note(s)),
+        None => Some(doing_note(lang, s)),
         _ => None,
     }
 }
@@ -1415,16 +1431,16 @@ fn doing_second(b: Option<Bottleneck>, disk: Level, disk_share: crate::metrics::
 /// with an app behind it "See <app>'s processes" (Processes filtered by the app) and, when the
 /// verdict is not Good, "End <app>…" (ask to end its process tree), the name cut to 26
 /// characters; then always the quiet button of [`explain_close`] ("Hide" or "This is expected").
-fn doing_buttons(lead: Option<&AppGroup>, level: Level) -> Vec<(String, bool, Go)> {
+fn doing_buttons(lang: Lang, lead: Option<&AppGroup>, level: Level) -> Vec<(String, bool, Go)> {
     let mut buttons = Vec::new();
     if let Some(g) = lead {
         let short = clip(&g.name, 26);
-        buttons.push((format!("See {short}'s processes"), false, Go::See(g.key.clone())));
+        buttons.push((tr!(lang, doing_see, app = short.as_str()), false, Go::See(g.key.clone())));
         if level != Level::Good {
-            buttons.push((format!("End {short}\u{2026}"), false, Go::End(g.root)));
+            buttons.push((tr!(lang, doing_end, app = short.as_str()), false, Go::End(g.root)));
         }
     }
-    let (label, action) = explain_close(level);
+    let (label, action) = explain_close(lang, level);
     buttons.push((label.to_string(), true, action));
     buttons
 }
@@ -1432,17 +1448,17 @@ fn doing_buttons(lead: Option<&AppGroup>, level: Level) -> Vec<(String, bool, Go
 /// The "What is my PC doing?" card's closing sentence when nothing is under pressure: the same
 /// as the verdict's, so it speaks only of the readings it has (#243, rule 41): "No resource is
 /// under pressure." with CPU and disk read, "The disk has no reading." without the disk.
-fn doing_note(s: &crate::metrics::Snapshot) -> String {
-    super::health::good_verdict(s.memory.used().value().is_some(), s.cpu.total().value().is_some(), s.disk.active().value().is_some(), s.seq <= 1).2
+fn doing_note(lang: Lang, s: &crate::metrics::Snapshot) -> String {
+    super::health::good_verdict(lang, s.memory.used().value().is_some(), s.cpu.total().value().is_some(), s.disk.active().value().is_some(), s.seq <= 1).2
 }
 
 /// A GPU card's memory footer: "VRAM 2.0 / 12.0 GB", "VRAM 12.0 GB total", "Unified 3.2 GB" (Apple
 /// Silicon, never "VRAM"); `None` when none is reported, never "0 B" (#243, rules 42 and 43).
-fn gpu_memory_footer(used: Option<u64>, total: Option<u64>, shared_used: Option<u64>, unified: bool) -> Option<String> {
+fn gpu_memory_footer(lang: Lang, used: Option<u64>, total: Option<u64>, shared_used: Option<u64>, unified: bool) -> Option<String> {
     if unified {
-        return shared_used.map(|u| format!("Unified {}", format_bytes(u as f64)));
+        return shared_used.map(|u| tr!(lang, gpu_unified, size = format_bytes(u as f64)));
     }
-    super::performance::gpu_memory(used, total).map(|m| format!("VRAM {m}"))
+    super::performance::gpu_memory(lang, used, total).map(|m| format!("VRAM {m}"))
 }
 
 /// The app group "What is my PC doing?" names as the one behind `b`: the largest figure
@@ -1480,14 +1496,6 @@ fn busiest_app(groups: &[AppGroup]) -> Option<&AppGroup> {
 /// the first part of "Where the memory went" ([`memory_parts`]).
 fn largest_memory(groups: &[AppGroup]) -> Option<&AppGroup> {
     groups.iter().filter(|g| g.memory.value().is_some()).max_by(|a, b| a.memory.key().total_cmp(&b.memory.key()))
-}
-
-fn noun(b: Bottleneck) -> &'static str {
-    match b {
-        Bottleneck::Memory => "memory",
-        Bottleneck::Cpu => "CPU",
-        Bottleneck::Disk => "disk",
-    }
 }
 
 /// The verdict's icon and its colour: neutral while there is no verdict ([`Health::judged`]), as a
@@ -1532,6 +1540,25 @@ fn marker(p: &egui::Painter, c: Pos2, level: Level, color: Color32) {
         }
     }
 }
+
+/// The spaced capitals of a card's title, no wider than `width`: with less space between the letters where they need it (a
+/// long word in another language on a narrow card), then cut.
+fn label_fit(p: &egui::Painter, pos: Pos2, text: &str, color: Color32, width: f32) -> Rect {
+    let font = theme::ui(11.0);
+    let full = widgets::tracked_width(p, text, font.clone(), LABEL_TRACKING);
+    if full <= width {
+        return widgets::tracked_text(p, pos, Align2::LEFT_TOP, text, font, color, LABEL_TRACKING);
+    }
+    let plain = widgets::text_width(p, text, font.clone());
+    if plain <= width {
+        let em = LABEL_TRACKING * (width - plain) / (full - plain);
+        return widgets::tracked_text(p, pos, Align2::LEFT_TOP, text, font, color, em);
+    }
+    widgets::text_fit(p, pos, Align2::LEFT_TOP, text, font, color, width)
+}
+
+/// Space between the letters of those titles, in parts of the font size.
+const LABEL_TRACKING: f32 = 0.14;
 
 fn tracked_header(p: &egui::Painter, pos: Pos2, text: &str, anchor: Align2, pal: &super::theme::Palette) {
     widgets::tracked_text(p, pos, anchor, text, theme::ui(11.0), pal.text_faint, 0.08);
@@ -1585,12 +1612,12 @@ enum EventInk {
 
 /// The text and colour role of a timeline event of `kind` with the recorder's `text`: a start
 /// "<name> started" (ok), an exit "<name> exited" (danger), the name without its "(PID)"; a note
-/// as it is (info).
-fn event_line(kind: &EventKind, text: &str) -> (EventInk, String) {
+/// in the words of the page Flight Recorder (info).
+fn event_line(lang: Lang, kind: &EventKind, text: &str) -> (EventInk, String) {
     match kind {
-        EventKind::Started => (EventInk::Ok, format!("{} started", strip_pid(text))),
-        EventKind::Exited => (EventInk::Danger, format!("{} exited", strip_pid(text))),
-        EventKind::Note => (EventInk::Info, text.to_string()),
+        EventKind::Started => (EventInk::Ok, tr!(lang, timeline_started, name = strip_pid(text))),
+        EventKind::Exited => (EventInk::Danger, tr!(lang, timeline_exited, name = strip_pid(text))),
+        EventKind::Note(note) => (EventInk::Info, super::recorder_page::note_text(lang, note)),
     }
 }
 
@@ -1644,18 +1671,17 @@ mod tests {
     /// PID, a note is shown as it is.
     #[test]
     fn timeline_event_text_and_colour() {
-        assert_eq!(event_line(&EventKind::Started, "chrome.exe (1234)"), (EventInk::Ok, "chrome.exe started".to_string()));
-        assert_eq!(event_line(&EventKind::Exited, "chrome.exe (1234)"), (EventInk::Danger, "chrome.exe exited".to_string()));
-        assert_eq!(event_line(&EventKind::Note, "chrome.exe (1234)"), (EventInk::Info, "chrome.exe (1234)".to_string()));
-        assert_eq!(event_line(&EventKind::Note, "Recording started"), (EventInk::Info, "Recording started".to_string()));
+        assert_eq!(event_line(Lang::En, &EventKind::Started, "chrome.exe (1234)"), (EventInk::Ok, "chrome.exe started".to_string()));
+        assert_eq!(event_line(Lang::En, &EventKind::Exited, "chrome.exe (1234)"), (EventInk::Danger, "chrome.exe exited".to_string()));
+        let saved = EventKind::Note(crate::pro::recorder::Note::RecordingSaved("made-up.csv".into(), 2));
+        assert_eq!(event_line(Lang::En, &saved, ""), (EventInk::Info, "Recording saved: made-up.csv (2 samples)".to_string()));
         // No PID part: the text stays whole.
-        assert_eq!(event_line(&EventKind::Started, "svc"), (EventInk::Ok, "svc started".to_string()));
-        assert_eq!(event_line(&EventKind::Exited, "a (b) c"), (EventInk::Danger, "a (b) c exited".to_string()));
-        assert_eq!(event_line(&EventKind::Exited, "a (b)"), (EventInk::Danger, "a exited".to_string()));
+        assert_eq!(event_line(Lang::En, &EventKind::Started, "svc"), (EventInk::Ok, "svc started".to_string()));
+        assert_eq!(event_line(Lang::En, &EventKind::Exited, "a (b) c"), (EventInk::Danger, "a (b) c exited".to_string()));
+        assert_eq!(event_line(Lang::En, &EventKind::Exited, "a (b)"), (EventInk::Danger, "a exited".to_string()));
         // Empty text.
-        assert_eq!(event_line(&EventKind::Started, ""), (EventInk::Ok, " started".to_string()));
-        assert_eq!(event_line(&EventKind::Exited, ""), (EventInk::Danger, " exited".to_string()));
-        assert_eq!(event_line(&EventKind::Note, ""), (EventInk::Info, String::new()));
+        assert_eq!(event_line(Lang::En, &EventKind::Started, ""), (EventInk::Ok, " started".to_string()));
+        assert_eq!(event_line(Lang::En, &EventKind::Exited, ""), (EventInk::Danger, " exited".to_string()));
     }
 
     /// The time under an event is what follows the last space of the stamp.
@@ -1675,25 +1701,25 @@ mod tests {
         s.cpu.total_pct = Some(10.0);
         s.memory.used_pct = Some(30.0);
         s.disk.active_pct = Some(2.0);
-        assert_eq!(doing_note(&s), "No resource is under pressure.");
+        assert_eq!(doing_note(Lang::En, &s), "No resource is under pressure.");
         s.disk.active_pct = None;
-        assert_eq!(doing_note(&s), "The disk has no reading.");
+        assert_eq!(doing_note(Lang::En, &s), "The disk has no reading.");
         s.cpu.total_pct = None;
-        assert_eq!(doing_note(&s), "The CPU and the disk have no reading.");
+        assert_eq!(doing_note(Lang::En, &s), "The CPU and the disk have no reading.");
         s.seq = 1;
-        assert_eq!(doing_note(&s), "The CPU and the disk are measured from the next sample on.");
+        assert_eq!(doing_note(Lang::En, &s), "The CPU and the disk are measured from the next sample on.");
     }
 
     /// A GPU card's footer (#243): the memory where reported, never "0 B"; unified memory as such,
     /// never "VRAM" (rule 43); a GPU asleep says so first (rule 44).
     #[test]
     fn gpu_card_footers() {
-        assert_eq!(gpu_memory_footer(None, None, None, false), None);
-        assert_eq!(gpu_memory_footer(None, Some(8 << 30), None, false).as_deref(), Some("VRAM 8.0 GB total"));
-        assert_eq!(gpu_memory_footer(Some(1 << 30), Some(8 << 30), None, false).as_deref(), Some(format!("VRAM {}", super::super::performance::bytes_pair(1 << 30, 8 << 30)).as_str()));
-        assert_eq!(gpu_memory_footer(None, None, Some(3 << 30), true).as_deref(), Some("Unified 3.0 GB"));
-        assert_eq!(gpu_memory_footer(Some(1), Some(2), None, true), None, "unified: no dedicated figure");
-        assert_eq!([GpuRead::Now, GpuRead::HeldTemps, GpuRead::Held, GpuRead::Asleep].map(read_mark), ["", "", "Held \u{b7} ", "Asleep \u{b7} "]);
+        assert_eq!(gpu_memory_footer(Lang::En, None, None, None, false), None);
+        assert_eq!(gpu_memory_footer(Lang::En, None, Some(8 << 30), None, false).as_deref(), Some("VRAM 8.0 GB total"));
+        assert_eq!(gpu_memory_footer(Lang::En, Some(1 << 30), Some(8 << 30), None, false).as_deref(), Some(format!("VRAM {}", super::super::performance::bytes_pair(1 << 30, 8 << 30)).as_str()));
+        assert_eq!(gpu_memory_footer(Lang::En, None, None, Some(3 << 30), true).as_deref(), Some("Unified 3.0 GB"));
+        assert_eq!(gpu_memory_footer(Lang::En, Some(1), Some(2), None, true), None, "unified: no dedicated figure");
+        assert_eq!([GpuRead::Now, GpuRead::HeldTemps, GpuRead::Held, GpuRead::Asleep].map(|r| read_mark(Lang::En, r)), ["", "", "Held \u{b7} ", "Asleep \u{b7} "]);
     }
 
     /// Whether the pages show a GPU (#243, rule 42): before the first sample, and from a sample
@@ -1701,7 +1727,7 @@ mod tests {
     #[test]
     fn the_pages_show_a_gpu_from_the_start_or_not_at_all() {
         let smooth = super::super::Smooth::default();
-        let shown = |snap: &crate::metrics::Snapshot, hist: &History| FrameData { snap, taken: snap, age: Default::default(), hist, rows: &[], smooth: &smooth, pal: theme::DARK, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false }.gpu_shown();
+        let shown = |snap: &crate::metrics::Snapshot, hist: &History| FrameData { snap, taken: snap, age: Default::default(), hist, rows: &[], smooth: &smooth, pal: theme::DARK, lang: Lang::En, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false }.gpu_shown();
         let none = crate::metrics::Snapshot { seq: 1, ..Default::default() };
         let mut hist = History::new(4);
         assert!(shown(&crate::metrics::Snapshot::default(), &hist), "before the first sample");
@@ -1833,7 +1859,7 @@ mod tests {
         // "Where the memory went" still shows the largest app, whatever it holds.
         assert_eq!(largest_memory(&[with("a", Bottleneck::Memory, bytes(0.0))]).map(|g| g.key.as_str()), Some("a"));
         assert_eq!(largest_memory(&[with("a", Bottleneck::Memory, none)]), None);
-        assert_eq!(memory_parts(&[with("a", Bottleneck::Memory, bytes(0.0))], &mem(1000, 0, Some(0)))[0], ("a".to_string(), bytes(0.0)));
+        assert_eq!(memory_parts(Lang::En, &[with("a", Bottleneck::Memory, bytes(0.0))], &mem(1000, 0, Some(0)))[0], ("a".to_string(), bytes(0.0)));
     }
 
     /// Every bottleneck, with and without an app that leads, read or not (#317): the sentence names
@@ -2013,15 +2039,15 @@ mod tests {
     #[test]
     fn the_hero_button_leads_where_it_says() {
         for (b, label, col) in [(Bottleneck::Memory, "Show memory users", Column::Memory), (Bottleneck::Cpu, "Show CPU users", Column::Cpu), (Bottleneck::Disk, "Show disk users", Column::Disk)] {
-            assert_eq!(hero_action(true, Some(b)), (label.to_string(), true, Go::Sort(col)));
+            assert_eq!(hero_action(Lang::En, true, Some(b)), (label, true, Go::Sort(col)));
             // Dismissed ("This is expected") or not critical: no call to act.
-            assert_eq!(hero_action(false, Some(b)), ("What is my PC doing?".to_string(), false, Go::ToggleExplain));
+            assert_eq!(hero_action(Lang::En, false, Some(b)), ("What is my PC doing?", false, Go::ToggleExplain));
         }
-        assert_eq!(hero_action(true, None), ("What is my PC doing?".to_string(), false, Go::ToggleExplain));
-        assert_eq!(hero_action(false, None).2, Go::ToggleExplain);
-        assert_eq!(explain_close(Level::Good), ("Hide", Go::ToggleExplain));
-        assert_eq!(explain_close(Level::Elevated), ("This is expected", Go::Dismiss));
-        assert_eq!(explain_close(Level::Critical), ("This is expected", Go::Dismiss));
+        assert_eq!(hero_action(Lang::En, true, None), ("What is my PC doing?", false, Go::ToggleExplain));
+        assert_eq!(hero_action(Lang::En, false, None).2, Go::ToggleExplain);
+        assert_eq!(explain_close(Lang::En, Level::Good), ("Hide", Go::ToggleExplain));
+        assert_eq!(explain_close(Lang::En, Level::Elevated), ("This is expected", Go::Dismiss));
+        assert_eq!(explain_close(Lang::En, Level::Critical), ("This is expected", Go::Dismiss));
     }
 
     #[test]
@@ -2040,34 +2066,34 @@ mod tests {
         use crate::metrics::{GpuAdapter, GpuSample};
         let adapter = |name: &str, util: Option<f32>, read: GpuRead| GpuAdapter { id: name.into(), name: name.into(), utilization_pct: util, read, ..Default::default() };
         let mut g = GpuSample::default();
-        assert_eq!(gpu_footer(&g), "No reading", "nothing listed, nothing read");
+        assert_eq!(gpu_footer(Lang::En, &g), "No reading", "nothing listed, nothing read");
         g.adapters = vec![adapter("iGPU", None, GpuRead::Asleep)];
-        assert_eq!(gpu_footer(&g), "Asleep");
+        assert_eq!(gpu_footer(Lang::En, &g), "Asleep");
         g.adapters = vec![adapter("iGPU", None, GpuRead::Now)];
-        assert_eq!(gpu_footer(&g), "No reading", "listed, not asleep, no utilisation");
+        assert_eq!(gpu_footer(Lang::En, &g), "No reading", "listed, not asleep, no utilisation");
         g.adapters = vec![adapter("iGPU", Some(0.0), GpuRead::Now)];
         g.utilization_pct = Some(0.0);
-        assert_eq!(gpu_footer(&g), "iGPU", "a measured 0 is a reading");
+        assert_eq!(gpu_footer(Lang::En, &g), "iGPU", "a measured 0 is a reading");
         g.adapters.push(adapter("dGPU", None, GpuRead::Asleep));
-        assert_eq!(gpu_footer(&g), crate::metrics::reading::NONE_TEXT, "two GPUs: no single name; one awake is no sleep");
+        assert_eq!(gpu_footer(Lang::En, &g), crate::metrics::reading::NONE_TEXT, "two GPUs: no single name; one awake is no sleep");
         g.dedicated_used = Some(1 << 30);
         g.dedicated_total = Some(8 << 30);
-        assert_eq!(Some(gpu_footer(&g)), gpu_memory_footer(Some(1 << 30), Some(8 << 30), None, false), "memory first");
+        assert_eq!(Some(gpu_footer(Lang::En, &g)), gpu_memory_footer(Lang::En, Some(1 << 30), Some(8 << 30), None, false), "memory first");
         // Held: the utilisation shown is a GPU's last reading.
         let mut h = GpuSample { utilization_pct: Some(40.0), adapters: vec![adapter("dGPU", Some(40.0), GpuRead::Held)], ..Default::default() };
-        assert_eq!(gpu_footer(&h), "Held \u{b7} dGPU");
+        assert_eq!(gpu_footer(Lang::En, &h), "Held \u{b7} dGPU");
         h.adapters.push(adapter("iGPU", Some(40.0), GpuRead::Now));
-        assert_eq!(gpu_footer(&h), crate::metrics::reading::NONE_TEXT, "another GPU read now shows the same figure: not held");
+        assert_eq!(gpu_footer(Lang::En, &h), crate::metrics::reading::NONE_TEXT, "another GPU read now shows the same figure: not held");
         // Apple Silicon: unified memory, never VRAM.
         let mut u = GpuSample { utilization_pct: Some(5.0), shared_used: Some(3 << 30), adapters: vec![GpuAdapter { unified: true, ..adapter("M2", Some(5.0), GpuRead::Now) }], ..Default::default() };
-        assert_eq!(gpu_footer(&u), "Unified 3.0 GB");
+        assert_eq!(gpu_footer(Lang::En, &u), "Unified 3.0 GB");
         u.shared_used = None;
-        assert_eq!(gpu_footer(&u), "M2");
+        assert_eq!(gpu_footer(Lang::En, &u), "M2");
     }
 
     #[test]
     fn top_consumer_columns() {
-        let names = |w: f32, proc_gpu: bool, shown: bool| consumer_columns(w, proc_gpu, shown).into_iter().map(|c| c.0).collect::<Vec<_>>();
+        let names = |w: f32, proc_gpu: bool, shown: bool| consumer_columns(w, proc_gpu, shown).into_iter().map(|c| consumer_title(Lang::En, c.0)).collect::<Vec<_>>();
         assert_eq!(names(519.9, true, true), ["CPU", "Memory"], "narrow: no Disk, no GPU");
         assert_eq!(names(520.0, false, true), ["CPU", "Memory", "Disk"]);
         assert_eq!(names(520.0, true, false), ["CPU", "Memory", "Disk"], "no GPU shown: no GPU column");
@@ -2083,60 +2109,60 @@ mod tests {
         let dash = (crate::metrics::reading::NONE_TEXT.to_string(), true);
         let mut g = group("a", bytes(2048.0), true);
         g.cpu = bytes(9.5);
-        assert_eq!(consumer_cell("CPU", &g), ("9.5%".to_string(), false));
+        assert_eq!(consumer_cell(Column::Cpu, &g), ("9.5%".to_string(), false));
         g.cpu = partial(9.5);
-        assert_eq!(consumer_cell("CPU", &g), ("\u{2265} 9.5%".to_string(), false));
+        assert_eq!(consumer_cell(Column::Cpu, &g), ("\u{2265} 9.5%".to_string(), false));
         g.cpu = Total::of(None);
-        assert_eq!(consumer_cell("CPU", &g), dash);
-        assert_eq!(consumer_cell("Memory", &g), ("2.0 KB".to_string(), false));
+        assert_eq!(consumer_cell(Column::Cpu, &g), dash);
+        assert_eq!(consumer_cell(Column::Memory, &g), ("2.0 KB".to_string(), false));
         g.memory = partial(2048.0);
-        assert_eq!(consumer_cell("Memory", &g), ("\u{2265} 2.0 KB".to_string(), false));
+        assert_eq!(consumer_cell(Column::Memory, &g), ("\u{2265} 2.0 KB".to_string(), false));
         g.memory = Total::of(None);
-        assert_eq!(consumer_cell("Memory", &g), dash);
-        assert_eq!(consumer_cell("Disk", &g), dash, "no member with a disk reading");
-        assert_eq!(consumer_cell("GPU", &g), dash, "no member with a GPU reading");
+        assert_eq!(consumer_cell(Column::Memory, &g), dash);
+        assert_eq!(consumer_cell(Column::Disk, &g), dash, "no member with a disk reading");
+        assert_eq!(consumer_cell(Column::Gpu, &g), dash, "no member with a GPU reading");
         g.io_bps = bytes(0.0);
-        assert_eq!(consumer_cell("Disk", &g), ("0 B/s".to_string(), true), "an app that moved nothing: 0, dimmed, not the no-reading dash");
+        assert_eq!(consumer_cell(Column::Disk, &g), ("0 B/s".to_string(), true), "an app that moved nothing: 0, dimmed, not the no-reading dash");
         g.io_bps = bytes(0.4);
-        assert_eq!(consumer_cell("Disk", &g), ("0 B/s".to_string(), true));
+        assert_eq!(consumer_cell(Column::Disk, &g), ("0 B/s".to_string(), true));
         g.io_bps = bytes(0.99);
-        assert_eq!(consumer_cell("Disk", &g), ("1 B/s".to_string(), false), "shows as 1 B/s: not dimmed");
+        assert_eq!(consumer_cell(Column::Disk, &g), ("1 B/s".to_string(), false), "shows as 1 B/s: not dimmed");
         g.io_bps = bytes(1.0);
-        assert_eq!(consumer_cell("Disk", &g), ("1 B/s".to_string(), false));
+        assert_eq!(consumer_cell(Column::Disk, &g), ("1 B/s".to_string(), false));
         g.io_bps = partial(0.0);
-        assert_eq!(consumer_cell("Disk", &g), ("\u{2265} 0 B/s".to_string(), true), "a lower bound of 0 keeps its mark");
+        assert_eq!(consumer_cell(Column::Disk, &g), ("\u{2265} 0 B/s".to_string(), true), "a lower bound of 0 keeps its mark");
         g.io_bps = partial(5.0 * 1024.0 * 1024.0);
-        assert_eq!(consumer_cell("Disk", &g), ("\u{2265} 5.0 MB/s".to_string(), false));
+        assert_eq!(consumer_cell(Column::Disk, &g), ("\u{2265} 5.0 MB/s".to_string(), false));
         g.gpu = bytes(0.0);
-        assert_eq!(consumer_cell("GPU", &g), ("0%".to_string(), true), "an app that used no GPU: 0%, dimmed");
+        assert_eq!(consumer_cell(Column::Gpu, &g), ("0%".to_string(), true), "an app that used no GPU: 0%, dimmed");
         g.gpu = bytes(0.04);
-        assert_eq!(consumer_cell("GPU", &g), ("0%".to_string(), true));
+        assert_eq!(consumer_cell(Column::Gpu, &g), ("0%".to_string(), true));
         g.gpu = bytes(0.05);
-        assert_eq!(consumer_cell("GPU", &g), ("0%".to_string(), true), "0.04 % and 0.05 % look the same");
+        assert_eq!(consumer_cell(Column::Gpu, &g), ("0%".to_string(), true), "0.04 % and 0.05 % look the same");
         g.gpu = bytes(0.6);
-        assert_eq!(consumer_cell("GPU", &g), ("1%".to_string(), false));
+        assert_eq!(consumer_cell(Column::Gpu, &g), ("1%".to_string(), false));
         g.gpu = bytes(37.0);
-        assert_eq!(consumer_cell("GPU", &g), ("37%".to_string(), false));
+        assert_eq!(consumer_cell(Column::Gpu, &g), ("37%".to_string(), false));
         // The edge of rounding: what prints as 0 is dim, what prints as 1 is not.
         g.io_bps = bytes(0.5);
-        assert_eq!(consumer_cell("Disk", &g), ("0 B/s".to_string(), true));
+        assert_eq!(consumer_cell(Column::Disk, &g), ("0 B/s".to_string(), true));
         g.io_bps = bytes(0.51);
-        assert_eq!(consumer_cell("Disk", &g), ("1 B/s".to_string(), false));
+        assert_eq!(consumer_cell(Column::Disk, &g), ("1 B/s".to_string(), false));
         g.gpu = bytes(0.49);
-        assert_eq!(consumer_cell("GPU", &g), ("0%".to_string(), true));
+        assert_eq!(consumer_cell(Column::Gpu, &g), ("0%".to_string(), true));
         // A reading of -0.0 is 0, dimmed, never "-0".
         g.io_bps = bytes(-0.0);
-        assert_eq!(consumer_cell("Disk", &g), ("0 B/s".to_string(), true));
+        assert_eq!(consumer_cell(Column::Disk, &g), ("0 B/s".to_string(), true));
         g.gpu = bytes(-0.0);
-        assert_eq!(consumer_cell("GPU", &g), ("0%".to_string(), true));
+        assert_eq!(consumer_cell(Column::Gpu, &g), ("0%".to_string(), true));
         g.cpu = bytes(-0.0);
-        assert_eq!(consumer_cell("CPU", &g), ("0.0%".to_string(), false));
+        assert_eq!(consumer_cell(Column::Cpu, &g), ("0.0%".to_string(), false));
         g.memory = bytes(-0.0);
-        assert_eq!(consumer_cell("Memory", &g), ("0 B".to_string(), false));
+        assert_eq!(consumer_cell(Column::Memory, &g), ("0 B".to_string(), false));
         g.cpu = bytes(0.0);
-        assert!(!consumer_cell("CPU", &g).1, "CPU and memory are dimmed only without a reading");
-        assert_ne!(consumer_cell("CPU", &g).0, crate::metrics::reading::NONE_TEXT);
-        assert_eq!(consumer_cell("Network", &g), dash, "a column the row has no figure for");
+        assert!(!consumer_cell(Column::Cpu, &g).1, "CPU and memory are dimmed only without a reading");
+        assert_ne!(consumer_cell(Column::Cpu, &g).0, crate::metrics::reading::NONE_TEXT);
+        assert_eq!(consumer_cell(Column::Network, &g), dash, "a column the row has no figure for");
     }
 
     /// "Where the memory went" counts each app once, keeps the lower-bound mark of a sum, and
@@ -2144,7 +2170,7 @@ mod tests {
     #[test]
     fn where_the_memory_went() {
         let groups = [group("small", bytes(100.0), true), group("big", bytes(900.0), true), group("service", bytes(50.0), false), group("unread", partial(20.0), false), group("gone", Total::of(None), true)];
-        let parts = memory_parts(&groups, &mem(2000, 1000, Some(300)));
+        let parts = memory_parts(Lang::En, &groups, &mem(2000, 1000, Some(300)));
         let text: Vec<(String, String)> = parts.iter().map(|(l, t)| (l.clone(), t.text(format_bytes))).collect();
         assert_eq!(
             text,
@@ -2157,17 +2183,17 @@ mod tests {
             ],
             "the largest app is not counted again in Other apps; a member without a reading marks the sum"
         );
-        let cache_over = memory_parts(&groups, &mem(2000, 1000, Some(5000)));
+        let cache_over = memory_parts(Lang::En, &groups, &mem(2000, 1000, Some(5000)));
         assert_eq!((cache_over[3].1.value(), cache_over[4].1.value()), (Some(1000.0), Some(0.0)), "cache never above what is available");
-        let huge = memory_parts(&[], &mem(u64::MAX, u64::MAX, Some(0)));
+        let huge = memory_parts(Lang::En, &[], &mem(u64::MAX, u64::MAX, Some(0)));
         assert_eq!(huge[4].1.value(), Some(u64::MAX as f64));
-        let windowless = memory_parts(&[group("svc", bytes(10.0), false), group("svc2", bytes(4.0), false)], &mem(1000, 0, Some(0)));
+        let windowless = memory_parts(Lang::En, &[group("svc", bytes(10.0), false), group("svc2", bytes(4.0), false)], &mem(1000, 0, Some(0)));
         assert_eq!(windowless[0].0, "svc", "the largest app may be one without a window");
         assert_eq!(windowless[1].1.value(), None, "no other app with a window: no reading, not 0");
         assert_eq!(windowless[2].1.text(format_bytes), "4 B");
-        let long = memory_parts(&[group("Microsoft Edge WebView2 Runtime", bytes(1.0), true)], &mem(1000, 0, Some(0)));
+        let long = memory_parts(Lang::En, &[group("Microsoft Edge WebView2 Runtime", bytes(1.0), true)], &mem(1000, 0, Some(0)));
         assert_eq!(long[0].0.chars().count(), 22);
-        let empty = memory_parts(&[], &mem(1000, 0, Some(0)));
+        let empty = memory_parts(Lang::En, &[], &mem(1000, 0, Some(0)));
         assert_eq!(empty[0].0, "Largest app");
         assert_eq!((empty[1].1.value(), empty[2].1.value()), (None, None));
         assert_eq!((empty[3].1.text(format_bytes), empty[4].1.text(format_bytes)), ("0 B".to_string(), "0 B".to_string()), "a cache and free memory read as 0 are readings");
@@ -2181,32 +2207,32 @@ mod tests {
         let groups = [group("app", bytes(900.0), true), group("svc", bytes(50.0), false)];
         // 1. No app has a memory reading (the process list not read yet, or no member read).
         for g in [&[][..], &[group("unread", Total::of(None), true), group("unread2", Total::of(None), false)][..]] {
-            let parts = memory_parts(g, &mem(2000, 1000, Some(300)));
+            let parts = memory_parts(Lang::En, g, &mem(2000, 1000, Some(300)));
             assert_eq!(parts[0].0, "Largest app");
             assert_eq!(texts(&parts), [none.clone(), none.clone(), none.clone(), "300 B".to_string(), "700 B".to_string()], "no app with a reading: a dash, not 0 B");
         }
         // 2. Memory not read (the placeholder, a failed read; Windows starts every sample from the
         //    default): the raw figures are 0, the accessor gives no reading.
         let failed = crate::metrics::MemorySample::default();
-        let parts = memory_parts(&groups, &failed);
+        let parts = memory_parts(Lang::En, &groups, &failed);
         assert_eq!(texts(&parts)[3..], [none.clone(), none.clone()], "no Cache 0 B, no Free 0 B");
         assert_eq!(texts(&parts)[..3], ["900 B".to_string(), none.clone(), "50 B".to_string()], "the apps stay");
         // 3. The decoder rejected the values (more available than installed): no share in use, so
         //    the available memory is no reading; the cache, read on its own, stays one.
         let rejected = crate::metrics::MemorySample { total: 1000, available: 4000, cached: Some(300), used_pct: None, ..Default::default() };
-        let parts = memory_parts(&groups, &rejected);
+        let parts = memory_parts(Lang::En, &groups, &rejected);
         assert_eq!(texts(&parts)[3..], ["300 B".to_string(), none.clone()], "never Free 3.6 KB from a rejected value");
         // 4. Only the cache read failed: no cache reading, so free (available minus cache) has none
         //    either; the memory tile's "free" (the available memory) is not this figure.
         let no_cache = crate::metrics::MemorySample { total: 1000, available: 400, cached: None, used_pct: Some(60.0), ..Default::default() };
-        let parts = memory_parts(&groups, &no_cache);
+        let parts = memory_parts(Lang::En, &groups, &no_cache);
         assert_eq!(texts(&parts)[3..], [none.clone(), none.clone()], "no Cache 0 B, and no Free that counts the cache as free");
         // 5. Physical memory not read: the "installed" note is left out, never "0 B installed".
-        assert_eq!(installed_text(failed.total_bytes()), "");
+        assert_eq!(installed_text(Lang::En, failed.total_bytes()), "");
         let read = crate::metrics::MemorySample { total: 16 << 30, ..Default::default() };
-        assert_eq!(installed_text(read.total_bytes()), "16.0 GB installed");
+        assert_eq!(installed_text(Lang::En, read.total_bytes()), "16.0 GB installed");
         // A partial sum keeps its mark beside parts without a reading.
-        let parts = memory_parts(&[group("big", bytes(900.0), true), group("half", partial(20.0), true)], &crate::metrics::MemorySample::default());
+        let parts = memory_parts(Lang::En, &[group("big", bytes(900.0), true), group("half", partial(20.0), true)], &crate::metrics::MemorySample::default());
         assert_eq!(texts(&parts), ["900 B".to_string(), "\u{2265} 20 B".to_string(), none.clone(), none.clone(), none]);
     }
 
@@ -2215,7 +2241,7 @@ mod tests {
     #[test]
     fn the_memory_card_bar() {
         let fill = |groups: &[AppGroup], m: &crate::metrics::MemorySample| {
-            let f = memory_bar(&memory_parts(groups, m).map(|p| p.1), m);
+            let f = memory_bar(&memory_parts(Lang::En, groups, m).map(|p| p.1), m);
             (f.weights, f.rest)
         };
         let groups = [group("big", bytes(900.0), true), group("small", bytes(100.0), true), group("svc", bytes(50.0), false)];
@@ -2252,40 +2278,40 @@ mod tests {
         let one = app("Graphics Studio", 1, 42.4, gb, 5.0 * 1024.0 * 1024.0);
         let many = app("Graphics Studio", 3, 42.6, 2.5 * gb, 512.0);
         let inks = |parts: &[(String, Ink)]| parts.iter().map(|p| p.1).collect::<Vec<_>>();
-        let memory = doing_sentence(Some(&one), Some(Bottleneck::Memory), Read::AllApps, false);
+        let memory = doing_sentence(Lang::En, Some(&one), Some(Bottleneck::Memory), Read::AllApps, false);
         assert_eq!(sentence_text(&memory), "Graphics Studio is holding 1.0 GB of memory.");
-        assert_eq!(inks(&memory), [Bold, Light, Hot, Light, Light, Light]);
+        assert_eq!(inks(&memory), [Bold, Light, Hot, Light]);
         assert_eq!(memory[2].0, "1.0 GB", "the figure alone carries the colour");
-        assert_eq!(sentence_text(&doing_sentence(Some(&many), Some(Bottleneck::Memory), Read::AllApps, false)), "Graphics Studio is holding 2.5 GB of memory across 3 processes.");
-        let cpu = doing_sentence(Some(&one), Some(Bottleneck::Cpu), Read::AllApps, false);
+        assert_eq!(sentence_text(&doing_sentence(Lang::En, Some(&many), Some(Bottleneck::Memory), Read::AllApps, false)), "Graphics Studio is holding 2.5 GB of memory across 3 processes.");
+        let cpu = doing_sentence(Lang::En, Some(&one), Some(Bottleneck::Cpu), Read::AllApps, false);
         assert_eq!(sentence_text(&cpu), "Graphics Studio is using 42% of the processor.");
-        assert_eq!(inks(&cpu), [Bold, Light, Hot, Light, Light, Light]);
+        assert_eq!(inks(&cpu), [Bold, Light, Hot, Light]);
         assert_eq!(cpu[2].0, "42%");
-        assert_eq!(sentence_text(&doing_sentence(Some(&many), Some(Bottleneck::Cpu), Read::AllApps, false)), "Graphics Studio is using 43% of the processor across 3 processes.");
-        let disk = doing_sentence(Some(&one), Some(Bottleneck::Disk), Read::AllApps, false);
+        assert_eq!(sentence_text(&doing_sentence(Lang::En, Some(&many), Some(Bottleneck::Cpu), Read::AllApps, false)), "Graphics Studio is using 43% of the processor across 3 processes.");
+        let disk = doing_sentence(Lang::En, Some(&one), Some(Bottleneck::Disk), Read::AllApps, false);
         assert_eq!(sentence_text(&disk), "Graphics Studio is reading and writing 5.0 MB/s.");
-        assert_eq!(inks(&disk), [Bold, Light, Hot, Light, Light]);
+        assert_eq!(inks(&disk), [Bold, Light, Hot, Light]);
         assert_eq!(disk[2].0, "5.0 MB/s");
-        assert_eq!(sentence_text(&doing_sentence(Some(&many), Some(Bottleneck::Disk), Read::AllApps, false)), "Graphics Studio is reading and writing 512 B/s across 3 processes.");
-        let calm = doing_sentence(Some(&many), None, Read::AllApps, false);
+        assert_eq!(sentence_text(&doing_sentence(Lang::En, Some(&many), Some(Bottleneck::Disk), Read::AllApps, false)), "Graphics Studio is reading and writing 512 B/s across 3 processes.");
+        let calm = doing_sentence(Lang::En, Some(&many), None, Read::AllApps, false);
         assert_eq!(sentence_text(&calm), "Graphics Studio is the busiest app, using 43% of the processor and 2.5 GB of memory.", "no \"across\" when nothing is under pressure");
         assert_eq!(inks(&calm), [Bold, Light, Bold, Light, Bold, Light], "nothing in the pressure colour");
         // Lower bounds and no reading in words (rules 47 and 50).
         let mut partly = app("Mail", 2, 0.0, gb, 0.0);
         partly.memory = partial(gb);
         partly.cpu = partial(7.0);
-        assert_eq!(sentence_text(&doing_sentence(Some(&partly), Some(Bottleneck::Memory), Read::AllApps, false)), "Mail is holding at least 1.0 GB of memory across 2 processes.");
-        assert_eq!(sentence_text(&doing_sentence(Some(&partly), Some(Bottleneck::Cpu), Read::AllApps, false)), "Mail is using at least 7% of the processor across 2 processes.");
+        assert_eq!(sentence_text(&doing_sentence(Lang::En, Some(&partly), Some(Bottleneck::Memory), Read::AllApps, false)), "Mail is holding at least 1.0 GB of memory across 2 processes.");
+        assert_eq!(sentence_text(&doing_sentence(Lang::En, Some(&partly), Some(Bottleneck::Cpu), Read::AllApps, false)), "Mail is using at least 7% of the processor across 2 processes.");
         partly.memory = Total::of(None);
         partly.io_bps = Total::of(None);
-        assert_eq!(sentence_text(&doing_sentence(Some(&partly), None, Read::AllApps, false)), "Mail is the busiest app, using at least 7% of the processor and \u{2014} of memory.");
-        assert_eq!(sentence_text(&doing_sentence(Some(&partly), Some(Bottleneck::Disk), Read::AllApps, false)), "Mail is reading and writing \u{2014} across 2 processes.");
+        assert_eq!(sentence_text(&doing_sentence(Lang::En, Some(&partly), None, Read::AllApps, false)), "Mail is the busiest app, using at least 7% of the processor and \u{2014} of memory.");
+        assert_eq!(sentence_text(&doing_sentence(Lang::En, Some(&partly), Some(Bottleneck::Disk), Read::AllApps, false)), "Mail is reading and writing \u{2014} across 2 processes.");
         // A group of 0 (cannot be built from rows) says nothing about processes; 2 is plural.
-        assert_eq!(sentence_text(&doing_sentence(Some(&app("Mail", 0, 1.0, 1.0, 1.0)), Some(Bottleneck::Cpu), Read::AllApps, false)), "Mail is using 1% of the processor.");
-        assert_eq!(sentence_text(&doing_sentence(Some(&app("Mail", 2, 1.0, 1.0, 1.0)), Some(Bottleneck::Cpu), Read::AllApps, false)), "Mail is using 1% of the processor across 2 processes.");
+        assert_eq!(sentence_text(&doing_sentence(Lang::En, Some(&app("Mail", 0, 1.0, 1.0, 1.0)), Some(Bottleneck::Cpu), Read::AllApps, false)), "Mail is using 1% of the processor.");
+        assert_eq!(sentence_text(&doing_sentence(Lang::En, Some(&app("Mail", 2, 1.0, 1.0, 1.0)), Some(Bottleneck::Cpu), Read::AllApps, false)), "Mail is using 1% of the processor across 2 processes.");
         // No app behind it: a sentence about the resource under pressure, for what was read
         // (#317); the processor's for CPU pressure and for none.
-        let none_lead = |b: Option<Bottleneck>, read: Read, first: bool| sentence_text(&doing_sentence(None, b, read, first));
+        let none_lead = |b: Option<Bottleneck>, read: Read, first: bool| sentence_text(&doing_sentence(Lang::En, None, b, read, first));
         for first in [true, false] {
             for b in [None, Some(Bottleneck::Cpu)] {
                 assert_eq!(none_lead(b, Read::AllApps, first), "No app is using noticeable processor time right now.");
@@ -2305,19 +2331,19 @@ mod tests {
         assert_eq!(none_lead(Some(Bottleneck::Memory), Read::NoApp, false), "No app's memory could be read.");
         assert_eq!(none_lead(Some(Bottleneck::Disk), Read::NoApp, true), "No app has a disk reading yet.");
         assert_eq!(none_lead(Some(Bottleneck::Disk), Read::NoApp, false), "No app's disk use could be read.");
-        assert_eq!(doing_sentence(None, Some(Bottleneck::Disk), Read::NoApp, true), [("No app has a disk reading yet.".to_string(), Light)], "one light part");
+        assert_eq!(doing_sentence(Lang::En, None, Some(Bottleneck::Disk), Read::NoApp, true), [("No app has a disk reading yet.".to_string(), Light)], "one light part");
         // With an app behind it, what else was read and the first sample change nothing.
         for b in [None, Some(Bottleneck::Cpu), Some(Bottleneck::Memory), Some(Bottleneck::Disk)] {
             for read in [Read::NoApp, Read::SomeApps] {
                 for first in [true, false] {
-                    assert_eq!(doing_sentence(Some(&many), b, read, first), doing_sentence(Some(&many), b, Read::AllApps, false), "{b:?}");
+                    assert_eq!(doing_sentence(Lang::En, Some(&many), b, read, first), doing_sentence(Lang::En, Some(&many), b, Read::AllApps, false), "{b:?}");
                 }
             }
         }
         // Very large figures stay text.
         let huge = app("Mail", 1, 1e9, 1e30, 1e30);
-        assert_eq!(sentence_text(&doing_sentence(Some(&huge), Some(Bottleneck::Cpu), Read::AllApps, false)), "Mail is using 1000000000% of the processor.");
-        assert!(sentence_text(&doing_sentence(Some(&huge), Some(Bottleneck::Memory), Read::AllApps, false)).ends_with(" TB of memory."));
+        assert_eq!(sentence_text(&doing_sentence(Lang::En, Some(&huge), Some(Bottleneck::Cpu), Read::AllApps, false)), "Mail is using 1000000000% of the processor.");
+        assert!(sentence_text(&doing_sentence(Lang::En, Some(&huge), Some(Bottleneck::Memory), Read::AllApps, false)).ends_with(" TB of memory."));
     }
 
     /// The card as `doing_card` puts it together from the apps and the bottleneck
@@ -2334,9 +2360,9 @@ mod tests {
 
     /// [`card`] for the sample numbered `seq`.
     fn card_seq(groups: &[AppGroup], b: Option<Bottleneck>, seq: u64) -> (String, Vec<String>) {
-        let (lead, says) = doing_says(groups, b, seq);
+        let (lead, says) = doing_says(Lang::En, groups, b, seq);
         let level = if b.is_some() { Level::Critical } else { Level::Good };
-        (sentence_text(&says), doing_buttons(lead, level).into_iter().map(|x| x.0).collect())
+        (sentence_text(&says), doing_buttons(Lang::En, lead, level).into_iter().map(|x| x.0).collect())
     }
 
     /// How many apps have a reading of the sentence's figure (#317, rules 46 and 47): memory,
@@ -2506,12 +2532,54 @@ mod tests {
                             Level::Good => Tone::Faint,
                         };
                         assert_eq!(doing_hot(h.bottleneck, &resource_levels(&s, &lasting)), want, "{cpu:?} {memory:?} {disk:?} {lasting:?}");
-                        seen.insert(format!("{:?} {want:?}", h.bottleneck.map(noun)));
+                        seen.insert(format!("{:?} {want:?}", h.bottleneck));
                     }
                 }
             }
         }
         assert_eq!(seen.len(), 7, "every bottleneck at both levels, and none: {seen:?}");
+    }
+
+    /// Rule 228: a label of a card is set closer before anything of it is cut, and never leaves its room.
+    #[test]
+    fn a_long_label_stays_in_its_room() {
+        let ctx = egui::Context::default();
+        crate::ui::theme::install_fonts(&ctx, None);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let (p, text) = (ui.painter(), "ARBEITSSPEICHER");
+            let full = widgets::tracked_width(p, text, theme::ui(11.0), LABEL_TRACKING);
+            let plain = widgets::text_width(p, text, theme::ui(11.0));
+            assert!(plain + 10.0 < full, "{plain} {full}");
+            for width in [full + 20.0, (full + plain) / 2.0, plain + 1.0, plain / 2.0] {
+                let drawn = label_fit(p, Pos2::ZERO, text, Color32::WHITE, width).width();
+                assert!(drawn <= width + 1.0, "{drawn} in {width}");
+                assert!(width < plain || drawn >= plain - 2.0, "not cut: {drawn} in {width}");
+            }
+        })
+        .drop_without_applying_deltas();
+    }
+
+    /// Rule 223: in German the figure is not where it is in English, and it still carries the colour; the lower bound, the
+    /// buttons and the tiles are German too.
+    #[test]
+    fn the_doing_card_in_german() {
+        use Ink::{Bold, Hot, Light};
+        let gb = (1u64 << 30) as f64;
+        let many = app("Studio", 3, 42.6, 2.5 * gb, 512.0);
+        let says = doing_sentence(Lang::De, Some(&many), Some(Bottleneck::Memory), Read::AllApps, false);
+        assert_eq!(sentence_text(&says), "Studio belegt mit 3 Prozessen 2.5 GB Arbeitsspeicher.");
+        assert_eq!(says.iter().map(|p| p.1).collect::<Vec<_>>(), [Bold, Light, Light, Light, Hot, Light]);
+        assert_eq!(says[4].0, "2.5 GB");
+        let mut one = app("Mail", 1, 0.0, gb, 0.0);
+        one.cpu = partial(7.0);
+        assert_eq!(sentence_text(&doing_sentence(Lang::De, Some(&one), Some(Bottleneck::Cpu), Read::AllApps, false)), "Mail nutzt mindestens 7% des Prozessors.");
+        let labels: Vec<String> = doing_buttons(Lang::De, Some(&one), Level::Critical).into_iter().map(|b| b.0).collect();
+        assert_eq!(labels, ["Prozesse von Mail anzeigen", "Mail beenden\u{2026}", "Das ist normal"]);
+        assert_eq!(tile_status(Lang::De, Level::Good, true, "\u{2014}", "", Duration::ZERO).0, "Im Ruhezustand");
+        assert_eq!(tile_status(Lang::De, Level::Good, false, "\u{2014}", "", Duration::ZERO).0, "Kein Messwert");
+        assert_eq!(event_line(Lang::De, &EventKind::Exited, "chrome.exe (1234)").1, "chrome.exe beendet");
+        let paused = EventKind::Note(crate::pro::recorder::Note::Paused);
+        assert!(event_line(Lang::De, &paused, "").1.starts_with("TMOP war ausgeblendet"));
     }
 
     /// The line under the sentence (#301): the disk under memory pressure, the verdict's note
@@ -2525,20 +2593,20 @@ mod tests {
         s.disk.active_pct = Some(2.0);
         let share = Reading::measured(Some(84.6));
         let disk_high = format!("Disk activity is also high (85%); with memory this full, {} may be {}.", crate::platform::os_subject(), crate::platform::paging_word());
-        assert_eq!(doing_second(Some(Bottleneck::Memory), Level::Elevated, share, &s), Some(disk_high.clone()));
-        assert_eq!(doing_second(Some(Bottleneck::Memory), Level::Critical, share, &s), Some(disk_high));
-        assert_eq!(doing_second(Some(Bottleneck::Memory), Level::Good, share, &s), None, "a quiet disk is not mentioned");
-        assert_eq!(doing_second(Some(Bottleneck::Memory), Level::Elevated, Reading::measured(None), &s).as_deref(), Some(format!("Disk activity is also high (\u{2014}); with memory this full, {} may be {}.", crate::platform::os_subject(), crate::platform::paging_word()).as_str()), "the eased share without a reading is a dash");
+        assert_eq!(doing_second(Lang::En, Some(Bottleneck::Memory), Level::Elevated, share, &s), Some(disk_high.clone()));
+        assert_eq!(doing_second(Lang::En, Some(Bottleneck::Memory), Level::Critical, share, &s), Some(disk_high));
+        assert_eq!(doing_second(Lang::En, Some(Bottleneck::Memory), Level::Good, share, &s), None, "a quiet disk is not mentioned");
+        assert_eq!(doing_second(Lang::En, Some(Bottleneck::Memory), Level::Elevated, Reading::measured(None), &s).as_deref(), Some(format!("Disk activity is also high (\u{2014}); with memory this full, {} may be {}.", crate::platform::os_subject(), crate::platform::paging_word()).as_str()), "the eased share without a reading is a dash");
         for disk in [Level::Good, Level::Elevated, Level::Critical] {
-            assert_eq!(doing_second(Some(Bottleneck::Cpu), disk, share, &s), None);
-            assert_eq!(doing_second(Some(Bottleneck::Disk), disk, share, &s), None);
-            assert_eq!(doing_second(None, disk, share, &s).as_deref(), Some("No resource is under pressure."));
+            assert_eq!(doing_second(Lang::En, Some(Bottleneck::Cpu), disk, share, &s), None);
+            assert_eq!(doing_second(Lang::En, Some(Bottleneck::Disk), disk, share, &s), None);
+            assert_eq!(doing_second(Lang::En, None, disk, share, &s).as_deref(), Some("No resource is under pressure."));
         }
         s.disk.active_pct = None;
-        assert_eq!(doing_second(None, Level::Good, share, &s).as_deref(), Some("The disk has no reading."), "the note speaks of the readings it has");
+        assert_eq!(doing_second(Lang::En, None, Level::Good, share, &s).as_deref(), Some("The disk has no reading."), "the note speaks of the readings it has");
         s.seq = 1;
         s.cpu.total_pct = None;
-        assert_eq!(doing_second(None, Level::Good, share, &s).as_deref(), Some("The CPU and the disk are measured from the next sample on."));
+        assert_eq!(doing_second(Lang::En, None, Level::Good, share, &s).as_deref(), Some("The CPU and the disk are measured from the next sample on."));
     }
 
     /// The page's own buttons read in every theme, at rest, under the pointer and pressed: the label like any text, the lit part and
@@ -2565,22 +2633,22 @@ mod tests {
     fn the_doing_buttons() {
         let g = app("Graphics Studio", 3, 50.0, 1.0, 1.0);
         let labels = |b: &[(String, bool, Go)]| b.iter().map(|(l, ghost, _)| (l.clone(), *ghost)).collect::<Vec<_>>();
-        let critical = doing_buttons(Some(&g), Level::Critical);
+        let critical = doing_buttons(Lang::En, Some(&g), Level::Critical);
         assert_eq!(labels(&critical), [("See Graphics Studio's processes".to_string(), false), ("End Graphics Studio\u{2026}".to_string(), false), ("This is expected".to_string(), true)]);
         assert_eq!(critical.iter().map(|b| &b.2).collect::<Vec<_>>(), [&Go::See("graphics studio".into()), &Go::End(7), &Go::Dismiss], "See filters by the key, End takes the root row");
-        assert_eq!(labels(&doing_buttons(Some(&g), Level::Elevated)).len(), 3);
-        let good = doing_buttons(Some(&g), Level::Good);
+        assert_eq!(labels(&doing_buttons(Lang::En, Some(&g), Level::Elevated)).len(), 3);
+        let good = doing_buttons(Lang::En, Some(&g), Level::Good);
         assert_eq!(labels(&good), [("See Graphics Studio's processes".to_string(), false), ("Hide".to_string(), true)], "nothing to end when all is good");
         assert_eq!(good[1].2, Go::ToggleExplain);
-        assert_eq!(doing_buttons(None, Level::Critical), [("This is expected".to_string(), true, Go::Dismiss)], "no app: only the quiet button");
-        assert_eq!(doing_buttons(None, Level::Good), [("Hide".to_string(), true, Go::ToggleExplain)]);
+        assert_eq!(doing_buttons(Lang::En, None, Level::Critical), [("This is expected".to_string(), true, Go::Dismiss)], "no app: only the quiet button");
+        assert_eq!(doing_buttons(Lang::En, None, Level::Good), [("Hide".to_string(), true, Go::ToggleExplain)]);
         // A long name is cut to 26 characters, the ellipsis included.
         let long = app("Ozymandias Render Farm Client Helper", 1, 1.0, 1.0, 1.0);
-        let b = doing_buttons(Some(&long), Level::Critical);
+        let b = doing_buttons(Lang::En, Some(&long), Level::Critical);
         assert_eq!(b[0].0, "See Ozymandias Render Farm Cl\u{2026}'s processes");
         assert_eq!(b[1].0, "End Ozymandias Render Farm Cl\u{2026}\u{2026}");
         let exact = app(&"x".repeat(26), 1, 1.0, 1.0, 1.0);
-        assert_eq!(doing_buttons(Some(&exact), Level::Good)[0].0, format!("See {}'s processes", "x".repeat(26)), "26 characters are not cut");
+        assert_eq!(doing_buttons(Lang::En, Some(&exact), Level::Good)[0].0, format!("See {}'s processes", "x".repeat(26)), "26 characters are not cut");
     }
 
     /// The CPU bar of a Top consumers row (#301): the app's share of the whole CPU's, full when
@@ -2610,16 +2678,16 @@ mod tests {
     /// sample (rule 51), "No processes" after it.
     #[test]
     fn top_consumers_empty_text() {
-        assert_eq!(consumers_empty(0), "Reading the processes\u{2026}");
-        assert_eq!(consumers_empty(1), "No processes");
-        assert_eq!(consumers_empty(u64::MAX), "No processes");
+        assert_eq!(consumers_empty(Lang::En, 0), "Reading the processes\u{2026}");
+        assert_eq!(consumers_empty(Lang::En, 1), "No processes");
+        assert_eq!(consumers_empty(Lang::En, u64::MAX), "No processes");
     }
 
     /// The status line under a tile says the level, then the time or the free memory.
     #[test]
     fn tile_status_lines() {
         let none = crate::metrics::reading::NONE_TEXT;
-        let t = |level, asleep, value, free, secs| tile_status(level, asleep, value, free, Duration::from_secs(secs));
+        let t = |level, asleep, value, free, secs| tile_status(Lang::En, level, asleep, value, free, Duration::from_secs(secs));
         assert_eq!(t(Level::Good, false, "12", "", 0), ("Normal".to_string(), Tone::Faint, false));
         assert_eq!(t(Level::Good, false, none, "", 0), ("No reading".to_string(), Tone::Faint, false));
         assert_eq!(t(Level::Good, true, none, "", 0), ("Asleep".to_string(), Tone::Faint, false));

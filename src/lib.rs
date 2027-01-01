@@ -9,6 +9,7 @@ pub mod engine;
 pub mod findings;
 pub mod fonts;
 pub mod history;
+pub mod i18n;
 pub mod icon;
 pub mod launch;
 pub mod lowpower;

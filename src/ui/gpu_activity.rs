@@ -2,25 +2,28 @@
 
 use super::kit;
 use super::table::{self, Cell, Col, TableState, HEADER_H, ROW_H};
+use super::theme;
 use super::widgets::{self, Icon};
 use super::{App, Device, FrameData, Page};
 use crate::metrics::{GpuAdapter, GpuProcessUsage};
 use crate::metrics::reading::pct0;
 use crate::process::format_bytes;
 use crate::settings;
+use crate::i18n::{label, Lang};
+use crate::tr;
 use eframe::egui::{self, pos2, vec2, Rect};
 use std::collections::HashMap;
 
 const DASH: &str = crate::metrics::reading::NONE_TEXT;
 const PROCESS_TABLE_H: f32 = 320.0;
-const OVERVIEW_COLS: [Col; 6] = [Col::text("GPU", 300.0), Col::num("Utilization", 112.0), Col::num("Dedicated memory", 170.0), Col::num("Temperature", 100.0), Col::num("Power", 80.0), Col::num("Clock", 90.0)];
-const PROCESS_COLS: [Col; 7] = [Col::text("Process", 190.0), Col::num("PID", 70.0), Col::text("GPU", 190.0), Col::num("Utilization", 112.0), Col::text("Engines", 170.0), Col::num("Dedicated", 90.0), Col::num("Shared", 90.0)];
+const OVERVIEW_COLS: [Col; 6] = [Col::text("GPU", 300.0), Col::num("Utilization", 112.0).titled(label::utilization), Col::num("Dedicated memory", 170.0).titled(label::dedicated_memory), Col::num("Temperature", 100.0).titled(label::temperature_unit), Col::num("Power", 80.0).titled(label::gpu_col_power), Col::num("Clock", 90.0).titled(label::metric_clock)];
+const PROCESS_COLS: [Col; 7] = [Col::text("Process", 190.0).titled(label::process_title), Col::num("PID", 70.0), Col::text("GPU", 190.0), Col::num("Utilization", 112.0).titled(label::utilization), Col::text("Engines", 170.0).titled(label::engines), Col::num("Dedicated", 90.0).titled(label::gpu_col_dedicated), Col::num("Shared", 90.0).titled(label::gpu_col_shared)];
 /// Below this the wide columns would have to scroll sideways; above it the table fits them.
 const NARROW_BELOW: f32 = 700.0;
 /// For a detail area too small for the above (down to the minimum window): short titles, and the
 /// figures that must stay readable keep their room.
-const OVERVIEW_NARROW: [Col; 6] = [Col::text("GPU", 150.0), Col::num("Util.", 52.0), Col::num("Memory", 80.0), Col::num("Temp", 56.0), Col::num("Power", 52.0), Col::num("Clock", 72.0)];
-const PROCESS_NARROW: [Col; 7] = [Col::text("Process", 92.0), Col::num("PID", 54.0), Col::text("GPU", 52.0), Col::num("Util.", 56.0), Col::text("Engines", 74.0), Col::num("Ded.", 68.0), Col::num("Shared", 68.0)];
+const OVERVIEW_NARROW: [Col; 6] = [Col::text("GPU", 150.0), Col::num("Util.", 52.0).titled(label::gpu_col_load), Col::num("Memory", 80.0).titled(label::gpu_col_memory), Col::num("Temp", 56.0).titled(label::gpu_col_temp), Col::num("Power", 52.0).titled(label::gpu_col_power), Col::num("Clock", 72.0).titled(label::metric_clock)];
+const PROCESS_NARROW: [Col; 7] = [Col::text("Process", 104.0).titled(label::process_title), Col::num("PID", 54.0), Col::text("GPU", 52.0), Col::num("Util.", 56.0).titled(label::gpu_col_load), Col::text("Engines", 74.0).titled(label::engines), Col::num("Ded.", 68.0).titled(label::gpu_col_dedicated_short), Col::num("Shared", 68.0).titled(label::gpu_col_shared_short)];
 /// Busiest first, as the demanding processes are what the table is opened for.
 const UTILIZATION_COL: usize = 3;
 
@@ -38,12 +41,12 @@ pub enum GpuMenu {
 /// Fills a context menu of the GPU section.
 pub fn gpu_menu(ui: &mut egui::Ui, fd: &FrameData<'_>, activity: bool) -> Option<GpuMenu> {
     let mut out = None;
-    let label = if fd.gpus_separated { "Show GPUs grouped" } else { "Show GPUs separately" };
-    let toggle = ui.add_enabled(fd.snap.gpu.adapters.len() >= 2, egui::Button::new(super::theme::button_text(label))).on_disabled_hover_text("TMOP found only one GPU");
+    let label = if fd.gpus_separated { tr!(fd.lang, menu_gpus_grouped) } else { tr!(fd.lang, menu_gpus_separate) };
+    let toggle = ui.add_enabled(fd.snap.gpu.adapters.len() >= 2, egui::Button::new(theme::button_text(label))).on_disabled_hover_text(tr!(fd.lang, menu_one_gpu));
     if toggle.clicked() {
         out = Some(GpuMenu::Separated(!fd.gpus_separated));
     }
-    if ui.button(super::theme::button_text(if activity { "Hide GPU activity" } else { "View GPU activity" })).clicked() {
+    if ui.button(theme::button_text(if activity { tr!(fd.lang, menu_gpu_activity_hide) } else { tr!(fd.lang, menu_gpu_activity) })).clicked() {
         out = Some(GpuMenu::Activity(!activity));
     }
     if out.is_some() {
@@ -187,10 +190,10 @@ fn overview_memory(a: &GpuAdapter, narrow: bool) -> String {
 /// The name in the process table: the name the process list has for the PID, else "Process N".
 /// A listed name that is empty or only white space falls back to "Process N" too (#328); a name
 /// with text is shown as it is, not trimmed.
-fn process_name(listed: Option<&str>, pid: u32) -> String {
+fn process_name(lang: Lang, listed: Option<&str>, pid: u32) -> String {
     match listed {
         Some(n) if !n.trim().is_empty() => n.to_string(),
-        _ => format!("Process {pid}"),
+        _ => tr!(lang, process_number, pid = pid.to_string()),
     }
 }
 
@@ -288,6 +291,7 @@ impl App {
     /// double-clicked, if any.
     pub fn gpu_activity(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>, x: f32, y: f32, w: f32) -> (f32, Option<(u32, i64)>) {
         let pal = fd.pal;
+        let lang = fd.lang;
         let p = ui.painter().clone();
         let s = &fd.snap.gpu;
         if !self.settings.window.gpu_activity_expanded {
@@ -321,13 +325,13 @@ impl App {
         };
         let (mut cols, id) = if narrow { (OVERVIEW_NARROW, "gpu-overview-narrow") } else { (OVERVIEW_COLS, "gpu-overview") };
         if s.unified() {
-            cols[2] = Col::num(if narrow { "Memory" } else { "Unified memory" }, cols[2].width);
+            cols[2] = if narrow { Col::num("Memory", cols[2].width).titled(label::gpu_col_unified) } else { Col::num("Unified memory", cols[2].width).titled(label::gpu_col_unified_wide) };
         }
-        table::show(ui, overview, id, &pal, &cols, &order,&mut self.perf.gpu_overview_table, &|i| i.to_string(), &cell, &mut self.icons);
+        table::show(ui, overview, id, &pal, fd.lang, &cols, &order, &mut self.perf.gpu_overview_table, &|i| i.to_string(), &cell, &mut self.icons);
 
         let below = Rect::from_min_size(pos2(c.left(), overview.bottom() + 14.0), vec2(c.width(), body_h - overview_h - 14.0));
         if !supported {
-            kit::empty_state(&p, below, &pal, "This system reports no per-process GPU usage");
+            kit::empty_state(&p, below, &pal, tr!(lang, gpu_no_processes));
             return (rect.height(), None);
         }
         let by_pid: HashMap<u32, (&str, i64)> = fd.rows.iter().map(|r| (r.pid, (r.name.as_str(), r.create_time))).collect();
@@ -337,7 +341,7 @@ impl App {
             .map(|u| {
                 let row = by_pid.get(&u.pid);
                 let gpu = process_gpu(index.get(u.gpu_id.as_str()).copied(), narrow, |i| adapter_title(i, &s.adapters[i]));
-                Line { usage: u, name: process_name(row.map(|r| r.0), u.pid), gpu, created: row.map(|r| r.1) }
+                Line { usage: u, name: process_name(lang, row.map(|r| r.0), u.pid), gpu, created: row.map(|r| r.1) }
             })
             .collect();
         let state = self.perf.gpu_table.get_or_insert_with(|| TableState::sorted_by(UTILIZATION_COL, true));
@@ -346,7 +350,7 @@ impl App {
         let cell = |i: usize, col: usize| {
             let l = &lines[i];
             let text = match col {
-                0 => l.name.clone(),
+                0 => return Cell::new(l.name.clone()).csv(process_name(crate::i18n::PROGRAMS, by_pid.get(&l.usage.pid).map(|r| r.0), l.usage.pid)),
                 1 => l.usage.pid.to_string(),
                 2 => l.gpu.clone(),
                 UTILIZATION_COL => format!("{:.1}%", l.usage.utilization_pct),
@@ -362,9 +366,9 @@ impl App {
         };
         let key = |i: usize| format!("{}:{}", lines[i].usage.pid, lines[i].usage.gpu_id);
         let (cols, id) = if narrow { (&PROCESS_NARROW, "gpu-processes-narrow") } else { (&PROCESS_COLS, "gpu-processes") };
-        let opened = table::show(ui, below, id, &pal, cols, &order, state,&key, &cell, &mut self.icons);
+        let opened = table::show(ui, below, id, &pal, fd.lang, cols, &order, state, &key, &cell, &mut self.icons);
         if lines.is_empty() {
-            kit::empty_state(&p, below, &pal, "Waiting for GPU activity");
+            kit::empty_state(&p, below, &pal, tr!(lang, gpu_waiting));
         }
         (rect.height(), opened.and_then(|i| process_opened(lines[i].usage.pid, lines[i].created)))
     }
@@ -374,7 +378,7 @@ impl App {
     fn activity_card(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>, rect: Rect) -> Rect {
         let p = ui.painter().clone();
         let open = self.settings.window.gpu_activity_expanded;
-        let c = kit::section_card(&p, rect, &fd.pal, "GPU activity", "");
+        let c = kit::section_card(&p, rect, &fd.pal, tr!(fd.lang, gpu_activity), "");
         let row = Rect::from_min_size(rect.min, vec2(rect.width(), if open { HEADER_ROW_H } else { rect.height() }));
         let resp = ui.interact(row, ui.scope_id().with("gpu-activity-fold"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let fold = Rect::from_center_size(pos2(rect.right() - 32.0, rect.top() + 25.0), vec2(24.0, 24.0));
@@ -396,24 +400,24 @@ mod tests {
     /// A process the list does not know is "Process N"; a known one keeps its name.
     #[test]
     fn process_name_falls_back_to_the_pid() {
-        assert_eq!(process_name(None, 4321), "Process 4321");
-        assert_eq!(process_name(None, 0), "Process 0");
-        assert_eq!(process_name(None, u32::MAX), "Process 4294967295");
-        assert_eq!(process_name(Some("chrome.exe"), 4321), "chrome.exe");
-        assert_eq!(process_name(Some("a b (1)"), 7), "a b (1)");
+        assert_eq!(process_name(Lang::En, None, 4321), "Process 4321");
+        assert_eq!(process_name(Lang::En, None, 0), "Process 0");
+        assert_eq!(process_name(Lang::En, None, u32::MAX), "Process 4294967295");
+        assert_eq!(process_name(Lang::En, Some("chrome.exe"), 4321), "chrome.exe");
+        assert_eq!(process_name(Lang::En, Some("a b (1)"), 7), "a b (1)");
     }
 
     /// A listed process with an empty or white-space name reads "Process N" too (#328); a name
     /// with text, also with spaces inside or around it, is shown exactly as it is.
     #[test]
     fn process_name_empty_falls_back_to_the_pid() {
-        assert_eq!(process_name(Some(""), 12), "Process 12");
-        assert_eq!(process_name(Some(" "), 12), "Process 12");
-        assert_eq!(process_name(Some("\t"), 13), "Process 13");
-        assert_eq!(process_name(Some(" \t\n "), 14), "Process 14");
-        assert_eq!(process_name(Some("chrome.exe"), 12), "chrome.exe");
-        assert_eq!(process_name(Some("my app"), 12), "my app");
-        assert_eq!(process_name(Some("  padded  "), 12), "  padded  ");
+        assert_eq!(process_name(Lang::En, Some(""), 12), "Process 12");
+        assert_eq!(process_name(Lang::En, Some(" "), 12), "Process 12");
+        assert_eq!(process_name(Lang::En, Some("\t"), 13), "Process 13");
+        assert_eq!(process_name(Lang::En, Some(" \t\n "), 14), "Process 14");
+        assert_eq!(process_name(Lang::En, Some("chrome.exe"), 12), "chrome.exe");
+        assert_eq!(process_name(Lang::En, Some("my app"), 12), "my app");
+        assert_eq!(process_name(Lang::En, Some("  padded  "), 12), "  padded  ");
     }
 
     /// The GPU column: the adapter's number when narrow, its title otherwise, "GPU" for an id

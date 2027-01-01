@@ -209,7 +209,27 @@ fn rate_cell(v: Option<f64>) -> String {
 pub enum EventKind {
     Started,
     Exited,
-    Note,
+    Note(Note),
+}
+
+/// Something the recorder says itself; the event's text is its English, which the CSV of the events has (#398).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// No samples were taken for a time.
+    Paused,
+    RecordingStarted(PathBuf),
+    /// The file and the samples in it.
+    RecordingSaved(PathBuf, u64),
+}
+
+impl Note {
+    fn text(&self) -> String {
+        match self {
+            Self::Paused => "TMOP was hidden and paused; process starts and exits in that time are not listed".into(),
+            Self::RecordingStarted(path) => format!("Recording started: {}", path.display()),
+            Self::RecordingSaved(path, rows) => format!("Recording saved: {} ({rows} samples)", path.display()),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -217,6 +237,12 @@ pub struct Event {
     pub time: String,
     pub kind: EventKind,
     pub text: String,
+}
+
+impl Event {
+    pub fn note(time: String, note: Note) -> Self {
+        Self { time, text: note.text(), kind: EventKind::Note(note) }
+    }
 }
 
 struct RecFile {
@@ -329,14 +355,14 @@ impl Recorder {
 
     /// Starts the process timeline over: the next sample is the new baseline and lists no
     /// starts or exits. For a gap without samples, whose changes would all carry the time of
-    /// the first sample after it; `note` says so in the timeline.
-    pub fn resync_processes(&mut self, note: &str) {
+    /// the first sample after it; a note says so in the timeline.
+    pub fn resync_processes(&mut self) {
         if self.known.is_empty() {
             return;
         }
         self.known.clear();
         let time = self.ring.back().map(|r| r.time.clone()).unwrap_or_default();
-        self.push_event(Event { time, kind: EventKind::Note, text: note.to_string() });
+        self.push_event(Event::note(time, Note::Paused));
     }
 
     pub fn push_event(&mut self, e: Event) {
@@ -344,7 +370,7 @@ impl Recorder {
             let tag = match e.kind {
                 EventKind::Started => "started",
                 EventKind::Exited => "exited",
-                EventKind::Note => "note",
+                EventKind::Note(_) => "note",
             };
             let _ = writeln!(f, "{},{tag},{}", e.time, e.text.replace(',', " "));
         }
@@ -393,7 +419,7 @@ impl Recorder {
         });
         self.file = Some(RecFile { path: path.clone(), out, events, started: Instant::now(), rows: 0, limit });
         self.last_error = None;
-        self.push_event(Event { time: super::display_stamp(), kind: EventKind::Note, text: format!("Recording started: {}", path.display()) });
+        self.push_event(Event::note(super::display_stamp(), Note::RecordingStarted(path.clone())));
         Ok(path)
     }
 
@@ -405,7 +431,7 @@ impl Recorder {
             let _ = e.flush();
         }
         self.last_saved = Some(f.path.clone());
-        self.push_event(Event { time: super::display_stamp(), kind: EventKind::Note, text: format!("Recording saved: {} ({} samples)", f.path.display(), f.rows) });
+        self.push_event(Event::note(super::display_stamp(), Note::RecordingSaved(f.path.clone(), f.rows)));
         Some(f.path)
     }
 
@@ -755,13 +781,13 @@ mod tests {
     #[test]
     fn a_resync_lists_no_catch_up_burst() {
         let mut rec = Recorder::default();
-        rec.resync_processes("gap");
+        rec.resync_processes();
         assert!(rec.events.is_empty(), "nothing to start over before the first sample");
         rec.on_sample(&snap(1, 5.0), &[row(10, "a.exe", 1.0), row(11, "b.exe", 1.0)]);
-        rec.resync_processes("gap");
+        rec.resync_processes();
         rec.on_sample(&snap(2, 5.0), &[row(12, "c.exe", 1.0), row(13, "d.exe", 1.0)]);
         let kinds: Vec<_> = rec.events.iter().map(|e| (e.kind.clone(), e.text.as_str())).collect();
-        assert_eq!(kinds, [(EventKind::Note, "gap")]);
+        assert_eq!(kinds, [(EventKind::Note(Note::Paused), "TMOP was hidden and paused; process starts and exits in that time are not listed")]);
         // Afterwards changes are listed again.
         rec.on_sample(&snap(3, 5.0), &[row(12, "c.exe", 1.0)]);
         assert!(rec.events.iter().any(|e| e.kind == EventKind::Exited && e.text.starts_with("d.exe")));

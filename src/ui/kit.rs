@@ -1,6 +1,8 @@
 //! Layout pieces shared by the pages: section cards, stat tiles, key/value grids, code boxes,
 //! dialogs and menus, and simple row/column splitting.
 
+use crate::i18n::{Lang, Piece};
+use crate::tr;
 use super::hardware::{self, Hardware};
 use super::theme::{self, with_alpha, Palette};
 use super::widgets::{self, card, tracked_text, Button, ButtonKind, ButtonSize, Icon, ScrollArea029 as _};
@@ -309,8 +311,8 @@ impl StatTile {
         Self { label: label.into(), value: value.into(), sub: sub.into(), bar: None, icon: None, old: false }
     }
     /// A value of a sample of `age`: an old one is faint, its age first in the sub line (rule 258).
-    pub fn aged(mut self, age: crate::metrics::age::Age) -> Self {
-        self.sub = age.before(&self.sub);
+    pub fn aged(mut self, lang: Lang, age: crate::metrics::age::Age) -> Self {
+        self.sub = super::age_words::AgeWords::before(age, lang, &self.sub);
         self.old = age.is_old();
         self
     }
@@ -390,7 +392,7 @@ pub fn kv_grid(p: &egui::Painter, rect: Rect, pal: &Palette, items: &[(String, S
 /// A path or command line in an inset box with a copy button: `label` above (uppercase, faint),
 /// the text wrapped in mono 12 below. Returns true on the frame the copy button was clicked (the
 /// text is on the clipboard then).
-pub fn code_box(ui: &mut egui::Ui, rect: Rect, pal: &Palette, label: &str, text: &str) -> bool {
+pub fn code_box(ui: &mut egui::Ui, lang: Lang, rect: Rect, pal: &Palette, label: &str, text: &str) -> bool {
     let p = ui.painter().clone();
     tracked_text(&p, pos2(rect.left(), rect.top()), Align2::LEFT_TOP, &label.to_uppercase(), theme::semibold(11.0), pal.text_faint, 0.12);
     let body = Rect::from_min_max(pos2(rect.left(), rect.top() + 20.0), rect.max);
@@ -408,7 +410,7 @@ pub fn code_box(ui: &mut egui::Ui, rect: Rect, pal: &Palette, label: &str, text:
     if clicked {
         ui.ctx().copy_text(text.to_string());
     }
-    resp.on_hover_text("Copy").on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.on_hover_text(tr!(lang, copy)).on_hover_cursor(egui::CursorIcon::PointingHand);
     clicked
 }
 
@@ -609,9 +611,9 @@ pub fn dialog_open(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<u64>(dialog_frame_id())).is_some_and(|shown| ctx.cumulative_frame_nr() <= shown + 1)
 }
 
-/// Dialog heading: an optional 48 px tinted icon box, the title in Light 22 (text between `**`
-/// pairs is Medium) and a 14 px paragraph below it.
-pub fn dialog_header(ui: &mut egui::Ui, pal: &Palette, icon: Option<(Icon, Color32)>, title: &str, body: &str) {
+/// Dialog heading: an optional 48 px tinted icon box, the title in Light 22 (its highlighted pieces
+/// Medium) and a 14 px paragraph below it. Pieces, so that no name in the title can change what is highlighted.
+pub fn dialog_header(ui: &mut egui::Ui, pal: &Palette, icon: Option<(Icon, Color32)>, title: &[Piece], body: &str) {
     let fit = small(ui.ctx()).is_some();
     // The icon's box and glyph, the title and the text; less of each in a small window.
     let (side, glyph, big, text, gap) = if fit { (32.0, 16.0, 16.0, 13.0, 10.0) } else { (48.0, 22.0, 22.0, 14.0, 16.0) };
@@ -628,9 +630,9 @@ pub fn dialog_header(ui: &mut egui::Ui, pal: &Palette, icon: Option<(Icon, Color
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             let mut job = egui::text::LayoutJob::default();
-            for (i, part) in title.split("**").enumerate() {
-                let font = if i % 2 == 1 { theme::semibold(big) } else { theme::light(big) };
-                job.append(part, 0.0, egui::TextFormat { font_id: font, color: pal.text, ..Default::default() });
+            for part in title {
+                let font = if part.mark { theme::semibold(big) } else { theme::light(big) };
+                job.append(&part.text, 0.0, egui::TextFormat { font_id: font, color: pal.text, ..Default::default() });
             }
             job.wrap.max_width = ui.available_width();
             ui.label(job);
@@ -867,7 +869,7 @@ mod tests {
         for _ in 0..2 {
             ctx.run_ui(egui::RawInput::default(), |root| {
                 egui::CentralPanel::default().show(root, |ui| {
-                    assert!(!code_box(ui, Rect::from_min_size(pos2(10.0, 10.0), vec2(300.0, 70.0)), &pal, "Path", "svchost.exe -k netsvcs"));
+                    assert!(!code_box(ui, Lang::En, Rect::from_min_size(pos2(10.0, 10.0), vec2(300.0, 70.0)), &pal, "Path", "svchost.exe -k netsvcs"));
                     let r = widgets::search_box(ui, &mut filter, "Filter", 220.0, &pal);
                     assert!((r.rect.height() - 20.0).abs() < 40.0);
                     assert!(!menu_item(ui, "End task", Some("Del"), true));
@@ -923,7 +925,7 @@ mod tests {
         frame(|ctx, _| {
             let pal = theme::DARK;
             let shown = dialog(ctx, "t", |ui| {
-                dialog_header(ui, &pal, Some((Icon::Octagon, theme::RED)), "End **chrome** and all **24 processes**?", "Unsaved data is lost.");
+                dialog_header(ui, &pal, Some((Icon::Octagon, theme::RED)), &[Piece::words("End "), Piece::strong("chrome"), Piece::words(" and all "), Piece::strong("24 processes"), Piece::words("?")], "Unsaved data is lost.");
                 fact_box(ui, &pal, &[("Frees about", "3.4 GB", Some(pal.ok)), ("Open windows", "3", None), ("System", "None affected", None)]);
                 dialog_buttons(ui, &pal, &[DialogButton::Ghost("Cancel"), DialogButton::Secondary("End one"), DialogButton::Primary("Keep"), DialogButton::Danger("End all")])
             });

@@ -168,7 +168,9 @@ test in `ui::power_page`.
 247. On the compact page no two texts lie over each other and none leaves the window, from the
      smallest window up, at three scale factors, light and dark, with missing, held and very long
      readings and without a GPU, and below TMOP's own title bar. A held GPU reading is faint. The
-     full view's header does the same at 900 (`tests/compact_frame.rs`).
+     full view's header does the same at 900. Both hold in English and in German
+     (`tests/compact_frame.rs`), and no German text is cut off where the English one is not
+     (`tests/language_frame.rs`).
 248. In the compact mode the dialogs that end an app fit the smallest window: their buttons are whole,
      and the text above them is reached by the wheel (`tests/compact_frame.rs`).
 249. *End task* there asks about the root process of the picked app, not its busiest one. It is off
@@ -208,7 +210,7 @@ and disks, and clicks on it.
 261. Below, a page ends at that distance from the status bar. A page that scrolls runs on to the bar
      and has the space at the end of its content, so that nothing is cut off above the bar (same test).
 262. A theme's drawings (#460) lie only where the page leaves room: never under a text at any of seven
-     window sizes, not at all where they would be too small, on Summary while it reports pressure,
+     window sizes in English and in German, not at all where they would be too small, on Summary while it reports pressure,
      with "Decorations" off, or (outside the card) with a see-through background. A theme without
      drawings, a copy and an exported file have none (`tests/decor_frame.rs`, `ui::decor` and
      `palette` tests).
@@ -431,12 +433,14 @@ display scales of 100, 125, 150 and 200 %.
   the layout and the levels of the last sample, but says only "No new readings for 30 s.", with
   neither a check nor "good". Hints such as "No temperature source" go by the last sample. Showing the
   window from the notification area counts as going on after a pause. Process tables are not marked.
+  Every language says that a value is old: the words are warnings in the text table (`ui::age_words`), and
+  the frame test runs in English and German.
 
 ```sh
 cargo test --locked --lib -- ui::widgets::pixels frames_come a_slow_frame the_app_rests   # rules 232-235
 cargo test --locked --lib -- ui::graph_map::glide a_gliding   # rules 236-238
 cargo test --locked --lib -- over_the_empty_edge   # rule 245
-cargo test --locked --lib -- metrics::age a_still_graph the_app_rests   # rule 258
+cargo test --locked --lib -- metrics::age ui::age_words a_still_graph the_app_rests   # rule 258
 cargo test --locked --test old_values_frame   # rule 258
 cargo test --locked --test frame_rate_frame
 ```
@@ -871,6 +875,84 @@ cargo test --locked --release --lib -- fonts::provider::tests::what_this_machine
 
 Known limits: text from right to left is not laid out reliably by egui. When a Korean name comes first on a system that is not
 Korean, Chinese characters that the Korean font has too are drawn by it until the font for Chinese is loaded.
+
+## Languages (#398)
+
+The English texts stand in the code, in the table of `src/i18n/texts.rs`. Every other language is one text file next to it, built
+into the program: `src/i18n/de.txt`. `src/i18n/file.rs` reads such a file. The German words are in
+`docs/translating/german-glossary.md`. German so far: the sidebar, the header and the status bar, the popout, the compact mode, the menu of the icon in the
+notification area, the menu of a table's header, all sections of the *Settings*, the notifications of the alerts, the *Summary* page, the
+*Processes* page with its details, menus and dialogs, the *Performance* page with *GPU activity*, the *Connections* page, the *Power & Freq* page, the *Flight Recorder* page, the *Findings* page, the *Installed Apps* page, the *Benchmarks* page, the *System Info*, *App history*, *Startup apps*, *Users* and *Services* pages with the questions before a service is stopped, the *Drivers* page, and the *Disk Space* page with *Clean up*, *Candidates* and the questions before something is deleted, the assistant's panels on *Findings* and *Candidates* without what is sent to the model and what it answers, and the *Docker* page without what the engine, a container or Compose says itself.
+
+- **Rule 223, a text is a whole sentence.** Every language has its own sentence with its own order of the arguments and its
+  own plural forms; nothing is glued from parts. Entries that each stand for themselves may be listed side by side, divided by a dot
+  ("Recorded problems: 2 findings · 1 source not read"), as may a heading and what it heads. The code names a text and gives its arguments with `tr!`: a key or an argument that does
+  not exist, or one that is missing, does not compile. What the code compares is never a text that is shown. The text for a
+  count of 1 can do without the number ("this item").
+- **Rule 224, a mistake in a language file fails a test, and never shows.** Found are: bad syntax, an unknown key, a key
+  that is there twice, an empty text, a missing or additional placeholder, wrong braces, escapes or marks, and a plural form the
+  language does not have. In the program such a text, like a missing one, is the English one: never a key, never an empty field.
+- **Rule 225, a translation is not outdated unseen.** Each translation carries a fingerprint of the English text it was made
+  from. When the English text changes, a test names the text and the new fingerprint, until somebody has looked at the
+  translation; the program goes on showing it. A warning, or a question before something is lost, carries the whole English text
+  instead, and when that has changed the program shows the English one. Such a text has the mark `@warning` and
+  a name that ends in `_question` or `_warning`, or it is in a list in the test (`WARNINGS`), like the button that ends all processes; a
+  test requires this also of a text that by its words is one.
+- **Rule 226, what programs read stays English.** The command line, `--dump`, `--json`, the MCP server, the keys of files, CSV
+  headers, log lines and what a model is told. Only `src/ui/` may use the texts, and there not `csv.rs`, which a test of the
+  source files checks. A table is copied and saved with the same CSV in every language, which a test does with each table that has one, and so are the
+  settings, a recording, `deletions.log` and the list of candidates. The language is a value that is passed on, not a global. A page names English by the reason for it:
+  `i18n::PROGRAMS` for what programs read, `i18n::NOT_YET` for what is still to be translated.
+- **Rule 227, the language is a choice, also while TMOP runs.** `appearance.language` is `en`, `de`, `zh-CN` or `system`. Without it TMOP is
+  English, so an update changes nothing. `system` takes the first language of the system that TMOP has. Chinese in traditional
+  characters (`zh-TW`, `zh-Hant-HK`) is not `zh-CN`. On Linux `LANGUAGE` counts only together with a locale, as for other
+  programs: `LANGUAGE=de` without `LANG` is English. An unknown value is English and stays in the file, and so does
+  `zh-CN`, which has no texts yet. After a change everything that is drawn from data has the new language in the next frame: the
+  pages, open questions, the popout and the menu of the icon. A finished sentence keeps its language until it is replaced or
+  closed: the message in the status bar, the message of the palettes, the first line of the list of what was not deleted, and the
+  notices that the Docker page already shows.
+- **Rule 228, a translated page shows no English and keeps its layout.** At each window size tested, the German page is compared with
+  the English one: a text in both is a figure, a name or a word both languages have. No text is drawn over another one or cut
+  off, and no icon is drawn over a text.
+- **Rule 229, the sidebar has room for 60 points.** The short name of every page in every language fits, also in the heavier
+  type of the page shown.
+- **Rule 263, a highlighted part is marked in the text.** `*…*` in the table and in the language file, and one part at most.
+  `tr_pieces!` gives the pieces with the mark as a property of each, and a dialog title is made of such pieces. An argument is
+  never searched for marks or braces: a file named `*a*{b}` is shown as it is.
+- **Rule 264, a title is not an identifier.** A column has a key, its English title, which the saved column order and the CSV
+  header use, and a title for the page. Settings sections, colour roles, Docker actions and the button of the duplicates row
+  are enums, and what a click does is decided by the enum. What is outside `src/ui/` returns such data, and the page turns it into
+  a text with a `match` that names every case (`disk_cleanup::category_title` is the example), so a forgotten case does not
+  compile and a key is never shown. What programs read too, like the text of a finding, keeps its English there, and the page
+  makes its own line beside it (`src/ui/finding_words.rs`) from the rule, the subject, the count and what was measured. When it does not
+  know one of them, the whole line is the English one, never half of each. A test fails when a rule of any source has no such line. The data
+  behind a finding, its rule's id, and a reason TMOP does not know stay as they are. English, too, is the
+  text of the MCP server: when it tells how to allow something, it names the switch in *Settings* by its English label, whatever
+  language the window is in.
+- **Rule 265, everything a translated page says comes from the table.** In a language only the tests have, each text is put
+  between «». The test points at every text and icon of the page and right-clicks it: what has no marks in the page, a tooltip or a
+  menu is a figure or a name. The items of an open drop-down list are not looked at, apart from the list of palettes.
+- **Rule 266, no English text changes by accident.** `tests/english_texts.txt` has the English texts of each page as drawn on Windows,
+  with the tooltips and menus. When a page shows another text, or no longer shows one, the test names the page and both
+  texts. A change that is meant updates the file in the same commit: `TMOP_WRITE_ENGLISH=1 cargo test --test language_frame` writes it.
+  A line that starts with `? ` is a text that not every PC or run shows, like what differs with administrator rights. The texts are a set for each page, so two labels of a page that
+  change places are not found, and neither is a text that only Linux or macOS shows, or an open drop-down list.
+- **Rule 267, states and types sort the same way in every language.** States, start types, types and scopes sort by their English word, names
+  by what is shown. The filter finds such a word as shown and in English.
+
+`tests/language_frame.rs` runs the real app without a window, with made-up readings and folders of its own. The Docker page gets made-up
+objects, and the details of a container a small HTTP server of the test. No test but the `docker_*` ones and those marked `#[ignore]` starts docker or `wsl.exe`:
+`engine::wsl` and `docker::stack` refuse outside the program itself (`platform::outside::is_program`), and tests check it for both.
+`tests/language_output.rs` runs the built program with German settings.
+
+```sh
+cargo test --locked --lib -- i18n:: rail_labels_fit
+cargo test --locked --doc -- i18n
+cargo test --locked --test language_frame --test language_output
+```
+
+Not covered: the lists of the drop-down fields except the one for the language, whether a tooltip or menu in German fits, and whether the
+system's language is read right on a real macOS or Linux desktop (the tests give the values). A program's name that is longer than the ones in the test can still be shortened.
 
 ## Theme contrast (#354)
 

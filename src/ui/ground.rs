@@ -481,7 +481,7 @@ mod props {
         (any::<bool>(), proptest::collection::vec(color(), ROLES.len()), proptest::option::of(proptest::array::uniform3(color()))).prop_map(|(dark, colors, backdrop)| {
             let mut pal = Palette { dark, backdrop, ..crate::ui::theme::DARK };
             for (role, c) in ROLES.iter().zip(colors) {
-                *pal.role_mut(role.key).expect("role") = c;
+                *pal.role_mut(role.key()).expect("role") = c;
             }
             pal
         })
