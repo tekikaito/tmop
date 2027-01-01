@@ -708,7 +708,7 @@ const HEAT_ALPHA: f32 = 0.18;
 /// Alpha of the wash of a new or exited process at its strongest, where the text allows it.
 const MARK_ALPHA: f32 = 0.24;
 /// The alpha (of 255) such a wash may have where the text allows less: below it the row looks unmarked.
-const MARK_SEEN: u8 = 8;
+pub const MARK_SEEN: u8 = 8;
 /// Share of `text` washed over a light card for [`Palette::well`].
 const WELL_WASH_LIGHT: f32 = 0.05;
 
@@ -918,17 +918,18 @@ impl Palette {
     }
 
     /// The wash of a new or exited process over its row: `c`, at `share` (0..1) of the strongest
-    /// it gets there ([`mark_cap`], rule 310). `nested` is what the row is washed with below.
-    pub fn mark_wash(&self, c: Color32, share: f32, nested: Color32) -> Color32 {
-        // As in [`Palette::heat_cap`]: every cell of a marked row asks, for one of four washes.
+    /// it gets there ([`mark_cap`], rule 310). `below` is what the row is washed with under it: nothing, a
+    /// nested row or the selection.
+    pub fn mark_wash(&self, c: Color32, share: f32, below: Color32) -> Color32 {
+        // As in [`Palette::heat_cap`]: every cell of a marked row asks, for one of a few washes.
         type Key = (Palette, Color32, Color32);
-        thread_local!(static LAST: std::cell::Cell<[Option<(Key, u8)>; 4]> = const { std::cell::Cell::new([None; 4]) });
-        let key = (*self, c, nested);
+        thread_local!(static LAST: std::cell::Cell<[Option<(Key, u8)>; 6]> = const { std::cell::Cell::new([None; 6]) });
+        let key = (*self, c, below);
         let mut last = LAST.get();
         let cap = match last.iter().flatten().find(|(k, _)| *k == key) {
             Some((_, cap)) => *cap,
             None => {
-                let cap = mark_cap(self, c, nested);
+                let cap = mark_cap(self, c, below);
                 last.rotate_right(1);
                 last[0] = Some((key, cap));
                 LAST.set(last);
@@ -1297,8 +1298,8 @@ fn heat_cap(pal: &Palette) -> u8 {
 /// [`Palette::text`] 4.5:1 on it. Where that is next to nothing (a palette whose text has little
 /// more on the bare row, as Nord), up to [`MARK_SEEN`], so the mark is still seen: as far as the text
 /// has 3:1, or three quarters of what it has without the mark where that is less.
-fn mark_cap(pal: &Palette, c: Color32, nested: Color32) -> u8 {
-    let row = over(nested, pal.table_row());
+fn mark_cap(pal: &Palette, c: Color32, below: Color32) -> u8 {
+    let row = over(below, pal.table_row());
     let full = (MARK_ALPHA * 255.0).round() as u8;
     let strongest = |most: u8, least: f32| (1..=most).take_while(|&a| contrast(pal.text, over(accent_wash(c, f32::from(a) / 255.0), row)) >= least).last().unwrap_or(0);
     let cap = strongest(full, MIN_CONTRAST);

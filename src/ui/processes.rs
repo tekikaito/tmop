@@ -831,11 +831,11 @@ fn selection_key<'a>(ctx: &egui::Context, live: &'a [ProcessRow], entries: &[Ent
 
 /// The row tint of a highlight: the palette's status green for a new process, its red for an
 /// exited one, fading with the time left and never stronger than the text allows (rule 310).
-/// `nested` is what the row is washed with below.
-fn mark_tint(m: Mark, pal: &Palette, st: &theme::Status, nested: Color32) -> Color32 {
+/// `below` is what the row is washed with under it.
+fn mark_tint(m: Mark, pal: &Palette, st: &theme::Status, below: Color32) -> Color32 {
     match m {
-        Mark::New(left) => pal.mark_wash(st.ok, left, nested),
-        Mark::Exited(left) => pal.mark_wash(st.danger, (1.0 + 2.0 * left) / 3.0, nested),
+        Mark::New(left) => pal.mark_wash(st.ok, left, below),
+        Mark::Exited(left) => pal.mark_wash(st.danger, (1.0 + 2.0 * left) / 3.0, below),
     }
 }
 
@@ -2454,7 +2454,7 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, lang: Lan
     // A nested row of an app group (tree rows are full rows at every depth).
     let child = cx.depth > 0 && !cx.tree;
     let nested = if child { with_alpha(pal.text, NESTED_WASH) } else { Color32::TRANSPARENT };
-    let mark = cx.mark.map_or(Color32::TRANSPARENT, |m| mark_tint(m, pal, &cx.st, nested));
+    let mark = cx.mark.map_or(Color32::TRANSPARENT, |m| mark_tint(m, pal, &cx.st, if cx.selected { pal.selected_row() } else { nested }));
     // Limited so the text of the cell keeps its contrast (rule 137).
     let fill = if !cx.selected && heat > HEAT_SHOWN { pal.heat_fill(heat, nested, mark, if cx.dim { pal.text_faint } else { pal.text_table() }) } else { Color32::TRANSPARENT };
     {
@@ -2491,6 +2491,7 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, lang: Lan
     let washes = if cx.selected { [pal.selected_row(), Color32::TRANSPARENT, mark] } else { [nested, fill, mark] };
     let marked = (mark != Color32::TRANSPARENT).then(|| pal.on_washes(&washes));
     let pal = marked.as_ref().unwrap_or(pal);
+    let danger_text = if marked.is_some() { pal.ink_on(cx.st.danger_text, &washes) } else { cx.st.danger_text };
     let mono = c.numeric() && !pc.is_trend();
     let font = if mono { theme::mono(12.0) } else { theme::ui(13.0) };
     let dimmed = matches!(c, Column::User | Column::Priority | Column::Architecture | Column::CommandLine | Column::Path | Column::Description);
@@ -2606,7 +2607,7 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, lang: Lan
             ui.painter().text(pos2(rect.left() + 10.0, cy), Align2::LEFT_CENTER, text, font, color);
         }
         PCol::Data(Column::Status) if cx.exited => {
-            ui.painter().with_clip_rect(rect).text(pos2(rect.left() + 10.0, cy), Align2::LEFT_CENTER, tr!(lang, status_exited), theme::ui(13.0), pal.ink_on(cx.st.danger_text, &washes));
+            ui.painter().with_clip_rect(rect).text(pos2(rect.left() + 10.0, cy), Align2::LEFT_CENTER, tr!(lang, status_exited), theme::ui(13.0), danger_text);
         }
         PCol::Data(Column::Status) => {
             let p = ui.painter().with_clip_rect(rect);
@@ -2615,7 +2616,7 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, lang: Lan
                     p.text(pos2(rect.left() + 10.0, cy), Align2::LEFT_CENTER, status_label(lang, r.status), theme::ui(13.0), if child { pal.text_faint } else { pal.text_dim });
                 }
                 Status::NotResponding => {
-                    widgets::chip(&p, pos2(rect.left() + 8.0, cy), status_label(lang, r.status), cx.st.danger_text, Some(Icon::Octagon));
+                    widgets::chip(&p, pos2(rect.left() + 8.0, cy), status_label(lang, r.status), danger_text, Some(Icon::Octagon));
                 }
                 Status::Suspended => {
                     widgets::draw_icon(&p, Rect::from_center_size(pos2(rect.left() + 17.0, cy), vec2(12.0, 12.0)), Icon::Pause, pal.text_faint);
@@ -2628,7 +2629,7 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, lang: Lan
             // A dash is quieter than a figure: the table reads no noisier for it.
             let color = if text == NONE_TEXT && !cx.selected { pal.text_faint } else { color };
             // The yellow of a hot figure stays only where it reads on the cell (rule 137).
-            let color = if fill != Color32::TRANSPARENT { pal.heat_text(color, &[nested, fill, mark]) } else { color };
+            let color = if fill != Color32::TRANSPARENT || marked.is_some() { pal.heat_text(color, &washes) } else { color };
             let p = ui.painter();
             if pc.right() {
                 p.with_clip_rect(rect).text(pos2(rect.right() - 10.0, cy), Align2::RIGHT_CENTER, &text, font, color);
@@ -3840,19 +3841,24 @@ mod tests {
             assert_eq!(mark_tint(Mark::New(0.0), &pal, &st, none).a(), 0, "a new mark fades out");
             assert!(mark_tint(Mark::Exited(0.0), &pal, &st, none).a() > 0, "an exited row stays red until it goes");
             assert!(mark_tint(Mark::New(0.5), &pal, &st, none).a() < new.a());
-            for nested in [none, with_alpha(pal.text, NESTED_WASH)] {
+            for below in [none, with_alpha(pal.text, NESTED_WASH), pal.selected_row()] {
                 for m in (0..=10).map(|i| i as f32 / 10.0).flat_map(|left| [Mark::New(left), Mark::Exited(left)]) {
-                    let washes = [nested, none, mark_tint(m, &pal, &st, nested)];
+                    let washes = [below, none, mark_tint(m, &pal, &st, below)];
                     let behind = washes.iter().fold(pal.table_row(), |u, w| over(*w, u));
                     let inks = pal.on_washes(&washes);
+                    if washes[2].a() > theme::MARK_SEEN {
+                        assert!(theme::contrast(pal.text, behind) >= theme::MIN_CONTRAST, "{below:?} {m:?} on {behind:?}");
+                    }
+                    let hot = inks.heat_text(st.yellow, &washes);
+                    assert!(hot == inks.text_table() || theme::contrast(hot, behind) >= theme::MIN_CONTRAST, "a hot figure, {below:?} {m:?}");
                     let bare = |c: Color32| theme::contrast(c, pal.table_row()).min(theme::MIN_CONTRAST);
                     for (what, ink, was) in [("PID", inks.text_faint, pal.text_faint), ("dim", inks.text_dim, pal.text_dim), ("table", inks.text_table(), pal.text_table()), ("name", pal.text, pal.text)] {
                         // Where the text itself has little more than 4.5:1 on a plain row (Nord) it is the limit.
                         let (has, best) = (theme::contrast(ink, behind), theme::contrast(pal.text, behind));
-                        assert!(has + 0.005 >= bare(was).min(best * 0.97), "{what} {nested:?} {m:?} on {behind:?} is {has:.2}:1, {:.2} on a plain row", bare(was));
-                        // A nested row of Nord leaves the text too little for that before any tint; 0.01 for rounding.
-                        let least = theme::MUTED_CONTRAST.min(theme::contrast(pal.text, over(nested, pal.table_row())) * 0.74);
-                        assert!(has >= least, "{what} {nested:?} {m:?} on {behind:?} is {has:.2}:1");
+                        assert!(has + 0.005 >= bare(was).min(best * 0.97), "{what} {below:?} {m:?} on {behind:?} is {has:.2}:1, {:.2} on a plain row", bare(was));
+                        // A nested or selected row of some dark palettes leaves the text too little for that before any tint; 0.01 for rounding.
+                        let least = theme::MUTED_CONTRAST.min(theme::contrast(pal.text, over(below, pal.table_row())) * 0.74);
+                        assert!(has >= least, "{what} {below:?} {m:?} on {behind:?} is {has:.2}:1");
                     }
                 }
             }
