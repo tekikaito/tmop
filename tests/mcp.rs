@@ -216,6 +216,16 @@ fn a_client_calls_every_tool_of_the_built_program() {
         assert!(part["state"].is_string() && list["value"].is_array() == part["total"]["value"].is_u64());
         assert!(cfg!(windows) || part["state"] == "not available on this system");
     }
+    // The lists: read or not, the state says which, and no value is printed.
+    let lists = [("list_processes", "processes"), ("list_services", "services"), ("list_drivers", "drivers"), ("list_startup_apps", "startup_apps"), ("list_installed_apps", "installed_apps"), ("list_connections", "connections"), ("get_power_settings", "settings")];
+    for (id, (name, list)) in (9..).zip(lists) {
+        let r = s.call(id, name, json!({}));
+        assert!(r["isError"] == false, "{name} failed");
+        let c = &r["structuredContent"];
+        assert!(c["state"] == "read" || (c["state"] == "not readable" && c[list]["value"].is_null() && c["reason"].is_object()), "{name}: a state that does not fit its list");
+        assert!(name != "list_processes" || c["shown"].as_u64() > Some(0), "no process");
+        assert!(!cfg!(windows) || c["state"] == "read", "{name} could not be read");
+    }
     assert_eq!(s.end(), Some(0));
 
     assert!(before == files(&home), "the program wrote, changed or removed a file in its data folder");

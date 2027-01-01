@@ -27,13 +27,15 @@ pub(crate) const NOW: i64 = 1_766_620_800 + 43_200; // 2025-12-25 12:00:00 UTC, 
 pub(crate) const USER: &str = "zqorvath";
 pub(crate) const COMPUTER: &str = "ZQ-DESK-77";
 /// Names that may be shown at `names` and `paths`, not at `numbers`.
-pub(crate) const NAMES_SEEDED: [&str; 11] = ["quuxtool", "Quux Sync", "Quux Radio", "QuuxDisk", "Quux CPU", "Quux GPU", "quuxbg", "QuuxLeft", "QuuxSetup", "QuuxNVMe", "QuuxClass"];
+pub(crate) const NAMES_SEEDED: [&str; 16] = ["quuxtool", "Quux Sync", "Quux Radio", "QuuxDisk", "Quux CPU", "Quux GPU", "quuxbg", "QuuxLeft", "QuuxSetup", "QuuxNVMe", "QuuxClass", "quuxsvc", "Quux Maker", "Quux Starter", "Quux App", "Quux Plan"];
 /// A folder that is only in paths.
 pub(crate) const FOLDER: &str = "quuxfolder";
 /// The name of a person's own files among the candidates: only in paths, too.
 pub(crate) const OWN_FILE: &str = "wexlerdiary";
 /// The serial number of the made-up drives: at no level.
 const SERIAL: &str = "SN-VEXQUO-1";
+/// The other end of the made-up connection: at no level.
+const ADDRESS: &str = "93.184.216.34";
 /// Another person's profile folder, in an event.
 const OTHER_USER: &str = "mirabeau";
 
@@ -250,6 +252,27 @@ impl Data for Fake {
     fn hardware(&self, _: &Cancel) -> Option<hardware::Read> {
         (!self.cancelled).then(|| self.hardware.clone())
     }
+    fn services(&self, kind: Kind, _: &Cancel) -> Option<Result<Vec<Service>, String>> {
+        let s = Service { name: "quuxsvc".into(), display: format!("Quux Service of {USER}"), state: "Running", running: true, start: "Automatic".into(), pid: 8, path: format!(r"D:\{FOLDER}\svc.exe --quuxsecret"), ..Default::default() };
+        let d = Service { company: "Quux Maker".into(), version: "1.2".into(), third_party: true, ..s.clone() };
+        (!self.cancelled).then(|| Ok(vec![if kind == Kind::Drivers { d } else { s }, Service { name: format!(r"D:\{FOLDER}\odd"), state: "Stopped", ..Default::default() }]))
+    }
+    fn startup(&self, _: &Cancel) -> Option<Result<Vec<StartupApp>, String>> {
+        let a = StartupApp { name: "Quux Starter".into(), command: format!(r"D:\{FOLDER}\a.exe --quuxsecret"), location: "Registry: current user".into(), enabled: true, publisher: format!("Maker {COMPUTER}"), ..Default::default() };
+        (!self.cancelled).then(|| Ok(vec![a]))
+    }
+    fn installed(&self, _: &Cancel) -> Option<Result<Vec<App>, String>> {
+        let a = App { name: "Quux App".into(), publisher: "Quux Maker".into(), version: "3.4".into(), install_date: "2025-12-24".into(), size: Some(7), location: format!(r"D:\{FOLDER}"), ..Default::default() };
+        (!self.cancelled).then(|| Ok(vec![a]))
+    }
+    fn connections(&self, cancel: &Cancel) -> Option<Connected> {
+        let c = Conn { proto: crate::pro::connections::Proto::Tcp, local: "192.168.77.5".parse().unwrap(), local_port: 50_000, remote: Some(ADDRESS.parse().unwrap()), remote_port: 443, state: 5, pid: 12 };
+        let processes = self.sample(cancel)?.1;
+        (!self.cancelled).then(|| (Ok(vec![c]), processes))
+    }
+    fn power(&self, _: &Cancel) -> Option<Result<PowerInfo, String>> {
+        (!self.cancelled).then(|| Ok(PowerInfo { scheme_name: format!("Quux Plan {USER}"), ac_online: Some(true), ..Default::default() }))
+    }
 }
 
 fn call_at(fake: Fake, level: Privacy, name: &str, args: Value) -> Result<Value, ToolError> {
@@ -276,6 +299,14 @@ fn all_calls() -> Vec<(&'static str, Value)> {
         ("get_cleanup_candidates", json!({})),
         ("get_cleanup_candidates", json!({"safety": ["check_first"], "limit": 3})),
         ("get_drives_and_devices", json!({})),
+        ("list_processes", json!({})),
+        ("list_processes", json!({"each": true, "sort_by": "memory", "limit": 2})),
+        ("list_services", json!({})),
+        ("list_drivers", json!({"which": "running"})),
+        ("list_startup_apps", json!({})),
+        ("list_installed_apps", json!({})),
+        ("list_connections", json!({})),
+        ("get_power_settings", json!({})),
     ]
 }
 
@@ -366,7 +397,7 @@ fn no_result_holds_a_name_its_level_leaves_out() {
             strings(&v, &mut all);
             for s in &all {
                 let lower = s.to_lowercase();
-                for never in [USER, COMPUTER, OTHER_USER, "quuxsecret", SERIAL] {
+                for never in [USER, COMPUTER, OTHER_USER, "quuxsecret", SERIAL, ADDRESS, "192.168.77"] {
                     assert!(!lower.contains(&never.to_lowercase()), "{name} at {}: {never} in {s:?}", level.word());
                 }
                 if level != Privacy::Paths {
@@ -1168,8 +1199,10 @@ fn the_list_of_drives_is_bounded() {
 
 #[test]
 fn a_cancelled_read_of_the_hardware_gives_no_answer() {
-    let e = call_at(Fake { cancelled: true, ..Fake::seeded() }, Privacy::Names, "get_drives_and_devices", json!({}));
-    assert!(e.is_err());
+    for name in ["get_drives_and_devices", "list_services", "list_drivers", "list_startup_apps", "list_installed_apps", "list_connections", "get_power_settings"] {
+        let e = call_at(Fake { cancelled: true, ..Fake::seeded() }, Privacy::Names, name, json!({}));
+        assert_eq!(e, Err(ToolError::new(CANCELLED)), "{name}");
+    }
 }
 
 /// Every rule a drive can meet has words of its own, and a figure that was not read is said.
@@ -1279,7 +1312,7 @@ fn a_result_stays_below_its_size_and_a_cut_by_size_is_said() {
             Fake { history: rows((0..60).map(big).collect()), reports: vec![r.clone(), SourceReport { observations: vec![], ..r }], last_scan: LastScan::Scan(Saved::new(&scan(1), &groups, None)), hardware, ..Fake::seeded() }
         };
         for (name, mut args) in all_calls() {
-            if !["get_snapshot", "get_drives_and_devices"].contains(&name) {
+            if !["get_snapshot", "get_drives_and_devices", "get_power_settings"].contains(&name) {
                 args["limit"] = json!(if name == "get_busiest_processes" { 20 } else { 200 });
             }
             let v = call_at(fake(), level, name, args).unwrap();

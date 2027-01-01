@@ -462,7 +462,7 @@ with Claude Code on Windows; no other assistant has been tried yet.
 { "tmop": { "command": "C:\\Path\\To\\TMOP.exe", "args": ["--mcp", "--privacy=names"] } }
 ```
 
-The assistant gets six tools. Each only reads:
+The assistant gets 13 tools. Each only reads:
 
 | Tool | What it gives |
 |---|---|
@@ -472,6 +472,12 @@ The assistant gets six tools. Each only reads:
 | `get_busiest_processes` | the busiest programs around a point in time, from the history |
 | `get_cleanup_candidates` | what *Disk Space → Candidates* suggested for the last scan you looked at there, with the time of that scan and the totals per category and safety level; what is gone since is left out of the list |
 | `get_drives_and_devices` | every drive with what it reports about its health, and the devices with a problem code, as they are now (Windows only for now) |
+| `list_processes` | the processes now, those of one program together or each on its own, sorted by CPU, memory, reads and writes, graphics, threads or handles |
+| `list_services`, `list_drivers` | the services and the drivers with their state and how they are started; for drivers also the maker and the version |
+| `list_startup_apps` | what starts when you sign in: name, maker, place, and whether it is switched on |
+| `list_installed_apps` | the installed apps, the newest first: name, version, maker, day and size |
+| `list_connections` | which process has how many network connections, by port, and whether they go to this computer, the local network or the internet; never an address |
+| `get_power_settings` | the power plan and its settings for speed and sleep, mains or battery, and the battery's health |
 
 You choose what the tools show when you start the server. The assistant cannot change it:
 
@@ -481,7 +487,7 @@ You choose what the tools show when you start the server. The assistant cannot c
 | `names` (default) | adds the names of programs, services, devices and drives, and of other files the ending; paths are left out |
 | `paths` | adds paths. The profile folders of other people on this computer are replaced only in findings: elsewhere, such as in the path of a program they run, their names can show |
 
-For the two newest tools that means:
+For the clean-up candidates and the drives that means:
 
 | `--privacy=` | `get_cleanup_candidates` | `get_drives_and_devices` |
 |---|---|---|
@@ -490,6 +496,12 @@ For the two newest tools that means:
 | `paths` | adds full paths and the full reasons | the same as *names* |
 
 Serial numbers are not given by these two at any level.
+
+The lists of processes, services, drivers, startup apps, installed apps and connections have their
+figures, states and ports at *numbers*, but no names, so an assistant can do little with most of them
+there and cannot search in them. At *names* they have the names. At *paths* the processes also have
+the path of their program. A startup app never shows the command it runs, because such a command can
+contain a password.
 
 A setup file of yours that TMOP's delete check warns about is marked *Check first*, not *Your
 decision*, so its name does show at *names*.
@@ -513,7 +525,8 @@ limits as in the JSON document (see [Command line](#command-line)): a name joine
 the question about a scanned network folder above), and no tool changes, deletes, stops or starts
 anything. It opens no window and writes no file (on Linux without a usable home folder it creates an
 empty folder in the temp folder). On macOS it runs the system's `scutil` once to read the computer's
-name, so that it can replace it. Command lines, window titles and file contents are never given. **What
+name, so that it can replace it. On Linux and macOS some lists are read with the system's own
+commands, such as `systemctl` or `lsof`, as on TMOP's pages. Command lines, window titles and file contents are never given. **What
 your assistant does with the answers is up to it:** if it uses a model on the internet, it sends what
 it read there. Choose the level with that in mind.
 
