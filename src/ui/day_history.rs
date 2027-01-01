@@ -423,14 +423,19 @@ impl App {
         let (tools, area) = page_layout(body, need);
         toolbar(ui, tools, |ui| self.history_switch(ui, lang, &pal));
         let p = ui.painter().clone();
+        // Without days the page is one card, as high as the page (rule 261).
+        let instead = |text: &str| {
+            widgets::card(&p, area, &pal);
+            empty_state(&p, area.shrink(22.0), &pal, text);
+        };
         let state = &self.pro.day_history;
         let days = match state.days.get() {
             Some(Ok(d)) => d,
-            Some(Err(e)) => return empty_state(&p, area, &pal, &tr!(lang, read_failed, error = e.as_str())),
-            None => return empty_state(&p, area, &pal, tr!(lang, days_reading)),
+            Some(Err(e)) => return instead(&tr!(lang, read_failed, error = e.as_str())),
+            None => return instead(tr!(lang, days_reading)),
         };
         let Some(newest) = days.newest() else {
-            return empty_state(&p, area, &pal, if off { tr!(lang, days_none_off) } else { tr!(lang, days_none) });
+            return instead(if off { tr!(lang, days_none_off) } else { tr!(lang, days_none) });
         };
         // A day that is no longer shown takes the choice with it.
         let selected = state.selected.filter(|(d, _)| days.days.iter().any(|(day, _)| day == d)).unwrap_or(newest);
