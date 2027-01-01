@@ -1573,12 +1573,15 @@ fn dl_columns(w: f32, fact_ws: &[f32]) -> usize {
     (((w + 12.0) / (min_col + 12.0)).floor() as usize).clamp(1, fact_ws.len().max(1))
 }
 
-/// The number of columns [`dl`] lays `items` out in, `w` wide. Every digit of a value is measured
-/// as the same one, so the facts do not move while a figure changes.
+/// The number of columns [`dl`] lays `items` out in, `w` wide. The facts stay in their place while
+/// a figure changes: every digit is measured as the same one, and in "used / total" the used part
+/// gets at least the room of the total, also when it is a dash.
 fn dl_layout(p: &egui::Painter, w: f32, items: &[(String, String)]) -> usize {
+    let value_w = |v: &str| widgets::text_width(p, &v.replace(|c: char| c.is_ascii_digit(), "0"), theme::light(17.0));
     let fact_w = |(k, v): &(String, String)| {
         let heading = widgets::tracked_width(p, &k.to_uppercase(), theme::ui(11.0), 0.12);
-        heading.max(widgets::text_width(p, &v.replace(|c: char| c.is_ascii_digit(), "0"), theme::light(17.0)))
+        let full = v.split_once(" / ").map_or(0.0, |(_, total)| value_w(&format!("{total} / {total}")));
+        heading.max(value_w(v)).max(full)
     };
     let fact_ws: Vec<f32> = items.iter().map(fact_w).collect();
     dl_columns(w, &fact_ws)
@@ -2574,7 +2577,7 @@ mod tests {
     }
 
     /// A value wider than every heading widens the columns (#491): "15.2 GB / 35.6 GB" under
-    /// "Committed" was cut off in English and Chinese. Digits alone never change the layout.
+    /// "Committed" was cut off in English and Chinese. Another figure, or none, does not move the facts.
     #[test]
     fn facts_columns_leave_room_for_the_widest_value() {
         let ctx = egui::Context::default();
@@ -2593,7 +2596,9 @@ mod tests {
                 for (i, (_, v)) in items.iter().enumerate() {
                     assert!(widgets::text_width(&p, v, theme::light(17.0)) <= dl_cell(0.0, 0.0, w, cols, i).width(), "{v} is cut off at {w} px in {cols} columns");
                 }
-                assert_eq!(dl_layout(&p, w, &facts("11.1 GB / 11.1 GB")), dl_layout(&p, w, &facts("48.0 GB / 88.8 GB")), "{w} px");
+                for other in ["11.1 GB / 35.6 GB", "9.8 GB / 35.6 GB", "\u{2014} / 35.6 GB"] {
+                    assert_eq!(dl_layout(&p, w, &facts(other)), cols, "{other} at {w} px");
+                }
             }
         })
         .drop_without_applying_deltas();
