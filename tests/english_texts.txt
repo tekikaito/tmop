@@ -203,6 +203,7 @@ Last readings # s ago.
 M
 MEMORY
 Maximize
+Minimize
 NETWORK
 No new readings
 No new readings for # min.
@@ -2563,13 +2564,7 @@ two.made
 
 == services
 # disabled
-# services · Service Control Manager
 # services · Service Control Manager · Ctrl+#
-# services · Service Control Manager · Restarting svc#.made…
-# services · Service Control Manager · Restarting svc#.made… · Ctrl+#
-# services · Service Control Manager · Stop: made up; svc#.made now reads as running · Ctrl+#
-# services · Service Control Manager · svc#.made now reads as exited · Ctrl+#
-# services · Service Control Manager · svc#.made now reads as running · Ctrl+#
 #% CPU · # GB · # MB/s
 Agent
 Alias
@@ -2617,6 +2612,9 @@ Refresh
 Reloading
 Resources
 Restart
+Restarting svc#.made… · # services
+Restarting svc#.made… · # services · Service Control Manager
+Restarting svc#.made… · # services · Service Control Manager · Ctrl+#
 Running
 Running in svchost groups
 SHARED HOSTS
@@ -2635,6 +2633,9 @@ Showing the services of this process; click to show all
 Start
 Static
 Stop
+Stop: made up; svc#.made now reads as running
+Stop: made up; svc#.made now reads as running · # services
+Stop: made up; svc#.made now reads as running · # services · Service Control Manager · Ctrl+#
 Stopped
 Stopping
 TYPE
@@ -2646,6 +2647,12 @@ made up
 of # services
 studio.made (#)
 svc#.made
+svc#.made now reads as exited · # services
+svc#.made now reads as exited · # services · Service Control Manager
+svc#.made now reads as exited · # services · Service Control Manager · Ctrl+#
+svc#.made now reads as running · # services
+svc#.made now reads as running · # services · Service Control Manager
+svc#.made now reads as running · # services · Service Control Manager · Ctrl+#
 ? Already active
 ? Already running
 ? Its start type is Disabled
@@ -3300,6 +3307,7 @@ Memory
 Memory usage above
 Minimize
 Model
+More
 NOTIFICATION AREA
 Names
 Network
@@ -3642,13 +3650,6 @@ tekikaito/tmop
 ? — processes
 
 == startup apps
-# entries · last boot Day #
-# entries · last boot Day # · entry#.made disabled, from the next sign-in
-# entries · last boot Day # · entry#.made disabled, from the next sign-in · Ctrl+#
-# entries · last boot Day # · entry#.made enabled, from the next sign-in · Ctrl+#
-# entries · last boot Day # · entry#.made is no longer listed
-# entries · last boot Day # · entry#.made is no longer listed · Ctrl+#
-# entries · last boot Day # · entry#.made still reads as enabled · Ctrl+#
 Autostart: all users
 Autostart: current user
 COMMAND
@@ -3688,9 +3689,22 @@ TMOP cannot switch this kind of entry
 The all-users file turns itself off; TMOP does not override it
 Turned off in Windows settings
 entry#.made
-last boot Day #
-last boot Day # · entry#.made still reads as disabled
-last boot Day # · entry#.made still reads as disabled · Ctrl+#
+entry#.made disabled, from the next sign-in
+entry#.made disabled, from the next sign-in · # entries
+entry#.made disabled, from the next sign-in · # entries · last boot Day #
+entry#.made disabled, from the next sign-in · # entries · last boot Day # · Ctrl+#
+entry#.made enabled, from the next sign-in
+entry#.made enabled, from the next sign-in · # entries
+entry#.made enabled, from the next sign-in · # entries · last boot Day #
+entry#.made enabled, from the next sign-in · # entries · last boot Day # · Ctrl+#
+entry#.made is no longer listed · # entries
+entry#.made is no longer listed · # entries · last boot Day #
+entry#.made is no longer listed · # entries · last boot Day # · Ctrl+#
+entry#.made still reads as disabled
+entry#.made still reads as disabled · last boot Day # · Ctrl+#
+entry#.made still reads as enabled · # entries
+entry#.made still reads as enabled · # entries · last boot Day #
+entry#.made still reads as enabled · # entries · last boot Day # · Ctrl+#
 made up
 maker.made
 of # startup entries

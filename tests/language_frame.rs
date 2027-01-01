@@ -950,7 +950,7 @@ fn the_bars(run: &mut Run) {
     egui::Popup::close_all(&run.ctx);
     let left: BTreeSet<String> = unmarked(&seen).into_iter().filter(|t| !NAMES.contains(&outside(t).as_str())).collect();
     assert_eq!(left, BTreeSet::new(), "not from the table");
-    // The window buttons are lines, neither texts nor icons.
+    // The window buttons, each pointed at.
     for i in 0..3 {
         run.window(size, vec![Event::PointerMoved(pos2(size.0 - 12.0 - 20.0 - 44.0 * i as f32, 36.0))]);
         seen.extend(run.settled(size));
