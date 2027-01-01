@@ -1028,6 +1028,36 @@ impl Palette {
         traces
     }
 
+    /// `c`, one of the pastels that tell categories apart, for this palette. On a light one it is
+    /// darkened until it reads as text on a page, a card, a well and a table row. On a dark one it
+    /// stays as it is, or takes the nearest shade with [`MUTED_CONTRAST`] there (#474).
+    pub fn category(&self, c: Color32) -> Color32 {
+        let behind = [self.ground_color(), self.card, over(self.well(), self.card), self.table_row()];
+        if self.dark {
+            shade_to_read(c, &behind, MUTED_CONTRAST)
+        } else {
+            darken_to_read(darken_for(self, c), &behind)
+        }
+    }
+
+    /// `c`, one of the same pastels, for a broad area on a card. On a light palette it gets a
+    /// stronger colour, then a darker one, only until it has [`MUTED_CONTRAST`]; the hue stays (#474).
+    pub fn category_area(&self, c: Color32) -> Color32 {
+        if self.dark {
+            return self.category(c);
+        }
+        let [r, g, b, _] = c.to_array();
+        let (most, least) = (f32::from(r.max(g).max(b)), f32::from(r.min(g).min(b)));
+        // The weakest channel goes down to a quarter of the strongest at most.
+        let full = if most > least { (most * 0.75 / (most - least)).max(1.0) } else { 1.0 };
+        let strong = |t: f32| {
+            let v = |x: u8| (most - (most - f32::from(x)) * (1.0 + (full - 1.0) * t)).round() as u8;
+            Color32::from_rgb(v(r), v(g), v(b))
+        };
+        let steps = || (0..=100u8).map(|k| f32::from(k) / 100.0);
+        steps().map(strong).chain(steps().map(|t| dim(strong(1.0), 1.0 - t))).find(|s| contrast(*s, self.card) >= MUTED_CONTRAST).unwrap_or(c)
+    }
+
     /// The colour of a UDP socket's dot, which has no state to show.
     pub fn udp(&self) -> Color32 {
         darken_for(self, PURPLE)
@@ -1714,6 +1744,19 @@ mod tests {
             }
             let on_graph = traces.map(|t| contrast(t, pal.graph_bg()));
             assert!(on_graph[0] > on_graph[1] + 0.3 && on_graph[1] > on_graph[2] + 0.3, "{}: three traces to tell apart, {on_graph:?}", p.id);
+            let least = if pal.dark { MUTED_CONTRAST } else { MIN_CONTRAST };
+            let categories: Vec<Color32> = (0..8).map(|i| crate::ui::kit::category_color(&pal, i)).collect();
+            for (i, c) in categories.iter().enumerate() {
+                for behind in [pal.ground_color(), pal.card, over(pal.well(), pal.card), pal.table_row()] {
+                    need(&format!("category {i}"), *c, behind, least);
+                }
+                assert!(!categories[..i].contains(c), "{}: category {i} has a colour of its own", p.id);
+            }
+            let shares = crate::ui::kit::share_colors(&pal);
+            for (i, c) in shares.iter().enumerate() {
+                need(&format!("share {i}"), *c, pal.card, MUTED_CONTRAST);
+                assert!(!shares[..i].contains(c), "{}: share {i} has a colour of its own", p.id);
+            }
             need("the UDP dot", pal.udp(), pal.table_row(), MUTED_CONTRAST);
             need("a process without an icon", pal.text_faint, pal.table_row(), MUTED_CONTRAST);
         }

@@ -320,8 +320,11 @@ fn color_row(ui: &mut egui::Ui, pal: &Palette, lang: Lang, p: &mut Palette, r: R
     row(ui, pal, role_label(lang, r), |ui| {
         let c = p.role_mut(r.key()).expect("palette role");
         if let Some(w) = warning {
-            ui.label(RichText::new(format!("\u{26a0} {w:.1}:1")).font(theme::ui(12.0)).color(pal.warn))
-                .on_hover_text(tr!(lang, palette_low_contrast, ratio = MIN_CONTRAST.to_string()));
+            let hint = tr!(lang, palette_low_contrast, ratio = MIN_CONTRAST.to_string());
+            ui.label(RichText::new(format!("{w:.1}:1")).font(theme::ui(12.0)).color(pal.warn)).on_hover_text(&hint);
+            let (sign, resp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+            widgets::draw_icon(ui.painter(), sign, Icon::Warning, pal.warn);
+            resp.on_hover_text(hint);
         }
         changed = widgets::color_edit(ui, pal, r.key(), c, tr!(lang, color_hex_hint));
     });

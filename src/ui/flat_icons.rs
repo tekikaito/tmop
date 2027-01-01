@@ -22,14 +22,14 @@ fn corner_radius(w: f32, h: f32, k: f32) -> u8 {
     (w.min(h) * 0.2 * k).clamp(0.5, 2. * k).round() as u8
 }
 
-/// Draws `icon` front-facing into the square `r`; an icon without a front-facing form is drawn
-/// isometric (see [`glyph`]).
+/// Draws `icon` front-facing into the square `r`; an icon without a front-facing form gets its
+/// usual drawing (see [`glyph`]).
 pub(super) fn draw(p: &egui::Painter, r: egui::Rect, icon: Icon, c: egui::Color32) {
     glyph(p, r, icon, c);
 }
 
 /// Draws `icon` front-facing and returns true, or, for an icon that has no front-facing form (the small
-/// controls), draws the isometric one and returns false. Every icon is named, so a new one is a compile
+/// controls), draws the usual one and returns false. Every icon is named, so a new one is a compile
 /// error here until it is placed; the tests require a front-facing form for the navigation icons, the gear,
 /// the popout and the summary cards.
 fn glyph(p: &egui::Painter, r: egui::Rect, icon: Icon, c: egui::Color32) -> bool {
@@ -245,14 +245,6 @@ fn glyph(p: &egui::Painter, r: egui::Rect, icon: Icon, c: egui::Color32) -> bool
             line(&[(12, 8), (12, 11)]);
             line(&[(6, 15), (6, 11), (18, 11), (18, 15)]);
         }
-        Icon::Thermal => {
-            ring(10., 17., 4.);
-            line(&[(8, 13), (8, 5), (9, 3), (11, 3), (12, 5), (12, 13)]);
-            line(&[(10, 10), (10, 17)]);
-            for y in [5, 9, 13] {
-                line(&[(16, y), (19, y)]);
-            }
-        }
         Icon::Refresh
         | Icon::Pulse
         | Icon::Close
@@ -275,10 +267,11 @@ fn glyph(p: &egui::Painter, r: egui::Rect, icon: Icon, c: egui::Color32) -> bool
         | Icon::Dots
         | Icon::Copy
         | Icon::Check
-        | Icon::ArrowRight
-        | Icon::Link
         | Icon::Compact
-        | Icon::Expand => {
+        | Icon::Expand
+        | Icon::Minimize
+        | Icon::Maximize
+        | Icon::Restore => {
             draw_icon(p, r, icon, c);
             return false;
         }
@@ -323,7 +316,7 @@ mod tests {
     const FEATHER: f32 = 1.;
 
     /// Every icon the program shows front-facing has one: the page icons of the sidebar, the gear, the
-    /// popout and the hardware of every summary card. A missing one would silently come out isometric.
+    /// popout and the hardware of every summary card. A missing one would silently come out in the other style.
     #[test]
     fn every_shown_icon_has_a_front_facing_form() {
         let mut wanted: Vec<(String, Icon)> = Page::NAV.iter().map(|p| (format!("page {}", p.id()), p.icon())).collect();
@@ -337,7 +330,7 @@ mod tests {
         let ctx = egui::Context::default();
         let p = egui::Painter::new(ctx, egui::LayerId::background(), Rect::EVERYTHING);
         for (what, icon) in wanted {
-            assert!(glyph(&p, Rect::from_min_size(pos2(0., 0.), vec2(BOX, BOX)), icon, egui::Color32::WHITE), "{what} ({icon:?}) falls back to the isometric drawing");
+            assert!(glyph(&p, Rect::from_min_size(pos2(0., 0.), vec2(BOX, BOX)), icon, egui::Color32::WHITE), "{what} ({icon:?}) falls back to the usual drawing");
         }
     }
 
@@ -347,7 +340,7 @@ mod tests {
     fn front_facing_icons_stay_inside_their_box() {
         let all = [
             Icon::Home, Icon::Chart, Icon::List, Icon::Container, Icon::Info, Icon::History, Icon::Power, Icon::User, Icon::Wrench, Icon::Bolt, Icon::Record, Icon::Globe,
-            Icon::Apps, Icon::Driver, Icon::Disk, Icon::Gauge, Icon::Gear, Icon::Popout, Icon::Cpu, Icon::Memory, Icon::Gpu, Icon::Network, Icon::Thermal,
+            Icon::Apps, Icon::Driver, Icon::Disk, Icon::Gauge, Icon::Gear, Icon::Popout, Icon::Cpu, Icon::Memory, Icon::Gpu, Icon::Network,
         ];
         for side in [16., 20., 22., 48.] {
             let r = Rect::from_min_size(pos2(40., 40.), vec2(side, side));

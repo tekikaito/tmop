@@ -6,7 +6,7 @@ use crate::i18n::{label, Lang};
 use crate::tr;
 use super::drivers_page::{driver_like_page, InfoCache};
 use super::hardware::{self, Hardware};
-use super::kit::{self, category_color, empty_state, section_card, StatTile, STAT_GAP, STAT_TILE_H};
+use super::kit::{self, empty_state, section_card, StatTile, STAT_GAP, STAT_TILE_H};
 use super::pro_pages::{page_layout, toolbar};
 use super::table::{self, cmp_str, Cell, Col, TableState};
 use super::theme;
@@ -464,7 +464,7 @@ impl App {
                     let most = if *title == keys::GPUS { 0.45 } else { 0.52 };
                     let label_w = kit::kv_label_width(&p, rows.iter().map(|row| row.0.as_str()), KV_LABEL_W, content.width() * most);
                     if *title == keys::DEVICE {
-                        hardware::draw(&p, Rect::from_min_size(pos2(r.right() - 22.0 - 96.0, r.top() + 14.0), vec2(96.0, 64.0)), Hardware::Mainboard, pal.text_rail());
+                        hardware::draw(&p, Rect::from_min_size(pos2(r.right() - 22.0 - 64.0, r.top() + 14.0), vec2(64.0, 64.0)), Hardware::Mainboard, pal.text_rail(), pal.text);
                         // The first rows sit beside the drawing.
                         let near = rows.len().min(2);
                         let y = kit::kv_grid(&p, Rect::from_min_max(content.min, pos2(content.right() - 108.0, content.bottom())), &pal, &rows[..near], label_w, 22.0);
@@ -522,12 +522,13 @@ impl App {
             if ranked.is_empty() {
                 widgets::bar(&p, bar, 0.0, pal.accent);
             } else {
-                let mut parts: Vec<(f32, Color32)> = ranked.iter().take(5).enumerate().map(|(i, e)| (time(e) as f32, category_color(i))).collect();
+                let colors = kit::share_colors(&pal);
+                let mut parts: Vec<(f32, Color32)> = ranked.iter().zip(colors).map(|(e, c)| (time(e) as f32, c)).collect();
                 let top5: u64 = ranked.iter().take(5).map(|e| time(e)).sum();
                 parts.push((total_cpu.saturating_sub(top5) as f32, pal.raise(0.18)));
                 widgets::share_bar(&p, bar, &parts, 2.0);
                 let pct = |t: u64| t as f64 * 100.0 / total_cpu.max(1) as f64;
-                let mut labels: Vec<(String, Color32)> = ranked.iter().take(5).enumerate().map(|(i, e)| (format!("{} {:.0}%", clip_name(&e.name), pct(time(e))), category_color(i))).collect();
+                let mut labels: Vec<(String, Color32)> = ranked.iter().zip(colors).map(|(e, c)| (format!("{} {:.0}%", clip_name(&e.name), pct(time(e))), c)).collect();
                 if total_cpu > top5 {
                     labels.push((tr!(lang, history_others, share = format!("{:.0}%", pct(total_cpu - top5))), pal.raise(0.18)));
                 }
@@ -587,10 +588,12 @@ impl App {
         let note = inv.startup_note.as_ref().map(|n| n.text(lang, OS)).unwrap_or_default();
         let privileged = crate::platform::is_elevated();
         let selected: Option<StartupApp> = inv.startup.ok().and_then(|l| l.iter().find(|a| Some(startup_key(a)) == inv.startup_table.selected).cloned());
-        let body = self.page_title(ui, &pal, Page::StartupApps.title(lang), &subtitle(&[count, boot, note, Page::StartupApps.shortcut().into()]));
+        let need = words::toolbar_width(ui.painter(), words::STARTUP_FRAME, &[tr!(lang, refresh), tr!(lang, startup_switch)]);
+        // What the last change did comes first: the parts at the end go when there is no room.
+        let body = self.page_title_beside(ui, &pal, Page::StartupApps.title(lang), &subtitle(&[note, count, boot, Page::StartupApps.shortcut().into()]), need);
         let mut refresh = false;
         let mut switch: Option<StartupApp> = None;
-        let (tools, area) = page_layout(body, words::toolbar_width(ui.painter(), words::STARTUP_FRAME, &[tr!(lang, refresh), tr!(lang, startup_switch)]));
+        let (tools, area) = page_layout(body, need);
         toolbar(ui, tools, |ui| {
             // A Refresh during a change could answer for the list from before it.
             refresh = ui.add_enabled_ui(!switching, |ui| widgets::button(ui, tr!(lang, refresh), &pal, Some(Icon::Refresh))).inner.clicked();
@@ -834,12 +837,14 @@ impl App {
         };
         let privileged = crate::platform::is_elevated();
         let selected: Option<Service> = inv.services.ok().and_then(|l| l.iter().find(|s| Some(&s.key()) == inv.services_table.selected.as_ref()).cloned());
-        let body = self.page_title(ui, &pal, Page::Services.title(lang), &subtitle(&[count, words::source(lang, crate::pro::drivers::Kind::Services, OS).into(), note, Page::Services.shortcut().into()]));
-        let mut refresh = false;
-        let mut chosen: Option<(Service, Action)> = None;
         // Refresh, Restart, Stop, Start and the 200 px filter box, plus the PID chip.
         let texts = [tr!(lang, refresh), tr!(lang, svc_start), tr!(lang, svc_stop), tr!(lang, svc_restart)];
-        let (tools, area) = page_layout(body, words::toolbar_width(ui.painter(), words::SERVICES_FRAME, &texts) + if inv.services_pid.is_some() { 110.0 } else { 0.0 });
+        let need = words::toolbar_width(ui.painter(), words::SERVICES_FRAME, &texts) + if inv.services_pid.is_some() { 110.0 } else { 0.0 };
+        // What the last action did comes first: the parts at the end go when there is no room.
+        let body = self.page_title_beside(ui, &pal, Page::Services.title(lang), &subtitle(&[note, count, words::source(lang, crate::pro::drivers::Kind::Services, OS).into(), Page::Services.shortcut().into()]), need);
+        let mut refresh = false;
+        let mut chosen: Option<(Service, Action)> = None;
+        let (tools, area) = page_layout(body, need);
         toolbar(ui, tools, |ui| {
             refresh = ui.add_enabled_ui(!acting, |ui| widgets::button(ui, tr!(lang, refresh), &pal, Some(Icon::Refresh))).inner.clicked();
             // Only a click on these buttons (or the menu items) acts on a service: no key does.
@@ -860,7 +865,7 @@ impl App {
             }
             widgets::search_box(ui, &mut self.pro.inv.services_table.filter, tr!(lang, svc_filter), 200.0, &pal);
             if let Some(pid) = self.pro.inv.services_pid {
-                if widgets::button(ui, &format!("PID {pid}  \u{d7}"), &pal, None).on_hover_text(tr!(lang, svc_only_pid)).clicked() {
+                if widgets::button(ui, &format!("PID {pid}"), &pal, Some(Icon::Close)).on_hover_text(tr!(lang, svc_only_pid)).clicked() {
                     self.pro.inv.services_pid = None;
                 }
             }

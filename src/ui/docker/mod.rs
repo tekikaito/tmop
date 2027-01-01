@@ -446,9 +446,9 @@ impl App {
         let full = ui.max_rect();
         let (subtitle, dot) = self.engine_line(&active, &pal, lang);
 
-        // Title block: the cube, the title and under it the state of the engine with a status dot.
+        // Title block: the containers, the title and under it the state of the engine with a status dot.
         let p = ui.painter().clone();
-        widgets::draw_icon(&p, Rect::from_min_size(pos2(full.left(), full.top() + 4.0), vec2(56.0, 56.0)), Icon::Container, pal.text_code());
+        super::cut_icons::draw(&p, Rect::from_center_size(pos2(full.left() + 28.0, full.top() + 32.0), vec2(38.0, 38.0)), Icon::Container, pal.text_rail(), pal.text);
         let title_area = Rect::from_min_max(pos2(full.left() + 72.0, full.top()), full.max);
         // The three spaces leave room for the dot and its glow.
         let body = ui.scope_builder(egui::UiBuilder::new().max_rect(title_area), |ui| self.page_title(ui, &pal, "Docker", &format!("   {subtitle}"))).inner;
