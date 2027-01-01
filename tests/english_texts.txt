@@ -1281,6 +1281,7 @@ d.made often.made\nid.made: #
 # MB/s
 # cores
 # cores · # threads · base # GHz
+# cores · max # GHz
 # min ago
 # min ago · # GB / # GB
 # min ago · # GHz
@@ -1291,6 +1292,7 @@ d.made often.made\nid.made: #
 # min ago · Critical · # min
 # min ago · Normal
 # min ago · R # MB/s · W # MB/s
+# min ago · limited to #% · # GHz
 # min ago · —
 # min ago · ↓ # MB/s · ↑ # MB/s
 # process
@@ -1307,6 +1309,7 @@ d.made often.made\nid.made: #
 # s ago · Critical · # min
 # s ago · Normal
 # s ago · R # MB/s · W # MB/s
+# s ago · limited to #% · # GHz
 # s ago · —
 # s ago · ↓ # MB/s · ↑ # MB/s
 # socket
@@ -1319,6 +1322,7 @@ d.made often.made\nid.made: #
 #% of link
 #% of memory is in use, so Windows moves data to disk to free some, which makes apps feel slow. This has lasted # min.
 #% · # GHz
+#% · flags #x#
 #/s
 #C / #T
 #C / #T · # GHz
@@ -1394,6 +1398,7 @@ Find what's using a file…
 Free
 Free # B
 Free —
+Frequency limit
 GB
 GPU
 GPU #%
@@ -1418,6 +1423,7 @@ Kernel time
 L# cache
 LINK SPEED
 LOGICAL PROCESSORS · LAST # S
+Limited
 Link speed
 Logical processors
 M
@@ -1474,6 +1480,7 @@ POWER SOURCE
 PROCESSES
 PROCESSOR POWER POLICY
 Peak since start
+Performance limit
 Physical cores
 Power & Freq
 Power plan
@@ -1591,6 +1598,7 @@ user.made
 # °C
 #% kernel
 #% · # GHz
+#% · flags #x#
 #C / #T
 #C / #T · # GHz
 Base speed
@@ -1598,6 +1606,7 @@ Boost speed
 CPU
 CPU DETAILS
 Clock speed
+Core throttle events
 Cores
 DISK
 DOCKER
@@ -1607,6 +1616,7 @@ Docker
 Enabled
 Fast Startup
 Fastest core
+Frequency limit
 GPU
 GPU # · Made Up GPU #
 GPU # · Other GPU #
@@ -1625,6 +1635,8 @@ NETWORK
 Network
 No
 PROCESSES
+Package throttle events
+Performance limit
 Physical cores
 Power plan
 Refresh
@@ -2032,6 +2044,7 @@ studio.made
 # GHz
 # W
 # cores
+# cores · max # GHz
 # h # min left (est.)
 # min
 # of # Wh design · # cycle
@@ -2068,7 +2081,10 @@ Fast.made
 Fastest core
 Fully charged
 Governor
+Limited
 Low Power Mode
+Marked as limited: the times when Windows reported a performance limit below #% for the CPU. Windows does not say in a documented way whether the power plan, heat or a power limit is behind it. A limit the processor sets by itself may not show here.
+Marked as limited: the times when the Linux kernel counted a new thermal throttle event of the CPU. TMOP reads the count, which rises when throttling begins, so a longer stretch may be marked only at its start.
 Maximum frequency
 Maximum processor state
 Minimum frequency
@@ -2106,7 +2122,9 @@ The active plan is read from powercfg; switch plans in Windows settings.
 Wake for network access
 clocks, battery and the active power plan
 full in # min (est.)
+limited to #% · # GHz
 made up
+throttled by heat · # GHz
 
 == processes
 # GB

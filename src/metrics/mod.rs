@@ -28,6 +28,7 @@
 //! * Thermal: PDH `\Thermal Zone Information(*)\Temperature` (ACPI firmware zones, Kelvin); CPU
 //!   temperature from the PawnIO driver when switched on in Settings ([`pawnio`]), else from
 //!   HWiNFO's shared memory ([`hwinfo`]).
+//! * CPU held back: PDH `\Processor Information(_Total)\% Performance Limit` and `Performance Limit Flags` ([`cpu_limit`]).
 //! * CPU package power: PDH `\Energy Meter(RAPL_Package*_PKG)\Energy` and `\Time` (Windows 11's
 //!   processor driver), else HWiNFO's "CPU Package Power" ([`cpu_power`]).
 //! * Processes: `NtQuerySystemInformation(SystemProcessInformation)`.
@@ -35,6 +36,7 @@
 pub mod age;
 pub mod common;
 pub mod cost;
+pub mod cpu_limit;
 pub mod cpu_power;
 pub mod drive_temp;
 pub mod drm_fdinfo;
@@ -113,6 +115,8 @@ pub struct CpuSample {
     pub name: String,
     /// Package power (#216), where the system reports it; see [`cpu_power`].
     pub power: Option<cpu_power::CpuPower>,
+    /// What the system reports about the CPU being held back (#220), where it does.
+    pub limit: Option<cpu_limit::CpuLimit>,
     /// The idle level the "Power (est.)" column measured this sample against (#226), set by the
     /// sampler; `None` while it is not known yet.
     pub power_idle_w: Option<f32>,
@@ -901,6 +905,9 @@ pub struct History {
     pub memory_bytes: Series,
     /// CPU package power in watts (#216); a sample without a reading is NaN, a gap.
     pub cpu_power: Series,
+    /// Whether the system reported the CPU as held back (#220): 1 or 0, NaN for a sample that does not tell
+    /// ([`cpu_limit::CpuLimit::graph`]).
+    pub cpu_limit: Series,
     /// Hard faults per second ([`MemorySample::hard_faults`]); NaN for a sample without a rate.
     pub hard_faults: Series,
     /// When each sample was taken, oldest first (#201). Every series above is pushed once per
@@ -1133,6 +1140,7 @@ impl History {
             clock_max: s(),
             memory_bytes: s(),
             cpu_power: s(),
+            cpu_limit: s(),
             hard_faults: s(),
             times: VecDeque::with_capacity(capacity),
             step: 0.0,
@@ -1246,6 +1254,7 @@ impl History {
         self.clock_max.push(snap.cpu.fastest_core().graph());
         self.memory_bytes.push(snap.memory.in_use().graph());
         self.cpu_power.push(snap.cpu.power.as_ref().map_or(f32::NAN, |p| p.watts));
+        self.cpu_limit.push(cpu_limit::CpuLimit::graph(snap.cpu.limit.as_ref()));
         // No rate (the first sample, a reset) is a gap, not 0 and not a jump.
         self.hard_faults.push(snap.memory.hard_faults.unwrap_or(f32::NAN));
     }
@@ -1272,6 +1281,7 @@ impl History {
             &mut self.clock_max,
             &mut self.memory_bytes,
             &mut self.cpu_power,
+            &mut self.cpu_limit,
             &mut self.hard_faults,
         ] {
             s.resize(capacity);

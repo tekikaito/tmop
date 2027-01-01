@@ -536,6 +536,25 @@ text in the same commit.
 cargo test --locked --lib -- metrics::reading dump:: pro::recorder pro::power alerts:: ui::processes::props   # the readings
 ```
 
+## The CPU held back (#220)
+
+- **Rule 268, only what the system reports.** `src/metrics/cpu_limit.rs` reads Windows' `% Performance Limit` and `Performance Limit Flags`, and on Linux
+  the counts in `cpu*/thermal_throttle`. Held is a limit that is shown as less than 100 %, or a count that rose since the sample before. No
+  limit, a limit of 0, and the first sample on Linux are "not told", a gap in the history and never "not held". The flags are shown
+  as a number and decide nothing, as their meaning is not documented. Counts read more than 4.25 s apart (a pause, a sleep) are not compared, as
+  the rise may be long past. The frequency limit is shown only below the maximum clock, which Windows gives where there is no limit. Nothing is concluded from a low clock or a high temperature.
+- **Rule 269, where the mark is** (`src/ui/power_page/limit.rs`): in the clock history a held sample covers the time since the sample
+  before it, but no gap. The mark moves with the traces, is at least 3 points wide, stays inside the graph and never lies over another mark. While a
+  sample is late, the trace is held up to the edge and the mark is not: nothing was reported for that time yet. In the CPU details the line is there only
+  where the system reports a limit.
+
+```sh
+cargo test --locked --lib -- metrics::cpu_limit power_page::limit
+```
+
+Not covered: a real throttled CPU on either system. Windows' counter stayed at 100 % on the one desktop it was looked at, so whether it shows a
+limit that the processor sets by itself is not known.
+
 ## The JSON snapshot (#340)
 
 `TMOP --dump --json` prints `src/snapshot.rs`'s `Document`, a pure function (`build`) of one

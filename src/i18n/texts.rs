@@ -1397,6 +1397,11 @@ texts! {
     base_speed = "Base speed";
     boost_speed = "Boost speed";
     fastest_core = "Fastest core";
+    performance_limit = "Performance limit";
+    performance_limit_flags(limit, flags) = "{limit} \u{b7} flags {flags}";
+    throttle_events_core = "Core throttle events";
+    throttle_events_package = "Package throttle events";
+    frequency_limit = "Frequency limit";
     physical_cores = "Physical cores";
     logical_processors = "Logical processors";
     virtual_machine = "Virtual machine";
@@ -1576,6 +1581,11 @@ texts! {
     clock_history_over(span) = "Clock history \u{b7} {span}";
     collecting_samples = "Collecting samples\u{2026}";
     no_current_clock = "This system does not report the current clock";
+    clock_limited = "Limited";
+    clock_limited_to(limit) = "limited to {limit}";
+    clock_throttled = "throttled by heat";
+    clock_limit_about_windows = "Marked as limited: the times when Windows reported a performance limit below 100% for the CPU. Windows does not say in a documented way whether the power plan, heat or a power limit is behind it. A limit the processor sets by itself may not show here.";
+    clock_limit_about_linux = "Marked as limited: the times when the Linux kernel counted a new thermal throttle event of the CPU. TMOP reads the count, which rises when throttling begins, so a longer stretch may be marked only at its start.";
     clock_average = "Average";
     core_at(core, clock) = "Core {core}: {clock}";
     core_number(core) = "core {core}";

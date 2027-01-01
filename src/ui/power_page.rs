@@ -1,10 +1,11 @@
 //! Power & Freq page: clocks, CPU package power, battery and the active power plan.
 
+pub(super) mod limit;
 mod words;
 
 use super::hardware::Iso;
 use super::kit::{self, empty_state, hsplit, section_card, vsplit, StatTile};
-use super::pro_pages::{fmt_span, list_row, page_layout, swatch_legend, tile_rects, toolbar, RowLook, Swatch};
+use super::pro_pages::{fmt_span, list_row, page_layout, swatch_legend, swatch_legend_width, tile_rects, toolbar, RowLook, Swatch};
 use super::theme::{self, with_alpha};
 use super::widgets::{self, draw_graph, tracked_text, Graph, GraphLine, Icon, ScrollArea029 as _};
 use super::{App, FrameData};
@@ -114,7 +115,7 @@ impl App {
             let scale = bar_scale(max, &fd.smooth.per_core_mhz).or_else(|| bar_scale(max, &fd.taken.cpu.per_core_mhz.iter().map(|m| *m as f32).collect::<Vec<_>>()));
             // The title and the right-hand text share the card's width: the long form only where it fits.
             let per_core = tr!(lang, per_core_clock);
-            let fits = |s: &str| widgets::text_width(&p, &per_core.to_uppercase(), theme::semibold(11.0)) * 1.3 + widgets::text_width(&p, s, theme::mono(12.0)) + 44.0 + 24.0 <= mid[1].width();
+            let fits = |s: &str| header_fits(&p, mid[1].width(), per_core, s);
             let right = per_core_header(lang, n, scale, max, fits);
             let content = section_card(&p, mid[1], &pal, per_core, &right);
             match scale {
@@ -217,7 +218,15 @@ impl App {
             Some(s) => tr!(lang, clock_history_over, span = s),
             None => tr!(lang, clock_history).to_string(),
         };
-        let content = section_card(&p, rect, &pal, &title, &fd.age.before(lang, &fd.smooth.clock().text(crate::metrics::reading::ghz)));
+        let clock = fd.smooth.clock().text(crate::metrics::reading::ghz);
+        // The limit beside the clock only where the title leaves room for both.
+        let right = limit::now(lang, fd.snap.cpu.limit.as_ref()).map(|l| format!("{l} \u{b7} {clock}")).map(|t| fd.age.before(lang, &t));
+        let right = right.filter(|t| header_fits(&p, rect.width(), &title, t)).unwrap_or_else(|| fd.age.before(lang, &clock));
+        let content = section_card(&p, rect, &pal, &title, &right);
+        // By the sample as taken: what the marks mean does not change when it is too old to show.
+        if let Some(l) = &fd.taken.cpu.limit {
+            ui.interact(rect, ui.scope_id().with("clock-history-card"), Sense::hover()).on_hover_text(limit::about(lang, l));
+        }
         let graph = Rect::from_min_max(pos2(content.left() + 38.0, content.top() + 4.0), pos2(content.right(), content.bottom() - 28.0));
         if n < 2 || graph.height() < 20.0 {
             empty_state(&p, content, &pal, tr!(lang, collecting_samples));
@@ -256,6 +265,14 @@ impl App {
             g.clock = fd.hist.sample_clock();
             draw_graph(&p, graph, &g);
         };
+        // The times the system reported the CPU as held back (#220), behind the traces.
+        let marks = limit::marks(&fd.hist.cpu_limit.values, fd.hist.sample_clock(), graph, px, (fd.phase, fd.glide));
+        // Fainter on a dark card, where the same share of red stands out far more.
+        let wash = with_alpha(st.danger, if pal.dark { 0.05 } else { 0.16 });
+        for m in &marks {
+            p.rect_filled(*m, 0.0, wash);
+            p.rect_filled(Rect::from_min_size(m.min, vec2(m.width(), 3.0)), 0.0, st.danger);
+        }
         if base > 0.0 {
             widgets::baseline(&p, graph, base / top, pal.text_faint);
         }
@@ -267,6 +284,14 @@ impl App {
         let base_label = tr!(lang, base_clock, clock = format!("{:.1} GHz", base / 1000.0));
         if base > 0.0 {
             legend.push((base_label.as_str(), Swatch::Dashed(pal.text_faint)));
+        }
+        if !marks.is_empty() {
+            // First, as it is what to look at.
+            legend.insert(0, (tr!(lang, clock_limited), Swatch::Line(st.danger)));
+        }
+        // Where not all entries fit, the last go: the base clock is on a tile of the page too.
+        while legend.len() > 1 && swatch_legend_width(&p, &legend) > graph.width() {
+            legend.pop();
         }
         swatch_legend(&p, &pal, pos2(graph.left(), content.bottom() - 8.0), &legend);
     }
@@ -306,6 +331,11 @@ impl App {
             p.text(pos2(region.right(), y), Align2::RIGHT_CENTER, label(n - 1).1, theme::mono(10.0), pal.text_faint);
         }
     }
+}
+
+/// Whether a card `width` wide has room for `right` beside its `title`.
+fn header_fits(p: &egui::Painter, width: f32, title: &str, right: &str) -> bool {
+    widgets::text_width(p, &title.to_uppercase(), theme::semibold(11.0)) * 1.3 + widgets::text_width(p, right, theme::mono(12.0)) + 44.0 + 24.0 <= width
 }
 
 /// The widths of the policy table's name column and, when split, of its "On battery" column;
