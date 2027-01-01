@@ -66,6 +66,10 @@ jobs:
       - name: Check the toolchain preview text script
         run: scripts/test-toolchain-preview-text.sh
 
+      # The nightly comparison with the system's own tools, on sample output of those tools (#246).
+      - name: Check the system tools comparison script
+        run: scripts/test-compare-system-tools.py
+
       # Text files are stored with LF; a CRLF file shows as one line here (#311).
       - name: Check the line endings of tracked files
         run: scripts/check-line-endings.sh
