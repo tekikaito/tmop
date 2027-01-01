@@ -13,8 +13,6 @@ on:
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:
-  push: # TRIAL
-    branches: [claude/project-thread-or6l2z]
 
 permissions:
   contents: read
