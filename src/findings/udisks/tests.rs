@@ -75,10 +75,20 @@ fn a_sata_drive_on_both_sides_of_each_limit() {
     assert_eq!(of(json!({"SmartFailing": true})), ["Disk sda (\u{201c}Made Up 1000\u{201d}) says that it is about to fail"]);
     assert_eq!(of(json!({"SmartNumAttributesFailing": 1})), ["Disk sda (\u{201c}Made Up 1000\u{201d}) has health values at the limit its maker set: 1 value now"]);
     assert_eq!(of(json!({"SmartNumBadSectors": 1})), ["Disk sda (\u{201c}Made Up 1000\u{201d}) has bad sectors: 1 sector replaced or waiting to be replaced"]);
+    assert!(of(json!({"SmartNumBadSectors": 65_535}))[0].contains(": 65535 sectors"));
+    assert_eq!(of(json!({"SmartNumBadSectors": 65_536})), ["Disk sda (\u{201c}Made Up 1000\u{201d}) has bad sectors"], "other counters in it");
     assert_eq!(of(json!({"SmartNumAttributesFailing": 2, "SmartNumBadSectors": 12})).len(), 2);
     let (r, _) = one("sda", ata(json!({"SmartNumBadSectors": 12})), "");
     assert_eq!((r.examined, r.stopped, r.days), (1, None, 0));
     assert_eq!(r.observations[0].data, [("ValuesAtLimit".to_string(), "0".to_string()), ("BadSectors".into(), "12".into()), ("MinutesSinceReading".into(), "5".into())]);
+}
+
+#[test]
+fn old_figures_are_read_in_part() {
+    let of = |age: i64| one("sda", ata(json!({"SmartUpdated": NOW - age})), "").0;
+    assert_eq!((of(OLD - 1).stopped, of(-10).stopped), (None, None));
+    let r = of(OLD);
+    assert_eq!((r.examined, r.by_design, r.stopped.as_deref()), (1, false, Some("Disk sda: the figures are more than a day old (the drive sleeps or does not answer)")));
 }
 
 #[test]
@@ -88,11 +98,11 @@ fn a_sata_drive_without_figures_says_why() {
         (r.examined, r.by_design, r.stopped.or(if let SourceState::NotReadable(why) = r.state { Some(why) } else { None }).unwrap())
     };
     assert_eq!(of(json!({"SmartSupported": false, "SmartEnabled": false, "SmartUpdated": 0})), (0, true, "Disk sda: the drive or its driver does not give its health".into()));
-    assert_eq!(of(json!({"SmartEnabled": false, "SmartUpdated": 0})), (0, true, "Disk sda: its own health check (SMART) is switched off".into()));
+    assert_eq!(of(json!({"SmartEnabled": false, "SmartUpdated": 0})), (0, true, "Disk sda: the health check of the drive (SMART) is switched off".into()));
     // What the other properties say then means nothing.
-    assert_eq!(of(json!({"SmartUpdated": 0, "SmartFailing": true})), (0, false, "Disk sda: UDisks2 has not read its health yet".into()));
-    for unknown in [json!({"SmartNumBadSectors": -1}), json!({"SmartNumAttributesFailing": -1}), json!({"SmartNumBadSectors": 1u64 << 40})] {
-        assert_eq!(of(unknown), (1, false, "Disk sda: some of its health values could not be read".into()));
+    assert_eq!(of(json!({"SmartUpdated": 0, "SmartFailing": true})), (0, false, "Disk sda: UDisks2 has not read the health yet".into()));
+    for unknown in [json!({"SmartNumBadSectors": -1}), json!({"SmartNumAttributesFailing": -1})] {
+        assert_eq!(of(unknown), (1, false, "Disk sda: some health values could not be read".into()));
     }
 }
 
@@ -118,6 +128,7 @@ fn an_nvme_answer_that_cannot_be_one_is_no_reading() {
     };
     let implausible = "Disk nvme0n1: no reading (the drive's answer is not plausible)";
     assert_eq!(why(json!({}), &told(0, 0, 0, 0)), implausible);
+    assert_eq!(why(json!({"SmartCriticalWarning": ["something new"]}), &told(100, 10, 1, 0)), implausible);
     for kelvin in [222, 424] {
         assert_eq!(why(json!({"SmartTemperature": kelvin}), &told(100, 10, 1, 0)), implausible);
     }
@@ -128,7 +139,7 @@ fn an_nvme_answer_that_cannot_be_one_is_no_reading() {
         assert_eq!(why(json!({}), broken), implausible);
     }
     let (r, asked) = one("nvme0n1", nvme(json!({"SmartUpdated": 0})), "");
-    assert_eq!((r.state, asked), (SourceState::NotReadable("Disk nvme0n1: UDisks2 has not read its health yet".into()), 0));
+    assert_eq!((r.state, asked), (SourceState::NotReadable("Disk nvme0n1: UDisks2 has not read the health yet".into()), 0));
     let (r, _) = one("nvme0n1", nvme(json!({})), &told(101, 10, 1, u64::MAX));
     assert_eq!(r.stopped.as_deref(), Some("Disk nvme0n1: its available spare could not be read \u{b7} Disk nvme0n1: its media errors could not be read"));
 }
@@ -180,10 +191,11 @@ fn an_answer_that_did_not_come_says_why() {
     let not = |why: &str| Err(Failure::NotReadable(why.into()));
     assert_eq!(answer(Ok(Printed { lines: vec!["{}".into()], code: Some(0), ..Default::default() })), Ok("{}".into()));
     assert_eq!(answer(Err(std::io::ErrorKind::NotFound.into())), Err(Failure::Missing));
-    for words in ["Call failed: The name org.freedesktop.UDisks2 was not provided by any .service files", "Call failed: The name is not activatable", "Call failed: The name does not have an owner"] {
+    for words in ["Call failed: Name \"org.freedesktop.UDisks2\" does not exist", "Call failed: Destination does not exist", "Call failed: The name org.freedesktop.UDisks2 was not provided by any .service files", "Call failed: The name is not activatable", "Call failed: The name does not have an owner"] {
         assert_eq!(of(Some(1), words), Err(Failure::NoService));
     }
     assert_eq!(of(Some(1), "Failed to connect to system scope bus via local transport: No such file or directory"), not("the system bus (D-Bus) could not be reached"));
+    assert_eq!(of(Some(1), "busctl: unrecognized option '--json=short'"), not("the busctl of this system is too old (systemd 240 or newer is needed)"));
     assert_eq!(of(Some(1), "Call failed: Access denied"), not("access denied"));
     assert_eq!(of(Some(1), "Call failed: Connection timed out"), not("UDisks2 did not answer in 10 s"));
     assert_eq!(of(Some(1), "made up"), not("busctl ended with error 1"));
@@ -192,7 +204,7 @@ fn an_answer_that_did_not_come_says_why() {
     let without = |f: Failure| read_all(NOW, |_| Err(f.clone()));
     assert_eq!(without(Failure::Missing).state, SourceState::NotAvailable);
     let r = without(Failure::NoService);
-    assert_eq!((r.state, r.by_design), (SourceState::NotReadable("it needs the service UDisks2, which this system does not have".into()), true));
+    assert_eq!((r.state, r.by_design), (SourceState::NotReadable("it needs the service UDisks2, which is not running".into()), true));
 }
 
 /// When UDisks2 does not answer for one drive, the next is not waited for; another failure does not stop the rest.
@@ -215,7 +227,7 @@ fn a_silent_service_is_not_asked_again_and_again() {
 }
 
 #[test]
-fn nothing_may_ask_for_a_password() {
-    assert_eq!(list_arguments(), ["--system", "--json=short", "--allow-interactive-authorization=no", "call", "org.freedesktop.UDisks2", "/org/freedesktop/UDisks2", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"]);
-    assert_eq!(figures_arguments("/x")[3..], ["call", "org.freedesktop.UDisks2", "/x", "org.freedesktop.UDisks2.NVMe.Controller", "SmartGetAttributes", "a{sv}", "0"]);
+fn nothing_may_ask_for_a_password_or_start_the_service() {
+    assert_eq!(list_arguments(), ["--system", "--json=short", "--allow-interactive-authorization=no", "--auto-start=no", "call", "org.freedesktop.UDisks2", "/org/freedesktop/UDisks2", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"]);
+    assert_eq!(figures_arguments("/x")[4..], ["call", "org.freedesktop.UDisks2", "/x", "org.freedesktop.UDisks2.NVMe.Controller", "SmartGetAttributes", "a{sv}", "0"]);
 }

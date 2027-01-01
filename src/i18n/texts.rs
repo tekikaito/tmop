@@ -387,7 +387,7 @@ texts! {
     problems_age_hours(hours) = "read {hours} h ago";
     problems_age_days[n] = "read {n} day ago" | "read {n} days ago";
     problems_hint = "Problems Windows recorded (disk and file system errors, crashes, unexpected shutdowns), devices with a problem, a CPU held below its limit and drive health";
-    problems_hint_linux = "Problems the system journal recorded (disk, file system and hardware errors, crashes, failed units)";
+    problems_hint_linux = "Problems the system journal recorded (disk, file system and hardware errors, crashes, failed units) and the health of the drives";
     problems_hint_unavailable = "Problems the system recorded: not available on this system yet";
     problems_read_at(time) = "Read at {time}";
 
@@ -3442,16 +3442,18 @@ texts! {
     unread_journal_time(seconds) = "journalctl did not answer in {seconds} s";
     unread_journal_code(code) = "journalctl ended with error {code}";
     unread_journal_start(error) = "could not start journalctl: {error}";
-    unread_udisks_none = "it needs the service UDisks2, which this system does not have";
+    unread_udisks_none = "it needs the service UDisks2, which is not running";
     unread_udisks_time(seconds) = "UDisks2 did not answer in {seconds} s";
-    unread_udisks_never = "UDisks2 has not read its health yet";
+    unread_udisks_never = "UDisks2 has not read the health yet";
     unread_udisks_old = "reading an NVMe drive needs UDisks2 2.10 or newer";
     unread_udisks_empty = "UDisks2 listed no drive";
     unread_bus = "the system bus (D-Bus) could not be reached";
     unread_busctl_code(code) = "busctl ended with error {code}";
     unread_busctl_start(error) = "could not start busctl: {error}";
-    unread_smart_off = "its own health check (SMART) is switched off";
-    unread_some_values = "some of its health values could not be read";
+    unread_smart_off = "the health check of the drive (SMART) is switched off";
+    unread_udisks_stale = "the figures are more than a day old (the drive sleeps or does not answer)";
+    unread_busctl_old = "the busctl of this system is too old (systemd 240 or newer is needed)";
+    unread_some_values = "some health values could not be read";
     watched_cpu(time, busy) = "watched {time}, busy {busy}";
     watched_seconds(seconds) = "{seconds} s";
     watched_minutes(minutes) = "{minutes} min";

@@ -17,11 +17,14 @@
 //! - A SATA drive, by what UDisks2 makes of its SMART data: error when the drive itself says that it is
 //!   about to fail; warning when a value is at or below the limit its maker set for it, now; warning
 //!   from the first bad sector on (replaced, or waiting to be).
-//! - It is how the drive was when UDisks2 last read it, `MinutesSinceReading` ago.
+//! - It is how the drive was when UDisks2 last read it, `MinutesSinceReading` ago. Figures older than
+//!   [`OLD`], of a drive that sleeps or no longer answers, are judged, but the source is read in part.
+//! - Some drives pack other counters into the number of bad sectors, so none above 65535 is said.
 //!
 //! Rule 273, what was not read:
 //!
-//! - No `busctl` is "not available on this system". No UDisks2, no system bus, no right to ask, a
+//! - No `busctl` is "not available on this system". No UDisks2 that runs (TMOP does not start it, as it
+//!   wakes sleeping disks when it starts), a `busctl` without JSON (before systemd 240), no system bus, no right to ask, a
 //!   failure or no answer within [`LIMIT`] is "not readable" with the reason.
 //! - Each drive without figures is named with the reason, and the others are read all the same: SMART
 //!   switched off or not there, nothing read by UDisks2 yet, an NVMe drive with a UDisks2 older than
@@ -42,6 +45,8 @@ use std::time::Duration;
 
 /// How long one answer may take.
 pub const LIMIT: Duration = Duration::from_secs(10);
+/// The age, in seconds, from which figures are old. UDisks2 renews them about every ten minutes.
+pub const OLD: i64 = 86_400;
 /// The most drives that are looked at.
 pub const MAX_DRIVES: usize = 64;
 
@@ -49,8 +54,9 @@ const SERVICE: &str = "org.freedesktop.UDisks2";
 const NVME: &str = "org.freedesktop.UDisks2.NVMe.Controller";
 
 fn call(path: &str, rest: &[&str]) -> Vec<String> {
-    // Nothing that is asked here needs a password; if it ever did, no window may ask for one.
-    ["--system", "--json=short", "--allow-interactive-authorization=no", "call", SERVICE, path].iter().chain(rest).map(|s| s.to_string()).collect()
+    // Nothing that is asked here needs a password; if it ever did, no window may ask for one. A UDisks2
+    // that is not running is not started: it would wake every sleeping disk.
+    ["--system", "--json=short", "--allow-interactive-authorization=no", "--auto-start=no", "call", SERVICE, path].iter().chain(rest).map(|s| s.to_string()).collect()
 }
 
 /// The arguments of `busctl` for everything UDisks2 knows.
@@ -86,7 +92,7 @@ pub struct Ata {
     pub failing: bool,
     /// Values at or below their limit now; `None` when unknown.
     pub at_limit: Option<u32>,
-    pub bad_sectors: Option<u32>,
+    pub bad_sectors: Option<u64>,
 }
 
 /// What UDisks2 knows of an NVMe drive without asking for its figures.
@@ -159,10 +165,13 @@ pub fn is_kernel_name(s: &str) -> bool {
     s.bytes().take_while(u8::is_ascii_lowercase).count() >= 2 && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// A reserved bit of the critical warnings: alone it means nothing.
+const UNKNOWN_WARNING: u8 = 1 << 6;
+
 /// The bits of `SmartCriticalWarning`, as in the health log; a word that is not known is a reserved one.
 fn warning_bits<'a>(words: impl Iterator<Item = &'a str>) -> u8 {
     const WORDS: [&str; 6] = ["spare", "temperature", "degraded", "readonly", "volatile_mem", "pmr_readonly"];
-    words.map(|w| 1 << WORDS.iter().position(|k| *k == w).unwrap_or(6)).fold(0, |a, b| a | b)
+    words.map(|w| WORDS.iter().position(|k| *k == w).map_or(UNKNOWN_WARNING, |i| 1 << i)).fold(0, |a, b| a | b)
 }
 
 /// The data of an answer: `{"type": ..., "data": [<the answer>]}`.
@@ -202,7 +211,7 @@ pub fn drives(reply: &str) -> Option<Vec<Drive>> {
             Kind::NvmeUnread
         } else if let Some(p) = Properties::of(o, "org.freedesktop.UDisks2.Drive.Ata") {
             // -1 is "unknown" and no u64.
-            Kind::Ata(Ata { supported: p.is("SmartSupported"), enabled: p.is("SmartEnabled"), updated: p.number("SmartUpdated").unwrap_or(0), failing: p.is("SmartFailing"), at_limit: small(p.number("SmartNumAttributesFailing")), bad_sectors: small(p.number("SmartNumBadSectors")) })
+            Kind::Ata(Ata { supported: p.is("SmartSupported"), enabled: p.is("SmartEnabled"), updated: p.number("SmartUpdated").unwrap_or(0), failing: p.is("SmartFailing"), at_limit: small(p.number("SmartNumAttributesFailing")), bad_sectors: p.number("SmartNumBadSectors") })
         } else {
             Kind::Other
         };
@@ -218,7 +227,7 @@ pub fn figures(d: &Nvme, reply: &str) -> Option<Health> {
     let p = Properties(all.as_object()?);
     let byte = |name| p.number(name).and_then(|n| u8::try_from(n).ok());
     let (spare, threshold, used) = (byte("avail_spare")?, byte("spare_thresh")?, byte("percent_used")?);
-    let plausible = (d.kelvin == 0 || KELVIN.contains(&d.kelvin)) && [spare, threshold, used] != [0, 0, 0];
+    let plausible = (d.kelvin == 0 || KELVIN.contains(&d.kelvin)) && [spare, threshold, used] != [0, 0, 0] && d.warning != UNKNOWN_WARNING;
     let pct = |v: u8| (v <= 100).then_some(v);
     plausible.then(|| Health { warning: d.warning, spare: pct(spare), spare_threshold: pct(threshold), used, media_errors: p.number("media_errors").filter(|n| *n != u64::MAX).map(u128::from) })
 }
@@ -233,7 +242,11 @@ pub fn judge_ata(a: &Ata) -> Vec<(&'static Rule, String)> {
         out.push((&AT_LIMIT, if n == 1 { "1 value now".into() } else { format!("{n} values now") }));
     }
     if let Some(n) = a.bad_sectors.filter(|n| *n > 0) {
-        out.push((&BAD_SECTORS, if n == 1 { "1 sector replaced or waiting to be replaced".into() } else { format!("{n} sectors replaced or waiting to be replaced") }));
+        out.push((&BAD_SECTORS, match n {
+            1 => "1 sector replaced or waiting to be replaced".into(),
+            2..=0xffff => format!("{n} sectors replaced or waiting to be replaced"),
+            _ => String::new(),
+        }));
     }
     out
 }
@@ -243,7 +256,7 @@ pub fn judge_ata(a: &Ata) -> Vec<(&'static Rule, String)> {
 pub enum Failure {
     /// There is no `busctl`.
     Missing,
-    /// There is no UDisks2: nothing went wrong.
+    /// No UDisks2 runs: nothing went wrong.
     NoService,
     NotReadable(String),
 }
@@ -264,12 +277,15 @@ pub fn answer(run: std::io::Result<Printed>) -> Result<String, Failure> {
     if p.code == Some(0) && !p.more {
         return p.lines.into_iter().next().ok_or_else(|| Failure::NotReadable("the reply could not be decoded".into()));
     }
-    // The words of dbus-daemon and of dbus-broker for a name nobody has.
-    if ["was not provided by any .service files", "not activatable", "does not have an owner"].iter().any(|s| said(s)) {
-        return Err(Failure::NoService);
+    if said("unrecognized option") {
+        return not_readable("the busctl of this system is too old (systemd 240 or newer is needed)".into());
     }
     if said("Failed to connect to") || said("Failed to set address") {
         return not_readable("the system bus (D-Bus) could not be reached".into());
+    }
+    // The words of dbus-daemon ("Name ... does not exist") and dbus-broker for a name nobody has.
+    if ["does not exist", "was not provided by any .service files", "not activatable", "does not have an owner"].iter().any(|s| said(s)) {
+        return Err(Failure::NoService);
     }
     if said("Access denied") || said("Permission denied") {
         return not_readable("access denied".into());
@@ -283,7 +299,7 @@ pub fn read_all(now: i64, mut ask: impl FnMut(Vec<String>) -> Result<String, Fai
     let listed = match listed {
         Ok(l) => l,
         Err(Failure::Missing) => return SourceReport::without(SOURCE, SourceState::NotAvailable, 0),
-        Err(Failure::NoService) => return SourceReport { by_design: true, ..SourceReport::without(SOURCE, SourceState::NotReadable("it needs the service UDisks2, which this system does not have".into()), 0) },
+        Err(Failure::NoService) => return SourceReport { by_design: true, ..SourceReport::without(SOURCE, SourceState::NotReadable("it needs the service UDisks2, which is not running".into()), 0) },
         Err(Failure::NotReadable(why)) => return SourceReport::without(SOURCE, SourceState::NotReadable(why), 0),
     };
     let more = listed.len() > MAX_DRIVES;
@@ -318,7 +334,7 @@ pub fn report(read: &[(Drive, Option<Result<Health, NoHealth>>)], now: i64) -> S
     let mut missing: BTreeMap<NoHealth, Vec<&str>> = BTreeMap::new();
     for (d, health) in read {
         let mut lacks = |why: NoHealth| missing.entry(why).or_default().push(&d.name);
-        let never = || NoHealth::Failed("UDisks2 has not read its health yet".into());
+        let never = || NoHealth::Failed("UDisks2 has not read the health yet".into());
         let (found, mut data, updated) = match (&d.kind, health) {
             (Kind::Nvme(n), _) if n.updated == 0 => {
                 lacks(never());
@@ -349,7 +365,7 @@ pub fn report(read: &[(Drive, Option<Result<Health, NoHealth>>)], now: i64) -> S
                 continue;
             }
             (Kind::Ata(a), _) if !a.enabled => {
-                lacks(NoHealth::NotSupported("its own health check (SMART) is switched off"));
+                lacks(NoHealth::NotSupported("the health check of the drive (SMART) is switched off"));
                 continue;
             }
             (Kind::Ata(a), _) if a.updated == 0 => {
@@ -358,14 +374,17 @@ pub fn report(read: &[(Drive, Option<Result<Health, NoHealth>>)], now: i64) -> S
             }
             (Kind::Ata(a), _) => {
                 if a.at_limit.is_none() || a.bad_sectors.is_none() {
-                    lacks(NoHealth::Failed("some of its health values could not be read".into()));
+                    lacks(NoHealth::Failed("some health values could not be read".into()));
                 }
-                let figure = |n: Option<u32>| n.map_or("not readable".to_string(), |n| n.to_string());
-                (judge_ata(a), vec![("ValuesAtLimit".to_string(), figure(a.at_limit)), ("BadSectors".into(), figure(a.bad_sectors))], a.updated)
+                let figure = |n: Option<u64>| n.map_or("not readable".to_string(), |n| n.to_string());
+                (judge_ata(a), vec![("ValuesAtLimit".to_string(), figure(a.at_limit.map(u64::from))), ("BadSectors".into(), figure(a.bad_sectors))], a.updated)
             }
         };
         r.examined = r.examined.saturating_add(1);
         if let Some(age) = i64::try_from(updated).ok().and_then(|t| now.checked_sub(t)).filter(|a| *a >= 0) {
+            if age >= OLD {
+                missing.entry(NoHealth::Failed("the figures are more than a day old (the drive sleeps or does not answer)".into())).or_default().push(&d.name);
+            }
             data.push(("MinutesSinceReading".into(), (age / 60).to_string()));
         }
         let model = if d.model.is_empty() { String::new() } else { format!(" ({})", quoted(&d.model)) };

@@ -235,7 +235,7 @@ fn every_reason_is_said_in_german() {
     }
     // UDisks2's.
     let bus = |code, messages: &str| Ok(crate::findings::program::Printed { code, messages: messages.into(), ..Default::default() });
-    for run in [Err(std::io::Error::other("message.made")), Err(std::io::ErrorKind::PermissionDenied.into()), Ok(crate::findings::program::Printed { timed_out: true, ..Default::default() }), bus(Some(0), ""), bus(Some(1), "not activatable"), bus(Some(1), "Failed to connect to bus"), bus(Some(1), ""), bus(None, "")] {
+    for run in [Err(std::io::Error::other("message.made")), Err(std::io::ErrorKind::PermissionDenied.into()), Ok(crate::findings::program::Printed { timed_out: true, ..Default::default() }), bus(Some(0), ""), bus(Some(1), "unrecognized option"), bus(Some(1), "not activatable"), bus(Some(1), "Failed to connect to bus"), bus(Some(1), ""), bus(None, "")] {
         let mut run = Some(run);
         all.push(of(udisks::read_all(0, |_| udisks::answer(run.take().unwrap()))));
     }
@@ -245,6 +245,7 @@ fn every_reason_is_said_in_german() {
     let some: Vec<_> = [Kind::Other, Kind::NvmeUnread, Kind::Nvme(Nvme::default()), Kind::Nvme(Nvme { updated: 1, ..Default::default() }), Kind::Ata(Ata::default()), Kind::Ata(Ata { enabled: false, ..on }), Kind::Ata(Ata { updated: 0, ..on }), Kind::Ata(on)].into_iter().map(|kind| (udisks::Drive { name: "sda".into(), model: String::new(), kind }, None)).collect();
     all.extend(some.iter().map(|d| of(udisks::report(std::slice::from_ref(d), 0))));
     all.push(of(udisks::report(&some, 0)));
+    all.push(of(udisks::report(&[(udisks::Drive { name: "sda".into(), model: String::new(), kind: Kind::Ata(Ata { at_limit: Some(0), bad_sectors: Some(0), ..on }) }, None)], 1_000_000)));
     // The CPU's source.
     all.push(cpulimit::judged(None).unwrap_err().into());
     all.push("more than 64 processors".into());

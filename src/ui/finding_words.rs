@@ -161,7 +161,7 @@ const REASONS: &[Id] = &[
     Id::unread_after, Id::unread_limit, Id::unread_windows_still, Id::unread_drive_still, Id::unread_windows_time, Id::unread_drive_time, Id::unread_thread, Id::unread_failed, Id::unread_log_denied, Id::unread_denied,
     Id::unread_log_time, Id::unread_log_missing, Id::unread_log_query, Id::unread_code, Id::unread_ended, Id::unread_no_devices, Id::unread_no_state, Id::unread_no_drive, Id::unread_drives, Id::unread_no_health, Id::unread_reply,
     Id::unread_sata, Id::unread_kind, Id::unread_not_asked, Id::unread_implausible, Id::unread_spare, Id::unread_media, Id::unread_cores, Id::unread_too_many, Id::unread_no_load, Id::unread_too_short, Id::unread_too_short_quiet,
-    Id::unread_silent, Id::unread_paused, Id::unread_gap, Id::unread_never_busy, Id::unread_own_only, Id::unread_in_memory, Id::unread_ignored, Id::unread_no_journal, Id::unread_journal_time, Id::unread_journal_code, Id::unread_journal_start, Id::unread_udisks_none, Id::unread_udisks_time, Id::unread_udisks_never, Id::unread_udisks_old, Id::unread_udisks_empty, Id::unread_bus, Id::unread_busctl_code, Id::unread_busctl_start, Id::unread_smart_off, Id::unread_some_values,
+    Id::unread_silent, Id::unread_paused, Id::unread_gap, Id::unread_never_busy, Id::unread_own_only, Id::unread_in_memory, Id::unread_ignored, Id::unread_no_journal, Id::unread_journal_time, Id::unread_journal_code, Id::unread_journal_start, Id::unread_udisks_none, Id::unread_udisks_time, Id::unread_udisks_never, Id::unread_udisks_old, Id::unread_udisks_empty, Id::unread_bus, Id::unread_busctl_code, Id::unread_busctl_start, Id::unread_smart_off, Id::unread_some_values, Id::unread_udisks_stale, Id::unread_busctl_old,
     Id::unread_disk, Id::unread_disks,
 ];
 

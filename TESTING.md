@@ -1173,10 +1173,10 @@ out at the top of its file:
     cannot be a drive's is no reading (temperature, or spare, threshold and life used all 0).
   - SATA: error when the drive says it is about to fail; warning from the first value at its maker's
     limit, and from the first bad sector. The data says how many minutes ago UDisks2 read it.
-- Rule 273, what was not read there: no `busctl` is "not available on this system"; no UDisks2, no
-  system bus, no right to ask, or no answer in 10 seconds is "not readable" with the reason. A drive
+- Rule 273, what was not read there: no `busctl` is "not available on this system"; no UDisks2
+  that runs (TMOP does not start it), a `busctl` without JSON, no system bus, no right to ask, or no answer in 10 seconds is "not readable" with the reason. A drive
   without figures (SMART off or missing, not read yet, NVMe with UDisks2 before 2.10, USB and other
-  kinds) is named with its reason, and the others are read. The serial number in the answer is dropped.
+  kinds) or with figures older than a day is named with its reason, and the others are read. The serial number in the answer is dropped.
 - Rule 59, the user's folder and name (`src/findings/privacy.rs`):
   - Each finding lists the user-profile folders in its subject, text and data: `C:\Users\<name>` or
     `C:\Documents and Settings\<name>` with any drive or device prefix, `.` segments and `Public\..`
@@ -1264,7 +1264,7 @@ to decode, printing nothing it read. It cannot show an entry of each rule, and n
 that had such an error.
 
 Rules 272 and 273 are tested with made-up answers in the shape `busctl --json=short` prints, and with
-any answer cut at every length. A live test asks the real UDisks2 where there is one. No test ran
+the list of the drives cut at every length. A live test asks the real UDisks2 where there is one. No test ran
 against a real drive's figures.
 
 The Event Log decoder and its rules are tested with made-up XML in the shape `EvtRender` writes

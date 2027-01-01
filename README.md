@@ -404,8 +404,8 @@ TMOP says so in a few fixed ways instead of showing 0:
 *Windows and Linux; macOS says "not available on this system yet".* The *Recorded
 problems* link at the top of the *Summary* page opens the *Findings* page. It lists problems from the
 last 7 days: on Windows from the Event Log, such as disk errors, crashes and unexpected restarts, and
-what three more sources say now; on Linux from the systemd journal, and the
-health of the drives now. Reading them sends nothing, and
+what three more sources say now; on Linux from the systemd journal, and how
+the drives were when they were last read. Reading them sends nothing, and
 TMOP needs no administrator rights for it.
 The [assistant](#privacy) can send findings to a model, only when you press *Send*.
 A source that could not be read says so, with the reason.
@@ -415,7 +415,8 @@ errors the processor or the memory reported, programs the kernel ended because t
 system units that failed, crashes that `systemd-coredump` recorded, and a journal that was not closed.
 Your account sees all entries only as a member of the group `systemd-journal` (on many systems also
 `adm` or `wheel`); otherwise TMOP says that it could read only your own.
-For **drive health** it asks the service UDisks2, which most desktops have: for NVMe drives the same as
+
+For **drive health** it asks the service UDisks2, which runs on most desktops: for NVMe drives the same as
 on Windows (this needs UDisks2 2.10 or newer), for SATA drives whether the drive says it is about to
 fail, values at the limit the maker set, and bad sectors. USB sticks and SD cards have no such figures.
 Both parts were tested with made-up data and on a build server, not yet on a PC with such problems.
