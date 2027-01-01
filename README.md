@@ -42,7 +42,7 @@ curl -fsSL https://tmop.dev/install.sh | sh
 - **More than processes and graphs.** Per-core CPU, memory (with hard faults: pages read back from disk), disk (each disk on its own if you
   like, with the temperature the drive reports on Windows and Linux), network and graphics card, with engines where the system reports them and its temperature (Windows and Linux; Intel, AMD and NVIDIA graphics on Linux); processes with
   end task, suspend and priority; services you can start and stop, startup apps you can turn on and off, installed apps, connections; table
-  columns you can put in any order; a Disk Space scan with a treemap; benchmarks; a flight recorder; a Docker page; and, on Windows, a list of problems your PC recorded.
+  columns you can put in any order; a Disk Space scan with a treemap; benchmarks; a flight recorder; a Docker page; and, on Windows and Linux, a list of problems your PC recorded.
 - **Skinnable.** Skins, palettes and fonts change how it looks. Skins use the `.tmogskin`
   format. *Settings → Appearance → "Front-facing sidebar and summary icons"* swaps the isometric
   icons for flat, front-facing ones. TMOP can also take the place of Windows Task Manager (Ctrl+Shift+Esc, Windows only).
@@ -81,7 +81,7 @@ curl -fsSL https://tmop.dev/install.sh | sh
 - **Watch how much power the CPU draws:** *Power & Freq* shows a *CPU package power (est.)* graph in watts under the clock history, on the same time axis, so you can see when the clock drops along with the power. It is the processor's own estimate (RAPL), as the system reports it, so its title says "(est.)"; where the system reports none, the card is not there (see the table below).
 - **See which programs drain the CPU's power:** on *Processes*, open *Columns* and tick *Power (est.)*. It is an estimate in watts, shown where the CPU package power is (see the table below): the CPU's power above its idle level, split between the programs by CPU time. With *Group by app* an app's row adds up its processes. Hover the column header for the CPU package figure of the moment and the part no program was given (*system idle / not attributed*). See *Good to know* for how it is worked out and what it leaves out.
 - **Check your laptop battery's health:** *Power & Freq* shows a *Battery health (est.)* tile with the full charge against the design capacity (in percent and Wh) and the cycle count, where the system reports them. The health is an estimate (the full charge is what the battery's fuel gauge has learned), and so is the time left or to full under *Power source* ("1 h 30 min left (est.)").
-- **See problems your PC recorded (Windows):** the *Recorded problems* link at the top of *Summary* opens the *Findings* page, with things such as disk errors, crashes and unexpected restarts from the last 7 days. [More about Findings](#findings-problems-your-pc-recorded).
+- **See problems your PC recorded (Windows and Linux):** the *Recorded problems* link at the top of *Summary* opens the *Findings* page, with things such as disk errors and crashes, and on Windows unexpected restarts, from the last 7 days. [More about Findings](#findings-problems-your-pc-recorded).
 - **See which programs start with your computer, which apps are installed** and a lot more in the
   menu on the left.
 - **Open the small desktop monitor** with the *Popout* button at the bottom left.
@@ -321,7 +321,7 @@ table shows what differs. Where a system can't provide something, TMOP hides it,
 | | Windows | Linux | macOS |
 |---|---|---|---|
 | Summary and Performance (CPU, memory, disk, network) | ✔ | ✔ (*Swap* instead of *Page file*) | ✔ (*Swap*; no committed memory) |
-| *Findings* page: problems your PC recorded | ✔ | — (says "not available on this system yet") | — (says "not available on this system yet") |
+| *Findings* page: problems your PC recorded | ✔ | From the systemd journal, where there is one (not yet: devices, drive health, a CPU held below its limit) | — (says "not available on this system yet") |
 | Disks separately or grouped (the switch on the Disk page, or right-click the Disk card) | ✔ | ✔ | ✔ |
 | Disk used / total storage, disk firmware revision (*Performance*) | ✔ | ✔ | — |
 | Drive temperature (*Performance → Disk*, *Thermals*) | Where the drive reports one to Windows (Windows 10 or newer; NVMe drives on Windows' own driver; other drives where their driver passes it on), without administrator rights | NVMe drives (`nvme` hwmon); SATA drives when the `drivetemp` module is loaded | — |
@@ -356,7 +356,7 @@ table shows what differs. Where a system can't provide something, TMOP hides it,
 | Disk Space: scan and treemap | ✔ (fast MFT scan as administrator) | ✔ | ✔ (grant *Full Disk Access* for everything) |
 | Disk Space: delete and Clean up | ✔ Recycle Bin | ✔ Trash | ✔ Trash |
 | Disk Space: *Candidates* | ✔ | ✔ (no leftovers of removed apps) | ✔ (no leftovers of removed apps) |
-| `--mcp`: your own assistant reads TMOP | ✔ (tried with Claude Code) | Not tried with an assistant yet; no recorded problems, drive health or problem codes | Not tried with an assistant yet; no recorded problems, drive health or problem codes |
+| `--mcp`: your own assistant reads TMOP | ✔ (tried with Claude Code) | Not tried with an assistant yet; no drive health or problem codes | Not tried with an assistant yet; no recorded problems, drive health or problem codes |
 | Docker: containers, logs, terminal, files, stacks | ✔ | ✔ | ✔ |
 | Docker: TMOP's own engine | ✔ (WSL 2) | — (*Local Docker* status instead) | — (*Local Docker* status instead) |
 | Popout always on top, header pin | ✔ | X11 only (not on Wayland) | ✔ |
@@ -401,12 +401,22 @@ TMOP says so in a few fixed ways instead of showing 0:
 
 ## Findings: problems your PC recorded
 
-*Windows only for now; Linux and macOS say "not available on this system yet".* The *Recorded
+*Windows and Linux; macOS says "not available on this system yet".* The *Recorded
 problems* link at the top of the *Summary* page opens the *Findings* page. It lists problems from the
-last 7 days in the Windows Event Log, such as disk errors, crashes and unexpected restarts, and what
-three more sources say now. Reading them sends nothing, and TMOP needs no administrator rights for it.
+last 7 days: on Windows from the Event Log, such as disk errors, crashes and unexpected restarts, and
+what three more sources say now; on Linux from the systemd journal. Reading them sends nothing, and
+TMOP needs no administrator rights for it.
 The [assistant](#privacy) can send findings to a model, only when you press *Send*.
 A source that could not be read says so, with the reason.
+
+**On Linux** TMOP looks in the journal (`journalctl`) for errors of disks and file systems, hardware
+errors the processor or the memory reported, programs the kernel ended because the memory was full,
+system units that failed, crashes that `systemd-coredump` recorded, and a journal that was not closed.
+Your account sees all entries only as a member of the group `systemd-journal` (on many systems also
+`adm` or `wheel`); otherwise TMOP says that it could read only your own. This part was tested with
+made-up entries and on a build server, not yet on a PC with such problems.
+
+**On Windows** there are three more sources:
 
 - **Devices with a problem:** the devices that Device Manager marks, each with its problem code and
   what the code means. A device you disabled yourself is shown as information.
@@ -467,7 +477,7 @@ The assistant gets six tools. Each only reads:
 | Tool | What it gives |
 |---|---|
 | `get_snapshot` | the computer now: CPU, memory, disks, graphics, network, the health verdict, the 10 largest programs |
-| `list_findings` | the recorded problems of the [*Findings*](#findings-problems-your-pc-recorded) page for a time range, how devices and drives are now, and for each source whether it could be read (Windows only for now) |
+| `list_findings` | the recorded problems of the [*Findings*](#findings-problems-your-pc-recorded) page for a time range, how devices and drives are now, and for each source whether it could be read (Windows and Linux) |
 | `get_history` | TMOP's [history](#privacy) for a time range, one row per minute or several minutes combined |
 | `get_busiest_processes` | the busiest programs around a point in time, from the history |
 | `get_cleanup_candidates` | what *Disk Space → Candidates* suggested for the last scan you looked at there, with the time of that scan and the totals per category and safety level; what is gone since is left out of the list |

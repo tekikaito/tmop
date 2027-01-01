@@ -198,9 +198,15 @@ fn a_client_calls_every_tool_of_the_built_program() {
     assert_eq!(findings["isError"], false);
     let sources = findings["structuredContent"]["sources"].as_array().unwrap();
     // Every source of the Findings page, in its order: one that has nothing to say here says so.
-    assert!(sources.iter().map(|s| s["id"].as_str().unwrap()).eq(["windows-event-log/system", "windows-event-log/application", "windows-devices", "cpu-limit", "drive-health"]));
-    assert_eq!(sources[3]["state"], "not readable");
-    assert!(sources[3]["reason"]["value"].as_str().unwrap().starts_with("only an open TMOP window watches the CPU's clock"));
+    let ids: Vec<&str> = sources.iter().map(|s| s["id"].as_str().unwrap()).collect();
+    if cfg!(target_os = "linux") {
+        assert_eq!(ids, ["systemd-journal"]);
+        assert!(["read", "read in part", "not readable", "not available on this system"].contains(&sources[0]["state"].as_str().unwrap()), "{}", sources[0]["state"]);
+    } else {
+        assert_eq!(ids, ["windows-event-log/system", "windows-event-log/application", "windows-devices", "cpu-limit", "drive-health"]);
+        assert_eq!(sources[3]["state"], "not readable");
+        assert!(sources[3]["reason"]["value"].as_str().unwrap().starts_with("only an open TMOP window watches the CPU's clock"));
+    }
     let c = s.call(7, "get_cleanup_candidates", json!({}))["structuredContent"].clone();
     assert_eq!((&c["state"], &c["scan"]["finished_utc"], &c["total_worked_out"]["value"]), (&json!("a scan"), &json!("2025-12-25T10:00:00Z"), &json!(2)));
     assert_eq!((&c["shown"], &c["left_out_gone"]["value"], &c["not_checked"]), (&json!(1), &json!(1), &json!(0)), "one of them is not there");
