@@ -826,6 +826,9 @@ mod tests {
             let o = t.report(T, 0.0).observations.remove(0);
             finding(o.rule, &o.subject, &o.detail.unwrap());
         }
+        for (rule, detail) in crate::findings::udisks::judge_ata(&crate::findings::udisks::Ata { failing: true, at_limit: Some(200), bad_sectors: Some(0xffff), ..Default::default() }) {
+            finding(rule, &format!("Disk nvme10n1 ({})", quoted(&name[..40])), &if detail.is_empty() { detail } else { format!(": {detail}") });
+        }
         for rule in crate::findings::journal::RULES {
             finding(rule, name, "");
         }
@@ -970,7 +973,7 @@ mod tests {
     #[test]
     fn the_link_tooltip_says_when_it_was_read() {
         let ok = report(&[SourceState::Readable], 0);
-        let what = if cfg!(target_os = "linux") { "Problems the system journal recorded (disk, file system and hardware errors, crashes, failed units)" } else { "Problems Windows recorded (disk and file system errors, crashes, unexpected shutdowns), devices with a problem, a CPU held below its limit and drive health" };
+        let what = if cfg!(target_os = "linux") { "Problems the system journal recorded (disk, file system and hardware errors, crashes, failed units) and the health of the drives" } else { "Problems Windows recorded (disk and file system errors, crashes, unexpected shutdowns), devices with a problem, a CPU held below its limit and drive health" };
         assert_eq!(link_tooltip(Lang::En, v(Some(&ok)), 0), format!("{what}\nRead at 24 Dec 18:02"));
         assert!(!link_tooltip(Lang::En, v(None), 0).contains("Read at"));
     }

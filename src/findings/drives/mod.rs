@@ -385,33 +385,46 @@ pub fn report(drives: Result<&[RawDrive], u32>, now: i64) -> SourceReport {
             Err(why) => missing.entry(why).or_default().push(d.number),
             Ok(Some((name, h))) => {
                 r.examined = r.examined.saturating_add(1);
-                if !h.spare_read() {
-                    missing.entry(NoHealth::Failed("its available spare could not be read".into())).or_default().push(d.number);
-                }
-                if h.media_errors.is_none() {
-                    missing.entry(NoHealth::Failed("its media errors could not be read".into())).or_default().push(d.number);
-                }
-                let spare = |v: Option<u8>| v.map_or("not readable".to_string(), |v| v.to_string());
-                let data = vec![
-                    ("CriticalWarning".to_string(), format!("0x{:02x}", h.warning)),
-                    ("AvailableSparePercent".into(), spare(h.spare)),
-                    ("AvailableSpareThresholdPercent".into(), spare(h.spare_threshold)),
-                    ("PercentageUsed".into(), h.used.to_string()),
-                    ("MediaErrors".into(), h.media_errors.map_or("not readable".into(), |n| n.to_string())),
-                ];
+                not_read(&h).for_each(|why| missing.entry(why).or_default().push(d.number));
+                let data = evidence(&h);
                 r.observations.extend(judge(&h).into_iter().map(|(rule, detail)| Observation { rule, subject: name.clone(), time: now, data: data.clone(), detail: Some(format!(": {detail}")), severity: None, forgeable: false }));
             }
         }
     }
+    with_missing(r, &missing, "Windows listed no drive")
+}
+
+/// The figures of a health log that could not be read.
+pub(super) fn not_read(h: &Health) -> impl Iterator<Item = NoHealth> {
+    let spare = (!h.spare_read()).then_some("its available spare could not be read");
+    let media = h.media_errors.is_none().then_some("its media errors could not be read");
+    spare.into_iter().chain(media).map(|why| NoHealth::Failed(why.into()))
+}
+
+/// The figures of a health log as the data of a finding.
+pub(super) fn evidence(h: &Health) -> Vec<(String, String)> {
+    let spare = |v: Option<u8>| v.map_or("not readable".to_string(), |v| v.to_string());
+    vec![
+        ("CriticalWarning".to_string(), format!("0x{:02x}", h.warning)),
+        ("AvailableSparePercent".into(), spare(h.spare)),
+        ("AvailableSpareThresholdPercent".into(), spare(h.spare_threshold)),
+        ("PercentageUsed".into(), h.used.to_string()),
+        ("MediaErrors".into(), h.media_errors.map_or("not readable".into(), |n| n.to_string())),
+    ]
+}
+
+/// The report `r` of the drives that were read, with the reasons for the others, each with the names or
+/// numbers of its drives. `none`: what is said when there is no drive at all.
+pub(super) fn with_missing(mut r: SourceReport, missing: &BTreeMap<NoHealth, Vec<impl ToString>>, none: &str) -> SourceReport {
     let why = missing
         .iter()
-        .map(|(why, n)| format!("{} {}: {}", if n.len() == 1 { "Disk" } else { "Disks" }, n.iter().map(u32::to_string).collect::<Vec<_>>().join(", "), why.text()))
+        .map(|(why, n)| format!("{} {}: {}", if n.len() == 1 { "Disk" } else { "Disks" }, n.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "), why.text()))
         .collect::<Vec<_>>()
         .join(" \u{b7} ");
     // Nothing went wrong when all that is missing are kinds of drives TMOP does not read.
     let by_design = !missing.is_empty() && missing.keys().all(|w| matches!(w, NoHealth::NotSupported(_)));
     if r.examined == 0 {
-        let why = if missing.is_empty() { "Windows listed no drive".to_string() } else { why };
+        let why = if missing.is_empty() { none.to_string() } else { why };
         return SourceReport { by_design, ..SourceReport::without(SOURCE, SourceState::NotReadable(why), 0) };
     }
     r.by_design = by_design;

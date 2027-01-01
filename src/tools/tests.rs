@@ -518,6 +518,25 @@ fn the_sources_own_reasons_are_shown_at_numbers() {
     assert!(out.iter().any(|s| s == "no answer from the Event Log service, after 1 record had been read"));
 }
 
+/// On Linux a disk has a name of the kernel's: at `numbers` it is counted, and the reason is still said (#343).
+#[test]
+fn a_reason_about_a_named_disk_is_said_without_the_name_at_numbers() {
+    use crate::findings::udisks::{report, Drive, Kind, Nvme};
+    let drive = |name: &str, kind| (Drive { name: name.into(), model: "Quux".into(), kind }, None);
+    let all = [drive("sda", Kind::Other), drive("sdb", Kind::Other), drive("nvme0n1", Kind::Nvme(Nvme::default())), drive("nvme1n1", Kind::NvmeUnread)];
+    for level in Privacy::ALL {
+        let mut fake = Fake::seeded();
+        fake.reports = vec![report(&all, NOW)];
+        let v = call_at(fake, level, "list_findings", json!({})).unwrap();
+        let why = &v["sources"][0]["reason"]["value"];
+        if level == Privacy::Numbers {
+            assert_eq!(why, "1 disk: UDisks2 has not read the health yet \u{b7} 2 disks: TMOP cannot read the health of this kind of drive \u{b7} 1 disk: reading an NVMe drive needs UDisks2 2.10 or newer");
+        } else {
+            assert!(why.to_string().contains("Disks sda, sdb: TMOP cannot read"), "{why}");
+        }
+    }
+}
+
 /// What was recorded is not followed by "0 problems as the computer is now" where nothing of now was looked at (#343), and a
 /// folder in the name of a failed mount is a path.
 #[test]
@@ -526,9 +545,9 @@ fn the_journal_alone_says_nothing_of_now_and_no_folder() {
     let line = json!({"__REALTIME_TIMESTAMP": format!("{}000000", NOW - 60), "_PID": "1", "MESSAGE_ID": journal::UNIT_FAILED, "UNIT": "home-bob-Secret.mount"}).to_string();
     for level in Privacy::ALL {
         let mut fake = Fake::seeded();
-        fake.reports = vec![journal::report(journal::answer(Ok(Printed { lines: vec![line.clone()], code: Some(0), ..Default::default() }), true), NOW)];
+        fake.reports = vec![journal::report(journal::answer(Ok(Printed { lines: vec![line.clone()], code: Some(0), ..Default::default() }), true), NOW), SourceReport::without(drives::SOURCE, SourceState::NotReadable("access denied".into()), 0)];
         let v = call_at(fake, level, "list_findings", json!({})).unwrap();
-        assert_eq!(v["conclusion"], "1 problem recorded in this time range. How devices and drives are now was not looked at.");
+        assert_eq!(v["conclusion"], "1 problem recorded in this time range. How devices and drives are now was not looked at. 1 of 2 sources was not read.");
         assert_eq!(v["as_it_is_now"]["findings"]["reading"], "not readable");
         assert_eq!(v.to_string().contains("Secret"), level == Privacy::Paths, "{v}");
     }
