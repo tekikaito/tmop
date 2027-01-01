@@ -94,6 +94,7 @@ section_about #b8f7 = 关于
 language #0a63 = 语言
 language_hint #3742 = 尚未翻译的内容以英文显示。命令行、导出的文件和日志行始终为英文。
 language_no_font #6fd1 = 已安装的字体都不含中文字符，因此 TMOP 以英文显示。请安装一种中文字体（例如 Noto Sans CJK），然后重新启动 TMOP。
+language_back #7b97 = 返回简体中文
 language_system #b8dc = 跟随系统（{name}）
 theme #6997 = 主题
 theme_system #d507 = 跟随系统

@@ -1065,7 +1065,22 @@ fn the_setting(run: &mut Run) {
         let drawn = run.settled(size);
         assert!(has(&drawn, "\u{8bbe}\u{7f6e}") || run.app.lang() == Lang::En && has(&drawn, "Settings"), "{value}, system {system:?}");
         assert_eq!(run.app.settings.appearance.language, value);
+        // The way back for who cannot read it, in the words of the language it leads to: in every size, inside the window.
+        for (to, text) in Lang::ZhCn.ways_out() {
+            for size in [size, (720.0, 480.0)] {
+                run.app.settings.appearance.language = value.into();
+                let drawn = run.settled(size);
+                if run.app.lang() == Lang::ZhCn {
+                    let button = find(&drawn, text).ink;
+                    assert!(button.right() < size.0 && button.bottom() < size.1, "{text} at {size:?}: {button:?}");
+                    run.click(size, button.center());
+                    assert_eq!(run.app.settings.appearance.language, to.id());
+                    assert!(!has(&run.settled(size), text), "{text}: there is nothing to go back from");
+                }
+            }
+        }
     }
+    assert!(Lang::En.ways_out().is_empty() && Lang::De.ways_out().is_empty());
     run.app.settings.appearance.language = "en".into();
     // The choice itself: opened, then Deutsch picked.
     run.app.system_lang = Lang::En;
