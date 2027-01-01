@@ -78,4 +78,17 @@ mod tests {
             assert_ne!(r.state, SourceState::NotReadable("the reply could not be decoded".into()));
         }
     }
+
+    /// The CI machine's account is an administrator: there the log takes the question, and its entries
+    /// have the form TMOP reads. It may still be slow.
+    #[test]
+    fn the_log_of_the_ci_machine_is_read() {
+        if std::env::var_os("GITHUB_ACTIONS").is_none() {
+            return;
+        }
+        assert!(super::log_shows_entries(), "no entry, or none that is understood");
+        let p = super::log().unwrap();
+        assert!(p.timed_out || p.code == Some(0), "code {:?}: {}", p.code, p.messages);
+        assert!(crate::findings::macos::sources()[3].read(now_secs()).state == SourceState::Readable);
+    }
 }
