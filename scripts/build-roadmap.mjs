@@ -16,11 +16,8 @@ const REPO = 'tekikaito/tmop';
 // issue, title, text; "now" also has a state, and a short text for the download page.
 const NOW = [
   { issue: 398, title: 'TMOP in other languages', state: 'being built',
-    text: 'English and German first. After that one language at a time, starting with Simplified Chinese.',
-    short: 'English and German first, then one language at a time, starting with Simplified Chinese.' },
-  { issue: 441, title: 'A smaller window and a compact view', state: 'being built',
-    text: 'Make the window smaller than today and still see the most important things at a glance.',
-    short: 'The most important things at a glance in a small window.' },
+    text: 'German is in. Now one language at a time, starting with Simplified Chinese.',
+    short: 'German is in. Simplified Chinese is next, then one language at a time.' },
 ];
 const NEXT = [
   { issue: 436, title: 'Signed Windows files', text: 'Sign TMOP.exe, so that Windows shows who it is from. Applied for; not decided yet.' },

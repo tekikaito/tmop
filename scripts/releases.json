@@ -1,4 +1,5 @@
 [
+  {"tag":"v0.31.0","date":"2027-01-01","text":"TMOP 0.31.0 speaks German, has a small window with only the most important things, and brings nine themes with little drawings."},
   {"tag":"v0.30.0","date":"2026-12-31","text":"TMOP 0.30.0 has new icons, more room at the top of the window, a visible switch for showing graphics cards and disks one by one, drawings that open, and numbers that say when they are old."},
   {"tag":"v0.29.2","date":"2026-12-31","text":"TMOP 0.29.2 makes the graphs calmer: dashed lines no longer fall apart into flickering pieces, movement is smoother and no longer stops when a reading is late. It also fixes five smaller things on other pages, and the Windows file now says what it is in its properties."},
   {"tag":"v0.29.1","date":"2026-12-28","text":"TMOP 0.29.1 fixes three things found after 0.29.0: a gap in the rule that checks a model's figures, a small bend in graphs, and a marker that was hard to see on light palettes. TMOP's website is now at tmop.dev."},

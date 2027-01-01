@@ -638,8 +638,9 @@ changes.
 TMOP is in English. In *Settings → Appearance → Language* you can choose **Deutsch**, or **System** for the language of your
 system (English when TMOP does not have it). It changes at once.
 
-German is not complete yet: the sidebar, the header and the status bar, the popout, the compact mode, *Settings*, the *Summary*, the *Processes*,
-the *Performance*, the *Connections*, the *Power & Freq*, the *Flight Recorder*, the *Findings*, the *Installed Apps*, the *Benchmarks*, the *System Info*, the *App history*, the *Startup apps*, the *Users*, the *Services*, the *Drivers*, the *Disk Space* and the *Docker* page are translated, with the assistant's panels on them, everything else is shown in English. The command line, `--dump`, `--json` and the MCP server are always English, so scripts keep working.
+All pages, menus and dialogs are in German. What Windows, Docker or another program says itself stays as it is, and a few
+details are still in English. The command line, `--dump`, `--json`, CSV files and the MCP server are always English, so scripts
+keep working.
 
 ## See-through background
 
