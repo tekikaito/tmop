@@ -469,6 +469,7 @@ words.made
 ? Reading folder…
 ? Scanned PATH · # files
 ? Scanned PATH · # files · # folders
+? Scanned PATH · # files · # folders · # KB
 ? Scanned PATH · # files · # folders · # KB · # s
 ? Scanning… # files · # folders · # B · # s
 ? Scanning… # files · # folders · # GB · # s
