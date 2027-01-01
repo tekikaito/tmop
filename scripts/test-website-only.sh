@@ -12,6 +12,8 @@ check() { # <expected> <what> <file>...
 }
 
 check false "pages and pictures" docs/index.html docs/screenshots/summary.png
+check false "the roadmap and what writes it" docs/roadmap.html scripts/build-roadmap.mjs scripts/releases.json
+check true "another script" docs/roadmap.html scripts/check-temp-leftovers.sh
 check true "a page and the program" docs/index.html src/main.rs
 check true "the program and a page" src/main.rs docs/index.html
 check true "the install script for Linux and macOS" docs/index.html docs/install.sh
