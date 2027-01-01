@@ -44,13 +44,15 @@ pub(super) enum Section {
     TaskManager,
     /// The history on disk (#338).
     History,
+    /// Parts of TMOP that are off until someone wants them.
+    Modules,
     /// The model TMOP may ask (#342).
     Assistant,
     Files,
     About,
 }
 
-const SECTIONS: [Section; 12] = [Section::Appearance, Section::Graphs, Section::General, Section::Alerts, Section::Window, Section::Other, Section::Tray, Section::TaskManager, Section::History, Section::Assistant, Section::Files, Section::About];
+const SECTIONS: [Section; 13] = [Section::Appearance, Section::Graphs, Section::General, Section::Alerts, Section::Window, Section::Other, Section::Tray, Section::TaskManager, Section::History, Section::Modules, Section::Assistant, Section::Files, Section::About];
 
 impl Section {
     /// Its name in `--settings-section=`, whatever the language.
@@ -65,6 +67,7 @@ impl Section {
             Section::Tray => "Notification area",
             Section::TaskManager => "Task Manager",
             Section::History => "History",
+            Section::Modules => "Modules",
             Section::Assistant => "Assistant",
             Section::Files => "Skins and files",
             Section::About => "About",
@@ -83,6 +86,7 @@ impl Section {
             Section::Tray => tr!(lang, section_tray),
             Section::TaskManager => tr!(lang, section_task_manager),
             Section::History => tr!(lang, section_history),
+            Section::Modules => tr!(lang, section_modules),
             Section::Assistant => tr!(lang, section_assistant),
             Section::Files => tr!(lang, section_files),
             Section::About => tr!(lang, section_about),
@@ -97,7 +101,7 @@ impl Section {
 
 /// [`SECTIONS`] this OS shows. A hidden section's settings keep their values in the file.
 fn shown_sections(caps: &Caps) -> Vec<Section> {
-    SECTIONS.into_iter().filter(|s| (*s != Section::TaskManager || caps.taskmgr_replace) && (*s != Section::Tray || caps.tray)).collect()
+    SECTIONS.into_iter().filter(|s| (*s != Section::TaskManager || caps.taskmgr_replace) && (*s != Section::Tray || caps.tray) && (*s != Section::Modules || caps.games)).collect()
 }
 
 /// The choices of `general.highlightSeconds` (Settings → General → Highlight duration).
@@ -1263,6 +1267,11 @@ impl App {
                                 changed = true;
                             }
                         });
+                        if caps.games {
+                            section(ui, &pal, &mut sections, Section::Modules.title(lang), |ui| {
+                                changed |= toggle_row_hint(ui, &pal, &mut self.settings.games.enabled, tr!(lang, games_keep), tr!(lang, games_keep_hint));
+                            });
+                        }
                         section(ui, &pal, &mut sections, Section::Assistant.title(lang), |ui| {
                             let (a, u) = (&mut self.settings.assistant, &mut self.assistant_ui);
                             super::assistant::rows(ui, &pal, lang, a, u, crate::update::now_secs(), &mut changed);
@@ -1717,14 +1726,14 @@ mod tests {
         assert!(note_text(Lang::En, Note::Restart).unwrap().contains("next time TMOP starts"));
     }
 
-    /// The notification area and Task Manager sections are Windows-only; the others stay in
+    /// The notification area, Task Manager and Modules sections are Windows-only; the others stay in
     /// page order.
     #[test]
     fn sections_follow_caps() {
         assert_eq!(shown_sections(&Caps::WINDOWS), SECTIONS.to_vec());
         let linux = shown_sections(&Caps::LINUX);
-        assert_eq!(linux.len(), SECTIONS.len() - 2);
-        assert!(!linux.contains(&Section::TaskManager) && !linux.contains(&Section::Tray) && linux.last() == Some(&Section::About));
+        assert_eq!(linux.len(), SECTIONS.len() - 3);
+        assert!(!linux.contains(&Section::TaskManager) && !linux.contains(&Section::Tray) && !linux.contains(&Section::Modules) && linux.last() == Some(&Section::About));
         assert_eq!(shown_sections(&Caps { tray: false, ..Caps::WINDOWS }).len(), SECTIONS.len() - 1);
     }
 
@@ -1830,8 +1839,8 @@ mod tests {
         let w = Caps::WINDOWS;
         assert_eq!(section_index("graphs", &w), Some(1));
         assert_eq!(section_index("alerts", &w), Some(3));
-        assert_eq!(section_index(" About ", &w), Some(11));
-        assert_eq!(section_index("assistant", &w), Some(9));
+        assert_eq!(section_index(" About ", &w), Some(12));
+        assert_eq!(section_index("assistant", &w), Some(10));
         assert_eq!(section_index("history", &w), Some(8));
         assert_eq!(section_index("nope", &w), None);
         // The Windows-only sections take a spelling without spaces for --settings-section=.

@@ -8,6 +8,7 @@ pub mod dump;
 pub mod engine;
 pub mod findings;
 pub mod fonts;
+pub mod games;
 pub mod history;
 pub mod i18n;
 pub mod icon;

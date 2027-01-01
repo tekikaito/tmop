@@ -419,6 +419,8 @@ struct Bucket {
 #[derive(Debug, Default)]
 pub struct Aggregator {
     bucket: Option<Bucket>,
+    /// Whether the interval was one of play (rule 305).
+    watch: crate::games::watch::Watch,
 }
 
 impl Aggregator {
@@ -427,6 +429,12 @@ impl Aggregator {
     /// is finished, not mixed with the other times). The placeholder before the first sample
     /// (`seq` 0) adds nothing.
     pub fn push(&mut self, unix: i64, snap: &Snapshot, procs: &[ProcessRow]) -> Option<Row> {
+        self.push_with(unix, snap, procs, None)
+    }
+
+    /// [`Aggregator::push`] with the process whose window fills the screen in front, if any
+    /// ([`crate::platform::fullscreen_app`]).
+    pub fn push_with(&mut self, unix: i64, snap: &Snapshot, procs: &[ProcessRow], front: Option<u32>) -> Option<Row> {
         if snap.seq == 0 {
             return None;
         }
@@ -434,17 +442,25 @@ impl Aggregator {
         let done = if self.bucket.as_ref().is_some_and(|b| b.start != start) { self.take() } else { None };
         let b = self.bucket.get_or_insert_with(|| Bucket { start, ..Default::default() });
         b.add(snap, procs);
+        self.watch.add(front, procs);
         done
     }
 
     /// Finishes the interval being summed up, if any.
     pub fn take(&mut self) -> Option<Row> {
-        self.bucket.take().map(Bucket::row)
+        let game = self.watch.take();
+        self.bucket.take().map(|b| Row { game, ..b.row() })
     }
 
     /// Drops the interval being summed up (the history was switched off).
     pub fn clear(&mut self) {
         self.bucket = None;
+        self.watch.clear();
+    }
+
+    /// Forgets what was played (the reports about games were switched off).
+    pub fn forget_games(&mut self) {
+        self.watch.clear();
     }
 }
 
@@ -652,6 +668,21 @@ mod tests {
         assert_eq!((row.disks[0].active_avg_pct, row.disks[0].active_max_pct, row.disks[0].read_avg_bps), (Some(20.0), Some(30.0), Some(100.0)));
         assert_eq!((row.disks[1].active_avg_pct, row.disks[1].read_avg_bps, row.disks[1].write_avg_bps), (None, None, Some(0.0)));
         assert_eq!(row.disks[0].temp_max_c, None);
+    }
+
+    /// Rule 305 in the rows: each minute has its own game.
+    #[test]
+    fn a_minute_of_play_is_in_its_row() {
+        let mut agg = Aggregator::default();
+        let game = [ProcessRow { gpu_pct: Some(80.0), description: Some("Star".into()), ..proc(7, "star.exe", Some(5.0), None) }];
+        for (t, front) in [(0, Some(7)), (1, Some(7)), (60, None)] {
+            if let Some(r) = agg.push_with(T0 + t, &snap(1, None), &game, front) {
+                assert_eq!(r.game, Some(GameRow { exe: "star.exe".into(), title: "Star".into() }));
+            }
+        }
+        agg.forget_games();
+        assert_eq!(agg.push_with(T0 + 120, &snap(1, None), &game, None).unwrap().game, None);
+        assert_eq!(agg.push(T0 + 180, &snap(1, None), &game).unwrap().game, None);
     }
 
     /// Rule 87 for the GPU and the CPU held back: only samples that told count, and "never held" is a

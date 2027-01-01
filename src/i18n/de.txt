@@ -86,6 +86,7 @@ section_other #5614 = Weitere Optionen
 section_tray #a62b = Infobereich
 section_task_manager #18bd = Task-Manager
 section_history #d043 = Verlauf
+section_modules #873f = Module
 section_assistant #0e73 = Assistent
 section_files #9bb7 = Skins und Dateien
 section_about #b8f7 = Info
@@ -1958,6 +1959,46 @@ info_reading #0efd = Systeminformationen werden gelesen…
 info_kernel #9e92 = Kernel {release}
 info_os_build #3273 = Build {number}
 last_boot #3a08 = Systemstart {time}
+
+# ---- Games (History and Summary)
+
+games_title #4886 = Spiele
+games_subtitle #5248 = Berichte aus den Messwerten jeder Minute · bleibt auf diesem PC
+games_played #4175 = Gespielt
+games_about #34fa = Erkannt an einem Programm, das den Bildschirm füllt und die Grafikkarte nutzt, ab 10 Minuten.
+games_found_by #d58e = Erkannt am Vollbild und der GPU-Last.
+games_left_out.one #027f = {n} Programm ausgenommen
+games_left_out.other #027f = {n} Programme ausgenommen
+games_take_back #12c7 = Anklicken, was doch ein Spiel ist
+games_history_off #01fd = Es ist kein Spielabend aufgezeichnet. Die Berichte entstehen aus dem Verlauf der Messwerte, und der ist in den Einstellungen unter „Verlauf“ ausgeschaltet.
+games_none #e080 = Noch ist kein Spielabend aufgezeichnet. Nach mindestens 10 Minuten in einem Spiel, das den Bildschirm füllt, steht hier sein Bericht.
+games_reading #7753 = Verlauf wird gelesen…
+game_day #334b = {weekday} {day}.{month}.
+game_at #977f = {day}, {time}
+game_from_to #0b3f = {day}, {from} bis {to}
+game_since #0b18 = {day}, seit {from}, läuft noch
+game_hours #9337 = {hours} Std. {minutes} Min.
+game_minutes #c47c = {minutes} Min.
+game_peak #3a37 = Spitze · Ø {average}
+game_highest #a360 = Höchster Wert, {time}
+game_most_of #4e7e = Höchstens, von {total}
+game_most #391b = Höchstens
+game_cpu_temp #cad9 = CPU-Temp.
+game_gpu_temp #17ca = GPU-Temp.
+game_load #3259 = Auslastung
+game_heat #0e5d = Temperaturen
+game_held.one #934a = CPU begrenzt: einmal, {minutes} Min.
+game_held.other #934a = CPU begrenzt: {n} Mal, zusammen {minutes} Min.
+game_not_held #d278 = CPU nicht begrenzt
+game_held_now #7229 = CPU begrenzt
+game_last #21e9 = Zuletzt gespielt: {name}
+game_open #be78 = Bericht öffnen
+game_hide #f011 = Ausblenden
+game_is_none #0501 = Kein Spiel
+game_is_none_ask #402d = Kein Spiel?
+game_is_none_hint #f78f = Nimmt dieses Programm aus den Berichten heraus. Unten in der Liste lässt es sich zurückholen.
+games_keep #ed35 = Spielberichte
+games_keep_hint #e48c = Nach einem Spiel: ein Bericht mit Spitzenwerten, Temperaturen und begrenzter CPU, in der Übersicht und unter „Verlauf“. Um ein Spiel zu bemerken, sieht TMOP nach, welches Fenster vorn ist; das Spiel selbst öffnet es nicht. Der Name des Spiels steht dann im Verlauf auf diesem PC. Aus: Es wird nichts gesucht und nichts festgehalten.
 
 # ---- App history
 

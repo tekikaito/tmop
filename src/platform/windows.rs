@@ -56,6 +56,58 @@ pub fn local_time() -> (u16, u16, u16, u16, u16, u16) {
     (t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
 }
 
+/// What [`fullscreen_app`] reads of the window in front. Rectangles are left, top, right, bottom in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FrontWindow<'a> {
+    class: &'a str,
+    /// It is maximized and has a title bar: an ordinary window, which covers the monitor only where the taskbar hides itself.
+    framed: bool,
+    window: [i32; 4],
+    monitor: [i32; 4],
+}
+
+impl FrontWindow<'_> {
+    /// Whether it fills its monitor and is not a part of the desktop itself.
+    fn fills_the_screen(&self) -> bool {
+        const SHELL: [&str; 6] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "XamlExplorerHostIslandWindow", "MultitaskingViewFrame"];
+        let (w, m) = (self.window, self.monitor);
+        let monitor = m[2] > m[0] && m[3] > m[1];
+        monitor && !self.framed && !SHELL.contains(&self.class) && w[0] <= m[0] && w[1] <= m[1] && w[2] >= m[2] && w[3] >= m[3]
+    }
+}
+
+/// The process whose window fills its monitor in front of the others (a game, a film), for
+/// [`crate::games`]. Only window calls: the process is not opened.
+pub fn fullscreen_app() -> Option<u32> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL};
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, GWL_STYLE, WS_CAPTION, WS_MAXIMIZE};
+    // SAFETY: plain reads into local structs; a window that is gone meanwhile makes the calls fail.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let mut r = RECT::default();
+        GetWindowRect(hwnd, &mut r).ok()?;
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL), &mut info).as_bool() {
+            return None;
+        }
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(hwnd, &mut class).max(0) as usize;
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let (framed, m) = (WS_MAXIMIZE.0 | WS_CAPTION.0, info.rcMonitor);
+        let front = FrontWindow { class: &String::from_utf16_lossy(&class[..n]), framed: style & framed == framed, window: [r.left, r.top, r.right, r.bottom], monitor: [m.left, m.top, m.right, m.bottom] };
+        if !front.fills_the_screen() {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        (pid != 0).then_some(pid)
+    }
+}
+
 /// `%COMPUTERNAME%` (else `%HOSTNAME%`).
 pub fn hostname() -> Option<String> {
     ["COMPUTERNAME", "HOSTNAME"].iter().find_map(|n| std::env::var(n).ok().filter(|v| !v.trim().is_empty()))
@@ -161,5 +213,23 @@ mod tests {
         assert_eq!(tmog_dir(), Some(local.join("TMOG")));
         assert_eq!(legacy_data_dir(), Some(local.join("tmog-rs")));
         assert_eq!(skin_dirs()[..2], [local.join("TMOP").join("Skins"), local.join("TMOG").join("Skins")]);
+    }
+
+    // Written from the documentation of the window calls, not captured.
+    #[test]
+    fn a_window_that_fills_the_screen() {
+        let game = FrontWindow { class: "GameWindow", framed: false, window: [0, 0, 2560, 1440], monitor: [0, 0, 2560, 1440] };
+        assert!(game.fills_the_screen());
+        assert!(FrontWindow { window: [-1, -1, 2561, 1441], ..game }.fills_the_screen(), "a border outside");
+        assert!(FrontWindow { window: [-1920, 0, 0, 1080], monitor: [-1920, 0, 0, 1080], ..game }.fills_the_screen(), "a monitor to the left");
+        assert!(!FrontWindow { window: [0, 0, 2560, 1392], ..game }.fills_the_screen(), "the taskbar is there");
+        assert!(!FrontWindow { framed: true, window: [-8, -8, 2568, 1448], ..game }.fills_the_screen(), "maximized over a hidden taskbar");
+        assert!(!FrontWindow { class: "WorkerW", ..game }.fills_the_screen(), "the desktop");
+        assert!(!FrontWindow { monitor: [0; 4], window: [0; 4], ..game }.fills_the_screen(), "no monitor");
+    }
+
+    #[test]
+    fn the_window_in_front_reads_without_a_panic() {
+        let _ = fullscreen_app();
     }
 }

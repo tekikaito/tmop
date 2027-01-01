@@ -85,6 +85,7 @@ section_other #5614 = 其他选项
 section_tray #a62b = 通知区域
 section_task_manager #18bd = 任务管理器
 section_history #d043 = 历史记录
+section_modules #873f = 模块
 section_assistant #0e73 = 助手
 section_files #9bb7 = 皮肤和文件
 section_about #b8f7 = 关于
@@ -1901,6 +1902,44 @@ info_reading #0efd = 正在读取系统信息…
 info_kernel #9e92 = 内核 {release}
 info_os_build #3273 = 内部版本 {number}
 last_boot #3a08 = 上次启动 {time}
+
+# ---- Games (History and Summary)
+
+games_title #4886 = 游戏
+games_subtitle #5248 = 根据每分钟读数生成的报告 · 仅保存在此电脑上
+games_played #4175 = 已玩
+games_about #34fa = 根据占满屏幕并使用显卡的程序识别，至少 10 分钟。
+games_found_by #d58e = 根据全屏和 GPU 使用率识别。
+games_left_out.other #027f = 已排除 {n} 个程序
+games_take_back #12c7 = 点击其实是游戏的程序
+games_history_off #01fd = 没有游戏记录。报告来自读数的历史记录，而它已在“设置”的“历史记录”中关闭。
+games_none #e080 = 还没有游戏记录。在占满屏幕的游戏中至少玩 10 分钟后，报告会显示在此处。
+games_reading #7753 = 正在读取历史记录…
+game_day #334b = {weekday} {month}-{day}
+game_at #977f = {day} {time}
+game_from_to #0b3f = {day} {from} 至 {to}
+game_since #0b18 = {day} {from} 开始，仍在运行
+game_hours #9337 = {hours} 小时 {minutes} 分钟
+game_minutes #c47c = {minutes} 分钟
+game_peak #3a37 = 峰值 · 平均 {average}
+game_highest #a360 = 最高值，{time}
+game_most_of #4e7e = 最多，共 {total}
+game_most #391b = 最多
+game_cpu_temp #cad9 = CPU 温度
+game_gpu_temp #17ca = GPU 温度
+game_load #3259 = 使用率
+game_heat #0e5d = 温度
+game_held.other #934a = CPU 受限：{n} 次，共 {minutes} 分钟
+game_not_held #d278 = CPU 未受限
+game_held_now #7229 = CPU 受限
+game_last #21e9 = 上次游戏：{name}
+game_open #be78 = 打开报告
+game_hide #f011 = 隐藏
+game_is_none #0501 = 不是游戏
+game_is_none_ask #402d = 不是游戏？
+game_is_none_hint #f78f = 将此程序从报告中排除。可在列表底部恢复。
+games_keep #ed35 = 游戏报告
+games_keep_hint #e48c = 游戏结束后：在“系统概览”页面和“历史”中显示包含峰值、温度和 CPU 受限情况的报告。为了识别游戏，TMOP 会查看最前面的窗口，但不会打开游戏进程。游戏名称会保存在此电脑的历史记录中。关闭：不查找，也不记录。
 
 # ---- App history
 

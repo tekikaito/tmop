@@ -88,6 +88,8 @@ pub struct Caps {
     pub delete_safe: bool,
     /// Window levels (always on top, popout on the desktop) and the header pin. Not on Wayland.
     pub window_levels: bool,
+    /// Games are found by the window in front and the GPU use of its program ([`crate::games`]).
+    pub games: bool,
     /// "Run new task" on the Processes page (`crate::launch`).
     pub run_task: bool,
     /// "Run as administrator" in that dialog (the `runas` verb of the shell).
@@ -114,6 +116,7 @@ impl Caps {
         trash: true,
         delete_safe: true,
         window_levels: true,
+        games: true,
         run_task: true,
         run_task_admin: true,
     };
@@ -136,6 +139,7 @@ impl Caps {
         trash: true,
         delete_safe: true,
         window_levels: true,
+        games: false,
         run_task: true,
         run_task_admin: false,
     };
@@ -160,6 +164,7 @@ impl Caps {
         trash: true,
         delete_safe: true,
         window_levels: true,
+        games: false,
         run_task: true,
         run_task_admin: false,
     };
@@ -183,6 +188,7 @@ impl Caps {
         trash: false,
         delete_safe: false,
         window_levels: false,
+        games: false,
         run_task: false,
         run_task_admin: false,
     };
@@ -239,7 +245,7 @@ mod tests {
         let w = Caps::WINDOWS;
         let p = w.proc;
         let procs = [p.efficiency, p.realtime, p.suspend, p.not_responding, p.handles, p.session, p.arch, p.gpu, p.window_owner, p.affinity];
-        let all = [w.inventory, w.taskmgr_replace, w.tray, w.engine, w.volcache, w.mft, w.elevate_relaunch, w.screensaver, w.thermal, w.clocks, w.gpu_engines, w.commit_mem, w.trash, w.delete_safe, w.window_levels, w.run_task, w.run_task_admin];
+        let all = [w.inventory, w.taskmgr_replace, w.tray, w.engine, w.volcache, w.mft, w.elevate_relaunch, w.screensaver, w.thermal, w.clocks, w.gpu_engines, w.commit_mem, w.trash, w.delete_safe, w.window_levels, w.games, w.run_task, w.run_task_admin];
         assert!(all.iter().chain(&procs).all(|b| *b));
         assert_eq!(Caps::probed(Os::Windows, false), Caps::WINDOWS);
     }
@@ -247,7 +253,7 @@ mod tests {
     #[test]
     fn windows_only_features_are_off_elsewhere_and_delete_needs_a_classifier() {
         for c in [Caps::LINUX, Caps::MACOS, Caps::OTHER] {
-            assert!(!(c.taskmgr_replace || c.tray || c.engine || c.volcache || c.mft || c.elevate_relaunch || c.run_task_admin || c.screensaver || c.pawnio || c.proc.network));
+            assert!(!(c.taskmgr_replace || c.tray || c.engine || c.volcache || c.mft || c.elevate_relaunch || c.run_task_admin || c.screensaver || c.pawnio || c.games || c.proc.network));
             // Only Windows has sign-in sessions: elsewhere no Session column or detail row shows 0 (#243).
             assert!(!c.proc.session);
         }

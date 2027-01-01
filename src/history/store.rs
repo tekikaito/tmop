@@ -16,7 +16,7 @@ use crate::process::ProcessRow;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -459,7 +459,7 @@ pub struct Status {
 }
 
 enum Cmd {
-    Row(Row),
+    Row(Box<Row>),
     Delete,
     /// The settings changed.
     Wake,
@@ -502,6 +502,10 @@ struct Shared {
     switch: Mutex<OffSwitch>,
     status: Mutex<Status>,
     agg: Mutex<Aggregator>,
+    /// Look for games ([`Handle::watch_games`]).
+    games: AtomicBool,
+    /// See [`Handle::games_changed`].
+    games_changed: AtomicU64,
 }
 
 impl Shared {
@@ -555,6 +559,8 @@ impl Handle {
             switch: Mutex::new(OffSwitch { off: off_marked(&dir), pending: 0 }),
             status: Mutex::new(Status { writing: Writing::Starting, bytes: 0, dir: dir.clone(), rows_written: 0, rows_dropped: 0, problem: None, size_limited: false }),
             agg: Mutex::new(Aggregator::default()),
+            games: AtomicBool::new(false),
+            games_changed: AtomicU64::new(0),
         });
         let s = shared.clone();
         let thread = std::thread::Builder::new().name("tmop-history".into()).spawn(move || run(Store::new(dir), rx, &s, retry, guard)).ok();
@@ -595,9 +601,15 @@ impl Handle {
                 agg.clear();
                 return;
             }
-            if let Some(row) = agg.push(clock(), snap, procs) {
+            let front = if shared.games.load(Ordering::Relaxed) {
+                crate::platform::fullscreen_app()
+            } else {
+                agg.forget_games();
+                None
+            };
+            if let Some(row) = agg.push_with(clock(), snap, procs, front) {
                 drop(agg);
-                let _ = tx.send(Cmd::Row(row));
+                let _ = tx.send(Cmd::Row(Box::new(row)));
             }
         }
     }
@@ -623,13 +635,24 @@ impl Handle {
         let _ = self.tx.send(Cmd::Delete);
     }
 
+    /// Whether the rows say what was played ([`crate::games`]); off at first. Off, the window in front is not looked at.
+    pub fn watch_games(&self, on: bool) {
+        self.shared.games.store(on, Ordering::Relaxed);
+    }
+
+    /// Goes up each time the files may say something else about games: after a minute of play was written, and after the
+    /// history was deleted.
+    pub fn games_changed(&self) -> u64 {
+        self.shared.games_changed.load(Ordering::Acquire)
+    }
+
     pub fn status(&self) -> Status {
         lock(&self.shared.status).clone()
     }
 
     #[cfg(test)]
     fn send_row(&self, row: Row) {
-        let _ = self.tx.send(Cmd::Row(row));
+        let _ = self.tx.send(Cmd::Row(Box::new(row)));
     }
 
     /// Stops the writer thread and waits for it (tests; TMOP itself only drops the handle).
@@ -681,6 +704,7 @@ fn run(mut store: Store, rx: Receiver<Cmd>, shared: &Shared, retry: Duration, mu
         // Another TMOP may have switched the history off since the last look.
         let marker = off_marked(store.dir());
         lock(&shared.switch).seen(marker);
+        let games = matches!(&cmd, Some(Cmd::Delete)) || matches!(&cmd, Some(Cmd::Row(r)) if r.game.is_some());
         match cmd {
             Some(Cmd::Row(row)) if shared.enabled() => match store.append(&row, today, keep) {
                 Ok(Append::Written) => {
@@ -699,6 +723,9 @@ fn run(mut store: Store, rx: Receiver<Cmd>, shared: &Shared, retry: Duration, mu
             },
             Some(Cmd::Delete) => delete_error = store.delete_all().err().map(|e| Problem::NotEmptied(e.to_string())),
             _ => {}
+        }
+        if games {
+            shared.games_changed.fetch_add(1, Ordering::Release);
         }
         let enabled = shared.enabled();
         if enabled {
@@ -1383,6 +1410,22 @@ mod tests {
         wait_for(&h, "the finished minute is written", |s| s.rows_written == 1);
         let rows = read_range_in(&dir, now - 60, now + 3600);
         assert_eq!(rows.iter().map(|r| (r.start, r.samples)).collect::<Vec<_>>(), [(now, 2)]);
+        h.stop_and_wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_page_hears_of_a_minute_of_play() {
+        let dir = scratch("games");
+        let h = Handle::start_in(dir.clone(), Config::default(), Duration::from_millis(20));
+        h.send_row(row(T0, 1.0));
+        wait_for(&h, "a row without a game", |s| s.rows_written == 1);
+        assert_eq!(h.games_changed(), 0);
+        h.send_row(Row { game: Some(crate::history::GameRow { exe: "star.exe".into(), title: String::new() }), ..row(T0 + 60, 1.0) });
+        wait_for(&h, "a minute of play", |s| s.rows_written == 2);
+        assert_eq!(h.games_changed(), 1);
+        h.delete();
+        wait_for(&h, "deleted", |_| h.games_changed() == 2);
         h.stop_and_wait();
         let _ = std::fs::remove_dir_all(&dir);
     }

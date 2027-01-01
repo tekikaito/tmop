@@ -188,6 +188,7 @@ texts! {
     section_tray = "Notification area";
     section_task_manager = "Task Manager";
     section_history = "History";
+    section_modules = "Modules";
     section_assistant = "Assistant";
     section_files = "Skins and files";
     section_about = "About";
@@ -1932,6 +1933,44 @@ texts! {
     info_kernel(release) = "kernel {release}";
     info_os_build(number) = "build {number}";
     last_boot(time) = "last boot {time}";
+
+    // ---- Games (History and Summary) --------------------------------------------------------------------------------------
+
+    games_title = "Games";
+    games_subtitle = "reports from the readings of each minute \u{b7} stays on this PC";
+    games_played = "Played";
+    games_about = "Found by a program that fills the screen and uses the graphics card, from 10 minutes on.";
+    games_found_by = "Found by its full screen and GPU use.";
+    games_left_out[n] = "{n} program left out" | "{n} programs left out";
+    games_take_back = "Click what is a game after all";
+    games_history_off = "No evening of play is recorded. The reports come from the history of readings, which is switched off in Settings, History.";
+    games_none = "No evening of play is recorded yet. After at least 10 minutes in a game that fills the screen, its report is here.";
+    games_reading = "Reading the history\u{2026}";
+    game_day(weekday, month, day) = "{weekday} {month}-{day}";
+    game_at(day, time) = "{day}, {time}";
+    game_from_to(day, from, to) = "{day}, {from} to {to}";
+    game_since(day, from) = "{day}, since {from}, still running";
+    game_hours(hours, minutes) = "{hours} h {minutes} min";
+    game_minutes(minutes) = "{minutes} min";
+    game_peak(average) = "Peak \u{b7} average {average}";
+    game_highest(time) = "Highest, at {time}";
+    game_most_of(total) = "At most, of {total}";
+    game_most = "At most";
+    game_cpu_temp = "CPU temp.";
+    game_gpu_temp = "GPU temp.";
+    game_load = "Use";
+    game_heat = "Temperatures";
+    game_held(minutes)[n] = "CPU limited: once, {minutes} min" | "CPU limited: {n} times, {minutes} min in all";
+    game_not_held = "CPU not limited";
+    game_held_now = "CPU limited";
+    game_last(name) = "Last played: {name}";
+    game_open = "Open the report";
+    game_hide = "Hide";
+    game_is_none = "Not a game";
+    game_is_none_ask = "Not a game?";
+    game_is_none_hint = "Leaves this program out of the reports. It can be taken back at the bottom of the list.";
+    games_keep = "Reports about games";
+    games_keep_hint = "After a game: a report with peaks, temperatures and when the CPU was limited, on the Summary page and under History. To notice a game, TMOP looks at the window in front; it does not open the game. The name of the game is kept in the history on this PC. Off: nothing is looked for and nothing is noted.";
 
     // ---- App history ------------------------------------------------------------------------------------------------------
 

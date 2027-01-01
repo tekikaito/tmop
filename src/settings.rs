@@ -2,7 +2,7 @@
 //!
 //! * the file is a JSON object `{ "version": 1, "general": {..}, "window": {..},
 //!   "appearance": {..}, "graphs": {..}, "popout": {..}, "docker": {..}, "alerts": {..},
-//!   "tray": {..}, "history": {..}, "candidates": {..}, "assistant": {..} }` with camelCase keys;
+//!   "tray": {..}, "history": {..}, "games": {..}, "candidates": {..}, "assistant": {..} }` with camelCase keys;
 //! * an older `version` is upgraded step by step (1→2→…) by [`MIGRATIONS`];
 //! * a file without `version` is TMOG's format (`schemaVersion` 12, also what TMOP 0.1 wrote) and
 //!   is converted by [`migrate_v12`]; TMOG keys TMOP doesn't implement are dropped;
@@ -45,6 +45,7 @@ pub struct Settings {
     pub alerts: Alerts,
     pub tray: Tray,
     pub history: History,
+    pub games: Games,
     pub candidates: Candidates,
     /// The assistant (#342), off by default. Added without a version bump: an older TMOP drops the
     /// section as unknown. As long as the file is JSON, a damaged one costs only the damaged fields.
@@ -314,6 +315,37 @@ pub struct History {
     pub keep_days: u32,
 }
 
+/// The reports about games (see [`crate::games`]), a module. Added in 0.33 without a version bump: older files load with it off.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Games {
+    /// Look for games and show their reports, off by default. Off: the window in front is not looked at either.
+    pub enabled: bool,
+    /// Image names the user said are no games. Their minutes stay in the history; the reports leave them out.
+    pub not_games: Vec<String>,
+    /// The card on the Summary is hidden for everything played up to this time (seconds since 1970).
+    pub hidden_until: i64,
+}
+
+impl Games {
+    pub fn is_not_a_game(&self, exe: &str) -> bool {
+        self.not_games.iter().any(|n| crate::games::same_exe(n, exe))
+    }
+
+    /// The user says whether `exe` is a game. Returns whether that changed anything.
+    pub fn say(&mut self, exe: &str, game: bool) -> bool {
+        if game != self.is_not_a_game(exe) {
+            return false;
+        }
+        if game {
+            self.not_games.retain(|n| !crate::games::same_exe(n, exe));
+        } else {
+            self.not_games.push(exe.to_string());
+        }
+        true
+    }
+}
+
 /// The clean-up candidates (#341). Added in 0.27 without a version bump: older files load with it off.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -411,6 +443,7 @@ impl Default for Settings {
             alerts: Alerts::default(),
             tray: Tray::default(),
             history: History::default(),
+            games: Games::default(),
             candidates: Candidates::default(),
             assistant: Assistant::default(),
             read_only: false,
@@ -862,7 +895,7 @@ pub fn peek(path: &Path) -> Result<Option<Settings>, std::io::ErrorKind> {
 /// `history`, `candidates` and `assistant` sections (TMOG has none: an import must not switch a history
 /// back on, nor the list of candidates or the assistant) and the language.
 pub fn after_import(current: &Settings, imported: Settings) -> Settings {
-    Settings { read_only: current.read_only, tray: current.tray.clone(), history: current.history.clone(), candidates: current.candidates.clone(), assistant: current.assistant.clone(), appearance: Appearance { language: current.appearance.language.clone(), ..imported.appearance }, ..imported }
+    Settings { read_only: current.read_only, tray: current.tray.clone(), history: current.history.clone(), games: current.games.clone(), candidates: current.candidates.clone(), assistant: current.assistant.clone(), appearance: Appearance { language: current.appearance.language.clone(), ..imported.appearance }, ..imported }
 }
 
 /// Loads TMOP's settings; on first run imports TMOG's file if present.
@@ -923,7 +956,7 @@ mod tests {
         // Unimplemented TMOG keys are gone from the written file.
         let out: Map<String, Value> = serde_json::from_str(&s.to_json()).unwrap();
         let keys: Vec<&str> = out.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["version", "general", "window", "appearance", "graphs", "popout", "docker", "alerts", "tray", "history", "candidates", "assistant"]);
+        assert_eq!(keys, ["version", "general", "window", "appearance", "graphs", "popout", "docker", "alerts", "tray", "history", "games", "candidates", "assistant"]);
         assert!(!s.to_json().contains("diskLights"));
     }
 
@@ -1356,6 +1389,19 @@ mod tests {
         assert!(Settings::from_json(r#"{"version":1,"tray":{"keepRunning":"yes"}}"#).is_err());
         // An unknown key inside the section is dropped like any other.
         assert_eq!(parse(r#"{"version":1,"tray":{"startHidden":true}}"#).unknown_keys, ["tray.startHidden"]);
+    }
+
+    #[test]
+    fn what_is_no_game_can_be_taken_back() {
+        let mut g = parse(r#"{"version":1}"#).settings.games;
+        assert_eq!(g, Games::default());
+        assert!(!g.enabled, "a module is off until someone wants it");
+        assert!(!g.say("Star.exe", true), "nothing to take back");
+        assert!(g.say("Star.exe", false) && !g.say("STAR.EXE", false));
+        assert!(g.is_not_a_game("star.exe"));
+        let file = serde_json::to_value(Settings { games: g.clone(), ..Default::default() }).unwrap();
+        assert_eq!(file["games"], serde_json::json!({"enabled": false, "notGames": ["Star.exe"], "hiddenUntil": 0}));
+        assert!(g.say("star.exe", true) && g.not_games.is_empty());
     }
 
     /// The history section (#338): an older file loads with it on and 14 days, without a version

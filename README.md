@@ -84,6 +84,7 @@ curl -fsSL https://tmop.dev/install.sh | sh
 - **See which programs drain the CPU's power:** on *Processes*, open *Columns* and tick *Power (est.)*. It is an estimate in watts, shown where the CPU package power is (see the table below): the CPU's power above its idle level, split between the programs by CPU time. With *Group by app* an app's row adds up its processes. Hover the column header for the CPU package figure of the moment and the part no program was given (*system idle / not attributed*). See *Good to know* for how it is worked out and what it leaves out.
 - **Check your laptop battery's health:** *Power & Freq* shows a *Battery health (est.)* tile with the full charge against the design capacity (in percent and Wh) and the cycle count, where the system reports them. The health is an estimate (the full charge is what the battery's fuel gauge has learned), and so is the time left or to full under *Power source* ("1 h 30 min left (est.)").
 - **See problems your PC recorded:** the *Recorded problems* link at the top of *Summary* opens the *Findings* page, with things such as disk errors and crashes, and on Windows unexpected restarts, from the last 7 days. [More about Findings](#findings-problems-your-pc-recorded).
+- **Get a report after a game (Windows, off by default):** switch on *Settings → Modules → Reports about games*. After at least 10 minutes in a game that fills the screen, *Summary* shows a card with the peaks, the temperatures and how often the system held the CPU back, and the *Games* view of *App history* keeps every evening as long as the history does. TMOP takes a program for a game when it fills the screen and uses the graphics card; if it is wrong, press *Not a game*. It does not open the game's process and measures no frame rate.
 - **See which programs start with your computer, which apps are installed** and a lot more in the
   menu on the left.
 - **Open the small desktop monitor** with the *Popout* button at the bottom left.
@@ -153,6 +154,10 @@ there.) The files go by your computer's date: with the date set back, minutes th
 recorded are left out (up to N days of lines after N days back); a file dated in the future stays
 until that date has passed; and with the date wrongly far ahead for more than ten minutes, the
 older files are deleted.
+
+With *Settings → Modules → Reports about games* switched on (Windows, off by default), such a line also has
+the file name and the product name of the game that was played in that minute, never a window title. Switched off,
+TMOP does not look for games.
 
 TMOP can also keep the list of what the *Candidates* view of *Disk Space* found, for `TMOP --mcp` (see
 [Let your own assistant read TMOP](#let-your-own-assistant-read-tmop)). This is off until you switch on

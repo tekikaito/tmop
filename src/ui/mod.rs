@@ -22,6 +22,7 @@ pub mod disk_drives;
 pub mod disk_recent;
 pub mod diskspace_page;
 pub mod docker;
+pub mod games;
 pub mod gpu_activity;
 pub mod graph_map;
 pub mod ground;
@@ -660,6 +661,7 @@ pub struct App {
     alert_lang: std::sync::Arc<std::sync::Mutex<Lang>>,
     /// The history on disk (#338): fed on the sampler thread, written on its own thread.
     pub history: crate::history::Handle,
+    pub games: games::GamesState,
     pub page: Page,
     pub device: Device,
     pub popout_open: bool,
@@ -941,6 +943,7 @@ impl App {
             alert_cfg,
             alert_lang,
             history,
+            games: Default::default(),
             page,
             device,
             popout_open: popout_only || settings_popout_on,
@@ -1995,6 +1998,7 @@ impl App {
         }
         // Another TMOP may have switched the history off: the switch here follows.
         self.settings_dirty |= self.history.sync(&mut self.settings.history);
+        self.history.watch_games(self.games_on());
         // Sampled at once, so that switching off closes the device even while updates are paused.
         if crate::metrics::pawnio::set_enabled(self.caps.pawnio && self.settings.general.pawnio_cpu_temperature) {
             self.sampler.refresh();

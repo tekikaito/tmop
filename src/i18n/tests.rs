@@ -429,7 +429,7 @@ fn arguments_in_another_order_are_meant() {
         "found_kernel_io",
     ];
     // "belegt mit 3 Prozessen 2 GB Arbeitsspeicher": the number of processes comes first. "Images: 3 entfernt": what was removed.
-    const MEANT: &[&str] = &["doing_memory_across", "doing_cpu_across", "doing_disk_across", "alert_above", "recent_day", "said_pruned_size", "said_pruned",
+    const MEANT: &[&str] = &["doing_memory_across", "doing_cpu_across", "doing_disk_across", "alert_above", "game_day", "recent_day", "said_pruned_size", "said_pruned",
         // A date: "28.12.", in English "12-28". "{n}-mal ein Absturz von X": how often comes first. "75 Sekunden lang bei 50 %": so does how long.
         "found_blue_screen_code", "found_file_system", "found_app_crash", "found_kernel_io", "found_program_crash", "measured_plan_state", "measured_plan_clock", "measured_system_limit", "measured_no_cause"];
     let order = |t: &str| split(t).unwrap().into_iter().filter_map(|p| if let Part::Arg(a) = p { Some(a.to_string()) } else { None }).collect::<Vec<_>>();
@@ -457,7 +457,7 @@ fn arguments_in_another_order_are_meant() {
 fn units_and_signs_stay_with_their_argument() {
     const UNITS: &[&str] = &["%", "\u{b0}", "GB", "MB", "KB", "B", "GHz", "MHz", "W", "Wh", "s", "ms", "min", "h", "d", "m", "x", "\u{d7}", "/", "fps", "FPS", "RPM", "V", "K", "+"];
     // The German has the unit as a word ("Std.", "Min."), or says it in another place.
-    const MEANT: &[&str] = &["frames_per_second", "lasted_minutes", "problems_age_hours", "gone_minutes_warning", "popout_disk_rates", "alert_minutes", "ago_minutes", "ago_hours", "ago_days", "age_minutes", "del_partly", "elapsed_minutes", "elapsed_both", "engine_minutes_ago", "engine_hours_ago", "said_no_prune", "watched_minutes", "watched_hours", "watched_hours_minutes"];
+    const MEANT: &[&str] = &["frames_per_second", "lasted_minutes", "problems_age_hours", "gone_minutes_warning", "popout_disk_rates", "alert_minutes", "ago_minutes", "ago_hours", "ago_days", "game_hours", "game_minutes", "game_held", "age_minutes", "del_partly", "elapsed_minutes", "elapsed_both", "engine_minutes_ago", "engine_hours_ago", "said_no_prune", "watched_minutes", "watched_hours", "watched_hours_minutes"];
     // What is behind each argument: its unit or sign.
     let behind = |text: &str| -> BTreeSet<(String, String)> {
         let parts = split(text).unwrap();

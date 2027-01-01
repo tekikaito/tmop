@@ -946,7 +946,7 @@ into the program: `src/i18n/de.txt` and `src/i18n/zh-CN.txt`. `src/i18n/file.rs`
 `docs/translating/german-glossary.md` and `docs/translating/chinese-glossary.md`. Simplified Chinese has all texts and is marked as
 experimental, as nobody who speaks it has read them all. German so far: the sidebar, the header and the status bar, the popout, the compact mode, the menu of the icon in the
 notification area, the menu of a table's header, all sections of the *Settings*, the notifications of the alerts, the *Summary* page, the
-*Processes* page with its details, menus and dialogs, the *Performance* page with *GPU activity*, the *Connections* page, the *Power & Freq* page, the *Flight Recorder* page, the *Findings* page, the *Installed Apps* page, the *Benchmarks* page, the *System Info*, *App history*, *Startup apps*, *Users* and *Services* pages with the questions before a service is stopped, the *Drivers* page, and the *Disk Space* page with *Clean up*, *Candidates* and the questions before something is deleted, the assistant's panels on *Findings* and *Candidates* without what is sent to the model and what it answers, and the *Docker* page without what the engine, a container or Compose says itself.
+*Processes* page with its details, menus and dialogs, the *Performance* page with *GPU activity*, the *Connections* page, the *Power & Freq* page, the *Flight Recorder* page, the *Findings* page, the *Installed Apps* page, the *Benchmarks* page, the *System Info*, *App history* with its *Games* view, *Startup apps*, *Users* and *Services* pages with the questions before a service is stopped, the *Drivers* page, and the *Disk Space* page with *Clean up*, *Candidates* and the questions before something is deleted, the assistant's panels on *Findings* and *Candidates* without what is sent to the model and what it answers, and the *Docker* page without what the engine, a container or Compose says itself.
 
 - **Rule 223, a text is a whole sentence.** Every language has its own sentence with its own order of the arguments and its
   own plural forms; nothing is glued from parts. Entries that each stand for themselves may be listed side by side, divided by a dot
@@ -1393,6 +1393,26 @@ The tests added for the review findings of #346 were each checked to fail with t
 
 ```sh
 cargo test --locked --lib -- history:: settings:: ui::settings_page
+```
+
+## Reports about games
+
+A module (*Settings*, *Modules*), off at first and on Windows only. The rules stand in full in `src/games/mod.rs`.
+
+- **Rule 305, a minute of play.** In at least half of a minute's samples one program had the screen to itself, or was found
+  playing before and still runs, and its GPU use was at least 30 % on average. Without a reading of its GPU use nothing is
+  concluded. Browsers, players and the like are left out by name. Only window calls are used, never the game's process.
+  While the module is off, the window in front is not looked at.
+- **Rule 306, an evening of play.** Minutes of the same program with breaks of at most 5 minutes, and at least 10 minutes of
+  play. There is no second file: the reports are read from the history, and go with it.
+- **Rule 307, the report says only what was read.** A figure no minute had is no reading, never 0. "CPU limited" counts the
+  minutes in which the system reported it, and is left out when the system never told.
+
+The tests use made-up readings. What a real game does (exclusive full screen, a launcher with another name, a game that
+needs little of the GPU) is not tested.
+
+```sh
+cargo test --locked --lib -- games
 ```
 
 ## MCP server (#341)

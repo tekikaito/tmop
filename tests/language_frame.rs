@@ -1929,6 +1929,85 @@ fn the_benchmarks_page(run: &mut Run) {
     finished(wrong, all, &["Benchmarks", "Alle starten", "CPU-Temp. \u{b7} vor 12 s", "CPU, ein Thread", "gepuffert", "Abgebrochen", "Der Test ist fehlgeschlagen: made up"]);
 }
 
+/// The *Games* view of the History page, and its card on the Summary.
+fn the_games(run: &mut Run) {
+    use tmop::games::sessions::{Minute, Session};
+    use tmop::history::GameRow;
+    let mut snap = full_snapshot();
+    snap.uptime = Some(Duration::from_secs(90_000));
+    // Noon on a day long gone, so that no text depends on today: an evening with everything, one of a PC that tells
+    // little under a long name, and one the CPU was never held back in.
+    let start = 1_798_632_000;
+    let session = |back: i64, minutes: i64, exe: &str, title: &str, kind: u8| {
+        let start = start - back * 86_400;
+        let v = |i: i64, low: f32, span: f32| Some(low + span * ((i * 7 % 10) as f32 / 10.0));
+        let minute = |i: i64| Minute {
+            start: start + i * 60,
+            samples: 60,
+            game: Some(GameRow { exe: exe.into(), title: title.into() }),
+            cpu_avg: v(i, 30.0, 40.0),
+            cpu_max: v(i, 60.0, 39.0),
+            gpu_avg: v(i, 80.0, 15.0).filter(|_| kind != 1),
+            gpu_max: v(i, 90.0, 10.0).filter(|_| kind != 1),
+            cpu_temp: v(i, 60.0, 31.0).filter(|_| kind != 1),
+            gpu_temp: v(i, 62.0, 12.0).filter(|_| kind != 1),
+            mem_max: Some(21 * GB),
+            mem_total: (kind != 1).then_some(32 * GB),
+            held: (kind != 1).then_some(kind == 0 && matches!(i, 40..=52 | 90..=97)),
+        };
+        Session { game: GameRow { exe: exe.into(), title: title.into() }, start, end: start + minutes * 60, minutes: (0..minutes).map(minute).collect() }
+    };
+    let played = vec![session(0, 147, "star.made", "Starlight Drifters.made", 0), session(1, 12, "a very long name of a program.made", "", 1), session(3, 61, "kart.made", "Kart.made", 2)];
+    let own = |t: &str| t.contains(".made") || t.contains("made up") || t.split(|c: char| !c.is_alphabetic()).all(|w| matches!(w, "" | "CPU" | "GPU" | "GB" | "C" | "Apps" | "Min" | "von"));
+    let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
+    run.app.settings.games.enabled = true;
+    run.app.games.open = true;
+    // The page asks once for what is in the (empty) history; from then on it shows what is put there.
+    while run.app.games.sessions.ok().is_none() {
+        plain(run, Lang::En, PAGE_SIZES[1], Vec::new(), &snap, &[], |app, ui, fd| app.app_history_page(ui, fd));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for (name, data) in [("played", Ok(played.clone())), ("little", Ok(vec![played[1].clone()])), ("never held back", Ok(vec![played[2].clone()])), ("none", Ok(Vec::new())), ("no history", Ok(Vec::new())), ("failed", Err("made up".to_string()))] {
+        run.app.settings.history.enabled = name != "no history";
+        run.app.settings.games.not_games = if name == "played" { vec!["paint.made".into(), "film.made".into()] } else { Vec::new() };
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+            load(&mut run.app.games.sessions, &data);
+            // A click of the pointer that goes everywhere leaves the page as it was.
+            run.app.games.open = true;
+            run.app.page = Page::AppHistory;
+            plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.app_history_page(ui, fd))
+        };
+        let what = format!("games, {name}");
+        let mut look = Look { what: &what, own: &own, table: false, wrong: &mut wrong, all: &mut all };
+        look.at_rest(run, &PAGE_SIZES, &mut frame);
+        look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+    }
+    run.app.settings.history.enabled = true;
+    run.app.settings.games.not_games.clear();
+    load(&mut run.app.games.sessions, &Ok(played));
+    let calm = cases().into_iter().find(|c| c.name == "calm").unwrap();
+    run.page = "summary with a game".into();
+    for size in SIZES {
+        let en = run.summary(Lang::En, size, &calm);
+        let de = run.summary(Lang::De, size, &calm);
+        let what = format!("summary with a game at {size:?}");
+        wrong.extend(left_english(&de, &en).into_iter().filter(|t| !own(t)).map(|t| format!("{what}: still English: {t:?}")));
+        wrong.extend(under_an_icon(&de, &run.icons).into_iter().map(|t| format!("{what}: {t}")));
+        wrong.extend(unmarked(&run.summary(Lang::Marked, size, &calm)).into_iter().filter(|t| !own(&outside(t))).map(|t| format!("{what}: not from the table: {t:?}")));
+        wrong.extend(collisions(&en, size).into_iter().map(|t| format!("{what}, English: {t}")));
+        wrong.extend(collisions(&de, size).into_iter().map(|t| format!("{what}: {t}")));
+        all.extend(de.into_iter().map(|d| d.text));
+    }
+    // Off, as it is at first: no card, and the History page has no other view.
+    run.app.settings.games = Default::default();
+    let off = run.summary(Lang::De, SIZES[5], &calm);
+    assert!(!off.iter().any(|d| d.text.contains("Starlight")), "the card is there while the module is off");
+    let page = plain(run, Lang::De, PAGE_SIZES[4], Vec::new(), &snap, &[], |app, ui, fd| app.app_history_page(ui, fd));
+    assert!(!page.iter().any(|d| d.text == "Spiele" || d.text.contains("Starlight")), "the view is there while the module is off");
+    run.app.games.open = false;
+    finished(wrong, all, &["Spiele", "GESPIELT", "Kein Spiel", "Kein Spiel?", "Starlight Drifters.made", "Zuletzt gespielt: Starlight Drifters.made", "CPU begrenzt: 2 Mal, zusammen 21 Min.", "CPU nicht begrenzt", "2 Programme ausgenommen", "Ausblenden"]);
+}
+
 /// System Info, App history, Startup apps, Users and Services, with what this system says and what the others do.
 fn the_inventory_pages(run: &mut Run) {
     use tmop::pro::drivers::control::{self, Action, Control, Done};
@@ -2897,6 +2976,7 @@ const PARTS: &[&[(&str, Page0)]] = &[
         ("the_apps_page", |run, _| the_apps_page(run)),
         ("the_benchmarks_page", |run, _| the_benchmarks_page(run)),
         ("the_inventory_pages", |run, _| the_inventory_pages(run)),
+        ("the_games", |run, _| the_games(run)),
         ("the_drivers_page", |run, _| the_drivers_page(run)),
         ("the_docker_page", |run, _| the_docker_page(run)),
     ],

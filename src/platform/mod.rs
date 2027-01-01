@@ -39,6 +39,14 @@ mod imp;
 
 pub use imp::*;
 
+/// The process whose window fills its monitor in front of the others (a game, a film), for
+/// [`crate::games`]. Only window calls: the process is not opened. `None` where there is no such window, and off Windows,
+/// where nothing is asked ([`Caps::games`]).
+#[cfg(not(windows))]
+pub fn fullscreen_app() -> Option<u32> {
+    None
+}
+
 /// Opens a folder (or selects a file) in the file manager.
 pub fn reveal(path: &std::path::Path) -> Result<(), outside::ShowError> {
     outside::show(path, outside::Request::Reveal(path.into()), || imp::reveal(path))

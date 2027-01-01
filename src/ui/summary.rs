@@ -167,6 +167,8 @@ impl App {
         // The findings link reads the loader: a read started on the Findings page finishes here too.
         let findings = super::findings_page::polled_link(fd.lang, &mut self.pro.findings, crate::findings::now_secs(), super::findings_page::local_offset());
         let (v, groups) = self.assess(fd, now);
+        let last_played = self.last_played(fd);
+        let mut game_click = None;
         let area = ui.max_rect();
         // The warm backdrop comes from the window's background (#291): while see-through the
         // whole background takes the tint instead (from the next frame's clear colour on).
@@ -192,6 +194,10 @@ impl App {
                     y += self.doing_card(ui, fd, top.x, y, w, &v, &groups, &mut go) + GAP_Y;
                     y += self.memory_row(ui, fd, top.x, y, w, &v, &groups, tiles, &mut go) + GAP_Y;
                 }
+                // What was played stands back while the page explains what is going on.
+                if let Some(s) = last_played.as_ref().filter(|_| !v.explain) {
+                    y += self.games_card(ui, fd, top.x, y, w, s, &mut game_click) + GAP_Y;
+                }
                 if !(v.explain && tiles) {
                     y += self.resource_cards(ui, fd, top.x, y, w, &v, &mut go) + GAP_Y;
                 }
@@ -207,6 +213,9 @@ impl App {
             super::decor::draw(&ui.painter().with_clip_rect(free), decor, super::decor::Spot::Strip, free);
         }
         self.go(go, fd, now);
+        if let Some(c) = game_click {
+            self.clicked_on_games(c);
+        }
     }
 
     /// The verdict and the app groups, busiest first: the same for this page and the compact mode.
