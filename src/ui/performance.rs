@@ -627,7 +627,7 @@ impl App {
                 cy += ph + 10.0;
                 legend_row(&p, &pal, ix + 36.0, cy + 12.0, &[(tr!(lang, in_use), c, false)], hover.as_deref(), ix + gw);
                 cy += 24.0;
-                let (below, full) = (pos2(ix, cy), iw);
+                let (below, full) = (pos2(ix, cy + 6.0), iw);
                 let iw = linked::left_width(full);
                 // In use / cached / free, each a reading only where it was read (#306).
                 let ([used, cached, free], fill) = memory_split(&s.memory);
@@ -887,7 +887,7 @@ impl App {
                 cy += ph + 10.0;
                 legend_row(&p, &pal, ix + 64.0, cy + 12.0, &[(tr!(lang, receive), c, false), (tr!(lang, send_rate), c, true)], hover.as_deref(), ix + gw);
                 cy += 24.0;
-                let (below, full) = (pos2(ix, cy), iw);
+                let (below, full) = (pos2(ix, cy + 6.0), iw);
                 let iw = if self.caps.proc.network { linked::left_width(full) } else { full };
                 let facts = vec![
                     (tr!(lang, receive).to_string(), s.network.rx().text(format_rate)),

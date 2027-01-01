@@ -1,7 +1,7 @@
 //! What the linked Performance history keeps beside the graphs: for each sample the processes that used the most, and a
 //! history of its own for each GPU engine, GPU memory and temperature sensor. After pull request #212 by Galygious.
 
-use super::{is_gap, GpuTempKind, Series, Snapshot, SOURCES};
+use super::{is_gap, GpuTempKind, Series, Snapshot};
 use crate::process::{netio, ProcessRow};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
@@ -117,10 +117,21 @@ pub struct GpuParts {
     pub shared: Series,
 }
 
+/// What a temperature sensor measures; the page says it in its language.
+#[derive(Clone, Debug)]
+pub enum Measured {
+    Cpu,
+    /// The card's number, when there is more than one.
+    Gpu(Option<usize>, GpuTempKind),
+    /// Name and title of the drive, as in [`super::DiskDrive`].
+    Drive(String, String),
+    Zone(String),
+}
+
 /// One temperature sensor over time.
 #[derive(Clone, Debug)]
 pub struct SensorHistory {
-    pub label: String,
+    pub what: Measured,
     pub values: Series,
 }
 
@@ -165,8 +176,8 @@ impl Linked {
             }
         }
         let now = sensors(snap);
-        for (id, label, _) in &now {
-            self.sensors.entry(id.clone()).or_insert_with(|| SensorHistory { label: String::new(), values: Series::new(capacity) }).label.clone_from(label);
+        for (id, what, _) in &now {
+            self.sensors.entry(id.clone()).or_insert_with(|| SensorHistory { what: what.clone(), values: Series::new(capacity) }).what.clone_from(what);
         }
         for (id, s) in &mut self.sensors {
             s.values.push(now.iter().find(|n| n.0 == *id).map_or(f32::NAN, |n| n.2));
@@ -186,26 +197,25 @@ impl Linked {
     }
 }
 
-/// (what it is, label, °C) of every temperature in `snap`.
-fn sensors(snap: &Snapshot) -> Vec<(String, String, f32)> {
+/// (its key, what it measures, °C) of every temperature in `snap`.
+fn sensors(snap: &Snapshot) -> Vec<(String, Measured, f32)> {
     let mut out = Vec::new();
     if let Some((_, c)) = &snap.thermal.cpu {
-        out.push(("0cpu".to_string(), "CPU".to_string(), *c));
+        out.push(("0cpu".to_string(), Measured::Cpu, *c));
     }
     for (i, a) in snap.gpu.adapters.iter().enumerate() {
         for t in &a.temps {
-            let gpu = if snap.gpu.adapters.len() > 1 { format!("GPU {i}") } else { "GPU".to_string() };
-            let label = if t.kind == GpuTempKind::Gpu { gpu } else { format!("{gpu} \u{b7} {}", t.kind.label()) };
-            out.push((format!("1gpu:{}:{}", a.id, t.kind.label()), label, t.c));
+            let card = (snap.gpu.adapters.len() > 1).then_some(i);
+            out.push((format!("1gpu:{}:{}", a.id, t.kind.label()), Measured::Gpu(card, t.kind), t.c));
         }
     }
     for d in &snap.disk.drives {
         if let Some(t) = &d.temperature {
-            out.push((format!("2disk:{}", d.id), if d.title.is_empty() { d.name.clone() } else { d.title.clone() }, t.c));
+            out.push((format!("2disk:{}", d.id), Measured::Drive(d.name.clone(), d.title.clone()), t.c));
         }
     }
     for (name, c) in &snap.thermal.zones {
-        out.push((format!("3zone:{name}"), format!("{name} \u{b7} {}", SOURCES.sensor), *c));
+        out.push((format!("3zone:{name}"), Measured::Zone(name.clone()), *c));
     }
     out.retain(|s| s.2.is_finite());
     out

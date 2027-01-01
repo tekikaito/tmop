@@ -1340,6 +1340,7 @@ Apps
 Average
 Average of all logical processors
 BACKGROUND PROCESSES · #
+BUSY AT THE SAME TIME
 Background
 Base # GHz
 Base speed
@@ -1375,6 +1376,7 @@ DISK READ
 DISK WRITE
 Dedicated memory
 Disk
+Disk # (C: D:)
 Disk #%
 Disk activity is also high (#%); with memory this full, Windows may be paging.
 Disk —
@@ -1396,9 +1398,15 @@ Free # B
 Free —
 GB
 GPU
+GPU #
+GPU # · Hot spot
+GPU # · Memory
+GPU # · Memory junction
 GPU #%
 GPU ACTIVITY
+GPU BY PROCESS
 GPU —
+Grew the most since the sample before
 Group by app
 H
 HANDLES
@@ -1418,6 +1426,7 @@ Kernel time
 L# cache
 LINK SPEED
 LOGICAL PROCESSORS · LAST # S
+Latest
 Link speed
 Logical processors
 M
@@ -1433,25 +1442,30 @@ MB
 MB/s
 MEM · #S
 MEMORY
+MEMORY BY PROCESS
 Made Up GPU maker's CPU
 Memory
 Memory #%
 Memory (scale # B)
 Memory is almost full.
 Memory —
+Most in use
 NAME
 NET RX
 NET TX
 NETWORK
+NETWORK BY PROCESS
 Network
 No
 No battery reported
 No containers on this engine.
+No earlier sample to compare with
 No new readings for # min.
 No new readings for # s.
 No plans offered
 No reading
 No resource is under pressure.
+Not recorded for this moment
 Not reported by this system
 Not responding
 OTHER GPU # · GPU (HWINFO)
@@ -1483,6 +1497,7 @@ R — · W —
 READ SPEED
 RECEIVE
 Read
+Read · all drives
 Receive
 Recorded problems: not read yet ›
 Refresh
@@ -1505,8 +1520,10 @@ See studio.made's processes
 Send
 Services
 Show memory users
+Show the GPUs separately to see it
 Sockets
 Sort processes by CPU →
+Starting the network counters
 Suspend
 Suspended
 TCTL/TDIE
@@ -1516,6 +1533,7 @@ THREADS
 TIMELINE
 TOP CONSUMERS
 TOP CPU CONSUMERS · # S
+TRANSFERS BY PROCESS
 TZ#
 TZ# # °C
 TZ# · ACPI zone
@@ -1543,6 +1561,7 @@ WRITE SPEED
 What is my PC doing?
 Windows
 Write
+Write · all drives
 Zones
 all physical disks
 base # GHz · boost # GHz
@@ -1593,9 +1612,11 @@ user.made
 #% · # GHz
 #C / #T
 #C / #T · # GHz
+At the pointer
 Base speed
 Boost speed
 CPU
+CPU BY PROCESS
 CPU DETAILS
 Clock speed
 Cores
@@ -1624,6 +1645,7 @@ Memory
 NETWORK
 Network
 No
+Not recorded for this moment
 PROCESSES
 Physical cores
 Power plan
@@ -1653,6 +1675,7 @@ secret.made
 up.made
 — kernel
 ↓# ↑# MB/s
+−# · #% · #% · click to hold
 
 == performance Disk
 # / # GB
@@ -1678,25 +1701,30 @@ GPU
 GPU # · Made Up GPU #
 GPU # · Other GPU #
 Hide GPU activity
+Latest
 MEMORY
 Made Up GPU disk
 Memory
 NETWORK
 Network
+Not recorded for this moment
 R # KB/s · W # MB/s
 R # MB/s · W # MB/s
 R — · W —
 READ SPEED
 Read
+Read · all drives
 Refresh
 STORAGE USED
 Show GPUs separately
 Show disks separately
 TEMPERATURE
 THERMALS
+TRANSFERS BY PROCESS
 Thermals
 WRITE SPEED
 Write
+Write · all drives
 all physical disks
 grouped
 now
@@ -1795,10 +1823,12 @@ GPU
 GPU # · Made Up GPU #
 GPU # · Other GPU #
 GPU ACTIVITY
+GPU BY PROCESS
 GPU ↑
 HOT SPOT
 Hide GPU activity
 Intel GPU usage counts the programs TMOP may read. Programs of other users are not included.
+Latest
 MADE UP GPU # · HOT SPOT
 MADE UP GPU # · MEMORY JUNCTION
 MADE UP GPU # · MEMORY TEMPERATURE
@@ -1812,6 +1842,7 @@ Move right
 NETWORK
 Network
 No GPU Engine performance counters were reported.
+Not recorded for this moment
 OTHER GPU # · HOT SPOT
 OTHER GPU # · MEMORY JUNCTION
 OTHER GPU # · MEMORY TEMPERATURE
@@ -1824,8 +1855,10 @@ Refresh
 SHARED
 SHARED MEMORY
 Save table as CSV…
+Shared memory
 Show GPUs separately
 Show disks separately
+Show the GPUs separately to see it
 TEMP
 TEMPERATURE
 THERMALS
@@ -1873,6 +1906,7 @@ Free —
 GPU
 GPU # · Made Up GPU #
 GPU # · Other GPU #
+Grew the most since the sample before
 HARD FAULTS
 Hard faults per second
 Hide GPU activity
@@ -1880,9 +1914,14 @@ IN USE
 In use
 In use # GB
 In use —
+Latest
+MEMORY BY PROCESS
 Memory
+Most in use
 NETWORK
 Network
+No earlier sample to compare with
+Not recorded for this moment
 PAGE FILE
 PAGE FILE IN USE
 PAGES READ
@@ -1924,6 +1963,7 @@ Link speed
 MB/s
 MEMORY
 Memory
+NETWORK BY PROCESS
 Network
 RECEIVE
 Receive
@@ -1932,6 +1972,7 @@ SEND
 Send
 Show GPUs separately
 Show disks separately
+Starting the network counters
 THERMALS
 Thermals
 Throughput (GetIfTable#, all adapters)
@@ -1954,6 +1995,8 @@ previews: last # s
 #% · # GHz
 ACPI thermal zones (firmware sensors, not the CPU package)
 ACPI: #
+At the pointer
+BUSY AT THE SAME TIME
 CPU
 DISK
 DISK # (C: D:) · TEMPERATURE
@@ -1962,13 +2005,18 @@ Disk
 Disk # (C: D:)
 Docker
 GPU
+GPU #
 GPU # °C · held
+GPU # · Hot spot
 GPU # · Made Up GPU #
+GPU # · Memory
+GPU # · Memory junction
 GPU # · Other GPU #
 GPU · HWiNFO · held
 Hide GPU activity
 Hottest now
 Hottest sensor
+Latest
 MADE UP GPU # · GPU (HWINFO)
 MADE UP GPU # · HOT SPOT (HWINFO)
 MADE UP GPU # · MEMORY (HWINFO)
@@ -1978,6 +2026,7 @@ Memory
 NETWORK
 Network
 No temperature source available. For CPU temperature, see PawnIO in Settings → General, or HWiNFO's Shared Memory Support.
+Not recorded for this moment
 OTHER GPU # · GPU (HWINFO)
 OTHER GPU # · HOT SPOT (HWINFO)
 OTHER GPU # · MEMORY (HWINFO)
@@ -1997,6 +2046,7 @@ now
 previews: last # s
 °C
 ↓# ↑# MB/s
+−# · # °C · click to hold
 
 == popout
 # MB/s

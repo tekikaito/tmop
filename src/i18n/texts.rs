@@ -1381,7 +1381,8 @@ texts! {
     linked_memory_most = "Most in use";
     linked_memory_growth = "Grew the most since the sample before";
     linked_gpu = "GPU by process";
-    linked_disk = "Transfers by process (all drives)";
+    linked_disk = "Transfers by process";
+    linked_all_drives = "all drives";
     linked_network = "Network by process";
     linked_thermal = "Busy at the same time";
     not_available = "N/A";

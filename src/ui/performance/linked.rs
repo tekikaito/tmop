@@ -2,13 +2,15 @@
 //! it, Esc lets go), the processes of that sample beside them, and small charts for the parts of a device. After pull
 //! request #212 by Galygious.
 
-use super::{at, gpu_memory, value_at, Act, PlotCtx, GAP, THERMAL_MAX_C};
-use crate::metrics::process_history::{GpuRankings, Ranking, VISIBLE_PROCESSES};
+use super::{at, gpu_memory, value_at, words, Act, PlotCtx, GAP, THERMAL_MAX_C};
+use crate::metrics::process_history::{GpuRankings, Measured, Ranking, VISIBLE_PROCESSES};
 use crate::metrics::reading::{pct0, NONE_TEXT};
-use crate::metrics::{GpuAdapter, History, Series};
+use crate::i18n::Lang;
+use crate::metrics::{DiskDrive, GpuAdapter, GpuTempKind, History, Series, SOURCES};
 use crate::process::{format_bytes, format_rate};
 use crate::tr;
 use crate::ui::health::cpu_text;
+use crate::ui::disk_drives::{drive_name, drive_title};
 use crate::ui::{graph_map, kit, processes, table, theme, widgets, Device, FrameData};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Stroke};
 
@@ -168,12 +170,15 @@ pub(super) fn processes(ui: &egui::Ui, fd: &FrameData<'_>, device: Device, gpu: 
     let left_w = left_width(w);
     let rect = if left_w < w { Rect::from_min_size(pos2(top.x + left_w + GAP, top.y), vec2(w - left_w - GAP, PANEL_H)) } else { Rect::from_min_size(pos2(top.x, bottom + GAP), vec2(w, PANEL_H)) };
     let picked = Timeline::new(fd.hist, device).current(ui);
-    let sample = fd.hist.linked.rankings_at(picked.map_or(0, |s| s.age));
+    // The newest sample is no sample of now once it is too old (rule 258); a selected one is of its own time.
+    let sample = if picked.is_none() && fd.age.is_gone() { None } else { fd.hist.linked.rankings_at(picked.map_or(0, |s| s.age)) };
     let (bytes, rate) = (|v: f64| format_bytes(v), |v: f64| format_rate(v));
     let more = |v: f64| format!("+{}", format_bytes(v));
     let share = |v: f64| cpu_text(v as f32);
     let none = tr!(lang, linked_none);
     let unread = tr!(lang, linked_not_recorded);
+    let of_all = |t: &str| format!("{t} \u{b7} {}", tr!(lang, linked_all_drives));
+    let (read, write) = (of_all(tr!(lang, disk_read)), of_all(tr!(lang, disk_write)));
     let (title, groups) = match device {
         Device::Memory => (
             tr!(lang, linked_memory),
@@ -203,19 +208,21 @@ pub(super) fn processes(ui: &egui::Ui, fd: &FrameData<'_>, device: Device, gpu: 
         ),
         _ => (
             tr!(lang, linked_disk),
-            [Group { title: tr!(lang, disk_read), rows: sample.map(|s| &s.read), none: unread, text: &rate }, Group { title: tr!(lang, disk_write), rows: sample.map(|s| &s.write), none: unread, text: &rate }],
+            [Group { title: &read, rows: sample.map(|s| &s.read), none: unread, text: &rate }, Group { title: &write, rows: sample.map(|s| &s.write), none: unread, text: &rate }],
         ),
     };
     let p = ui.painter();
-    let mut area = kit::section_card(p, rect, &fd.pal, title, picked_text(fd, picked));
+    let mut area = kit::section_card(p, rect, &fd.pal, title, "");
     // Why there are no network figures now, in the words of the Processes page.
     let why = (device == Device::Network && picked.is_none() && groups[0].rows.is_none()).then(|| processes::net_reason_text(lang, &crate::process::netio::state())).flatten();
     if let Some(why) = why {
         widgets::text_wrapped(p, area.min, &why, theme::ui(12.0), fd.pal.text_dim, area.width(), 4);
         return bottom.max(rect.bottom());
     }
-    for g in groups {
-        widgets::text_fit(p, area.min, Align2::LEFT_TOP, g.title, theme::semibold(11.0), fd.pal.text_faint, area.width());
+    for (i, g) in groups.into_iter().enumerate() {
+        // Which sample: below the title, which needs the whole width in some languages.
+        let right = if i == 0 { p.text(area.right_top(), Align2::RIGHT_TOP, picked_text(fd, picked), theme::mono(11.0), fd.pal.text_faint).left() - 10.0 } else { area.right() };
+        widgets::text_fit(p, area.min, Align2::LEFT_TOP, g.title, theme::semibold(11.0), fd.pal.text_faint, right - area.left());
         let rows = Rect::from_min_size(area.min + vec2(0.0, 18.0), vec2(area.width(), ROW_H * VISIBLE_PROCESSES as f32));
         ranked_rows(ui, fd, rows, g.title, g.rows, if g.rows.is_some() { none } else { g.none }, ROW_H, g.text, act);
         area.min.y += GROUP_H;
@@ -259,7 +266,7 @@ pub(super) fn ranked_rows(ui: &egui::Ui, fd: &FrameData<'_>, area: Rect, group: 
         } else {
             resp.on_hover_text(tr!(fd.lang, compact_exited));
         }
-        let value = p.text(pos2(area.right(), y), Align2::RIGHT_CENTER, text(r.value), theme::mono(11.0), pal.text);
+        let value = p.text(pos2(area.right(), y), Align2::RIGHT_CENTER, text(r.value), theme::mono(11.0), fd.value_pal().text);
         widgets::text_fit(p, pos2(area.left(), y), Align2::LEFT_CENTER, &r.name, theme::ui(12.0), if live { pal.text } else { pal.text_faint }, value.left() - area.left() - 10.0);
     }
 }
@@ -290,9 +297,24 @@ pub(super) fn gpu_charts(ui: &egui::Ui, fd: &FrameData<'_>, pc: &PlotCtx<'_>, at
     h
 }
 
+fn sensor_label(lang: Lang, what: &Measured) -> String {
+    match what {
+        Measured::Cpu => "CPU".to_string(),
+        Measured::Gpu(card, kind) => {
+            let gpu = card.map_or_else(|| "GPU".to_string(), |i| format!("GPU {i}"));
+            if *kind == GpuTempKind::Gpu { gpu } else { format!("{gpu} \u{b7} {}", words::gpu_kind(lang, *kind)) }
+        }
+        Measured::Drive(name, title) => {
+            let d = DiskDrive { name: name.clone(), title: title.clone(), ..Default::default() };
+            if title.is_empty() { drive_name(lang, &d) } else { drive_title(lang, &d) }
+        }
+        Measured::Zone(name) => format!("{name} \u{b7} {}", words::temperature_source(lang, SOURCES.sensor)),
+    }
+}
+
 /// A small chart for each temperature sensor. Returns the height.
 pub(super) fn sensor_charts(ui: &egui::Ui, fd: &FrameData<'_>, pc: &PlotCtx<'_>, pos: Pos2, w: f32, temp: &dyn Fn(f32) -> String) -> f32 {
-    let charts: Vec<Mini<'_>> = fd.hist.linked.sensors.iter().filter(|(_, s)| s.values.values.iter().any(|v| v.is_finite())).map(|(id, s)| Mini { id, label: s.label.clone(), series: &s.values, top: THERMAL_MAX_C }).collect();
+    let charts: Vec<Mini<'_>> = fd.hist.linked.sensors.iter().filter(|(_, s)| s.values.values.iter().any(|v| v.is_finite())).map(|(id, s)| Mini { id, label: sensor_label(fd.lang, &s.what), series: &s.values, top: THERMAL_MAX_C }).collect();
     mini_charts(ui, fd, pc, pos, w, 3, &charts, fd.metric("thermal"), &|s, age| Some(at(s, age)).filter(|v| v.is_finite()).map_or_else(|| NONE_TEXT.to_string(), temp))
 }
 
@@ -306,12 +328,14 @@ fn mini_charts(ui: &egui::Ui, fd: &FrameData<'_>, pc: &PlotCtx<'_>, at: Pos2, w:
     let (p, pal) = (ui.painter(), &fd.pal);
     let cols = (((w + CELL_GAP) / 204.0).floor() as usize).clamp(1, max_cols.min(charts.len()));
     let cell_w = (w - CELL_GAP * (cols - 1) as f32) / cols as f32;
-    let age = pc.timeline.and_then(|t| t.current(ui)).map_or(0, |s| s.age);
+    let picked = pc.timeline.and_then(|t| t.current(ui));
+    let gone = picked.is_none() && fd.age.is_gone();
+    let age = picked.map_or(0, |s| s.age);
     for (i, m) in charts.iter().enumerate() {
         let cell = Rect::from_min_size(at + vec2((i % cols) as f32 * (cell_w + CELL_GAP), (i / cols) as f32 * (CELL_H + CELL_GAP)), vec2(cell_w, CELL_H));
         p.rect_filled(cell, 6.0, pal.well());
         p.rect_stroke(cell, 6.0, Stroke::new(1.0_f32, pal.row_rule()), egui::StrokeKind::Outside);
-        let value = p.text(cell.right_top() + vec2(-8.0, 7.0), Align2::RIGHT_TOP, text(m.series, age), theme::mono(11.0), fd.value_pal().text);
+        let value = p.text(cell.right_top() + vec2(-8.0, 7.0), Align2::RIGHT_TOP, if gone { NONE_TEXT.to_string() } else { text(m.series, age) }, theme::mono(11.0), fd.value_pal().text);
         widgets::text_fit(p, cell.left_top() + vec2(8.0, 7.0), Align2::LEFT_TOP, &m.label, theme::ui(11.0), pal.text_dim, value.left() - cell.left() - 18.0);
         let trace = Rect::from_min_max(cell.min + vec2(8.0, 25.0), cell.max - vec2(8.0, 7.0));
         spark_chart(ui, fd, pc.timeline, ui.scope_id().with(("mini", m.id)), trace, (m.series, color, (0.0, m.top)), 0.18);
