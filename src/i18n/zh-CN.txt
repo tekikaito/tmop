@@ -2104,6 +2104,7 @@ apps_scope_col #1760 = 范围
 disk_analyze #7aa7 = 分析
 disk_clean_up #31f4 = 清理
 disk_candidates #8cae = 候选项
+disk_recent #fbd5 = 最近
 scan #d4d5 = 扫描
 scan_stop #59af = 停止扫描
 scan_keep #b5d7 = 继续扫描
@@ -2264,6 +2265,33 @@ in_use_unchecked_warning.en.one = In-use check skipped for {n} file (more than {
 in_use_unchecked_warning.en.other = In-use check skipped for {n} files (more than {cap} selected)
 in_use_unchecked_warning.other = 未检查 {n} 个文件是否正被使用（所选文件超过 {cap} 个）
 
+# ---- Disk Space: what was removed, and back with it
+
+recent_card #db0f = 最近清理
+recent_restorable.en = Can be restored
+recent_restorable = 可还原
+recent_in_bin #0d01 = 仍在{bin}中
+recent_lost #15f4 = 无法恢复
+recent_days #6e5a = 最近 {days} 天内
+recent_day #8c19 = {month}-{day}
+recent_by_hand #e03d = 手动
+recent_part.en = {size} of {total} can be restored
+recent_part = {total} 中有 {size} 可还原
+recent_back.other #3e51 = 已还原 {n} 个项目中的 {done} 个
+recent_restore #0bd3 = 还原
+recent_restoring #f501 = 正在还原…
+recent_put_back #93a3 = 已还原
+recent_for_good.en = for good
+recent_for_good = 已永久删除
+recent_gone #ed8e = 已不在{bin}中
+recent_unread #ea10 = {bin}无法读取
+recent_finder #83b7 = 请查看 Finder
+recent_emptied #8eea = {bin}已清空
+recent_nothing #b3b6 = 最近 {days} 天内没有删除任何内容
+recent_no_list #826f = 无法读取列表：{error}
+recent_foot #432c = 所有项目都会回到原来的位置，不会覆盖任何内容。
+recent_foot_finder #631e = TMOP 在此系统上无法查看废纸篓。请在 Finder 中打开废纸篓，右键点击项目并选择“放回原处”。
+
 # ---- Disk Space: why an item is not deleted, or what to think of before
 
 del_system_temp #3d3d = 系统临时/缓存文件夹本身；可改为删除其中的内容
@@ -2372,6 +2400,8 @@ del_timed_out #7280 = 已超时
 del_not_run #ced6 = 未执行
 del_needs_admin #c566 = 需要管理员权限
 del_no_system_bin #8e24 = 此系统上没有{bin}
+del_place_file #1869 = 原位置已有同名文件，此项目保留在{bin}中
+del_place_folder #f22d = 原位置已有同名文件夹，此项目保留在{bin}中
 del_bin_unreached #6a6d = 无法访问{bin}
 del_bin_finder #1240 = TMOP 不会清空{bin}；请使用 Finder
 del_no_home_bin #9e91 = 此帐户没有主文件夹，因此没有{bin}

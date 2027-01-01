@@ -16,6 +16,7 @@ use super::{App, FrameData};
 use crate::pro::cleanup::{self, Category, Measured};
 use crate::pro::diskdelete::{self, Assessed, Mode, Report, SystemPaths, Target, Verdict};
 use crate::pro::diskspace::Tree;
+use crate::pro::recent::{self, Job, Origin};
 use crate::pro::volcache::{self, Handler};
 use crate::pro::{trash, Loader};
 use crate::platform::{os_name, trash_word, Os, OS};
@@ -29,7 +30,7 @@ use std::time::{Duration, SystemTime};
 
 /// The name of a category of Clean up on `os`. The category itself (`pro::cleanup`) knows no text: a new one does not compile until it
 /// has one here.
-fn category_title(lang: Lang, cat: Category, os: Os) -> &'static str {
+pub(super) fn category_title(lang: Lang, cat: Category, os: Os) -> &'static str {
     match cat {
         Category::UserCache => tr!(lang, clean_user_cache),
         Category::UserLogs => tr!(lang, clean_user_logs),
@@ -84,13 +85,14 @@ const ROW_H: f32 = 56.0;
 const LIST_ROW_H: f32 = 22.0;
 const RULES_MAX_AGE: Duration = Duration::from_secs(120);
 
-/// Analyze (treemap and lists), Clean up or Candidates (#339); in the order of the switch.
+/// Analyze (treemap and lists), Clean up, Candidates (#339) or Recent (what was removed, #343); in the order of the switch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DiskMode {
     #[default]
     Analyze,
     Cleanup,
     Candidates,
+    Recent,
 }
 
 /// Result of the background measuring of the fixed locations.
@@ -779,17 +781,21 @@ impl App {
             self.status = tr!(self.lang(), delete_running).into();
             return;
         }
+        if self.pro.recent.restoring() {
+            self.status = tr!(self.lang(), recent_restoring).into();
+            return;
+        }
         let Some(p) = self.pro.clean.pending.take() else { return };
         let Some(a) = p.assessed else { return };
-        let groups: Vec<(Mode, Vec<Target>)> = p
+        let groups: Vec<Cleaned> = p
             .cats
             .iter()
             .zip(a.items)
             .map(|(cs, items)| {
                 // Never downgraded: bin items without a bin were blocked by the assessment.
-                (cs.cat.mode(), items.into_iter().filter(|x| !matches!(x.verdict, Verdict::Blocked(_))).map(|x| x.target).collect::<Vec<_>>())
+                (cs.cat, cs.cat.mode(), items.into_iter().filter(|x| !matches!(x.verdict, Verdict::Blocked(_))).map(|x| x.target).collect::<Vec<_>>())
             })
-            .filter(|g| !g.1.is_empty())
+            .filter(|g| !g.2.is_empty())
             .collect();
         let bin = p.bin_bytes;
         let (vols, drive) = (p.vols, p.drive);
@@ -800,17 +806,18 @@ impl App {
         let epoch = p.epoch;
         let rules = self.pro.del.rules.ok().cloned();
         let tree = self.pro.disk_tree.as_ref().filter(|_| self.pro.disk_epoch() == epoch).map(|(t, _)| t.clone());
+        let job = Job::now(Origin::CleanUp);
         self.pro.del.job.start(move || {
             let report = clean_job(
                 groups,
                 bin,
                 |bytes| {
                     let res = trash::empty();
-                    log_entry(trash_word(), bytes, &res);
+                    log_entry(&job, trash_word(), bytes, &res);
                     res
                 },
-                |targets, mode| diskdelete::run(targets, mode, rules.as_deref()),
-                |report| purge_vols(&vols, &drive, report),
+                |targets, mode, cat| diskdelete::run(targets, mode, rules.as_deref(), &job.at(cat)),
+                |report| purge_vols(&job, &vols, &drive, report),
             );
             let tree = tree.map(|t| Arc::new(apply_report(&t, &report)));
             let clean = Some(CleanDone { requery, recycle_bin: cleanup::measure_recycle_bin() });
@@ -819,14 +826,17 @@ impl App {
     }
 }
 
+/// What a category gives to a Clean up job.
+type Cleaned = (Category, Mode, Vec<Target>);
+
 /// The steps of a Clean up job. The bin is emptied (`empty`) and the Windows handlers purged
 /// (`purge`, which may include the Recycle Bin) before any category runs (`del`): emptying
 /// afterwards would destroy for good what the bin categories had just moved there.
 fn clean_job(
-    groups: Vec<(Mode, Vec<Target>)>,
+    groups: Vec<Cleaned>,
     bin: Option<u64>,
     empty: impl FnOnce(u64) -> Result<(), String>,
-    mut del: impl FnMut(Vec<Target>, Mode) -> Report,
+    mut del: impl FnMut(Vec<Target>, Mode, Category) -> Report,
     purge: impl FnOnce(&mut Report),
 ) -> Report {
     let mut report = Report { mode: Mode::Permanent, ..Default::default() };
@@ -837,8 +847,8 @@ fn clean_job(
         }
     }
     purge(&mut report);
-    for (mode, targets) in groups {
-        let r = del(targets, mode);
+    for (cat, mode, targets) in groups {
+        let r = del(targets, mode, cat);
         report.deleted.extend(r.deleted);
         report.skipped.extend(r.skipped);
         report.freed += r.freed;
@@ -847,14 +857,14 @@ fn clean_job(
 }
 
 /// One `deletions.log` line for a purge by Windows (`label` is the Recycle Bin or `cleanmgr:<handler id>`).
-fn log_entry(label: &str, bytes: u64, res: &Result<(), String>) {
+fn log_entry(job: &Job, label: &str, bytes: u64, res: &Result<(), String>) {
     use std::io::Write;
     let path = diskdelete::default_log();
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let line = diskdelete::log_line(&crate::pro::display_stamp(), Mode::Permanent, bytes, res, std::path::Path::new(label));
+        let line = recent::job_line(&crate::pro::display_stamp(), Mode::Permanent, job, bytes, res, std::path::Path::new(label));
         let _ = writeln!(f, "{line}");
     }
 }
@@ -862,17 +872,17 @@ fn log_entry(label: &str, bytes: u64, res: &Result<(), String>) {
 /// Purges exactly the checked Windows Disk Cleanup handlers through the helper process, logs each one
 /// (`cleanmgr:<id>`, size before, result) and adds the outcome to `report`. They are not in `report.deleted`
 /// (no paths): the scan tree is not touched.
-fn purge_vols(vols: &[Handler], drive: &str, report: &mut Report) {
+fn purge_vols(job: &Job, vols: &[Handler], drive: &str, report: &mut Report) {
     if vols.is_empty() {
         return;
     }
     let ids: Vec<String> = vols.iter().map(|v| v.id.clone()).collect();
     // The purge can run for a long time in a detached helper: record the intent first so it is never unlogged.
     for v in vols {
-        log_entry(&format!("cleanmgr:{}", v.id), v.size, &Err("started".into()));
+        log_entry(job, &format!("cleanmgr:{}", v.id), v.size, &Err("started".into()));
     }
     let (done, failure) = volcache::purge(drive, &ids);
-    add_purged(vols, &done, failure, report, &log_entry);
+    add_purged(vols, &done, failure, report, &|label, size, res| log_entry(job, label, size, res));
 }
 
 /// Writes a line of the log: label, size, result.
@@ -967,7 +977,7 @@ mod tests {
         let bin: RefCell<Vec<PathBuf>> = RefCell::new(vec![PathBuf::from("/old/in-bin.txt")]);
         let purged = RefCell::new(false);
         let t = |p: &str| Target { path: PathBuf::from(p), size: 10, is_dir: false, node: None, file: None };
-        let groups = vec![(Mode::Recycle, vec![t("/home/me/Downloads/tax-2019.pdf")]), (Mode::Permanent, vec![t("/home/me/.cache/x")])];
+        let groups = vec![(Category::OldDownloads, Mode::Recycle, vec![t("/home/me/Downloads/tax-2019.pdf")]), (Category::UserCache, Mode::Permanent, vec![t("/home/me/.cache/x")])];
         let rep = clean_job(
             groups,
             Some(5),
@@ -975,7 +985,8 @@ mod tests {
                 bin.borrow_mut().clear();
                 Ok(())
             },
-            |targets, mode| {
+            |targets, mode, cat| {
+                assert_eq!(cat.mode(), mode);
                 assert!(*purged.borrow(), "the Windows handlers (Recycle Bin among them) run before the categories");
                 if mode == Mode::Recycle {
                     bin.borrow_mut().extend(targets.iter().map(|t| t.path.clone()));

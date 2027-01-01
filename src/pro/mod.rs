@@ -38,6 +38,7 @@ pub mod mft;
 pub mod mounts;
 pub mod plist;
 pub mod power;
+pub mod recent;
 pub mod recorder;
 pub mod smbios;
 pub mod sysfmt;

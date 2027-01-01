@@ -2122,6 +2122,7 @@ texts! {
     disk_analyze = "Analyze";
     disk_clean_up = "Clean up";
     disk_candidates = "Candidates";
+    disk_recent = "Recent";
     scan = "Scan";
     scan_stop = "Stop scan";
     scan_keep = "Keep scanning";
@@ -2259,6 +2260,30 @@ texts! {
     items_count[n] = "{n} item" | "{n} items";
     @warning in_use_unchecked_warning(cap)[n] = "In-use check skipped for {n} file (more than {cap} selected)" | "In-use check skipped for {n} files (more than {cap} selected)";
 
+    // ---- Disk Space: what was removed, and back with it -------------------------------------------------------------------
+
+    recent_card = "Recently cleaned up";
+    @warning recent_restorable = "Can be restored";
+    recent_in_bin(bin) = "still in the {bin}";
+    recent_lost = "Not recoverable";
+    recent_days(days) = "in the last {days} days";
+    recent_day(day, month) = "{month}-{day}";
+    recent_by_hand = "By hand";
+    @warning recent_part(size, total) = "{size} of {total} can be restored";
+    recent_back(done)[n] = "{done} of {n} item put back" | "{done} of {n} items put back";
+    recent_restore = "Restore";
+    recent_restoring = "Restoring\u{2026}";
+    recent_put_back = "put back";
+    @warning recent_for_good = "for good";
+    recent_gone(bin) = "no longer in the {bin}";
+    recent_unread(bin) = "{bin} not readable";
+    recent_finder = "see the Finder";
+    recent_emptied(bin) = "{bin} emptied";
+    recent_nothing(days) = "Nothing was removed in the last {days} days";
+    recent_no_list(error) = "The list could not be read: {error}";
+    recent_foot = "Everything goes back to its old place. Nothing is overwritten.";
+    recent_foot_finder = "TMOP cannot look into the Trash here. In the Finder, open the Trash, right-click the item and choose Put Back.";
+
     // ---- Disk Space: why an item is not deleted, or what to think of before -----------------------------------------------
 
     del_system_temp = "system temp/cache folder itself; delete its contents instead";
@@ -2362,6 +2387,8 @@ texts! {
     del_not_run = "not run";
     del_needs_admin = "needs administrator";
     del_no_system_bin(bin) = "there is no {bin} on this system";
+    del_place_file(bin) = "a file with this name is already at the old place; this one stays in the {bin}";
+    del_place_folder(bin) = "a folder with this name is already at the old place; this one stays in the {bin}";
     del_bin_unreached(bin) = "could not reach the {bin}";
     del_bin_finder(bin) = "TMOP does not empty the {bin}; use the Finder";
     del_no_home_bin(bin) = "no home folder of this account, so no {bin}";

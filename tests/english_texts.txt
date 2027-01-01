@@ -296,22 +296,29 @@ studio.made
 # KB
 # KB · #%
 # MB
+# MB of # MB can be restored
 # categories
 # folder could not be read
 # item
+# item · # MB
 # item • Check first • Not looked at: hidden files (#), files under # MB
 # items
 # items found, but protected
+# items · # MB
 # items • # need administrator
 # items • Safe to remove / Your decision • # folders could not be read
+# of # items put back
 # selected • # B
 # selected • # KB
+#-#, # · By hand
+#-#, # · Clean up
 .made  (# files)
 Analyze
 App data folders that no installed app points to, unchanged for # months; they may still hold data
 Archive not changed for # months; check that you have what you need from it
 Archived and queued error reports
 Browser caches
+CAN BE RESTORED
 CLEAN UP
 CLEAN-UP CANDIDATES
 Candidates
@@ -333,6 +340,7 @@ Downloads older than # days
 Duplicate files
 Edge, Chrome and Firefox cache folders only; never profiles, passwords or history
 Empty Recycle Bin
+Everything goes back to its old place. Nothing is overwritten.
 Everything is checked against the same safety rules as manual deletes
 Explorer thumbnail and icon caches; files Explorer is using are skipped
 FOLDER
@@ -357,6 +365,7 @@ MODIFIED
 Move selected to Recycle Bin…
 Move to Recycle Bin
 NAME
+NOT RECOVERABLE
 Network · # GB
 No files directly in this folder
 No files in this folder
@@ -370,6 +379,7 @@ Nothing found
 Nothing is ticked for you. Tick what you want to remove
 Nothing selected
 Nothing to offer
+Nothing was removed in the last # days
 Old installers and archives
 Old versions of updates that are no longer needed; removing them prevents uninstalling updates.
 PATH
@@ -381,10 +391,15 @@ Pick a drive above or enter a folder, then Scan
 Possible leftovers
 Q:
 R:
+RECENTLY CLEANED UP
 Reads the files on this PC; nothing of their contents is stored or sent
+Recent
+Recycle Bin emptied
+Recycle Bin not readable
 Refresh
 Removable · # GB
 Restart as administrator
+Restore
 Run a scan first
 S:
 SELECTED
@@ -394,7 +409,6 @@ Same content; one copy always stays. Freed space can be less on file systems tha
 Scan
 Scan PATH
 Scanned PATH
-Scanned PATH · # files · # folders · # KB
 Scanned PATH · # files · # folders · # KB · # s · Ctrl+#
 Setup file for app.made, version #. Version # is installed already (compared by name and version, not by publisher)
 Setup files, archives and disk images in Downloads and on the Desktop
@@ -403,25 +417,37 @@ T:
 Temporary files
 The candidates come from a scan. Pick a drive above or Scan
 The installed apps could not be read: made up
+The list could not be read: access denied
 The system temp folder
 This folder is empty
 Thumbnail cache
+Today, # · Candidates
 Up to the # largest files in this folder and below
 Update files cached for sharing with other PCs; Windows fetches them again
 User temp files older than # h
 WINDOWS DISK CLEANUP
+Windows Disk Cleanup: Thumbnails
 Windows Error Reporting
 Windows Update Cleanup
 Windows Update downloads
 Windows temp
+Yesterday, # · Clean up
 Your decision
+a file with this name is already at the old place; this one stays in the Recycle Bin
+a folder with this name is already at the old place; this one stays in the Recycle Bin
+access denied
 across # categories
+at least # MB
 drive.made · # GB
 file#.made
+for good
+gone#.made
+in the last # days
 just now
 made up\nTMOP's own categories are shown instead.
 needs administrator
 no home folder
+no longer in the Recycle Bin
 node_modules, Rust target, Gradle/npm/pip/Yarn caches; goes to the Recycle Bin; needs a scan
 none.made
 one.made
@@ -429,6 +455,7 @@ one.made\three.made
 other.made
 root.made
 ro…made
+still in the Recycle Bin
 two.made
 words.made
 · # B
@@ -442,6 +469,7 @@ words.made
 ? Reading folder…
 ? Scanned PATH · # files
 ? Scanned PATH · # files · # folders
+? Scanned PATH · # files · # folders · # KB
 ? Scanned PATH · # files · # folders · # KB · # s
 ? Scanning… # files · # folders · # B · # s
 ? Scanning… # files · # folders · # GB · # s
@@ -627,6 +655,7 @@ R:
 RAM
 Reads the files on this PC; nothing of their contents is stored or sent
 Real-time update speed
+Recent
 Recorder
 Recycle Bin
 Reload skins and palettes

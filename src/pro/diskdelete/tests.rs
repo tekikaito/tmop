@@ -1,5 +1,6 @@
 use crate::testenv::TempDir;
 use super::*;
+use crate::pro::recent::Origin;
 
 fn sys() -> SystemPaths {
     SystemPaths {
@@ -265,7 +266,7 @@ fn permanent_delete_in_temp() {
     assert!(linked, "junctions need no privilege");
     let log = base.join("deletions.log");
     let missing = base.join("missing");
-    let rep = run_with_log(vec![target(&victim, 100, true), target(&lone, 7, false), target(&missing, 5, false)], Mode::Permanent, Some(&log), None, &|_| None, false);
+    let rep = run_with_log(vec![target(&victim, 100, true), target(&lone, 7, false), target(&missing, 5, false)], Mode::Permanent, Some((&log, &Job::now(Origin::Hand))), None, &|_| None, false);
     assert_eq!(rep.deleted.len(), 2);
     assert_eq!(rep.freed, 107);
     assert_eq!(rep.skipped.len(), 1);
@@ -274,7 +275,7 @@ fn permanent_delete_in_temp() {
     assert!(keep.join("precious.txt").exists(), "link target must survive (linked: {linked})");
     let text = std::fs::read_to_string(&log).unwrap();
     assert_eq!(text.lines().count(), 3);
-    assert!(text.lines().any(|l| l.contains("\tpermanent\t100\tok\t")) && text.contains("failed: no longer exists"));
+    assert!(text.lines().any(|l| l.contains("\tpermanent by-hand ") && l.contains("\t100\tok\t")) && text.contains("failed: no longer exists"));
     // A link on its own is removed without touching its target.
     if linked {
         std::fs::create_dir_all(base.join("x")).unwrap();
@@ -544,7 +545,7 @@ fn a_bin_only_log_has_no_permanent_advice() {
     let d = crate::testenv::TempDir::new("binlog");
     let log = d.join("deletions.log");
     let skip = |_: &Target| Some("too large for the Recycle Bin; use permanent delete".to_string());
-    let rep = run_with_log(vec![target(&d.join("a"), 1, false)], Mode::Recycle, Some(&log), None, &skip, true);
+    let rep = run_with_log(vec![target(&d.join("a"), 1, false)], Mode::Recycle, Some((&log, &Job::now(Origin::Hand))), None, &skip, true);
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(text.contains("too large") && !text.contains("permanent"), "{text}");
     assert_eq!(rep.skipped[0].1, "too large for the Recycle Bin");

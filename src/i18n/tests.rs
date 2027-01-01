@@ -254,7 +254,7 @@ fn the_language_files_have_no_mistakes() {
     const GERMAN_GAPS: &[&str] = &[];
     // Texts somebody decides by before something is deleted, ended or replaced, whose names say something else.
     const WARNINGS: &[&str] = &[
-        "goes_to_bin", "goes_to_bin_later", "dest_bin", "items_moved", "clean_old_downloads_windows_detail", "clean_old_downloads_detail", "clean_dev_artifacts_windows_detail", "clean_dev_artifacts_detail",
+        "goes_to_bin", "goes_to_bin_later", "dest_bin", "items_moved", "recent_restorable", "recent_part", "recent_for_good", "clean_old_downloads_windows_detail", "clean_old_downloads_detail", "clean_dev_artifacts_windows_detail", "clean_dev_artifacts_detail",
         "del_icloud", "del_cloud", "del_bin_off_advice", "del_bin_large_advice", "del_bad_end_advice", "cand_safe",
         "taskmgr_confirm", "taskmgr_confirm_copy", "taskmgr_confirm_admin", "taskmgr_confirm_foreign", "taskmgr_confirm_other", "taskmgr_risk_downloads", "taskmgr_risk_temporary", "taskmgr_risk_removable",
         "key_in_the_open", "assistant_never_sent", "privacy_numbers_what", "privacy_names_what", "privacy_paths_what", "address_on_this_pc", "badge_leaves", "end_all", "end_only", "svc_stop_button", "svc_restart_button", "address_in_your_network", "address_on_the_internet", "updates_source_default", "updates_source_fork", "key_would_be_open", "keep_list_hint",
@@ -423,14 +423,14 @@ fn arguments_in_another_order_are_meant() {
         // "{all} of them, {n}": the whole comes first. So do the month of a day and what a mode is switched on for.
         "clean_up_question", "done_mode_on", "done_mode_off", "root_mode_off", "day_and_time",
         // These say {bin} once more or once less.
-        "goes_to_bin_later", "items_moved", "del_is_bin", "del_bin_not_emptied",
+        "goes_to_bin_later", "items_moved", "recent_part", "recent_back", "del_is_bin", "del_bin_not_emptied",
         "panel_some_candidates", "panel_some_findings", "read_not_read", "read_in_part", "read_short", "panel_from_warning",
         // "{n} times an error of the disk {name}".
         "found_kernel_io",
     ];
     // "belegt mit 3 Prozessen 2 GB Arbeitsspeicher": the number of processes comes first. "Images: 3 entfernt": what was removed.
-    const MEANT: &[&str] = &["doing_memory_across", "doing_cpu_across", "doing_disk_across", "alert_above", "said_pruned_size", "said_pruned",
-        // "{n}-mal ein Absturz von X": how often comes first. "75 Sekunden lang bei 50 %": so does how long.
+    const MEANT: &[&str] = &["doing_memory_across", "doing_cpu_across", "doing_disk_across", "alert_above", "recent_day", "said_pruned_size", "said_pruned",
+        // A date: "28.12.", in English "12-28". "{n}-mal ein Absturz von X": how often comes first. "75 Sekunden lang bei 50 %": so does how long.
         "found_blue_screen_code", "found_file_system", "found_app_crash", "found_kernel_io", "found_program_crash", "measured_plan_state", "measured_plan_clock", "measured_system_limit", "measured_no_cause"];
     let order = |t: &str| split(t).unwrap().into_iter().filter_map(|p| if let Part::Arg(a) = p { Some(a.to_string()) } else { None }).collect::<Vec<_>>();
     for (lang, meant) in [(Lang::De, MEANT), (Lang::ZhCn, CHINESE)] {
