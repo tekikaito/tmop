@@ -241,7 +241,7 @@ fn items_go_back_and_nothing_is_overwritten() {
     std::fs::create_dir_all(&taken_folder).unwrap();
     std::fs::write(&taken, b"new").unwrap();
     let log = base.join("deletions.log");
-    let out = restore_with(t(T), held.iter().map(|h| (h.clone(), 3)).collect(), Some(&log), &Rules::default());
+    let out = restore_with(t(T), held.iter().map(|h| (h.clone(), 3)).collect(), Some(&log), &place_rules());
     let bin = crate::platform::trash_word();
     assert_eq!(out.iter().map(|(_, r)| r.clone()).collect::<Vec<_>>(), [
         Ok(()),
@@ -260,7 +260,7 @@ fn items_go_back_and_nothing_is_overwritten() {
     assert!(back.len() == 2 && back.iter().all(|e| e.act == Act::Restored && e.job == Some(t(T)) && e.size == 3), "{back:?}");
     // A second press finds the two gone, and the others once their place is free.
     std::fs::remove_file(&taken).unwrap();
-    let out = restore_with(t(T), held.into_iter().map(|h| (h, 3)).collect(), None, &Rules::default());
+    let out = restore_with(t(T), held.into_iter().map(|h| (h, 3)).collect(), None, &place_rules());
     assert_eq!(out[0].1, Err(format!("no longer in the {bin}")));
     assert_eq!(out[2].1, Ok(()));
 }
@@ -277,11 +277,11 @@ fn another_item_with_the_same_name_in_the_bin_stays() {
     std::fs::remove_file(&listed.record).unwrap();
     let other = bin_with(&base, &[(&b, true)]).remove(0);
     assert_eq!((&other.item, &other.record), (&listed.item, &listed.record));
-    assert_eq!(put_back(&listed, &Rules::default()), Err(format!("no longer in the {}", crate::platform::trash_word())));
+    assert_eq!(put_back(&listed, &place_rules()), Err(format!("no longer in the {}", crate::platform::trash_word())));
     assert!(other.item.exists() && other.record.exists() && !a.exists());
     // The same place at another time is another item too.
-    assert!(put_back(&Held { deleted: other.deleted - 60, ..other.clone() }, &Rules::default()).is_err());
-    assert_eq!(put_back(&other, &Rules::default()), Ok(()));
+    assert!(put_back(&Held { deleted: other.deleted - 60, ..other.clone() }, &place_rules()).is_err());
+    assert_eq!(put_back(&other, &place_rules()), Ok(()));
     assert!(b.join("inside").exists());
 }
 
@@ -305,7 +305,7 @@ fn what_went_last_comes_back_first() {
     let base = std::fs::canonicalize(d.path()).map(diskdelete::strip_verbatim).unwrap();
     let (file, folder) = (base.join("old").join("file"), base.join("old"));
     let held = bin_with(&base, &[(&file, false), (&folder, true)]);
-    let out = restore_with(t(T), held.into_iter().map(|h| (h, 1)).collect(), None, &Rules::default());
+    let out = restore_with(t(T), held.into_iter().map(|h| (h, 1)).collect(), None, &place_rules());
     assert!(out.iter().all(|(_, r)| r.is_ok()), "{out:?}");
     assert!(file.exists() && folder.join("inside").exists());
 }
@@ -382,7 +382,7 @@ fn through_the_real_bin_and_back() {
     let log = job_line(&crate::pro::display_stamp(), Mode::Recycle, &j, 1, &Ok(()), &f);
     let got = list(&log, &read_bins(&[&f]));
     let State::InBin(h) = &got[0].items[0].state else { panic!("{got:?}") };
-    assert_eq!(put_back(h, &Rules::default()), Ok(()));
+    assert_eq!(put_back(h, &place_rules()), Ok(()));
     assert_eq!(std::fs::read(&f).unwrap(), b"x");
     assert_eq!(list(&log, &read_bins(&[&f]))[0].items[0].state, State::Gone);
 }
