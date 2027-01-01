@@ -724,7 +724,7 @@ impl Collector {
         } else {
             listed
         };
-        let (mut adapters, processes) = fold_adapters(known, &uses, &mem, detail);
+        let (mut adapters, processes) = fold_adapters(known, &uses, &mem, true);
         if detail {
             let nvml = self.nvml.get_or_insert_with(Nvml::load);
             if let Some(n) = nvml {
