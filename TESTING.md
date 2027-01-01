@@ -318,6 +318,22 @@ seed and a number of cases.
   schedule takes effect when it is on `main`), and GitHub disables them after 60 days without
   repository activity: if nightly runs stop, open the Actions tab and enable the workflow again.
 
+### Nightly comparison with the system's own tools
+
+The workflow `.github/workflows/nightly-system-tools.yml` (#246) builds TMOP as released once a night (03:17 UTC) on Linux, Windows and macOS and compares its readings with those of the system's own tools on the same machine: `typeperf` on Windows; `vmstat`, `free`, `ip`, `ps` and `df` on Linux; `top`, `iostat`, `vm_stat`, `netstat` and `sysctl` on macOS. It never gates a pull request and can be started by hand (Actions, Nightly system tools, Run workflow).
+
+- **What is compared.** CPU usage and kernel time, processors, memory, commit charge, swap, disk and network traffic, disk active time, volumes, processes, threads, handles and uptime, each where the system has a tool for it. The list with the tolerances is `CHECKS` in `scripts/compare-system-tools.py`. Clocks, temperatures, power and GPUs are not compared: the runners do not have them.
+- **How.** Two programs never read at the same moment. So the script keeps the machine evenly busy (half the processors, a slow writer, a slow download), starts `TMOP --dump --json` again and again next to the tools, and compares the medians of both series. The tolerances are wide: they find a wrong unit, a factor, a device counted twice or a counter that stands still, not the last percent. When a value is off, everything is measured a second time, and only what is off both times counts.
+- **The result.** The table of every night is in the job summary, small differences included. When something is off twice, or the comparison could not be made, the run fails and one issue titled "TMOP's values differ from the system's own tools" (label `system-tools`) is opened, or, when one is open already, gets a comment. The issue step posts only on the default branch.
+- **Run it yourself** (two minutes at most, with load on the processor and the disk; the output of the tools is read in English only):
+
+  ```sh
+  cargo build --locked --release
+  python3 scripts/compare-system-tools.py target/release/TMOP
+  ```
+
+`scripts/test-compare-system-tools.py` checks the parsers and the comparison on sample output, in the Linux CI job.
+
 ### Beta toolchain preview
 
 CI builds with the `stable` toolchain, so a new Rust release can turn `main` red on the day it comes out. The workflow `.github/workflows/toolchain-preview.yml` runs `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked --no-run` with the `beta` toolchain on Linux, Windows and macOS every Wednesday (04:23 UTC) and on request (Actions, Toolchain preview, Run workflow). It never gates a pull request.
@@ -1000,6 +1016,17 @@ Palette files are read as before; rules 137 to 139 apply to them too. Property t
   `tests/graph_marker_frame.rs` draws the real window without a window, with a made-up Docker
   engine: the graphs of a container's Stats tab have the marker in that colour, dark and light,
   and the Performance page's graphs have none.
+- 280. Marks that had one fixed colour take it from the palette, or keep it only where it is seen
+  (#416). Against what is behind them in every built-in palette: 3:1 for the record ball (at rest the
+  dark red gets a ring of `textFaint` where it is not seen alone), the knob of a toggle on its track,
+  a UDP socket's dot, the symbol of a process without an icon and the later traces of a graph
+  without colour keying; 4.5:1 for the recorder's red digits, the letter of a stand-in app icon and
+  the first neutral trace. The record ball stays red. The hover of the window's close button is the same
+  red everywhere, with a white cross that has 3:1 on it.
+  On a light palette the colours that tell categories apart (disk lists and treemap, the containers
+  of a combined Docker log) have 4.5:1, on a dark one 3:1. The share bar of *App history* has 3:1 on its
+  card on both (#474).
+  `marks_are_seen_on_every_built_in_palette` goes through them, so a new palette is checked too.
 
 ## Reader fixtures
 
@@ -1063,8 +1090,8 @@ cargo test --locked --lib -- windecode   # the decoders, their fixtures and rule
 ## Findings (#336)
 
 Findings are short facts about real problems the PC recorded, each with a severity, a source, a
-first and last time and a count (`src/findings/`). Rules 57-59 and 91-97, each written out at the top
-of its file:
+first and last time and a count (`src/findings/`). Rules 57-59, 91-97 and 270-277, each written
+out at the top of its file:
 
 - Rule 57, the core (`src/findings/mod.rs`):
   - A source that was not read is "not readable" with the reason, or "not available on this system
@@ -1124,6 +1151,46 @@ of its file:
     System field twice or not a number. System fields count only at `Event/System`. An event of a
     row whose data Windows could not write out, and a 41 without a readable stop code, are skipped
     too. The computer name and user id of an event are not kept.
+- Rule 270, what an entry of the systemd journal says (`src/findings/journal/mod.rs`, Linux):
+  - Who wrote an entry is decided by the fields journald sets itself, never by its text: kernel
+    messages need the transport and the name journald gives to the kernel alone, a failed unit needs
+    process 1, and a crash is marked as one any program could have written unless a unit of
+    `systemd-coredump` wrote it.
+  - Kernel messages count by their beginning only: an I/O, medium, timeout or protection error of a
+    disk (not floppy or optical), an error of ext4, Btrfs or XFS (not a wrong
+    mount option), a machine check or a memory error
+    (corrected or not), and a program ended for want of memory (not at a container's own limit). The
+    formats were checked against the sources of the kernel and systemd, named at the top of the file.
+  - An entry without the name its rule needs is skipped and counted, any other is "not judged".
+  - Known limits: the kernel leaves out repeated messages, so a count is a count of entries. Crashes are
+    seen only where `systemd-coredump` records them. Unexpected restarts are not found. A journal that
+    was not closed is found from systemd 250 on. One memory error on AMD can be two entries.
+- Rule 271, what of the journal was not read: no `journalctl` is "not available on this system"; no
+  journal, no right to open it, a failure or no answer in 60 seconds is "not readable" with the reason.
+  An account that sees only its own entries, a journal kept in memory only and a journal file that was
+  ignored make the source read in part, and how far back it reaches is then not said. At most 5000
+  entries of the last 7 days, newest first. Known limits: an entry with a wrong clock can hide older
+  ones, and what journald deleted for want of room is not noticed.
+- Rule 272, drive health on Linux (`src/findings/udisks/mod.rs`), from what UDisks2 last read:
+  - An NVMe drive is judged by rule 96, from the warnings and figures UDisks2 tells. An answer that
+    cannot be a drive's is no reading (temperature, or spare, threshold and life used all 0).
+  - SATA: error when the drive says it is about to fail; warning from the first value at its maker's
+    limit, and from the first bad sector. The data says how many minutes ago UDisks2 read it.
+- Rule 273, what was not read there: no `busctl` is "not available on this system"; no UDisks2
+  that runs (TMOP does not start it), a `busctl` without JSON, no system bus, no right to ask, or no answer in 10 seconds is "not readable" with the reason. A drive
+  without figures (SMART off or missing, not read yet, NVMe with UDisks2 before 2.10, USB and other
+  kinds) or with figures older than a day is named with its reason, and the others are read. The serial number in the answer is dropped.
+- Rules 274-277, macOS (`src/findings/macos/`):
+  - 274, crash reports: a crash of a program is a warning, a kernel panic critical, at the time of the
+    next start. Other kinds are read and not shown. One from the user's own folder is marked as one
+    any program could have written, and a kernel panic there is "not judged". `Retired` is read too. A folder that may not be opened makes the source read in part.
+  - 275, system log: the kernel's "disk2s1: I/O error." and three more such messages, of the last day.
+    Without administrator rights it is "not readable", also when the answer is empty instead of an
+    error: an empty one counts only when the log shows this account any other entry. After 60 seconds it is read in part.
+  - 276, drives: an error when the SMART status is "Failing" or "About to Fail". "Not Supported" is named as a kind TMOP
+    cannot read, any other word is no reading. All answers together may take 20 seconds.
+  - 277, heat: the thermal state "serious" is a warning, "critical" an error, as it is now. A Mac that
+    cannot tell says "nominal", so the page says only that macOS reports no heat problem.
 - Rule 59, the user's folder and name (`src/findings/privacy.rs`):
   - Each finding lists the user-profile folders in its subject, text and data: `C:\Users\<name>` or
     `C:\Documents and Settings\<name>` with any drive or device prefix, `.` segments and `Public\..`
@@ -1205,6 +1272,20 @@ sides, plus property tests for any bytes and samples. On Windows live tests list
 the real drives (printing only counts) and compare the layouts with the Windows headers. No live test
 can show a device with a problem, a throttled CPU or a worn drive.
 
+Rules 270 and 271 are tested with made-up entries in the shape `journalctl --output=json` writes, plus
+a property test for any message. On Linux a live test reads the real journal and requires every entry
+to decode, printing nothing it read. It cannot show an entry of each rule, and no test ran on a PC
+that had such an error.
+
+Rules 272 and 273 are tested with made-up answers in the shape `busctl --json=short` prints, and with
+the list of the drives cut at every length. A live test asks the real UDisks2 where there is one. No test ran
+against a real drive's figures.
+
+Rules 274-277 are tested with made-up reports, log entries and property lists. On macOS a live test
+asks the real sources and prints counts and states, no findings. The words of the kernel were checked against Apple's
+published sources; the forms of the reports and of `diskutil` are not published, so they rest on
+made-up examples. No test ran on a Mac with such a problem.
+
 The Event Log decoder and its rules are tested with made-up XML in the shape `EvtRender` writes
 (`src/findings/eventlog/tests.rs`); no event of a real PC is in the repository. On Windows two
 tests call the real API. One reads the last day of both channels and requires every event to decode
@@ -1216,7 +1297,7 @@ yet" off Windows, the age of an old read), when a read starts, and the local tim
 the link get what they show only from functions that poll the loader.
 
 ```sh
-cargo test --locked --lib -- findings   # rules 57-59 and 91-97 and the Findings page
+cargo test --locked --lib -- findings   # rules 57-59, 91-97, 270-277 and the Findings page
 ```
 
 ## History over days (#338)

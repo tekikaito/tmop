@@ -825,7 +825,7 @@ fn logs_tab(
                 for row in &rows[range] {
                     let mut job = LayoutJob::default();
                     if let Some((idx, label)) = &row.source {
-                        job.append(&format!("[{label}] "), 0.0, TextFormat::simple(theme::mono(11.5), kit::category_color(*idx)));
+                        job.append(&format!("[{label}] "), 0.0, TextFormat::simple(theme::mono(11.5), kit::category_color(pal, *idx)));
                     }
                     let color = log_color(&row.text, row.stream, pal);
                     job.append(&row.text, 0.0, TextFormat::simple(theme::mono(11.5), color));

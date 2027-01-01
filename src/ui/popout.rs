@@ -616,9 +616,8 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opac
     let close_resp = ui.interact(close, ui.scope_id().with("popout-close"), Sense::click());
     let chev_resp = ui.interact(chev, ui.scope_id().with("popout-chevron"), Sense::click());
     let ctl = |hovered: bool| if hovered { p.title } else { p.control };
-    painter.line_segment([close.left_top() + vec2(4.0, 4.0), close.right_bottom() - vec2(4.0, 4.0)], Stroke::new(1.6_f32, ctl(close_resp.hovered())));
-    painter.line_segment([close.right_top() + vec2(-4.0, 4.0), close.left_bottom() + vec2(4.0, -4.0)], Stroke::new(1.6_f32, ctl(close_resp.hovered())));
-    painter.add(Shape::line(vec![chev.left_center() + vec2(3.0, -3.5), chev.center() + vec2(0.0, 3.5), chev.right_center() + vec2(-3.0, -3.5)], Stroke::new(1.4_f32, ctl(chev_resp.hovered()))));
+    draw_icon(&painter, Rect::from_center_size(close.center(), Vec2::splat(13.0)), Icon::Close, ctl(close_resp.hovered()));
+    draw_icon(&painter, Rect::from_center_size(chev.center(), Vec2::splat(13.0)), Icon::ChevronDown, ctl(chev_resp.hovered()));
     ev.close = close_resp.clicked();
     ev.menu = chev_resp.clicked();
     ev.chevron = Some(chev_resp);
@@ -762,7 +761,7 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opac
             Some(t) => {
                 painter.image(t, ic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_white_alpha((opacity * 255.0) as u8));
             }
-            None => proc_icon(&painter, ic.shrink(2.0), r.has_window),
+            None => proc_icon(&painter, ic.shrink(2.0), if r.has_window { p.primary } else { p.secondary }, r.has_window),
         }
         widgets::text_fit(&painter, pos2(rr.left() + 24.0, rr.center().y), Align2::LEFT_CENTER, &r.name, row_f.clone(), p.primary, rr.width() - 80.0);
         painter.text(pos2(rr.right() - 3.0, rr.center().y), Align2::RIGHT_CENTER, format!("{cpu:.1}%"), rowv_f.clone(), if cpu > 0.0 { p.badge } else { p.secondary });
@@ -826,12 +825,9 @@ fn draw_classic(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, 
             painter.rect_filled(r, 4.0, fade(pal.raise(0.08)));
         }
     }
-    let ctl = |hovered: bool| Stroke::new(1.8_f32, if hovered { p.title } else { p.faint });
-    let c = close.center();
-    painter.line_segment([c + vec2(-4.0, -4.0), c + vec2(4.0, 4.0)], ctl(close_resp.hovered()));
-    painter.line_segment([c + vec2(4.0, -4.0), c + vec2(-4.0, 4.0)], ctl(close_resp.hovered()));
-    let c = chev.center();
-    painter.add(Shape::line(vec![c + vec2(-4.5, -2.5), c + vec2(0.0, 2.5), c + vec2(4.5, -2.5)], ctl(chev_resp.hovered())));
+    let ctl = |hovered: bool| if hovered { p.title } else { p.faint };
+    draw_icon(&painter, Rect::from_center_size(close.center(), Vec2::splat(12.0)), Icon::Close, ctl(close_resp.hovered()));
+    draw_icon(&painter, Rect::from_center_size(chev.center(), Vec2::splat(12.0)), Icon::ChevronDown, ctl(chev_resp.hovered()));
     ev.close = close_resp.clicked();
     ev.menu = chev_resp.clicked();
     ev.chevron = Some(chev_resp);

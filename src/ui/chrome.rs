@@ -72,7 +72,8 @@ fn join_machine(host: Option<String>, user: Option<String>) -> String {
     [host, user].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")
 }
 
-/// An icon button of the header (40 x 40; the compact mode has smaller ones): faint icon, bright on hover, `selection` fill when `on`.
+/// An icon button of the header (40 x 40; the compact mode has smaller ones): faint icon with a bright lit part, all bright on hover,
+/// `selection` fill when `on`.
 pub(super) fn icon_button(ui: &mut egui::Ui, rect: Rect, id: &str, icon: Icon, pal: &Palette, on: bool, tip: &str) -> Response {
     let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
     let p = ui.painter();
@@ -82,7 +83,8 @@ pub(super) fn icon_button(ui: &mut egui::Ui, rect: Rect, id: &str, icon: Icon, p
         p.rect_filled(rect, 6.0, pal.raise(0.06));
     }
     let color = if on { pal.text_on_selection(pal.accent) } else if resp.hovered() { pal.text } else { pal.text_faint };
-    draw_icon(p, Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), icon, color);
+    let lit = if on { pal.text_on_selection(pal.text) } else { pal.text };
+    super::cut_icons::draw(p, Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), icon, color, lit);
     resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -499,7 +501,7 @@ impl App {
             let lcd_pal = pal.lcd();
             p.rect_filled(lcd, 3.0, lcd_pal.bg);
             p.rect_stroke(lcd, 3.0, Stroke::new(1.0_f32, lcd_pal.rim), egui::StrokeKind::Outside);
-            let lit = if rec { Color32::from_rgb(0xFF, 0x6A, 0x6A) } else { lcd_pal.lit };
+            let lit = if rec { pal.record_digits() } else { lcd_pal.lit };
             widgets::seven_segment(p, pos2(lcd.left() + 7.0, lcd.top() + 3.5), &clock, h, lit, lcd_pal.unlit, if rec { self.bloom() } else { 0.0 });
             let lap = pos2(lcd.left() - 18.0, r.center().y);
             p.circle_filled(lap, 3.5, pal.control_stroke);
@@ -512,13 +514,16 @@ impl App {
             let ball = pos2(stop.left() - 26.0, r.center().y);
             let rec_resp = ui.interact(Rect::from_center_size(ball, vec2(22.0, 22.0)), ui.scope_id().with("status-rec"), Sense::click());
             let p = ui.painter();
-            let base = if rec { Color32::from_rgb(0xE0, 0x20, 0x20) } else { Color32::from_rgb(0x6A, 0x18, 0x18) };
+            let (base, ring) = if rec { (pal.record_ball(), None) } else { pal.record_ball_idle() };
             if rec && self.bloom() > 0.0 {
                 p.circle_filled(ball, 13.0, theme::with_alpha(base, 0.22 * self.bloom()));
             }
             p.circle_filled(ball, 8.0, theme::dim(base, 0.75));
             p.circle_filled(ball + vec2(-1.0, -1.0), 6.5, base);
             p.circle_filled(ball + vec2(-2.5, -2.5), 2.5, theme::with_alpha(Color32::WHITE, if rec { 0.45 } else { 0.18 }));
+            if let Some(ring) = ring {
+                p.circle_stroke(ball, 8.0, Stroke::new(1.0_f32, ring));
+            }
             if rec_resp.hovered() {
                 p.circle_stroke(ball, 9.5, Stroke::new(1.0_f32, pal.text_dim));
             }
@@ -542,7 +547,16 @@ impl App {
     /// Page title block: the title in Light 30 and, below it, a mono 12 `subtitle` (live facts such
     /// as "312 services . Ctrl+8"). Returns the rect left for the page body.
     pub fn page_title(&self, ui: &mut egui::Ui, pal: &Palette, title: &str, subtitle: &str) -> Rect {
+        self.page_title_beside(ui, pal, title, subtitle, 0.0)
+    }
+
+    /// [`App::page_title`] with a subtitle that ends before the page's toolbar, `need` px wide, where that is on the same row.
+    pub(super) fn page_title_beside(&self, ui: &mut egui::Ui, pal: &Palette, title: &str, subtitle: &str, need: f32) -> Rect {
         let full = ui.max_rect();
+        let body = Rect::from_min_max(pos2(full.left(), full.top() + HEADER_H), full.max);
+        let (tools, _) = super::pro_pages::page_layout(body, need);
+        let room = (full.width() - 400.0).max(200.0);
+        let room = if need > 0.0 && tools.top() < body.top() { room.min(tools.left() - 16.0 - full.left()) } else { room };
         let p = ui.painter();
         let x = full.left();
         if subtitle.is_empty() {
@@ -550,9 +564,9 @@ impl App {
         } else {
             p.text(pos2(x, full.top() + 1.0), Align2::LEFT_TOP, title, theme::light(30.0), pal.text);
             // Too long for the row: the trailing parts go, not the end of a word.
-            super::elide::text_fit_parts(p, pos2(x + 1.0, full.top() + 44.0), Align2::LEFT_TOP, subtitle, theme::mono(12.0), pal.text_faint, (full.width() - 400.0).max(200.0));
+            super::elide::text_fit_parts(p, pos2(x + 1.0, full.top() + 44.0), Align2::LEFT_TOP, subtitle, theme::mono(12.0), pal.text_faint, room);
         }
-        Rect::from_min_max(pos2(full.left(), full.top() + HEADER_H), full.max)
+        body
     }
 
     pub(super) fn open_assistant_settings(&mut self) {

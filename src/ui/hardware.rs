@@ -1,6 +1,6 @@
-//! Hardware line set: hairline isometric drawings of the machine's parts (CPU, memory module,
-//! drive, graphics card, network module, battery, NPU, mainboard), drawn from the design's SVGs.
-//! The same isometric transform draws some icons of [`super::widgets::draw_icon`].
+//! Hardware line set: thin front views of the machine's parts (CPU, memory module, drive, graphics card, network, battery,
+//! NPU, mainboard), each with one bright corner like the lit part of the other icons (#411), and the large isometric drawings
+//! of a device taken apart. The isometric transform also draws some icons of [`super::widgets::draw_icon`].
 
 use super::theme::{with_alpha, Palette};
 use super::widgets;
@@ -25,13 +25,11 @@ pub enum Hardware {
 }
 
 impl Hardware {
-    /// Size of the drawing's view box: (144, 96) for the small parts, (72, 48) for [`Hardware::Hdd`]
-    /// and (200, 240) for the exploded CPU.
+    /// Size of the drawing's view box: (48, 48) for the parts and (200, 240) for the exploded CPU.
     pub fn view_box(self) -> (f32, f32) {
         match self {
-            Hardware::Hdd => (72.0, 48.0),
             Hardware::CpuExploded => (200.0, 240.0),
-            _ => (144.0, 96.0),
+            _ => (48.0, 48.0),
         }
     }
 }
@@ -78,19 +76,6 @@ impl Iso<'_> {
         self.poly(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h)], true, alpha, fill);
     }
 
-    /// Rectangle with rounded corners of radius `r`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn rrect(&self, x: f32, y: f32, w: f32, h: f32, r: f32, alpha: f32, fill: f32) {
-        let mut pts = Vec::new();
-        for (cx, cy, a0) in [(x + w - r, y + r, -90.0_f32), (x + w - r, y + h - r, 0.0), (x + r, y + h - r, 90.0), (x + r, y + r, 180.0)] {
-            for k in 0..=3 {
-                let a = (a0 + 30.0 * k as f32).to_radians();
-                pts.push((cx + r * a.cos(), cy + r * a.sin()));
-            }
-        }
-        self.poly(&pts, true, alpha, fill);
-    }
-
     pub fn circle(&self, cx: f32, cy: f32, r: f32, alpha: f32, fill: f32) {
         self.ellipse(cx, cy, r, r, alpha, fill);
     }
@@ -128,127 +113,146 @@ impl Iso<'_> {
     }
 }
 
-/// Draws `kind` into `rect` (aspect 3:2, the exploded CPU 5:6, a disk 3:2) with `color`, 1.2 px
-/// strokes and fills of at most 15 %. The drawing is fitted into `rect` and centred.
-pub fn draw(p: &Painter, rect: Rect, kind: Hardware, color: Color32) {
-    let (vw, vh) = kind.view_box();
-    let s = (rect.width() / vw).min(rect.height() / vh);
-    let top_left = rect.center() - vec2(vw, vh) * s / 2.0;
-    let at = |x: f32, y: f32| top_left + vec2(x, y) * s;
-    let iso = |ox: f32, oy: f32| Iso { p, origin: at(ox, oy), kx: 1.04, ky: 0.6, scale: s, width: 1.2, color };
+/// The surface of the thin front views: a box of 48 units at `tl`, `s` px per unit, lines of 1.2 px.
+struct Front<'a> {
+    p: &'a Painter,
+    tl: Pos2,
+    s: f32,
+    ppp: f32,
+    color: Color32,
+    lit: Color32,
+}
+
+impl Front<'_> {
+    /// A point of the box, moved to the middle of a physical pixel: an upright or level line stays sharp at every size.
+    fn at(&self, (x, y): (f32, f32)) -> Pos2 {
+        let snap = |v: f32| ((v * self.ppp - 0.5).round() + 0.5) / self.ppp;
+        pos2(snap(self.tl.x + x * self.s), snap(self.tl.y + y * self.s))
+    }
+    fn open(&self, pts: &[(f32, f32)], color: Color32) {
+        self.p.add(Shape::line(pts.iter().map(|&q| self.at(q)).collect(), Stroke::new(1.2_f32, color)));
+    }
+    /// An edge that runs on.
+    fn line(&self, pts: &[(f32, f32)]) {
+        self.open(pts, self.color);
+    }
+    /// The bright part.
+    fn lit(&self, pts: &[(f32, f32)]) {
+        self.open(pts, self.lit);
+    }
+    /// Pins, contacts and what lies behind.
+    fn faint(&self, pts: &[(f32, f32)]) {
+        self.open(pts, with_alpha(self.color, 0.6));
+    }
+    fn rect(&self, x: f32, y: f32, w: f32, h: f32, color: Color32) {
+        let pts = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+        self.p.add(Shape::closed_line(pts.iter().map(|&q| self.at(q)).collect(), Stroke::new(1.2_f32, color)));
+    }
+    fn ring(&self, x: f32, y: f32, r: f32, color: Color32) {
+        self.p.circle_stroke(self.tl + vec2(x, y) * self.s, r * self.s, Stroke::new(1.2_f32, color));
+    }
+    /// The outline of a box from (`x0`, `y0`) to (`x1`, `y1`): its top left corner is bright, with a gap to the rest. The bright corner is
+    /// `c` long, the gap ends `e` from the corner.
+    fn body(&self, (x0, y0): (f32, f32), (x1, y1): (f32, f32), c: f32, e: (f32, f32)) {
+        self.line(&[(x0 + e.0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0 + e.1)]);
+        self.lit(&[(x0, y0 + c), (x0, y0), (x0 + c, y0)]);
+    }
+    /// A chip with a second outline inside and its pins all around.
+    fn chip(&self) {
+        self.body((9.5, 9.5), (38.5, 38.5), 5.5, (10.5, 10.5));
+        for a in [16.5, 24.0, 31.5] {
+            for b in [3.5, 41.5] {
+                self.faint(&[(a, b), (a, b + 3.0)]);
+                self.faint(&[(b, a), (b + 3.0, a)]);
+            }
+        }
+    }
+}
+
+fn front<'a>(p: &'a Painter, rect: Rect, color: Color32, lit: Color32) -> Front<'a> {
+    let side = rect.width().min(rect.height());
+    Front { p, tl: rect.center() - vec2(side, side) / 2.0, s: side / 48.0, ppp: p.ctx().pixels_per_point(), color, lit }
+}
+
+/// A battery charged to `frac`, its charge in `fill`.
+pub(super) fn battery(p: &Painter, rect: Rect, color: Color32, lit: Color32, fill: Color32, frac: f32) {
+    let g = front(p, rect, color, lit);
+    g.body((3.5, 13.5), (40.5, 34.5), 4.5, (9.5, 9.5));
+    g.faint(&[(44.5, 20.5), (44.5, 27.5)]);
+    let w = 29.0 * frac.clamp(0.0, 1.0);
+    if w >= 1.0 {
+        let (a, b) = (g.at((7.5, 17.5)), g.at((7.5 + w, 30.5)));
+        p.rect_filled(Rect::from_min_max(a, b), 0.0, with_alpha(fill, 0.35));
+        g.rect(7.5, 17.5, w, 13.0, fill);
+    }
+}
+
+/// Draws `kind` into `rect`, centred: lines of 1.2 px in `color` with a bright part in `lit`.
+pub fn draw(p: &Painter, rect: Rect, kind: Hardware, color: Color32, lit: Color32) {
+    let g = front(p, rect, color, lit);
     match kind {
         Hardware::Cpu => {
-            let g = iso(72.0, 10.0);
-            g.rect(14.0, 14.0, 36.0, 36.0, 1.0, 0.0);
-            g.rect(22.0, 22.0, 20.0, 20.0, 1.0, 0.12);
-            for v in [22.0, 28.0, 34.0, 40.0] {
-                g.seg(v, 10.0, v, 14.0, 0.7);
-                g.seg(v, 50.0, v, 54.0, 0.7);
-                g.seg(10.0, v, 14.0, v, 0.7);
-                g.seg(50.0, v, 54.0, v, 0.7);
-            }
-            g.dot(18.0, 18.0, 1.2, 1.0);
+            g.chip();
+            g.body((17.5, 17.5), (30.5, 30.5), 4.5, (8.5, 8.5));
         }
         Hardware::Memory => {
-            let g = iso(72.0, 14.0);
-            g.rect(4.0, 22.0, 56.0, 20.0, 1.0, 0.0);
-            for x in [8.0, 20.0, 32.0, 44.0] {
-                g.rect(x, 25.0, 9.0, 8.0, 1.0, 0.12);
+            g.body((3.5, 13.5), (44.5, 32.5), 4.5, (9.5, 9.5));
+            for x in [9.5, 20.5, 31.5] {
+                g.rect(x, 18.5, 7.0, 9.0, color);
             }
-            for x in [8.0, 12.0, 16.0, 20.0, 24.0, 28.0, 36.0, 40.0, 44.0, 48.0, 52.0, 56.0] {
-                g.seg(x, 42.0, x, 45.0, 0.7);
+            for i in 0..8 {
+                let x = 6.5 + 5.0 * i as f32;
+                g.faint(&[(x, 35.5), (x, 38.5)]);
             }
-            g.poly(&[(31.0, 42.0), (31.0, 46.0), (33.0, 46.0), (33.0, 42.0)], false, 0.7, 0.0);
         }
         Hardware::Disk => {
-            let g = iso(72.0, 14.0);
-            g.rect(6.0, 26.0, 52.0, 12.0, 1.0, 0.0);
-            g.rect(12.0, 28.0, 9.0, 8.0, 1.0, 0.12);
-            g.rect(24.0, 28.0, 10.0, 8.0, 1.0, 0.12);
-            g.rect(36.0, 28.0, 10.0, 8.0, 1.0, 0.12);
-            g.circle(53.0, 32.0, 2.0, 1.0, 0.0);
-            for y in [28.0, 31.0, 34.0, 37.0] {
-                g.seg(6.0, y, 3.0, y, 0.7);
-            }
+            g.faint(&[(7.5, 24.5), (12.0, 8.5), (36.0, 8.5), (40.5, 24.5)]);
+            g.body((4.5, 27.5), (43.5, 39.5), 4.5, (8.5, 8.5));
+            g.lit(&[(33.0, 33.5), (37.5, 33.5)]);
         }
         Hardware::Hdd => {
-            let g = Iso { p, origin: at(36.0, 2.0), kx: 0.52, ky: 0.3, scale: s, width: 1.2, color };
-            g.rrect(6.0, 6.0, 52.0, 52.0, 2.0, 1.0, 0.0);
-            g.circle(32.0, 32.0, 18.0, 1.0, 0.0);
-            g.circle(32.0, 32.0, 4.0, 1.0, 0.0);
-            g.seg(50.0, 50.0, 40.0, 36.0, 1.0);
+            g.body((8.5, 3.5), (39.5, 44.5), 5.5, (10.5, 10.5));
+            g.ring(24.0, 19.5, 11.5, color);
+            g.ring(24.0, 19.5, 2.5, color);
+            g.faint(&[(34.5, 39.5), (27.5, 26.5)]);
         }
         Hardware::Gpu => {
-            let g = iso(72.0, 10.0);
-            g.rect(6.0, 18.0, 52.0, 28.0, 1.0, 0.0);
-            g.rect(2.0, 16.0, 4.0, 32.0, 0.7, 0.0);
-            for cx in [22.0, 42.0] {
-                g.circle(cx, 32.0, 9.0, 1.0, 0.0);
-                g.circle(cx, 32.0, 3.0, 1.0, 0.15);
-                g.seg(cx, 23.0, cx, 41.0, 0.35);
-                g.seg(cx - 9.0, 32.0, cx + 9.0, 32.0, 0.35);
-            }
-            for x in [12.0, 16.0, 20.0, 24.0, 28.0, 32.0] {
-                g.seg(x, 46.0, x, 49.0, 0.7);
-            }
+            g.faint(&[(3.5, 7.0), (3.5, 40.0)]);
+            g.body((7.5, 11.5), (44.5, 33.5), 5.0, (9.5, 9.5));
+            g.ring(18.5, 22.5, 6.5, color);
+            g.ring(35.0, 22.5, 6.5, color);
+            g.ring(18.5, 22.5, 1.8, lit);
+            g.ring(35.0, 22.5, 1.8, color);
+            g.faint(&[(13.0, 36.5), (13.0, 39.5), (30.0, 39.5), (30.0, 36.5)]);
         }
         Hardware::Network => {
-            let g = iso(72.0, 16.0);
-            g.rect(18.0, 30.0, 28.0, 20.0, 1.0, 0.0);
-            g.rect(24.0, 34.0, 10.0, 10.0, 1.0, 0.12);
-            g.circle(42.0, 46.0, 1.5, 1.0, 0.0);
-            for y in [34.0, 38.0, 42.0, 46.0] {
-                g.seg(18.0, y, 15.0, y, 0.7);
-            }
-            // Three arcs fanning out of the emitter, drawn flat (the design's `a r r 0 0 1` paths).
-            let flat = |cx: f32, cy: f32, r: f32, a0: f32, a1: f32, alpha: f32| {
-                let pts: Vec<Pos2> = (0..=16).map(|i| {
-                    let a = (a0 + (a1 - a0) * i as f32 / 16.0).to_radians();
-                    at(cx + r * a.cos(), cy + r * a.sin())
-                }).collect();
-                p.add(Shape::line(pts, Stroke::new(1.2_f32, with_alpha(color, alpha))));
-            };
-            flat(110.0, 45.8, 14.0, -135.6, -44.4, 0.9);
-            flat(110.0, 45.1, 22.0, -136.7, -43.3, 0.6);
-            flat(110.0, 44.4, 30.0, -137.2, -42.8, 0.35);
-            p.circle_filled(at(110.0, 42.0), 1.6 * s, color);
+            g.rect(18.5, 5.5, 11.0, 9.0, lit);
+            g.line(&[(24.0, 17.5), (24.0, 22.5)]);
+            g.line(&[(9.5, 30.5), (9.5, 22.5), (38.5, 22.5), (38.5, 30.5)]);
+            g.rect(4.5, 33.5, 10.0, 9.0, color);
+            g.rect(33.5, 33.5, 10.0, 9.0, with_alpha(color, 0.6));
         }
-        Hardware::Battery => {
-            let g = iso(72.0, 14.0);
-            g.rrect(8.0, 22.0, 46.0, 22.0, 2.0, 1.0, 0.0);
-            g.rect(54.0, 29.0, 4.0, 8.0, 0.7, 0.0);
-            g.rect(12.0, 26.0, 30.0, 14.0, 1.0, 0.12);
-            g.seg(27.0, 30.0, 27.0, 36.0, 0.7);
-            g.seg(24.0, 33.0, 30.0, 33.0, 0.7);
-        }
+        Hardware::Battery => battery(p, rect, color, lit, color, 0.6),
         Hardware::Npu => {
-            let g = iso(72.0, 10.0);
-            g.rect(14.0, 14.0, 36.0, 36.0, 1.0, 0.0);
-            g.poly(&[(20.0, 20.0), (44.0, 20.0), (44.0, 44.0), (20.0, 44.0)], true, 0.5, 0.0);
-            g.poly(&[(26.0, 26.0), (38.0, 26.0), (38.0, 38.0), (26.0, 38.0)], true, 0.5, 0.0);
-            for (a, b, c, d) in [(32.0, 14.0, 32.0, 10.0), (32.0, 50.0, 32.0, 54.0), (14.0, 32.0, 10.0, 32.0), (50.0, 32.0, 54.0, 32.0)] {
-                g.seg(a, b, c, d, 0.7);
-            }
-            for v in [22.0, 42.0] {
-                g.seg(v, 14.0, v, 10.0, 0.7);
-                g.seg(v, 50.0, v, 54.0, 0.7);
-                g.seg(14.0, v, 10.0, v, 0.7);
-                g.seg(50.0, v, 54.0, v, 0.7);
-            }
+            g.chip();
+            g.rect(16.5, 16.5, 15.0, 15.0, with_alpha(color, 0.6));
+            g.rect(21.5, 21.5, 5.0, 5.0, color);
         }
         Hardware::Mainboard => {
-            let g = iso(72.0, 6.0);
-            g.rect(4.0, 4.0, 56.0, 56.0, 1.0, 0.0);
-            g.rect(18.0, 12.0, 20.0, 20.0, 0.8, 0.0);
-            g.rect(42.0, 10.0, 4.0, 26.0, 0.6, 0.0);
-            g.rect(48.0, 10.0, 4.0, 26.0, 0.6, 0.0);
-            g.rect(10.0, 40.0, 36.0, 5.0, 0.6, 0.0);
-            g.rect(10.0, 49.0, 36.0, 5.0, 0.6, 0.0);
-            for (cx, cy) in [(8.0, 8.0), (56.0, 8.0), (8.0, 56.0), (56.0, 56.0)] {
-                g.circle(cx, cy, 1.2, 1.0, 0.0);
+            g.body((3.5, 3.5), (44.5, 44.5), 5.5, (10.5, 10.5));
+            g.rect(10.5, 11.5, 14.0, 14.0, color);
+            for x in [31.5, 37.5] {
+                g.faint(&[(x, 9.5), (x, 27.5)]);
+            }
+            for y in [33.5, 38.5] {
+                g.faint(&[(10.5, y), (37.5, y)]);
             }
         }
-        Hardware::CpuExploded => exploded(p, top_left, s, Exploded::Cpu, color, color, 1.0),
+        Hardware::CpuExploded => {
+            let (vw, vh) = kind.view_box();
+            let s = (rect.width() / vw).min(rect.height() / vh);
+            exploded(p, rect.center() - vec2(vw, vh) * s / 2.0, s, Exploded::Cpu, color, color, 1.0);
+        }
     }
 }
 
@@ -624,7 +628,10 @@ mod tests {
                     for kind in kinds {
                         let (vw, vh) = kind.view_box();
                         let rect = Rect::from_min_size(pos2(40.0, 40.0), vec2(vw, vh));
-                        draw(&p, rect, kind, theme::DARK.text);
+                        draw(&p, rect, kind, theme::DARK.text_rail(), theme::DARK.text);
+                    }
+                    for frac in [0.0, 0.5, 1.0] {
+                        battery(&p, Rect::from_min_size(pos2(40.0, 40.0), vec2(36.0, 36.0)), theme::DARK.text_rail(), theme::DARK.text, theme::DARK.ok, frac);
                     }
                     for kind in [Exploded::Cpu, Exploded::Memory, Exploded::Disk, Exploded::Gpu, Exploded::Network, Exploded::Thermal, Exploded::Docker] {
                         for open in [0.0, 0.5, 1.0] {

@@ -881,9 +881,8 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, pal: &Palette) -> Response {
         p.rect_stroke(rect, 9.0, Stroke::new(1.0_f32, lighten(bg, 0.25)), egui::StrokeKind::Outside);
     }
     let knob_x = rect.left() + 9.0 + t * (rect.width() - 18.0);
-    // The ring keeps the knob visible on a light track (High Contrast's white control border).
-    p.circle_filled(pos2(knob_x, rect.center().y), 6.0, Color32::from_rgb(0xE4, 0xE4, 0xE4));
-    p.circle_stroke(pos2(knob_x, rect.center().y), 6.0, Stroke::new(1.0_f32, with_alpha(pal.control, 0.6)));
+    let knob = mix(pal.toggle_knob(pal.control_stroke), pal.toggle_knob(pal.accent), t);
+    p.circle_filled(pos2(knob_x, rect.center().y), 6.0, knob);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -932,6 +931,12 @@ impl ButtonSize {
             ButtonSize::Hero => 44.0,
         }
     }
+}
+
+/// `lit`, the colour of an icon's lit part, moved towards the label's colour `text` until it shows on `fill`: a theme's accent can be
+/// too close to it (Solarized Light).
+pub fn lit_on(lit: Color32, text: Color32, fill: Color32) -> Color32 {
+    (0..10).map(|i| mix(lit, text, i as f32 / 10.0)).find(|c| theme::contrast(*c, fill) >= 3.0).unwrap_or(text)
 }
 
 /// Button builder: `Button::primary("Scan").size(ButtonSize::Hero).icon(Icon::Play).show(ui, &pal)`.
@@ -1005,6 +1010,13 @@ impl<'a> Button<'a> {
         } else {
             (if self.kind == ButtonKind::Ghost { Color32::TRANSPARENT } else { pal.raise(0.04) }, pal.raise(0.06), pal.text_faint)
         };
+        // The icon's lit part has the theme's colour; a dangerous or a disabled button has one colour.
+        let lit = match self.kind {
+            _ if !enabled => fg,
+            ButtonKind::Secondary | ButtonKind::Ghost => lit_on(pal.accent, fg, super::ground::over(fill, pal.card)),
+            ButtonKind::Primary => lit_on(mix(pal.body, pal.accent, 0.45), fg, fill),
+            ButtonKind::Danger | ButtonKind::DangerFill => fg,
+        };
         let p = ui.painter();
         p.rect_filled(rect, 6.0, fill);
         if border != Color32::TRANSPARENT {
@@ -1012,7 +1024,7 @@ impl<'a> Button<'a> {
         }
         let mut x = rect.center().x - (tw + icon_w) / 2.0;
         if let Some(i) = self.icon {
-            draw_icon(p, Rect::from_center_size(pos2(x + 7.0, rect.center().y), vec2(14.0, 14.0)), i, fg);
+            super::cut_icons::draw(p, Rect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0)), i, fg, lit);
             x += 22.0;
         }
         p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, self.label, font, fg);
@@ -1483,23 +1495,19 @@ pub fn legend(p: &egui::Painter, pos: Pos2, items: &[(&str, Color32)], font: Fon
     x - pos.x
 }
 
-/// Whether sparklines use one neutral blue instead of their metric colours (`graphs.colorKeyed`
-/// off); set once per frame.
-static SPARK_NEUTRAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub fn set_spark_neutral(on: bool) {
-    SPARK_NEUTRAL.store(on, std::sync::atomic::Ordering::Relaxed);
+thread_local! {
+    /// The traces graphs use instead of their metric colours without colour keying
+    /// (`graphs.colorKeyed` off, [`Palette::neutral_traces`]); set once per frame by the app.
+    static NEUTRAL: Cell<Option<[Color32; 3]>> = const { Cell::new(None) };
 }
 
-/// The colour of the `i`-th trace of a graph without colour keying: one neutral blue, later
-/// traces dimmer.
-pub fn neutral_graph_color(i: usize) -> Color32 {
-    theme::dim(Color32::from_rgb(0x4F, 0xB4, 0xFF), 1.0 - 0.3 * i.min(2) as f32)
+pub fn set_neutral_traces(traces: Option<[Color32; 3]>) {
+    NEUTRAL.set(traces);
 }
 
-/// `color` for the `i`-th trace of a sparkline: itself, or the neutral blue without colour keying.
-pub fn spark_color(i: usize, color: Color32) -> Color32 {
-    if SPARK_NEUTRAL.load(std::sync::atomic::Ordering::Relaxed) { neutral_graph_color(i) } else { color }
+/// `color` for the `i`-th trace of a graph: itself, or the neutral blue without colour keying.
+pub fn trace_color(i: usize, color: Color32) -> Color32 {
+    NEUTRAL.get().map_or(color, |n| n[i.min(2)])
 }
 
 /// A line chart without chrome: every series fitted across the whole width (oldest left, newest
@@ -1592,7 +1600,7 @@ fn spark_lines_at(p: &egui::Painter, rect: Rect, lines: &[(&Series, Color32, (f3
     let px = if live { spark_px(rect.width(), n) } else { graph_map::fit_px(rect.width(), n, clock) };
     for (i, (series, color, range)) in lines.iter().enumerate() {
         let dashed = dashed_at(i);
-        let color = spark_color(i, *color);
+        let color = trace_color(i, *color);
         let mut g = Graph::new(vec![GraphLine { series, color, range: *range }]);
         g.regions = 1;
         g.px_per_update = px;
@@ -1739,11 +1747,7 @@ pub fn icon_box(p: &egui::Painter, rect: Rect, pal: &Palette, icon: Option<Textu
         p.image(tex, rect.shrink(rect.height() * 0.14), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         return;
     }
-    let (a, b, ink) = if pal.dark {
-        (Color32::from_rgb(0x3B, 0x4B, 0x78), Color32::from_rgb(0x1F, 0x2A, 0x4A), pal.text)
-    } else {
-        (Color32::from_rgb(0xD6, 0xDD, 0xF0), Color32::from_rgb(0xB8, 0xC3, 0xE0), pal.text_dim)
-    };
+    let (a, b, ink) = pal.icon_box();
     let pts = rounded_rect_points(rect, CornerRadiusF32::same(radius));
     let span = rect.width() + rect.height();
     let color_at = |q: Pos2| mix(a, b, ((q.x - rect.left()) + (q.y - rect.top())) / span.max(1.0));
@@ -1854,6 +1858,10 @@ pub enum Icon {
     Compact,
     /// Two arrows apart: to the full view.
     Expand,
+    // The window's own buttons.
+    Minimize,
+    Maximize,
+    Restore,
 }
 
 /// Stroke width for an icon drawn `w` px wide: 1.2 px at rail size (22 px and up), heavier as
@@ -2031,19 +2039,6 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
             iso.poly(&[(14.0, 4.0), (28.0, 4.0), (28.0, 18.0)], false, 1.0, 0.0);
             iso.seg(28.0, 4.0, 16.0, 16.0, 1.0);
         }
-        Icon::Refresh => {
-            let c = r.center();
-            let rad = w * 0.36;
-            let pts: Vec<Pos2> = (0..20)
-                .map(|i| {
-                    let a = -0.4 * std::f32::consts::PI + 1.6 * std::f32::consts::PI * i as f32 / 19.0;
-                    c + vec2(a.cos(), a.sin()) * rad
-                })
-                .collect();
-            p.add(Shape::line(pts, s));
-            line((0.55, 0.08), (0.8, 0.2));
-            line((0.8, 0.2), (0.62, 0.42));
-        }
         Icon::Pulse => {
             p.add(Shape::line(vec![pt(0.0, 0.55), pt(0.25, 0.55), pt(0.38, 0.15), pt(0.52, 0.9), pt(0.64, 0.4), pt(0.72, 0.55), pt(1.0, 0.55)], Stroke::new(sw.max(1.5), color)));
         }
@@ -2079,81 +2074,6 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
             poly(&[(0.4, 0.08), (0.6, 0.08), (0.6, 0.55), (0.7, 0.7), (0.5, 0.92), (0.3, 0.7), (0.4, 0.55)]);
             p.circle_filled(pt(0.5, 0.72), 2.0, color);
         }
-        Icon::Close => {
-            line((0.2, 0.2), (0.8, 0.8));
-            line((0.8, 0.2), (0.2, 0.8));
-        }
-        Icon::Chevron | Icon::ChevronDown => {
-            open(&[(0.2, 0.35), (0.5, 0.65), (0.8, 0.35)]);
-        }
-        Icon::ChevronUp => {
-            open(&[(0.2, 0.65), (0.5, 0.35), (0.8, 0.65)]);
-        }
-        Icon::ChevronRight => {
-            open(&[(0.35, 0.2), (0.65, 0.5), (0.35, 0.8)]);
-        }
-        Icon::Play => {
-            p.add(Shape::convex_polygon(vec![pt(0.25, 0.1), pt(0.9, 0.5), pt(0.25, 0.9)], color, Stroke::NONE));
-        }
-        Icon::Pause => {
-            p.rect_filled(Rect::from_min_max(pt(0.26, 0.15), pt(0.42, 0.85)), 1.0, color);
-            p.rect_filled(Rect::from_min_max(pt(0.58, 0.15), pt(0.74, 0.85)), 1.0, color);
-        }
-        Icon::Stop => {
-            p.rect_filled(Rect::from_min_max(pt(0.2, 0.2), pt(0.8, 0.8)), 1.0, color);
-        }
-        Icon::Folder => {
-            p.add(Shape::closed_line(vec![pt(0.08, 0.2), pt(0.4, 0.2), pt(0.48, 0.32), pt(0.92, 0.32), pt(0.92, 0.85), pt(0.08, 0.85)], s));
-        }
-        Icon::Warning | Icon::Alert => {
-            poly(&[(0.5, 0.08), (0.95, 0.9), (0.05, 0.9)]);
-            line((0.5, 0.38), (0.5, 0.62));
-            p.circle_filled(pt(0.5, 0.76), sw.max(1.3) * 0.9, color);
-        }
-        Icon::Octagon => {
-            // A stop sign: solid, with the bar and dot cut out in the dark danger ink.
-            let pts: Vec<Pos2> = [(8.0, 2.0), (16.0, 2.0), (22.0, 8.0), (22.0, 16.0), (16.0, 22.0), (8.0, 22.0), (2.0, 16.0), (2.0, 8.0)].iter().map(|&(x, y)| pt(x / 24.0, y / 24.0)).collect();
-            p.add(Shape::convex_polygon(pts, color, Stroke::NONE));
-            p.rect_filled(Rect::from_min_max(pt(11.0 / 24.0, 7.0 / 24.0), pt(13.0 / 24.0, 14.0 / 24.0)), 0.5, theme::ON_DANGER);
-            p.rect_filled(Rect::from_min_max(pt(11.0 / 24.0, 15.5 / 24.0), pt(13.0 / 24.0, 17.5 / 24.0)), 0.5, theme::ON_DANGER);
-        }
-        Icon::Shield => {
-            poly(&[(0.5, 0.06), (0.9, 0.2), (0.9, 0.5), (0.5, 0.94), (0.1, 0.5), (0.1, 0.2)]);
-        }
-        Icon::Search => {
-            p.circle_stroke(pt(11.0 / 24.0, 11.0 / 24.0), w * 7.0 / 24.0, s);
-            line((16.5 / 24.0, 16.5 / 24.0), (21.0 / 24.0, 21.0 / 24.0));
-        }
-        Icon::Pin => {
-            poly(&[(9.0 / 24.0, 4.0 / 24.0), (15.0 / 24.0, 4.0 / 24.0), (14.0 / 24.0, 10.0 / 24.0), (17.0 / 24.0, 13.0 / 24.0), (7.0 / 24.0, 13.0 / 24.0), (10.0 / 24.0, 10.0 / 24.0)]);
-            line((0.5, 13.0 / 24.0), (0.5, 20.0 / 24.0));
-        }
-        Icon::Moon => {
-            // Two arcs of radius 8: the inner edge about (16.85, 7.15), the outer about (12.65, 11.35).
-            let mut pts: Vec<(f32, f32)> = arc_points(16.85, 7.15, 8.0, 66.8, 203.2);
-            pts.extend(arc_points(12.65, 11.35, 8.0, 246.8, 23.2));
-            open(&pts.iter().map(|&(x, y)| (x / 24.0, y / 24.0)).collect::<Vec<_>>());
-        }
-        Icon::Sun => {
-            p.circle_stroke(r.center(), w * 4.0 / 24.0, s);
-            for i in 0..8 {
-                let a = std::f32::consts::TAU * i as f32 / 8.0;
-                let d = vec2(a.cos(), a.sin());
-                p.line_segment([r.center() + d * w * 7.0 / 24.0, r.center() + d * w * 9.5 / 24.0], s);
-            }
-        }
-        Icon::Dots => {
-            for x in [0.2, 0.5, 0.8] {
-                p.circle_filled(pt(x, 0.5), (w * 0.075).max(1.3), color);
-            }
-        }
-        Icon::Copy => {
-            poly(&[(0.36, 0.36), (0.86, 0.36), (0.86, 0.86), (0.36, 0.86)]);
-            open(&[(0.14, 0.64), (0.14, 0.14), (0.64, 0.14)]);
-        }
-        Icon::Check => {
-            open(&[(0.2, 0.55), (0.42, 0.75), (0.8, 0.28)]);
-        }
         Icon::ArrowRight => {
             line((0.15, 0.5), (0.85, 0.5));
             open(&[(0.55, 0.2), (0.85, 0.5), (0.55, 0.8)]);
@@ -2178,18 +2098,32 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
             capsule((0.40, 0.60));
             capsule((0.60, 0.40));
         }
-        Icon::Compact => {
-            open(&[(0.82, 0.44), (0.56, 0.44), (0.56, 0.18)]);
-            line((0.56, 0.44), (0.86, 0.14));
-            open(&[(0.18, 0.56), (0.44, 0.56), (0.44, 0.82)]);
-            line((0.44, 0.56), (0.14, 0.86));
-        }
-        Icon::Expand => {
-            open(&[(0.6, 0.15), (0.85, 0.15), (0.85, 0.4)]);
-            line((0.85, 0.15), (0.56, 0.44));
-            open(&[(0.4, 0.85), (0.15, 0.85), (0.15, 0.6)]);
-            line((0.15, 0.85), (0.44, 0.56));
-        }
+        Icon::Refresh
+        | Icon::Close
+        | Icon::Chevron
+        | Icon::ChevronDown
+        | Icon::ChevronUp
+        | Icon::ChevronRight
+        | Icon::Play
+        | Icon::Pause
+        | Icon::Stop
+        | Icon::Folder
+        | Icon::Warning
+        | Icon::Alert
+        | Icon::Octagon
+        | Icon::Shield
+        | Icon::Search
+        | Icon::Pin
+        | Icon::Moon
+        | Icon::Sun
+        | Icon::Dots
+        | Icon::Copy
+        | Icon::Check
+        | Icon::Compact
+        | Icon::Expand
+        | Icon::Minimize
+        | Icon::Maximize
+        | Icon::Restore => super::cut_icons::draw(p, r, icon, color, color),
     }
 }
 
@@ -2684,6 +2618,41 @@ mod tests {
         }
     }
 
+    /// Rule 280 (#416): the toggle's knob as it is drawn, off and on, is seen on its track.
+    #[test]
+    fn the_toggles_knob_is_seen_on_every_palette() {
+        for p in crate::palette::built_in() {
+            for mut on in [false, true] {
+                let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+                    toggle(ui, &mut on, &p.palette);
+                });
+                out.textures_delta.clear();
+                let track = out.shapes.iter().find_map(|c| match &c.shape {
+                    Shape::Rect(r) if r.rect.size() == vec2(34.0, 18.0) => Some(r.fill),
+                    _ => None,
+                });
+                let knob = out.shapes.iter().find_map(|c| match &c.shape {
+                    Shape::Circle(k) => Some(k.fill),
+                    _ => None,
+                });
+                let c = theme::contrast(knob.unwrap(), track.unwrap());
+                assert!(c >= theme::MUTED_CONTRAST, "{}, on {on}: the knob is {c:.2}:1", p.id);
+            }
+        }
+    }
+
+    /// Without colour keying a sparkline's traces are the palette's neutral ones.
+    #[test]
+    fn neutral_traces_replace_the_metric_colours() {
+        let own = Color32::from_rgb(1, 2, 3);
+        assert_eq!(trace_color(0, own), own);
+        let traces = theme::LIGHT.neutral_traces();
+        set_neutral_traces(Some(traces));
+        assert_eq!([0, 1, 2, 7].map(|i| trace_color(i, own)), [traces[0], traces[1], traces[2], traces[2]]);
+        set_neutral_traces(None);
+        assert_eq!(trace_color(1, own), own);
+    }
+
     #[test]
     fn the_time_axis_maps_back_to_ages() {
         for regions in [1, 2, 4] {
@@ -2701,7 +2670,7 @@ mod tests {
             Icon::Home, Icon::Chart, Icon::List, Icon::Container, Icon::Info, Icon::History, Icon::Power, Icon::User, Icon::Wrench, Icon::Bolt, Icon::Record, Icon::Globe, Icon::Apps, Icon::Driver, Icon::Disk, Icon::Gauge, Icon::Gear,
             Icon::Popout, Icon::Refresh, Icon::Pulse, Icon::Cpu, Icon::Memory, Icon::Gpu, Icon::Network, Icon::Thermal, Icon::Close, Icon::Chevron, Icon::ChevronDown, Icon::ChevronUp, Icon::ChevronRight, Icon::Play, Icon::Pause, Icon::Stop,
             Icon::Folder, Icon::Warning, Icon::Alert, Icon::Octagon, Icon::Shield, Icon::Search, Icon::Pin, Icon::Moon, Icon::Sun, Icon::Dots, Icon::Copy, Icon::Check, Icon::ArrowRight, Icon::Link,
-            Icon::Compact, Icon::Expand,
+            Icon::Compact, Icon::Expand, Icon::Minimize, Icon::Maximize, Icon::Restore,
         ];
         run(|p, _, pal| {
             for (i, icon) in icons.iter().enumerate() {

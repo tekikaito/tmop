@@ -1237,9 +1237,12 @@ mod tests {
             let n = (*table).NumEntries as usize;
             let mut typed = Vec::new();
             let mut link = 0u64;
-            for r in std::slice::from_raw_parts((*table).Table.as_ptr(), n) {
-                let hardware = r.InterfaceAndOperStatusFlags._bitfield & 1 != 0;
-                if !hardware || r.Type == 24 || r.OperStatus != windows::Win32::NetworkManagement::Ndis::IfOperStatusUp {
+            let mut rows: Vec<_> = std::slice::from_raw_parts((*table).Table.as_ptr(), n).iter().collect();
+            rows.retain(|r| r.InterfaceAndOperStatusFlags._bitfield & 1 != 0 && r.Type != 24 && r.OperStatus == windows::Win32::NetworkManagement::Ndis::IfOperStatusUp);
+            // Accelerated networking (the CI runners have it): only the Hyper-V adapter counts.
+            let hyper_v = |r: &windows::Win32::NetworkManagement::IpHelper::MIB_IF_ROW2| String::from_utf16_lossy(&r.Description).contains("Hyper-V");
+            for r in &rows {
+                if !hyper_v(r) && r.PermanentPhysicalAddress.iter().any(|b| *b != 0) && rows.iter().any(|o| hyper_v(o) && o.PermanentPhysicalAddress == r.PermanentPhysicalAddress) {
                     continue;
                 }
                 typed.push((r.InterfaceLuid.Value, r.InOctets, r.OutOctets));

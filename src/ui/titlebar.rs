@@ -5,7 +5,9 @@
 
 use crate::tr;
 use crate::i18n::Lang;
+use super::cut_icons;
 use super::theme::Palette;
+use super::widgets::Icon;
 use eframe::egui::{self, pos2, vec2, Color32, Id, LayerId, Order, Pos2, Rect, ResizeDirection, Sense, Stroke, ViewportCommand};
 
 /// Width of the band along each window edge that resizes the window.
@@ -15,8 +17,12 @@ pub const CORNER: f32 = 14.0;
 /// A window button (minimize, maximize, close), like the header's icon buttons.
 const BUTTON: f32 = 40.0;
 const BUTTON_GAP: f32 = 4.0;
-/// Fill of the close button under the pointer.
+/// The box of a window button's icon.
+const GLYPH: f32 = 13.0;
+/// Fill of the close button under the pointer: the same red in every palette, as window frames have
+/// it. What has to be seen is the white cross on it, and that does not depend on the palette.
 const CLOSE_HOVER: Color32 = Color32::from_rgb(0xD9, 0x3A, 0x4A);
+const CLOSE_CROSS: Color32 = Color32::WHITE;
 
 /// The window button under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,18 +107,24 @@ pub fn buttons(ui: &mut egui::Ui, right: f32, cy: f32, size: f32, pal: &Palette,
         let resp = ui.interact(rect, Id::unique(("tmop-window-button", i)), Sense::click());
         let p = ui.painter();
         let hot = resp.hovered();
-        let color = match (kind, hot) {
+        let (color, lit) = match (kind, hot) {
             (WindowButton::Close, true) => {
                 p.rect_filled(rect, 6.0, CLOSE_HOVER);
-                Color32::WHITE
+                (CLOSE_CROSS, CLOSE_CROSS)
             }
             (_, true) => {
                 p.rect_filled(rect, 6.0, pal.raise(0.06));
-                pal.text
+                (pal.text, pal.text)
             }
-            _ => pal.text_faint,
+            _ => (pal.text_faint, pal.text),
         };
-        draw_glyph(p, rect.center(), kind, maximized, color);
+        let icon = match kind {
+            WindowButton::Minimize => Icon::Minimize,
+            WindowButton::Maximize if maximized => Icon::Restore,
+            WindowButton::Maximize => Icon::Maximize,
+            WindowButton::Close => Icon::Close,
+        };
+        cut_icons::draw(p, Rect::from_center_size(rect.center(), vec2(GLYPH, GLYPH)), icon, color, lit);
         let tip = match kind {
             WindowButton::Minimize => tr!(lang, window_minimize),
             WindowButton::Maximize if maximized => tr!(lang, window_restore),
@@ -128,31 +140,6 @@ pub fn buttons(ui: &mut egui::Ui, right: f32, cy: f32, size: f32, pal: &Palette,
         }
     }
     left
-}
-
-/// The 10 px line glyphs of the window buttons.
-fn draw_glyph(p: &egui::Painter, c: Pos2, kind: WindowButton, maximized: bool, color: Color32) {
-    let s = Stroke::new(1.3_f32, color);
-    let h = 5.0;
-    match kind {
-        WindowButton::Minimize => {
-            p.line_segment([pos2(c.x - h, c.y + 0.5), pos2(c.x + h, c.y + 0.5)], s);
-        }
-        WindowButton::Maximize if maximized => {
-            // Restore: a front square and the edge of one behind it.
-            let front = Rect::from_min_size(pos2(c.x - h, c.y - h + 2.0), vec2(2.0 * h - 2.0, 2.0 * h - 2.0));
-            p.rect_stroke(front, 1.0, s, egui::StrokeKind::Outside);
-            p.line_segment([pos2(front.left() + 2.0, front.top() - 2.0), pos2(front.right() + 2.0, front.top() - 2.0)], s);
-            p.line_segment([pos2(front.right() + 2.0, front.top() - 2.0), pos2(front.right() + 2.0, front.bottom() - 2.0)], s);
-        }
-        WindowButton::Maximize => {
-            p.rect_stroke(Rect::from_center_size(c, vec2(2.0 * h, 2.0 * h)), 1.0, s, egui::StrokeKind::Outside);
-        }
-        WindowButton::Close => {
-            p.line_segment([pos2(c.x - h, c.y - h), pos2(c.x + h, c.y + h)], s);
-            p.line_segment([pos2(c.x + h, c.y - h), pos2(c.x - h, c.y + h)], s);
-        }
-    }
 }
 
 /// The window's edges: a 1 px outline (where the window has no frame of its own), and the resize
@@ -177,6 +164,11 @@ pub fn frame(ctx: &egui::Context, pal: &Palette) {
 mod tests {
     use super::*;
     use crate::ui::theme;
+
+    #[test]
+    fn the_close_cross_is_seen() {
+        assert!(theme::contrast(CLOSE_CROSS, CLOSE_HOVER) >= theme::MUTED_CONTRAST);
+    }
 
     #[test]
     fn edges_and_corners_pick_the_resize() {

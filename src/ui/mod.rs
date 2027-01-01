@@ -1139,11 +1139,8 @@ impl App {
     /// A graph configured from the settings (history compression, smoothing, bloom).
     pub fn graph<'a>(&self, lines: Vec<GraphLine<'a>>, fd: &FrameData<'_>) -> Graph<'a> {
         let mut lines = lines;
-        if !self.settings.graphs.color_keyed {
-            // Without colour keying every trace uses one neutral blue, later traces dimmer.
-            for (i, l) in lines.iter_mut().enumerate() {
-                l.color = widgets::neutral_graph_color(i);
-            }
+        for (i, l) in lines.iter_mut().enumerate() {
+            l.color = widgets::trace_color(i, l.color);
         }
         let mut g = Graph::new(lines);
         g.px_per_update = self.settings.graphs.pixels_per_update.clamp(2, 64) as f32;
@@ -1818,7 +1815,7 @@ impl App {
         let pal = self.palette();
         widgets::set_ink(&pal);
         widgets::set_spark_smooth(self.settings.graphs.smooth_curves);
-        widgets::set_spark_neutral(!self.settings.graphs.color_keyed);
+        widgets::set_neutral_traces((!self.settings.graphs.color_keyed).then(|| pal.neutral_traces()));
         // Any change of palette (another palette, or a role edited in the editor) restyles egui,
         // and so does a style that no longer matches it (egui swaps styles with the OS theme) or
         // a background that becomes see-through or opaque (#352).

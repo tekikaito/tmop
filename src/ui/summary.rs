@@ -570,15 +570,14 @@ impl App {
             if !c.value.1.is_empty() {
                 end = p.text(pos2(num.right() + 3.0, num.bottom() - 7.0), Align2::LEFT_BOTTOM, &c.value.1, theme::ui(16.0), pal.text_faint).right();
             }
-            let icon = Rect::from_min_size(pos2(r.right() - 20.0 - 72.0, r.top() + 22.0), vec2(72.0, 48.0));
+            let icon = Rect::from_min_size(pos2(r.right() - 20.0 - 48.0, r.top() + 22.0), vec2(48.0, 48.0));
             // The label is beside the drawing too, and long in some languages.
-            if end.max(label.right()) + 4.0 < icon.left() + 14.0 {
+            if end.max(label.right()) + 8.0 < icon.left() {
                 let flat = super::flat_icons::for_hardware(c.hardware);
                 if let Some(glyph) = flat.filter(|_| self.settings.appearance.flat_icons) {
-                    let side = icon.width().min(icon.height());
-                    super::flat_icons::draw(&p, Rect::from_center_size(icon.center(), vec2(side, side)), glyph, pal.text_rail());
+                    super::flat_icons::draw(&p, icon, glyph, pal.text_rail());
                 } else {
-                    super::hardware::draw(&p, icon, c.hardware, pal.text_rail());
+                    super::hardware::draw(&p, icon, c.hardware, pal.text_rail(), pal.text);
                 }
             }
             let spark = Rect::from_min_size(pos2(r.left() + 20.0, r.top() + 20.0 + 52.0 + 10.0), vec2(r.width() - 40.0, 40.0));
@@ -952,15 +951,13 @@ struct PageButtonColors {
 /// or open, 2 pressed.
 fn page_button_colors(pal: &theme::Palette, primary: bool, strength: u8) -> PageButtonColors {
     let step = |t: [f32; 3]| t[usize::from(strength.min(2))];
-    // A theme's accent can be too close to the fill (Solarized Light): then it moves towards the label's colour until it shows.
-    let shown = |lit: Color32, text: Color32, fill: Color32| (0..10).map(|i| theme::mix(lit, text, i as f32 / 10.0)).find(|c| theme::contrast(*c, fill) >= 3.0).unwrap_or(text);
     if primary {
         let fill = theme::mix(pal.text, pal.body, step([0.0, 0.08, 0.2]));
-        PageButtonColors { fill, border: fill, text: pal.body, lit: shown(theme::mix(pal.body, pal.accent, 0.45), pal.body, fill) }
+        PageButtonColors { fill, border: fill, text: pal.body, lit: widgets::lit_on(theme::mix(pal.body, pal.accent, 0.45), pal.body, fill) }
     } else {
         let tint = |t: f32| theme::mix(pal.body, pal.accent, t);
         let fill = tint(step([0.13, 0.2, 0.26]));
-        PageButtonColors { fill, border: tint(step([0.34, 0.6, 0.6])), text: pal.text, lit: shown(pal.accent, pal.text, fill) }
+        PageButtonColors { fill, border: tint(step([0.34, 0.6, 0.6])), text: pal.text, lit: widgets::lit_on(pal.accent, pal.text, fill) }
     }
 }
 
@@ -1651,9 +1648,9 @@ pub fn net_total(hist: &History) -> Series {
     net
 }
 
-/// Small generic process glyph: a window for apps, a cog-like square for background work.
-pub fn proc_icon(p: &egui::Painter, r: Rect, app: bool) {
-    let c = Color32::from_rgb(if app { 0x4C } else { 0x8A }, if app { 0x9E } else { 0x8A }, if app { 0xF7 } else { 0x8A });
+/// Small generic process glyph: a window for apps, a cog-like square for background work, in
+/// the colour `c` of the text around it.
+pub fn proc_icon(p: &egui::Painter, r: Rect, c: Color32, app: bool) {
     p.rect_filled(r, 2.0, with_alpha(c, 0.25));
     p.rect_stroke(r, 2.0, Stroke::new(1.0_f32, c), egui::StrokeKind::Outside);
     if app {

@@ -73,7 +73,7 @@ impl App {
         let tiles = [
             (tr!(lang, conn_established), est.to_string(), tr!(lang, conns_to_internet, count = internet.to_string()), Some((est as f32 / total, st.ok))),
             (tr!(lang, conn_listening), listen.to_string(), tr!(lang, conns_listening_about).to_string(), Some((listen as f32 / total, theme::darken_for(&pal, theme::INDIGO)))),
-            ("UDP", udp.to_string(), tr!(lang, conns_udp_about).to_string(), Some((udp as f32 / total, theme::darken_for(&pal, theme::PURPLE)))),
+            ("UDP", udp.to_string(), tr!(lang, conns_udp_about).to_string(), Some((udp as f32 / total, pal.udp()))),
             (tr!(lang, nav_processes), procs.len().to_string(), tr!(lang, conns_processes_about).to_string(), None),
             (tr!(lang, throughput), String::new(), String::new(), None),
         ];
