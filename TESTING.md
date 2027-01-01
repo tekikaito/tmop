@@ -1473,12 +1473,17 @@ at the top of `src/tools/cleanup.rs`, rule 118 at the top of `src/tools/hardware
 - **Rule 290, a list of the pages says how it stands** (processes, services, drivers, startup apps,
   installed apps, connections, power settings). One that could not be read is not readable with the
   reason and never empty. The total counts what the arguments chose, before the cut. A sum over the
-  processes of a program is "at least" when one of them has no reading.
+  processes of a program is "at least" when one of them has no reading. Where a reader passes over a
+  part it could not read, `may_miss` says that entries can be missing. What only one system says (a
+  program that does not respond) is not readable on the others, and a connection without a known
+  owner has no process id, not 0.
 - **Rule 291, what is in no list at any level:** command lines, window titles, accounts and network
-  addresses. The other end of a connection is its port and whether it is on this computer, in the
+  addresses. A systemd unit made from a template shows no instance (`sshd@<instance>.service`) and no
+  description, because both can hold an address or an account. The other end of a connection is its port and whether it is on this computer, in the
   local network or in the internet.
 - **Rule 292, a search sees only what is shown.** `name_contains` is compared with the names as the
-  level shows them, so it finds no replaced or withheld name. At `numbers` it is a tool error.
+  level shows them, so it finds no replaced, withheld or cut-off text. At `numbers` it is a tool error,
+  and the rows are not in the order of the names.
 
 `tests/mcp.rs` starts the built program with folders of its own, calls every tool, checks that every
 line on standard output is JSON-RPC, that each level is the one in force, that the off marker and a

@@ -40,7 +40,7 @@ fn processes_of_one_name_are_one_row_with_their_sums() {
     assert_eq!((&a["processes"], &a["pid"], &a["threads"]), (&json!(2), &Value::Null, &json!({"reading": "measured", "value": 12})));
     assert_eq!(a["io_bytes_per_s"], json!({"reading": "at least", "value": 10}), "one of the two has no reading");
     assert_eq!(v["processes"]["value"][1]["io_bytes_per_s"], nothing(), "no reading is not 0");
-    assert_eq!((&v["processes"]["value"][2]["not_responding"], &v["processes"]["value"][2]["pid"]), (&json!(1), &json!(4)));
+    assert_eq!((&v["processes"]["value"][2]["not_responding"]["value"], &v["processes"]["value"][2]["pid"]), (&if cfg!(windows) { json!(1) } else { Value::Null }, &json!(4)));
     assert_eq!((&v["total"]["value"], &v["cut"], &v["note"]), (&json!(3), &json!(false), &Value::Null));
     assert_eq!(names(&of(json!({"sort_by": "memory"}))["processes"], "name"), ["c.exe", "a.exe", "b.exe"]);
     let v = of(json!({"each": true, "sort_by": "threads", "limit": 2}));
@@ -88,6 +88,9 @@ fn services_and_drivers_are_chosen_by_their_state() {
 /// Every way of starting that the readers name is one of TMOP's own words, so `numbers` shows it.
 #[test]
 fn the_ways_of_starting_are_known() {
+    for word in ["Transient", "Alias", "Linked"] {
+        assert!(STARTS.contains(&word), "{word}: a word of the reader on Linux");
+    }
     for n in 0..5 {
         assert!(STARTS.contains(&crate::pro::drivers::start_name(n)), "{n}");
     }
@@ -206,4 +209,58 @@ fn a_list_cut_by_size_says_so() {
     let v = at(Privacy::Names, |g| drivers(Ok(all), &ask(json!({"limit": 200})), NOW, g));
     let shown = v["shown"].as_u64().unwrap();
     assert!(shown > 0 && shown < 200 && v["cut"] == true && v["note"].is_string() && v["drivers"]["value"].to_string().len() <= LIST_BYTES + 2, "{shown}");
+}
+
+/// Rule 291 on Linux: what a unit of a template was made for is an address or an account.
+#[cfg(not(windows))]
+#[test]
+fn a_unit_of_a_template_does_not_say_for_whom() {
+    let unit = |name: &str, display: &str| Service { display: display.into(), ..service(name, "Static", true, "") };
+    let all = vec![unit("sshd@0-192.168.77.5:22-203.0.113.7:51234.service", "OpenSSH (203.0.113.7:51234)"), unit("syncthing@bob.service", "Syncthing for bob"), unit("getty@.service", "Getty")];
+    let v = at(Privacy::Paths, |g| services(Ok(all), &ask(json!({})), NOW, g));
+    assert_eq!(names(&v["services"], "name"), ["sshd@<instance>.service", "syncthing@<instance>.service", "getty@.service"]);
+    for never in ["203.0", "192.168", "bob"] {
+        assert!(!v.to_string().contains(never), "{never}: {v}");
+    }
+}
+
+/// Rule 292: what is cut off a long name is not found either.
+#[test]
+fn a_search_does_not_see_the_cut_end_of_a_name() {
+    let long = format!("{}quux", "a".repeat(crate::mcp::pctext::NAME_LIMIT));
+    let found = |text: &str| at(Privacy::Names, |g| processes(&[p(1, &long, None, None)], &ask(json!({"name_contains": text})), NOW, g))["total"]["value"].clone();
+    assert_eq!((found("aaa"), found("quux")), (json!(1), json!(0)));
+}
+
+#[test]
+fn programs_of_one_name_from_two_folders_are_said_at_paths() {
+    let of = |path: &str, pid| ProcessRow { path: Some(path.into()), ..p(pid, "tool.exe", None, None) };
+    let rows = [of(r"C:\a\tool.exe", 1), of(r"C:\b\tool.exe", 2)];
+    for (level, reading, differ) in [(Privacy::Numbers, "withheld", Value::Null), (Privacy::Names, "withheld", Value::Null), (Privacy::Paths, "not readable", json!(true))] {
+        let v = at(level, |g| processes(&rows, &Ask::from_args(&Map::new(), g).ok().unwrap(), NOW, g));
+        let row = &v["processes"]["value"][0];
+        assert_eq!((&row["path"]["reading"], &row["different_files"]), (&json!(reading), &differ), "{level:?}");
+    }
+}
+
+/// The names are withheld at `numbers`, and so is their order.
+#[test]
+fn at_numbers_the_order_says_nothing_of_the_names() {
+    let pids = |rows: &[ProcessRow]| {
+        let v = at(Privacy::Numbers, |g| processes(rows, &ask(json!({"sort_by": "gpu"})), NOW, g));
+        v["processes"]["value"].as_array().unwrap().iter().map(|r| r["pid"].as_u64().unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(pids(&[p(3, "a", None, None), p(1, "b", None, None), p(2, "c", None, None)]), [1, 2, 3]);
+}
+
+/// Rule 290: the owner that is not known is no process 0, and a power plan that was not read is not "read".
+#[test]
+fn what_the_system_does_not_say_is_not_zero() {
+    let c = Conn { proto: Proto::Tcp, local: "::1".parse().unwrap(), local_port: 1, remote: None, remote_port: 0, state: 2, pid: 0 };
+    let v = at(Privacy::Names, |g| connections(Ok(vec![c]), &[p(0, "System Idle Process", None, None)], &ask(json!({})), NOW, g));
+    assert_eq!((&v["connections"]["value"][0]["pid"], &v["connections"]["value"][0]["process"]), (&Value::Null, &nothing()));
+    let v = at(Privacy::Names, |g| power(Ok(PowerInfo::default()), NOW, g));
+    assert_eq!((&v["state"], &v["settings"], v["reason"].is_null()), (&json!("not readable"), &nothing(), false));
+    let v = at(Privacy::Numbers, |g| power(Ok(PowerInfo { policy: vec![PolicyRow { setting: Setting::MaxFrequency, ac: PolicyValue::Figure("3.05 GHz".into()), dc: PolicyValue::Empty }], ..Default::default() }), NOW, g));
+    assert_eq!((&v["state"], &v["settings"]["value"][0]["value"]["value"]), (&json!("read"), &json!("3050 MHz")));
 }

@@ -392,7 +392,7 @@ pub fn infos() -> Vec<ToolInfo> {
         tool(
             NAMES[6],
             "Processes now",
-            "Lists the processes as they are now, measured over about a second and sorted by what you choose: CPU, memory, reads and writes, graphics, threads or handles; also how many of a program's processes are suspended or not responding. \
+            "Lists the processes as they are now, measured over about a second and sorted by what you choose: CPU, memory, reads and writes, graphics, threads or handles; also how many of a program's processes are suspended or (on Windows only) not responding. \
              Processes of one name are one row with their sums unless each is true. A program that is not in the list may be below the cut: see total and note. \
              Does not give command lines, window titles or accounts, and nothing of the past (see get_busiest_processes)."
                 .into(),
@@ -422,7 +422,7 @@ pub fn infos() -> Vec<ToolInfo> {
         tool(
             NAMES[9],
             "Startup apps",
-            "Lists the programs that start when the person signs in: name, maker, whether the entry is switched on and where it is registered. \
+            "Lists the programs that start when the person signs in (on macOS also those that start with the system): name, maker, whether the entry is switched on and where it is registered. \
              Does not give the command an entry runs, and does not measure how much an entry slows the start down. Services and scheduled tasks are not in this list (see list_services)."
                 .into(),
             json!({"name_contains": search("entries, or makers,"), "limit": rows("entries", lists::DEFAULT_ROWS, lists::MAX_ROWS)}),
@@ -430,7 +430,7 @@ pub fn infos() -> Vec<ToolInfo> {
         tool(
             NAMES[10],
             "Installed apps",
-            "Lists the installed apps, the newest first: name, version, maker, the day they were installed and their size, as their installers registered them. Many apps do not register a day or a size; those without a day come last. \
+            "Lists the installed apps, the newest first: name, version, maker, the day they were installed and their size, as their installers registered them. Many apps do not register a day or a size, and on macOS there is no size; those without a day come last. \
              Useful for what changed before a problem began. Does not say whether an app is used, and does not give folders."
                 .into(),
             json!({"name_contains": search("apps, or makers,"), "limit": rows("apps", lists::DEFAULT_ROWS, lists::MAX_ROWS)}),
