@@ -96,7 +96,7 @@ pub fn model(lang: Lang, settings: &Assistant) -> String {
 
 pub fn privacy(lang: Lang, level: Privacy) -> String {
     let (name, what) = words::privacy_words(lang, level);
-    format!("{} {}", tr!(lang, panel_may_be_sent_warning, level = name, what = what), tr!(lang, assistant_never_sent))
+    crate::i18n::in_a_row([tr!(lang, panel_may_be_sent_warning, level = name, what = what).as_str(), tr!(lang, assistant_never_sent)])
 }
 
 fn all_of(about: &About) -> u64 {
@@ -123,7 +123,7 @@ pub fn counts(lang: Lang, about: &About, asks: &Asks) -> Vec<Line> {
             (About::Findings(..), 1) => tr!(lang, panel_one_finding, all = total),
             (About::Findings(..), _) => tr!(lang, panel_some_findings, sent = in_it, all = total),
         };
-        warn(format!("{some} {}", tr!(lang, panel_left_out, limit = thousands(MAX_CHARS), n = all - sent)))
+        warn(crate::i18n::in_a_row([some, tr!(lang, panel_left_out, limit = thousands(MAX_CHARS), n = all - sent)]))
     });
     let short = asks.trimmed.shortened as u64;
     if short > 0 {
@@ -157,7 +157,7 @@ pub fn no_request(lang: Lang, about: &About, why: NoRequest) -> Line {
         (About::Cleanup(l), _) if l.result.privacy == Privacy::Numbers => warn(tr!(lang, panel_only_numbers)),
         (About::Cleanup(_), _) => plain(tr!(lang, panel_no_candidate)),
         // What TMOP can say of the read; never "no problems".
-        (About::Findings(l, _), _) => plain(format!("{} {}", tr!(lang, panel_no_finding), conclusion(lang, l.result.conclusion.as_str()))),
+        (About::Findings(l, _), _) => plain(crate::i18n::in_a_row([tr!(lang, panel_no_finding), conclusion(lang, l.result.conclusion.as_str()).as_str()])),
     }
 }
 
@@ -166,7 +166,7 @@ pub fn no_request(lang: Lang, about: &About, why: NoRequest) -> Line {
 fn conclusion(lang: Lang, english: &str) -> String {
     const SENTENCES: &[Id] = &[Id::read_nothing, Id::read_none_found, Id::read_none_in_part, Id::read_after_range, Id::read_not_read, Id::read_in_part, Id::read_short];
     let sentences = english.split_inclusive(". ").map(|s| said_in_english(lang, s.trim_end(), SENTENCES, |_, value| value.into()));
-    sentences.collect::<Option<Vec<_>>>().map_or_else(|| english.into(), |all| all.join(" "))
+    sentences.collect::<Option<Vec<_>>>().map_or_else(|| english.into(), crate::i18n::in_a_row)
 }
 
 /// What TMOP could not read or did not look at. TMOP says it whatever the model wrote (rule 213).
@@ -412,7 +412,7 @@ fn why_stopped(lang: Lang, settings: &Assistant, stop: &Stop, has_key: bool) -> 
             all.push(tr!(lang, panel_cut_off_thought).into());
         }
         all.push(tr!(lang, panel_token_limit).into());
-        all.join(" ")
+        crate::i18n::in_a_row(all)
     };
     match stop {
         Stop::NotReady(why) => format!("{}.", words::not_ready(lang, why)),

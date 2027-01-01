@@ -170,7 +170,7 @@ impl Run {
 
     fn take(&mut self, out: egui::FullOutput) -> Vec<Drawn> {
         self.icons = icons(&out.shapes);
-        if self.lang != Lang::De && !self.page.is_empty() {
+        if !matches!(self.lang, Lang::De | Lang::ZhCn) && !self.page.is_empty() {
             let texts = texts(&out.shapes).into_iter().map(|d| as_in_the_file(&d.text));
             self.english.entry(self.page.clone()).or_default().extend(texts.filter(|t| t.chars().any(char::is_alphabetic)));
         }
@@ -1052,12 +1052,21 @@ fn the_setting(run: &mut Run) {
     run.page = "settings".into();
     let size = (1200.0, 2400.0);
     run.app.page = Page::Settings;
-    for (value, system, want) in [("en", Lang::De, "Settings"), ("de", Lang::En, "Einstellungen"), ("system", Lang::De, "Einstellungen"), ("system", Lang::En, "Settings"), ("zh-CN", Lang::De, "Settings"), ("tlh", Lang::De, "Settings")] {
+    for (value, system, want) in [("en", Lang::De, "Settings"), ("de", Lang::En, "Einstellungen"), ("system", Lang::De, "Einstellungen"), ("system", Lang::En, "Settings"), ("tlh", Lang::De, "Settings")] {
         run.app.settings.appearance.language = value.into();
         run.app.system_lang = system;
         assert!(has(&run.settled(size), want), "{value}, system {system:?}");
         assert_eq!(run.app.settings.appearance.language, value);
     }
+    // Chinese, and English on a machine without a font for it, which is known only after a moment.
+    for (value, system) in [("zh-CN", Lang::De), ("system", Lang::ZhCn)] {
+        run.app.settings.appearance.language = value.into();
+        run.app.system_lang = system;
+        let drawn = run.settled(size);
+        assert!(has(&drawn, "\u{8bbe}\u{7f6e}") || run.app.lang() == Lang::En && has(&drawn, "Settings"), "{value}, system {system:?}");
+        assert_eq!(run.app.settings.appearance.language, value);
+    }
+    run.app.settings.appearance.language = "en".into();
     // The choice itself: opened, then Deutsch picked.
     run.app.system_lang = Lang::En;
     let drawn = run.settled(size);
@@ -1065,7 +1074,7 @@ fn the_setting(run: &mut Run) {
     let shown = drawn.iter().find(|d| d.text == "English" && (d.ink.center().y - row).abs() < 40.0).expect("the language in use").ink.center();
     run.click(size, shown);
     let open = run.settled(size);
-    for choice in ["System (English)", "Deutsch"] {
+    for choice in ["System (English)", "Deutsch", Lang::ZhCn.listed()] {
         find(&open, choice);
     }
     run.click(size, find(&open, "Deutsch").ink.center());

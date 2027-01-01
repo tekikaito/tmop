@@ -700,6 +700,42 @@ mod tests {
         assert_eq!(wide, Vec::<String>::new());
     }
 
+    /// Rule 228 for Chinese: the pages are laid out and tested for English and German, so a text that is not wider than the wider
+    /// of the two, or by no more than a character, has room; the others are written down here, when they were looked at. A Chinese character is as wide as the type is high in every font for it, so none is needed here.
+    #[test]
+    fn no_chinese_text_is_wider_than_the_others() {
+        use crate::i18n::{Catalog, TABLE};
+        const SEEN: &[&str] = &[
+            // Lists and fields with room for them: 200 points wide in the settings, 420 in the Docker dialog, and a column of 100.
+            "language_system", "palette_of_system", "docker_ports_hint", "docker_col_age",
+            // Messages and sentences, which wrap or have the page's width.
+            "alert_above", "root_ended", "root_priority", "root_signal", "del_holds", "cand_same_content",
+            // Labels above or below a value, with a longer one in the same place.
+            "swap", "bench_short_cpu_multi", "info_os_build",
+        ];
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx, None);
+        let read = |lang: Lang| Catalog::read(lang.file().unwrap(), TABLE, lang.forms());
+        let (de, zh) = (read(Lang::De), read(Lang::ZhCn));
+        let mut wide = Vec::new();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let font = theme::ui(10.0);
+            let width = |text: &str| -> f32 {
+                let line = |l: &str| l.chars().map(|c| if matches!(c, '\u{3000}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}') { 10.0 } else { ui.fonts_mut(|f| f.glyph_width(&font, c)) }).sum::<f32>();
+                text.split('\n').map(line).fold(0.0, f32::max)
+            };
+            for (i, e) in TABLE.iter().enumerate() {
+                let known = e.english.iter().copied().chain(de.forms_of(i).unwrap_or_default().iter().map(String::as_str)).map(width).fold(0.0, f32::max);
+                let most = zh.forms_of(i).unwrap_or_default().iter().map(|t| width(t)).fold(0.0, f32::max);
+                if most > known + 10.5 && !SEEN.contains(&e.key) {
+                    wide.push(format!("{}: {most:.0} instead of {known:.0}: {}", e.key, zh.forms_of(i).unwrap()[0]));
+                }
+            }
+        })
+        .drop_without_applying_deltas();
+        assert!(wide.is_empty(), "{} texts:\n{}", wide.len(), wide.join("\n"));
+    }
+
     #[test]
     fn rail_shows_whole_entries_only() {
         assert!(rail_entry_visible(100.0, 136.0, 100.0, 400.0));

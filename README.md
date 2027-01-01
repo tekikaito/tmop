@@ -635,12 +635,17 @@ changes.
 
 ## Language
 
-TMOP is in English. In *Settings → Appearance → Language* you can choose **Deutsch**, or **System** for the language of your
+TMOP is in English. In *Settings → Appearance → Language* you can choose **Deutsch**, **简体中文** (Simplified Chinese), or **System** for the language of your
 system (English when TMOP does not have it). It changes at once.
 
-All pages, menus and dialogs are in German. What Windows, Docker or another program says itself stays as it is, and a few
+All pages, menus and dialogs are translated. What Windows, Docker or another program says itself stays as it is, and a few
 details are still in English. The command line, `--dump`, `--json`, CSV files and the MCP server are always English, so scripts
 keep working.
+
+Simplified Chinese is **experimental**: nobody who speaks it has read all the texts yet. Corrections are welcome, as an issue
+or a pull request; the word list is in [docs/translating/chinese-glossary.md](docs/translating/chinese-glossary.md). It needs an
+installed font with Chinese characters, which Windows and macOS have; on Linux for example Noto Sans CJK. Without one TMOP stays
+in English and says so in *Settings*.
 
 ## See-through background
 

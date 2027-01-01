@@ -63,6 +63,8 @@ fn frame(look: &Look) -> (Vec<Triangle>, Vec<(String, Rect)>) {
     s.docker.hide_page = true;
     s.docker.engine_update_check = false;
     s.popout.mode = "off".into();
+    // Its thread makes its folder again, also after the test has removed the scratch folder.
+    s.history.enabled = false;
     s.appearance.high_frequency_visuals = false;
     s.appearance.theme = look.theme.into();
     s.appearance.language = look.language.into();

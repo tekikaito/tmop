@@ -254,15 +254,16 @@ fn font_label(lang: Lang, saved: &str, missing: bool) -> String {
 }
 
 /// The language (#398): that of the system, then each one by its own name. A saved value without a language here shows the
-/// one in use (English) and is kept until something is picked. Returns whether it changed.
-fn language_row(ui: &mut egui::Ui, pal: &Palette, lang: Lang, system: Lang, a: &mut settings::Appearance) -> bool {
+/// one in use (English) and is kept until something is picked, and so does one `no_font` can show. Returns whether it changed.
+fn language_row(ui: &mut egui::Ui, pal: &Palette, lang: Lang, system: Lang, no_font: bool, a: &mut settings::Appearance) -> bool {
     let of_system = tr!(lang, language_system, name = system.name());
     let from_system = a.language == i18n::SYSTEM;
-    let current = if from_system { of_system.as_str() } else { lang.name() };
+    let current = if from_system { of_system.as_str() } else { lang.listed() };
     let mut changed = false;
-    row_hint(ui, pal, tr!(lang, language), tr!(lang, language_hint), |ui| {
+    let hint = if no_font { tr!(lang, language_no_font) } else { tr!(lang, language_hint) };
+    row_hint(ui, pal, tr!(lang, language), hint, |ui| {
         egui::ComboBox::from_id_salt("language").width(200.0).selected_text(theme::button_text(current)).show_ui(ui, |ui| {
-            let choices = std::iter::once((i18n::SYSTEM, of_system.as_str(), from_system)).chain(Lang::ALL.map(|l| (l.id(), l.name(), !from_system && l == lang)));
+            let choices = std::iter::once((i18n::SYSTEM, of_system.as_str(), from_system)).chain(Lang::ALL.map(|l| (l.id(), l.listed(), !from_system && l == lang)));
             for (id, name, selected) in choices {
                 if ui.selectable_label(selected, theme::button_text(name)).clicked() && a.language != id {
                     a.language = id.to_string();
@@ -730,7 +731,7 @@ fn background_rows(ui: &mut egui::Ui, pal: &Palette, lang: Lang, a: &mut setting
     use crate::platform::transparency::{self, OPACITY_MAX, OPACITY_MIN};
     let mut changed = false;
     if transparency::controls(os, a, created, blocked).switch {
-        changed |= toggle_row_hint(ui, pal, &mut a.background_transparency, tr!(lang, background_switch), &format!("{} {}", tr!(lang, background_switch_hint), way_out(lang, os)));
+        changed |= toggle_row_hint(ui, pal, &mut a.background_transparency, tr!(lang, background_switch), &i18n::in_a_row([tr!(lang, background_switch_hint), way_out(lang, os)]));
     }
     let c = transparency::controls(os, a, created, blocked);
     let hint = note_text(lang, c.note).unwrap_or_else(|| if c.switch { "" } else { way_out(lang, os) });
@@ -1018,7 +1019,7 @@ fn active_section(tops: &[f32], top: f32, at_end: bool, picked: Option<usize>) -
 impl App {
     pub fn settings_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
         let pal = fd.pal;
-        let (lang, system_lang) = (fd.lang, self.system_lang);
+        let (lang, system_lang, no_font) = (fd.lang, self.system_lang, self.lang() != self.chosen_lang());
         let caps = self.caps;
         let software_gl = self.software_gl;
         let subtitle = tr!(lang, settings_subtitle, path = settings::default_path().display().to_string(), shortcut = widgets::keys(lang, Page::Settings.shortcut()));
@@ -1058,7 +1059,7 @@ impl App {
                         let s = &mut self.settings;
                         let (pals, pui) = (&mut self.palettes, &mut self.palette_ui);
                         section(ui, &pal, &mut sections, Section::Appearance.title(lang), |ui| {
-                            changed |= language_row(ui, &pal, lang, system_lang, &mut s.appearance);
+                            changed |= language_row(ui, &pal, lang, system_lang, no_font, &mut s.appearance);
                             changed |= palette_controls(ui, &pal, lang, s, pals, pui, &current_palette);
                             changed |= accent_row(ui, &pal, lang, &mut s.appearance, base_accent);
                             changed |= display_font_row(ui, &pal, lang, &mut s.appearance, font_families.as_deref(), font_missing);

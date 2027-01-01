@@ -431,6 +431,65 @@ fn reads_font_files_up_to_the_limit() {
     assert_eq!((read(size, size), read(10, size), read(10, size - 1), read(u64::MAX, size)), (Some(size), Some(size), None, None));
 }
 
+/// The machine of `Fake` is English, so Simplified goes first; here it is Japanese.
+struct Japanese(Fake);
+
+impl System for Japanese {
+    fn candidates(&self) -> Vec<Candidate> {
+        self.0.candidates()
+    }
+
+    fn languages(&self) -> Vec<String> {
+        vec!["ja-JP".into()]
+    }
+
+    fn read(&self, path: &Path) -> Option<Vec<u8>> {
+        self.0.read(path)
+    }
+}
+
+/// #398: TMOP in Chinese takes the font for it before that of the system's language, also when the language changes while it runs.
+#[test]
+fn the_language_of_tmop_goes_before_that_of_the_system() {
+    let han = "\u{8bbe}\u{7f6e}";
+    let bench = || {
+        let log = Arc::new(Log::default());
+        let fonts = vec![("Yu Gothic UI", han, font(han)), ("Microsoft YaHei", han, font(han))];
+        Bench::on(Japanese(Fake { fonts, log: log.clone(), gate: None }), log, 1 << 30)
+    };
+    let b = bench();
+    b.show(han);
+    assert_eq!(b.loaded(), ["system 0: Yu Gothic UI"]);
+    b.fonts.prefer(Some("zh-CN"));
+    b.show(han);
+    assert_eq!(b.loaded(), ["system 1: Microsoft YaHei"], "the other one is gone, so a page is never from both");
+    b.fonts.prefer(Some("zh-CN"));
+    b.show(han);
+    assert_eq!(b.log.reads().len(), 2, "the same language again reads nothing");
+    b.fonts.prefer(None);
+    b.show(han);
+    assert_eq!(b.loaded(), ["system 0: Yu Gothic UI"]);
+    // Where the order stays as it is, nothing is read again.
+    let b = Bench::new(vec![("Microsoft YaHei", han, font(han))]);
+    b.show(han);
+    b.fonts.prefer(Some("zh-CN"));
+    b.show(han);
+    assert_eq!(b.log.reads().len(), 1);
+}
+
+/// #398: a start in Chinese has its font in the first frame, and a machine without one is known before it.
+#[test]
+fn a_start_in_chinese() {
+    let long = Duration::from_secs(60);
+    let b = Bench::new(vec![("Microsoft YaHei", "\u{8bbe}", font("\u{8bbe}"))]);
+    b.fonts.find_chinese(long);
+    assert_eq!((b.loaded(), b.fonts.no_chinese()), (vec!["system 0: Microsoft YaHei".to_string()], false));
+    let b = Bench::new(vec![("Nobody Knows", "abc", font("abc"))]);
+    assert!(!b.fonts.no_chinese(), "nothing was looked for");
+    b.fonts.find_chinese(long);
+    assert!(b.fonts.no_chinese());
+}
+
 /// Damage at any place of a font file: never a panic that leaves the search, whatever comes out.
 #[test]
 fn damaged_files_do_not_get_through() {

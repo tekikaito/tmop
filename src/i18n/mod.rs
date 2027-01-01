@@ -1,7 +1,7 @@
 //! The texts of the interface in more than one language (#398).
 //!
 //! **English** is in the code, in the table of `texts.rs`. Every other language is one plain text file beside it
-//! (`de.txt`), built into the program. How to write one is at the top of that file; the rules are in
+//! (`de.txt`, `zh-CN.txt`), built into the program. How to write one is at the top of each file; the rules are in
 //! TESTING.md, "Languages".
 //!
 //! **In the code** a text is written with [`tr!`](crate::tr): the language, the name of the text and its arguments by name.
@@ -71,6 +71,8 @@ use std::sync::OnceLock;
 pub enum Lang {
     En,
     De,
+    /// Chinese in simplified characters.
+    ZhCn,
     /// No language: every text between guillemets, in English. The tests of the pages use it to find what is not in the table.
     /// It is not in [`Lang::ALL`], so no setting leads to it.
     #[doc(hidden)]
@@ -79,6 +81,9 @@ pub enum Lang {
 
 /// The language of a page, or a part of one, that is not translated yet.
 pub const NOT_YET: Lang = Lang::En;
+
+/// The language when no installed font has the characters of the chosen one.
+pub const NO_FONT: Lang = Lang::En;
 
 /// The language of what programs read: never another one, however the pages are shown (rule 226).
 pub const PROGRAMS: Lang = Lang::En;
@@ -107,13 +112,14 @@ pub const SYSTEM: &str = "system";
 
 impl Lang {
     /// The languages offered, in the order of the settings.
-    pub const ALL: [Lang; 2] = [Lang::En, Lang::De];
+    pub const ALL: [Lang; 3] = [Lang::En, Lang::De, Lang::ZhCn];
 
     /// The value of `appearance.language`.
     pub fn id(self) -> &'static str {
         match self {
             Lang::En => "en",
             Lang::De => "de",
+            Lang::ZhCn => "zh-CN",
             Lang::Marked => "",
         }
     }
@@ -123,12 +129,22 @@ impl Lang {
         match self {
             Lang::En => "English",
             Lang::De => "Deutsch",
+            Lang::ZhCn => "\u{7b80}\u{4f53}\u{4e2d}\u{6587}",
             Lang::Marked => "\u{ab}\u{bb}",
         }
     }
 
-    /// The language for `appearance.language`: `system` is the language `system`; a value without a language here (`zh-CN`
-    /// until its file is there, a typing mistake, one of a newer TMOP) is English.
+    /// The name in the list of languages: one that nobody who speaks it has read through says so, in itself.
+    pub fn listed(self) -> &'static str {
+        match self {
+            // "experimental"
+            Lang::ZhCn => "\u{7b80}\u{4f53}\u{4e2d}\u{6587}\u{ff08}\u{5b9e}\u{9a8c}\u{6027}\u{ff09}",
+            _ => self.name(),
+        }
+    }
+
+    /// The language for `appearance.language`: `system` is the language `system`; a value without a language here (a typing
+    /// mistake, one of a newer TMOP) is English.
     pub fn of_setting(value: &str, system: Lang) -> Lang {
         if value == SYSTEM {
             return system;
@@ -150,6 +166,7 @@ impl Lang {
     pub fn forms(self) -> &'static [Form] {
         match self {
             Lang::En | Lang::De | Lang::Marked => &Form::ALL,
+            Lang::ZhCn => &[Form::Other],
         }
     }
 
@@ -157,7 +174,7 @@ impl Lang {
     pub fn form(self, n: u64) -> Form {
         match self {
             Lang::En | Lang::De | Lang::Marked if n == 1 => Form::One,
-            Lang::En | Lang::De | Lang::Marked => Form::Other,
+            Lang::En | Lang::De | Lang::Marked | Lang::ZhCn => Form::Other,
         }
     }
 
@@ -166,6 +183,7 @@ impl Lang {
         match self {
             Lang::En | Lang::Marked => None,
             Lang::De => Some(include_str!("de.txt")),
+            Lang::ZhCn => Some(include_str!("zh-CN.txt")),
         }
     }
 
@@ -173,9 +191,11 @@ impl Lang {
     /// finds it before a release.
     fn catalog(self) -> Option<&'static Catalog> {
         static DE: OnceLock<Catalog> = OnceLock::new();
+        static ZH_CN: OnceLock<Catalog> = OnceLock::new();
         let cell = match self {
             Lang::En | Lang::Marked => return None,
             Lang::De => &DE,
+            Lang::ZhCn => &ZH_CN,
         };
         Some(cell.get_or_init(|| Catalog::read(self.file().unwrap_or_default(), TABLE, self.forms())))
     }
@@ -241,7 +261,7 @@ pub struct Label(Id);
 impl Label {
     /// The text in `lang`, without the marks. Put together once per language and run.
     pub fn show(self, lang: Lang) -> &'static str {
-        static SHOWN: [OnceLock<Vec<String>>; 3] = [const { OnceLock::new() }; 3];
+        static SHOWN: [OnceLock<Vec<String>>; 4] = [const { OnceLock::new() }; 4];
         let all = SHOWN[lang as usize].get_or_init(|| {
             let one = |(i, e): (usize, &Entry)| if e.args.is_empty() { joined(fill(lang, template(lang, lang.catalog(), e, i, None), Vec::new())) } else { String::new() };
             TABLE.iter().enumerate().map(one).collect()
@@ -281,6 +301,26 @@ pub fn joined(pieces: Vec<Piece>) -> String {
 pub fn with_mark(pieces: Vec<Piece>) -> (String, String) {
     let part = pieces.iter().filter(|p| p.mark).map(|p| p.text.as_str()).collect();
     (joined(pieces), part)
+}
+
+/// Two texts that each are a sentence, the first without its full stop, with the sign the language has for it.
+pub fn sentences(lang: Lang, first: impl std::fmt::Display, second: impl std::fmt::Display) -> String {
+    match lang {
+        Lang::ZhCn => format!("{first}\u{3002}{second}"),
+        _ => format!("{first}. {second}"),
+    }
+}
+
+/// Whole sentences one after the other: with a space between them, but not behind a full-width full stop, which brings its own.
+pub fn in_a_row<T: AsRef<str>>(sentences: impl IntoIterator<Item = T>) -> String {
+    let mut all = String::new();
+    for s in sentences {
+        if !all.is_empty() && !all.ends_with('\u{3002}') {
+            all.push(' ');
+        }
+        all.push_str(s.as_ref());
+    }
+    all
 }
 
 /// The words for a text and a count: those of the language file `catalog`, else the English ones.

@@ -18,10 +18,10 @@ pub fn notice_text(lang: Lang, n: &Notice) -> (String, String) {
     let mut text = tr!(lang, alert_above, limit = limit, time = time);
     // Each is a sentence of its own.
     if let Some(h) = &n.hottest {
-        text = format!("{text} {}", tr!(lang, alert_hottest, sensor = h.what.as_str(), temperature = degrees(h.c), source = h.source.as_str()));
+        text = crate::i18n::in_a_row([text, tr!(lang, alert_hottest, sensor = h.what.as_str(), temperature = degrees(h.c), source = h.source.as_str())]);
     }
     if let Some((name, what)) = &n.busiest {
-        text = format!("{text} {}", tr!(lang, alert_busiest, name = name.as_str(), value = what.as_str()));
+        text = crate::i18n::in_a_row([text, tr!(lang, alert_busiest, name = name.as_str(), value = what.as_str())]);
     }
     (title.into(), text)
 }

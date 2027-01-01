@@ -325,6 +325,6 @@ pub fn badge_room(left: f32, right: f32, gap: f32, search: f32) -> f32 {
 
 /// The badge with its hover and its click.
 pub fn badge_response(ui: &egui::Ui, lang: Lang, rect: Rect, badge: &Badge) -> Response {
-    let tip = format!("{}. {}", badge.text(), tr!(lang, badge_hint));
+    let tip = crate::i18n::sentences(lang, badge.text(), tr!(lang, badge_hint));
     ui.interact(rect, ui.scope_id().with("hdr-assistant"), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
