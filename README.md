@@ -178,6 +178,15 @@ irm https://tmop.dev/install.ps1 | iex
 That puts TMOP in the Start menu, and you remove it in *Settings → Apps*. No administrator
 permission is needed.
 
+Or with winget, which is part of Windows 11 and current Windows 10:
+
+```powershell
+winget install tekikaito.TMOP
+```
+
+`winget upgrade tekikaito.TMOP` keeps it up to date; it can take some days until winget has a new
+version.
+
 Or, if you use [Scoop](https://scoop.sh):
 
 ```powershell
@@ -185,8 +194,8 @@ scoop bucket add tmop https://github.com/tekikaito/tmop
 scoop install tmop
 ```
 
-`scoop update tmop` keeps it up to date. Use either Scoop or the command above, not both: each
-installs its own copy.
+`scoop update tmop` keeps it up to date. Use only one of these ways: each installs its
+own copy.
 
 <details>
 <summary>Windows: download by hand, and if it doesn't start</summary>
