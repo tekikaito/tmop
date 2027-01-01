@@ -973,7 +973,7 @@ mod tests {
     #[test]
     fn the_link_tooltip_says_when_it_was_read() {
         let ok = report(&[SourceState::Readable], 0);
-        let what = if cfg!(target_os = "linux") { "Problems the system journal recorded (disk, file system and hardware errors, crashes, failed units)" } else { "Problems Windows recorded (disk and file system errors, crashes, unexpected shutdowns), devices with a problem, a CPU held below its limit and drive health" };
+        let what = if cfg!(target_os = "linux") { "Problems the system journal recorded (disk, file system and hardware errors, crashes, failed units) and the health of the drives" } else { "Problems Windows recorded (disk and file system errors, crashes, unexpected shutdowns), devices with a problem, a CPU held below its limit and drive health" };
         assert_eq!(link_tooltip(Lang::En, v(Some(&ok)), 0), format!("{what}\nRead at 24 Dec 18:02"));
         assert!(!link_tooltip(Lang::En, v(None), 0).contains("Read at"));
     }
