@@ -3,7 +3,7 @@
 //! - [`reports`]: the crash reports macOS writes,
 //! - [`log`]: disk errors of the kernel in the system log,
 //! - [`drives`]: what each drive says about itself (its SMART status),
-//! - [`thermal`]: whether macOS holds the Mac back because it is hot.
+//! - [`thermal`]: whether macOS says that the Mac is hot.
 //!
 //! Each is split in two (#244): the calls are in [`system`] (macOS only), everything that is decided
 //! is pure and tested with made-up data.

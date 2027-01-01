@@ -40,13 +40,13 @@ mod reports_274 {
     #[test]
     fn crashes_and_panics_are_found_and_the_rest_counted() {
         let old = "2026-12-01 18:52:11 +0100";
-        let r = report(&[folder(true, vec![ips("309", "Example", TIME), ips("309", "Example", TIME), ips("309", "Example", old), ips("298", "x", TIME), ips("202", "x", old), None, Some(b"{}".to_vec())]), folder(false, vec![ips("210", "", TIME), ips("309", "daemon", TIME)])], NOW);
-        assert_eq!((r.examined, r.skipped, r.unjudged, r.stopped.as_ref()), (9, 2, 1, None));
+        let r = report(&[folder(true, vec![ips("309", "Example", TIME), ips("309", "Example", TIME), ips("309", "Example", old), ips("298", "x", TIME), ips("210", "", TIME), ips("210", "", old), None, Some(b"{}".to_vec())]), folder(false, vec![ips("210", "", TIME), ips("309", "daemon", TIME)])], NOW);
+        assert_eq!((r.examined, r.skipped, r.unjudged, r.stopped.as_ref()), (10, 2, 1, None));
         assert!(!format!("{r:?}").contains("secret"));
         let f = Report::build(vec![r], NOW).findings;
         let said: Vec<_> = f.iter().map(|f| (f.text.as_str(), f.severity, f.forgeable, f.at_next_start)).collect();
         assert_eq!(said, [
-            ("macOS stopped because of an error in its kernel once", Severity::Critical, false, true),
+            ("macOS itself crashed (kernel panic) once", Severity::Critical, false, true),
             ("macOS wrote a crash report for \u{201c}Example\u{201d} twice", Severity::Warning, true, false),
             ("macOS wrote a crash report for \u{201c}daemon\u{201d} once", Severity::Warning, false, false),
         ]);
@@ -76,9 +76,12 @@ mod reports_274 {
             (r.state, r.stopped)
         };
         assert_eq!(of(no_folder(true, NotFound), no_folder(false, NotFound)), (SourceState::Readable, None), "no crash yet");
-        assert_eq!(of(no_folder(true, NotFound), no_folder(false, PermissionDenied)), (SourceState::Readable, Some("the reports of the system and of other accounts could not be read; administrators can read them".into())));
-        assert_eq!(of(no_folder(true, PermissionDenied), folder(false, vec![])).1.as_deref(), Some("the reports of your own programs could not be read"));
+        assert_eq!(of(no_folder(true, NotFound), no_folder(false, PermissionDenied)), (SourceState::Readable, Some("not all reports of the system and of other accounts could be read; administrators can read them".into())));
+        assert_eq!(of(no_folder(true, PermissionDenied), folder(false, vec![])).1.as_deref(), Some("not all reports of your own programs could be read"));
         assert_eq!(of(no_folder(true, PermissionDenied), no_folder(false, PermissionDenied)).0, SourceState::NotReadable("access denied".into()));
+        let four = [no_folder(true, PermissionDenied), folder(true, vec![ips("309", "Example", TIME)]), no_folder(false, NotFound), folder(false, vec![])];
+        let r = report(&four, NOW);
+        assert_eq!((r.observations.len(), r.stopped.as_deref()), (1, Some("not all reports of your own programs could be read")), "only the older ones are denied");
         assert_eq!(of(no_folder(true, ErrorKind::Other), no_folder(false, PermissionDenied)).0, SourceState::NotReadable("the read failed".into()));
         assert!(report(&[Folder { own: true, files: Ok(Files { heads: vec![], more: true }) }], NOW).capped);
     }
@@ -100,14 +103,14 @@ mod log_275 {
 
     #[test]
     fn a_failed_read_of_the_kernel_is_found() {
-        for (message, disk) in [("disk2s1: I/O error.", Some("disk2s1")), ("disk0: media error.", Some("disk0")), ("disk0s1s1: I/O timeout.", Some("disk0s1s1")), ("disk3: device error.", Some("disk3")), ("disk3: no space for data.", None), ("disk: I/O error.", None), ("disk2 x: I/O error.", None), ("disk2: a: I/O error.", None), ("x: I/O error.", None), ("disk2: I/O error", None)] {
+        for (message, disk) in [("disk2s1: I/O error.", Some("disk2s1")), ("disk0: media error.", Some("disk0")), ("disk1: I/O error.\n", Some("disk1")), ("disk0s1s1: I/O timeout.", Some("disk0s1s1")), ("disk3: device error.", Some("disk3")), ("disk3: no space for data.", None), ("disk: I/O error.", None), ("disk2 x: I/O error.", None), ("disk2: a: I/O error.", None), ("x: I/O error.", None), ("disk2: I/O error", None)] {
             assert_eq!(decode(&entry(message, 0)).unwrap(), disk.map(|d| (d.to_string(), NOW - 600)), "{message}");
             assert_eq!(decode(&entry(message, 1)), Ok(None), "another program");
         }
         for bad in ["", "{}", "[]", r#"{"timestamp":"x","eventMessage":"disk2: I/O error."}"#] {
             assert_eq!(decode(bad), Err(()));
         }
-        let r = report(Ok(Printed { lines: vec![entry("disk2: I/O error.", 0), entry("other", 0), "{".into()], code: Some(0), ..Default::default() }), NOW);
+        let r = report(Ok(Printed { lines: vec![entry("disk2: I/O error.", 0), entry("other", 0), "{".into()], code: Some(0), ..Default::default() }), || panic!("not asked"), NOW);
         assert_eq!((r.examined, r.skipped, r.unjudged, r.observations.len(), r.stopped.as_ref()), (3, 1, 1, 1, None));
         assert!(Report::build(vec![r], NOW).findings[0].text.contains("\u{201c}disk2\u{201d} once"));
     }
@@ -115,14 +118,14 @@ mod log_275 {
     #[test]
     fn what_is_asked_for() {
         assert_eq!(arguments()[..6], ["show", "--style", "ndjson", "--last", "1d", "--predicate"]);
-        assert!(arguments()[6].starts_with("processID == 0 AND eventMessage BEGINSWITH \"disk\" AND (eventMessage ENDSWITH \": I/O error.\" OR "));
+        assert!(arguments()[6].starts_with("processID == 0 AND eventMessage BEGINSWITH \"disk\" AND (eventMessage CONTAINS \": I/O error.\" OR "));
         assert!(is_entry("{\"a\":1}") && !is_entry("{\"count\":0,\"finished\":1}") && !is_entry("Timestamp") && !is_entry(""));
     }
 
     #[test]
     fn a_log_that_was_not_read_says_why() {
         let of = |lines: Vec<String>, timed_out, more, code, messages: &str| {
-            let r = report(Ok(Printed { lines, timed_out, more, code, messages: messages.into() }), NOW);
+            let r = report(Ok(Printed { lines, timed_out, more, code, messages: messages.into() }), || true, NOW);
             (r.state, r.stopped)
         };
         let not = |why: &str| (SourceState::NotReadable(why.into()), None);
@@ -135,7 +138,10 @@ mod log_275 {
         assert_eq!(of(one(), true, false, None, ""), part("log did not answer in 60 s"));
         assert_eq!(of(one(), false, true, None, ""), part("there were more entries than TMOP reads, and the newest are missing"));
         assert_eq!(of(one(), false, false, Some(1), ""), part("log ended with error 1"));
-        assert_eq!(report(Err(Error::from(ErrorKind::NotFound)), NOW).state, SourceState::NotAvailable);
+        // An account without the right may get an empty answer and no error.
+        let empty = || Ok(Printed { code: Some(0), ..Default::default() });
+        assert_eq!(report(empty(), || false, NOW).state, SourceState::NotReadable("log showed this account no entry at all; administrators can read it".into()));
+        assert_eq!(report(Err(Error::from(ErrorKind::NotFound)), || true, NOW).state, SourceState::NotAvailable);
     }
 }
 
@@ -178,7 +184,7 @@ mod drives_276 {
         let run = |code, timed_out| answer(Ok(Printed { code, timed_out, lines: vec!["a".into(), "b".into()], ..Default::default() }));
         assert_eq!(run(Some(0), false), Ok("a\nb".into()));
         assert_eq!(run(Some(1), false), Err("diskutil ended with error 1".into()));
-        assert_eq!(run(None, true), Err("diskutil did not answer in 10 s".into()));
+        assert_eq!(run(None, true), Err("diskutil did not answer in 20 s".into()));
         assert_eq!(read_all(NOW, |_| Ok("x".into())).state, SourceState::NotReadable("the reply could not be decoded".into()));
     }
 }

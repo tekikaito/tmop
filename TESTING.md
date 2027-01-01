@@ -1179,13 +1179,15 @@ out at the top of its file:
   kinds) or with figures older than a day is named with its reason, and the others are read. The serial number in the answer is dropped.
 - Rules 274-277, macOS (`src/findings/macos/`):
   - 274, crash reports: a crash of a program is a warning, a kernel panic critical, at the time of the
-    next start. Other kinds are "not judged". One from the user's own folder is marked as one any
-    program could have written. A folder that may not be opened makes the source read in part.
+    next start. Other kinds are read and not shown. One from the user's own folder is marked as one
+    any program could have written, and a kernel panic there is "not judged". `Retired` is read too. A folder that may not be opened makes the source read in part.
   - 275, system log: the kernel's "disk2s1: I/O error." and three more such messages, of the last day.
-    Without administrator rights it is "not readable"; after 60 seconds it is read in part.
-  - 276, drives: an error when the SMART status is "Failing". "Not Supported" is named as a kind TMOP
-    cannot read, any other word is no reading.
-  - 277, heat: the thermal state "serious" is a warning, "critical" an error, as it is now.
+    Without administrator rights it is "not readable", also when the answer is empty instead of an
+    error: an empty one counts only when the log shows this account any other entry. After 60 seconds it is read in part.
+  - 276, drives: an error when the SMART status is "Failing" or "About to Fail". "Not Supported" is named as a kind TMOP
+    cannot read, any other word is no reading. All answers together may take 20 seconds.
+  - 277, heat: the thermal state "serious" is a warning, "critical" an error, as it is now. A Mac that
+    cannot tell says "nominal", so the page says only that macOS reports no heat problem.
 - Rule 59, the user's folder and name (`src/findings/privacy.rs`):
   - Each finding lists the user-profile folders in its subject, text and data: `C:\Users\<name>` or
     `C:\Documents and Settings\<name>` with any drive or device prefix, `.` segments and `Public\..`
@@ -1277,7 +1279,7 @@ the list of the drives cut at every length. A live test asks the real UDisks2 wh
 against a real drive's figures.
 
 Rules 274-277 are tested with made-up reports, log entries and property lists. On macOS a live test
-asks the real sources and prints only counts. The words of the kernel were checked against Apple's
+asks the real sources and prints counts and states, no findings. The words of the kernel were checked against Apple's
 published sources; the forms of the reports and of `diskutil` are not published, so they rest on
 made-up examples. No test ran on a Mac with such a problem.
 

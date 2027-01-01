@@ -5,26 +5,30 @@ use crate::findings::program::{self, Printed};
 use std::io::Read;
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
-/// The newest reports of both folders.
+/// The newest reports of both folders, and of the folder in each where macOS puts older ones.
 pub fn folders(now: i64) -> Vec<reports::Folder> {
     let own = crate::platform::home().map(|h| h.join("Library/Logs/DiagnosticReports"));
     let all = [(true, own), (false, Some("/Library/Logs/DiagnosticReports".into()))];
-    all.into_iter().filter_map(|(own, path)| Some(reports::Folder { own, files: files(&path?, now).map_err(|e| e.kind()) })).collect()
+    let all = all.into_iter().filter_map(|(own, path)| Some((own, path?))).flat_map(|(own, path)| [(own, path.join("Retired")), (own, path)]);
+    all.map(|(own, path)| reports::Folder { own, files: files(&path, now).map_err(|e| e.kind()) }).collect()
 }
 
 fn files(folder: &Path, now: i64) -> std::io::Result<reports::Files> {
     let back = Duration::from_secs(u64::try_from(now).unwrap_or(0)).saturating_sub(Duration::from_secs(u64::from(reports::DAYS) * 86_400));
     let oldest = SystemTime::UNIX_EPOCH + back;
-    let mut found = Vec::new();
+    let (mut found, mut unknown) = (Vec::new(), Vec::new());
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
         if !entry.file_name().to_str().is_some_and(reports::is_report) {
             continue;
         }
         // Of the link itself, if it is one: only plain files are opened.
-        let Ok(about) = entry.metadata() else { continue };
+        let Ok(about) = entry.metadata() else {
+            unknown.push(None);
+            continue;
+        };
         let changed = about.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         if about.is_file() && changed >= oldest {
             found.push((changed, entry.path()));
@@ -37,15 +41,27 @@ fn files(folder: &Path, now: i64) -> std::io::Result<reports::Files> {
         crate::platform::open_regular(path).ok()?.take(reports::HEAD).read_to_end(&mut bytes).ok()?;
         Some(bytes)
     };
-    Ok(reports::Files { heads: found.iter().take(reports::MAX_FILES).map(|(_, p)| head(p)).collect(), more })
+    let heads = found.iter().take(reports::MAX_FILES).map(|(_, p)| head(p)).chain(unknown).collect();
+    Ok(reports::Files { heads, more })
 }
 
 pub fn log() -> std::io::Result<Printed> {
     program::run(Command::new("/usr/bin/log").args(entries::arguments()), entries::MAX_ENTRIES, entries::LIMIT, entries::is_entry)
 }
 
-pub fn diskutil(arguments: &[&str]) -> Result<String, String> {
-    drives::answer(program::run(Command::new("/usr/sbin/diskutil").args(arguments), 100_000, drives::LIMIT, |_| true))
+/// Whether the log shows this account anything: any entry at all of the last minutes.
+pub fn log_shows_entries() -> bool {
+    let run = program::run(Command::new("/usr/bin/log").args(["show", "--style", "ndjson", "--last", "5m"]), 1, Duration::from_secs(20), entries::is_entry);
+    run.is_ok_and(|p| p.lines.iter().any(|l| entries::decode(l).is_ok()))
+}
+
+/// What `diskutil` prints, when it does so before `end`.
+pub fn diskutil(arguments: &[&str], end: Instant) -> Result<String, String> {
+    let left = end.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return drives::answer(Ok(Printed { timed_out: true, ..Default::default() }));
+    }
+    drives::answer(program::run(Command::new("/usr/sbin/diskutil").args(arguments), 100_000, left, |_| true))
 }
 
 #[cfg(test)]

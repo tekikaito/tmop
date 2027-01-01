@@ -1,11 +1,12 @@
 //! What a drive says about itself on macOS. Rule 276 (TESTING.md):
 //!
 //! - `diskutil list` names the physical disks and `diskutil info` has the `SMARTStatus` of each:
-//!   "Failing" ("About to Fail" before) is an error, "Verified" is nothing to report. macOS gives a
-//!   normal user no more than this word: neither the life used nor the spare.
+//!   "Failing" ("About to Fail" before) is an error, "Verified" is nothing to report. TMOP reads
+//!   no more than this word: neither the life used nor the spare.
 //! - "Not Supported", as for most USB drives and for the disk of a virtual machine, is a kind whose
 //!   health TMOP cannot read. No status or another word is no reading. Each such disk is named with the
 //!   reason, and the others are read.
+//! - All answers together may take [`LIMIT`]; the disks left then are named as not read.
 
 use crate::findings::drives::{with_missing, NoHealth, SOURCE};
 use crate::findings::program::Printed;
@@ -15,8 +16,8 @@ use crate::pro::plist::{parse, Value};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-/// How long one answer may take.
-pub const LIMIT: Duration = Duration::from_secs(10);
+/// How long all answers together may take.
+pub const LIMIT: Duration = Duration::from_secs(20);
 /// The most disks that are looked at.
 pub const MAX_DRIVES: usize = 64;
 
@@ -87,7 +88,8 @@ impl Source for DriveStatus {
     fn read(&self, now: i64) -> SourceReport {
         #[cfg(target_os = "macos")]
         {
-            read_all(now, super::system::diskutil)
+            let end = std::time::Instant::now() + LIMIT;
+            read_all(now, |a| super::system::diskutil(a, end))
         }
         #[cfg(not(target_os = "macos"))]
         {

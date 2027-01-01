@@ -138,7 +138,7 @@ pub(crate) mod tests {
         ("src/engine/winreg.rs", 2, "gate: the permission prompt; hidden: the engine's relay"),
         ("src/engine/wsl.rs", 2, "hidden: wsl"),
         ("src/findings/journal/system.rs", 1, "hidden: journalctl"),
-        ("src/findings/macos/system.rs", 2, "hidden: log, diskutil"),
+        ("src/findings/macos/system.rs", 3, "hidden: log, diskutil"),
         ("src/findings/udisks/system.rs", 1, "hidden: busctl"),
         ("src/launch.rs", 2, "gate: Run new task"),
         ("src/platform/linux.rs", 2, "gate: the file manager"),

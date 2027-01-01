@@ -321,7 +321,7 @@ table shows what differs. Where a system can't provide something, TMOP hides it,
 | | Windows | Linux | macOS |
 |---|---|---|---|
 | Summary and Performance (CPU, memory, disk, network) | ✔ | ✔ (*Swap* instead of *Page file*) | ✔ (*Swap*; no committed memory) |
-| *Findings* page: problems your PC recorded | ✔ | From the systemd journal and, for drive health, from UDisks2, where they are there (not yet: devices, a CPU held below its limit) | Crash reports, disk errors of the last day (administrators only), whether a drive says it is failing, and whether macOS slows the Mac down because it is hot |
+| *Findings* page: problems your PC recorded | ✔ | From the systemd journal and, for drive health, from UDisks2, where they are there (not yet: devices, a CPU held below its limit) | Crash reports, disk errors of the last day (administrators only), whether a drive says it is failing, and whether macOS says that the Mac is hot |
 | Disks separately or grouped (the switch on the Disk page, or right-click the Disk card) | ✔ | ✔ | ✔ |
 | Disk used / total storage, disk firmware revision (*Performance*) | ✔ | ✔ | — |
 | Drive temperature (*Performance → Disk*, *Thermals*) | Where the drive reports one to Windows (Windows 10 or newer; NVMe drives on Windows' own driver; other drives where their driver passes it on), without administrator rights | NVMe drives (`nvme` hwmon); SATA drives when the `drivetemp` module is loaded | — |
@@ -422,10 +422,10 @@ on Windows (this needs UDisks2 2.10 or newer), for SATA drives whether the drive
 fail, values at the limit the maker set, and bad sectors. USB sticks and SD cards have no such figures.
 Both parts were tested with made-up data and on a build server, not yet on a PC with such problems.
 
-**On macOS** TMOP reads the crash reports macOS writes, also those of an error in its kernel, and looks
+**On macOS** TMOP reads the crash reports macOS writes, also those of a crash of macOS itself (kernel panic), and looks
 in the system log of the last day for disk errors, which only administrators may read. It shows when a
-drive says that it is failing, and when macOS slows the Mac down because it is hot. macOS does not tell
-how worn a drive is. This was tested with made-up data and on a build server, not yet on a Mac with such
+drive says that it is failing, and when macOS says that the Mac is hot. It does not read how worn a
+drive is. This was tested with made-up data and on a build server, not yet on a Mac with such
 problems.
 
 **On Windows** there are three more sources:
@@ -489,7 +489,7 @@ The assistant gets six tools. Each only reads:
 | Tool | What it gives |
 |---|---|
 | `get_snapshot` | the computer now: CPU, memory, disks, graphics, network, the health verdict, the 10 largest programs |
-| `list_findings` | the recorded problems of the [*Findings*](#findings-problems-your-pc-recorded) page for a time range, how devices and drives are now, and for each source whether it could be read |
+| `list_findings` | the recorded problems of the [*Findings*](#findings-problems-your-pc-recorded) page for a time range, how this computer is now (devices, drives, on a Mac also heat), and for each source whether it could be read |
 | `get_history` | TMOP's [history](#privacy) for a time range, one row per minute or several minutes combined |
 | `get_busiest_processes` | the busiest programs around a point in time, from the history |
 | `get_cleanup_candidates` | what *Disk Space → Candidates* suggested for the last scan you looked at there, with the time of that scan and the totals per category and safety level; what is gone since is left out of the list |

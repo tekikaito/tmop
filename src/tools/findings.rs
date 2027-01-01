@@ -211,11 +211,12 @@ const REASONS: &[&str] = &[
     "the health check of the drive (SMART) is switched off",
     "some health values could not be read",
     "the figures are more than a day old (the drive sleeps or does not answer)",
-    "the reports of your own programs could not be read",
-    "the reports of the system and of other accounts could not be read; administrators can read them",
+    "not all reports of your own programs could be read",
+    "not all reports of the system and of other accounts could be read; administrators can read them",
     "log did not answer in {} s",
     "log ended with error {}",
     "there were more entries than TMOP reads, and the newest are missing",
+    "log showed this account no entry at all; administrators can read it",
     "diskutil did not answer in {} s",
     "diskutil ended with error {}",
     "macOS listed no drive",
@@ -534,7 +535,7 @@ fn conclusion(report: &Report, r: &Range, now: i64, complete: bool, f: &Found) -
 }
 
 const NOTHING_OF_NOW: &str = "How this computer is now was not looked at.";
-const NOW_EXPLAINED: &str = "How devices and drives are at the time of this read. The time range of the question does not apply: this does not say how they were in that range.";
+const NOW_EXPLAINED: &str = "How this computer is at the time of this read. The time range of the question does not apply: this does not say how it was in that range.";
 const CUT: &str = "showing {} of {} findings, the worst first; narrow the time range or raise min_severity";
 const NOW_CUT: &str = "showing {} of {} findings, the worst first; raise min_severity or limit";
 const FIRST_TOO_LARGE: &str = "the first of {} findings alone is larger than this server sends in one list, so none is shown";

@@ -57,7 +57,7 @@ pub struct View<'a> {
     pub loading: bool,
     /// The read failed as a whole (the worker's error).
     pub error: Option<&'a str>,
-    /// This system has a source TMOP can read (Windows, Linux); elsewhere "not available on this system yet".
+    /// This system has a source TMOP can read (Windows, Linux, macOS); elsewhere "not available on this system yet".
     pub available: bool,
     /// The time now, seconds since 1970 UTC: how old the read is.
     pub now: i64,
@@ -139,6 +139,7 @@ fn looked_at(lang: Lang, s: &SourceStatus) -> String {
     match s.source {
         crate::findings::devices::SOURCE => tr!(lang, read_devices, n = s.examined),
         crate::findings::drives::SOURCE => tr!(lang, read_drives, n = s.examined),
+        crate::findings::macos::log::SOURCE => tr!(lang, read_records_day, n = s.examined),
         _ => tr!(lang, read_records, n = s.examined),
     }
 }

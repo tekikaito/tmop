@@ -255,15 +255,16 @@ fn every_reason_is_said_in_german() {
         }
         let ran = |lines: usize, more, timed_out, code, messages: &str| Ok(crate::findings::program::Printed { lines: vec!["{}".into(); lines], more, timed_out, code, messages: messages.into() });
         for run in [Err(std::io::Error::other("message.made")), ran(0, false, true, None, ""), ran(0, false, false, Some(64), ""), ran(0, false, false, None, ""), ran(0, false, false, Some(1), "Operation not permitted"), ran(1, false, true, None, ""), ran(1, true, false, None, "")] {
-            all.push(of(log::report(run, 0)));
+            all.push(of(log::report(run, || true, 0)));
         }
+        all.push(of(log::report(ran(0, false, false, Some(0), ""), || false, 0)));
         for run in [Err(std::io::Error::other("message.made")), ran(0, false, true, None, ""), ran(0, false, false, Some(1), ""), ran(0, false, false, None, ""), ran(0, false, false, Some(0), "")] {
             let mut run = Some(run);
             all.push(of(drives::read_all(0, |_| drives::answer(run.take().unwrap()))));
         }
         all.push(of(drives::read_all(0, |_| Ok("<plist><dict><key>WholeDisks</key><array/></dict></plist>".into()))));
     }
-    for (state, said) in [(0, "Die Temperatur ist normal"), (1, "Die Temperatur ist leicht erh\u{f6}ht"), (2, "Die Temperatur ist hoch"), (3, "Die Temperatur ist kritisch")] {
+    for (state, said) in [(0, "macOS meldet kein Hitzeproblem"), (1, "macOS meldet, dass der Mac etwas warm ist"), (2, "macOS meldet, dass der Mac hei\u{df} ist"), (3, "macOS meldet, dass der Mac viel zu hei\u{df} ist")] {
         assert_eq!(scope(Lang::De, &macos::thermal::report(state, 0).scope.unwrap()), said);
     }
     // The CPU's source.

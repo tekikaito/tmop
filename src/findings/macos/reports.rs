@@ -6,9 +6,11 @@
 //!   a crash (`.crash`) is text with "Process:" and "Date/Time:".
 //! - `bug_type` 309 is a crash of a program (warning), 210 a kernel panic, which ends the whole
 //!   system (critical). The panic's report is written at the next start, and so is its time. Other
-//!   kinds (a program that used much CPU, hung, or ended for want of memory) are counted as not judged.
+//!   kinds (a program that used much CPU, hung, or ended for want of memory) are read and not shown.
 //! - Only the beginning of a file is read ([`HEAD`]), and kept of it are the name, the kind and the time.
 //! - A report in the user's folder can be written by any of their programs, and the finding says so.
+//!   A panic's report lies in the folder of the computer: one in the user's is counted as not judged.
+//! - Each folder is read with its `Retired`, where macOS puts reports too.
 //! - Not read: a folder that is not there has no reports. One that may not be opened (that of the
 //!   computer is open to administrators only) makes the source read in part, both not readable. At
 //!   most [`MAX_FILES`] files are read, the newest first, back [`DAYS`] days.
@@ -25,9 +27,9 @@ pub const MAX_FILES: usize = 1000;
 pub const HEAD: u64 = 16 * 1024;
 
 pub static CRASH: Rule = Rule { id: "F-mac-crash", testing_rule: 274, severity: Severity::Warning, at_next_start: false, is_state: false, describe: |s, n| format!("macOS wrote a crash report for {} {}", quoted(s), times(n)) };
-pub static PANIC: Rule = Rule { id: "F-mac-panic", testing_rule: 274, severity: Severity::Critical, at_next_start: true, is_state: false, describe: |_, n| format!("macOS stopped because of an error in its kernel {}", times(n)) };
+pub static PANIC: Rule = Rule { id: "F-mac-panic", testing_rule: 274, severity: Severity::Critical, at_next_start: true, is_state: false, describe: |_, n| format!("macOS itself crashed (kernel panic) {}", times(n)) };
 
-/// One of the two folders.
+/// A folder with reports.
 #[derive(Clone, Debug)]
 pub struct Folder {
     /// It belongs to the user, whose programs can write there.
@@ -54,7 +56,7 @@ pub enum Said {
     Crash { program: String, time: i64 },
     Panic { time: i64 },
     /// Another kind.
-    Other { time: i64 },
+    Other,
 }
 
 /// Reads the beginning of a report; `None` when it is none.
@@ -71,7 +73,7 @@ pub fn decode(head: &[u8]) -> Option<Said> {
             }
             "210" => Some(Said::Panic { time }),
             "" => None,
-            _ => Some(Said::Other { time }),
+            _ => Some(Said::Other),
         };
     }
     let line = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)).map(str::trim);
@@ -85,8 +87,7 @@ pub fn decode(head: &[u8]) -> Option<Said> {
 pub fn report(folders: &[Folder], now: i64) -> SourceReport {
     let oldest = now.saturating_sub(i64::from(DAYS) * 86_400);
     let denied = |k: &ErrorKind| if *k == ErrorKind::PermissionDenied { "access denied" } else { "the read failed" };
-    let mut unread: Vec<&Folder> = folders.iter().filter(|f| f.files.as_ref().is_err_and(|k| *k != ErrorKind::NotFound)).collect();
-    unread.dedup_by_key(|f| f.own);
+    let unread: Vec<&Folder> = folders.iter().filter(|f| f.files.as_ref().is_err_and(|k| *k != ErrorKind::NotFound)).collect();
     if unread.len() == folders.len() {
         let why = unread.first().and_then(|f| f.files.as_ref().err()).map_or("the read failed", denied);
         return SourceReport::without(SOURCE, SourceState::NotReadable(why.into()), DAYS);
@@ -103,11 +104,12 @@ pub fn report(folders: &[Folder], now: i64) -> SourceReport {
                     continue;
                 }
                 Some(Said::Crash { program, time }) => (&CRASH, program, time),
-                Some(Said::Panic { time }) => (&PANIC, String::new(), time),
-                Some(Said::Other { time }) => {
+                Some(Said::Other) => continue,
+                Some(Said::Panic { time }) if f.own => {
                     r.unjudged += u32::from(time >= oldest);
                     continue;
                 }
+                Some(Said::Panic { time }) => (&PANIC, String::new(), time),
             };
             if time >= oldest {
                 r.observations.push(Observation { rule, subject, time, data: Vec::new(), detail: None, severity: None, forgeable: f.own });
@@ -115,7 +117,7 @@ pub fn report(folders: &[Folder], now: i64) -> SourceReport {
         }
     }
     if let Some(f) = unread.first() {
-        r.stopped = Some(if f.own { "the reports of your own programs could not be read" } else { "the reports of the system and of other accounts could not be read; administrators can read them" }.into());
+        r.stopped = Some(if f.own { "not all reports of your own programs could be read" } else { "not all reports of the system and of other accounts could be read; administrators can read them" }.into());
     }
     r
 }
