@@ -201,7 +201,7 @@ fn a_client_calls_every_tool_of_the_built_program() {
     let ids: Vec<&str> = sources.iter().map(|s| s["id"].as_str().unwrap()).collect();
     if cfg!(target_os = "linux") {
         assert_eq!(ids, ["systemd-journal"]);
-        assert!(["readable", "not readable", "not available on this system"].contains(&sources[0]["state"].as_str().unwrap()), "{}", sources[0]["state"]);
+        assert!(["read", "read in part", "not readable", "not available on this system"].contains(&sources[0]["state"].as_str().unwrap()), "{}", sources[0]["state"]);
     } else {
         assert_eq!(ids, ["windows-event-log/system", "windows-event-log/application", "windows-devices", "cpu-limit", "drive-health"]);
         assert_eq!(sources[3]["state"], "not readable");
