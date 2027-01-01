@@ -79,6 +79,7 @@ fn loaded(ctx: &egui::Context, app: &mut App, size: Vec2) {
         let (pro, inv) = (&app.pro, &app.pro.inv);
         let waiting = match app.page {
             Page::SystemInfo => inv.sysinfo.is_loading(),
+            Page::AppHistory => pro.day_history.days.is_loading(),
             Page::StartupApps => inv.startup.is_loading(),
             Page::Services => inv.services.is_loading(),
             Page::Performance | Page::PowerFreq => pro.power.is_loading(),
