@@ -14,6 +14,7 @@ use tmop::pro::cleanup::{Category, CleanItem, Measured};
 use tmop::pro::diskdelete::{Rules, SystemPaths};
 use tmop::pro::diskspace::{Tree, Volume};
 use tmop::pro::drivers::{control::{Action, Control, Done}, Service};
+use tmop::pro::recent::{self, Held, Origin, State, What};
 use tmop::pro::Loader;
 use tmop::settings::Settings;
 use tmop::testenv::TempDir;
@@ -257,6 +258,15 @@ fn disk_space(run: &mut Run, home: &TempDir, wrong: &mut Vec<String>) {
     put(&mut run.app.pro.cand.groups, (epoch, groups));
     run.app.pro.disk_mode = DiskMode::Candidates;
     look(run, "candidates", &["SELECTED", "FOUND", GroupKind::Leftovers.title(), "Move selected to"], wrong);
+
+    let gone = |i: usize, state| recent::Item { what: What::Path(PathBuf::from(format!(r"Q:\gone{i}.made"))), size: 5 << 20, count: 1, state };
+    let held = |i: usize| State::InBin(Held { original: format!(r"Q:\gone{i}.made").into(), deleted: 0, item: "made".into(), record: "made".into() });
+    let now = recent::now_secs();
+    let runs = (0..9).map(|d| recent::Run { started: now - d * 86_400, origin: Some(Origin::Candidates), items: vec![gone(1, held(1)), gone(2, State::Gone)] }).collect();
+    run.app.pro.recent.expanded.insert((now, Some(Origin::Candidates)));
+    put(&mut run.app.pro.recent.list, runs);
+    run.app.pro.disk_mode = DiskMode::Recent;
+    look(run, "recent", &["CAN BE RESTORED", "NOT RECOVERABLE", "Restore", "Everything goes back to its old place"], wrong);
     run.app.pro.disk_mode = DiskMode::Analyze;
 }
 

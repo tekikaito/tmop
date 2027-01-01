@@ -19,6 +19,7 @@ pub mod disk_cleanup;
 mod disk_words;
 pub mod disk_delete;
 pub mod disk_drives;
+pub mod disk_recent;
 pub mod diskspace_page;
 pub mod docker;
 pub mod gpu_activity;

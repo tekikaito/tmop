@@ -2186,6 +2186,7 @@ apps_scope_col #1760 = Bereich
 disk_analyze #7aa7 = Analysieren
 disk_clean_up #31f4 = Aufräumen
 disk_candidates #8cae = Kandidaten
+disk_recent #fbd5 = Zuletzt
 scan #d4d5 = Scannen
 scan_stop #59af = Scan abbrechen
 scan_keep #b5d7 = Weiter scannen
@@ -2359,6 +2360,34 @@ in_use_unchecked_warning.en.other = In-use check skipped for {n} files (more tha
 in_use_unchecked_warning.one = Für {n} Datei wurde nicht geprüft, ob sie in Verwendung ist (mehr als {cap} ausgewählt)
 in_use_unchecked_warning.other = Für {n} Dateien wurde nicht geprüft, ob sie in Verwendung sind (mehr als {cap} ausgewählt)
 
+# ---- Disk Space: what was removed, and back with it
+
+recent_card #db0f = Zuletzt aufgeräumt
+recent_restorable.en = Can be restored
+recent_restorable = Wiederherstellbar
+recent_in_bin #0d01 = liegt noch im {bin}
+recent_lost #15f4 = Nicht zurückholbar
+recent_days #6e5a = in den letzten {days} Tagen
+recent_day #8c19 = {day}.{month}.
+recent_by_hand #e03d = Von Hand
+recent_part.en = {size} of {total} can be restored
+recent_part = {size} von {total} zurückholbar
+recent_back.one #3e51 = {done} von {n} Element zurückgelegt
+recent_back.other #3e51 = {done} von {n} Elementen zurückgelegt
+recent_restore #0bd3 = Wiederherstellen
+recent_restoring #f501 = Wird wiederhergestellt…
+recent_put_back #93a3 = zurückgelegt
+recent_for_good.en = for good
+recent_for_good = endgültig
+recent_gone #ed8e = nicht mehr im {bin}
+recent_unread #ea10 = {bin} nicht lesbar
+recent_finder #83b7 = siehe Finder
+recent_emptied #8eea = {bin} geleert
+recent_nothing #b3b6 = In den letzten {days} Tagen wurde nichts entfernt
+recent_no_list #826f = Die Liste konnte nicht gelesen werden: {error}
+recent_foot #432c = Alles kommt an seinen alten Ort zurück. Überschrieben wird nichts.
+recent_foot_finder #631e = TMOP kann hier nicht in den Papierkorb sehen. Im Finder den Papierkorb öffnen, das Element mit der rechten Maustaste anklicken und „Zurücklegen“ wählen.
+
 # ---- Disk Space: why an item is not deleted, or what to think of before
 
 del_system_temp #3d3d = Der Temp- oder Cache-Ordner des Systems selbst. Stattdessen seinen Inhalt löschen
@@ -2467,6 +2496,8 @@ del_timed_out #7280 = Zeit abgelaufen
 del_not_run #ced6 = Nicht ausgeführt
 del_needs_admin #c566 = Erfordert Administratorrechte
 del_no_system_bin #8e24 = Dieses System hat keinen {bin}
+del_place_file #1869 = Am alten Ort liegt schon eine Datei mit diesem Namen. Diese hier bleibt im {bin}.
+del_place_folder #f22d = Am alten Ort liegt schon ein Ordner mit diesem Namen. Dieser hier bleibt im {bin}.
 del_bin_unreached #6a6d = Der {bin} war nicht erreichbar
 del_bin_finder #1240 = TMOP leert den {bin} nicht; das geht im Finder
 del_no_home_bin #9e91 = Kein Home-Ordner dieses Kontos, daher kein {bin}

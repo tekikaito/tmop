@@ -1858,6 +1858,8 @@ pub enum Icon {
     Minimize,
     Maximize,
     Restore,
+    /// An arrow back around: out of the bin to the old place.
+    PutBack,
 }
 
 /// Draws `icon` in one colour into the square `r` (22 px is the sidebar's size). [`super::cut_icons::draw`] draws it with its lit part.

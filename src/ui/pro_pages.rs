@@ -62,6 +62,7 @@ pub struct ProState {
     pub disk_mode: super::disk_cleanup::DiskMode,
     pub clean: super::disk_cleanup::CleanupUi,
     pub cand: super::disk_candidates::CandidatesUi,
+    pub recent: super::disk_recent::RecentUi,
     pub recordings: Vec<RecordingInfo>,
     pub recordings_listed: bool,
     pub playback: Option<super::recorder_page::Playback>,
