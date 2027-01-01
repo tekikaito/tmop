@@ -1651,9 +1651,9 @@ pub fn net_total(hist: &History) -> Series {
     net
 }
 
-/// Small generic process glyph: a window for apps, a cog-like square for background work.
-pub fn proc_icon(p: &egui::Painter, r: Rect, app: bool) {
-    let c = Color32::from_rgb(if app { 0x4C } else { 0x8A }, if app { 0x9E } else { 0x8A }, if app { 0xF7 } else { 0x8A });
+/// Small generic process glyph: a window for apps, a cog-like square for background work, in
+/// the colour `c` of the text around it.
+pub fn proc_icon(p: &egui::Painter, r: Rect, c: Color32, app: bool) {
     p.rect_filled(r, 2.0, with_alpha(c, 0.25));
     p.rect_stroke(r, 2.0, Stroke::new(1.0_f32, c), egui::StrokeKind::Outside);
     if app {

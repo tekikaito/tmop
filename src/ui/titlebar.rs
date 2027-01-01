@@ -15,8 +15,10 @@ pub const CORNER: f32 = 14.0;
 /// A window button (minimize, maximize, close), like the header's icon buttons.
 const BUTTON: f32 = 40.0;
 const BUTTON_GAP: f32 = 4.0;
-/// Fill of the close button under the pointer.
+/// Fill of the close button under the pointer: the same red in every palette, as window frames have
+/// it. What has to be seen is the white cross on it, and that does not depend on the palette.
 const CLOSE_HOVER: Color32 = Color32::from_rgb(0xD9, 0x3A, 0x4A);
+const CLOSE_CROSS: Color32 = Color32::WHITE;
 
 /// The window button under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,7 +106,7 @@ pub fn buttons(ui: &mut egui::Ui, right: f32, cy: f32, size: f32, pal: &Palette,
         let color = match (kind, hot) {
             (WindowButton::Close, true) => {
                 p.rect_filled(rect, 6.0, CLOSE_HOVER);
-                Color32::WHITE
+                CLOSE_CROSS
             }
             (_, true) => {
                 p.rect_filled(rect, 6.0, pal.raise(0.06));
@@ -177,6 +179,11 @@ pub fn frame(ctx: &egui::Context, pal: &Palette) {
 mod tests {
     use super::*;
     use crate::ui::theme;
+
+    #[test]
+    fn the_close_cross_is_seen() {
+        assert!(theme::contrast(CLOSE_CROSS, CLOSE_HOVER) >= theme::MUTED_CONTRAST);
+    }
 
     #[test]
     fn edges_and_corners_pick_the_resize() {

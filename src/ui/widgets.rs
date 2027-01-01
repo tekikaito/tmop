@@ -881,9 +881,8 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, pal: &Palette) -> Response {
         p.rect_stroke(rect, 9.0, Stroke::new(1.0_f32, lighten(bg, 0.25)), egui::StrokeKind::Outside);
     }
     let knob_x = rect.left() + 9.0 + t * (rect.width() - 18.0);
-    // The ring keeps the knob visible on a light track (High Contrast's white control border).
-    p.circle_filled(pos2(knob_x, rect.center().y), 6.0, Color32::from_rgb(0xE4, 0xE4, 0xE4));
-    p.circle_stroke(pos2(knob_x, rect.center().y), 6.0, Stroke::new(1.0_f32, with_alpha(pal.control, 0.6)));
+    let knob = mix(pal.toggle_knob(pal.control_stroke), pal.toggle_knob(pal.accent), t);
+    p.circle_filled(pos2(knob_x, rect.center().y), 6.0, knob);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1483,23 +1482,19 @@ pub fn legend(p: &egui::Painter, pos: Pos2, items: &[(&str, Color32)], font: Fon
     x - pos.x
 }
 
-/// Whether sparklines use one neutral blue instead of their metric colours (`graphs.colorKeyed`
-/// off); set once per frame.
-static SPARK_NEUTRAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub fn set_spark_neutral(on: bool) {
-    SPARK_NEUTRAL.store(on, std::sync::atomic::Ordering::Relaxed);
+thread_local! {
+    /// The traces graphs use instead of their metric colours without colour keying
+    /// (`graphs.colorKeyed` off, [`Palette::neutral_traces`]); set once per frame by the app.
+    static NEUTRAL: Cell<Option<[Color32; 3]>> = const { Cell::new(None) };
 }
 
-/// The colour of the `i`-th trace of a graph without colour keying: one neutral blue, later
-/// traces dimmer.
-pub fn neutral_graph_color(i: usize) -> Color32 {
-    theme::dim(Color32::from_rgb(0x4F, 0xB4, 0xFF), 1.0 - 0.3 * i.min(2) as f32)
+pub fn set_neutral_traces(traces: Option<[Color32; 3]>) {
+    NEUTRAL.set(traces);
 }
 
-/// `color` for the `i`-th trace of a sparkline: itself, or the neutral blue without colour keying.
-pub fn spark_color(i: usize, color: Color32) -> Color32 {
-    if SPARK_NEUTRAL.load(std::sync::atomic::Ordering::Relaxed) { neutral_graph_color(i) } else { color }
+/// `color` for the `i`-th trace of a graph: itself, or the neutral blue without colour keying.
+pub fn trace_color(i: usize, color: Color32) -> Color32 {
+    NEUTRAL.get().map_or(color, |n| n[i.min(2)])
 }
 
 /// A line chart without chrome: every series fitted across the whole width (oldest left, newest
@@ -1592,7 +1587,7 @@ fn spark_lines_at(p: &egui::Painter, rect: Rect, lines: &[(&Series, Color32, (f3
     let px = if live { spark_px(rect.width(), n) } else { graph_map::fit_px(rect.width(), n, clock) };
     for (i, (series, color, range)) in lines.iter().enumerate() {
         let dashed = dashed_at(i);
-        let color = spark_color(i, *color);
+        let color = trace_color(i, *color);
         let mut g = Graph::new(vec![GraphLine { series, color, range: *range }]);
         g.regions = 1;
         g.px_per_update = px;
@@ -1739,11 +1734,7 @@ pub fn icon_box(p: &egui::Painter, rect: Rect, pal: &Palette, icon: Option<Textu
         p.image(tex, rect.shrink(rect.height() * 0.14), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         return;
     }
-    let (a, b, ink) = if pal.dark {
-        (Color32::from_rgb(0x3B, 0x4B, 0x78), Color32::from_rgb(0x1F, 0x2A, 0x4A), pal.text)
-    } else {
-        (Color32::from_rgb(0xD6, 0xDD, 0xF0), Color32::from_rgb(0xB8, 0xC3, 0xE0), pal.text_dim)
-    };
+    let (a, b, ink) = pal.icon_box();
     let pts = rounded_rect_points(rect, CornerRadiusF32::same(radius));
     let span = rect.width() + rect.height();
     let color_at = |q: Pos2| mix(a, b, ((q.x - rect.left()) + (q.y - rect.top())) / span.max(1.0));
@@ -2682,6 +2673,41 @@ mod tests {
                 assert_eq!(triangles[0], pal.text, "{id}: the text colour");
             }
         }
+    }
+
+    /// Rule 280 (#416): the toggle's knob as it is drawn, off and on, is seen on its track.
+    #[test]
+    fn the_toggles_knob_is_seen_on_every_palette() {
+        for p in crate::palette::built_in() {
+            for mut on in [false, true] {
+                let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+                    toggle(ui, &mut on, &p.palette);
+                });
+                out.textures_delta.clear();
+                let track = out.shapes.iter().find_map(|c| match &c.shape {
+                    Shape::Rect(r) if r.rect.size() == vec2(34.0, 18.0) => Some(r.fill),
+                    _ => None,
+                });
+                let knob = out.shapes.iter().find_map(|c| match &c.shape {
+                    Shape::Circle(k) => Some(k.fill),
+                    _ => None,
+                });
+                let c = theme::contrast(knob.unwrap(), track.unwrap());
+                assert!(c >= theme::MUTED_CONTRAST, "{}, on {on}: the knob is {c:.2}:1", p.id);
+            }
+        }
+    }
+
+    /// Without colour keying a sparkline's traces are the palette's neutral ones.
+    #[test]
+    fn neutral_traces_replace_the_metric_colours() {
+        let own = Color32::from_rgb(1, 2, 3);
+        assert_eq!(trace_color(0, own), own);
+        let traces = theme::LIGHT.neutral_traces();
+        set_neutral_traces(Some(traces));
+        assert_eq!([0, 1, 2, 7].map(|i| trace_color(i, own)), [traces[0], traces[1], traces[2], traces[2]]);
+        set_neutral_traces(None);
+        assert_eq!(trace_color(1, own), own);
     }
 
     #[test]
