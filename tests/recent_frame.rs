@@ -43,19 +43,22 @@ fn in_a_bin(dir: &Path, n: u8, original: PathBuf) -> Held {
     let (item, record) = if cfg!(windows) { (format!("$R{n}"), format!("$I{n}")) } else { (format!("{n}"), format!("{n}.trashinfo")) };
     let (item, record) = (dir.join(item), dir.join(record));
     std::fs::write(&item, [n]).unwrap();
-    let path: Vec<u16> = original.to_str().unwrap().encode_utf16().chain([0]).collect();
-    // 2026-12-31 12:00:00 UTC, whatever it is here.
-    let mut b: Vec<u8> = [2u64, 1, 134_117_712_000_000_000].iter().flat_map(|x| x.to_le_bytes()).collect();
-    b.extend((path.len() as u32).to_le_bytes());
-    b.extend(path.iter().flat_map(|c| c.to_le_bytes()));
-    std::fs::write(&record, b).unwrap();
     #[cfg(windows)]
     let deleted = {
+        let path: Vec<u16> = original.to_str().unwrap().encode_utf16().chain([0]).collect();
+        // 2026-12-31 12:00:00 UTC, whatever it is here.
+        let mut b: Vec<u8> = [2u64, 1, 134_117_712_000_000_000].iter().flat_map(|x| x.to_le_bytes()).collect();
+        b.extend((path.len() as u32).to_le_bytes());
+        b.extend(path.iter().flat_map(|c| c.to_le_bytes()));
+        std::fs::write(&record, b).unwrap();
         let t = std::time::UNIX_EPOCH + Duration::from_secs(13_411_771_200 - 11_644_473_600);
         recent::secs(&format!("{}:00", tmop::pro::diskspace::local_stamp(t))).unwrap()
     };
     #[cfg(not(windows))]
-    let deleted = 0;
+    let deleted = {
+        std::fs::write(&record, format!("[Trash Info]\nPath={}\nDeletionDate=2026-12-31T12:00:00\n", original.display())).unwrap();
+        recent::secs("2026-12-31T12:00:00").unwrap()
+    };
     Held { original, deleted, item, record }
 }
 
