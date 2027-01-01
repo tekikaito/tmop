@@ -360,10 +360,7 @@ fn session_tab(ui: &mut egui::Ui, pal: &Palette, index: usize, s: &Session, sele
     if close.hovered() {
         p.rect_filled(close_rect, 4.0, pal.hover);
     }
-    let c = close_rect.center();
-    let stroke = Stroke::new(1.2_f32, pal.text_dim);
-    p.line_segment([pos2(c.x - 3.5, c.y - 3.5), pos2(c.x + 3.5, c.y + 3.5)], stroke);
-    p.line_segment([pos2(c.x + 3.5, c.y - 3.5), pos2(c.x - 3.5, c.y + 3.5)], stroke);
+    widgets::draw_icon(p, Rect::from_center_size(close_rect.center(), vec2(10.0, 10.0)), widgets::Icon::Close, pal.text_dim);
 
     if close.clicked() {
         Some(Action::Close(index))

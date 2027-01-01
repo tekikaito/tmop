@@ -72,7 +72,8 @@ fn join_machine(host: Option<String>, user: Option<String>) -> String {
     [host, user].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")
 }
 
-/// An icon button of the header (40 x 40; the compact mode has smaller ones): faint icon, bright on hover, `selection` fill when `on`.
+/// An icon button of the header (40 x 40; the compact mode has smaller ones): faint icon with a bright lit part, all bright on hover,
+/// `selection` fill when `on`.
 pub(super) fn icon_button(ui: &mut egui::Ui, rect: Rect, id: &str, icon: Icon, pal: &Palette, on: bool, tip: &str) -> Response {
     let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
     let p = ui.painter();
@@ -82,7 +83,8 @@ pub(super) fn icon_button(ui: &mut egui::Ui, rect: Rect, id: &str, icon: Icon, p
         p.rect_filled(rect, 6.0, pal.raise(0.06));
     }
     let color = if on { pal.text_on_selection(pal.accent) } else if resp.hovered() { pal.text } else { pal.text_faint };
-    draw_icon(p, Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), icon, color);
+    let lit = if on { pal.text_on_selection(pal.text) } else { pal.text };
+    super::cut_icons::draw(p, Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), icon, color, lit);
     resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

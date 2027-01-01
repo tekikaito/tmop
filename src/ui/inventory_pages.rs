@@ -464,7 +464,7 @@ impl App {
                     let most = if *title == keys::GPUS { 0.45 } else { 0.52 };
                     let label_w = kit::kv_label_width(&p, rows.iter().map(|row| row.0.as_str()), KV_LABEL_W, content.width() * most);
                     if *title == keys::DEVICE {
-                        hardware::draw(&p, Rect::from_min_size(pos2(r.right() - 22.0 - 96.0, r.top() + 14.0), vec2(96.0, 64.0)), Hardware::Mainboard, pal.text_rail());
+                        hardware::draw(&p, Rect::from_min_size(pos2(r.right() - 22.0 - 64.0, r.top() + 14.0), vec2(64.0, 64.0)), Hardware::Mainboard, pal.text_rail(), pal.text);
                         // The first rows sit beside the drawing.
                         let near = rows.len().min(2);
                         let y = kit::kv_grid(&p, Rect::from_min_max(content.min, pos2(content.right() - 108.0, content.bottom())), &pal, &rows[..near], label_w, 22.0);

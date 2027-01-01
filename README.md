@@ -44,8 +44,8 @@ curl -fsSL https://tmop.dev/install.sh | sh
   end task, suspend and priority; services you can start and stop, startup apps you can turn on and off, installed apps, connections; table
   columns you can put in any order; a Disk Space scan with a treemap; benchmarks; a flight recorder; a Docker page; and, on Windows, a list of problems your PC recorded.
 - **Skinnable.** Skins, palettes and fonts change how it looks. Skins use the `.tmogskin`
-  format. *Settings → Appearance → "Front-facing sidebar and summary icons"* swaps the isometric
-  icons for flat, front-facing ones. TMOP can also take the place of Windows Task Manager (Ctrl+Shift+Esc, Windows only).
+  format. *Settings → Appearance → "Front-facing sidebar and summary icons"* draws the sidebar and the
+  summary with flat, front-facing icons instead. TMOP can also take the place of Windows Task Manager (Ctrl+Shift+Esc, Windows only).
 - **Names in other scripts.** Process names, window titles and file names in Chinese, Japanese, Korean, Thai and other
   scripts are shown with a font that is installed on your computer. TMOP looks for one when a character is missing, and
   the languages of your system decide which is tried first. Without such a font you see boxes: on Linux, install one (for
