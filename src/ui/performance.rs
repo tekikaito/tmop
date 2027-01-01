@@ -558,7 +558,7 @@ impl App {
         let mut cy = y + 20.0;
         let iv = self.interval();
         let gs = &self.settings.graphs;
-        let pc = PlotCtx { lang, pal: &pal, smooth: gs.smooth_curves, bloom: fd.bloom, neutral: !gs.color_keyed, regions: widgets::regions_for(gs.history_multiplier, gs.compressed_time), px_per_update: gs.pixels_per_update.clamp(2, 64) as f32, interval: iv, phase: fd.phase, glide: fd.glide, clock: fd.hist.sample_clock(), old: fd.age.secs().map(|s| s as f32) };
+        let pc = PlotCtx { lang, pal: &pal, smooth: gs.smooth_curves, bloom: fd.bloom, regions: widgets::regions_for(gs.history_multiplier, gs.compressed_time), px_per_update: gs.pixels_per_update.clamp(2, 64) as f32, interval: iv, phase: fd.phase, glide: fd.glide, clock: fd.hist.sample_clock(), old: fd.age.secs().map(|s| s as f32) };
         let s = fd.snap;
         // The GPU and Disk cards have the "grouped | separate" switch in their head (#217). `head`
         // leaves the room for it; it is drawn below, over the card's right-click area.
@@ -1370,8 +1370,6 @@ struct PlotCtx<'a> {
     smooth: bool,
     /// Glow of the traces (the appearance bloom, 0 = none).
     bloom: f32,
-    /// Every trace in one neutral blue (`graphs.colorKeyed` off).
-    neutral: bool,
     /// History compression: the regions and the px per update of the live part
     /// (`graphs.compressedTime`, `historyMultiplier`, `pixelsPerUpdate`); 1 region fits the whole
     /// history across the width.
@@ -1427,7 +1425,7 @@ fn plot(ui: &mut egui::Ui, cx: &PlotCtx<'_>, id: &str, x: f32, y: f32, w: f32, h
     let ppu = ppu.max(widgets::MIN_PX_PER_UPDATE);
     let axis = widgets::TimeAxis::new(gr.right(), gr.width(), ppu, regions);
     for (i, l) in lines.iter().enumerate() {
-        let color = if cx.neutral { widgets::neutral_graph_color(i) } else { l.color };
+        let color = widgets::trace_color(i, l.color);
         let mut g = Graph::new(vec![GraphLine { series: l.series, color, range: l.range }]);
         g.regions = regions;
         g.px_per_update = ppu;
@@ -1563,7 +1561,7 @@ fn spark_fixed(p: &egui::Painter, rect: Rect, s: &Series, color: Color32, range:
     if s.values.len() < 2 {
         return;
     }
-    let mut g = Graph::new(vec![GraphLine { series: s, color: widgets::spark_color(0, color), range }]);
+    let mut g = Graph::new(vec![GraphLine { series: s, color: widgets::trace_color(0, color), range }]);
     g.regions = 1;
     g.px_per_update = rect.width() / cap.saturating_sub(1).max(1) as f32;
     g.bloom = 0.0;
@@ -2293,7 +2291,7 @@ mod tests {
         let mut texts = Vec::new();
         frames(|ui| {
             for clock in [h.sample_clock(), None] {
-                let cx = PlotCtx { lang: Lang::En, pal: &pal, smooth: true, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: two, phase: 0.0, glide: false, clock, old: None };
+                let cx = PlotCtx { lang: Lang::En, pal: &pal, smooth: true, bloom: 0.0, regions: 1, px_per_update: 16.0, interval: two, phase: 0.0, glide: false, clock, old: None };
                 let lines = [PlotLine::new(&h.cpu, pal.accent, (0.0, 100.0))];
                 // 300 px left of the right edge is 31.4 updates of 2 s: 62.8 s back, the sample at 6 s.
                 let (_, text) = plot(ui, &cx, "timed", 20.0, 20.0, 600.0, 200.0, 36.0, &percent_labels(), &lines, &|age| format!("{} \u{b7} {:.0}", cx.ago(age), at(&h.cpu, age)));
@@ -2320,7 +2318,7 @@ mod tests {
             let mut text = None;
             let _ = widgets::take_drawn();
             frames(|ui| {
-                let cx = PlotCtx { pal: &pal, lang: crate::i18n::Lang::En, smooth: true, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: one, phase, glide: true, clock: h.sample_clock(), old: None };
+                let cx = PlotCtx { pal: &pal, lang: crate::i18n::Lang::En, smooth: true, bloom: 0.0, regions: 1, px_per_update: 16.0, interval: one, phase, glide: true, clock: h.sample_clock(), old: None };
                 let lines = [PlotLine::new(&h.cpu, pal.accent, (0.0, 100.0))];
                 text = plot(ui, &cx, "glide", 20.0, 20.0, 600.0, 200.0, 36.0, &percent_labels(), &lines, &|age| age.to_string()).1;
             });
@@ -2355,7 +2353,7 @@ mod tests {
             let mut text = None;
             frames(|ui| {
                 let phase = graph_map::glide_phase(since, 1.0, h.overdue(since, Some(Duration::from_secs(1))));
-                let cx = PlotCtx { lang: Lang::En, pal: &pal, smooth: true, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: Some(Duration::from_secs(1)), phase, glide: true, clock: h.sample_clock(), old: None };
+                let cx = PlotCtx { lang: Lang::En, pal: &pal, smooth: true, bloom: 0.0, regions: 1, px_per_update: 16.0, interval: Some(Duration::from_secs(1)), phase, glide: true, clock: h.sample_clock(), old: None };
                 let lines = [PlotLine::new(&h.cpu, pal.accent, (0.0, 100.0))];
                 text = plot(ui, &cx, "late", 20.0, 20.0, 600.0, 200.0, 36.0, &percent_labels(), &lines, &|age| format!("{} \u{b7} {}", cx.ago(age), share_at(&h.cpu, age))).1;
             });
@@ -2372,7 +2370,7 @@ mod tests {
             h.push(&crate::metrics::Snapshot::default());
         }
         for (age, newest, before) in [(Age::Now, "\u{2212}0:00", "\u{2212}0:03"), (Age::Old(5), "\u{2212}0:05", "\u{2212}0:08"), (Age::Gone(70), "\u{2212}1:10", "\u{2212}1:13")] {
-            let cx = PlotCtx { lang: Lang::En, pal: &pal, smooth: true, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: Some(Duration::from_secs(1)), phase: 0.0, glide: false, clock: h.sample_clock(), old: age.secs().map(|s| s as f32) };
+            let cx = PlotCtx { lang: Lang::En, pal: &pal, smooth: true, bloom: 0.0, regions: 1, px_per_update: 16.0, interval: Some(Duration::from_secs(1)), phase: 0.0, glide: false, clock: h.sample_clock(), old: age.secs().map(|s| s as f32) };
             assert_eq!((cx.ago(0).as_str(), cx.ago(3).as_str()), (newest, before), "{age:?}");
         }
     }
@@ -2391,7 +2389,7 @@ mod tests {
             let p = ui.painter().clone();
             let head = Head { title: "Intel(R) Core(TM) Ultra 9 285K Processor", sub: "8 cores".into(), value: ("23".into(), "%".into()), side: "8% kernel".into() };
             assert_eq!(super::head(&p, &pal, 20.0, 20.0, 600.0, &head, (Lang::En, Age::Now)), 48.0);
-            let cx = PlotCtx { lang: Lang::En, pal: &pal, smooth: true, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: Some(Duration::from_secs(1)), phase: 0.0, glide: false, clock: None, old: None };
+            let cx = PlotCtx { lang: Lang::En, pal: &pal, smooth: true, bloom: 0.0, regions: 1, px_per_update: 16.0, interval: Some(Duration::from_secs(1)), phase: 0.0, glide: false, clock: None, old: None };
             let lines = [PlotLine::new(&a, pal.accent, (0.0, 100.0)), PlotLine::new(&b, pal.text_faint, (0.0, 100.0)).dashed(pal.text_faint)];
             let (h, text) = plot(ui, &cx, "t", 20.0, 20.0, 600.0, 200.0, 36.0, &percent_labels(), &lines, &|age| ago(cx.interval, age));
             assert_eq!(h, 220.0);
@@ -2419,7 +2417,7 @@ mod tests {
         assert_eq!(never.max(), 0.0, "an absent reading does not count as a value");
         let mut texts = Vec::new();
         frames(|ui| {
-            let cx = PlotCtx { lang: Lang::En, pal: &pal, smooth: true, bloom: 0.5, neutral: false, regions: 1, px_per_update: 16.0, interval: Some(Duration::from_secs(1)), phase: 0.0, glide: false, clock: None, old: None };
+            let cx = PlotCtx { lang: Lang::En, pal: &pal, smooth: true, bloom: 0.5, regions: 1, px_per_update: 16.0, interval: Some(Duration::from_secs(1)), phase: 0.0, glide: false, clock: None, old: None };
             for s in [&never, &late, &gappy] {
                 let lines = [PlotLine::new(s, pal.accent, (0.0, 110.0))];
                 let (_, text) = plot(ui, &cx, "gap", 20.0, 20.0, 600.0, 200.0, 36.0, &percent_labels(), &lines, &|age| temp_or_none(at(s, age), |t| format!("{t:.0}")));
@@ -2434,7 +2432,7 @@ mod tests {
         let pal = theme::LIGHT;
         let empty = Series::new(4);
         frames(|ui| {
-            let cx = PlotCtx { lang: Lang::En, pal: &pal, smooth: false, bloom: 0.0, neutral: false, regions: 1, px_per_update: 16.0, interval: None, phase: 0.0, glide: false, clock: None, old: None };
+            let cx = PlotCtx { lang: Lang::En, pal: &pal, smooth: false, bloom: 0.0, regions: 1, px_per_update: 16.0, interval: None, phase: 0.0, glide: false, clock: None, old: None };
             let lines = [PlotLine::new(&empty, pal.accent, (0.0, 100.0))];
             let (_, text) = plot(ui, &cx, "empty", 20.0, 20.0, 300.0, 100.0, 36.0, &percent_labels(), &lines, &|_| String::new());
             assert!(text.is_none());

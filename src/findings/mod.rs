@@ -3,7 +3,7 @@
 //!
 //! The core here knows nothing about where a finding comes from. A source (the Windows Event Log
 //! in [`eventlog`], devices with a problem in [`devices`], the CPU held below its limit in
-//! [`cpulimit`], drive health in [`drives`]; later history) implements
+//! [`cpulimit`], drive health in [`drives`], the journal of systemd in [`journal`]; later history) implements
 //! [`Source`]: it reads what it can and hands back a [`SourceReport`], its state and the
 //! [`Observation`]s it made. [`collect`] runs the sources, and [`Report::build`] turns their
 //! observations into findings: one per rule and subject, with a count and the first and last
@@ -48,7 +48,12 @@ pub mod cpulimit;
 pub mod devices;
 pub mod drives;
 pub mod eventlog;
+pub mod journal;
+pub mod macos;
 pub mod privacy;
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))] // only their sources start a program
+pub(crate) mod program;
+pub mod udisks;
 
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -480,8 +485,14 @@ pub fn collect(sources: &[Box<dyn Source>], now: i64) -> Read {
     Read::of(sources.iter().map(|s| s.read(now)).collect(), now)
 }
 
-/// The sources TMOP reads on this system.
+/// The sources TMOP reads on this system. One that only another system has is not in the list, so it is not "not read".
 pub fn default_sources() -> Vec<Box<dyn Source>> {
+    if cfg!(target_os = "linux") {
+        return vec![Box::new(journal::Journal), Box::new(udisks::DriveHealth)];
+    }
+    if cfg!(target_os = "macos") {
+        return macos::sources();
+    }
     let mut all = eventlog::sources();
     all.push(Box::new(Timed::new(devices::Devices, devices::HANGS, &devices::RUNNING)));
     all.push(Box::new(cpulimit::CpuLimit));
@@ -795,6 +806,16 @@ mod tests {
     #[test]
     fn the_default_sources_are_all_there() {
         let ids: Vec<&str> = default_sources().iter().map(|s| s.id().id).collect();
+        if cfg!(target_os = "linux") {
+            assert_eq!(ids, ["systemd-journal", "drive-health"]);
+            return;
+        }
+        let mac: Vec<&str> = macos::sources().iter().map(|s| s.id().id).collect();
+        assert_eq!(mac, ["macos-crash-reports", "macos-log", "drive-health", "macos-thermal-state"]);
+        if cfg!(target_os = "macos") {
+            assert_eq!(ids, mac);
+            return;
+        }
         assert_eq!(ids, ["windows-event-log/system", "windows-event-log/application", "windows-devices", "cpu-limit", "drive-health"]);
         assert_eq!(TIME_LIMIT, Duration::from_secs(10));
     }

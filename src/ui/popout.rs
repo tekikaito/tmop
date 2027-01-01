@@ -762,7 +762,7 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opac
             Some(t) => {
                 painter.image(t, ic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_white_alpha((opacity * 255.0) as u8));
             }
-            None => proc_icon(&painter, ic.shrink(2.0), r.has_window),
+            None => proc_icon(&painter, ic.shrink(2.0), if r.has_window { p.primary } else { p.secondary }, r.has_window),
         }
         widgets::text_fit(&painter, pos2(rr.left() + 24.0, rr.center().y), Align2::LEFT_CENTER, &r.name, row_f.clone(), p.primary, rr.width() - 80.0);
         painter.text(pos2(rr.right() - 3.0, rr.center().y), Align2::RIGHT_CENTER, format!("{cpu:.1}%"), rowv_f.clone(), if cpu > 0.0 { p.badge } else { p.secondary });

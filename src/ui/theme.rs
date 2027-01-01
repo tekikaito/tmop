@@ -977,6 +977,62 @@ impl Palette {
         self.readable(self.text, self.graph_bg(), MUTED_CONTRAST)
     }
 
+    /// The record ball of the status bar while it records (rule 280): red in every palette, in the
+    /// shade nearest to the usual one that is seen on the bar.
+    pub fn record_ball(&self) -> Color32 {
+        shade_to_read(rgb(0xE02020), &[self.ground_color(), self.body], MUTED_CONTRAST)
+    }
+
+    /// The record ball at rest: its fill, and the ring around it where the dark red alone is not
+    /// seen on the bar. Brighter red would look as if a recording ran.
+    pub fn record_ball_idle(&self) -> (Color32, Option<Color32>) {
+        let fill = rgb(0x6A1818);
+        let seen = [self.ground_color(), self.body].iter().all(|b| contrast(fill, *b) >= MUTED_CONTRAST);
+        (fill, (!seen).then_some(self.text_faint))
+    }
+
+    /// The recorder's digits while it records: red, readable on the glass of [`Palette::lcd`].
+    pub fn record_digits(&self) -> Color32 {
+        shade_to_read(rgb(0xFF6A6A), &[self.lcd().bg], MIN_CONTRAST)
+    }
+
+    /// The knob of a toggle switch on its `track` (rule 280).
+    pub fn toggle_knob(&self, track: Color32) -> Color32 {
+        self.readable(rgb(0xE4E4E4), track, MUTED_CONTRAST)
+    }
+
+    /// The square that stands in for an app's icon: its gradient, a tint of the accent over the
+    /// card, and the letter on it (rule 280).
+    pub fn icon_box(&self) -> (Color32, Color32, Color32) {
+        let tint = |t: f32| mix(self.card, self.accent, t);
+        let (from, to, ink) = if self.dark { (tint(0.34), tint(0.16), self.text) } else { (tint(0.16), tint(0.30), self.text_dim) };
+        (from, to, self.readable(self.readable(ink, from, MIN_CONTRAST), to, MIN_CONTRAST))
+    }
+
+    /// The traces of a graph without colour keying (`graphs.colorKeyed` off): one blue, later
+    /// traces nearer to the background, each still seen on what graphs stand on (rule 280).
+    pub fn neutral_traces(&self) -> [Color32; 3] {
+        // Asked every frame, as the heat cap is.
+        thread_local!(static LAST: std::cell::Cell<Option<(Palette, [Color32; 3])>> = const { std::cell::Cell::new(None) });
+        if let Some((_, traces)) = LAST.get().filter(|(pal, _)| pal == self) {
+            return traces;
+        }
+        let behind = [self.graph_bg(), self.card, self.panel, self.ground_color()];
+        // In a table row there is only ever the first trace.
+        let blue = shade_to_read(shade_to_read(rgb(0x4FB4FF), &behind, MIN_CONTRAST), &[self.table_row()], MUTED_CONTRAST);
+        let faded = |t: f32| mix(blue, behind[0], t);
+        let seen = |t: &f32| behind.iter().all(|b| contrast(faded(*t), *b) >= MUTED_CONTRAST);
+        let most = (0..=60u8).map(|i| f32::from(i) / 100.0).take_while(seen).last().unwrap_or(0.0);
+        let traces = [blue, faded(most / 2.0), faded(most)];
+        LAST.set(Some((*self, traces)));
+        traces
+    }
+
+    /// The colour of a UDP socket's dot, which has no state to show.
+    pub fn udp(&self) -> Color32 {
+        darken_for(self, PURPLE)
+    }
+
     /// The main window's background at `opacity` percent (#291): the clear colour and the
     /// backdrop gradient, the only see-through parts. Panels, cards, tiles, text, graphs, icons
     /// and status colours keep this palette as it is: they are drawn opaque on top, so the page
@@ -1189,6 +1245,15 @@ fn unit(v: f32) -> f32 {
 /// background.
 fn darken_to_read(c: Color32, behind: &[Color32]) -> Color32 {
     (0..=255u8).map(|k| dim(c, 1.0 - f32::from(k) / 255.0)).find(|s| behind.iter().all(|b| contrast(*s, *b) >= MIN_CONTRAST)).unwrap_or(c)
+}
+
+/// `c`, or the shade nearest to it, lighter or darker, with a contrast of `least` on every colour
+/// in `behind`. `c` itself where no shade has it.
+fn shade_to_read(c: Color32, behind: &[Color32], least: f32) -> Color32 {
+    (0..=255u8)
+        .flat_map(|k| [lighten(c, f32::from(k) / 255.0), dim(c, 1.0 - f32::from(k) / 255.0)])
+        .find(|s| behind.iter().all(|b| contrast(*s, *b) >= least))
+        .unwrap_or(c)
 }
 
 /// Built-in metric colours. Unknown keys are grey.
@@ -1612,6 +1677,49 @@ mod tests {
         assert_eq!(used, EXCEPTIONS, "an exception that is not needed any more must go");
     }
 
+    /// Rule 280 (#416): the marks that once had a fixed colour are seen on every built-in palette,
+    /// 3:1 as the other marks, and what is read on them has 4.5:1.
+    #[test]
+    fn marks_are_seen_on_every_built_in_palette() {
+        let mut short = Vec::new();
+        for p in crate::palette::built_in() {
+            let pal = p.palette;
+            let mut need = |what: &str, c: Color32, behind: Color32, least: f32| {
+                let has = contrast(c, behind);
+                if has < least {
+                    short.push(format!("{}: {what} is {has:.2}:1, needs {least}", p.id));
+                }
+            };
+            for bar in [pal.ground_color(), pal.body] {
+                need("the record ball", pal.record_ball(), bar, MUTED_CONTRAST);
+                let (fill, ring) = pal.record_ball_idle();
+                need("the record ball at rest", ring.unwrap_or(fill), bar, MUTED_CONTRAST);
+            }
+            let [r, g, b, _] = pal.record_ball().to_array();
+            assert!(r > 2 * g && r > 2 * b, "{}: the record ball is red", p.id);
+            need("recording digits", pal.record_digits(), pal.lcd().bg, MIN_CONTRAST);
+            for (what, track) in [("the knob, off", pal.control_stroke), ("the knob, on", pal.accent)] {
+                need(what, pal.toggle_knob(track), track, MUTED_CONTRAST);
+            }
+            let (from, to, ink) = pal.icon_box();
+            for behind in [from, to] {
+                need("the letter of a stand-in icon", ink, behind, MIN_CONTRAST);
+            }
+            let traces = pal.neutral_traces();
+            need("the neutral trace in a table row", traces[0], pal.table_row(), MUTED_CONTRAST);
+            for behind in [pal.graph_bg(), pal.card, pal.panel, pal.ground_color()] {
+                need("the neutral trace", traces[0], behind, MIN_CONTRAST);
+                need("the second neutral trace", traces[1], behind, MUTED_CONTRAST);
+                need("the third neutral trace", traces[2], behind, MUTED_CONTRAST);
+            }
+            let on_graph = traces.map(|t| contrast(t, pal.graph_bg()));
+            assert!(on_graph[0] > on_graph[1] + 0.3 && on_graph[1] > on_graph[2] + 0.3, "{}: three traces to tell apart, {on_graph:?}", p.id);
+            need("the UDP dot", pal.udp(), pal.table_row(), MUTED_CONTRAST);
+            need("a process without an icon", pal.text_faint, pal.table_row(), MUTED_CONTRAST);
+        }
+        assert!(short.is_empty(), "{short:#?}");
+    }
+
     /// Text that reads where it stands keeps its colour; else the theme's light or dark is taken.
     #[test]
     fn readable_keeps_what_reads() {
@@ -1743,6 +1851,19 @@ mod props {
         fn any_palette_graph_marker_is_seen(text in color(), card in color(), body in color(), dark in any::<bool>()) {
             let pal = Palette { text, card, body, dark, ..DARK };
             prop_assert!(contrast(pal.graph_marker(), pal.graph_bg()) >= MUTED_CONTRAST);
+        }
+
+        #[test]
+        fn any_palette_knob_is_seen(text in color(), body in color(), track in color()) {
+            let pal = Palette { text, body, ..DARK };
+            prop_assert!(contrast(pal.toggle_knob(track), track) >= MUTED_CONTRAST);
+        }
+
+        /// One background: some shade always reads on it.
+        #[test]
+        fn any_palette_record_digits_read(led_bg in color(), led_dim in color()) {
+            let pal = Palette { led_bg, led_dim, ..DARK };
+            prop_assert!(contrast(pal.record_digits(), pal.lcd().bg) >= MIN_CONTRAST);
         }
 
         #[test]

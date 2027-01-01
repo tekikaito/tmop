@@ -38,7 +38,7 @@ fn seen_device(name: &str, class: &str, problem: u32) -> Finding {
 
 const RESTARTS: &[&str] = &["", eventlog::POWER_BUTTON, eventlog::BLUE_SCREEN, "blue screen (stop code 0x0000009f)"];
 const DISKS: &[&str] = &["", "Disk 3"];
-const DRIVES: &[&str] = &["Disk 3", "Disk 12 (\u{201c}Model (2) \u{201d})"];
+const DRIVES: &[&str] = &["Disk 3", "Disk nvme0n1", "Disk ?", "Disk sda (\u{201c}Model (2) \u{201d})", "Disk 12 (\u{201c}Model (2) \u{201d})"];
 const NAMES: &[&str] = &["", "name.made", "Name \"two\" (made)"];
 const SERVICES: &[&str] = &["", "name.made", "name.made (per-user)"];
 
@@ -49,7 +49,8 @@ fn subjects(rule: &str) -> &'static [&'static str] {
         r if r.starts_with("F-disk-") => DISKS,
         r if r.starts_with("F-drive-") => DRIVES,
         r if r.starts_with("F-cpu-") => &["", cpulimit::ON_BATTERY],
-        r if r.starts_with("F-hardware-") => &[""],
+        r if r.starts_with("F-hardware-") || r.starts_with("F-kernel-hardware-") || r == "F-journal-unclean" || ["F-mac-panic", "F-mac-hot", "F-mac-very-hot"].contains(&r) => &[""],
+        r if r == "F-mac-crash" || journal::RULES.iter().any(|j| j.id == r) => &NAMES[1..],
         _ => NAMES,
     }
 }
@@ -63,7 +64,7 @@ fn every_rule_has_words() {
     assert_eq!(ids, known);
     assert_eq!(known.len(), RULES.len());
     // Nor is one made in another way than with its id written down.
-    assert_eq!(sources.matches("rule!($name, $id,").count() + sources.matches("id: $id,").count(), 3, "the two macros");
+    assert_eq!(sources.matches("rule!($name, $id,").count() + sources.matches("id: $id,").count(), 5, "the macros");
 }
 
 #[test]
@@ -226,6 +227,46 @@ fn every_reason_is_said_in_german() {
     // The parts of a log that make no sense ([`drives::report`]).
     all.extend(["Disk 0: its available spare could not be read \u{b7} Disks 0, 1: its media errors could not be read".to_string()]);
     all.extend(["Windows still has not answered an earlier read, so nothing was asked again", "one drive still has not answered an earlier read, so nothing was asked again", "Windows did not answer in 10 s", "one drive did not answer in 10 s, and the others were not read because of it", "could not start a thread: message.made", "the read failed"].map(String::from));
+    // The journal's.
+    let ran = |lines: usize, timed_out, code, messages: &str| Ok(crate::findings::program::Printed { lines: vec!["{}".into(); lines], timed_out, code, messages: messages.into(), ..Default::default() });
+    let hint = "You are currently not seeing messages from the system";
+    for run in [Err(std::io::Error::other("message.made")), ran(0, false, Some(1), "due to insufficient permissions"), ran(0, false, Some(0), "No journal files were found."), ran(0, true, None, ""), ran(0, false, Some(1), ""), ran(1, true, None, hint), ran(2, true, None, hint), ran(1, false, Some(1), "ignoring file")] {
+        all.push(of(journal::report(journal::answer(run, false), 0)));
+    }
+    // UDisks2's.
+    let bus = |code, messages: &str| Ok(crate::findings::program::Printed { code, messages: messages.into(), ..Default::default() });
+    for run in [Err(std::io::Error::other("message.made")), Err(std::io::ErrorKind::PermissionDenied.into()), Ok(crate::findings::program::Printed { timed_out: true, ..Default::default() }), bus(Some(0), ""), bus(Some(1), "unrecognized option"), bus(Some(1), "not activatable"), bus(Some(1), "Failed to connect to bus"), bus(Some(1), ""), bus(None, "")] {
+        let mut run = Some(run);
+        all.push(of(udisks::read_all(0, |_| udisks::answer(run.take().unwrap()))));
+    }
+    all.push(of(udisks::report(&[], 0)));
+    use udisks::{Ata, Kind, Nvme};
+    let on = Ata { supported: true, enabled: true, updated: 1, ..Default::default() };
+    let some: Vec<_> = [Kind::Other, Kind::NvmeUnread, Kind::Nvme(Nvme::default()), Kind::Nvme(Nvme { updated: 1, ..Default::default() }), Kind::Ata(Ata::default()), Kind::Ata(Ata { enabled: false, ..on }), Kind::Ata(Ata { updated: 0, ..on }), Kind::Ata(on)].into_iter().map(|kind| (udisks::Drive { name: "sda".into(), model: String::new(), kind }, None)).collect();
+    all.extend(some.iter().map(|d| of(udisks::report(std::slice::from_ref(d), 0))));
+    all.push(of(udisks::report(&some, 0)));
+    all.push(of(udisks::report(&[(udisks::Drive { name: "sda".into(), model: String::new(), kind: Kind::Ata(Ata { at_limit: Some(0), bad_sectors: Some(0), ..on }) }, None)], 1_000_000)));
+    // Those of macOS.
+    {
+        use macos::{drives, log, reports};
+        let folder = |own, denied: bool| reports::Folder { own, files: if denied { Err(std::io::ErrorKind::PermissionDenied) } else { Ok(reports::Files::default()) } };
+        for (a, b) in [(true, true), (true, false), (false, true)] {
+            all.push(of(reports::report(&[folder(true, a), folder(false, b)], 0)));
+        }
+        let ran = |lines: usize, more, timed_out, code, messages: &str| Ok(crate::findings::program::Printed { lines: vec!["{}".into(); lines], more, timed_out, code, messages: messages.into() });
+        for run in [Err(std::io::Error::other("message.made")), ran(0, false, true, None, ""), ran(0, false, false, Some(64), ""), ran(0, false, false, None, ""), ran(0, false, false, Some(1), "Operation not permitted"), ran(1, false, true, None, ""), ran(1, true, false, None, "")] {
+            all.push(of(log::report(run, || true, 0)));
+        }
+        all.push(of(log::report(ran(0, false, false, Some(0), ""), || false, 0)));
+        for run in [Err(std::io::Error::other("message.made")), ran(0, false, true, None, ""), ran(0, false, false, Some(1), ""), ran(0, false, false, None, ""), ran(0, false, false, Some(0), "")] {
+            let mut run = Some(run);
+            all.push(of(drives::read_all(0, |_| drives::answer(run.take().unwrap()))));
+        }
+        all.push(of(drives::read_all(0, |_| Ok("<plist><dict><key>WholeDisks</key><array/></dict></plist>".into()))));
+    }
+    for (state, said) in [(0, "macOS meldet kein Hitzeproblem"), (1, "macOS meldet, dass der Mac etwas warm ist"), (2, "macOS meldet, dass der Mac hei\u{df} ist"), (3, "macOS meldet, dass der Mac viel zu hei\u{df} ist")] {
+        assert_eq!(scope(Lang::De, &macos::thermal::report(state, 0).scope.unwrap()), said);
+    }
     // The CPU's source.
     all.push(cpulimit::judged(None).unwrap_err().into());
     all.push("more than 64 processors".into());
@@ -258,7 +299,8 @@ fn every_reason_is_said_in_german() {
 #[test]
 fn every_source_has_a_name() {
     let ids: Vec<SourceId> = crate::findings::default_sources().iter().map(|s| s.id()).collect();
-    assert_eq!(ids.len(), 5);
+    assert_eq!(ids.len(), if cfg!(target_os = "linux") { 2 } else if cfg!(target_os = "macos") { 4 } else { 5 });
+    let ids = ids.into_iter().chain([journal::SOURCE, drives::SOURCE, macos::reports::SOURCE, macos::log::SOURCE, macos::thermal::SOURCE]);
     for s in ids {
         assert_eq!(source(Lang::En, &s), s.name);
         assert_ne!(source(Lang::De, &s), s.name);
