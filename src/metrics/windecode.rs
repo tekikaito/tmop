@@ -348,6 +348,9 @@ pub fn decode_storage_descriptor(b: &[u8]) -> (String, String) {
 pub(crate) const IF_TABLE_FIRST: usize = 8;
 pub(crate) const IF_ROW: usize = 1352;
 pub(crate) const IF_ROW_LUID: usize = 0;
+pub(crate) const IF_ROW_DESCRIPTION: usize = 542;
+pub(crate) const IF_ROW_ADDRESS_LENGTH: usize = 1056;
+pub(crate) const IF_ROW_PERMANENT_ADDRESS: usize = 1092;
 pub(crate) const IF_ROW_TYPE: usize = 1128;
 pub(crate) const IF_ROW_FLAGS: usize = 1152;
 pub(crate) const IF_ROW_OPER_STATUS: usize = 1156;
@@ -363,21 +366,40 @@ const IF_OPER_STATUS_UP: u32 = 1;
 /// The counted interfaces of a `GetIfTable2` table: each up hardware interface that is not a
 /// loopback as (LUID, received octets, sent octets), and their summed link speed (the faster
 /// direction of each). Rows past the end of the buffer are not read.
+///
+/// On a Hyper-V or Azure virtual machine with accelerated networking the traffic runs through a
+/// second adapter below the Hyper-V one, with the same permanent address, and both count it. Only
+/// the Hyper-V adapter is counted then: it sees all traffic, also while the other is taken away.
 pub fn decode_if_table(b: &[u8]) -> (Vec<(u64, u64, u64)>, u64) {
     let Some(n) = u32_at(b, 0) else { return (Vec::new(), 0) };
     let rows = b.get(IF_TABLE_FIRST..).unwrap_or_default().as_chunks::<IF_ROW>().0.iter().take(n as usize);
+    // InterfaceAndOperStatusFlags: bit 0 is HardwareInterface.
+    let physical = |r: &&[u8; IF_ROW]| r[IF_ROW_FLAGS] & 1 != 0 && u32_at(&r[..], IF_ROW_TYPE) != Some(IF_TYPE_SOFTWARE_LOOPBACK) && u32_at(&r[..], IF_ROW_OPER_STATUS) == Some(IF_OPER_STATUS_UP);
+    let counted: Vec<&[u8; IF_ROW]> = rows.filter(physical).collect();
+    let synthetic: Vec<&[u8]> = counted.iter().filter(|r| hyper_v_adapter(&r[..])).filter_map(|r| permanent_address(&r[..])).collect();
     let (mut ifs, mut link) = (Vec::new(), 0u64);
-    for r in rows {
-        let field = |at| u64_at(r, at).unwrap_or(0);
-        // InterfaceAndOperStatusFlags: bit 0 is HardwareInterface.
-        let hardware = r[IF_ROW_FLAGS] & 1 != 0;
-        if !hardware || u32_at(r, IF_ROW_TYPE) == Some(IF_TYPE_SOFTWARE_LOOPBACK) || u32_at(r, IF_ROW_OPER_STATUS) != Some(IF_OPER_STATUS_UP) {
+    for r in counted {
+        if !hyper_v_adapter(r) && permanent_address(r).is_some_and(|a| synthetic.contains(&a)) {
             continue;
         }
+        let field = |at| u64_at(r, at).unwrap_or(0);
         ifs.push((field(IF_ROW_LUID), field(IF_ROW_IN_OCTETS), field(IF_ROW_OUT_OCTETS)));
         link = link.saturating_add(field(IF_ROW_RECEIVE_LINK_SPEED).max(field(IF_ROW_TRANSMIT_LINK_SPEED)));
     }
     (ifs, link)
+}
+
+/// Whether an interface row describes itself as Hyper-V's ("Microsoft Hyper-V Network Adapter",
+/// whose other words Windows translates).
+fn hyper_v_adapter(row: &[u8]) -> bool {
+    const NAME: &[u8] = b"H\0y\0p\0e\0r\0-\0V\0";
+    row[IF_ROW_DESCRIPTION..IF_ROW_ADDRESS_LENGTH].windows(NAME.len()).any(|w| w == NAME)
+}
+
+/// An interface row's permanent hardware address; `None` without one.
+fn permanent_address(row: &[u8]) -> Option<&[u8]> {
+    let len = (u32_at(row, IF_ROW_ADDRESS_LENGTH)? as usize).min(32);
+    Some(&row[IF_ROW_PERMANENT_ADDRESS..IF_ROW_PERMANENT_ADDRESS + len]).filter(|a| a.iter().any(|b| *b != 0))
 }
 
 // ---------------------------------------------------------------------------------------------

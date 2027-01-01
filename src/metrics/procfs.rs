@@ -272,6 +272,9 @@ pub struct NetIf {
     pub up: bool,
     /// Backed by a device (`/sys/class/net/<if>/device` exists): not loopback, bridge, veth, tun.
     pub hardware: bool,
+    /// The interface this one belongs to (`/sys/class/net/<if>/master`): a bridge, a bond, or the
+    /// Hyper-V adapter above its accelerated one.
+    pub master: Option<String>,
     /// `speed` in Mb/s; -1 or unreadable (Wi-Fi, virtual) means unknown.
     pub speed_mbps: Option<i64>,
     pub rx_bytes: u64,
@@ -280,8 +283,14 @@ pub struct NetIf {
 
 /// The up hardware interfaces' counters as (name, received, sent), each measured on its own by
 /// [`super::common::net_delta`], and their summed link speed in bits/s.
+///
+/// An interface whose master is counted too is left out: on a Hyper-V or Azure machine with
+/// accelerated networking the traffic of `eth0` runs through a second adapter below it, and both
+/// count it. A bridge or a bond has no device, so the adapters in it stay counted.
 pub fn net_counters(ifs: &[NetIf]) -> (Vec<(String, u64, u64)>, u64) {
-    let counted = ifs.iter().filter(|i| i.up && i.hardware && i.name != "lo");
+    let physical = |i: &&NetIf| i.up && i.hardware && i.name != "lo";
+    let below = |i: &NetIf| i.master.as_ref().is_some_and(|m| ifs.iter().filter(physical).any(|o| o.name == *m));
+    let counted = ifs.iter().filter(physical).filter(|i| !below(i));
     let link = counted.clone().fold(0u64, |link, i| link.saturating_add(i.speed_mbps.filter(|s| *s > 0).map_or(0, |s| s as u64 * 1_000_000)));
     (counted.map(|i| (i.name.clone(), i.rx_bytes, i.tx_bytes)).collect(), link)
 }
@@ -745,7 +754,7 @@ mod tests {
 
     #[test]
     fn net_counters_count_up_hardware_interfaces() {
-        let i = |name: &str, up, hardware, speed, rx, tx| NetIf { name: name.into(), up, hardware, speed_mbps: speed, rx_bytes: rx, tx_bytes: tx };
+        let i = |name: &str, up, hardware, speed, rx, tx| NetIf { name: name.into(), up, hardware, master: None, speed_mbps: speed, rx_bytes: rx, tx_bytes: tx };
         let ifs = [
             i("lo", true, false, None, 9999, 9999),
             i("eth0", true, true, Some(1000), 100, 200),
@@ -757,6 +766,21 @@ mod tests {
         assert_eq!(counted, [("eth0".to_string(), 100, 200), ("wlan0".to_string(), 10, 20)]);
         assert_eq!(link, 1_000_000_000);
         assert_eq!(net_counters(&[]), (vec![], 0));
+    }
+
+    /// Accelerated networking on Azure, as the nightly comparison found it (#246): the traffic of
+    /// `eth0` runs through `enP57895s1` and is in the counters of both.
+    #[test]
+    fn an_adapter_below_a_counted_one_is_not_counted_again() {
+        let i = |name: &str, hardware, master: Option<&str>, rx| NetIf { name: name.into(), up: true, hardware, master: master.map(String::from), speed_mbps: Some(1000), rx_bytes: rx, tx_bytes: 1 };
+        let azure = [i("eth0", true, None, 440), i("enP57895s1", true, Some("eth0"), 451)];
+        assert_eq!(net_counters(&azure), (vec![("eth0".to_string(), 440, 1)], 1_000_000_000));
+        // A bond or a bridge is no hardware: the adapters in it are what is counted.
+        let bond = [i("bond0", false, None, 30), i("eth0", true, Some("bond0"), 10), i("eth1", true, Some("bond0"), 20)];
+        assert_eq!(net_counters(&bond), (vec![("eth0".to_string(), 10, 1), ("eth1".to_string(), 20, 1)], 2_000_000_000));
+        // The adapter above is down: the one below carries what there is.
+        let down = [NetIf { up: false, ..azure[0].clone() }, azure[1].clone()];
+        assert_eq!(net_counters(&down).0, [("enP57895s1".to_string(), 451, 1)]);
     }
 
     #[test]
