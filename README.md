@@ -722,6 +722,10 @@ command also expects the fork's GitHub Pages site with `install.sh`).
 - **Installed with Scoop (Windows)?** Update with `scoop update tmop`: TMOP does not replace
   its own exe there, its update dialog shows that command (with a Copy command button). Remove with
   `scoop uninstall tmop`.
+- **Installed with winget (Windows)?** Exit TMOP and update with `winget upgrade tekikaito.TMOP`:
+  TMOP does not replace its own exe there either, its update dialog shows that command. It can take
+  some days until winget has a new version. If an older TMOP (up to 0.31.0) has already replaced
+  itself, winget asks for `--force` once. Remove with `winget uninstall tekikaito.TMOP`.
 - **Installed from a `.deb` or `.rpm`, or with Nix (Linux)?** TMOP does not replace its own files
   there: its update dialog shows how to update (download the new package from the release page;
   `nix flake update tmop`).

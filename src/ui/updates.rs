@@ -58,6 +58,7 @@ fn instructions(lang: Lang, method: Method, repo: &str) -> String {
         Method::InstallCommand => tr!(lang, update_how_command).into(),
         Method::Homebrew => tr!(lang, update_how_homebrew).into(),
         Method::Scoop => tr!(lang, update_how_scoop).into(),
+        Method::Winget => tr!(lang, update_how_winget).into(),
         Method::Nix => tr!(lang, update_how_nix, repo = repo),
         Method::SystemPackage => tr!(lang, update_how_package).into(),
     }
@@ -269,7 +270,7 @@ impl App {
         let accent = pal.accent;
         let buttons: Vec<DialogButton> = match &method {
             Method::InPlace => vec![DialogButton::Ghost(tr!(lang, update_skip)), DialogButton::Secondary(tr!(lang, update_later)), DialogButton::Primary(if error.is_some() { tr!(lang, try_again) } else { tr!(lang, update_now) })],
-            Method::InstallCommand | Method::Homebrew | Method::Scoop => vec![DialogButton::Ghost(tr!(lang, update_skip)), DialogButton::Secondary(tr!(lang, update_later)), DialogButton::Primary(tr!(lang, copy_command))],
+            Method::InstallCommand | Method::Homebrew | Method::Scoop | Method::Winget => vec![DialogButton::Ghost(tr!(lang, update_skip)), DialogButton::Secondary(tr!(lang, update_later)), DialogButton::Primary(tr!(lang, copy_command))],
             Method::Nix | Method::SystemPackage => vec![DialogButton::Ghost(tr!(lang, update_skip)), DialogButton::Primary(tr!(lang, update_later))],
         };
         let answer = kit::dialog(ctx, "update-available", |ui| {
@@ -320,7 +321,7 @@ impl App {
             _ => match method {
                 Method::InPlace => self.updates.start_install(release),
                 Method::Nix | Method::SystemPackage => self.updates.offer = None,
-                Method::InstallCommand | Method::Homebrew | Method::Scoop => {
+                Method::InstallCommand | Method::Homebrew | Method::Scoop | Method::Winget => {
                     ctx.copy_text(method.command(&release.repo).unwrap_or_default());
                     self.status = tr!(lang, update_copied).into();
                     self.updates.offer = None;
@@ -342,9 +343,12 @@ mod tests {
         let pkg = instructions(Lang::En, Method::SystemPackage, r);
         assert!(pkg.contains(".deb") && pkg.contains(".rpm") && pkg.contains("release page"));
         assert_eq!(instructions(Lang::En, Method::InstallCommand, r), "Installed with the install command? Run it again in a terminal to update. Otherwise download the new version from the release page.");
+        assert_eq!(instructions(Lang::En, Method::Winget, r), "TMOP was installed with winget. It can take some days until winget has a new version. To update, exit TMOP and run this in a terminal:");
         for lang in Lang::ALL {
             let nix = instructions(lang, Method::Nix, "someone/fork");
             assert!(nix.contains("`nix flake update tmop`") && nix.contains("`nix run github:someone/fork --refresh`"), "{nix}");
+            let winget = instructions(lang, Method::Winget, r);
+            assert!(winget.contains("winget") && winget.ends_with([':', '：']), "the command follows: {winget}");
         }
     }
 

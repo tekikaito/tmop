@@ -13,7 +13,9 @@
 //! [`remove_leftover`] deletes the `.old` file on the next start. Linux and macOS show the
 //! install command (or `brew upgrade tmop`) instead, because TMOP is installed in several ways
 //! there (AppImage, tar.gz, install command, Homebrew cask). A Windows copy installed with Scoop
-//! ([`is_scoop_exe`]) shows `scoop update tmop` instead, so Scoop keeps owning its version folders.
+//! ([`is_scoop_exe`]) shows `scoop update tmop` instead, so Scoop keeps owning its version folders;
+//! one installed with winget ([`is_winget_exe`]) shows `winget upgrade tekikaito.TMOP`, because winget
+//! stops at a file whose hash is not the one it installed.
 //!
 //! Where updates come from: the GitHub repository this build was released from
 //! ([`RELEASE_REPO`], set by a fork's release workflow), or the one named in
@@ -239,6 +241,8 @@ pub enum Method {
     Homebrew,
     /// Windows: installed with Scoop, which owns the version folders.
     Scoop,
+    /// Windows: installed with winget, which checks the hash of its files before an upgrade.
+    Winget,
     /// Linux: run from the Nix store; `nix` owns the files, so nothing is downloaded here.
     Nix,
     /// Linux: the `.deb` or `.rpm` package (`/usr/bin/tmop`); nothing is downloaded here.
@@ -253,6 +257,7 @@ impl Method {
             Method::InstallCommand => Some(format!("curl -fsSL {}install.sh | sh", pages_url(repo))),
             Method::Homebrew => Some("brew upgrade --cask tmop".into()),
             Method::Scoop => Some("scoop update tmop".into()),
+            Method::Winget => Some("winget upgrade tekikaito.TMOP".into()),
         }
     }
 
@@ -265,6 +270,16 @@ impl Method {
 /// The repository the Scoop bucket and the Homebrew cask (`tekikaito/tmop`) install from.
 const SCOOP_REPO: &str = "tekikaito/tmop";
 
+/// The repository the winget package `tekikaito.TMOP` installs from.
+const WINGET_REPO: &str = "tekikaito/tmop";
+
+/// winget names a package's folder after the package and its source, without the version.
+const WINGET_FOLDER: &str = "tekikaito.TMOP_";
+
+/// The list of installed files that winget keeps beside a program it unpacked from a zip: the
+/// package and the identifier of winget's own source.
+const WINGET_INDEX: &str = "tekikaito.TMOP_Microsoft.Winget.Source_8wekyb3d8bbwe.db";
+
 /// The repository the Homebrew cask (`tekikaito/tmop` tap) installs from.
 const HOMEBREW_REPO: &str = "tekikaito/tmop";
 
@@ -272,6 +287,11 @@ const HOMEBREW_REPO: &str = "tekikaito/tmop";
 fn path_parts(p: &str) -> Vec<&str> {
     let p = p.strip_prefix(r"\\?\").unwrap_or(p);
     p.split(['\\', '/']).filter(|s| !s.is_empty()).collect()
+}
+
+/// Whether two paths have the same components, case-insensitive.
+fn same_parts(a: &[&str], b: &[&str]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y))
 }
 
 /// True when `exe` is `<root>\apps\tmop\<version or current>\<file>` of a Scoop root: `root`
@@ -285,8 +305,7 @@ pub fn is_scoop_exe(exe: &str, env_roots: &[String], is_dir: impl Fn(&str) -> bo
         return false;
     }
     let root = &parts[..n - 4];
-    let same = |a: &[&str], b: &[&str]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y));
-    if env_roots.iter().any(|r| same(&path_parts(r), root)) {
+    if env_roots.iter().any(|r| same_parts(&path_parts(r), root)) {
         return true;
     }
     let joined = root.join("\\");
@@ -304,6 +323,32 @@ pub fn is_scoop_install() -> bool {
         let roots: Vec<String> = ["SCOOP", "SCOOP_GLOBAL"].iter().filter_map(|k| std::env::var(k).ok()).filter(|v| !v.trim().is_empty()).collect();
         let is_dir = |p: &str| Path::new(p).is_dir();
         [Some(exe.clone()), std::fs::canonicalize(&exe).ok()].into_iter().flatten().any(|p| is_scoop_exe(&p.to_string_lossy(), &roots, is_dir))
+    })
+}
+
+/// True when `exe` is `<packages>\tekikaito.TMOP_<source>\<file>` with one of winget's own package
+/// folders (`packages`), or `beside` finds winget's list of installed files in the exe's folder:
+/// that one is there, too, when the package folder was changed in winget's settings or given with
+/// `--location`. A folder elsewhere that merely has such a name is not a winget install.
+pub fn is_winget_exe(exe: &str, packages: &[String], beside: impl Fn(&str) -> bool) -> bool {
+    let parts = path_parts(exe);
+    let [root @ .., folder, _] = parts.as_slice() else { return false };
+    let named = folder.len() > WINGET_FOLDER.len() && folder.get(..WINGET_FOLDER.len()).is_some_and(|f| f.eq_ignore_ascii_case(WINGET_FOLDER));
+    (named && packages.iter().any(|p| same_parts(&path_parts(p), root))) || beside(WINGET_INDEX)
+}
+
+/// True when the running exe was installed with winget (checked once). The path is tried as given
+/// and with links resolved (`WinGet\Links\tmop.exe` points at the exe in the package folder).
+fn is_winget_install() -> bool {
+    static WINGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WINGET.get_or_init(|| {
+        let Ok(exe) = std::env::current_exe() else { return false };
+        // For the user, and for the whole machine (`--scope machine`).
+        let packages: Vec<String> = [("LOCALAPPDATA", r"Microsoft\WinGet\Packages"), ("ProgramW6432", r"WinGet\Packages"), ("ProgramFiles", r"WinGet\Packages")]
+            .iter()
+            .filter_map(|(k, sub)| std::env::var(k).ok().filter(|v| !v.trim().is_empty()).map(|v| format!(r"{v}\{sub}")))
+            .collect();
+        [Some(exe.clone()), std::fs::canonicalize(&exe).ok()].into_iter().flatten().any(|p| is_winget_exe(&p.to_string_lossy(), &packages, |name| p.with_file_name(name).is_file()))
     })
 }
 
@@ -334,6 +379,8 @@ pub fn method(repo: &str) -> Method {
     if cfg!(windows) {
         if is_scoop_install() && repo.eq_ignore_ascii_case(SCOOP_REPO) {
             Method::Scoop
+        } else if is_winget_install() && repo.eq_ignore_ascii_case(WINGET_REPO) {
+            Method::Winget
         } else {
             Method::InPlace
         }
@@ -514,6 +561,52 @@ mod tests {
         assert_eq!(method("tekikaito/tmop") == Method::InPlace, cfg!(windows));
         assert_ne!(method("someone/fork"), Method::Homebrew, "the cask only updates from its own repository");
         assert_eq!(Method::Scoop.command("tekikaito/tmop").as_deref(), Some("scoop update tmop"));
+        assert_eq!(Method::Winget.command("tekikaito/tmop").as_deref(), Some("winget upgrade tekikaito.TMOP"));
+    }
+
+    #[test]
+    fn winget_installs_are_recognised() {
+        let none = |_: &str| false;
+        let packages = vec![r"C:\Users\Ann\AppData\Local\Microsoft\WinGet\Packages".to_string(), r"C:\Program Files\WinGet\Packages\".to_string()];
+        assert!(is_winget_exe(r"C:\Users\Ann\AppData\Local\Microsoft\WinGet\Packages\tekikaito.TMOP_Microsoft.Winget.Source_8wekyb3d8bbwe\TMOP.exe", &packages, none));
+        assert!(is_winget_exe(r"C:\Program Files\WinGet\Packages\tekikaito.TMOP_Microsoft.Winget.Source_8wekyb3d8bbwe\TMOP.exe", &packages, none));
+        // Installed from a manifest file: another source.
+        assert!(is_winget_exe(r"C:\Program Files\WinGet\Packages\tekikaito.TMOP__DefaultSource\TMOP.exe", &packages, none));
+        // Case, slashes and the prefix canonicalize() adds.
+        assert!(is_winget_exe(r"\\?\c:\users\ann\appdata\local\microsoft\winget\packages\TEKIKAITO.tmop_microsoft.winget.source_8wekyb3d8bbwe\tmop.exe", &packages, none));
+        assert!(is_winget_exe("C:/Program Files/WinGet/Packages/tekikaito.TMOP_x/TMOP.exe", &packages, none));
+        // Another package folder in winget's settings, or `--location`: winget's list is beside the exe.
+        let listed = |name: &str| name == "tekikaito.TMOP_Microsoft.Winget.Source_8wekyb3d8bbwe.db";
+        assert!(is_winget_exe(r"D:\Packages\tekikaito.TMOP_Microsoft.Winget.Source_8wekyb3d8bbwe\TMOP.exe", &packages, listed));
+        assert!(is_winget_exe(r"D:\Tools\TMOP\TMOP.exe", &[], listed));
+    }
+
+    #[test]
+    fn other_folders_are_not_winget() {
+        let none = |_: &str| false;
+        let packages = vec![r"C:\Users\Ann\AppData\Local\Microsoft\WinGet\Packages".to_string()];
+        for exe in [
+            // The name alone, outside winget's package folder.
+            r"D:\tekikaito.TMOP_Microsoft.Winget.Source_8wekyb3d8bbwe\TMOP.exe",
+            r"C:\Users\Ben\AppData\Local\Microsoft\WinGet\Packages\tekikaito.TMOP_x\TMOP.exe",
+            r"C:\Old\Users\Ann\AppData\Local\Microsoft\WinGet\Packages\tekikaito.TMOP_x\TMOP.exe",
+            // Another package or a similar name inside it.
+            r"C:\Users\Ann\AppData\Local\Microsoft\WinGet\Packages\tekikaito.TMOPx_y\TMOP.exe",
+            r"C:\Users\Ann\AppData\Local\Microsoft\WinGet\Packages\tekikaito.TMOP\TMOP.exe",
+            r"C:\Users\Ann\AppData\Local\Microsoft\WinGet\Packages\tekikaito.TMOP_\TMOP.exe",
+            r"C:\Users\Ann\AppData\Local\Microsoft\WinGet\Packages\other.TMOP_x\TMOP.exe",
+            r"C:\Users\Ann\AppData\Local\Microsoft\WinGet\Packages\tekikaito.TMÖP_x\TMOP.exe",
+            // Wrong depth, and the link before it is resolved.
+            r"C:\Users\Ann\AppData\Local\Microsoft\WinGet\Packages\TMOP.exe",
+            r"C:\Users\Ann\AppData\Local\Microsoft\WinGet\Packages\tekikaito.TMOP_x\bin\TMOP.exe",
+            r"C:\Users\Ann\AppData\Local\Microsoft\WinGet\Links\tmop.exe",
+            // Ordinary install locations.
+            r"C:\Users\Ann\AppData\Local\Programs\TMOP\TMOP.exe",
+            "TMOP.exe",
+            "",
+        ] {
+            assert!(!is_winget_exe(exe, &packages, none), "{exe}");
+        }
     }
 
     #[test]
@@ -586,7 +679,7 @@ mod tests {
     fn hints_of_packaged_installs() {
         let r = "tekikaito/tmop";
         assert!(Method::Nix.hint_only() && Method::SystemPackage.hint_only());
-        assert!(!Method::InstallCommand.hint_only() && !Method::InPlace.hint_only() && !Method::Homebrew.hint_only() && !Method::Scoop.hint_only());
+        assert!(!Method::InstallCommand.hint_only() && !Method::InPlace.hint_only() && !Method::Homebrew.hint_only() && !Method::Scoop.hint_only() && !Method::Winget.hint_only());
         assert_eq!(Method::Nix.command(r), None);
         assert_eq!(Method::SystemPackage.command(r), None);
     }

@@ -800,6 +800,7 @@ texts! {
     update_how_command = "Installed with the install command? Run it again in a terminal to update. Otherwise download the new version from the release page.";
     update_how_homebrew = "TMOP was installed with Homebrew. To update, run this in a terminal:";
     update_how_scoop = "TMOP was installed with Scoop. To update, run this in a terminal:";
+    update_how_winget = "TMOP was installed with winget. It can take some days until winget has a new version. To update, exit TMOP and run this in a terminal:";
     update_how_package = "TMOP was installed from a .deb or .rpm package. To update, download the new .deb or .rpm from the release page and install it with your package manager. TMOP does not replace its own files here.";
     update_how_nix(repo) = "TMOP runs from the Nix store. To update, run `nix flake update tmop` if it is an input of your flake, or `nix run github:{repo} --refresh`. TMOP does not replace its own files here.";
 

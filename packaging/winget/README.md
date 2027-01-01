@@ -143,6 +143,7 @@ releases stay unsigned. Nothing changes here then: `TMOP.exe` is signed before t
 so the `.sha256` files hold the hashes of the signed zips. Azure Artifact Signing (formerly Trusted
 Signing) is not open to individual developers in the EU.
 
-Also note: winget-installed TMOP lives in a package folder, and TMOP's own *Update now* replaces
-`TMOP.exe` in place, which winget does not know about (`winget upgrade` still compares against the
-manifest version). Updating through `winget upgrade tekikaito.TMOP` is the consistent way.
+Also note: a copy installed with winget does not replace itself
+([#476](https://github.com/tekikaito/tmop/issues/476)); its update dialog shows
+`winget upgrade tekikaito.TMOP`. TMOP up to 0.31.0 did replace `TMOP.exe` in the package folder, and
+winget then stops at the changed hash unless it is given `--force`.

@@ -748,6 +748,7 @@ update_copied #d50c = Updatebefehl kopiert: in ein Terminal einfügen
 update_how_command #51a8 = Mit dem Installationsbefehl installiert? Zum Aktualisieren den Befehl erneut in einem Terminal ausführen. Andernfalls die neue Version von der Release-Seite herunterladen.
 update_how_homebrew #6892 = TMOP wurde mit Homebrew installiert. Zum Aktualisieren dies in einem Terminal ausführen:
 update_how_scoop #391c = TMOP wurde mit Scoop installiert. Zum Aktualisieren dies in einem Terminal ausführen:
+update_how_winget #77bd = TMOP wurde mit winget installiert. Bis winget eine neue Version hat, können einige Tage vergehen. Zum Aktualisieren TMOP beenden und dies in einem Terminal ausführen:
 update_how_package #27f4 = TMOP wurde aus einem .deb- oder .rpm-Paket installiert. Zum Aktualisieren das neue .deb oder .rpm von der Release-Seite herunterladen und mit der Paketverwaltung installieren. TMOP ersetzt seine eigenen Dateien hier nicht.
 update_how_nix #ed30 = TMOP läuft aus dem Nix-Store. Zum Aktualisieren `nix flake update tmop` ausführen, wenn es ein Input des eigenen Flakes ist, sonst `nix run github:{repo} --refresh`. TMOP ersetzt seine eigenen Dateien hier nicht.
 
