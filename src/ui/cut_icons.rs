@@ -230,6 +230,7 @@ fn control(icon: Icon) -> Option<Vec<Piece>> {
             frame(Main, square(2.0, 7.0, 13.0, 13.0), square(5.0, 10.0, 7.0, 7.0)),
         ],
         Icon::Refresh => vec![band(Main, (11.0, 11.5), 7.3, 3.2, -5.0, 272.0), poly(Lit, &[(11.6, 0.6), (18.2, 5.4), (11.6, 10.2)])],
+        Icon::PutBack => vec![band(Main, (11.0, 11.5), 7.3, 3.2, -92.0, 185.0), poly(Lit, &[(10.4, 10.2), (3.8, 5.4), (10.4, 0.6)])],
         Icon::Play => vec![poly(Lit, &[(4.0, 2.0), (9.12, 4.88), (4.0, 10.0)]), poly(Main, &[(10.4, 5.6), (20.0, 11.0), (4.0, 20.0), (4.0, 12.0)])],
         Icon::Stop => vec![poly(Lit, &[(3.0, 3.0), (11.0, 3.0), (3.0, 11.0)]), poly(Main, &[(13.0, 3.0), (19.0, 3.0), (19.0, 19.0), (3.0, 19.0), (3.0, 13.0)])],
         Icon::Pause => vec![
@@ -295,12 +296,13 @@ fn control(icon: Icon) -> Option<Vec<Piece>> {
 }
 
 /// The icons of [`control`].
-const CONTROLS: [Icon; 27] = [
+const CONTROLS: [Icon; 28] = [
     Icon::Close,
     Icon::Minimize,
     Icon::Maximize,
     Icon::Restore,
     Icon::Refresh,
+    Icon::PutBack,
     Icon::Play,
     Icon::Stop,
     Icon::Pause,
@@ -500,6 +502,7 @@ pub(super) fn part(icon: Icon) -> Option<Hardware> {
         | Icon::Gear
         | Icon::Popout
         | Icon::Refresh
+        | Icon::PutBack
         | Icon::Pulse
         | Icon::Close
         | Icon::Chevron

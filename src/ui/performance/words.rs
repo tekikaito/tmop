@@ -103,15 +103,20 @@ pub(super) fn hard_faults(lang: Lang) -> (&'static str, &'static str, &'static s
     }
 }
 
-/// A temperature of a GPU on the Thermals page. The backend writes "RTX 5070 \u{b7} Hot spot (HWiNFO)"; the name and the source
-/// stay, what was measured is said in the language.
-pub(super) fn gpu_thermal(lang: Lang, g: &GpuThermal) -> String {
-    let what = match g.kind {
+/// What a GPU temperature measures.
+pub(super) fn gpu_kind(lang: Lang, kind: GpuTempKind) -> &'static str {
+    match kind {
         GpuTempKind::Gpu => "GPU",
         GpuTempKind::HotSpot => tr!(lang, hot_spot),
         GpuTempKind::Memory => tr!(lang, gpu_memory_kind),
         GpuTempKind::MemoryJunction => tr!(lang, memory_junction),
-    };
+    }
+}
+
+/// A temperature of a GPU on the Thermals page. The backend writes "RTX 5070 \u{b7} Hot spot (HWiNFO)"; the name and the source
+/// stay, what was measured is said in the language.
+pub(super) fn gpu_thermal(lang: Lang, g: &GpuThermal) -> String {
+    let what = gpu_kind(lang, g.kind);
     match g.label.strip_suffix(&format!("{} ({})", g.kind.label(), g.source)) {
         Some(name) => format!("{name}{what} ({})", g.source),
         None => g.label.clone(),

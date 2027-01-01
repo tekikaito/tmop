@@ -1551,7 +1551,7 @@ pub fn sparkline_unsynced(p: &egui::Painter, rect: Rect, lines: &[(&Series, Colo
 pub const SPARK_MIN_PX: f32 = 2.0;
 
 /// Px per sample of a live sparkline `width` px wide over a history of `n` samples.
-fn spark_px(width: f32, n: usize) -> f32 {
+pub(super) fn spark_px(width: f32, n: usize) -> f32 {
     let px = width / (n.max(2) - 1) as f32;
     if px < 1.0 { SPARK_MIN_PX } else { px }
 }
@@ -1858,6 +1858,8 @@ pub enum Icon {
     Minimize,
     Maximize,
     Restore,
+    /// An arrow back around: out of the bin to the old place.
+    PutBack,
 }
 
 /// Draws `icon` in one colour into the square `r` (22 px is the sidebar's size). [`super::cut_icons::draw`] draws it with its lit part.

@@ -14,6 +14,7 @@ use tmop::assistant::config::{Assistant, Mode, Probe, SavedAddress};
 use tmop::assistant::provider::OutputMode;
 use tmop::metrics::age::Age;
 use tmop::i18n::Lang;
+use tmop::metrics::cpu_limit::CpuLimit;
 use tmop::metrics::{DiskDrive, GpuAdapter, History, Snapshot};
 use tmop::pro::bench::{BenchResult, Test};
 use tmop::pro::recorder::{Event as Recorded, EventKind};
@@ -1065,7 +1066,22 @@ fn the_setting(run: &mut Run) {
         let drawn = run.settled(size);
         assert!(has(&drawn, "\u{8bbe}\u{7f6e}") || run.app.lang() == Lang::En && has(&drawn, "Settings"), "{value}, system {system:?}");
         assert_eq!(run.app.settings.appearance.language, value);
+        // The way back for who cannot read it, in the words of the language it leads to: in every size, inside the window.
+        for (to, text) in Lang::ZhCn.ways_out() {
+            for size in [size, (720.0, 480.0)] {
+                run.app.settings.appearance.language = value.into();
+                let drawn = run.settled(size);
+                if run.app.lang() == Lang::ZhCn {
+                    let button = find(&drawn, text).ink;
+                    assert!(button.right() < size.0 && button.bottom() < size.1, "{text} at {size:?}: {button:?}");
+                    run.click(size, button.center());
+                    assert_eq!(run.app.settings.appearance.language, to.id());
+                    assert!(!has(&run.settled(size), text), "{text}: there is nothing to go back from");
+                }
+            }
+        }
     }
+    assert!(Lang::En.ways_out().is_empty() && Lang::De.ways_out().is_empty());
     run.app.settings.appearance.language = "en".into();
     // The choice itself: opened, then Deutsch picked.
     run.app.system_lang = Lang::En;
@@ -1155,6 +1171,7 @@ fn full_snapshot() -> Snapshot {
     s.cpu.name = "Made Up GPU maker's CPU".into();
     (s.cpu.kernel_pct, s.cpu.current_mhz, s.cpu.boost_mhz, s.cpu.logical_count) = (Some(3.0), Some(4200), Some(5000), 8);
     (s.cpu.per_core_pct, s.cpu.per_core_mhz) = (vec![Some(12.0); 8], vec![4200; 8]);
+    (s.cpu.limit, s.cpu.mhz_limit, s.cpu.max_mhz) = (Some(CpuLimit::Performance { pct: 80.0, flags: Some(1) }), Some(3400), Some(5000));
     (s.memory.commit_used, s.memory.commit_limit, s.memory.swap_total, s.memory.swap_used) = (Some(20 * GB), Some(40 * GB), Some(8 * GB), Some(GB));
     (s.memory.hard_faults, s.memory.pages_read) = (Some(12.0), Some(40.0));
     s.memory.cached = Some(30 * GB);
@@ -1209,6 +1226,7 @@ fn the_performance_page(run: &mut Run) {
     (poor.gpu.utilization_pct, poor.thermal) = (None, Default::default());
     poor.disk.drives.clear();
     (poor.cpu.logical_count, poor.gpu.engines) = (1, Vec::new());
+    poor.cpu.limit = Some(CpuLimit::Throttle { core: Some(12_345), package: Some(67_890), rose: Some(true) });
     poor.gpu.adapters.iter_mut().for_each(|a| (a.utilization_pct, a.unified, a.temps, a.temperature_c) = (None, true, Vec::new(), None));
     poor.gpu.processes.clear();
     let mut partial = full.clone();
@@ -1218,11 +1236,6 @@ fn the_performance_page(run: &mut Run) {
     run.app.caps.thermal = true;
     let details = tmop::pro::inventory::CpuDetails { sockets: 1, cores: 8, logical: 16, virtualization: Some(true), fast_startup: Some(false), ..Default::default() };
     run.app.pro.cpu_details = Some(details);
-    run.app.pro.power.start(|| Err("made up".to_string()));
-    while run.app.pro.power.is_loading() {
-        run.app.pro.power.poll();
-        std::thread::sleep(Duration::from_millis(2));
-    }
     run.app.perf.thermal_peak = Some((71.0, "14:03".into()));
     // A Docker engine with two containers.
     run.app.docker.last_status = EngineStatus::Connected;
@@ -1246,6 +1259,8 @@ fn the_performance_page(run: &mut Run) {
             // What was clicked does not matter here: each frame shows the same.
             run.app.device = device;
             run.app.settings.window.gpu_activity_expanded = activity;
+            // Kept fresh: after a minute the page would read the power plan of this computer.
+            load(&mut run.app.pro.power, &Err("made up".to_string()));
             let fd = FrameData { snap, taken: snap, age: Age::Now, hist: &hist, rows: &rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: separate, disks_separated: separate };
             run.lang = lang;
             run.page(size, events, |app, ui| app.performance_page(ui, &fd))
@@ -1292,7 +1307,7 @@ fn the_performance_page(run: &mut Run) {
     assert_eq!(wrong, Vec::<String>::new());
     // Where the system does not tell the GPU load of a process, the page says that.
     let gpu_process = if run.app.caps.proc.gpu { "Prozess 77" } else { "Dieses System meldet keine GPU-Auslastung einzelner Prozesse" };
-    for want in ["Arbeitsspeicher", "Datentr\u{e4}ger", "Temperaturen", "8 Kerne \u{b7} 16 Threads \u{b7} Basis 3.40 GHz", "LOGISCHE PROZESSOREN \u{b7} GESAMT", "CPU-DETAILS", "Basisgeschwindigkeit", "In Verwendung", "Dedizierter Speicher", "GPU-AKTIVIT\u{c4}T", gpu_process, "Aktive Zeit", "Datentr\u{e4}ger 0 (C: D:)", "Verbindungsgeschwindigkeit", "2 Temperaturzonen", "1 / 2 aktiv", "wird neu gestartet", "AUSLASTUNG", "gruppiert", "einzeln"] {
+    for want in ["Arbeitsspeicher", "Datentr\u{e4}ger", "Temperaturen", "8 Kerne \u{b7} 16 Threads \u{b7} Basis 3.40 GHz", "LOGISCHE PROZESSOREN \u{b7} GESAMT", "CPU-DETAILS", "Leistungslimit", "80% \u{b7} Flags 0x1", "Hitzedrosselungen (Kern)", "12345", "Hitzedrosselungen (Paket)", "67890", "Taktlimit", "Basisgeschwindigkeit", "In Verwendung", "Dedizierter Speicher", "GPU-AKTIVIT\u{c4}T", gpu_process, "Aktive Zeit", "Datentr\u{e4}ger 0 (C: D:)", "Verbindungsgeschwindigkeit", "2 Temperaturzonen", "1 / 2 aktiv", "wird neu gestartet", "AUSLASTUNG", "gruppiert", "einzeln"] {
         assert!(all.contains(want), "{want:?} was never drawn: {all:#?}");
     }
 }
@@ -1559,6 +1574,12 @@ fn the_power_page(run: &mut Run) {
     for (name, data) in [("laptop", Ok(laptop)), ("on battery", Ok(on_battery)), ("Linux", Ok(linux)), ("macOS", Ok(mac)), ("nothing", Ok(PowerInfo { note: Note::PlatformProfile, ..Default::default() })), ("failed", Err("made up".to_string()))] {
         // Not every machine tells its clocks; the page is drawn both ways on each of them.
         run.app.caps.clocks = name != "nothing";
+        // Each way a system reports that the CPU is held back, and one that does not.
+        snap.cpu.limit = match name {
+            "Linux" => Some(CpuLimit::Throttle { core: Some(12_345), package: Some(67_890), rose: Some(true) }),
+            "macOS" => None,
+            _ => Some(CpuLimit::Performance { pct: 80.0, flags: Some(1) }),
+        };
         let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
             load(&mut run.app.pro.power, &data);
             plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.power_page(ui, fd))
@@ -1570,7 +1591,7 @@ fn the_power_page(run: &mut Run) {
     }
     // On this width the cycles give way beside the capacities, in English when there are more of them.
     wrong.retain(|w| !(w.contains("(1000.0") && w.contains("shortened: \"41.2 von 47.5 Wh (neu)")));
-    finished(wrong, all, &["Energie & Takt", "Netzbetrieb", "Akkubetrieb", "Nie", "TAKTVERLAUF \u{b7} 3 S", "Mittelwert", "41.2 von 47.5 Wh (neu) \u{b7} 312 Zyklen", "AKTIV", "Das Lesen ist fehlgeschlagen: made up"]);
+    finished(wrong, all, &["Energie & Takt", "Netzbetrieb", "Akkubetrieb", "Nie", "TAKTVERLAUF \u{b7} 3 S", "Mittelwert", "Begrenzt", "begrenzt auf 80% \u{b7} 4.20 GHz", "durch Hitze gedrosselt \u{b7} 4.20 GHz", "41.2 von 47.5 Wh (neu) \u{b7} 312 Zyklen", "AKTIV", "Das Lesen ist fehlgeschlagen: made up"]);
 }
 
 fn the_recorder_page(run: &mut Run) {
@@ -2584,6 +2605,7 @@ fn the_disk_space_page(run: &mut Run, home: &Path) {
     use tmop::pro::cleanup::{Category, CleanItem, Measured};
     use tmop::pro::diskdelete::{Assessed, Mode, Report, Rules, SystemPaths, Target, Verdict};
     use tmop::pro::diskspace::{Tree, Volume};
+    use tmop::pro::recent::{Held, Item, Origin, State, What};
     use tmop::pro::volcache::Handler;
     use tmop::ui::disk_cleanup::{CatSel, CleanAssess, CleanPending, DiskMode, Fixed};
     use tmop::ui::disk_delete::PendingDelete;
@@ -2713,9 +2735,44 @@ fn the_disk_space_page(run: &mut Run, home: &Path) {
         put(&mut run.app.pro.cand.groups, Ok((epoch, groups)));
         modes(run, what, if what == "full" { &[DiskMode::Cleanup, DiskMode::Candidates] } else { &[DiskMode::Candidates] }, &mut wrong, &mut all);
     }
+    // What was removed: every kind of row, and every state of a run. An item was not put back, for each reason.
+    let gone = |i: usize, state| Item { what: What::Path(PathBuf::from(format!(r"Q:\up.made\gone{i}.made"))), size: 5 << 20, count: 1, state };
+    let held = |i: usize| State::InBin(Held { original: format!(r"Q:\up.made\gone{i}.made").into(), deleted: 0, item: "made".into(), record: "made".into() });
+    let row = |what, count| Item { what, size: 5 << 20, count, state: State::Permanent };
+    let today = tmop::pro::recent::now_secs().div_euclid(86_400) * 86_400 + 3600;
+    let of = |days: i64, origin, items: Vec<Item>| tmop::pro::recent::Run { started: today - days * 86_400, origin, items };
+    let listed = Ok(vec![
+        of(0, Some(Origin::Candidates), vec![gone(0, held(0)), gone(1, held(1))]),
+        of(1, Some(Origin::CleanUp), vec![gone(2, held(2)), row(What::Category(Category::all()[0]), 7), row(What::Bin, 1), row(What::Handler("Thumbnail Cache".into()), 1)]),
+        of(2, Some(Origin::Hand), vec![gone(3, held(3)), gone(4, held(4)), gone(5, held(5)), gone(6, State::Restored)]),
+        of(3, Some(Origin::Hand), vec![gone(7, State::Gone)]),
+        of(4, None, vec![gone(8, State::Unknown)]),
+        of(5, Some(Origin::CleanUp), vec![row(What::Category(Category::all()[0]), 1)]),
+        of(6, Some(Origin::Hand), vec![gone(9, held(9)), gone(10, State::Restored)]),
+    ]);
+    let word = tmop::platform::trash_word();
+    let whys = [(3, format!("a file with this name is already at the old place; this one stays in the {word}")), (4, format!("a folder with this name is already at the old place; this one stays in the {word}")), (5, format!("no longer in the {word}")), (9, "access denied".into())];
+    for (what, runs, open) in [("runs", listed.clone(), false), ("open runs", listed, true), ("no runs", Ok(Vec::new()), false), ("unread runs", Err("access denied".to_string()), false)] {
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+            load(&mut run.app.pro.volumes, &vols);
+            let pro = &mut run.app.pro;
+            pro.disk_mode = DiskMode::Recent;
+            load(&mut pro.recent.list, &runs);
+            pro.recent.stale = false;
+            pro.recent.expanded = runs.iter().flatten().filter(|_| open).map(|r| (r.started, r.origin)).collect();
+            pro.recent.results = whys.iter().map(|(i, why)| ((today - if *i == 9 { 6 } else { 2 } * 86_400, PathBuf::from(format!(r"Q:\up.made\gone{i}.made"))), Err(why.clone()))).collect();
+            plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.diskspace_page(ui, fd))
+        };
+        let what = format!("disk space, {what}");
+        let mut look = Look { what: &what, own: &page, table: false, wrong: &mut wrong, all: &mut all };
+        look.at_rest(run, &PAGE_SIZES[1..], &mut frame);
+        look.at_rest(run, &[(1366.0, 2400.0)], &mut frame);
+        look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+    }
     run.app.caps.elevate_relaunch = relaunch;
 
     // The questions. Every answer is left open.
+    run.app.pro.disk_mode = DiskMode::Candidates; // what is behind the questions
     run.page = "disk space, dialogs".into();
     let target = |i: u64| Target { path: PathBuf::from(format!(r"Q:\gone{i}.made")), size: i << 20, is_dir: false, node: None, file: None };
     let warned = |i| Assessed { target: target(i), verdict: Verdict::Warn(vec!["password database".into(), "in use by app.made".into()]) };

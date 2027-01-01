@@ -552,6 +552,27 @@ text in the same commit.
 cargo test --locked --lib -- metrics::reading dump:: pro::recorder pro::power alerts:: ui::processes::props   # the readings
 ```
 
+## The CPU held back (#220)
+
+- **Rule 268, only what the system reports.** `src/metrics/cpu_limit.rs` reads Windows' `% Performance Limit` and `Performance Limit Flags`, and on Linux
+  the counts in `cpu*/thermal_throttle`. Held is a limit that is shown as less than 100 %, or a count that rose since the sample before. No
+  limit, a limit of 0, and the first sample on Linux are "not told", a gap in the history and never "not held". The flags are shown
+  as a number and decide nothing, as their meaning is not documented. Counts read more than 4.25 s apart (a pause, a sleep) are not compared, as
+  the rise may be long past. The frequency limit is shown only below the maximum clock, which Windows gives where there is no limit. Nothing is concluded from a low clock or a high temperature.
+- **Rule 269, where the mark is** (`src/ui/power_page/limit.rs`): in the clock history a held sample covers the time since the sample
+  before it, but no gap. The mark is a thin line below the graph, in a red that has 3:1 on the card of
+  every built-in palette. It moves with the traces, is at least 4 points wide, stays within the graph's width and never lies over another mark. While a
+  sample is late, the trace is held up to the edge and the mark is not: nothing was reported for that time yet. At the pointer a mark says how far
+  the CPU was held and when; on Linux only when it was counted, as the system gives no length. In the CPU details the line is there only
+  where the system reports a limit.
+
+```sh
+cargo test --locked --lib -- metrics::cpu_limit power_page::limit
+```
+
+Not covered: a real throttled CPU on either system. Windows' counter stayed at 100 % on the one desktop it was looked at, so whether it shows a
+limit that the processor sets by itself is not known.
+
 ## The JSON snapshot (#340)
 
 `TMOP --dump --json` prints `src/snapshot.rs`'s `Document`, a pure function (`build`) of one
@@ -773,6 +794,32 @@ finder on files in a temporary folder only.
 ```sh
 cargo test --locked --lib -- candidates disk_delete
 cargo test --locked --release --lib scan_bench -- --ignored --nocapture   # scan speed and record size
+```
+
+## Recently cleaned up (#343)
+
+Disk Space's Recent view lists what TMOP removed in the last 30 days and puts back what is still in the bin. It comes from
+`deletions.log` and from the bin's own records (`src/pro/recent.rs`, `src/ui/disk_recent.rs`).
+
+- Rule 300: one press of a delete button is one run (`runs`). Each line of the log carries the view, the category and the
+  start of its job; lines of older versions, which have none of that, are grouped by their time. Failed and damaged lines are
+  left out, and the log is read from its end, 8 MB at most.
+- Rule 301: an item of the bin belongs to a line only with the same old path and a time of deletion that fits the job. Two
+  lines never share one item. The records are decoded without trusting them (`decode_record`): cut at any length they
+  give nothing, never a panic.
+- Rule 302: a bin that was not read is "not readable", never "no longer there" and never 0. On macOS TMOP does not list the
+  Trash, so the view shows the list and says that the Finder puts items back. Known limit: a drive that is not connected is
+  recognised by its missing letter on Windows and below `/media`, `/run/media` and `/mnt` on Linux, not by its identity.
+- Rule 303: putting back never overwrites. The move itself fails when something has the name, so there is no gap between a
+  look and the move (on Linux there is one on file systems without `RENAME_NOREPLACE`). A missing folder is made again; the record must still be the one that was listed; a path that is relative,
+  has `..` in it or is protected by the delete check is refused. That check stops system
+  places, not every folder of a program: the row shows the old place. Nothing is removed while something is put back. Nothing moves without a click, and each try is in the log.
+- Rule 304: the tests use made-up bins in temporary folders. The round trip through the real bin runs on the CI machines
+  only, with one file of its own. `tests/recent_frame.rs` presses *Restore* in the real app, without a window.
+
+```sh
+cargo test --locked --lib -- recent
+cargo test --locked --test recent_frame
 ```
 
 ## Background opacity (#291)
@@ -1027,6 +1074,15 @@ Palette files are read as before; rules 137 to 139 apply to them too. Property t
   of a combined Docker log) have 4.5:1, on a dark one 3:1. The share bar of *App history* has 3:1 on its
   card on both (#474).
   `marks_are_seen_on_every_built_in_palette` goes through them, so a new palette is checked too.
+- 310. The tint of a new or exited process is never stronger than the text allows: the largest alpha, up to 61 of 255, at
+  which the palette's text has 4.5:1 on the row, plain, nested or selected (`Palette::mark_wash`), or up to 8 where that is less, so it is still seen on Nord and on selected rows. The yellow of a hot figure is the table's text colour there where it does not read. The quiet texts of
+  such a row (the PID, "+n", a dash, the user) are moved towards the text colour until they have the contrast there that they have on a plain
+  row, or 4.5:1 where that is more (`Palette::on_washes`). `mark_tints_follow_the_palette` checks every built-in palette, plain,
+  nested and selected rows, while the tint fades. Where the text has little more than 4.5:1 without a tint, or less, it keeps 3:1, or three
+  quarters of what it has where that is less.
+- 311. The drawing of a resource card on Summary is 48 px beside the figure, or 24 px in the corner above it where the
+  texts need the room, and is left out only where the label reaches that corner (`card_drawing`). The room is that of the widest rate on the
+  network card and of two digits on the others, so the drawing does not change with the samples; only 100 % can make it small.
 
 ## Reader fixtures
 

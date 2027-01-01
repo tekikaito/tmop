@@ -11,6 +11,7 @@ use super::{kit, App};
 use crate::pro::candidates::live::{Asks, Keeper, LastLook};
 use crate::pro::candidates;
 use crate::pro::diskdelete::{self, Assessed, ItemMeta, Mode, Report, Rules, Target, Verdict};
+use crate::pro::recent::{Job, Origin};
 use crate::pro::trash;
 use crate::pro::diskspace::Tree;
 use crate::pro::Loader;
@@ -611,6 +612,7 @@ impl App {
         }
         d.sel.clear();
         self.pro.cand.after_delete(&rep);
+        self.pro.recent.stale = true;
         match out.clean {
             Some(done) => self.pro.clean.after_clean(&rep, done, self.caps.volcache),
             None => self.pro.clean.started = false, // Cleanup measures again
@@ -714,15 +716,20 @@ impl App {
             self.status = tr!(self.lang(), delete_running).into();
             return;
         }
+        if self.pro.recent.restoring() {
+            self.status = tr!(self.lang(), recent_restoring).into();
+            return;
+        }
         let Some(p) = self.pro.del.pending.take() else { return };
         let epoch = p.epoch;
         let Some(job) = p.move_job() else { return };
         let rules = self.pro.del.rules.ok().cloned();
         self.pro.del.moving = job.mode == Mode::Recycle;
         let tree = self.pro.disk_tree.as_ref().filter(|_| self.pro.disk_epoch() == epoch).map(|(t, _)| t.clone());
+        let tag = Job::now(if job.look.is_some() { Origin::Candidates } else { Origin::Hand });
         self.pro.del.job.start(move || {
             let asks = Asks { inputs: &candidates::inputs_now, room: &trash::room, clock: &Instant::now };
-            let report = job.run(asks, &|t, m, skip, bin_only| diskdelete::run_checked(t, m, rules.as_deref(), skip, bin_only));
+            let report = job.run(asks, &|t, m, skip, bin_only| diskdelete::run_checked(t, m, rules.as_deref(), skip, bin_only, &tag));
             let tree = tree.map(|t| Arc::new(apply_report(&t, &report)));
             Ok(JobOut { report, tree, epoch, clean: None })
         });

@@ -78,7 +78,9 @@ curl -fsSL https://tmop.dev/install.sh | sh
 - **Find what is using a file:** if a file cannot be moved or deleted because it is open, choose *Find what's using a file…* in the *More* menu (the dots) or on *Processes*, then type, browse to or drop the file. TMOP lists the programs that have it open, each with *Show in Processes* and *End task*. Only files are checked; on Linux and macOS without administrator rights only your own processes are.
 - **Find out what fills your disk:** go to *Disk Space* and start a scan.
 - **See what you may be able to remove:** after a complete scan, the *Candidates* view in *Disk Space* lists possible leftovers of removed apps (Windows), old installers and archives, large files not touched for a year and, when you press *Compare*, duplicates. Each item has a reason and a level (*Safe to remove*, *Check first*, *Your decision*), and nothing is ticked for you. *Compare* reads the contents of files of the same size on this PC; it stores, logs and sends nothing of them, and leaves out keys, wallets, password databases, mail stores and cloud files. Items only ever go to the Recycle Bin / Trash, and each is checked once more right before it goes.
+- **Get back what you cleaned up:** the *Recent* view in *Disk Space* lists what TMOP removed in the last 30 days, one row for each time you pressed the button, and what of it is still in the Recycle Bin / Trash. *Restore* puts a whole row or a single item back to its old place. Nothing is overwritten: if there is something with the same name by now, the item stays in the bin and TMOP says so. What was deleted permanently is listed too, but cannot come back. On macOS the list is there, and the Finder puts the items back.
 - **Watch how much power the CPU draws:** *Power & Freq* shows a *CPU package power (est.)* graph in watts under the clock history, on the same time axis, so you can see when the clock drops along with the power. It is the processor's own estimate (RAPL), as the system reports it, so its title says "(est.)"; where the system reports none, the card is not there (see the table below).
+- **See when the CPU is held back:** *Power & Freq* marks the times in the clock history when the system reported a limit: on Windows a performance limit below 100 %, on Linux (Intel CPUs) a new thermal throttle event. *Performance → CPU* shows the figures as the system gives them (on Linux the highest throttle count of any logical CPU since the system started). TMOP marks only what the system reports, so no mark does not prove that nothing held the CPU back; on AMD CPUs under Linux and on macOS there is nothing to read.
 - **See which programs drain the CPU's power:** on *Processes*, open *Columns* and tick *Power (est.)*. It is an estimate in watts, shown where the CPU package power is (see the table below): the CPU's power above its idle level, split between the programs by CPU time. With *Group by app* an app's row adds up its processes. Hover the column header for the CPU package figure of the moment and the part no program was given (*system idle / not attributed*). See *Good to know* for how it is worked out and what it leaves out.
 - **Check your laptop battery's health:** *Power & Freq* shows a *Battery health (est.)* tile with the full charge against the design capacity (in percent and Wh) and the cycle count, where the system reports them. The health is an estimate (the full charge is what the battery's fuel gauge has learned), and so is the time left or to full under *Power source* ("1 h 30 min left (est.)").
 - **See problems your PC recorded:** the *Recorded problems* link at the top of *Summary* opens the *Findings* page, with things such as disk errors and crashes, and on Windows unexpected restarts, from the last 7 days. [More about Findings](#findings-problems-your-pc-recorded).
@@ -92,6 +94,8 @@ curl -fsSL https://tmop.dev/install.sh | sh
 - **See each graphics card or disk on its own:** on *Performance*, open *GPU* or *Disk* and switch
   from *grouped* to *separate* beside the percentage (the switch only appears when TMOP finds two or
   more). Right-clicking the *GPU* or *Disk* card on *Performance* or *Summary* offers the same.
+- **Look back at one moment:** on *Performance*, point at any chart and all the others show the same moment, with the
+  processes that were busiest then. Click to hold it, *Esc* to let go.
 - **See which programs use the graphics card** (Windows): on *Performance*, open *GPU* and click *GPU activity*.
   TMOP remembers whether you left it open.
 - **Put table columns in the order you like:** drag a column header onto another column, or
@@ -356,6 +360,7 @@ table shows what differs. Where a system can't provide something, TMOP hides it,
 | Disk Space: scan and treemap | ✔ (fast MFT scan as administrator) | ✔ | ✔ (grant *Full Disk Access* for everything) |
 | Disk Space: delete and Clean up | ✔ Recycle Bin | ✔ Trash | ✔ Trash |
 | Disk Space: *Candidates* | ✔ | ✔ (no leftovers of removed apps) | ✔ (no leftovers of removed apps) |
+| Disk Space: *Recent* | ✔ List and *Restore* | ✔ List and *Restore* | List only (put items back in the Finder) |
 | `--mcp`: your own assistant reads TMOP | ✔ (tried with Claude Code) | Not tried with an assistant yet; no problem codes, and drive health only in the list of problems | Not tried with an assistant yet; no problem codes, and drive health only in the list of problems |
 | Docker: containers, logs, terminal, files, stacks | ✔ | ✔ | ✔ |
 | Docker: TMOP's own engine | ✔ (WSL 2) | — (*Local Docker* status instead) | — (*Local Docker* status instead) |
@@ -667,7 +672,8 @@ keep working.
 Simplified Chinese is **experimental**: nobody who speaks it has read all the texts yet. Corrections are welcome, as an issue
 or a pull request; the word list is in [docs/translating/chinese-glossary.md](docs/translating/chinese-glossary.md). It needs an
 installed font with Chinese characters, which Windows and macOS have; on Linux for example Noto Sans CJK. Without one TMOP stays
-in English and says so in *Settings*.
+in English and says so in *Settings*. Chosen by mistake? *Back to English* and *Zurück zu Deutsch* are at the top of the settings page
+(the gear at the bottom left).
 
 ## See-through background
 

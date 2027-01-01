@@ -750,7 +750,7 @@ proptest! {
             let n = h.times.len();
             // Rule 17: every series in step with the stamps.
             prop_assert!(n <= h.capacity(), "{n} stamps, capacity {}", h.capacity());
-            for s in [&h.cpu, &h.kernel, &h.memory, &h.disk, &h.disk_read, &h.disk_write, &h.net_rx, &h.net_tx, &h.gpu, &h.thermal, &h.clock, &h.clock_max, &h.memory_bytes, &h.cpu_power, &h.hard_faults] {
+            for s in [&h.cpu, &h.kernel, &h.memory, &h.disk, &h.disk_read, &h.disk_write, &h.net_rx, &h.net_tx, &h.gpu, &h.thermal, &h.clock, &h.clock_max, &h.memory_bytes, &h.cpu_power, &h.cpu_limit, &h.hard_faults] {
                 prop_assert_eq!(s.values.len(), n, "a series out of step with the stamps");
             }
             for s in h.per_core.iter().chain(&h.per_core_kernel) {

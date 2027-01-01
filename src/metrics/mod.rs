@@ -28,6 +28,7 @@
 //! * Thermal: PDH `\Thermal Zone Information(*)\Temperature` (ACPI firmware zones, Kelvin); CPU
 //!   temperature from the PawnIO driver when switched on in Settings ([`pawnio`]), else from
 //!   HWiNFO's shared memory ([`hwinfo`]).
+//! * CPU held back: PDH `\Processor Information(_Total)\% Performance Limit` and `Performance Limit Flags` ([`cpu_limit`]).
 //! * CPU package power: PDH `\Energy Meter(RAPL_Package*_PKG)\Energy` and `\Time` (Windows 11's
 //!   processor driver), else HWiNFO's "CPU Package Power" ([`cpu_power`]).
 //! * Processes: `NtQuerySystemInformation(SystemProcessInformation)`.
@@ -35,6 +36,7 @@
 pub mod age;
 pub mod common;
 pub mod cost;
+pub mod cpu_limit;
 pub mod cpu_power;
 pub mod drive_temp;
 pub mod drm_fdinfo;
@@ -43,6 +45,7 @@ pub mod hwinfo;
 #[cfg(target_os = "linux")]
 pub(crate) mod drm_clients;
 pub mod pawnio;
+pub mod process_history;
 pub mod procfs;
 pub mod reading;
 #[cfg(any(windows, target_os = "linux"))]
@@ -113,6 +116,8 @@ pub struct CpuSample {
     pub name: String,
     /// Package power (#216), where the system reports it; see [`cpu_power`].
     pub power: Option<cpu_power::CpuPower>,
+    /// What the system reports about the CPU being held back (#220), where it does.
+    pub limit: Option<cpu_limit::CpuLimit>,
     /// The idle level the "Power (est.)" column measured this sample against (#226), set by the
     /// sampler; `None` while it is not known yet.
     pub power_idle_w: Option<f32>,
@@ -891,6 +896,8 @@ pub struct History {
     pub gpu: Series,
     /// Utilisation of each GPU, keyed by [`GpuAdapter::id`].
     pub gpu_adapters: Vec<(String, Series)>,
+    /// The processes of each sample and the parts of each GPU, for the linked Performance charts.
+    pub linked: process_history::Linked,
     pub thermal: Series,
     /// Average core clock in MHz, read live; NaN for a sample without one (rule 38), never the
     /// base clock and never 0.
@@ -901,6 +908,9 @@ pub struct History {
     pub memory_bytes: Series,
     /// CPU package power in watts (#216); a sample without a reading is NaN, a gap.
     pub cpu_power: Series,
+    /// Whether the system reported the CPU as held back (#220): 1 or 0, NaN for a sample that does not tell
+    /// ([`cpu_limit::CpuLimit::graph`]).
+    pub cpu_limit: Series,
     /// Hard faults per second ([`MemorySample::hard_faults`]); NaN for a sample without a rate.
     pub hard_faults: Series,
     /// When each sample was taken, oldest first (#201). Every series above is pushed once per
@@ -1128,11 +1138,13 @@ impl History {
             net_tx: s(),
             gpu: s(),
             gpu_adapters: Vec::new(),
+            linked: Default::default(),
             thermal: s(),
             clock: s(),
             clock_max: s(),
             memory_bytes: s(),
             cpu_power: s(),
+            cpu_limit: s(),
             hard_faults: s(),
             times: VecDeque::with_capacity(capacity),
             step: 0.0,
@@ -1176,6 +1188,12 @@ impl History {
     /// Adds a sample taken at `t` seconds (a monotonic clock) while sampling every `interval`
     /// (`None`: paused, a refresh).
     pub fn push_at(&mut self, snap: &Snapshot, t: f64, interval: Option<Duration>) {
+        self.push_sample(snap, t, interval, None);
+    }
+
+    /// [`Self::push_at`] with the process rankings of the sample.
+    pub fn push_sample(&mut self, snap: &Snapshot, t: f64, interval: Option<Duration>, rankings: Option<Arc<process_history::ProcessRankings>>) {
+        self.linked.push(snap, self.capacity(), rankings);
         let gap = self.times.back().is_some_and(|b| is_gap(t - b.t, self.last_interval, interval));
         self.push_values(snap);
         if self.times.len() >= self.capacity() {
@@ -1246,6 +1264,7 @@ impl History {
         self.clock_max.push(snap.cpu.fastest_core().graph());
         self.memory_bytes.push(snap.memory.in_use().graph());
         self.cpu_power.push(snap.cpu.power.as_ref().map_or(f32::NAN, |p| p.watts));
+        self.cpu_limit.push(cpu_limit::CpuLimit::graph(snap.cpu.limit.as_ref()));
         // No rate (the first sample, a reset) is a gap, not 0 and not a jump.
         self.hard_faults.push(snap.memory.hard_faults.unwrap_or(f32::NAN));
     }
@@ -1272,6 +1291,7 @@ impl History {
             &mut self.clock_max,
             &mut self.memory_bytes,
             &mut self.cpu_power,
+            &mut self.cpu_limit,
             &mut self.hard_faults,
         ] {
             s.resize(capacity);
@@ -1284,6 +1304,7 @@ impl History {
                 s.resize(capacity);
             }
         }
+        self.linked.resize(capacity.max(2));
         while self.times.len() > self.cpu.capacity {
             self.times.pop_front();
         }
@@ -1479,6 +1500,7 @@ impl Sampler {
                     // Samples taken so far: the second one comes sooner (`next_sample`).
                     let mut count = 0u64;
                     let mut last_secs: Option<f64> = None;
+                    let mut rankings = process_history::RankingSampler::default();
                     while !stop.load(Ordering::Relaxed) {
                         let ms = interval_ms.load(Ordering::Relaxed);
                         let wait = match take_next(&refresh_now, ms, count, last.map(|t: Instant| t.elapsed())) {
@@ -1508,11 +1530,13 @@ impl Sampler {
                             // The "Power (est.)" column (#226): arithmetic on this sample's figures.
                             snap.cpu.power_idle_w = power_split.attribute(&mut procs, snap.cpu.power.as_ref().map(|p| p.watts), snap.cpu.total_pct.unwrap_or(f32::NAN));
                             let (snap, procs) = (Arc::new(snap), Arc::new(procs));
+                            let interval = (ms > 0).then(|| Duration::from_millis(ms));
+                            // Before the lock, which the page waits for.
+                            let ranked = rankings.sample(&snap, &procs, at, interval);
                             if let Ok(mut g) = shared.lock() {
                                 // Copy-on-write: clones only if a frame still holds the old one.
-                                let interval = (ms > 0).then(|| Duration::from_millis(ms));
                                 let history = Arc::make_mut(&mut g.history);
-                                history.push_at(&snap, at, interval);
+                                history.push_sample(&snap, at, interval, ranked);
                                 history.taken = Some(taken);
                                 history.collecting = taken.elapsed();
                                 g.latest = snap.clone();

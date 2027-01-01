@@ -186,7 +186,7 @@ pub const fn can_empty() -> bool {
 /// that exists, belongs to this account: `sudo -E` keeps the invoking user's `$HOME`, and root
 /// must neither fill nor empty that user's Trash.
 #[cfg(target_os = "linux")]
-fn home_trash() -> Option<std::path::PathBuf> {
+pub(super) fn home_trash() -> Option<std::path::PathBuf> {
     let d = crate::platform::data_home()?;
     // SAFETY: geteuid has no preconditions and cannot fail.
     let me = unsafe { libc::geteuid() };
@@ -660,7 +660,7 @@ fn writable(path: &Path) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-mod fdo {
+pub(super) mod fdo {
     use super::{topdir, trash_word, trashinfo, unique_name, INFO_EXT};
     use crate::pro::diskdelete::anchored::{mount_id_of, Anchor};
     use crate::pro::diskdelete::short_error;
@@ -895,6 +895,76 @@ mod fdo {
             };
         }
         Err(format!("no free name in the {}", trash_word()))
+    }
+
+    /// The Trash folders on the volume of the existing folder `folder` (links followed), and that volume's top folder.
+    pub fn volume_trashes(folder: &Path) -> Option<(PathBuf, Vec<Loc>)> {
+        let dev = std::fs::symlink_metadata(folder).ok()?.dev();
+        let top = topdir(&folder.join("x"), dev);
+        let (uid, admin) = (uid(), top.join(".Trash"));
+        let mine = admin_ok(&admin).then(|| admin.join(uid.to_string()));
+        let dirs = mine.into_iter().chain([top.join(format!(".Trash-{uid}"))]).filter(|d| own_dir(d, uid) == Some(true));
+        let locs = dirs.map(|dir| Loc { dir, topdir: Some(top.clone()) }).collect();
+        Some((top, locs))
+    }
+
+    /// An item of a Trash: old path, date, where it is now, its record.
+    pub type Listed = (PathBuf, String, PathBuf, PathBuf);
+
+    /// The path, as it stands there, and the date in the `.trashinfo` record at `path`.
+    fn record(path: &Path) -> Option<(PathBuf, String)> {
+        use std::io::Read;
+        // Only a file: a pipe with such a name would never answer.
+        if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+            return None;
+        }
+        let mut text = String::new();
+        std::fs::File::open(path).and_then(|f| f.take(1 << 17).read_to_string(&mut text)).ok()?;
+        super::parse_trashinfo(&text).map(|(path, date)| (PathBuf::from(OsString::from_vec(path)), date))
+    }
+
+    /// The date in the record at `path`, when it is the record of `original`. In the Trash of a volume the path in the record
+    /// begins at the top of the volume. A name in the Trash is used again once it is free.
+    pub fn date_of(path: &Path, original: &Path) -> Option<String> {
+        record(path).filter(|(p, _)| !p.as_os_str().is_empty() && original.ends_with(p)).map(|(_, date)| date)
+    }
+
+    /// What the Trash folder `loc` holds, and whether all of it could be read.
+    pub fn list(loc: &Loc) -> std::io::Result<(Vec<Listed>, bool)> {
+        let (files, info) = (loc.dir.join("files"), loc.dir.join("info"));
+        let (mut items, mut whole) = (Vec::new(), true);
+        let entries = match std::fs::read_dir(&info) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((items, whole)),
+            Err(e) => return Err(e),
+        };
+        for e in entries {
+            let Ok(e) = e else {
+                whole = false;
+                continue;
+            };
+            let name = e.file_name();
+            let Some(entry) = name.as_bytes().strip_suffix(INFO_EXT.as_bytes()) else { continue };
+            let item = files.join(OsStr::from_bytes(entry));
+            match record(&e.path()) {
+                Some((path, date)) => {
+                    let original = loc.topdir.as_ref().map_or(path.clone(), |t| t.join(&path));
+                    if original.is_absolute() && std::fs::symlink_metadata(&item).is_ok() {
+                        items.push((original, date, item, e.path()));
+                    }
+                }
+                None => whole = false,
+            }
+        }
+        Ok((items, whole))
+    }
+
+    /// Moves `item` out of the Trash to `to`, which must be free, and takes its record away.
+    pub fn put_back(item: &Path, record: &Path, to: &Path) -> std::io::Result<()> {
+        let a = Anchor::new(item).map_err(std::io::Error::other)?;
+        rename_noreplace(&a, to)?;
+        let _ = std::fs::remove_file(record); // a record without its item is not shown by file managers
+        Ok(())
     }
 
     /// (bytes, items) of the Trash folder `dir`: everything below `files/` and the

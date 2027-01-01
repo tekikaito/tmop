@@ -19,6 +19,7 @@ pub mod disk_cleanup;
 mod disk_words;
 pub mod disk_delete;
 pub mod disk_drives;
+pub mod disk_recent;
 pub mod diskspace_page;
 pub mod docker;
 pub mod gpu_activity;
@@ -2000,7 +2001,7 @@ impl App {
         }
         // The network counters run while the Processes table shows their column (a popout-only
         // TMOP has no table).
-        crate::process::netio::set_wanted(!self.popout_only && !self.tray_ui.vis.hidden && !compact && self.caps.proc.network && self.column_visible(Column::Network));
+        crate::process::netio::set_wanted(!self.popout_only && !self.tray_ui.vis.hidden && !compact && self.caps.proc.network && (self.column_visible(Column::Network) || (self.page == Page::Performance && self.device == Device::Network)));
         // What a part of a page had to tell the user (a file manager that would not open).
         if let Some(message) = kit::take_report(ctx) {
             self.status = message;

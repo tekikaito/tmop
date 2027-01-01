@@ -10,6 +10,7 @@
 //! Windows drives there too.
 
 use super::diskspace::Tree;
+use super::recent::Job;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -856,13 +857,23 @@ pub struct Report {
     pub mode: Mode,
 }
 
-/// One line of `deletions.log`: `time<TAB>mode<TAB>size<TAB>result<TAB>path`.
+/// One line of `deletions.log`: `time<TAB>mode<TAB>size<TAB>result<TAB>path`. Behind the mode stands the job the line belongs to
+/// ([`super::recent::job_line`]), which older versions did not write.
 pub fn log_line(stamp: &str, mode: Mode, size: u64, result: &Result<(), String>, path: &Path) -> String {
+    log_fields(stamp, mode.word(), size, result, path)
+}
+
+/// `path` as the log writes it: a line break or a tab in a name must not begin a new line or field.
+pub(crate) fn log_path(path: &Path) -> String {
+    path.to_string_lossy().replace(['\n', '\r', '\t'], "\u{fffd}")
+}
+
+pub(crate) fn log_fields(stamp: &str, what: &str, size: u64, result: &Result<(), String>, path: &Path) -> String {
     let res = match result {
         Ok(()) => "ok".to_string(),
-        Err(e) => format!("failed: {e}"),
+        Err(e) => format!("failed: {}", e.replace(['\n', '\r', '\t'], " ")),
     };
-    format!("{stamp}\t{}\t{size}\t{res}\t{}", mode.word(), path.display())
+    format!("{stamp}\t{what}\t{size}\t{res}\t{}", log_path(path))
 }
 
 pub fn default_log() -> PathBuf {
@@ -872,13 +883,13 @@ pub fn default_log() -> PathBuf {
 /// Runs on a worker thread. Callers should have removed Blocked targets; with `rules` every target
 /// is classified once more right before it is deleted and Blocked ones are skipped. Where
 /// [`Caps::delete_safe`](crate::platform::Caps) is off nothing is touched and every target is skipped.
-pub fn run(targets: Vec<Target>, mode: Mode, rules: Option<&Rules>) -> Report {
-    run_checked(targets, mode, rules, &|_| None, false)
+pub fn run(targets: Vec<Target>, mode: Mode, rules: Option<&Rules>, job: &Job) -> Report {
+    run_checked(targets, mode, rules, &|_| None, false, job)
 }
 
 /// [`run`] with one more question right before each item: `skip` gives the reason to leave it.
 /// `bin_only` (the Candidates view): no reason, in the report or the log, advises a permanent delete.
-pub fn run_checked(targets: Vec<Target>, mode: Mode, rules: Option<&Rules>, skip: &dyn Fn(&Target) -> Option<String>, bin_only: bool) -> Report {
+pub fn run_checked(targets: Vec<Target>, mode: Mode, rules: Option<&Rules>, skip: &dyn Fn(&Target) -> Option<String>, bin_only: bool, job: &Job) -> Report {
     if !crate::platform::Caps::get().delete_safe {
         return refuse_all(targets, mode);
     }
@@ -892,7 +903,7 @@ pub fn run_checked(targets: Vec<Target>, mode: Mode, rules: Option<&Rules>, skip
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let rules = Some(&fresh);
-    run_with_log(targets, mode, Some(&default_log()), rules, skip, bin_only)
+    run_with_log(targets, mode, Some((&default_log(), job)), rules, skip, bin_only)
 }
 
 /// A skip reason without the advice to delete permanently (the Candidates view never does).
@@ -916,15 +927,14 @@ pub(crate) fn refuse_reason(path: &Path) -> Option<&'static str> {
     }
 }
 
-fn run_with_log(targets: Vec<Target>, mode: Mode, log: Option<&Path>, rules: Option<&Rules>, skip: &dyn Fn(&Target) -> Option<String>, bin_only: bool) -> Report {
+fn run_with_log(targets: Vec<Target>, mode: Mode, log: Option<(&Path, &Job)>, rules: Option<&Rules>, skip: &dyn Fn(&Target) -> Option<String>, bin_only: bool) -> Report {
     let mut rep = Report { mode, ..Default::default() };
-    let mut log_file = log.and_then(|p| {
+    let mut log_file = log.and_then(|(p, job)| {
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        std::fs::OpenOptions::new().create(true).append(true).open(p).ok()
+        std::fs::OpenOptions::new().create(true).append(true).open(p).ok().map(|f| (f, job))
     });
-    let stamp = super::display_stamp();
     let trasher = (mode == Mode::Recycle).then(super::trash::Trasher::new);
     for t in targets {
         let result = match refuse_reason(&t.path).map(str::to_string).or_else(|| skip(&t)) {
@@ -932,9 +942,10 @@ fn run_with_log(targets: Vec<Target>, mode: Mode, log: Option<&Path>, rules: Opt
             None => act(&t, mode, rules, trasher.as_ref()),
         }
         .map_err(|e| if bin_only { bin_only_reason(&e) } else { e });
-        if let Some(f) = log_file.as_mut() {
+        if let Some((f, job)) = log_file.as_mut() {
             use std::io::Write;
-            let _ = writeln!(f, "{}", log_line(&stamp, mode, t.size, &result, &t.path));
+            // In one piece, so that no other line gets into it.
+            let _ = f.write_all((super::recent::job_line(&super::display_stamp(), mode, job, t.size, &result, &t.path) + "\n").as_bytes());
         }
         match result {
             Ok(()) => {

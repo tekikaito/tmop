@@ -197,6 +197,7 @@ texts! {
     language = "Language";
     language_hint = "What is not translated yet is shown in English. The command line, exported files and log lines are always English.";
     language_no_font = "No installed font has Chinese characters, so TMOP is shown in English. Install one, such as Noto Sans CJK, and start TMOP again.";
+    language_back = "Back to English";
     language_system(name) = "System ({name})";
     theme = "Theme";
     theme_system = "System";
@@ -1369,6 +1370,26 @@ texts! {
     peak_since_start = "Peak since start";
     zones = "Zones";
     hottest_sensor = "Hottest sensor";
+    linked_latest = "Latest";
+    linked_at_pointer = "At the pointer";
+    linked_held = "Held";
+    linked_hold = "click to hold";
+    linked_let_go = "Esc lets go";
+    linked_none = "Nothing measured";
+    linked_not_recorded = "Not recorded for this moment";
+    linked_no_comparison = "No earlier sample to compare with";
+    linked_one_gpu = "Show the GPUs separately to see it";
+    linked_open_activity = "Recorded while GPU activity is open";
+    linked_show = "Show in Processes";
+    linked_cpu = "CPU by process";
+    linked_memory = "Memory by process";
+    linked_memory_most = "Most in use";
+    linked_memory_growth = "Grew the most since the sample before";
+    linked_gpu = "GPU by process";
+    linked_disk = "Transfers by process";
+    linked_all_drives = "all drives";
+    linked_network = "Network by process";
+    linked_thermal = "Busy at the same time";
     not_available = "N/A";
     docker_host_engine(host, engine) = "Host {host} \u{b7} Engine {engine}";
     containers_running(running, all) = "{running} / {all} running";
@@ -1400,6 +1421,11 @@ texts! {
     base_speed = "Base speed";
     boost_speed = "Boost speed";
     fastest_core = "Fastest core";
+    performance_limit = "Performance limit";
+    performance_limit_flags(limit, flags) = "{limit} \u{b7} flags {flags}";
+    throttle_events_core = "Core throttle events";
+    throttle_events_package = "Package throttle events";
+    frequency_limit = "Frequency limit";
     physical_cores = "Physical cores";
     logical_processors = "Logical processors";
     virtual_machine = "Virtual machine";
@@ -1579,6 +1605,18 @@ texts! {
     clock_history_over(span) = "Clock history \u{b7} {span}";
     collecting_samples = "Collecting samples\u{2026}";
     no_current_clock = "This system does not report the current clock";
+    clock_limited = "Limited";
+    clock_limited_to(limit) = "limited to {limit}";
+    clock_throttled = "throttled by heat";
+    clock_limit_about_windows = "Marked as limited: the times when Windows reported a performance limit below 100% for the CPU. Windows does not say in a documented way whether the power plan, heat or a power limit is behind it. A limit the processor sets by itself may not show here.";
+    clock_limit_about_linux = "Marked as limited: the times when the Linux kernel counted a new thermal throttle event of the CPU. TMOP reads the count, which rises when throttling begins, so a longer stretch may be marked only at its start.";
+    limit_mark(limit) = "CPU limited to {limit}";
+    limit_mark_heat = "CPU throttled by heat";
+    limit_mark_for(length, from, to) = "for {length}, from {from} to {to} ago";
+    limit_mark_since(from) = "for the last {from}";
+    limit_mark_several(from, to) = "several times, between {from} and {to} ago";
+    limit_mark_counted(from, to) = "counted between {from} and {to} ago";
+    limit_mark_at(at) = "reported {at} ago";
     clock_average = "Average";
     core_at(core, clock) = "Core {core}: {clock}";
     core_number(core) = "core {core}";
@@ -2104,6 +2142,7 @@ texts! {
     disk_analyze = "Analyze";
     disk_clean_up = "Clean up";
     disk_candidates = "Candidates";
+    disk_recent = "Recent";
     scan = "Scan";
     scan_stop = "Stop scan";
     scan_keep = "Keep scanning";
@@ -2241,6 +2280,30 @@ texts! {
     items_count[n] = "{n} item" | "{n} items";
     @warning in_use_unchecked_warning(cap)[n] = "In-use check skipped for {n} file (more than {cap} selected)" | "In-use check skipped for {n} files (more than {cap} selected)";
 
+    // ---- Disk Space: what was removed, and back with it -------------------------------------------------------------------
+
+    recent_card = "Recently cleaned up";
+    @warning recent_restorable = "Can be restored";
+    recent_in_bin(bin) = "still in the {bin}";
+    recent_lost = "Not recoverable";
+    recent_days(days) = "in the last {days} days";
+    recent_day(day, month) = "{month}-{day}";
+    recent_by_hand = "By hand";
+    @warning recent_part(size, total) = "{size} of {total} can be restored";
+    recent_back(done)[n] = "{done} of {n} item put back" | "{done} of {n} items put back";
+    recent_restore = "Restore";
+    recent_restoring = "Restoring\u{2026}";
+    recent_put_back = "put back";
+    @warning recent_for_good = "for good";
+    recent_gone(bin) = "no longer in the {bin}";
+    recent_unread(bin) = "{bin} not readable";
+    recent_finder = "see the Finder";
+    recent_emptied(bin) = "{bin} emptied";
+    recent_nothing(days) = "Nothing was removed in the last {days} days";
+    recent_no_list(error) = "The list could not be read: {error}";
+    recent_foot = "Everything goes back to its old place. Nothing is overwritten.";
+    recent_foot_finder = "TMOP cannot look into the Trash here. In the Finder, open the Trash, right-click the item and choose Put Back.";
+
     // ---- Disk Space: why an item is not deleted, or what to think of before -----------------------------------------------
 
     del_system_temp = "system temp/cache folder itself; delete its contents instead";
@@ -2344,6 +2407,8 @@ texts! {
     del_not_run = "not run";
     del_needs_admin = "needs administrator";
     del_no_system_bin(bin) = "there is no {bin} on this system";
+    del_place_file(bin) = "a file with this name is already at the old place; this one stays in the {bin}";
+    del_place_folder(bin) = "a folder with this name is already at the old place; this one stays in the {bin}";
     del_bin_unreached(bin) = "could not reach the {bin}";
     del_bin_finder(bin) = "TMOP does not empty the {bin}; use the Finder";
     del_no_home_bin(bin) = "no home folder of this account, so no {bin}";

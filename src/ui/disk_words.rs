@@ -172,6 +172,15 @@ fn failure(lang: Lang, english: &str) -> Option<String> {
     if english == format!("there is no {word} on this system") {
         return Some(tr!(lang, del_no_system_bin, bin = bin(lang)));
     }
+    if english == format!("no longer in the {word}") {
+        return Some(tr!(lang, recent_gone, bin = bin(lang)));
+    }
+    if english == format!("a file with this name is already at the old place; this one stays in the {word}") {
+        return Some(tr!(lang, del_place_file, bin = bin(lang)));
+    }
+    if english == format!("a folder with this name is already at the old place; this one stays in the {word}") {
+        return Some(tr!(lang, del_place_folder, bin = bin(lang)));
+    }
     if english == format!("could not reach the {word}") {
         return Some(tr!(lang, del_bin_unreached, bin = bin(lang)));
     }
@@ -559,7 +568,7 @@ mod tests {
             // Which lists of the system could not be read, which stands in a text of the page.
             "the configuration of {unread} service{s} or driver{s}", "startup entries ({e})", "startup entries",
             // The log, the start of another TMOP and the record of an item in the Trash.
-            "failed: {e}", r"{} --page=disk-space --disk-root=\", "only available on Windows", "[Trash Info]", r"[Trash Info]\nPath={}\nDeletionDate={y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}\n",
+            "failed: {}", " ", "{origin}{cat} {}", "{} {}", "restore {}", "{:04}-{:02}-{:02} {:02}:{:02}:{:02}", "Recycle Bin", r"{} --page=disk-space --disk-root=\", "only available on Windows", "[Trash Info]", r"[Trash Info]\nPath={}\nDeletionDate={y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}\n",
         ];
         let word = crate::platform::trash_word();
         let sources = [
@@ -567,6 +576,7 @@ mod tests {
             include_str!("../pro/diskdelete/unix.rs"),
             include_str!("../pro/diskdelete/anchored.rs"),
             include_str!("../pro/trash.rs"),
+            include_str!("../pro/recent.rs"),
         ];
         let (mut seen, mut other, mut without) = (0, std::collections::BTreeSet::new(), Vec::new());
         for source in sources {

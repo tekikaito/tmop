@@ -12,6 +12,7 @@
 //!   driver's hwmon chip (amdgpu edge / junction / mem, xe pkg / vram, i915 package) gives that
 //!   GPU its temperatures, matched by PCI device; NVML gives NVIDIA's. A drive's chip (`nvme`,
 //!   `drivetemp`) gives that disk its temperature ([`super::drive_temp`]), not a board reading.
+//! * CPU held back by heat: `cpu*/thermal_throttle/*_throttle_count`, Intel only ([`super::cpu_limit`]).
 //! * CPU package power: powercap `intel-rapl:<N>/energy_uj` (`package-<N>`), where readable.
 //! * Uptime `/proc/uptime`, open files `/proc/sys/fs/file-nr`, threads `/proc/loadavg`.
 //!
@@ -173,6 +174,8 @@ pub struct Collector {
     /// empty where powercap is root-only (the default since 2020) or missing.
     rapl: Option<Vec<super::cpu_power::PowercapZone>>,
     rapl_meter: super::cpu_power::EnergyMeter,
+    /// The thermal throttle counts (#220); `None` where the kernel has none for the first CPU, so they are not looked for again.
+    throttle: Option<super::cpu_limit::Throttle>,
     /// The clock the energy readings are timed by: one that counts suspended time (#250), so a
     /// sleep between two readings is a span over the meter's 60 s limit and gives no value, while
     /// the counter may have kept counting through it (suspend to idle).
@@ -219,6 +222,7 @@ impl Collector {
             procs: Enumerator::new(),
             rapl: None,
             rapl_meter: Default::default(),
+            throttle: Path::new(CPU_DIR).join("cpu0/thermal_throttle").exists().then(Default::default),
             epoch: super::sample_time::now(),
             majfault: Default::default(),
         }
@@ -312,6 +316,7 @@ impl Collector {
         // mix live and fixed figures. `--dump` prints it as a diagnostic.
         let ids: Vec<u32> = cores.iter().map(|c| c.0).collect();
         self.prev_cores = cores;
+        c.limit = self.throttle.as_mut().and_then(|t| t.update(super::cpu_limit::read_counts(Path::new(CPU_DIR), &ids), super::sample_time::now()));
         let khz: Vec<Option<u64>> = ids.iter().map(|n| read_u64(format!("{CPU_DIR}/cpu{n}/cpufreq/scaling_cur_freq"))).collect();
         if khz.iter().any(Option::is_some) {
             c.per_core_mhz = khz.iter().map(|k| k.map_or(0, |k| (k / 1000) as u32)).collect();
