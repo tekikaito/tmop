@@ -108,7 +108,7 @@ impl Snapshot {
     pub fn without_readings(&self) -> Snapshot {
         let mut s = self.clone();
         let c = &mut s.cpu;
-        (c.total_pct, c.kernel_pct, c.current_mhz, c.perf_pct, c.power) = (None, None, None, None, None);
+        (c.total_pct, c.kernel_pct, c.current_mhz, c.perf_pct, c.power, c.limit, c.mhz_limit) = (None, None, None, None, None, None, None);
         c.per_core_pct.fill(None);
         c.per_core_kernel_pct.fill(None);
         // A clock of 0 is none (rule 38).
