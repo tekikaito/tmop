@@ -268,10 +268,9 @@ impl App {
         // The times the system reported the CPU as held back (#220), behind the traces.
         let marks = limit::marks(&fd.hist.cpu_limit.values, fd.hist.sample_clock(), graph, px, (fd.phase, fd.glide));
         // Fainter on a dark card, where the same share of red stands out far more.
-        let wash = with_alpha(st.danger, if pal.dark { 0.05 } else { 0.16 });
+        let wash = with_alpha(st.danger, if pal.dark { 0.05 } else { 0.3 });
         for m in &marks {
             p.rect_filled(*m, 0.0, wash);
-            p.rect_filled(Rect::from_min_size(m.min, vec2(m.width(), 3.0)), 0.0, st.danger);
         }
         if base > 0.0 {
             widgets::baseline(&p, graph, base / top, pal.text_faint);
@@ -287,7 +286,7 @@ impl App {
         }
         if !marks.is_empty() {
             // First, as it is what to look at.
-            legend.insert(0, (tr!(lang, clock_limited), Swatch::Line(st.danger)));
+            legend.insert(0, (tr!(lang, clock_limited), Swatch::Area(wash)));
         }
         // Where not all entries fit, the last go: the base clock is on a tile of the page too.
         while legend.len() > 1 && swatch_legend_width(&p, &legend) > graph.width() {
