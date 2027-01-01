@@ -69,8 +69,9 @@ impl App {
             self.pro.disk_root = diskspace::default_root().display().to_string();
         }
         let tree = self.pro.disk_tree.as_ref().map(|(t, _)| t.clone());
-        let body = self.page_title(ui, &pal, Page::DiskSpace.title(lang), &scan_subtitle(lang, &progress, tree.as_deref()));
-        let (tools, area) = page_layout(body, toolbar_need(toolbar_w(ui.painter(), lang), body.width()));
+        let need = toolbar_need(toolbar_w(ui.painter(), lang), ui.max_rect().width());
+        let body = self.page_title_beside(ui, &pal, Page::DiskSpace.title(lang), &scan_subtitle(lang, &progress, tree.as_deref()), need);
+        let (tools, area) = page_layout(body, need);
         let mut start_scan: Option<String> = None;
         let mut stop = false;
         let mut mode_click = None;
@@ -756,7 +757,7 @@ fn volume_card(p: &egui::Painter, r: Rect, pal: &Palette, lang: Lang, v: &Volume
     } else {
         p.rect_stroke(r, 8.0, Stroke::new(1.0_f32, pal.card_stroke), egui::StrokeKind::Outside);
     }
-    hardware::draw(p, Rect::from_min_size(pos2(r.left() + 14.0, r.center().y - 20.0), vec2(60.0, 40.0)), if v.kind == "Fixed" { Hardware::Disk } else { Hardware::Hdd }, pal.text_rail());
+    hardware::draw(p, Rect::from_min_size(pos2(r.left() + 14.0, r.center().y - 20.0), vec2(60.0, 40.0)), if v.kind == "Fixed" { Hardware::Disk } else { Hardware::Hdd }, pal.text_rail(), pal.text);
     let (x0, x1) = (r.left() + 88.0, r.right() - 16.0);
     let clip = p.with_clip_rect(r);
     // "C:" in Medium, then what it is and how big, with used / total at the right when there is room.

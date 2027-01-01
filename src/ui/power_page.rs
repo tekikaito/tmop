@@ -2,7 +2,7 @@
 
 mod words;
 
-use super::hardware::Iso;
+use super::hardware;
 use super::kit::{self, empty_state, hsplit, section_card, vsplit, StatTile};
 use super::pro_pages::{fmt_span, list_row, page_layout, swatch_legend, tile_rects, toolbar, RowLook, Swatch};
 use super::theme::{self, with_alpha};
@@ -86,7 +86,7 @@ impl App {
             t.show(&p, *r, &pal);
             if let (0, Some(b)) = (i, battery) {
                 // No charge reading: the outline alone, never an empty battery drawn as 0%.
-                battery_icon(&p, Rect::from_min_size(pos2(r.right() - 16.0 - 54.0, r.top() + 14.0), vec2(54.0, 36.0)), pal.text_rail(), st.ok, b.charge().value().map_or(0.0, |c| c as f32 / 100.0));
+                hardware::battery(&p, kit::tile_drawing(*r), pal.text_rail(), pal.text, st.ok, b.charge().value().map_or(0.0, |c| c as f32 / 100.0));
                 let sub = battery_sub(lang, b, info.as_ref().and_then(|i| i.ac_online));
                 widgets::text_fit(&p, pos2(r.left() + 16.0, r.top() + 62.0), Align2::LEFT_TOP, &sub, theme::ui(12.0), st.ok, r.width() - 32.0);
             }
@@ -574,21 +574,6 @@ fn fastest_core(clocks: &[u32]) -> Option<(usize, u32)> {
     })
 }
 
-/// The battery tile's drawing, like [`super::hardware::Hardware::Battery`] but with the cell filled
-/// to `frac` in `fill`.
-fn battery_icon(p: &egui::Painter, rect: Rect, color: Color32, fill: Color32, frac: f32) {
-    let (vw, vh) = (144.0, 96.0);
-    let s = (rect.width() / vw).min(rect.height() / vh);
-    let origin = rect.center() - vec2(vw, vh) * s / 2.0 + vec2(72.0, 14.0) * s;
-    let g = Iso { p, origin, kx: 1.04, ky: 0.6, scale: s, width: 1.2, color };
-    g.rrect(8.0, 22.0, 46.0, 22.0, 2.0, 1.0, 0.0);
-    g.rect(54.0, 29.0, 4.0, 8.0, 0.7, 0.0);
-    let w = 30.0 * frac.clamp(0.0, 1.0);
-    if w >= 1.0 {
-        Iso { color: fill, ..g }.rect(12.0, 26.0, w, 14.0, 1.0, 0.35);
-    }
-}
-
 /// How far the power reading is: nothing yet, failed (with its error), or read.
 #[derive(Debug, PartialEq)]
 enum PowerRead<'a> {
@@ -692,21 +677,6 @@ fn battery_time(lang: Lang, b: &Battery) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn battery_icon_draws_empty_half_and_full() {
-        let ctx = egui::Context::default();
-        let pal = theme::DARK;
-        pal.apply(&ctx);
-        theme::install_fonts(&ctx, None);
-        ctx.run_ui(egui::RawInput::default(), |root| {
-            egui::CentralPanel::default().show(root, |ui| {
-                for frac in [0.0, 0.5, 1.0] {
-                    battery_icon(ui.painter(), Rect::from_min_size(pos2(10.0, 10.0), vec2(54.0, 36.0)), pal.text_rail(), pal.ok, frac);
-                }
-            });
-        }).drop_without_applying_deltas();
-    }
 
     #[test]
     fn unreported_values_are_not_zero() {

@@ -1,5 +1,7 @@
-//! The sidebar's icons (#411): solid blocks with slanted cuts, like the T of the program icon. Every icon has one lit
-//! part, a main part and, in most, a dimmed part. The T itself is here too, as the mark next to the program's name.
+//! The icons of the sidebar, the buttons and the window buttons (#411): solid blocks with slanted cuts, like the T of the
+//! program icon. Every icon of the sidebar has one lit part, a main part and, in most, a dimmed part; so do most of the
+//! small ones, except the marks of a state (a warning), which are one colour. The T itself is here too, as the mark next
+//! to the program's name.
 //!
 //! The grid is 22 units, one unit per pixel at the sidebar's size, with a margin of about one unit. Cuts run along `x + y = const`.
 use super::widgets::Icon;
@@ -38,14 +40,20 @@ fn area(q: &[Pt]) -> f32 {
 
 /// Triangles that fill the outline `pts` (ear clipping). egui itself fills only convex outlines cleanly.
 fn triangulate(pts: &[Pt]) -> Vec<[usize; 3]> {
-    let mut ring: Vec<usize> = (0..pts.len()).collect();
+    triangulate_ring(pts, (0..pts.len()).collect())
+}
+
+/// Triangles that fill the outline that goes through the points `ring` of `pts`; a point may come twice (see [`holed`]).
+fn triangulate_ring(pts: &[Pt], mut ring: Vec<usize>) -> Vec<[usize; 3]> {
     let mut out = Vec::new();
     while ring.len() > 3 {
         let len = ring.len();
         // The roundest ear first: a sliver could turn inside out when the edges are softened (see `softening`).
         let roundness = |i: usize| {
             let [a, b, c] = [(i + len - 1) % len, i, (i + 1) % len].map(|k| pts[ring[k]]);
-            let free = ring.iter().map(|&k| pts[k]).all(|p| p == a || p == b || p == c || cross(a, b, p) < 0.0 || cross(b, c, p) < 0.0 || cross(c, a, p) < 0.0);
+            // A point on an edge is in the way too, whatever rounding makes of it.
+            let out = |a: Pt, b: Pt, p: Pt| cross(a, b, p) < -1e-4;
+            let free = ring.iter().map(|&k| pts[k]).all(|p| p == a || p == b || p == c || out(a, b, p) || out(b, c, p) || out(c, a, p));
             let longest = [(a, b), (b, c), (c, a)].map(|(p, q)| (p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).into_iter().fold(0.0, f32::max);
             (free && cross(a, b, c) > 1e-4).then(|| cross(a, b, c) / longest)
         };
@@ -83,6 +91,49 @@ fn frame(tone: Tone, outer: Vec<Pt>, mut hole: Vec<Pt>) -> Piece {
     let inner = |i: usize| 2 * n - 1 - i;
     let triangles = (0..n).map(|i| (i, (i + 1) % n)).flat_map(|(i, j)| [[i, j, inner(j)], [i, inner(j), inner(i)]]).collect();
     Piece { tone, contours: vec![outer, hole], triangles }
+}
+
+/// A shape with any holes in it, all outlines clockwise. For the triangles each hole is joined to the outline where the two are
+/// nearest, by a way there and back.
+fn holed(tone: Tone, outer: Vec<Pt>, holes: Vec<Vec<Pt>>) -> Piece {
+    let mut pts = outer.clone();
+    let mut ring: Vec<usize> = (0..outer.len()).collect();
+    let mut contours = vec![outer];
+    for mut hole in holes {
+        hole.reverse();
+        let (base, n) = (pts.len(), hole.len());
+        pts.extend(&hole);
+        let far = |a: Pt, b: Pt| (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2);
+        let pairs = (0..ring.len()).flat_map(|i| (0..n).map(move |j| (i, j)));
+        let (i, j) = pairs.min_by(|a, b| far(pts[ring[a.0]], hole[a.1]).total_cmp(&far(pts[ring[b.0]], hole[b.1]))).expect("both have points");
+        let back = ring[i];
+        ring.splice(i + 1..i + 1, (0..=n).map(|k| base + (j + k) % n).chain([back]));
+        contours.push(hole);
+    }
+    Piece { tone, triangles: triangulate_ring(&pts, ring), contours }
+}
+
+/// The part of the outline `q` on one side of the line `x + y = at`: towards the top left (`before`) or the bottom right.
+fn cut(q: &[Pt], at: f32, before: bool) -> Vec<Pt> {
+    let side = |p: Pt| if before { p.0 + p.1 - at } else { at - p.0 - p.1 };
+    let mut out = Vec::new();
+    for (i, &a) in q.iter().enumerate() {
+        let b = q[(i + 1) % q.len()];
+        let (u, v) = (side(a), side(b));
+        if u <= 0.0 {
+            out.push(a);
+        }
+        if u * v < 0.0 {
+            let t = u / (u - v);
+            out.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+        }
+    }
+    out
+}
+
+/// The point with `x + y = s` and `x - y = d`: slanted bars are straight lines in these.
+fn slant(s: f32, d: f32) -> Pt {
+    ((s + d) / 2.0, (s - d) / 2.0)
 }
 
 fn square(x: f32, y: f32, w: f32, h: f32) -> Vec<Pt> {
@@ -128,6 +179,143 @@ fn gear() -> Vec<Pt> {
 fn gear_hole() -> Vec<Pt> {
     gear_points().map(|(_, a)| on_circle(11.0, 11.0, 4.2, a)).collect()
 }
+
+/// A crescent: a circle less a circle to its upper right, its two tips cut off where they get too thin to draw.
+fn crescent() -> Vec<Pt> {
+    let ((cx, cy, r), (dx, dy, s)) = ((10.5, 11.5, 9.0), (14.5, 7.5, 7.0));
+    let part = |x: f32, y: f32, r: f32, keep: &dyn Fn(Pt) -> bool| (0..45).map(|i| on_circle(x, y, r, i as f32 * 8.0 - 45.0)).filter(|&p| keep(p)).collect::<Vec<Pt>>();
+    let away = |p: Pt, x: f32, y: f32| (p.0 - x).hypot(p.1 - y);
+    const TIP: f32 = 1.8;
+    let mut q = part(cx, cy, r, &|p| away(p, dx, dy) > s + TIP);
+    let inner = part(dx, dy, s, &|p| away(p, cx, cy) < r - TIP);
+    q.extend(inner.into_iter().rev());
+    q
+}
+
+/// A chevron that points down.
+fn chevron() -> [Vec<Pt>; 2] {
+    let arm = |q: [Pt; 4]| q.map(|(s, d)| slant(s, d)).map(|(x, y)| (x, y + 0.75)).to_vec();
+    [arm([(9.0, -5.0), (9.0, 0.0), (27.0, 0.0), (27.0, -5.0)]), arm([(22.0, 2.0), (22.0, 13.0), (27.0, 13.0), (27.0, 2.0)])]
+}
+
+/// Two arrows along the diagonal, the lit one at the top right: apart, or `inward` towards each other.
+fn arrows(inward: bool) -> Vec<Piece> {
+    let arrow = [(13.5, 9.5), (22.0, 18.0), (30.5, 9.5), (24.2, 9.5), (24.2, 2.0), (19.8, 2.0), (19.8, 9.5)].map(|(s, d): Pt| slant(s, if inward { (20.6 - d).min(17.2) } else { d }));
+    vec![poly(Lit, &arrow), poly(Main, &arrow.map(|(x, y)| (GRID - x, GRID - y)))]
+}
+
+/// The bar and the dot of an exclamation mark, cut out of a warning.
+fn exclamation(y: f32, h: f32) -> Vec<Vec<Pt>> {
+    vec![square(9.5, y, 3.0, h), square(9.5, y + h + 1.6, 3.0, 2.8)]
+}
+
+/// The drawing of an icon on a button, a window button or a mark, or `None` for one that has none in this set.
+fn control(icon: Icon) -> Option<Vec<Piece>> {
+    Some(match icon {
+        Icon::Close => vec![
+            poly(Main, &[(2.0, 5.0), (5.0, 2.0), (20.0, 17.0), (17.0, 20.0)]),
+            poly(Lit, &[(12.0, 7.0), (17.0, 2.0), (20.0, 5.0), (15.0, 10.0)]),
+            poly(Main, &[(7.0, 12.0), (10.0, 15.0), (5.0, 20.0), (2.0, 17.0)]),
+        ],
+        Icon::Minimize => vec![rect(Main, 2.0, 9.2, 18.0, 3.6)],
+        Icon::Maximize => vec![
+            poly(Lit, &[(2.0, 2.0), (9.5, 2.0), (6.3, 5.2), (5.2, 5.2), (5.2, 6.3), (2.0, 9.5)]),
+            poly(Main, &[(11.5, 2.0), (20.0, 2.0), (20.0, 20.0), (2.0, 20.0), (2.0, 11.5), (5.2, 8.3), (5.2, 16.8), (16.8, 16.8), (16.8, 5.2), (8.3, 5.2)]),
+        ],
+        // A front square and the edge of one behind it.
+        Icon::Restore => vec![
+            poly(Lit, &[(8.0, 2.0), (20.0, 2.0), (20.0, 14.0), (17.0, 17.0), (17.0, 5.0), (5.0, 5.0)]),
+            frame(Main, square(2.0, 7.0, 13.0, 13.0), square(5.0, 10.0, 7.0, 7.0)),
+        ],
+        Icon::Refresh => vec![band(Main, (11.0, 11.5), 7.3, 3.2, -5.0, 272.0), poly(Lit, &[(11.6, 0.6), (18.2, 5.4), (11.6, 10.2)])],
+        Icon::PutBack => vec![band(Main, (11.0, 11.5), 7.3, 3.2, -92.0, 185.0), poly(Lit, &[(10.4, 10.2), (3.8, 5.4), (10.4, 0.6)])],
+        Icon::Play => vec![poly(Lit, &[(4.0, 2.0), (9.12, 4.88), (4.0, 10.0)]), poly(Main, &[(10.4, 5.6), (20.0, 11.0), (4.0, 20.0), (4.0, 12.0)])],
+        Icon::Stop => vec![poly(Lit, &[(3.0, 3.0), (11.0, 3.0), (3.0, 11.0)]), poly(Main, &[(13.0, 3.0), (19.0, 3.0), (19.0, 19.0), (3.0, 19.0), (3.0, 13.0)])],
+        Icon::Pause => vec![
+            poly(Lit, &[(4.0, 3.0), (9.0, 3.0), (9.0, 6.0), (4.0, 11.0)]),
+            poly(Main, &[(9.0, 8.0), (9.0, 19.0), (4.0, 19.0), (4.0, 13.0)]),
+            rect(Main, 13.0, 3.0, 5.0, 16.0),
+        ],
+        Icon::Folder => vec![poly(Lit, &[(2.0, 3.0), (8.5, 3.0), (10.5, 5.2), (20.0, 5.2), (20.0, 7.8), (2.0, 7.8)]), rect(Main, 2.0, 9.6, 18.0, 9.4)],
+        Icon::Search => vec![
+            frame(Main, circle(9.3, 9.3, 7.8), circle(9.3, 9.3, 4.7)),
+            poly(Lit, &[slant(31.5, -2.4), slant(31.5, 2.4), slant(40.0, 2.4), slant(40.0, -2.4)]),
+        ],
+        Icon::Pin => vec![
+            poly(Lit, &[(6.0, 1.5), (16.0, 1.5), (14.5, 4.2), (14.5, 8.6), (7.5, 8.6), (7.5, 4.2)]),
+            poly(Main, &[(7.5, 10.2), (14.5, 10.2), (18.5, 14.6), (3.5, 14.6)]),
+            rect(Main, 9.8, 16.2, 2.4, 5.0),
+        ],
+        Icon::Compact => arrows(true),
+        Icon::Expand => arrows(false),
+        Icon::Moon => vec![poly(Lit, &cut(&crescent(), 21.0, true)), poly(Main, &cut(&crescent(), 23.0, false))],
+        Icon::Sun => {
+            let ray = |i: u8| {
+                let (s, c) = (f32::from(i) * 45.0_f32).to_radians().sin_cos();
+                let at = |r: f32, w: f32| (11.0 + c * r - s * w, 11.0 + s * r + c * w);
+                poly(if i % 2 == 0 { Main } else { Dim }, &[at(6.3, -1.3), at(9.8, -1.3), at(9.8, 1.3), at(6.3, 1.3)])
+            };
+            [poly(Lit, &circle(11.0, 11.0, 4.2))].into_iter().chain((0..8).map(ray)).collect()
+        }
+        Icon::Dots => [(1.5, Lit), (8.8, Main), (16.1, Main)].map(|(x, tone)| rect(tone, x, 8.8, 4.4, 4.4)).into(),
+        Icon::Copy => vec![poly(Lit, &[(2.0, 2.0), (14.0, 2.0), (14.0, 6.0), (6.0, 6.0), (6.0, 14.0), (2.0, 14.0)]), rect(Main, 8.0, 8.0, 12.0, 12.0)],
+        Icon::Check => vec![
+            poly(Lit, &[slant(13.0, -11.0), slant(13.0, -6.0), slant(27.5, -6.0), slant(27.5, -11.0)]),
+            poly(Main, &[slant(22.5, -4.0), slant(22.5, 15.0), slant(27.5, 15.0), slant(27.5, -4.0)]),
+        ],
+        Icon::Warning | Icon::Alert => vec![holed(Main, vec![(11.0, 1.5), (21.5, 20.5), (0.5, 20.5)], exclamation(7.8, 6.0))],
+        // A stop sign.
+        Icon::Octagon => {
+            let (a, b, c, d) = (1.8, 7.3, 14.7, 20.2);
+            vec![holed(Main, vec![(b, a), (c, a), (d, b), (d, c), (c, d), (b, d), (a, c), (a, b)], exclamation(5.0, 7.0))]
+        }
+        Icon::Shield => {
+            let q = [(11.0, 1.2), (20.0, 4.6), (20.0, 11.5), (11.0, 21.0), (2.0, 11.5), (2.0, 4.6)];
+            vec![poly(Lit, &cut(&q, 20.0, true)), poly(Main, &cut(&q, 22.0, false))]
+        }
+        Icon::Chevron | Icon::ChevronDown | Icon::ChevronUp | Icon::ChevronRight => {
+            let turn = |(x, y): Pt| match icon {
+                Icon::ChevronUp => (x, GRID - y),
+                Icon::ChevronRight => (y, x),
+                _ => (x, y),
+            };
+            let [lit, main] = chevron().map(|q| q.into_iter().map(turn).collect::<Vec<Pt>>());
+            vec![poly(Lit, &lit), poly(Main, &main)]
+        }
+        _ => return None,
+    })
+}
+
+/// The icons of [`control`].
+const CONTROLS: [Icon; 27] = [
+    Icon::Close,
+    Icon::Minimize,
+    Icon::Maximize,
+    Icon::Restore,
+    Icon::Refresh,
+    Icon::PutBack,
+    Icon::Play,
+    Icon::Stop,
+    Icon::Pause,
+    Icon::Folder,
+    Icon::Search,
+    Icon::Pin,
+    Icon::Compact,
+    Icon::Expand,
+    Icon::Moon,
+    Icon::Sun,
+    Icon::Dots,
+    Icon::Copy,
+    Icon::Check,
+    Icon::Warning,
+    Icon::Alert,
+    Icon::Octagon,
+    Icon::Shield,
+    Icon::Chevron,
+    Icon::ChevronDown,
+    Icon::ChevronUp,
+    Icon::ChevronRight,
+];
 
 /// The drawing of a sidebar icon, or `None` for an icon the sidebar does not show.
 fn art(icon: Icon) -> Option<Vec<Piece>> {
@@ -209,13 +397,12 @@ fn art(icon: Icon) -> Option<Vec<Piece>> {
         ],
         Icon::Gear => vec![frame(Main, gear(), gear_hole()), poly(Lit, &circle(11.0, 11.0, 2.4))],
         Icon::Popout => vec![rect(Main, 1.0, 2.0, 20.0, 5.0), rect(Dim, 1.0, 9.0, 8.0, 11.0), rect(Lit, 11.0, 11.0, 10.0, 9.0)],
-        Icon::PutBack => vec![band(Main, (11.0, 11.5), 7.3, 3.2, -92.0, 185.0), poly(Lit, &[(10.4, 10.2), (3.8, 5.4), (10.4, 0.6)])],
         _ => return None,
     })
 }
 
-/// The icons the sidebar shows, and the arrow of Restore.
-const ICONS: [Icon; 19] = [
+/// The icons the sidebar shows.
+const ICONS: [Icon; 18] = [
     Icon::Home,
     Icon::Chart,
     Icon::List,
@@ -234,11 +421,10 @@ const ICONS: [Icon; 19] = [
     Icon::Gauge,
     Icon::Gear,
     Icon::Popout,
-    Icon::PutBack,
 ];
 
 /// Every drawing, built once.
-static ART: LazyLock<Vec<(Icon, Vec<Piece>)>> = LazyLock::new(|| ICONS.into_iter().filter_map(|i| Some((i, art(i)?))).collect());
+static ART: LazyLock<Vec<(Icon, Vec<Piece>)>> = LazyLock::new(|| ICONS.into_iter().chain(CONTROLS).filter_map(|i| Some((i, art(i).or_else(|| control(i))?))).collect());
 
 /// For every point of a closed outline the way it moves outwards when both its edges move out by one.
 fn softening(c: &[Pt]) -> Vec<Vec2> {
@@ -279,8 +465,8 @@ pub(super) fn fill(mesh: &mut Mesh, piece: &Piece, origin: Pos2, k: f32, color: 
     }
 }
 
-/// Draws the sidebar icon `icon` into the square `r`: `color` for its body, `lit` for its lit part. The box is moved to whole
-/// pixels (by at most half a pixel) so straight edges stay sharp. An icon the sidebar does not show gets its usual drawing.
+/// Draws `icon` into the square `r`: `color` for its body, `lit` for its lit part. The box is moved to whole
+/// pixels (by at most half a pixel) so straight edges stay sharp. An icon without a drawing in this set gets its usual one.
 pub(super) fn draw(p: &egui::Painter, r: egui::Rect, icon: Icon, color: Color32, lit: Color32) {
     let Some((_, pieces)) = ART.iter().find(|(i, _)| *i == icon) else {
         super::widgets::draw_icon(p, r, icon, color);
@@ -356,14 +542,16 @@ mod tests {
         for icon in Page::NAV.iter().map(|p| p.icon()).chain([Page::Settings.icon(), Icon::Gear, Icon::Popout]) {
             assert!(ART.iter().any(|(i, _)| *i == icon), "{icon:?} is missing");
         }
-        assert_eq!(ART.len(), ICONS.len());
+        assert_eq!(ART.len(), ICONS.len() + CONTROLS.len(), "every listed icon has a drawing");
     }
 
-    /// One look for all: exactly one lit part, at least one main part, and nothing outside the 22-unit box.
+    /// One look for all: exactly one lit part (none in the marks of a state and the minimize bar), at least one main part, and
+    /// nothing outside the 22-unit box.
     #[test]
     fn every_icon_has_one_lit_part_and_keeps_to_the_grid() {
         for (icon, pieces) in ART.iter() {
-            assert_eq!(pieces.iter().filter(|p| p.tone == Lit).count(), 1, "{icon:?}");
+            let plain = matches!(icon, Icon::Minimize | Icon::Warning | Icon::Alert | Icon::Octagon);
+            assert_eq!(pieces.iter().filter(|p| p.tone == Lit).count(), usize::from(!plain), "{icon:?}");
             assert!(pieces.iter().any(|p| p.tone == Main), "{icon:?}");
             for &(x, y) in pieces.iter().flat_map(|p| p.contours.iter().flatten()) {
                 assert!((0.5..=21.5).contains(&x) && (0.5..=21.5).contains(&y), "{icon:?}: ({x}, {y})");
@@ -411,16 +599,14 @@ mod tests {
     #[test]
     fn softened_edges_flip_no_triangle() {
         let mut flipped = Vec::new();
-        for side in [16., 17., 20., 22., 44.] {
+        for (side, icon, pieces) in [16., 17., 20., 22., 44.].into_iter().flat_map(|side| ART.iter().map(move |(i, p)| (side, i, p))) {
             let half = 0.5 * GRID / side;
-            for (icon, pieces) in ART.iter() {
-                for piece in pieces {
-                    let pts: Vec<Pt> = piece.contours.iter().flat_map(|c| c.iter().zip(softening(c)).map(|(q, o)| (q.0 - o.x * half, q.1 - o.y * half))).collect();
-                    for t in &piece.triangles {
-                        let a = cross(pts[t[0]], pts[t[1]], pts[t[2]]);
-                        if a < -1e-3 {
-                            flipped.push(format!("{icon:?} at {side} px: triangle {t:?} has area {a}"));
-                        }
+            for piece in pieces {
+                let pts: Vec<Pt> = piece.contours.iter().flat_map(|c| c.iter().zip(softening(c)).map(|(q, o)| (q.0 - o.x * half, q.1 - o.y * half))).collect();
+                for t in &piece.triangles {
+                    let a = cross(pts[t[0]], pts[t[1]], pts[t[2]]);
+                    if a < -1e-3 {
+                        flipped.push(format!("{icon:?} at {side} px: triangle {t:?} has area {a}"));
                     }
                 }
             }
@@ -453,12 +639,14 @@ mod tests {
     /// What is painted stays inside its box, up to the shift to whole pixels and the softened edge.
     #[test]
     fn icons_stay_inside_their_box() {
-        for side in [16., 17., 20., 22., 48.] {
+        for side in [12., 16., 17., 20., 22., 48.] {
             let r = Rect::from_min_size(pos2(40.5, 40.5), vec2(side, side));
-            for icon in ICONS {
+            // The soft edge of a sharp corner reaches a little further at small sizes. The sidebar's own are never under 16 px.
+            let edge = if side < 16.0 { 1.2 } else { 1.0 };
+            for icon in ICONS.into_iter().filter(|_| side >= 16.0).chain(CONTROLS) {
                 let (b, _) = painted_bounds(|p| draw(p, r, icon, Color32::GRAY, Color32::WHITE));
                 let b = b.unwrap_or_else(|| panic!("{icon:?} drew nothing"));
-                assert!(r.expand(1.0).contains_rect(b), "{icon:?} at {side} px leaves its box: {b:?} not in {r:?}");
+                assert!(r.expand(edge).contains_rect(b), "{icon:?} at {side} px leaves its box: {b:?} not in {r:?}");
             }
         }
     }

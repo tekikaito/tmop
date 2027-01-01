@@ -505,7 +505,7 @@ fn runs(entries: &[Entry], bins: &Bins, since: i64) -> Vec<Run> {
                 match e.job {
                     _ if shifted => cfg!(windows) && off.abs() <= 26 * 3600 && (off + 5).rem_euclid(900) <= 10,
                     Some(job) => t >= job - SLACK && t <= e.at + SLACK,
-                    None => off >= -SLACK && off <= OLD_JOB && t < until[i],
+                    None => (-SLACK..=OLD_JOB).contains(&off) && t < until[i],
                 }
             };
             for name in [Some(&keys[i]), bins.real.get(&keys[i])].into_iter().flatten() {

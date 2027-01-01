@@ -27,7 +27,9 @@ const MAX_ROWS: usize = 10;
 const LIST_MAX_AGE: Duration = Duration::from_secs(30);
 
 /// Which run: when it began and where.
-type RunId = (i64, Option<Origin>);
+pub type RunId = (i64, Option<Origin>);
+/// What goes back, with its size.
+type Wanted = Vec<(Held, u64)>;
 type Results = Vec<(PathBuf, Result<(), String>)>;
 
 #[derive(Default)]
@@ -35,7 +37,7 @@ pub struct RecentUi {
     pub list: Loader<Vec<Run>>,
     /// Something was removed or put back since the list was read.
     pub stale: bool,
-    pub expanded: HashSet<(i64, Option<Origin>)>,
+    pub expanded: HashSet<RunId>,
     /// What the last presses of Restore did, until the view is opened again.
     pub results: HashMap<(i64, PathBuf), Result<(), String>>,
     job: Loader<(i64, Results)>,
@@ -67,7 +69,7 @@ impl RecentUi {
     }
 
     /// Starts to put `items` of `run` back.
-    fn restore(&mut self, run: RunId, items: Vec<(Held, u64)>) {
+    fn restore(&mut self, run: RunId, items: Wanted) {
         if self.job.is_loading() || items.is_empty() {
             return;
         }
@@ -247,7 +249,7 @@ impl App {
         let foot = Rect::from_min_max(pos2(content.left(), content.bottom() - 28.0), content.max);
         let list = Rect::from_min_max(pos2(content.left(), content.top() + tiles_h + 10.0), pos2(content.right(), foot.top() - 8.0));
         let today = recent::now_secs();
-        let (mut toggle, mut wanted): (Option<RunId>, Option<(RunId, Vec<(Held, u64)>)>) = (None, None);
+        let (mut toggle, mut wanted): (Option<RunId>, Option<(RunId, Wanted)>) = (None, None);
         ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
             egui::ScrollArea::vertical().id_salt("recent").auto_shrink([false, false]).show_029(ui, [false, true], |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -323,7 +325,7 @@ impl App {
                         let edge = match state {
                             Now::InBin(h) | Now::Stayed(h, _) => {
                                 let hit = ui.interact(icon.expand(5.0), ui.scope_id().with(("put-back", at)), if can { Sense::click() } else { Sense::hover() });
-                                let (main, lit) = if can { (if hit.hovered() { pal.text } else { pal.text_dim }, pal.accent) } else { (pal.text_faint, pal.text_faint) };
+                                let (main, lit) = if can { (if hit.hovered() { pal.text } else { pal.text_dim }, widgets::lit_on(pal.accent, pal.text, pal.card)) } else { (pal.text_faint, pal.text_faint) };
                                 cut_icons::draw(&p, icon, Icon::PutBack, main, lit);
                                 if hit.clicked() {
                                     wanted = Some((id, vec![((*h).clone(), item.size)]));
