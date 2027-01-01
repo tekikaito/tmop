@@ -293,6 +293,12 @@ pub fn section_card(p: &egui::Painter, rect: Rect, pal: &Palette, title: &str, r
     Rect::from_min_max(pos2(rect.left() + 22.0, rect.top() + 18.0 + 22.0), pos2(rect.right() - 22.0, rect.bottom() - 18.0))
 }
 
+/// Where the drawing of a [`stat_tile`] goes: a square at the right, between the row of the label and that of the sub line, as a long
+/// label can reach that far.
+pub fn tile_drawing(tile: Rect) -> Rect {
+    Rect::from_min_size(pos2(tile.right() - 16.0 - 36.0, tile.top() + 24.0), vec2(36.0, 36.0))
+}
+
 /// Stat tile (radius 8): uppercase label, a Light 24 px value, a sub line, an optional 2 px bar
 /// along the bottom and an optional hardware drawing at the right. [`STAT_TILE_H`] high.
 #[allow(clippy::too_many_arguments)]
@@ -305,7 +311,7 @@ pub fn stat_tile(p: &egui::Painter, rect: Rect, pal: &Palette, label: &str, valu
     widgets::text_fit(&clip, pos2(rect.left() + 16.0, rect.top() + 31.0), Align2::LEFT_TOP, value, theme::light(24.0), pal.text, inner_w.max(40.0));
     widgets::text_fit(&clip, pos2(rect.left() + 16.0, rect.top() + 62.0), Align2::LEFT_TOP, sub, theme::ui(12.0), pal.text_faint, rect.width() - 32.0);
     if let Some(kind) = icon {
-        hardware::draw(&clip, Rect::from_min_size(pos2(rect.right() - 16.0 - 54.0, rect.top() + 14.0), vec2(54.0, 36.0)), kind, pal.text_rail());
+        hardware::draw(&clip, tile_drawing(rect), kind, pal.text_rail(), pal.text);
     }
     if let Some((frac, color)) = bar {
         widgets::bar(&clip, Rect::from_min_size(pos2(rect.left() + 16.0, rect.bottom() - 14.0), vec2(rect.width() - 32.0, 2.0)), frac, color);
@@ -423,7 +429,7 @@ pub fn code_box(ui: &mut egui::Ui, lang: Lang, rect: Rect, pal: &Palette, label:
     if resp.hovered() {
         p.rect_filled(btn, 4.0, pal.raise(0.08));
     }
-    widgets::draw_icon(&p, Rect::from_center_size(btn.center(), vec2(15.0, 15.0)), Icon::Copy, if resp.hovered() { pal.text } else { pal.text_faint });
+    super::cut_icons::draw(&p, Rect::from_center_size(btn.center(), vec2(16.0, 16.0)), Icon::Copy, if resp.hovered() { pal.text } else { pal.text_faint }, pal.text);
     let clicked = resp.clicked();
     if clicked {
         ui.ctx().copy_text(text.to_string());
