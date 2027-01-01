@@ -443,7 +443,9 @@ words.made
 ? Scanned PATH · # files · # folders
 ? Scanned PATH · # files · # folders · # KB · # s
 ? Scanning… # files · # folders · # B · # s
+? Scanning… # files · # folders · # GB · # s
 ? Scanning… # files · # folders · # KB · # s
+? Scanning… # files · # folders · # MB · # s
 ? Sorting # files…
 ? Stop scan
 ? parallel · # s
