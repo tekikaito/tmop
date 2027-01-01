@@ -275,9 +275,10 @@ pub fn section_card(p: &egui::Painter, rect: Rect, pal: &Palette, title: &str, r
     Rect::from_min_max(pos2(rect.left() + 22.0, rect.top() + 18.0 + 22.0), pos2(rect.right() - 22.0, rect.bottom() - 18.0))
 }
 
-/// Where the drawing of a [`stat_tile`] goes: a square at the right.
+/// Where the drawing of a [`stat_tile`] goes: a square at the right, between the row of the label and that of the sub line, as a long
+/// label can reach that far.
 pub fn tile_drawing(tile: Rect) -> Rect {
-    Rect::from_min_size(pos2(tile.right() - 16.0 - 36.0, tile.top() + 14.0), vec2(36.0, 36.0))
+    Rect::from_min_size(pos2(tile.right() - 16.0 - 36.0, tile.top() + 24.0), vec2(36.0, 36.0))
 }
 
 /// Stat tile (radius 8): uppercase label, a Light 24 px value, a sub line, an optional 2 px bar

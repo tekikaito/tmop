@@ -547,7 +547,16 @@ impl App {
     /// Page title block: the title in Light 30 and, below it, a mono 12 `subtitle` (live facts such
     /// as "312 services . Ctrl+8"). Returns the rect left for the page body.
     pub fn page_title(&self, ui: &mut egui::Ui, pal: &Palette, title: &str, subtitle: &str) -> Rect {
+        self.page_title_beside(ui, pal, title, subtitle, 0.0)
+    }
+
+    /// [`App::page_title`] with a subtitle that ends before the page's toolbar, `need` px wide, where that is on the same row.
+    pub(super) fn page_title_beside(&self, ui: &mut egui::Ui, pal: &Palette, title: &str, subtitle: &str, need: f32) -> Rect {
         let full = ui.max_rect();
+        let body = Rect::from_min_max(pos2(full.left(), full.top() + HEADER_H), full.max);
+        let (tools, _) = super::pro_pages::page_layout(body, need);
+        let room = (full.width() - 400.0).max(200.0);
+        let room = if need > 0.0 && tools.top() < body.top() { room.min(tools.left() - 16.0 - full.left()) } else { room };
         let p = ui.painter();
         let x = full.left();
         if subtitle.is_empty() {
@@ -555,9 +564,9 @@ impl App {
         } else {
             p.text(pos2(x, full.top() + 1.0), Align2::LEFT_TOP, title, theme::light(30.0), pal.text);
             // Too long for the row: the trailing parts go, not the end of a word.
-            super::elide::text_fit_parts(p, pos2(x + 1.0, full.top() + 44.0), Align2::LEFT_TOP, subtitle, theme::mono(12.0), pal.text_faint, (full.width() - 400.0).max(200.0));
+            super::elide::text_fit_parts(p, pos2(x + 1.0, full.top() + 44.0), Align2::LEFT_TOP, subtitle, theme::mono(12.0), pal.text_faint, room);
         }
-        Rect::from_min_max(pos2(full.left(), full.top() + HEADER_H), full.max)
+        body
     }
 
     pub(super) fn open_assistant_settings(&mut self) {

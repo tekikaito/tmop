@@ -587,10 +587,12 @@ impl App {
         let note = inv.startup_note.as_ref().map(|n| n.text(lang, OS)).unwrap_or_default();
         let privileged = crate::platform::is_elevated();
         let selected: Option<StartupApp> = inv.startup.ok().and_then(|l| l.iter().find(|a| Some(startup_key(a)) == inv.startup_table.selected).cloned());
-        let body = self.page_title(ui, &pal, Page::StartupApps.title(lang), &subtitle(&[count, boot, note, Page::StartupApps.shortcut().into()]));
+        let need = words::toolbar_width(ui.painter(), words::STARTUP_FRAME, &[tr!(lang, refresh), tr!(lang, startup_switch)]);
+        // What the last change did comes first: the parts at the end go when there is no room.
+        let body = self.page_title_beside(ui, &pal, Page::StartupApps.title(lang), &subtitle(&[note, count, boot, Page::StartupApps.shortcut().into()]), need);
         let mut refresh = false;
         let mut switch: Option<StartupApp> = None;
-        let (tools, area) = page_layout(body, words::toolbar_width(ui.painter(), words::STARTUP_FRAME, &[tr!(lang, refresh), tr!(lang, startup_switch)]));
+        let (tools, area) = page_layout(body, need);
         toolbar(ui, tools, |ui| {
             // A Refresh during a change could answer for the list from before it.
             refresh = ui.add_enabled_ui(!switching, |ui| widgets::button(ui, tr!(lang, refresh), &pal, Some(Icon::Refresh))).inner.clicked();
@@ -834,12 +836,14 @@ impl App {
         };
         let privileged = crate::platform::is_elevated();
         let selected: Option<Service> = inv.services.ok().and_then(|l| l.iter().find(|s| Some(&s.key()) == inv.services_table.selected.as_ref()).cloned());
-        let body = self.page_title(ui, &pal, Page::Services.title(lang), &subtitle(&[count, words::source(lang, crate::pro::drivers::Kind::Services, OS).into(), note, Page::Services.shortcut().into()]));
-        let mut refresh = false;
-        let mut chosen: Option<(Service, Action)> = None;
         // Refresh, Restart, Stop, Start and the 200 px filter box, plus the PID chip.
         let texts = [tr!(lang, refresh), tr!(lang, svc_start), tr!(lang, svc_stop), tr!(lang, svc_restart)];
-        let (tools, area) = page_layout(body, words::toolbar_width(ui.painter(), words::SERVICES_FRAME, &texts) + if inv.services_pid.is_some() { 110.0 } else { 0.0 });
+        let need = words::toolbar_width(ui.painter(), words::SERVICES_FRAME, &texts) + if inv.services_pid.is_some() { 110.0 } else { 0.0 };
+        // What the last action did comes first: the parts at the end go when there is no room.
+        let body = self.page_title_beside(ui, &pal, Page::Services.title(lang), &subtitle(&[note, count, words::source(lang, crate::pro::drivers::Kind::Services, OS).into(), Page::Services.shortcut().into()]), need);
+        let mut refresh = false;
+        let mut chosen: Option<(Service, Action)> = None;
+        let (tools, area) = page_layout(body, need);
         toolbar(ui, tools, |ui| {
             refresh = ui.add_enabled_ui(!acting, |ui| widgets::button(ui, tr!(lang, refresh), &pal, Some(Icon::Refresh))).inner.clicked();
             // Only a click on these buttons (or the menu items) acts on a service: no key does.
