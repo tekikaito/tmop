@@ -633,6 +633,9 @@ impl Collector {
             ("cpu_perf_total", r"\Processor Information(_Total)\% Processor Performance"),
             ("cpu_perf", r"\Processor Information(*)\% Processor Performance"),
             ("cpu_freq", r"\Processor Information(_Total)\Processor Frequency"),
+            // What Windows reports about the CPU being held back (#220).
+            ("cpu_limit", r"\Processor Information(_Total)\% Performance Limit"),
+            ("cpu_limit_flags", r"\Processor Information(_Total)\Performance Limit Flags"),
         ]);
         Self {
             seq: 0,
@@ -811,6 +814,7 @@ impl Collector {
             snap.thermal.zones = windecode::thermal_zones(pdh.array("thermal"));
             // CPU clock: live MHz = base * % Processor Performance.
             snap.cpu.perf_pct = pdh.value("cpu_perf_total");
+            snap.cpu.limit = super::cpu_limit::CpuLimit::performance(pdh.value("cpu_limit"), pdh.value("cpu_limit_flags"));
             snap.cpu.pdh_freq_mhz = pdh.value("cpu_freq").filter(|f| *f > 0.0).map(|f| f.round() as u32);
             let base = clock_base(self.reg_mhz, snap.cpu.pdh_freq_mhz, snap.cpu.mhz_limit, snap.cpu.max_mhz);
             // The only live clock: without it there is no current clock at all (#243, rule 38).

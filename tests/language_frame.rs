@@ -14,6 +14,7 @@ use tmop::assistant::config::{Assistant, Mode, Probe, SavedAddress};
 use tmop::assistant::provider::OutputMode;
 use tmop::metrics::age::Age;
 use tmop::i18n::Lang;
+use tmop::metrics::cpu_limit::CpuLimit;
 use tmop::metrics::{DiskDrive, GpuAdapter, History, Snapshot};
 use tmop::pro::bench::{BenchResult, Test};
 use tmop::pro::recorder::{Event as Recorded, EventKind};
@@ -1065,7 +1066,22 @@ fn the_setting(run: &mut Run) {
         let drawn = run.settled(size);
         assert!(has(&drawn, "\u{8bbe}\u{7f6e}") || run.app.lang() == Lang::En && has(&drawn, "Settings"), "{value}, system {system:?}");
         assert_eq!(run.app.settings.appearance.language, value);
+        // The way back for who cannot read it, in the words of the language it leads to: in every size, inside the window.
+        for (to, text) in Lang::ZhCn.ways_out() {
+            for size in [size, (720.0, 480.0)] {
+                run.app.settings.appearance.language = value.into();
+                let drawn = run.settled(size);
+                if run.app.lang() == Lang::ZhCn {
+                    let button = find(&drawn, text).ink;
+                    assert!(button.right() < size.0 && button.bottom() < size.1, "{text} at {size:?}: {button:?}");
+                    run.click(size, button.center());
+                    assert_eq!(run.app.settings.appearance.language, to.id());
+                    assert!(!has(&run.settled(size), text), "{text}: there is nothing to go back from");
+                }
+            }
+        }
     }
+    assert!(Lang::En.ways_out().is_empty() && Lang::De.ways_out().is_empty());
     run.app.settings.appearance.language = "en".into();
     // The choice itself: opened, then Deutsch picked.
     run.app.system_lang = Lang::En;
@@ -1155,6 +1171,7 @@ fn full_snapshot() -> Snapshot {
     s.cpu.name = "Made Up GPU maker's CPU".into();
     (s.cpu.kernel_pct, s.cpu.current_mhz, s.cpu.boost_mhz, s.cpu.logical_count) = (Some(3.0), Some(4200), Some(5000), 8);
     (s.cpu.per_core_pct, s.cpu.per_core_mhz) = (vec![Some(12.0); 8], vec![4200; 8]);
+    (s.cpu.limit, s.cpu.mhz_limit, s.cpu.max_mhz) = (Some(CpuLimit::Performance { pct: 80.0, flags: Some(1) }), Some(3400), Some(5000));
     (s.memory.commit_used, s.memory.commit_limit, s.memory.swap_total, s.memory.swap_used) = (Some(20 * GB), Some(40 * GB), Some(8 * GB), Some(GB));
     (s.memory.hard_faults, s.memory.pages_read) = (Some(12.0), Some(40.0));
     s.memory.cached = Some(30 * GB);
@@ -1209,6 +1226,7 @@ fn the_performance_page(run: &mut Run) {
     (poor.gpu.utilization_pct, poor.thermal) = (None, Default::default());
     poor.disk.drives.clear();
     (poor.cpu.logical_count, poor.gpu.engines) = (1, Vec::new());
+    poor.cpu.limit = Some(CpuLimit::Throttle { core: Some(12_345), package: Some(67_890), rose: Some(true) });
     poor.gpu.adapters.iter_mut().for_each(|a| (a.utilization_pct, a.unified, a.temps, a.temperature_c) = (None, true, Vec::new(), None));
     poor.gpu.processes.clear();
     let mut partial = full.clone();
@@ -1218,11 +1236,6 @@ fn the_performance_page(run: &mut Run) {
     run.app.caps.thermal = true;
     let details = tmop::pro::inventory::CpuDetails { sockets: 1, cores: 8, logical: 16, virtualization: Some(true), fast_startup: Some(false), ..Default::default() };
     run.app.pro.cpu_details = Some(details);
-    run.app.pro.power.start(|| Err("made up".to_string()));
-    while run.app.pro.power.is_loading() {
-        run.app.pro.power.poll();
-        std::thread::sleep(Duration::from_millis(2));
-    }
     run.app.perf.thermal_peak = Some((71.0, "14:03".into()));
     // A Docker engine with two containers.
     run.app.docker.last_status = EngineStatus::Connected;
@@ -1246,6 +1259,8 @@ fn the_performance_page(run: &mut Run) {
             // What was clicked does not matter here: each frame shows the same.
             run.app.device = device;
             run.app.settings.window.gpu_activity_expanded = activity;
+            // Kept fresh: after a minute the page would read the power plan of this computer.
+            load(&mut run.app.pro.power, &Err("made up".to_string()));
             let fd = FrameData { snap, taken: snap, age: Age::Now, hist: &hist, rows: &rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: separate, disks_separated: separate };
             run.lang = lang;
             run.page(size, events, |app, ui| app.performance_page(ui, &fd))
@@ -1292,7 +1307,7 @@ fn the_performance_page(run: &mut Run) {
     assert_eq!(wrong, Vec::<String>::new());
     // Where the system does not tell the GPU load of a process, the page says that.
     let gpu_process = if run.app.caps.proc.gpu { "Prozess 77" } else { "Dieses System meldet keine GPU-Auslastung einzelner Prozesse" };
-    for want in ["Arbeitsspeicher", "Datentr\u{e4}ger", "Temperaturen", "8 Kerne \u{b7} 16 Threads \u{b7} Basis 3.40 GHz", "LOGISCHE PROZESSOREN \u{b7} GESAMT", "CPU-DETAILS", "Basisgeschwindigkeit", "In Verwendung", "Dedizierter Speicher", "GPU-AKTIVIT\u{c4}T", gpu_process, "Aktive Zeit", "Datentr\u{e4}ger 0 (C: D:)", "Verbindungsgeschwindigkeit", "2 Temperaturzonen", "1 / 2 aktiv", "wird neu gestartet", "AUSLASTUNG", "gruppiert", "einzeln"] {
+    for want in ["Arbeitsspeicher", "Datentr\u{e4}ger", "Temperaturen", "8 Kerne \u{b7} 16 Threads \u{b7} Basis 3.40 GHz", "LOGISCHE PROZESSOREN \u{b7} GESAMT", "CPU-DETAILS", "Leistungslimit", "80% \u{b7} Flags 0x1", "Hitzedrosselungen (Kern)", "12345", "Hitzedrosselungen (Paket)", "67890", "Taktlimit", "Basisgeschwindigkeit", "In Verwendung", "Dedizierter Speicher", "GPU-AKTIVIT\u{c4}T", gpu_process, "Aktive Zeit", "Datentr\u{e4}ger 0 (C: D:)", "Verbindungsgeschwindigkeit", "2 Temperaturzonen", "1 / 2 aktiv", "wird neu gestartet", "AUSLASTUNG", "gruppiert", "einzeln"] {
         assert!(all.contains(want), "{want:?} was never drawn: {all:#?}");
     }
 }
@@ -1559,6 +1574,12 @@ fn the_power_page(run: &mut Run) {
     for (name, data) in [("laptop", Ok(laptop)), ("on battery", Ok(on_battery)), ("Linux", Ok(linux)), ("macOS", Ok(mac)), ("nothing", Ok(PowerInfo { note: Note::PlatformProfile, ..Default::default() })), ("failed", Err("made up".to_string()))] {
         // Not every machine tells its clocks; the page is drawn both ways on each of them.
         run.app.caps.clocks = name != "nothing";
+        // Each way a system reports that the CPU is held back, and one that does not.
+        snap.cpu.limit = match name {
+            "Linux" => Some(CpuLimit::Throttle { core: Some(12_345), package: Some(67_890), rose: Some(true) }),
+            "macOS" => None,
+            _ => Some(CpuLimit::Performance { pct: 80.0, flags: Some(1) }),
+        };
         let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
             load(&mut run.app.pro.power, &data);
             plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.power_page(ui, fd))
@@ -1570,7 +1591,7 @@ fn the_power_page(run: &mut Run) {
     }
     // On this width the cycles give way beside the capacities, in English when there are more of them.
     wrong.retain(|w| !(w.contains("(1000.0") && w.contains("shortened: \"41.2 von 47.5 Wh (neu)")));
-    finished(wrong, all, &["Energie & Takt", "Netzbetrieb", "Akkubetrieb", "Nie", "TAKTVERLAUF \u{b7} 3 S", "Mittelwert", "41.2 von 47.5 Wh (neu) \u{b7} 312 Zyklen", "AKTIV", "Das Lesen ist fehlgeschlagen: made up"]);
+    finished(wrong, all, &["Energie & Takt", "Netzbetrieb", "Akkubetrieb", "Nie", "TAKTVERLAUF \u{b7} 3 S", "Mittelwert", "Begrenzt", "begrenzt auf 80% \u{b7} 4.20 GHz", "durch Hitze gedrosselt \u{b7} 4.20 GHz", "41.2 von 47.5 Wh (neu) \u{b7} 312 Zyklen", "AKTIV", "Das Lesen ist fehlgeschlagen: made up"]);
 }
 
 fn the_recorder_page(run: &mut Run) {

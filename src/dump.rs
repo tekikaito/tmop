@@ -5,6 +5,7 @@
 //! A value that may be missing is printed through [`Reading::plain`] or [`opt`]: the value, or
 //! `n/a` (#110), never 0 and never Rust syntax.
 
+use crate::metrics::cpu_limit::CpuLimit;
 use crate::metrics::drive_temp::DriveTemp;
 use crate::metrics::reading::{Reading, NONE_PLAIN};
 use crate::metrics::{GpuAdapter, GpuRead, Snapshot, Sources};
@@ -113,6 +114,12 @@ pub fn report(out: &mut dyn Write, s: &Snapshot, procs: &mut [ProcessRow], os: O
     } else {
         let diag: String = s.cpu.diag.iter().map(|(k, v)| format!("  {k} {v}")).collect();
         writeln!(out, "Clock    base {} MHz  max {}  boost {}  live {}{diag}", opt(s.cpu.base_mhz), opt(s.cpu.max_mhz), opt(s.cpu.boost_mhz), live)?;
+    }
+    // What the system reports about the CPU being held back, as it reports it (#220, rule 268).
+    match s.cpu.limit {
+        Some(CpuLimit::Performance { pct, flags }) => writeln!(out, "Limit    performance limit {pct:.0}%  flags {}", opt(flags.map(|f| format!("{f:#x}"))))?,
+        Some(CpuLimit::Throttle { core, package, rose }) => writeln!(out, "Limit    thermal throttle events since start: core {}  package {}  new since the sample before {}", opt(core), opt(package), opt(rose))?,
+        None => writeln!(out, "Limit    {NONE_PLAIN}")?,
     }
     // The processor's own model: an estimate, marked in its label (rule 45).
     let package = s.cpu.package_power().label("CPU package");
@@ -248,6 +255,7 @@ mod tests {
         s.cpu.max_mhz = Some(4000);
         s.cpu.current_mhz = Some(3400);
         s.cpu.perf_pct = Some(113.3);
+        s.cpu.limit = CpuLimit::performance(Some(80.0), Some(1.0));
         s.cpu.power = Some(CpuPower { watts: 20.0, packages: vec![(0, 20.0)], source: "RAPL" });
         s.memory.total = 16 << 30;
         s.memory.available = 12 << 30;
@@ -330,6 +338,7 @@ mod tests {
         let want = "\
 CPU      25.0%  kernel  5.5%  cores 2  clock 3400 MHz
 Clock    base 3000 MHz  MaxMhz 4000  MhzLimit n/a  %ProcessorPerformance 113.3  ProcessorFrequency n/a  live true
+Limit    performance limit 80%  flags 0x1
 Power    CPU package (est.) 20.0 W  package 0 20.0 W  [RAPL]
 Power    est. per process (no idle level yet): attributed 3.00 W, not attributed 17.00 W; top: busy.exe (1200) 12.0% 2.4 W, System (4) 3.0% 0.6 W
 Battery  64%  not charging  rate -9.2 W  energy 32000 / 49420 mWh  left 12600 s (est.)  health 87% (est.)  cycles 245  ac no
@@ -361,6 +370,7 @@ Groups   3 by app, largest: System (4) 1, busy.exe (1200) 1, idle.exe (1300) 1
         s.cpu.kernel_pct = None;
         s.cpu.per_core_pct = vec![None, None];
         s.cpu.power = None;
+        s.cpu.limit = None;
         s.cpu.diag = vec![("scaling", 1.5)];
         s.handle_count = None;
         s.errors = vec!["no sensors".into()];
@@ -368,6 +378,7 @@ Groups   3 by app, largest: System (4) 1, busy.exe (1200) 1, idle.exe (1300) 1
         let want = "\
 CPU        n/a  kernel   n/a  cores 2  clock 3400 MHz
 Clock    base 3000 MHz  max 4000  boost n/a  live true  scaling 1.5
+Limit    n/a
 Power    CPU package (est.) n/a
 Battery  64%  not charging  rate -9.2 W  energy 32000 / 49420 mWh  left 12600 s (est.)  health 87% (est.)  cycles 245  ac no
 Memory    25.0%  4294967296 / 17179869184 bytes
@@ -431,6 +442,18 @@ CPU      25.0%  kernel  5.5%  cores 2  clock n/a MHz
 Clock    base 3000 MHz  max 4000  boost 4200  live false
 ";
         assert_eq!(lines_of(&text(&s, Os::MacOs, &sources(None, "Open files")), &["CPU ", "Clock "]), want);
+    }
+
+    /// The CPU held back (#220, rule 268): the figures as the system gives them, `n/a` for one it does not.
+    #[test]
+    fn the_report_of_the_cpu_limit() {
+        let line = |limit| {
+            let mut s = full();
+            s.cpu.limit = Some(limit);
+            lines_of(&text(&s, Os::Linux, &sources(None, "Open files")), &["Limit "])
+        };
+        assert_eq!(line(CpuLimit::Performance { pct: 100.0, flags: None }), "Limit    performance limit 100%  flags n/a\n");
+        assert_eq!(line(CpuLimit::Throttle { core: Some(12), package: None, rose: Some(true) }), "Limit    thermal throttle events since start: core 12  package n/a  new since the sample before true\n");
     }
 
     /// Disk counters that could not be read (#243, rule 39): n/a, never 0; the drive's other

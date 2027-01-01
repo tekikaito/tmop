@@ -1276,9 +1276,16 @@ impl App {
             // The last: a figure of the sample.
             self.caps.clocks.then(|| (tr!(lang, fastest_core), s.cpu.fastest_core().text(ghz), true)),
         ];
+        // What the system reports about the CPU being held back (#220), only where it reports it: by the sample as taken, so that a
+        // line does not go away when that is too old to show. Windows gives the maximum as the frequency limit where there is none.
+        let taken = &fd.taken.cpu;
+        let limits = taken.limit.iter().flat_map(|l| super::power_page::limit::raw(lang, l)).map(|(name, value)| (name, if s.cpu.limit.is_some() { value } else { NONE_TEXT.into() }, true));
+        let limited = taken.mhz_limit.zip(taken.max_mhz).is_some_and(|(l, max)| l > 0 && l < max);
+        let held = limits.chain(limited.then(|| (tr!(lang, frequency_limit), speed(s.cpu.mhz_limit), true)));
         let items: Vec<(String, String, bool, Option<Color32>)> = clocks
             .into_iter()
             .flatten()
+            .chain(held)
             .chain([(tr!(lang, kernel_time), s.cpu.kernel().text(|v| format!("{v:.1}%")), true)])
             .chain([
             (words::power_plan(lang), plan),
@@ -1293,7 +1300,7 @@ impl App {
         ].map(|(k, v)| (k, v, false)))
         // Fast Startup is a Windows setting; other OSes report None and get no row.
         .chain((cfg!(windows) || det.fast_startup.is_some()).then(|| (tr!(lang, fast_startup), yes_no(det.fast_startup), false)))
-        // The two figures of the sample are faint while it is old (rule 258).
+        // The figures of the sample are faint while it is old (rule 258).
         .map(|(k, v, sampled)| (k.to_string(), v, false, (sampled && fd.age.is_old()).then_some(pal.text_faint)))
         .collect();
         let cols = if w >= 900.0 { 3 } else if w >= 560.0 { 2 } else { 1 };

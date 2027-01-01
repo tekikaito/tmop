@@ -143,6 +143,15 @@ impl Lang {
         }
     }
 
+    /// The ways out of this language, for somebody who chose it by mistake and cannot read its letters: each language with other
+    /// letters, and the words for it in that language. Empty for one in Latin letters, where "Deutsch" and "English" are easy to find.
+    pub fn ways_out(self) -> Vec<(Lang, &'static str)> {
+        match self {
+            Lang::ZhCn => [Lang::En, Lang::De].map(|l| (l, crate::tr!(l, language_back))).to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The language for `appearance.language`: `system` is the language `system`; a value without a language here (a typing
     /// mistake, one of a newer TMOP) is English.
     pub fn of_setting(value: &str, system: Lang) -> Lang {

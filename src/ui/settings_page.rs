@@ -253,6 +253,9 @@ fn font_label(lang: Lang, saved: &str, missing: bool) -> String {
     }
 }
 
+/// What a button of [`Lang::ways_out`] needs beside its text: the icon, the margins and the gap to the next one.
+const WAY_OUT_FRAME: f32 = 60.0;
+
 /// The language (#398): that of the system, then each one by its own name. A saved value without a language here shows the
 /// one in use (English) and is kept until something is picked, and so does one `no_font` can show. Returns whether it changed.
 fn language_row(ui: &mut egui::Ui, pal: &Palette, lang: Lang, system: Lang, no_font: bool, a: &mut settings::Appearance) -> bool {
@@ -1026,8 +1029,20 @@ impl App {
         let caps = self.caps;
         let software_gl = self.software_gl;
         let subtitle = tr!(lang, settings_subtitle, path = settings::default_path().display().to_string(), shortcut = widgets::keys(lang, Page::Settings.shortcut()));
-        let body = self.page_title(ui, &pal, Page::Settings.title(lang), &subtitle);
-        let area = Rect::from_min_max(pos2(body.left(), body.top() + 4.0), pos2(body.right(), body.bottom()));
+        // In the title row of every section, where it is seen without reading a word of the page.
+        let ways_out = lang.ways_out();
+        let need = ways_out.iter().map(|(_, text)| widgets::text_width(ui.painter(), text, theme::ui(13.0)) + WAY_OUT_FRAME).sum::<f32>();
+        let body = self.page_title_beside(ui, &pal, Page::Settings.title(lang), &subtitle, need);
+        let (tools, below) = super::pro_pages::page_layout(body, need);
+        let top = if ways_out.is_empty() { body.top() + 4.0 } else { below.top() };
+        let way_out = super::pro_pages::toolbar(ui, tools, |ui| {
+            ways_out.iter().rev().filter(|(_, text)| widgets::button(ui, text, &pal, Some(Icon::Globe)).clicked()).map(|(l, _)| *l).last()
+        });
+        if let Some(l) = way_out {
+            self.settings.appearance.language = l.id().into();
+            self.settings_dirty = true;
+        }
+        let area = Rect::from_min_max(pos2(body.left(), top), pos2(body.right(), body.bottom()));
         let nav = Rect::from_min_size(area.min, vec2(NAV_W, area.height()));
         let column = super::kit::to_status_bar(Rect::from_min_max(pos2(nav.right() + 20.0, area.top()), pos2(area.right() + super::SCROLL_PAD, area.bottom())));
         let mut changed = false;
