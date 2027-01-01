@@ -196,6 +196,7 @@ texts! {
 
     language = "Language";
     language_hint = "What is not translated yet is shown in English. The command line, exported files and log lines are always English.";
+    language_no_font = "No installed font has Chinese characters, so TMOP is shown in English. Install one, such as Noto Sans CJK, and start TMOP again.";
     language_system(name) = "System ({name})";
     theme = "Theme";
     theme_system = "System";

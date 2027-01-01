@@ -146,22 +146,26 @@ fn an_outdated_question_is_not_shown() {
     assert_eq!(show(WHOLE, ONE_OTHER, "ask", vec![("name", "x".into())], None), "x l\u{f6}schen?");
 }
 
-/// The same with the real texts: when only the English of a warning changes, its German is not shown, and that of an ordinary
+/// The same with the real texts: when only the English of a warning changes, its translation is not shown, and that of an ordinary
 /// text is.
 #[test]
 fn no_real_warning_outlives_its_english() {
-    let file = Lang::De.file().unwrap();
+    [Lang::De, Lang::ZhCn].into_iter().for_each(warnings_follow_their_english);
+}
+
+fn warnings_follow_their_english(lang: Lang) {
+    let file = lang.file().unwrap();
     let mut seen = 0;
     for e in TABLE {
         let changed: Vec<&'static str> = e.english.iter().map(|t| &*format!("{t} Now it says more.").leak()).collect();
         let table = [Entry { key: e.key, args: e.args, english: changed.leak(), warning: e.warning }];
         let lines: String = file.lines().filter(|l| l.split([' ', '.', '=']).next() == Some(e.key)).map(|l| format!("{l}\n")).collect();
-        let c = Catalog::read(&lines, &table, Lang::De.forms());
+        let c = Catalog::read(&lines, &table, lang.forms());
         assert_eq!(c.problems, [], "{}", e.key);
         assert_eq!((c.forms_of(0).is_none(), c.outdated.len(), c.changed.len()), if e.warning { (true, 1, 0) } else { (false, 0, 1) }, "{}", e.key);
         if e.warning {
             // What the page shows then: the new English.
-            let shown = template(Lang::De, Some(&c), &table[0], 0, (e.english.len() == 2).then_some(2));
+            let shown = template(lang, Some(&c), &table[0], 0, (e.english.len() == 2).then_some(2));
             assert!(shown.ends_with("Now it says more."), "{}: {shown}", e.key);
             seen += 1;
         }
@@ -224,7 +228,7 @@ fn a_changed_english_text_is_reported() {
 /// A text without arguments is not put together anew for each frame.
 #[test]
 fn a_plain_text_is_made_once() {
-    for lang in [Lang::En, Lang::De, Lang::Marked] {
+    for lang in [Lang::En, Lang::De, Lang::ZhCn, Lang::Marked] {
         assert!(std::ptr::eq(tr!(lang, cancel), label::cancel.show(lang)), "{lang:?}");
     }
     assert_eq!(label::cancel.show(Lang::Marked), "\u{ab}Cancel\u{bb}");
@@ -295,6 +299,8 @@ fn the_language_files_have_no_mistakes() {
         let gaps: Vec<&str> = c.missing.iter().chain(&c.outdated).copied().collect();
         match lang {
             Lang::De => assert_eq!(gaps, GERMAN_GAPS, "write the German text, or the gap into this test"),
+            // A release may ship with gaps here, and the English text shows. A question before something is lost is no such gap.
+            Lang::ZhCn => assert!(c.missing.len() * 10 < TABLE.len() && !gaps.iter().any(|k| TABLE.iter().any(|e| e.key == *k && e.warning)), "{gaps:?}"),
             Lang::En | Lang::Marked => unreachable!("no file"),
         }
     }
@@ -356,24 +362,91 @@ fn german_keeps_to_its_glossary() {
     assert_eq!(tr!(Lang::De, nav_flight_recorder), "Flight Recorder");
 }
 
+/// The rules of docs/translating/chinese-glossary.md that a program can check.
+#[test]
+fn chinese_keeps_to_its_rules() {
+    let han = |c: char| ('\u{3400}'..='\u{9fff}').contains(&c);
+    let full = |c: char| matches!(c, '\u{3001}' | '\u{3002}' | '\u{ff01}' | '\u{ff08}' | '\u{ff09}' | '\u{ff0c}' | '\u{ff1a}' | '\u{ff1b}' | '\u{ff1f}');
+    let wrong = |text: &str| -> Option<&'static str> {
+        // "you", in both forms. "mini" is written with one of them.
+        if text.replace("\u{8ff7}\u{4f60}", "").contains(['\u{4f60}', '\u{60a8}']) {
+            return Some("addresses the reader");
+        }
+        if text.contains("...") || text.contains("\u{2026}\u{2026}") {
+            return Some("dots");
+        }
+        let chars: Vec<char> = text.chars().collect();
+        chars.windows(2).find_map(|w| {
+            let (a, b) = (w[0], w[1]);
+            if han(a) && ",;:?!()".contains(b) || ",;?!".contains(a) && han(b) {
+                Some("a half-width sign")
+            } else if han(a) && b.is_ascii_alphanumeric() || a.is_ascii_alphanumeric() && han(b) {
+                Some("no space")
+            } else if full(a) && b == ' ' || a == ' ' && full(b) {
+                Some("a space beside a full-width sign")
+            } else {
+                None
+            }
+        })
+    };
+    for (text, want) in [
+        ("\u{5220}\u{9664} 3 \u{4e2a}\u{6587}\u{4ef6}\u{ff1f}", None),
+        ("\u{5220}\u{9664}3 \u{4e2a}", Some("no space")),
+        ("\u{5220}\u{9664}?", Some("a half-width sign")),
+        ("\u{5220}\u{9664}\u{ff1f} A", Some("a space beside a full-width sign")),
+        ("\u{6b63}\u{5728}\u{8bfb}\u{53d6}...", Some("dots")),
+        ("\u{60a8}\u{7684}", Some("addresses the reader")),
+    ] {
+        assert_eq!(wrong(text), want, "{text}");
+    }
+    // ":tag" and ":/path" are as Docker writes them.
+    let c = Catalog::read(Lang::ZhCn.file().unwrap(), TABLE, Lang::ZhCn.forms());
+    let found: Vec<String> = TABLE.iter().enumerate().flat_map(|(i, e)| c.forms_of(i).unwrap_or_default().iter().filter_map(|t| wrong(&t.replace(":tag", "").replace(":/", "/")).map(|w| format!("{}: {w}: {t}", e.key)))).collect();
+    assert_eq!(found, Vec::<String>::new());
+}
+
+#[test]
+fn a_space_stands_between_sentences_but_not_behind_a_full_width_stop() {
+    assert_eq!(in_a_row(["One.", "Two.", "Three."]), "One. Two. Three.");
+    assert_eq!(in_a_row(["\u{4e00}\u{3002}", "\u{4e8c}\u{3002}"]), "\u{4e00}\u{3002}\u{4e8c}\u{3002}");
+    assert_eq!(in_a_row(Vec::<String>::new()), "");
+    assert_eq!(sentences(Lang::En, "One", "Two."), "One. Two.");
+    assert_eq!(sentences(Lang::ZhCn, "\u{4e00}", "\u{4e8c}\u{3002}"), "\u{4e00}\u{3002}\u{4e8c}\u{3002}");
+}
+
 /// Two arguments that changed places read well and say something wrong ("L {write} \u{b7} S {read}"), which only somebody who knows
-/// both languages sees. So a German text with its arguments in another order than the English one is written down here.
+/// both languages sees. So a translation with its arguments in another order than the English text is written down here.
 #[test]
 fn arguments_in_another_order_are_meant() {
+    // The Chinese ones are looked through in the same way.
+    const CHINESE: &[&str] = &[
+        // "{all} of them, {n}": the whole comes first. So do the month of a day and what a mode is switched on for.
+        "clean_up_question", "done_mode_on", "done_mode_off", "root_mode_off", "day_and_time",
+        // These say {bin} once more or once less.
+        "goes_to_bin_later", "items_moved", "del_is_bin", "del_bin_not_emptied",
+        "panel_some_candidates", "panel_some_findings", "read_not_read", "read_in_part", "read_short", "panel_from_warning",
+    ];
     // "belegt mit 3 Prozessen 2 GB Arbeitsspeicher": the number of processes comes first. "Images: 3 entfernt": what was removed.
     const MEANT: &[&str] = &["doing_memory_across", "doing_cpu_across", "doing_disk_across", "alert_above", "said_pruned_size", "said_pruned",
         // "{n}-mal ein Absturz von X": how often comes first. "75 Sekunden lang bei 50 %": so does how long.
         "found_blue_screen_code", "found_file_system", "found_app_crash", "measured_plan_state", "measured_plan_clock", "measured_system_limit", "measured_no_cause"];
     let order = |t: &str| split(t).unwrap().into_iter().filter_map(|p| if let Part::Arg(a) = p { Some(a.to_string()) } else { None }).collect::<Vec<_>>();
-    let c = Catalog::read(Lang::De.file().unwrap(), TABLE, Lang::De.forms());
-    let mut found = Vec::new();
-    for (i, e) in TABLE.iter().enumerate() {
-        let forms = c.forms_of(i).unwrap_or_default();
-        if forms.iter().zip(e.english).any(|(de, en)| order(de) != order(en)) {
-            found.push(e.key);
+    for (lang, meant) in [(Lang::De, MEANT), (Lang::ZhCn, CHINESE)] {
+        let c = Catalog::read(lang.file().unwrap(), TABLE, lang.forms());
+        let mut found = Vec::new();
+        for (i, e) in TABLE.iter().enumerate() {
+            let forms = c.forms_of(i).unwrap_or_default();
+            // The last forms: those for any count.
+            let same = match lang {
+                Lang::ZhCn => forms.first().is_none_or(|t| order(t) == order(e.english.last().unwrap())),
+                _ => !forms.iter().zip(e.english).any(|(de, en)| order(de) != order(en)),
+            };
+            if !same {
+                found.push(e.key);
+            }
         }
+        assert_eq!(found, meant, "{lang:?}");
     }
-    assert_eq!(found, MEANT);
 }
 
 /// What stands right behind an argument belongs to it: "{percent}%" is no figure without its sign, and "{size} GB" has a unit. So
@@ -430,7 +503,7 @@ fn an_english_sentence_is_found_again() {
 
 #[test]
 fn the_language_of_the_setting() {
-    for (value, want) in [("en", Lang::En), ("de", Lang::De), ("zh-CN", Lang::En), ("DE", Lang::En), ("", Lang::En), ("klingon", Lang::En)] {
+    for (value, want) in [("en", Lang::En), ("de", Lang::De), ("zh-CN", Lang::ZhCn), ("zh-TW", Lang::En), ("DE", Lang::En), ("", Lang::En), ("klingon", Lang::En)] {
         for system in Lang::ALL {
             assert_eq!(Lang::of_setting(value, system), want, "{value}");
         }
@@ -453,8 +526,10 @@ fn the_language_of_the_system() {
         (&["de", "C.UTF-8"], Lang::En),
         (&["de", "POSIX"], Lang::En),
         (&["den"], Lang::En),
-        // Chinese has no texts yet, so the next language counts.
-        (&["zh-Hans-CN", "de-DE"], Lang::De),
+        (&["zh-Hans-CN", "de-DE"], Lang::ZhCn),
+        (&["zh_CN.UTF-8"], Lang::ZhCn),
+        // Traditional characters are not there, so the next language counts.
+        (&["zh-Hant-TW", "de-DE"], Lang::De),
         (&[], Lang::En),
     ] {
         assert_eq!(Lang::of_tags(tags), want, "{tags:?}");

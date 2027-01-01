@@ -352,7 +352,7 @@ mod tests {
         let not_started = OpenError::NotStarted("made-up reason".into());
         assert_eq!(open_error(Lang::En, &not_started), not_started.to_string());
         for lang in Lang::ALL {
-            assert!(open_error(lang, &not_started).ends_with(": made-up reason"));
+            assert!(open_error(lang, &not_started).replace('\u{ff1a}', ": ").ends_with(": made-up reason"));
             let mut all: Vec<String> = errors.iter().map(|e| change_error(lang, e)).chain([Risk::Downloads, Risk::Temporary, Risk::Removable].map(|r| risk_text(lang, r).to_string())).collect();
             all.sort();
             all.dedup();

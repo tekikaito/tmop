@@ -879,8 +879,9 @@ Korean, Chinese characters that the Korean font has too are drawn by it until th
 ## Languages (#398)
 
 The English texts stand in the code, in the table of `src/i18n/texts.rs`. Every other language is one text file next to it, built
-into the program: `src/i18n/de.txt`. `src/i18n/file.rs` reads such a file. The German words are in
-`docs/translating/german-glossary.md`. German so far: the sidebar, the header and the status bar, the popout, the compact mode, the menu of the icon in the
+into the program: `src/i18n/de.txt` and `src/i18n/zh-CN.txt`. `src/i18n/file.rs` reads such a file. The words are in
+`docs/translating/german-glossary.md` and `docs/translating/chinese-glossary.md`. Simplified Chinese has all texts and is marked as
+experimental, as nobody who speaks it has read them all. German so far: the sidebar, the header and the status bar, the popout, the compact mode, the menu of the icon in the
 notification area, the menu of a table's header, all sections of the *Settings*, the notifications of the alerts, the *Summary* page, the
 *Processes* page with its details, menus and dialogs, the *Performance* page with *GPU activity*, the *Connections* page, the *Power & Freq* page, the *Flight Recorder* page, the *Findings* page, the *Installed Apps* page, the *Benchmarks* page, the *System Info*, *App history*, *Startup apps*, *Users* and *Services* pages with the questions before a service is stopped, the *Drivers* page, and the *Disk Space* page with *Clean up*, *Candidates* and the questions before something is deleted, the assistant's panels on *Findings* and *Candidates* without what is sent to the model and what it answers, and the *Docker* page without what the engine, a container or Compose says itself.
 
@@ -906,14 +907,17 @@ notification area, the menu of a table's header, all sections of the *Settings*,
 - **Rule 227, the language is a choice, also while TMOP runs.** `appearance.language` is `en`, `de`, `zh-CN` or `system`. Without it TMOP is
   English, so an update changes nothing. `system` takes the first language of the system that TMOP has. Chinese in traditional
   characters (`zh-TW`, `zh-Hant-HK`) is not `zh-CN`. On Linux `LANGUAGE` counts only together with a locale, as for other
-  programs: `LANGUAGE=de` without `LANG` is English. An unknown value is English and stays in the file, and so does
-  `zh-CN`, which has no texts yet. After a change everything that is drawn from data has the new language in the next frame: the
+  programs: `LANGUAGE=de` without `LANG` is English. An unknown value is English and stays in the file. So does
+  `zh-CN` on a machine without a font for it: TMOP is English there and the settings say why. A start in Chinese waits up to 1.5 s
+  for the font, so that the first frame has no boxes, and the font for it goes before those of the system's language. After a change everything that is drawn from data has the new language in the next frame: the
   pages, open questions, the popout and the menu of the icon. A finished sentence keeps its language until it is replaced or
   closed: the message in the status bar, the message of the palettes, the first line of the list of what was not deleted, and the
   notices that the Docker page already shows.
 - **Rule 228, a translated page shows no English and keeps its layout.** At each window size tested, the German page is compared with
   the English one: a text in both is a figure, a name or a word both languages have. No text is drawn over another one or cut
-  off, and no icon is drawn over a text.
+  off, and no icon is drawn over a text. Chinese pages are not drawn in a test, as not every machine has a font: no Chinese text is
+  wider than the wider of the English and the German one by more than a character, except those listed in
+  `no_chinese_text_is_wider_than_the_others`.
 - **Rule 229, the sidebar has room for 60 points.** The short name of every page in every language fits, also in the heavier
   type of the page shown.
 - **Rule 263, a highlighted part is marked in the text.** `*…*` in the table and in the language file, and one part at most.

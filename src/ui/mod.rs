@@ -58,7 +58,7 @@ pub mod widgets;
 pub mod window_mode;
 
 use crate::docker::model::EngineStatus;
-use crate::i18n::Lang;
+use crate::i18n::{self, Lang};
 use crate::metrics::age::Age;
 use crate::metrics::reading::{Reading, NONE_TEXT};
 use crate::metrics::{history_capacity, History, Sampler, Snapshot};
@@ -822,9 +822,18 @@ fn sampler_hook(alerts: impl Fn(&Snapshot, &[ProcessRow]) + Send + 'static, repa
     }
 }
 
+/// How long the start waits for the font of a language in Chinese characters; then the window comes without it.
+const FONT_WAIT: Duration = Duration::from_millis(1500);
+
 impl App {
-    /// The language of the interface (#398).
+    /// The language of the interface (#398): the one chosen, or English when no installed font can show it.
     pub fn lang(&self) -> Lang {
+        let lang = self.chosen_lang();
+        if lang == Lang::ZhCn && self.system_fonts.no_chinese() { i18n::NO_FONT } else { lang }
+    }
+
+    /// The language of the setting.
+    fn chosen_lang(&self) -> Lang {
         Lang::of_setting(&self.settings.appearance.language, self.system_lang)
     }
 
@@ -838,6 +847,11 @@ impl App {
         let alert_cfg = std::sync::Arc::new(std::sync::Mutex::new(crate::alerts::Config::from_settings(&settings.alerts, settings.fahrenheit())));
         let system_lang = Lang::of_tags(&crate::platform::languages::preferred());
         let lang = Lang::of_setting(&settings.appearance.language, system_lang);
+        if lang == Lang::ZhCn {
+            system_fonts.prefer(Some(lang.id()));
+            system_fonts.find_chinese(FONT_WAIT);
+        }
+        let lang = if lang == Lang::ZhCn && system_fonts.no_chinese() { i18n::NO_FONT } else { lang };
         let alert_lang = std::sync::Arc::new(std::sync::Mutex::new(lang));
         let alerts_hook = {
             let lang = alert_lang.clone();
@@ -1464,6 +1478,8 @@ impl eframe::App for App {
     /// Before the frame begins, the one moment at which no text is laid out: the popout is drawn
     /// inside the main window's frame and would take new fonts over in the middle of it.
     fn raw_input_hook(&mut self, ctx: &egui::Context, _raw_input: &mut egui::RawInput) {
+        let chinese = self.chosen_lang() == Lang::ZhCn;
+        self.system_fonts.prefer(chinese.then(|| Lang::ZhCn.id()));
         self.system_fonts.apply(ctx);
     }
 

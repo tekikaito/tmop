@@ -197,7 +197,7 @@ fn contents(ui: &mut egui::Ui, pal: &Palette, lang: Lang, p: &Panel, may: Result
             if let Ok(asks) = &sheet.asks {
                 place(ui, pal, lang, settings);
                 say(ui, pal, &match may {
-                    Ok(()) => plain(format!("{} {}", tr!(lang, panel_nothing_sent_warning), say_what::patience(lang, settings))),
+                    Ok(()) => plain(crate::i18n::in_a_row([tr!(lang, panel_nothing_sent_warning), say_what::patience(lang, settings).as_ref()])),
                     Err(why) => Line { tone: Tone::Warn, text: say_what::not_now(lang, why).into() },
                 });
                 preview(ui, pal, lang, asks, p.open);
@@ -207,11 +207,11 @@ fn contents(ui: &mut egui::Ui, pal: &Palette, lang: Lang, p: &Panel, may: Result
         Stage::Asking { sheet, since } => {
             place(ui, pal, lang, settings);
             text(ui, &tr!(lang, panel_waiting, model = make_visible(&settings.model), time = say_what::elapsed(lang, since.elapsed())), theme::ui(13.0), pal.text);
-            say(ui, pal, &plain(format!("{} {}", say_what::patience(lang, settings), tr!(lang, panel_may_leave))));
+            say(ui, pal, &plain(crate::i18n::in_a_row([say_what::patience(lang, settings).as_ref(), tr!(lang, panel_may_leave)])));
             sheet.asks.iter().for_each(|a| preview(ui, pal, lang, a, p.open));
         }
         Stage::Answered { sheet, checked, took } => {
-            warning(ui, pal, &format!("{} {}", tr!(lang, panel_from_a_model_warning), say_what::changed_nothing(lang, p.kind)));
+            warning(ui, pal, &crate::i18n::in_a_row([tr!(lang, panel_from_a_model_warning), say_what::changed_nothing(lang, p.kind)]));
             say(ui, pal, &plain(say_what::from(lang, settings, &sheet.about, *took)));
             if version.is_some_and(|v| !p.is_of(v)) {
                 say(ui, pal, &say_what::older(lang, p.kind));

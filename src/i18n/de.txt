@@ -94,6 +94,7 @@ section_about #b8f7 = Info
 
 language #0a63 = Sprache
 language_hint #3742 = Was noch nicht übersetzt ist, erscheint auf Englisch. Befehlszeile, exportierte Dateien und Protokollzeilen sind immer englisch.
+language_no_font #6fd1 = Keine installierte Schriftart hat chinesische Zeichen, daher erscheint TMOP auf Englisch. Eine solche Schriftart installieren, zum Beispiel Noto Sans CJK, und TMOP neu starten.
 language_system #b8dc = System ({name})
 theme #6997 = Design
 theme_system #d507 = System

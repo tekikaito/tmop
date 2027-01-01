@@ -3,7 +3,7 @@
 //! it in the language (#398, rule 264). A sentence that is not known stays whole, in English: no half of a reason goes missing.
 
 use super::disk_words;
-use crate::i18n::Lang;
+use crate::i18n::{sentences, Lang};
 use crate::pro::candidates::{GroupKind, Level};
 use crate::tr;
 
@@ -112,7 +112,7 @@ fn old_file(lang: Lang, text: &str) -> Option<String> {
         let (app, installed) = rest.rsplit_once(" (version ")?;
         tr!(lang, cand_newer, version = file, app = app, installed = installed)
     };
-    Some(format!("{base}. {note}"))
+    Some(sentences(lang, base, note))
 }
 
 fn untouched(lang: Lang, text: &str) -> Option<String> {
@@ -144,7 +144,7 @@ fn duplicate(lang: Lang, text: &str) -> Option<String> {
         _ => return None,
     };
     let same = tr!(lang, cand_same_content, path = path, why = why);
-    Some(if mark { format!("{same}. {}", tr!(lang, cand_one_mark)) } else { same })
+    Some(if mark { sentences(lang, same, tr!(lang, cand_one_mark)) } else { same })
 }
 
 /// What the last look before a removal says of a candidate that stays ([`crate::pro::candidates::live`]).
@@ -215,7 +215,7 @@ fn known_note(lang: Lang, english: &str) -> Option<String> {
         let (count, rest) = rest.split_once(" are listed")?;
         let first = tr!(lang, cand_only_biggest, count = count);
         return Some(match rest.strip_prefix(". ") {
-            Some(rest) => format!("{first}. {}", known_note(lang, rest)?),
+            Some(rest) => sentences(lang, first, known_note(lang, rest)?),
             None => first,
         });
     }
@@ -225,7 +225,7 @@ fn known_note(lang: Lang, english: &str) -> Option<String> {
     let what = english.strip_prefix("Not looked at: ")?;
     // Files in program folders, then a sentence about the folders.
     Some(match what.split_once(". ") {
-        Some((what, rest)) => format!("{}. {}", tr!(lang, cand_not_looked_at, what = left_out(lang, what)?), known_note(lang, rest)?),
+        Some((what, rest)) => sentences(lang, tr!(lang, cand_not_looked_at, what = left_out(lang, what)?), known_note(lang, rest)?),
         None => tr!(lang, cand_not_looked_at, what = left_out(lang, what)?),
     })
 }

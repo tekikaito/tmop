@@ -5,7 +5,7 @@
 use crate::tr;
 use crate::assistant::ask::Kind;
 use crate::assistant::connect::NotReady;
-use crate::i18n::Lang;
+use crate::i18n::{sentences, Lang};
 use crate::assistant::address::{Address, BadAddress, KeyRule, Place};
 use crate::assistant::config::{Assistant, Effective, Mode, Why};
 use crate::assistant::keystore::{KeyError, StoreKind};
@@ -142,7 +142,7 @@ pub fn address_lines(lang: Lang, text: &str, mode: Mode) -> Vec<Line> {
         out.push(line(Tone::Plain, tr!(lang, address_no_lookup)));
     }
     if mode == Mode::Local && place != Place::ThisPc {
-        out.push(line(Tone::Warn, format!("{}. {}", why_text(lang, &Why::NotThisPc(place)), tr!(lang, address_choose_mode, mode = mode_name(lang, Mode::Remote)))));
+        out.push(line(Tone::Warn, sentences(lang, why_text(lang, &Why::NotThisPc(place)), tr!(lang, address_choose_mode, mode = mode_name(lang, Mode::Remote)))));
     }
     if let Some(ending) = wrong_ending(lang, &address) {
         out.push(line(Tone::Warn, ending));
@@ -158,9 +158,9 @@ fn refused_address(lang: Lang, text: &str, why: BadAddress) -> String {
             // Shown only as the checked form of what comes out.
             let here = Address::parse(&text.trim().replacen("0.0.0.0", "localhost", 1).replacen("[::]", "localhost", 1));
             let here = here.as_ref().map_or("localhost", Address::as_str);
-            format!("{}. {}", bad_address(lang, why), tr!(lang, address_use, address = here))
+            sentences(lang, bad_address(lang, why), tr!(lang, address_use, address = here))
         }
-        BadAddress::Query => format!("{}. {}", bad_address(lang, why), tr!(lang, address_query_services)),
+        BadAddress::Query => sentences(lang, bad_address(lang, why), tr!(lang, address_query_services)),
         why => bad_address(lang, why).into(),
     }
 }
@@ -324,7 +324,7 @@ pub fn key_line(lang: Lang, kind: Option<StoreKind>, has: Has, work: Option<Work
     let mut line = key_words(lang, kind, has, work, memory != Memory::NotChosen);
     if memory == Memory::ChosenOverAnother && work.is_none() {
         line.tone = Tone::Warn;
-        line.text = format!("{} {}", line.text, tr!(lang, key_earlier));
+        line.text = crate::i18n::in_a_row([line.text.as_str(), tr!(lang, key_earlier)]);
     }
     line
 }
@@ -371,7 +371,7 @@ pub fn key_on_the_way(lang: Lang, rule: KeyRule, has: Has) -> Option<(bool, Stri
         (KeyRule::Warn, Some(Ok(false))) => Some((true, tr!(lang, key_would_be_open).into())),
         (KeyRule::Warn, _) => Some((true, tr!(lang, key_in_the_open).into())),
         (KeyRule::Refused, Some(Ok(false))) => Some((false, format!("{}.", bad_endpoint(lang, BadEndpoint::KeyNotAllowed)))),
-        (KeyRule::Refused, _) => Some((true, format!("{}. {}", bad_endpoint(lang, BadEndpoint::KeyNotAllowed), tr!(lang, key_blocks_sending)))),
+        (KeyRule::Refused, _) => Some((true, sentences(lang, bad_endpoint(lang, BadEndpoint::KeyNotAllowed), tr!(lang, key_blocks_sending)))),
     }
 }
 
@@ -496,8 +496,8 @@ fn found_words(lang: Lang, found: Found) -> (Tone, String) {
             let text = if as_asked { tr!(lang, step_ok) } else { tr!(lang, step_other_word) };
             let text = match thought {
                 Thought::No => text.into(),
-                Thought::Yes => format!("{text}. {}", tr!(lang, model_thinks)),
-                Thought::Anyway => format!("{text}. {}", tr!(lang, model_thinks_anyway)),
+                Thought::Yes => sentences(lang, text, tr!(lang, model_thinks)),
+                Thought::Anyway => sentences(lang, text, tr!(lang, model_thinks_anyway)),
             };
             (Tone::Good, text)
         }
@@ -558,7 +558,7 @@ pub fn failure_words(lang: Lang, f: &Failure, address: &Address, has_key: bool) 
         Failure::Provider { error, .. } => answer_error(lang, error),
     };
     match hint {
-        Some(hint) => format!("{what}. {hint}"),
+        Some(hint) => sentences(lang, what, hint),
         None => what,
     }
 }

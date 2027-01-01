@@ -551,7 +551,7 @@ pub fn health_in(lang: Lang, snap: &Snapshot, busiest: Option<(String, Total)>, 
         (Level::Critical, _) => (with_mark(tr_pieces!(lang, health_disk_loaded)), [Some(tr!(lang, detail_disk_loaded, share = disk)), lasted(lang, lasting.at_level[2]), None]),
     };
     let (headline, emphasis) = headline;
-    let detail = sentences.into_iter().flatten().collect::<Vec<_>>().join(" ");
+    let detail = crate::i18n::in_a_row(sentences.into_iter().flatten());
     let bottleneck = match (level, which) {
         (Level::Good, _) => None,
         (_, 0) => Some(Bottleneck::Memory),

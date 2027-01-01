@@ -2980,6 +2980,7 @@ saved automatically
 tekikaito/tmop
 °C
 °F
+简体中文（实验性）
 ? # processes
 ? CPU
 ? DISK

@@ -615,8 +615,8 @@ mod tests {
         assert!(en(ShortcutNote::Unsupported(egui::Key::T)).starts_with("T cannot be used. Use a letter"));
         let stale = |exists| State::Stale { path: r"D:\Old\TMOP.exe".into(), exists };
         for lang in Lang::ALL {
-            assert!(ShortcutNote::Failed(s, system()).text(lang).ends_with(": made-up reason"));
-            assert!(autostart_error(lang, &SetError::System("made-up reason".into())).ends_with(": made-up reason"));
+            assert!(ShortcutNote::Failed(s, system()).text(lang).replace('\u{ff1a}', ": ").ends_with(": made-up reason"));
+            assert!(autostart_error(lang, &SetError::System("made-up reason".into())).replace('\u{ff1a}', ": ").ends_with(": made-up reason"));
             assert_ne!(autostart_error(lang, &SetError::NotKept), autostart_error(lang, &SetError::NotRemoved));
             assert_eq!([State::Off, State::On { approved: true }].map(|s| autostart_text(lang, &s)), [None, None]);
         }

@@ -433,7 +433,7 @@ pub(super) fn unit_text(lang: Lang, svc: &Service) -> String {
     let file = file.strip_prefix("Unit file: ").and_then(|f| f.strip_suffix('.')).map(|f| tr!(lang, unit_file, file = f));
     let docs = docs.and_then(|d| d.strip_suffix('.')).map(|d| tr!(lang, unit_documentation, links = d));
     let parts: Vec<String> = file.into_iter().chain(docs).collect();
-    if parts.is_empty() { text.into() } else { parts.join(" ") }
+    if parts.is_empty() { text.into() } else { crate::i18n::in_a_row(parts) }
 }
 
 /// What the toolbar of a page needs beside its texts: the buttons, the gaps and the filter box. In English each toolbar goes

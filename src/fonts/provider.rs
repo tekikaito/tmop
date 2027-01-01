@@ -21,7 +21,9 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Largest font file read, and the most all found fonts may use together. The fonts are read whole.
 pub const MAX_FILE: u64 = 64 << 20;
@@ -32,6 +34,8 @@ const MAX_FONTS: usize = 12;
 const MAX_RANGES: usize = 1 << 21;
 /// How many files are read for one character before it stays a box.
 const MAX_TRIES: usize = 6;
+/// A font that has this character has those of the interface in Chinese, too ("settings").
+const CHINESE: char = '\u{8bbe}';
 
 /// Pixels per em of the first drawing with a font: so small that a glyph of any size within its
 /// units takes no more than a few MB.
@@ -122,6 +126,8 @@ struct State {
     loaded: Vec<Loaded>,
     /// egui does not know all of `loaded` yet.
     changed: bool,
+    /// The language whose way of writing goes before those of the system: TMOP's own, when it is written in Chinese characters.
+    first: Option<&'static str>,
 }
 
 struct Inner {
@@ -133,13 +139,16 @@ struct Inner {
     search: Mutex<Search>,
     /// [`MAX_TOTAL`], less in a test.
     max_total: usize,
+    /// [`CHINESE`] was looked for, and no font here shows it.
+    no_chinese: AtomicBool,
 }
 
 /// What the search thread knows. Nothing before the first missing character.
 #[derive(Default)]
 struct Search {
-    /// The faces, and the order of the languages.
-    known: Option<(Vec<Candidate>, Vec<Han>)>,
+    faces: Option<Vec<Candidate>>,
+    /// The order of the languages, and the `State::first` it was made with.
+    order: Option<(Option<&'static str>, Vec<Han>)>,
     /// Files that cannot be used. One bad face is enough, so that a broken collection is read once.
     failed: HashSet<PathBuf>,
 }
@@ -165,6 +174,9 @@ impl Inner {
             for c in batch {
                 // A panic would leave `running` set, and no other character would be looked for.
                 found |= catch_unwind(AssertUnwindSafe(|| self.find(&mut search, c))).unwrap_or(false);
+                if c == CHINESE {
+                    self.no_chinese.store(!self.state().loaded.iter().any(|l| l.coverage.has(c)), Relaxed);
+                }
             }
             if found {
                 self.state().changed = true;
@@ -173,13 +185,27 @@ impl Inner {
         }
     }
 
+    /// The order of the languages with `first` before those of the system.
+    fn order(&self, first: Option<&str>) -> Vec<Han> {
+        let tags: Vec<String> = first.map(str::to_string).into_iter().chain(self.system.languages()).collect();
+        fallback::han_order(&tags)
+    }
+
     /// Looks for a font for `c`. True when one was loaded, so that egui has to start over.
     fn find(&self, search: &mut Search, c: char) -> bool {
         // Egui asked before it had a font that was loaded in the meantime, and gets that one anyway.
-        if self.state().loaded.iter().any(|l| l.coverage.has(c)) {
-            return false;
+        let first = {
+            let s = self.state();
+            if s.loaded.iter().any(|l| l.coverage.has(c)) {
+                return false;
+            }
+            s.first
+        };
+        let faces = search.faces.get_or_insert_with(|| self.system.candidates());
+        if search.order.as_ref().is_none_or(|o| o.0 != first) {
+            search.order = Some((first, self.order(first)));
         }
-        let (faces, order) = search.known.get_or_insert_with(|| (self.system.candidates(), fallback::han_order(&self.system.languages())));
+        let order = search.order.as_ref().map_or(&[][..], |o| &o.1);
         let mut without_picture = HashSet::new();
         for _ in 0..MAX_TRIES {
             let (count, total) = {
@@ -200,6 +226,10 @@ impl Inner {
                 Trial::Draws(data) => {
                     let rank = fallback::han_rank(&f.face.family, order).unwrap_or(usize::MAX);
                     let mut s = self.state();
+                    if s.first != first {
+                        // Chosen for another language; egui asks for the character again.
+                        return false;
+                    }
                     s.loaded.push(Loaded { face: i, name, data, coverage: f.coverage.clone(), rank });
                     // The same order in every family, whichever character came first.
                     s.loaded.sort_by_key(|l| (l.rank, l.face));
@@ -281,7 +311,52 @@ impl SystemFonts {
     }
 
     fn new(system: impl System + 'static, max_total: usize, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        Self(Arc::new(Inner { system: Box::new(system), wake: Box::new(wake), state: Mutex::default(), search: Mutex::default(), max_total }))
+        Self(Arc::new(Inner { system: Box::new(system), wake: Box::new(wake), state: Mutex::default(), search: Mutex::default(), max_total, no_chinese: AtomicBool::new(false) }))
+    }
+
+    /// Puts `c` on the list, once, and starts the search.
+    fn ask(&self, c: char) {
+        let mut s = self.0.state();
+        if s.seen.insert(c) {
+            s.waiting.push(c);
+            if !s.running {
+                let inner = self.0.clone();
+                // Without a thread the character waits for the next one that is missing.
+                s.running = std::thread::Builder::new().name("system fonts".into()).spawn(move || inner.run()).is_ok();
+            }
+        }
+    }
+
+    /// TMOP's own language, when it is written in Chinese characters: its way of writing them goes before those of the system,
+    /// so that the texts of one page are not from two fonts. When that changes the order, all fonts are looked for anew.
+    pub fn prefer(&self, language: Option<&'static str>) {
+        let was = self.0.state().first;
+        if was == language {
+            return;
+        }
+        let same = self.0.order(was) == self.0.order(language);
+        let mut s = self.0.state();
+        s.first = language;
+        if !same && !s.seen.is_empty() {
+            s.seen.clear();
+            s.loaded.clear();
+            s.changed = true;
+        }
+    }
+
+    /// Looks for a font with Chinese characters before the first frame, and waits for it up to `most`: else a TMOP in Chinese would
+    /// start with boxes.
+    pub fn find_chinese(&self, most: Duration) {
+        self.ask(CHINESE);
+        let start = Instant::now();
+        while self.0.state().running && start.elapsed() < most {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// No installed font has Chinese characters. False until one was looked for.
+    pub fn no_chinese(&self) -> bool {
+        self.0.no_chinese.load(Relaxed)
     }
 
     /// Gives egui the fonts found since the last call. Between frames only: in a frame, the texts
@@ -301,15 +376,7 @@ impl FontProvider for SystemFonts {
     /// Always "no" for now; see the top of this file.
     fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
         let c = request.cluster.chars().next().filter(|c| fallback::searchable(*c))?;
-        let mut s = self.0.state();
-        if s.seen.insert(c) {
-            s.waiting.push(c);
-            if !s.running {
-                let inner = self.0.clone();
-                // Without a thread the character waits for the next one that is missing.
-                s.running = std::thread::Builder::new().name("system fonts".into()).spawn(move || inner.run()).is_ok();
-            }
-        }
+        self.ask(c);
         None
     }
 }
