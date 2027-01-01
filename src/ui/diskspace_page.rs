@@ -30,8 +30,11 @@ const DISK_SIZE_W: f32 = 74.0;
 const FOLDER_SPLIT: f32 = 0.55;
 const DISK_NARROW_W: f32 = 330.0;
 const DISK_TINY_W: f32 = 240.0;
-/// Width the toolbar needs beside its texts: the path field, the margins of Scan and of the Analyze / Clean up / Candidates switch.
-const TOOLBAR_FRAME: f32 = 486.0;
+/// Width the toolbar needs beside its texts: the path field, the margins of Scan and of the Analyze / Clean up / Candidates / Recent switch.
+const TOOLBAR_FRAME: f32 = 510.0;
+/// Least width of the path field, and how much narrower than in [`TOOLBAR_FRAME`] it can be.
+const PATH_MIN_W: f32 = 160.0;
+const PATH_GIVES: f32 = 150.0;
 const VOLUME_H: f32 = 76.0;
 const VOLUME_MIN_W: f32 = 250.0;
 const BANNER_H: f32 = 44.0;
@@ -67,22 +70,24 @@ impl App {
         }
         let tree = self.pro.disk_tree.as_ref().map(|(t, _)| t.clone());
         let body = self.page_title(ui, &pal, Page::DiskSpace.title(lang), &scan_subtitle(lang, &progress, tree.as_deref()));
-        let (tools, area) = page_layout(body, toolbar_w(ui.painter(), lang));
+        let (tools, area) = page_layout(body, toolbar_need(toolbar_w(ui.painter(), lang), body.width()));
         let mut start_scan: Option<String> = None;
         let mut stop = false;
         let mut mode_click = None;
         toolbar(ui, tools, |ui| {
             // Clean up wherever this OS has categories; its actions stay off while deleting is (delete_safe).
             if !crate::pro::cleanup::Category::all().is_empty() {
-                mode_click = widgets::segmented(ui, &[tr!(lang, disk_analyze), tr!(lang, disk_clean_up), tr!(lang, disk_candidates)], self.pro.disk_mode as usize, &pal, false);
+                mode_click = widgets::segmented(ui, &[tr!(lang, disk_analyze), tr!(lang, disk_clean_up), tr!(lang, disk_candidates), tr!(lang, disk_recent)], self.pro.disk_mode as usize, &pal, false);
             }
             if progress.running {
                 stop = Button::danger(tr!(lang, scan_stop)).icon(Icon::Stop).show(ui, &pal).clicked();
             } else if Button::primary(tr!(lang, scan)).icon(Icon::Play).show(ui, &pal).clicked() {
                 start_scan = Some(self.pro.disk_root.clone());
             }
-            // The path takes what the row has left.
-            let w = ui.available_width().max(160.0);
+            // The path takes what the row has left, or a row of its own where that is too little.
+            let left = ui.available_size_before_wrap().x;
+            let mut row = ui.new_child(egui::UiBuilder::new().max_rect(tools.with_min_y(tools.bottom() - super::pro_pages::TOOLBAR_H)).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            let (ui, w) = if left < PATH_MIN_W { (&mut row, tools.width()) } else { (ui, left) };
             let r = mono_input(ui, &mut self.pro.disk_root, tr!(lang, scan_what), w, &pal);
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 start_scan = Some(self.pro.disk_root.clone());
@@ -94,6 +99,10 @@ impl App {
                 self.pro.clean.started = false;
             }
             Some(2) => self.pro.disk_mode = super::disk_cleanup::DiskMode::Candidates,
+            Some(3) => {
+                self.pro.disk_mode = super::disk_cleanup::DiskMode::Recent;
+                self.pro.recent.opened();
+            }
             Some(_) => self.pro.disk_mode = super::disk_cleanup::DiskMode::Analyze,
             None => {}
         }
@@ -140,7 +149,9 @@ impl App {
         }
         // Folder map and details, or the Clean up view.
         let main = Rect::from_min_max(pos2(area.left(), y), area.max);
-        if self.pro.disk_mode == super::disk_cleanup::DiskMode::Candidates {
+        if self.pro.disk_mode == super::disk_cleanup::DiskMode::Recent {
+            self.recent_page(ui, main, fd);
+        } else if self.pro.disk_mode == super::disk_cleanup::DiskMode::Candidates {
             if self.candidates_page(ui, main, fd, tree.as_ref(), &progress) && !progress.running {
                 start_scan = Some(self.pro.disk_root.clone());
             }
@@ -821,8 +832,13 @@ fn method_word(lang: Lang, method: diskspace::ScanMethod) -> &'static str {
 }
 
 fn toolbar_w(p: &egui::Painter, lang: Lang) -> f32 {
-    let texts = [tr!(lang, disk_analyze), tr!(lang, disk_clean_up), tr!(lang, disk_candidates), tr!(lang, scan)];
+    let texts = [tr!(lang, disk_analyze), tr!(lang, disk_clean_up), tr!(lang, disk_candidates), tr!(lang, disk_recent), tr!(lang, scan)];
     TOOLBAR_FRAME + texts.iter().map(|t| widgets::text_width(p, t, theme::ui(13.0))).sum::<f32>()
+}
+
+/// What the toolbar asks for in `width`: below the title the path field gives way before the toolbar takes a second row.
+fn toolbar_need(need: f32, width: f32) -> f32 {
+    if need - PATH_GIVES <= width { need.min(width) } else { need }
 }
 
 /// 1204118 -> "1,204,118".
@@ -1008,12 +1024,14 @@ mod tests {
         assert!(scan_subtitle(Lang::En, &running, None).starts_with("Scanning\u{2026} 1,200 files"));
     }
 
-    /// In English the toolbar goes beside the title from the width it always did.
+    /// In English the toolbar goes beside the title from this width on.
     #[test]
     fn the_toolbar_has_its_width() {
         frame(|ui| {
             let w = toolbar_w(ui.painter(), Lang::En);
-            assert!((w - 690.0).abs() < 1.0, "{w}");
+            assert!((w - 756.6).abs() < 1.0, "{w}");
         });
+        // Wide: as asked. Below the title: one row while the path can give way, then two.
+        assert_eq!([1200.0, 740.0, 620.0, 600.0].map(|w| toolbar_need(756.0, w)), [756.0, 740.0, 620.0, 756.0]);
     }
 }

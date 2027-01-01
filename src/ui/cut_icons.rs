@@ -209,12 +209,13 @@ fn art(icon: Icon) -> Option<Vec<Piece>> {
         ],
         Icon::Gear => vec![frame(Main, gear(), gear_hole()), poly(Lit, &circle(11.0, 11.0, 2.4))],
         Icon::Popout => vec![rect(Main, 1.0, 2.0, 20.0, 5.0), rect(Dim, 1.0, 9.0, 8.0, 11.0), rect(Lit, 11.0, 11.0, 10.0, 9.0)],
+        Icon::PutBack => vec![band(Main, (11.0, 11.5), 7.3, 3.2, -92.0, 185.0), poly(Lit, &[(10.4, 10.2), (3.8, 5.4), (10.4, 0.6)])],
         _ => return None,
     })
 }
 
-/// The icons the sidebar shows.
-const ICONS: [Icon; 18] = [
+/// The icons the sidebar shows, and the arrow of Restore.
+const ICONS: [Icon; 19] = [
     Icon::Home,
     Icon::Chart,
     Icon::List,
@@ -233,6 +234,7 @@ const ICONS: [Icon; 18] = [
     Icon::Gauge,
     Icon::Gear,
     Icon::Popout,
+    Icon::PutBack,
 ];
 
 /// Every drawing, built once.

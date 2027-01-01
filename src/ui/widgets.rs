@@ -1011,7 +1011,11 @@ impl<'a> Button<'a> {
         }
         let mut x = rect.center().x - (tw + icon_w) / 2.0;
         if let Some(i) = self.icon {
-            draw_icon(p, Rect::from_center_size(pos2(x + 7.0, rect.center().y), vec2(14.0, 14.0)), i, fg);
+            if i == Icon::PutBack {
+                super::cut_icons::draw(p, Rect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0)), i, fg, if enabled { pal.accent } else { fg });
+            } else {
+                draw_icon(p, Rect::from_center_size(pos2(x + 7.0, rect.center().y), vec2(14.0, 14.0)), i, fg);
+            }
             x += 22.0;
         }
         p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, self.label, font, fg);
@@ -1845,6 +1849,8 @@ pub enum Icon {
     Compact,
     /// Two arrows apart: to the full view.
     Expand,
+    /// An arrow back around: out of the bin to the old place.
+    PutBack,
 }
 
 /// Stroke width for an icon drawn `w` px wide: 1.2 px at rail size (22 px and up), heavier as
@@ -2035,6 +2041,7 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
             line((0.55, 0.08), (0.8, 0.2));
             line((0.8, 0.2), (0.62, 0.42));
         }
+        Icon::PutBack => super::cut_icons::draw(p, r, icon, color, color),
         Icon::Pulse => {
             p.add(Shape::line(vec![pt(0.0, 0.55), pt(0.25, 0.55), pt(0.38, 0.15), pt(0.52, 0.9), pt(0.64, 0.4), pt(0.72, 0.55), pt(1.0, 0.55)], Stroke::new(sw.max(1.5), color)));
         }
@@ -2727,7 +2734,7 @@ mod tests {
             Icon::Home, Icon::Chart, Icon::List, Icon::Container, Icon::Info, Icon::History, Icon::Power, Icon::User, Icon::Wrench, Icon::Bolt, Icon::Record, Icon::Globe, Icon::Apps, Icon::Driver, Icon::Disk, Icon::Gauge, Icon::Gear,
             Icon::Popout, Icon::Refresh, Icon::Pulse, Icon::Cpu, Icon::Memory, Icon::Gpu, Icon::Network, Icon::Thermal, Icon::Close, Icon::Chevron, Icon::ChevronDown, Icon::ChevronUp, Icon::ChevronRight, Icon::Play, Icon::Pause, Icon::Stop,
             Icon::Folder, Icon::Warning, Icon::Alert, Icon::Octagon, Icon::Shield, Icon::Search, Icon::Pin, Icon::Moon, Icon::Sun, Icon::Dots, Icon::Copy, Icon::Check, Icon::ArrowRight, Icon::Link,
-            Icon::Compact, Icon::Expand,
+            Icon::Compact, Icon::Expand, Icon::PutBack,
         ];
         run(|p, _, pal| {
             for (i, icon) in icons.iter().enumerate() {

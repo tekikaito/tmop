@@ -775,6 +775,30 @@ cargo test --locked --lib -- candidates disk_delete
 cargo test --locked --release --lib scan_bench -- --ignored --nocapture   # scan speed and record size
 ```
 
+## Recently cleaned up (#343)
+
+Disk Space's Recent view lists what TMOP removed in the last 30 days and puts back what is still in the bin. It comes from
+`deletions.log` and from the bin's own records (`src/pro/recent.rs`, `src/ui/disk_recent.rs`).
+
+- Rule 300: one press of a delete button is one run (`runs`). Each line of the log carries the view, the category and the
+  start of its job; lines of older versions, which have none of that, are grouped by their time. Failed and damaged lines are
+  left out, and the log is read from its end, 8 MB at most.
+- Rule 301: an item of the bin belongs to a line only with the same old path and a time of deletion that fits the job. Two
+  lines never share one item. The records are decoded without trusting them (`decode_record`): cut at any length they
+  give nothing, never a panic.
+- Rule 302: a bin that was not read is "not readable", never "no longer there" and never 0. On macOS TMOP does not list the
+  Trash, so the view shows the list and says that the Finder puts items back.
+- Rule 303: putting back never overwrites. The move itself fails when something has the name, so there is no gap between a
+  look and the move. A missing folder is made again; the record must still be the one that was listed; a path that is relative,
+  has `..` in it or is protected by the delete check is refused. Nothing moves without a click, and each try is in the log.
+- Rule 304: the tests use made-up bins in temporary folders. The round trip through the real bin runs on the CI machines
+  only, with one file of its own. `tests/recent_frame.rs` presses *Restore* in the real app, without a window.
+
+```sh
+cargo test --locked --lib -- recent
+cargo test --locked --test recent_frame
+```
+
 ## Background opacity (#291)
 
 Whether the main window is created see-through, and what follows, are pure functions in
