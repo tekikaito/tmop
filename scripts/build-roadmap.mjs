@@ -15,18 +15,16 @@ const REPO = 'tekikaito/tmop';
 // ---- the plans: change them here ----
 // issue, title, text; "now" also has a state, and a short text for the download page.
 const NOW = [
-  { issue: 398, title: 'TMOP in other languages', state: 'being built',
-    text: 'German is in. Now one language at a time, starting with Simplified Chinese.',
-    short: 'German is in. Simplified Chinese is next, then one language at a time.' },
+  { issue: 395, title: 'The assistant can look things up', state: 'being built',
+    text: 'While it answers, the model may ask TMOP for more detail. It can only read; it changes nothing on your computer.',
+    short: 'While it answers, the model may ask TMOP for more detail. It can only read.' },
 ];
 const NEXT = [
+  { issue: 398, title: 'TMOP in other languages', text: "German is in, and Simplified Chinese as an experiment. Next are numbers and dates in your system's format, then one language at a time." },
   { issue: 436, title: 'Signed Windows files', text: 'Sign TMOP.exe, so that Windows shows who it is from. Applied for; not decided yet.' },
-  { issue: 395, title: 'The assistant can look things up', text: 'While it answers, the model may ask TMOP for more detail. It can only read; it changes nothing on your computer.' },
 ];
 const LATER = [
-  { issue: 343, title: 'Assistant: follow-up questions, Linux and macOS sources, a restore list', text: 'Ask again about an answer, and get findings on Linux and macOS too.' },
-  { issue: 220, title: 'Show when the CPU is being held back', text: 'A sign on the Performance page when the processor is throttled.' },
-  { issue: 246, title: "Nightly comparison with the system's own tools", text: "Check TMOP's values every night against what the operating system itself reports." },
+  { issue: 343, title: 'Assistant: follow-up questions and more providers', text: 'Ask again about an answer, and connect a provider that does not offer the usual chat interface.' },
 ];
 
 // ---- the releases ----

@@ -135,7 +135,8 @@
     <li>Graphics card temperature on Windows and Linux</li>
     <li>Low-power mode: plainer graphs and slower sampling, by switch or on battery</li>
     <li>Keep TMOP in the notification area, with a shortcut to open it (Windows)</li>
-    <li>Front-facing icons instead of the isometric ones (Settings, Appearance)</li>
+    <li>In English and German, and as an experiment in Simplified Chinese</li>
+    <li>Flat, front-facing icons in the sidebar, if you like them better (Settings, Appearance)</li>
     <li>Skins, palettes and fonts</li>
     <li>Replaces Windows Task Manager, if you like</li>
   </ul>
@@ -188,7 +189,7 @@
         <tr><th scope="row">Temperatures</th><td class="y">yes</td><td class="y">yes</td><td class="n">no</td></tr>
         <tr><th scope="row">Clock speeds</th><td class="y">yes</td><td class="y">yes</td><td>Intel Macs only</td></tr>
         <tr><th scope="row">Popout always on top</th><td class="y">yes</td><td>X11 only</td><td class="y">yes</td></tr>
-        <tr><th scope="row">Findings: problems your PC recorded</th><td class="y">yes</td><td class="n">no</td><td class="n">no</td></tr>
+        <tr><th scope="row">Findings: problems your PC recorded</th><td class="y">yes</td><td>systemd journal, drive health</td><td>crashes, disk errors, heat</td></tr>
         <tr><th scope="row">Open TMOP instead of Task Manager</th><td class="y">yes</td><td class="n">no</td><td class="n">no</td></tr>
       </tbody>
     </table>
@@ -297,7 +298,8 @@
           <h3>Good to know</h3>
           <ul>
             <li>Most pages are there: performance, processes, services, startup apps, installed apps, connections, Disk Space and Docker.</li>
-            <li>Windows-only parts, such as replacing Task Manager, TMOP's own Docker engine and the Windows Disk Cleanup handlers, are hidden. The <i>Findings</i> page says it is not available on this system yet.</li>
+            <li>Windows-only parts, such as replacing Task Manager, TMOP's own Docker engine and the Windows Disk Cleanup handlers, are hidden.</li>
+            <li><i>Findings</i> lists problems from the systemd journal of the last 7 days and, where UDisks2 runs, the health of your drives. Without the right to read the whole journal you see only your own entries, and TMOP says so. Tested with made-up data and on a build machine, not on a real Linux PC yet.</li>
             <li>On <i>Processes</i>, <i>Group by app</i> shows one row per service or program.</li>
             <li>Graphics: usage for AMD and NVIDIA cards, and for Intel graphics (Linux 5.19 or newer with i915, 6.11 or newer with xe). The <i>GPU</i> column on <i>Processes</i> covers Intel and AMD, for the programs TMOP may read (without root, your own), not NVIDIA. The Intel support and the per-program figures have not been tested on real hardware yet, so numbers may be off or missing.</li>
             <li>Graphics card temperatures are read per card; they have been tested only with made-up files so far.</li>
@@ -357,7 +359,8 @@
           <h3>Good to know</h3>
           <ul>
             <li>Most pages are there: performance, processes, services, startup apps, installed apps, connections, Disk Space and Docker.</li>
-            <li>Windows-only parts, such as replacing Task Manager, TMOP's own Docker engine and the Windows Disk Cleanup handlers, are hidden. The <i>Findings</i> page says it is not available on this system yet.</li>
+            <li>Windows-only parts, such as replacing Task Manager, TMOP's own Docker engine and the Windows Disk Cleanup handlers, are hidden.</li>
+            <li><i>Findings</i> lists crash reports of the last 7 days, disk errors of the last day (only administrators may read those), a drive that says it is failing, and whether macOS says that the Mac is hot. Tested with made-up data and on a build machine, not on a real Mac yet.</li>
             <li>Temperatures and per-engine graphics load aren't available on macOS; Apple Silicon Macs report no clock speeds.</li>
             <li>On <i>Processes</i>, <i>Group by app</i> shows one row per service or program.</li>
             <li>The <a href="https://github.com/tekikaito/tmop#platforms">README</a> lists exactly what works where.</li>
@@ -438,7 +441,7 @@
         <p data-only="windows"><b>Installed with Scoop:</b> run <code>scoop update tmop</code>.</p>
         <p data-only="linux"><b>Installed with Nix, or from a .deb or .rpm:</b> TMOP does not replace its own files. For Nix use <code>nix flake update tmop</code>; for a package, download the new one from the release page.</p>
         <p data-only="macos"><b>Installed with Homebrew:</b> run <code>brew upgrade <span class="nb">--cask</span> tmop</code> (or just <code>brew upgrade</code>).</p>
-        <p>Your settings are kept either way. TMOP can also tell you about new versions: turn on <i>Check for updates when TMOP starts</i> in <i>Settings → General</i>. On Windows it then updates itself with <i>Update now</i>.</p>
+        <p>Your settings are kept either way. TMOP can also tell you about new versions: turn on <i>Check for updates when TMOP starts</i> in <i>Settings → General</i>. On Windows it then updates itself with <i>Update now</i>, unless it was installed with winget or Scoop: then it shows you their command.</p>
       </div>
     </details>
     <details>
