@@ -947,8 +947,8 @@ objects, and the details of a container a small HTTP server of the test. No test
 
 `tests/language_frame.rs` starts itself once for each entry of its `PARTS`, all at the same time, and puts the English texts of all parts
 together for rule 266. A new page goes into the part that is done first; the output has the seconds of each page. To run one part alone,
-set `TMOP_TEST_LANGUAGE_PART` to its number and `TMOP_TEST_LANGUAGE_ENGLISH` to a file for its English texts. CI builds the tests with
-light optimization (`CARGO_PROFILE_DEV_OPT_LEVEL=1`), which makes this test about three times as fast; the same variable works locally.
+set `TMOP_TEST_LANGUAGE_PART` to its number and `TMOP_TEST_LANGUAGE_ENGLISH` to a file for its English texts. On x86_64 CI builds the tests
+with light optimization (`CARGO_PROFILE_DEV_OPT_LEVEL=1`), which makes this test about three times as fast; the same variable works locally.
 
 ```sh
 cargo test --locked --lib -- i18n:: rail_labels_fit
