@@ -826,6 +826,9 @@ mod tests {
             let o = t.report(T, 0.0).observations.remove(0);
             finding(o.rule, &o.subject, &o.detail.unwrap());
         }
+        for (rule, detail) in crate::findings::udisks::judge_ata(&crate::findings::udisks::Ata { failing: true, at_limit: Some(200), bad_sectors: Some(u32::MAX), ..Default::default() }) {
+            finding(rule, &format!("Disk nvme10n1 ({})", quoted(&name[..40])), &if detail.is_empty() { detail } else { format!(": {detail}") });
+        }
         for rule in crate::findings::journal::RULES {
             finding(rule, name, "");
         }

@@ -3312,6 +3312,9 @@ texts! {
     found_drive_media(disk) = "{disk} could not recover data at times";
     found_drive_worn(disk) = "{disk} is near the end of its rated life";
     found_drive_worn_out(disk) = "{disk} has used up its rated life";
+    found_drive_failing(disk) = "{disk} says that it is about to fail";
+    found_drive_at_limit(disk) = "{disk} has health values at the limit its maker set";
+    found_drive_bad_sectors(disk) = "{disk} has bad sectors";
     found_cpu_held[n] = "The CPU ran below its base clock while it was busy once" | "The CPU ran below its base clock while it was busy {n} times";
     found_cpu_held_battery[n] = "The CPU ran below its base clock while it was busy on battery once" | "The CPU ran below its base clock while it was busy on battery {n} times";
     found_kernel_io(name)[n] = "The kernel logged an error while reading or writing the disk \u{201c}{name}\u{201d} once" | "The kernel logged an error while reading or writing the disk \u{201c}{name}\u{201d} {n} times";
@@ -3338,6 +3341,8 @@ texts! {
     measured_used_up(used) = "{used} % used by the maker's estimate; it may go on working";
     measured_used_up_more = "255 % or more used by the maker's estimate; it may go on working";
     measured_used(used) = "{used} % used by the maker's estimate";
+    measured_at_limit[n] = "{n} value now" | "{n} values now";
+    measured_bad_sectors[n] = "{n} sector replaced or waiting to be replaced" | "{n} sectors replaced or waiting to be replaced";
     measured_temperature = "its temperature is outside its limits";
     measured_reliability = "its reliability is degraded";
     measured_read_only = "it is read-only now";
@@ -3437,6 +3442,16 @@ texts! {
     unread_journal_time(seconds) = "journalctl did not answer in {seconds} s";
     unread_journal_code(code) = "journalctl ended with error {code}";
     unread_journal_start(error) = "could not start journalctl: {error}";
+    unread_udisks_none = "it needs the service UDisks2, which this system does not have";
+    unread_udisks_time(seconds) = "UDisks2 did not answer in {seconds} s";
+    unread_udisks_never = "UDisks2 has not read its health yet";
+    unread_udisks_old = "reading an NVMe drive needs UDisks2 2.10 or newer";
+    unread_udisks_empty = "UDisks2 listed no drive";
+    unread_bus = "the system bus (D-Bus) could not be reached";
+    unread_busctl_code(code) = "busctl ended with error {code}";
+    unread_busctl_start(error) = "could not start busctl: {error}";
+    unread_smart_off = "its own health check (SMART) is switched off";
+    unread_some_values = "some of its health values could not be read";
     watched_cpu(time, busy) = "watched {time}, busy {busy}";
     watched_seconds(seconds) = "{seconds} s";
     watched_minutes(minutes) = "{minutes} min";

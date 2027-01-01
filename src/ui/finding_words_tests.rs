@@ -38,7 +38,7 @@ fn seen_device(name: &str, class: &str, problem: u32) -> Finding {
 
 const RESTARTS: &[&str] = &["", eventlog::POWER_BUTTON, eventlog::BLUE_SCREEN, "blue screen (stop code 0x0000009f)"];
 const DISKS: &[&str] = &["", "Disk 3"];
-const DRIVES: &[&str] = &["Disk 3", "Disk 12 (\u{201c}Model (2) \u{201d})"];
+const DRIVES: &[&str] = &["Disk 3", "Disk nvme0n1", "Disk ?", "Disk sda (\u{201c}Model (2) \u{201d})", "Disk 12 (\u{201c}Model (2) \u{201d})"];
 const NAMES: &[&str] = &["", "name.made", "Name \"two\" (made)"];
 const SERVICES: &[&str] = &["", "name.made", "name.made (per-user)"];
 
@@ -64,7 +64,7 @@ fn every_rule_has_words() {
     assert_eq!(ids, known);
     assert_eq!(known.len(), RULES.len());
     // Nor is one made in another way than with its id written down.
-    assert_eq!(sources.matches("rule!($name, $id,").count() + sources.matches("id: $id,").count(), 4, "the macros");
+    assert_eq!(sources.matches("rule!($name, $id,").count() + sources.matches("id: $id,").count(), 5, "the macros");
 }
 
 #[test]
@@ -233,6 +233,18 @@ fn every_reason_is_said_in_german() {
     for run in [Err(std::io::Error::other("message.made")), ran(0, false, Some(1), "due to insufficient permissions"), ran(0, false, Some(0), "No journal files were found."), ran(0, true, None, ""), ran(0, false, Some(1), ""), ran(1, true, None, hint), ran(2, true, None, hint), ran(1, false, Some(1), "ignoring file")] {
         all.push(of(journal::report(journal::answer(run, false), 0)));
     }
+    // UDisks2's.
+    let bus = |code, messages: &str| Ok(crate::findings::program::Printed { code, messages: messages.into(), ..Default::default() });
+    for run in [Err(std::io::Error::other("message.made")), Err(std::io::ErrorKind::PermissionDenied.into()), Ok(crate::findings::program::Printed { timed_out: true, ..Default::default() }), bus(Some(0), ""), bus(Some(1), "not activatable"), bus(Some(1), "Failed to connect to bus"), bus(Some(1), ""), bus(None, "")] {
+        let mut run = Some(run);
+        all.push(of(udisks::read_all(0, |_| udisks::answer(run.take().unwrap()))));
+    }
+    all.push(of(udisks::report(&[], 0)));
+    use udisks::{Ata, Kind, Nvme};
+    let on = Ata { supported: true, enabled: true, updated: 1, ..Default::default() };
+    let some: Vec<_> = [Kind::Other, Kind::NvmeUnread, Kind::Nvme(Nvme::default()), Kind::Nvme(Nvme { updated: 1, ..Default::default() }), Kind::Ata(Ata::default()), Kind::Ata(Ata { enabled: false, ..on }), Kind::Ata(Ata { updated: 0, ..on }), Kind::Ata(on)].into_iter().map(|kind| (udisks::Drive { name: "sda".into(), model: String::new(), kind }, None)).collect();
+    all.extend(some.iter().map(|d| of(udisks::report(std::slice::from_ref(d), 0))));
+    all.push(of(udisks::report(&some, 0)));
     // The CPU's source.
     all.push(cpulimit::judged(None).unwrap_err().into());
     all.push("more than 64 processors".into());
@@ -265,7 +277,7 @@ fn every_reason_is_said_in_german() {
 #[test]
 fn every_source_has_a_name() {
     let ids: Vec<SourceId> = crate::findings::default_sources().iter().map(|s| s.id()).collect();
-    assert_eq!(ids.len(), if cfg!(target_os = "linux") { 1 } else { 5 });
+    assert_eq!(ids.len(), if cfg!(target_os = "linux") { 2 } else { 5 });
     let ids = ids.into_iter().chain([journal::SOURCE, drives::SOURCE]);
     for s in ids {
         assert_eq!(source(Lang::En, &s), s.name);
