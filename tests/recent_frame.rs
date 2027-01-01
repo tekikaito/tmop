@@ -90,13 +90,13 @@ impl Run {
         self.frame(vec![button(false)]);
     }
 
-    /// Frames until `text` is drawn.
-    fn until(&mut self, text: &str) -> Rect {
+    /// Frames until `text` is drawn: where, and all the texts of that frame.
+    fn until(&mut self, text: &str) -> (Rect, Vec<String>) {
         let began = Instant::now();
         loop {
             let seen = self.frame(Vec::new());
             if let Some((_, r)) = seen.iter().find(|(t, _)| t == text) {
-                return *r;
+                return (*r, seen.iter().map(|(t, _)| t.clone()).collect());
             }
             assert!(began.elapsed() < Duration::from_secs(30), "{text:?} does not come: {seen:?}");
             std::thread::sleep(Duration::from_millis(5));
@@ -144,10 +144,11 @@ fn restore_puts_files_back() {
     put(&mut run.app.pro.recent.list, vec![recent::Run { started: run_start, origin: Some(Origin::Candidates), items }]);
     run.app.pro.disk_mode = DiskMode::Recent;
 
-    let at = run.until("Restore");
+    let (at, _) = run.until("Restore");
     run.click(at.center());
-    run.until("2 of 3 items put back");
-    assert!(run.frame(Vec::new()).iter().any(|(t, _)| t.starts_with("a file with this name is already at the old place")));
+    // The same frame says why the third stayed. Later ones may have the list read anew, and the real bin does not hold it.
+    let (_, texts) = run.until("2 of 3 items put back");
+    assert!(texts.iter().any(|t| t.starts_with("a file with this name is already at the old place")), "{texts:?}");
     assert_eq!([0, 1, 2].map(|n| std::fs::read(old(n)).unwrap()), [vec![0], vec![1], b"new".to_vec()]);
     let text = std::fs::read_to_string(&log).unwrap();
     assert_eq!(text.matches("\trestore ").count(), 3, "{text}");
