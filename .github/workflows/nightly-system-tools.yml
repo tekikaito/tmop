@@ -50,14 +50,6 @@ jobs:
       - name: Build as released
         run: cargo build --locked --release
 
-      - name: TRIAL samples
-        continue-on-error: true
-        run: |
-          if [ "$RUNNER_OS" = Linux ]; then vmstat -n 1 3; free -b; df -B1 --output=source,size,avail; ip -j -s link; ip route; ls -l /sys/class/net; cat /proc/diskstats; fi
-          if [ "$RUNNER_OS" = macOS ]; then top -l 2 -s 1 -n 0; iostat -d -w 1 -c 3; vm_stat; sysctl vm.swapusage kern.boottime; netstat -ibn; route -n get default; diskutil list; fi
-          if [ "$RUNNER_OS" = Windows ]; then powershell -Command "typeperf '\Network Interface(*)\Bytes Received/sec' '\Processor(_Total)\% Processor Time' '\System\Processes' -si 1 -sc 3; Get-Volume; Get-NetAdapter"; fi
-          target/release/TMOP --dump
-
       # The load on the network is a file of the Rust project, the one the toolchain comes from.
       - name: Compare
         timeout-minutes: 15

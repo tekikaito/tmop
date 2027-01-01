@@ -138,6 +138,41 @@ fn interface_table_captured() {
     assert_eq!(link, 1_000_000_000);
 }
 
+/// Accelerated networking on Azure, as the nightly comparison found it (#246): the traffic of the
+/// Hyper-V adapter runs through a second one with the same address and is in the counters of both.
+#[test]
+fn an_adapter_below_the_hyper_v_one_is_not_counted_again() {
+    let row = |luid: u64, description: &str, address: [u8; 6], received: u64, status: u32| {
+        let mut r = vec![0u8; IF_ROW];
+        r[IF_ROW_LUID..][..8].copy_from_slice(&luid.to_le_bytes());
+        let name: Vec<u8> = description.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        r[IF_ROW_DESCRIPTION..][..name.len()].copy_from_slice(&name);
+        r[IF_ROW_ADDRESS_LENGTH..][..4].copy_from_slice(&6u32.to_le_bytes());
+        r[IF_ROW_PERMANENT_ADDRESS..][..6].copy_from_slice(&address);
+        r[IF_ROW_TYPE..][..4].copy_from_slice(&6u32.to_le_bytes());
+        r[IF_ROW_FLAGS] = 1;
+        r[IF_ROW_OPER_STATUS..][..4].copy_from_slice(&status.to_le_bytes());
+        r[IF_ROW_RECEIVE_LINK_SPEED..][..8].copy_from_slice(&1000u64.to_le_bytes());
+        r[IF_ROW_IN_OCTETS..][..8].copy_from_slice(&received.to_le_bytes());
+        r
+    };
+    let table = |rows: &[Vec<u8>]| [&(rows.len() as u32).to_le_bytes()[..], &[0; 4], &rows.concat()].concat();
+    let (a, b) = ([2, 0, 0, 0, 0, 1], [2, 0, 0, 0, 0, 2]);
+    let below = row(1, "Microsoft Azure Network Adapter", a, 451, 1);
+    let hyper_v = row(2, "Microsoft Hyper-V Network Adapter #3", a, 440, 1);
+    // In either order.
+    assert_eq!(decode_if_table(&table(&[below.clone(), hyper_v.clone()])), (vec![(2, 440, 0)], 1000));
+    assert_eq!(decode_if_table(&table(&[hyper_v.clone(), below.clone()])), (vec![(2, 440, 0)], 1000));
+    // Another address, two Hyper-V adapters, two others with one address, no address: all counted.
+    for other in [row(3, "Microsoft Azure Network Adapter", b, 7, 1), row(3, "Microsoft Hyper-V Network Adapter #4", a, 7, 1)] {
+        assert_eq!(decode_if_table(&table(&[hyper_v.clone(), other])).0, [(2, 440, 0), (3, 7, 0)]);
+    }
+    assert_eq!(decode_if_table(&table(&[below.clone(), row(3, "Wired", a, 7, 1)])).0, [(1, 451, 0), (3, 7, 0)]);
+    assert_eq!(decode_if_table(&table(&[row(1, "Microsoft Hyper-V Network Adapter", [0; 6], 5, 1), row(3, "Wired", [0; 6], 7, 1)])).0, [(1, 5, 0), (3, 7, 0)]);
+    // The Hyper-V adapter is down: the other one is counted.
+    assert_eq!(decode_if_table(&table(&[below, row(2, "Microsoft Hyper-V Network Adapter", a, 440, 2)])).0, [(1, 451, 0)]);
+}
+
 #[test]
 fn adapter_perfdata_captured() {
     let temps: Vec<Option<f32>> = (0..3).map(|i| decode_adapter_perfdata(&bytes_of(&format!("adapter_perfdata_{i}.bin")))).collect();
@@ -264,7 +299,7 @@ fn the_offsets_are_the_sdks() {
         [IF_ROW_LUID, IF_ROW_TYPE, IF_ROW_FLAGS, IF_ROW_OPER_STATUS, IF_ROW_TRANSMIT_LINK_SPEED, IF_ROW_RECEIVE_LINK_SPEED, IF_ROW_IN_OCTETS, IF_ROW_OUT_OCTETS]
     );
     // The fields the capture scrubs.
-    assert_eq!([offset_of!(ROW, InterfaceGuid), offset_of!(ROW, Alias), offset_of!(ROW, Description), offset_of!(ROW, PhysicalAddressLength), offset_of!(ROW, PhysicalAddress), offset_of!(ROW, PermanentPhysicalAddress), offset_of!(ROW, NetworkGuid)], [12, 28, 542, 1056, 1060, 1092, 1168]);
+    assert_eq!([offset_of!(ROW, InterfaceGuid), offset_of!(ROW, Alias), offset_of!(ROW, Description), offset_of!(ROW, PhysicalAddressLength), offset_of!(ROW, PhysicalAddress), offset_of!(ROW, PermanentPhysicalAddress), offset_of!(ROW, NetworkGuid)], [12, 28, IF_ROW_DESCRIPTION, IF_ROW_ADDRESS_LENGTH, 1060, IF_ROW_PERMANENT_ADDRESS, 1168]);
     assert_eq!((size_of::<PERF>(), offset_of!(PERF, Temperature)), (ADAPTER_PERFDATA, ADAPTER_PERFDATA_TEMPERATURE));
 }
 

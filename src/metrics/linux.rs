@@ -4,7 +4,7 @@
 //! * CPU: `/proc/stat` (`cpu`, `cpuN`); clocks from cpufreq (`scaling_cur_freq`, `cpuinfo_max_freq`,
 //!   `base_frequency` / `amd_pstate_nominal_freq`); none from `/proc/cpuinfo` "cpu MHz" (often fixed).
 //! * Memory: `/proc/meminfo`; hard faults: `pgmajfault` in `/proc/vmstat`. Disk: `/proc/diskstats`, whole physical disks (`/sys/block`).
-//! * Network: `/sys/class/net/<if>/statistics`, up interfaces backed by a device.
+//! * Network: `/sys/class/net/<if>/statistics`, up interfaces backed by a device, without one whose master is counted too.
 //! * GPU: amdgpu sysfs (`gpu_busy_percent`, `mem_info_vram_used`), Intel i915 / xe DRM client
 //!   stats in `/proc/<pid>/fdinfo` ([`super::drm_clients`], which also gives the Processes
 //!   column for Intel and amdgpu) and NVIDIA NVML (`dlopen`).
@@ -397,6 +397,7 @@ impl Collector {
                     name: e.file_name().to_string_lossy().into_owned(),
                     up: read(p.join("operstate")).is_some_and(|s| s.trim() == "up"),
                     hardware: p.join("device").exists(),
+                    master: fs::read_link(p.join("master")).ok().and_then(|m| Some(m.file_name()?.to_string_lossy().into_owned())),
                     speed_mbps: read(p.join("speed")).and_then(|s| s.trim().parse().ok()),
                     rx_bytes,
                     tx_bytes,

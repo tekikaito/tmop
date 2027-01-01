@@ -318,6 +318,22 @@ seed and a number of cases.
   schedule takes effect when it is on `main`), and GitHub disables them after 60 days without
   repository activity: if nightly runs stop, open the Actions tab and enable the workflow again.
 
+### Nightly comparison with the system's own tools
+
+The workflow `.github/workflows/nightly-system-tools.yml` (#246) builds TMOP as released once a night (03:17 UTC) on Linux, Windows and macOS and compares its readings with those of the system's own tools on the same machine: `typeperf` on Windows; `vmstat`, `free`, `ip`, `ps` and `df` on Linux; `top`, `iostat`, `vm_stat`, `netstat` and `sysctl` on macOS. It never gates a pull request and can be started by hand (Actions, Nightly system tools, Run workflow).
+
+- **What is compared.** CPU usage and kernel time, processors, memory, commit charge, swap, disk and network traffic, disk active time, volumes, processes, threads, handles and uptime, each where the system has a tool for it. The list with the tolerances is `CHECKS` in `scripts/compare-system-tools.py`. Clocks, temperatures, power and GPUs are not compared: the runners do not have them.
+- **How.** Two programs never read at the same moment. So the script keeps the machine evenly busy (half the processors, a slow writer, a slow download), starts `TMOP --dump --json` again and again next to the tools, and compares the medians of both series. The tolerances are wide: they find a wrong unit, a factor, a device counted twice or a counter that stands still, not the last percent. When a value is off, everything is measured a second time, and only what is off both times counts.
+- **The result.** The table of every night is in the job summary, small differences included. When something is off twice, or the comparison could not be made, the run fails and one issue titled "TMOP's values differ from the system's own tools" (label `system-tools`) is opened, or, when one is open already, gets a comment. The issue step posts only on the default branch.
+- **Run it yourself** (two minutes at most, with load on the processor and the disk; the output of the tools is read in English only):
+
+  ```sh
+  cargo build --locked --release
+  python3 scripts/compare-system-tools.py target/release/TMOP
+  ```
+
+`scripts/test-compare-system-tools.py` checks the parsers and the comparison on sample output, in the Linux CI job.
+
 ### Beta toolchain preview
 
 CI builds with the `stable` toolchain, so a new Rust release can turn `main` red on the day it comes out. The workflow `.github/workflows/toolchain-preview.yml` runs `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked --no-run` with the `beta` toolchain on Linux, Windows and macOS every Wednesday (04:23 UTC) and on request (Actions, Toolchain preview, Run workflow). It never gates a pull request.
