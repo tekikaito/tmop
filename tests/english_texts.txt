@@ -1852,6 +1852,7 @@ PID
 POWER
 PROCESS
 Process #
+Recorded while GPU activity is open
 Refresh
 SHARED
 SHARED MEMORY
