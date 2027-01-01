@@ -1,9 +1,11 @@
 //! The icons of the sidebar, the buttons and the window buttons (#411): solid blocks with slanted cuts, like the T of the
 //! program icon. Every icon of the sidebar has one lit part, a main part and, in most, a dimmed part; so do most of the
-//! small ones, except the marks of a state (a warning), which are one colour. The T itself is here too, as the mark next
+//! small ones, except the marks of a state (a warning), which are one colour. The machine's parts keep their thin drawings
+//! ([`super::hardware`]). The T itself is here too, as the mark next
 //! to the program's name.
 //!
 //! The grid is 22 units, one unit per pixel at the sidebar's size, with a margin of about one unit. Cuts run along `x + y = const`.
+use super::hardware::{self, Hardware};
 use super::widgets::Icon;
 use eframe::egui::{self, epaint::Mesh, Color32, Pos2, Vec2};
 use std::sync::LazyLock;
@@ -281,12 +283,19 @@ fn control(icon: Icon) -> Option<Vec<Piece>> {
             let [lit, main] = chevron().map(|q| q.into_iter().map(turn).collect::<Vec<Pt>>());
             vec![poly(Lit, &lit), poly(Main, &main)]
         }
+        // A heartbeat.
+        Icon::Pulse => {
+            let up = [(1.0, 9.9), (6.0, 9.9), (8.4, 2.5), (10.8, 2.5), (13.5, 13.6), (14.8, 9.9), (21.0, 9.9)];
+            let down = [(21.0, 12.3), (16.6, 12.3), (14.6, 19.5), (12.2, 19.5), (9.5, 8.3), (8.0, 12.3), (1.0, 12.3)];
+            let q = [up, down].concat();
+            vec![poly(Lit, &cut(&q, 20.8, true)), poly(Main, &cut(&q, 22.6, false))]
+        }
         _ => return None,
     })
 }
 
 /// The icons of [`control`].
-const CONTROLS: [Icon; 26] = [
+const CONTROLS: [Icon; 27] = [
     Icon::Close,
     Icon::Minimize,
     Icon::Maximize,
@@ -313,6 +322,7 @@ const CONTROLS: [Icon; 26] = [
     Icon::ChevronDown,
     Icon::ChevronUp,
     Icon::ChevronRight,
+    Icon::Pulse,
 ];
 
 /// The drawing of a sidebar icon, or `None` for an icon the sidebar does not show.
@@ -463,13 +473,70 @@ pub(super) fn fill(mesh: &mut Mesh, piece: &Piece, origin: Pos2, k: f32, color: 
     }
 }
 
+/// The part of the machine an icon stands for, or `None` for one of the cut drawings. No wildcard: a new icon has to be placed here,
+/// and a test wants a drawing for it.
+pub(super) fn part(icon: Icon) -> Option<Hardware> {
+    match icon {
+        Icon::Cpu => Some(Hardware::Cpu),
+        Icon::Memory => Some(Hardware::Memory),
+        Icon::Gpu => Some(Hardware::Gpu),
+        Icon::Network => Some(Hardware::Network),
+        Icon::Home
+        | Icon::Chart
+        | Icon::List
+        | Icon::Container
+        | Icon::Info
+        | Icon::History
+        | Icon::Power
+        | Icon::User
+        | Icon::Wrench
+        | Icon::Bolt
+        | Icon::Record
+        | Icon::Globe
+        | Icon::Apps
+        | Icon::Driver
+        | Icon::Disk
+        | Icon::Gauge
+        | Icon::Gear
+        | Icon::Popout
+        | Icon::Refresh
+        | Icon::Pulse
+        | Icon::Close
+        | Icon::Chevron
+        | Icon::ChevronDown
+        | Icon::ChevronUp
+        | Icon::ChevronRight
+        | Icon::Play
+        | Icon::Pause
+        | Icon::Stop
+        | Icon::Folder
+        | Icon::Warning
+        | Icon::Alert
+        | Icon::Octagon
+        | Icon::Shield
+        | Icon::Search
+        | Icon::Pin
+        | Icon::Moon
+        | Icon::Sun
+        | Icon::Dots
+        | Icon::Copy
+        | Icon::Check
+        | Icon::Compact
+        | Icon::Expand
+        | Icon::Minimize
+        | Icon::Maximize
+        | Icon::Restore => None,
+    }
+}
+
 /// Draws `icon` into the square `r`: `color` for its body, `lit` for its lit part. The box is moved to whole
-/// pixels (by at most half a pixel) so straight edges stay sharp. An icon without a drawing in this set gets its usual one.
+/// pixels (by at most half a pixel) so straight edges stay sharp. A part of the machine gets its thin drawing.
 pub(super) fn draw(p: &egui::Painter, r: egui::Rect, icon: Icon, color: Color32, lit: Color32) {
-    let Some((_, pieces)) = ART.iter().find(|(i, _)| *i == icon) else {
-        super::widgets::draw_icon(p, r, icon, color);
+    if let Some(part) = part(icon) {
+        hardware::draw(p, r, part, color, lit);
         return;
-    };
+    }
+    let Some((_, pieces)) = ART.iter().find(|(i, _)| *i == icon) else { return };
     let ppp = p.ctx().pixels_per_point();
     let origin = Pos2::new((r.min.x * ppp).round() / ppp, (r.min.y * ppp).round() / ppp);
     let mut mesh = Mesh::default();

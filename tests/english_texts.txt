@@ -2604,7 +2604,7 @@ Other
 Own process
 PATH
 PID
-PID #  ×
+PID #
 Process
 RUNNING
 Reading the Service Control Manager…
