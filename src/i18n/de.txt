@@ -1998,7 +1998,7 @@ game_is_none #0501 = Kein Spiel
 game_is_none_ask #402d = Kein Spiel?
 game_is_none_hint #f78f = Nimmt dieses Programm aus den Berichten heraus. Unten in der Liste lässt es sich zurückholen.
 games_keep #ed35 = Spielberichte
-games_keep_hint #e48c = Nach einem Spiel: ein Bericht mit Spitzenwerten, Temperaturen und begrenzter CPU, in der Übersicht und unter „Verlauf“. Um ein Spiel zu bemerken, sieht TMOP nach, welches Fenster vorn ist; das Spiel selbst öffnet es nicht. Der Name des Spiels steht dann im Verlauf auf diesem PC. Aus: Es wird nichts gesucht und nichts festgehalten.
+games_keep_hint #6574 = Nach einem Spiel: ein Bericht mit Spitzenwerten, Temperaturen und begrenzter CPU, in der Übersicht und unter „Verlauf“. Um ein Spiel zu bemerken, sieht TMOP nach, welches Fenster vorn ist; das Spiel selbst öffnet es nicht. Der Name des Spiels steht dann im Verlauf auf diesem PC. Aus: Es wird nichts gesucht und nichts festgehalten.
 
 # ---- App history
 

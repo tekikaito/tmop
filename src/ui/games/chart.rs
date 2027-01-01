@@ -77,8 +77,10 @@ impl Axes {
                 let mut mesh = egui::Mesh::default();
                 for pair in pts.windows(2) {
                     let n = mesh.vertices.len() as u32;
-                    for q in [pair[0], pair[1], pos2(pair[1].x, self.rect.bottom()), pos2(pair[0].x, self.rect.bottom())] {
-                        mesh.colored_vertex(q, with_alpha(color, 0.18));
+                    // Strong at the curve and gone at the bottom, as the other graphs are filled.
+                    let bottom = self.rect.bottom();
+                    for (q, a) in [(pair[0], 0.12), (pair[1], 0.12), (pos2(pair[1].x, bottom), 0.0), (pos2(pair[0].x, bottom), 0.0)] {
+                        mesh.colored_vertex(q, with_alpha(color, a));
                     }
                     mesh.add_triangle(n, n + 1, n + 2);
                     mesh.add_triangle(n, n + 2, n + 3);

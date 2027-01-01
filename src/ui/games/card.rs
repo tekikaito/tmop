@@ -65,8 +65,8 @@ impl App {
         let left_w = if wide { inner_w * 0.62 } else { inner_w };
         let figures = figures(self, fd, s);
         let figures_h = figures_height(left_w, figures.len());
-        let (top, chart_h) = (60.0, if wide { figures_h + 28.0 } else { 118.0 });
-        let h = top + figures_h + 32.0 + if wide { 0.0 } else { chart_h + 8.0 } + 12.0;
+        let (top, chart_h) = (60.0, if wide { figures_h + 34.0 } else { 118.0 });
+        let h = top + figures_h + 38.0 + if wide { 0.0 } else { chart_h + 8.0 } + 12.0;
         let rect = Rect::from_min_size(pos2(x, y), vec2(w, h));
         let p = ui.painter().clone();
         widgets::card(&p, rect, &pal);
@@ -95,7 +95,7 @@ impl App {
         }
 
         draw_figures(&p, pos2(rect.left() + PAD, y + top), left_w, &pal, &figures);
-        let foot = y + top + figures_h + 10.0;
+        let foot = y + top + figures_h + 16.0;
         let (open, r) = link(ui, "open", pos2(rect.left() + PAD, foot), Align2::LEFT_CENTER, tr!(lang, game_open), 12.5, &pal);
         if open {
             *click = Some(CardClick::Open(s.game.exe.clone(), s.start));

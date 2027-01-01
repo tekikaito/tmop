@@ -135,7 +135,9 @@ struct Figure {
 }
 
 /// Width a figure needs, and its height.
-const FIGURE: (f32, f32) = (132.0, 70.0);
+const FIGURE: (f32, f32) = (132.0, 68.0);
+/// Between two rows of figures.
+const FIGURE_GAP: f32 = 14.0;
 
 fn figures(app: &App, fd: &FrameData<'_>, s: &Session) -> Vec<Figure> {
     let lang = fd.lang;
@@ -172,7 +174,7 @@ fn figures(app: &App, fd: &FrameData<'_>, s: &Session) -> Vec<Figure> {
 
 /// The height [`draw_figures`] takes in `width`.
 fn figures_height(width: f32, n: usize) -> f32 {
-    n.div_ceil(per_row(width, n)) as f32 * FIGURE.1
+    n.div_ceil(per_row(width, n)) as f32 * (FIGURE.1 + FIGURE_GAP) - FIGURE_GAP
 }
 
 /// Figures in a row: all, or so many that no row has just one left over where that can be.
@@ -184,7 +186,7 @@ fn draw_figures(p: &egui::Painter, at: Pos2, width: f32, pal: &theme::Palette, f
     let cols = per_row(width, figures.len());
     let w = width / cols as f32;
     for (i, f) in figures.iter().enumerate() {
-        let (x, y) = (at.x + (i % cols) as f32 * w, at.y + (i / cols) as f32 * FIGURE.1);
+        let (x, y) = (at.x + (i % cols) as f32 * w, at.y + (i / cols) as f32 * (FIGURE.1 + FIGURE_GAP));
         let room = w - 12.0;
         p.circle_filled(pos2(x + 4.0, y + 7.0), 4.0, f.color);
         widgets::text_fit(p, pos2(x + 15.0, y + 7.0), Align2::LEFT_CENTER, &f.label.to_uppercase(), theme::ui(11.0), pal.text_faint, room - 15.0);
@@ -240,6 +242,6 @@ mod tests {
     #[test]
     fn five_figures_in_one_row_or_three_and_two() {
         assert_eq!([900.0, 660.0, 659.0, 400.0, 300.0, 100.0].map(|w| per_row(w, 5)), [5, 5, 3, 3, 2, 1]);
-        assert_eq!((figures_height(900.0, 5), figures_height(500.0, 5)), (FIGURE.1, 2.0 * FIGURE.1));
+        assert_eq!((figures_height(900.0, 5), figures_height(500.0, 5)), (FIGURE.1, 2.0 * FIGURE.1 + FIGURE_GAP));
     }
 }

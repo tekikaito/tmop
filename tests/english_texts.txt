@@ -503,6 +503,7 @@ APPEARANCE
 ASSISTANT
 About
 Accent colour
+After a game: a report with peaks, temperatures and when the CPU was limited, on the Summary page and under History. To notice a game, TMOP looks at the window in front; it does not open the game. The name of the game is kept in the history on this PC. Off: nothing is looked for and nothing is noted.
 Alerts
 Always on top
 Analyze
@@ -609,8 +610,10 @@ Large files not changed for a year
 Lets the desktop show through the window's background: turn this on, then lower Background opacity below # %. Experimental on Windows: it may not work with every graphics driver. If the window becomes unusable, run tmop --opaque: a running TMOP turns opaque at once.
 Light
 Low-power mode
+MODULES
 Memory
 Memory usage above
+Modules
 Move # item to the Recycle Bin?
 Move # items to the Recycle Bin?
 Move selected to Recycle Bin…
@@ -660,6 +663,7 @@ Recorder
 Recycle Bin
 Reload skins and palettes
 Removable · # GB
+Reports about games
 Reset
 Restart as administrator
 S:
@@ -1295,6 +1299,50 @@ d.made often.made
 d.made often.made\nid.made: #
 ? Seen # times · # Mon # · Log.made · F-three.made
 ? Seen # times · # Mon # – # Mon # · Log.made · F-three.made
+
+== games
+# h # min
+# min
+# programs left out
+#\nCPU #% · # °C\nGPU #% · # °C
+Apps
+At most
+At most, of # GB
+CPU
+CPU # °C
+CPU TEMP.
+CPU limited: # times, # min in all
+CPU not limited
+Day #-#, #
+Day #-#, # to # · # h # min
+Day #-#, # to # · # h # min · kart.made
+Day #-#, # to # · # h # min · star.made
+Day #-#, # to # · # min
+Day #-#, # to # · # min · a very long name of a program.made
+Found by a program that fills the screen and uses the graphics card, from # minutes on.
+GB
+GPU
+GPU TEMP.
+Games
+Highest, at #
+Kart.made
+Leaves this program out of the reports. It can be taken back at the bottom of the list.
+MEMORY
+Marked as limited: the times when Windows reported a performance limit below #% for the CPU. Windows does not say in a documented way whether the power plan, heat or a power limit is behind it. A limit the processor sets by itself may not show here.
+No evening of play is recorded yet. After at least # minutes in a game that fills the screen, its report is here.
+No evening of play is recorded. The reports come from the history of readings, which is switched off in Settings, History.
+No reading
+Not a game
+PLAYED
+Peak · average #%
+Starlight Drifters.made
+TEMPERATURES
+USE
+a very long name of a program.made
+made up
+reports from the readings of each minute
+reports from the readings of each minute · stays on this PC
+°C
 
 == old values
 # / # GB
@@ -2399,6 +2447,7 @@ ASSISTANT
 About
 Accent colour
 Access denied: run TMOP as administrator to check this file.
+After a game: a report with peaks, temperatures and when the CPU was limited, on the Summary page and under History. To notice a game, TMOP looks at the window in front; it does not open the game. The name of the game is kept in the history on this PC. Off: nothing is looked for and nothing is noted.
 Alerts
 All processors
 Always on top
@@ -2493,8 +2542,10 @@ Later
 Lets the desktop show through the window's background: turn this on, then lower Background opacity below # %. Experimental on Windows: it may not work with every graphics driver. If the window becomes unusable, run tmop --opaque: a running TMOP turns opaque at once.
 Light
 Low-power mode
+MODULES
 Memory
 Memory usage above
+Modules
 NOTIFICATION AREA
 Native providers healthy
 Network
@@ -2535,6 +2586,7 @@ Real-time update speed
 Realtime priority can make the system unresponsive. Continue?
 Recorder
 Reload skins and palettes
+Reports about games
 Reset
 Restore Windows Task Manager
 Retry as administrator
@@ -2780,6 +2832,7 @@ APPEARANCE
 ASSISTANT
 About
 Accent colour
+After a game: a report with peaks, temperatures and when the CPU was limited, on the Summary page and under History. To notice a game, TMOP looks at the window in front; it does not open the game. The name of the game is kept in the history on this PC. Off: nothing is looked for and nothing is noted.
 Alerts
 Always on top
 Appearance
@@ -2824,6 +2877,7 @@ Duplicate
 Edit
 English
 Export
+Found by a program that fills the screen and uses the graphics card, from # minutes on.
 Free and open source · GPL-# · fonts: Inter, JetBrains Mono, Michroma (SIL OFL)
 From the next scan on, saves what Disk Space, Candidates found, with the paths of the files, as cleanup-candidates.json in TMOP's data folder; only TMOP --mcp on this computer uses it. TMOP sends it nowhere; an assistant you connect that way can read the list. Off: nothing is saved, and a saved list is deleted.
 Front-facing sidebar and summary icons
@@ -2831,6 +2885,7 @@ Full strength on mouse over
 GENERAL
 GPU
 GRAPHS
+Games
 General
 Generation #
 Graphs
@@ -2855,11 +2910,14 @@ Lets the desktop show through the window's background: turn this on, then lower 
 Light
 Looking for the services that depend on it…
 Low-power mode
+MODULES
 Memory
 Memory usage above
+Modules
 NOTIFICATION AREA
 Native providers healthy
 Network
+No evening of play is recorded yet. After at least # minutes in a game that fills the screen, its report is here.
 Notification area
 OTHER OPTIONS
 Off
@@ -2869,6 +2927,7 @@ One line per minute on this PC: CPU, memory, each disk, temperatures and the nam
 Open TMOP instead of Windows Task Manager
 Open settings folder
 Other options
+PLAYED
 Palette
 Paused
 PawnIO modules: LGPL-#-or-later, licence and source in assets/pawnio at github.com/tekikaito/tmop
@@ -2882,9 +2941,11 @@ Power
 Processes
 Processes page: a process that starts shows in green, one that exits stays a moment in red.
 RAM
+Reading the history…
 Real-time update speed
 Recorder
 Reload skins and palettes
+Reports about games
 Reset
 Restart Service#.made?
 Restart service
@@ -2925,6 +2986,7 @@ What is not translated yet is shown in English. The command line, exported files
 Window management
 With Compress older history on, each data update advances the Performance and Docker graphs by this many pixels; traces glide smoothly between updates.
 made up
+reports from the readings of each minute
 saved automatically
 saved automatically · PATH · Ctrl+,
 svc#.made is stopped and started again.
@@ -2960,6 +3022,7 @@ APPEARANCE
 ASSISTANT
 About
 Accent colour
+After a game: a report with peaks, temperatures and when the CPU was limited, on the Summary page and under History. To notice a game, TMOP looks at the window in front; it does not open the game. The name of the game is kept in the history on this PC. Off: nothing is looked for and nothing is noted.
 Alerts
 Always on top
 Appearance
@@ -3025,8 +3088,10 @@ Language
 Lets the desktop show through the window's background: turn this on, then lower Background opacity below # %. Experimental on Windows: it may not work with every graphics driver. If the window becomes unusable, run tmop --opaque: a running TMOP turns opaque at once.
 Light
 Low-power mode
+MODULES
 Memory
 Memory usage above
+Modules
 NOTIFICATION AREA
 Network
 Notification area
@@ -3053,6 +3118,7 @@ Processes page: a process that starts shows in green, one that exits stays a mom
 Real-time update speed
 Recorder
 Reload skins and palettes
+Reports about games
 Reset
 SKINS AND FILES
 Search processes by name, PID, user, description
@@ -3134,6 +3200,7 @@ APPEARANCE
 ASSISTANT
 About
 Accent colour
+After a game: a report with peaks, temperatures and when the CPU was limited, on the Summary page and under History. To notice a game, TMOP looks at the window in front; it does not open the game. The name of the game is kept in the history on this PC. Off: nothing is looked for and nothing is noted.
 Alerts
 Always on top
 Appearance
@@ -3208,11 +3275,13 @@ Language
 Lets the desktop show through the window's background: turn this on, then lower Background opacity below # %. Experimental on Windows: it may not work with every graphics driver. If the window becomes unusable, run tmop --opaque: a running TMOP turns opaque at once.
 Light
 Low-power mode
+MODULES
 Make an editable copy of Forest
 Make an editable copy of Nord copy
 Memory
 Memory usage above
 Minimize
+Modules
 Mountains
 NOTIFICATION AREA
 Neon City
@@ -3246,6 +3315,7 @@ Real-time update speed
 Recorder
 Reload skins and palettes
 Rename
+Reports about games
 Reset
 SKINS AND FILES
 Save Forest as a .tmoptheme file
@@ -3328,6 +3398,7 @@ ASSISTANT
 About
 Accent colour
 Address
+After a game: a report with peaks, temperatures and when the CPU was limited, on the Summary page and under History. To notice a game, TMOP looks at the window in front; it does not open the game. The name of the game is kept in the history on this PC. Off: nothing is looked for and nothing is noted.
 Alerts
 Always on top
 App history  Ctrl+#
@@ -3404,11 +3475,13 @@ Light
 Low power
 Low-power mode
 Low-power mode is on (Settings > General).\nGraphs: no glide, glow or fill; sampling paused; fewer redraws while the window is in the background. Readings stay exact.
+MODULES
 Maximize
 Memory
 Memory usage above
 Minimize
 Model
+Modules
 More
 NOTIFICATION AREA
 Names
@@ -3446,6 +3519,7 @@ Real-time update speed
 Recorder
 Refresh now
 Reload skins and palettes
+Reports about games
 Reset
 SKINS AND FILES
 Search processes by name, PID, user, description
@@ -3543,6 +3617,7 @@ ASSISTANT
 About
 Accent colour
 Address
+After a game: a report with peaks, temperatures and when the CPU was limited, on the Summary page and under History. To notice a game, TMOP looks at the window in front; it does not open the game. The name of the game is kept in the history on this PC. Off: nothing is looked for and nothing is noted.
 Alerts
 Always on top
 Appearance
@@ -3622,9 +3697,11 @@ Lets the desktop show through the window's background: turn this on, then lower 
 Light
 Low-power mode
 Low-power mode also comes on by itself while this computer runs on its battery, and goes off again on mains power.
+MODULES
 Memory
 Memory usage above
 Model
+Modules
 NOTIFICATION AREA
 Names
 Names: adds the names of programs, services, devices and drives, and of other files the ending; paths are left out.
@@ -3671,6 +3748,7 @@ Release notes
 Reload skins and palettes
 Remove
 Report a problem
+Reports about games
 Reset
 SKINS AND FILES
 Search processes by name, PID, user, description
@@ -3906,6 +3984,58 @@ studio.made is the busiest app right now (#% CPU). No resource is under pressure
 studio.made is the busiest app right now (#% CPU). The CPU and the disk have no reading.
 studio.made is the busiest app, using #% of the processor and # GB of memory.
 studio.made is using #% of the processor across # processes.
+↓ # MB/s · ↑ # MB/s
+
+== summary with a game
+# GB
+# GB / # GB
+# MB
+# MB/s
+# process
+# processes
+APP
+All processes →
+At most, of # GB
+Base # GHz
+CPU
+CPU #%
+CPU TEMP.
+CPU limited: # times, # min in all
+DISK
+Day #-#, # to # · # h # min
+Disk #%
+Everything looks good.
+Found by its full screen and GPU use.
+GB
+GPU
+GPU #%
+GPU TEMP.
+H
+Hide
+Highest, at #
+Last played: Starlight Drifters.made
+M
+MB/s
+MEMORY
+Memory #%
+NETWORK
+Not a game?
+Open the report
+Peak · average #%
+R # MB/s · W # MB/s
+Recorded problems: not read yet ›
+S
+SYSTEM HEALTH
+TIMELINE
+TOP CONSUMERS
+What is my PC doing?
+helper.made
+mail.made
+mail.made started
+old.made exited
+studio.made
+studio.made is the busiest app right now (#% CPU). No resource is under pressure.
+°C
 ↓ # MB/s · ↑ # MB/s
 
 == system info

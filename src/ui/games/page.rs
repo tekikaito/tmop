@@ -63,7 +63,7 @@ impl App {
         let now = crate::findings::now_secs();
         let today = local(now).0;
         let played = self.played();
-        let list_w = (area.width() * 0.25).clamp(236.0, 320.0);
+        let list_w = (area.width() * 0.25).clamp(256.0, 320.0);
         let left = Rect::from_min_size(area.min, vec2(list_w, area.height()));
         let right = Rect::from_min_max(pos2(left.right() + GAP, area.top()), area.max);
         let shown = self.games.selected.as_ref().and_then(|(exe, start)| played.iter().find(|s| s.start == *start && same_exe(&s.game.exe, exe))).or(played.first()).copied();
@@ -140,11 +140,15 @@ impl App {
                     gamepad(p, Rect::from_min_size(r.min + vec2(10.0, 12.0), vec2(26.0, 26.0)), faint, if on { strong } else { pal.accent });
                     let (x, end) = (r.left() + 46.0, r.right() - 12.0);
                     let (upper, lower) = (r.top() + 21.0, r.top() + 42.0);
-                    let long = p.text(pos2(end, upper), Align2::RIGHT_CENTER, length(lang, s.secs()), theme::mono(11.5), strong);
-                    widgets::text_fit(p, pos2(x, upper), Align2::LEFT_CENTER, name(&s.game), theme::semibold(13.0), strong, long.left() - 8.0 - x);
-                    let heat = s.cpu_temp().map(|t| p.text(pos2(end, lower), Align2::RIGHT_CENTER, format!("CPU {}", self.temp(t.max)), theme::mono(11.5), faint));
+                    // The name comes first: the temperature stands beside it only where both have room.
+                    let heat = s.cpu_temp().map(|t| format!("CPU {}", self.temp(t.max)));
+                    let wide = |t: &str| widgets::text_width(p, t, theme::mono(11.5));
+                    let heat = heat.filter(|h| widgets::text_width(p, name(&s.game), theme::semibold(13.0)) + 10.0 + wide(h) <= end - x);
+                    let name_end = heat.map_or(end, |h| p.text(pos2(end, upper), Align2::RIGHT_CENTER, h, theme::mono(11.5), faint).left() - 10.0);
+                    widgets::text_fit(p, pos2(x, upper), Align2::LEFT_CENTER, name(&s.game), theme::semibold(13.0), strong, name_end - x);
+                    let long = p.text(pos2(end, lower), Align2::RIGHT_CENTER, length(lang, s.secs()), theme::ui(12.0), faint);
                     let at = local(s.start);
-                    widgets::text_fit(p, pos2(x, lower), Align2::LEFT_CENTER, &tr!(lang, game_at, day = day_text(lang, at, today), time = clock(at)), theme::ui(12.0), faint, heat.map_or(end, |h| h.left() - 8.0) - x);
+                    widgets::text_fit(p, pos2(x, lower), Align2::LEFT_CENTER, &tr!(lang, game_at, day = day_text(lang, at, today), time = clock(at)), theme::ui(12.0), faint, long.left() - 8.0 - x);
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         *click = Some(Click::Show(s.game.exe.clone(), s.start));
                     }
