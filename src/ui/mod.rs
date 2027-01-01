@@ -860,6 +860,9 @@ impl App {
         };
         let mut settings = settings;
         let own_title_bar = !popout_only && crate::platform::desktop::own_title_bar();
+        if own_title_bar {
+            crate::platform::snap::install(main_hwnd(cc));
+        }
         // The mode used last is the one TMOP now starts in, also when an argument picked it.
         let mode_changed = !popout_only && launch.shot.is_none() && settings.window.compact != launch.compact;
         settings.window.compact = if popout_only { settings.window.compact } else { launch.compact };
