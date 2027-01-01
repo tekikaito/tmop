@@ -1,6 +1,6 @@
 //! The run of `journalctl` (#343). What its answer means is decided in [`super::answer`].
 
-use super::{answer, arguments, Failure, Raw, LIMIT, MAX_ENTRIES, PERSISTENT};
+use super::{answer, arguments, is_entry, Failure, Raw, LIMIT, MAX_ENTRIES, PERSISTENT};
 use crate::findings::program;
 use std::process::Command;
 
@@ -8,7 +8,7 @@ pub fn read(now: i64) -> Result<Raw, Failure> {
     let mut command = Command::new("journalctl");
     // Its hints about rights are notices: shown from the level "info" on, and plain.
     command.args(arguments(now)).env("SYSTEMD_LOG_LEVEL", "info").env("SYSTEMD_LOG_TARGET", "console").env("SYSTEMD_COLORS", "0");
-    answer(program::run(&mut command, MAX_ENTRIES, LIMIT), std::path::Path::new(PERSISTENT).is_dir())
+    answer(program::run(&mut command, MAX_ENTRIES, LIMIT, is_entry), std::path::Path::new(PERSISTENT).is_dir())
 }
 
 #[cfg(test)]

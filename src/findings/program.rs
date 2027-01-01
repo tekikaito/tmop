@@ -39,16 +39,16 @@ impl Drop for Running {
     }
 }
 
-/// Runs `command` with the texts of the C locale and reads at most `max` lines within `limit`. An
-/// error when it could not be started.
-pub fn run(command: &mut Command, max: usize, limit: Duration) -> std::io::Result<Printed> {
-    run_within(command, max, limit, MAX_OUTPUT)
+/// Runs `command` with the texts of the C locale and reads at most `max` lines within `limit`; a line
+/// that `wanted` refuses is left out and not counted. An error when it could not be started.
+pub fn run(command: &mut Command, max: usize, limit: Duration, wanted: fn(&str) -> bool) -> std::io::Result<Printed> {
+    run_within(command, max, limit, wanted, MAX_OUTPUT)
 }
 
-fn run_within(command: &mut Command, max: usize, limit: Duration, max_bytes: u64) -> std::io::Result<Printed> {
+fn run_within(command: &mut Command, max: usize, limit: Duration, wanted: fn(&str) -> bool, max_bytes: u64) -> std::io::Result<Printed> {
     let end = Instant::now() + limit;
     let mut child = Running(command.env("LC_ALL", "C").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?);
-    let (Some(out), Some(err)) = (child.0.stdout.take(), child.0.stderr.take()) else {
+    let (Some(out), Some(mut err)) = (child.0.stdout.take(), child.0.stderr.take()) else {
         return Err(std::io::Error::other("no pipe"));
     };
     let (send, lines) = sync_channel::<Option<String>>(256);
@@ -80,13 +80,16 @@ fn run_within(command: &mut Command, max: usize, limit: Duration, max_bytes: u64
     let (tell, messages) = channel();
     thread().spawn(move || {
         let mut text = Vec::new();
-        let _ = err.take(MAX_MESSAGES).read_to_end(&mut text);
+        let _ = err.by_ref().take(MAX_MESSAGES).read_to_end(&mut text);
         let _ = tell.send(String::from_utf8_lossy(&text).into_owned());
+        // The rest is taken and dropped: a closed pipe would end the program.
+        let _ = std::io::copy(&mut err, &mut std::io::sink());
     })?;
 
     let mut printed = Printed::default();
     loop {
         match lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(Some(line)) if !wanted(&line) => {}
             Ok(Some(line)) if printed.lines.len() < max => printed.lines.push(line),
             Ok(_) => {
                 printed.more = true;
@@ -131,36 +134,48 @@ mod tests {
 
     #[test]
     fn lines_messages_and_the_code_are_read() {
-        let p = run(&mut sh("echo one; printf 'two\\r\\n'; echo; printf 'last'; echo said >&2; exit 3"), 10, LONG).unwrap();
+        let p = run(&mut sh("echo one; printf 'two\\r\\n'; echo; printf 'last'; echo said >&2; exit 3"), 10, LONG, |_| true).unwrap();
         assert_eq!(p, Printed { lines: ["one", "two", "", "last"].map(String::from).to_vec(), code: Some(3), messages: "said\n".into(), ..Default::default() });
-        let p = run(&mut sh("echo $LC_ALL"), 10, LONG).unwrap();
+        let p = run(&mut sh("echo $LC_ALL"), 10, LONG, |_| true).unwrap();
         assert_eq!((p.lines, p.code), (vec!["C".to_string()], Some(0)));
     }
 
     /// Exactly as many lines as allowed are all of them; one more is said.
     #[test]
     fn the_limit_of_lines_on_both_sides() {
-        let p = run(&mut sh("echo 1; echo 2"), 2, LONG).unwrap();
+        let p = run(&mut sh("echo 1; echo 2"), 2, LONG, |_| true).unwrap();
         assert_eq!((p.lines.len(), p.more, p.code), (2, false, Some(0)));
         // It would never end by itself.
-        let p = run(&mut sh("while :; do echo x; done"), 2, LONG).unwrap();
+        let p = run(&mut sh("while :; do echo x; done"), 2, LONG, |_| true).unwrap();
         assert_eq!((p.lines.len(), p.more, p.timed_out, p.code), (2, true, false, None));
     }
 
     #[test]
+    fn a_line_that_is_not_wanted_does_not_count() {
+        let p = run(&mut sh("echo -- a; echo 1; echo -- b; echo 2; echo -- c"), 2, LONG, |l| !l.starts_with("--")).unwrap();
+        assert_eq!((p.lines, p.more), (vec!["1".to_string(), "2".into()], false));
+    }
+
+    #[test]
+    fn a_program_with_much_to_say_still_ends_by_itself() {
+        let p = run(&mut sh("i=0; while [ $i -lt 3000 ]; do echo 0123456789012345678901234567890123456789012345678901234567890123456789 >&2; i=$((i+1)); done; echo done"), 2, LONG, |_| true).unwrap();
+        assert_eq!((p.lines, p.code, p.messages.len() as u64), (vec!["done".to_string()], Some(0), MAX_MESSAGES));
+    }
+
+    #[test]
     fn a_line_cut_by_the_limit_of_bytes_is_left_out() {
-        let p = run_within(&mut sh("echo 12345; echo 12345"), 10, LONG, 9).unwrap();
+        let p = run_within(&mut sh("echo 12345; echo 12345"), 10, LONG, |_| true, 9).unwrap();
         assert_eq!((p.lines, p.more), (vec!["12345".to_string()], true));
-        let p = run_within(&mut sh("echo 12345; echo 12345"), 10, LONG, 6).unwrap();
+        let p = run_within(&mut sh("echo 12345; echo 12345"), 10, LONG, |_| true, 6).unwrap();
         assert_eq!((p.lines.len(), p.more), (1, true), "also when the limit is at the end of a line");
-        let p = run_within(&mut sh("echo 12345; echo 12345"), 10, LONG, 100).unwrap();
+        let p = run_within(&mut sh("echo 12345; echo 12345"), 10, LONG, |_| true, 100).unwrap();
         assert_eq!((p.lines.len(), p.more), (2, false));
     }
 
     #[test]
     fn a_program_that_takes_too_long_is_ended_and_its_lines_kept() {
         let began = Instant::now();
-        let p = run(&mut sh("echo early; echo said >&2; exec sleep 50"), 10, Duration::from_secs(3)).unwrap();
+        let p = run(&mut sh("echo early; echo said >&2; exec sleep 50"), 10, Duration::from_secs(3), |_| true).unwrap();
         assert_eq!((p.lines, p.timed_out, p.code), (vec!["early".to_string()], true, None));
         assert_eq!(p.messages, "said\n");
         assert!(began.elapsed() < Duration::from_secs(40));
@@ -168,6 +183,6 @@ mod tests {
 
     #[test]
     fn a_program_that_is_not_there_is_an_error() {
-        assert_eq!(run(&mut Command::new("/nonexistent/program"), 1, LONG).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(run(&mut Command::new("/nonexistent/program"), 1, LONG, |_| true).unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 }

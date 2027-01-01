@@ -16,9 +16,10 @@
 //!     (`blk_print_req_error`, block/blk-mq.c): an error of that disk. Not for floppy (`fd0`) and
 //!     optical drives (`sr0`), where it mostly means that there is no readable disc. "critical
 //!     target", "operation not supported" and the others speak of a request the device does not take.
-//!   - "EXT4-fs error (device sda1)" (fs/ext4/super.c), "BTRFS error (device ...)", "BTRFS: error" and
-//!     "BTRFS critical" (fs/btrfs/messages.c), and of "XFS (sda1): " the lines that start with an
-//!     internal error, a corruption, or an I/O error of its metadata (fs/xfs): an error of the file system.
+//!   - "EXT4-fs error (device sda1)" (fs/ext4/super.c), "BTRFS: error" and "BTRFS critical"
+//!     (fs/btrfs/messages.c), "BTRFS error" when it is about damage ([`BTRFS_DAMAGE`]), and of
+//!     "XFS (sda1): " the lines that start with an internal error, a corruption, or an I/O error of its
+//!     metadata or log, or say that it shut down (fs/xfs): an error of the file system.
 //!   - "[Hardware Error]: CPU 0: Machine Check: 0 Bank 5: ..." (arch/x86/kernel/cpu/mce/core.c):
 //!     a hardware error, a corrected one when bit 61 of the bank's status (the last figure) is not
 //!     set. On AMD, where the decoder prints words instead (drivers/edac/mce_amd.c): "Corrected
@@ -30,13 +31,16 @@
 //! - From `systemd-journald` through the kernel's buffer (`_TRANSPORT=kernel`, only root writes there):
 //!   "File .../system.journal corrupted or uncleanly shut down": the log was damaged or not closed, as
 //!   after a power cut. TMOP does not say that there was one.
-//! - From the system's own systemd (`_PID=1`): `MESSAGE_ID` [`UNIT_FAILED`], a unit that failed.
+//!   Before systemd 250 that message does not reach the journal.
+//! - From the system's own systemd (`_PID=1`): `MESSAGE_ID` [`UNIT_FAILED`], a unit that failed. A mount is
+//!   named by its folder.
 //! - `MESSAGE_ID` [`COREDUMP`] from `systemd-coredump`: a program crashed. It writes with the rights of
 //!   the user whose program it was, and so can any program of that user. Only an entry from a
 //!   `systemd-coredump@` unit of the system is not marked as one any program could have written.
 //! - A matching entry without the name it needs is skipped and counted. Every other entry is
 //!   counted as not judged.
 //! - The kernel leaves out repeated messages when there are many, so a count is the number of entries.
+//!   One error can have two: on AMD a memory error is told by the decoder and by EDAC.
 //!   A disk's name ("sda") can belong to another disk after a restart.
 //! - Kept of an entry are its time, its priority, and for the kernel its message, cut to [`MAX_VALUE`]
 //!   characters. A crash keeps the program's file name and the signal: its folder is dropped here, and its
@@ -51,6 +55,8 @@
 //!   that reason; how far back it covers the time is then unknown, and so it is where the system keeps
 //!   the journal in memory only (no [`PERSISTENT`]), and where a journal file was ignored.
 //! - The read is capped as for the Windows Event Log: [`DAYS`] days back, [`MAX_ENTRIES`] entries.
+//! - Known limits: `journalctl` ends at the first entry before the range, so one with a wrong clock can
+//!   hide older ones. What journald deleted for want of room is not noticed.
 //! - An entry that is no JSON object, or has no time, is skipped and counted, never a panic.
 
 #[cfg(target_os = "linux")]
@@ -186,16 +192,29 @@ fn io_error(message: &str) -> Option<Option<&str>> {
     (!name.is_some_and(takes_discs)).then_some(name)
 }
 
+/// What of Btrfs' errors is about damaged data or a failed read or write. It calls a wrong mount option
+/// or a refused request an error too, which is no fault of the file system.
+const BTRFS_DAMAGE: [&str; 15] = [
+    "bad tree block", "parent transid verify failed", "level verify failed", "tree first key mismatch", "tree block corruption", "bad fsid on logical", " errs: wr ", "unable to fixup", "unrepaired", "superblock checksum mismatch", "superblock contains fatal errors",
+    "superblock corruption", "super block corruption", "errors while writing supers", "error writing primary super block",
+];
+
 /// The device of a file system that reported an error; `Some(None)` when its name is missing.
 fn file_system(message: &str) -> Option<Option<&str>> {
     if let Some(rest) = message.strip_prefix("XFS (") {
         let (_, said) = rest.split_once("): ")?;
-        let bad = ["Internal error", "Corruption", "Metadata corruption", "Metadata CRC error", "metadata I/O error"];
-        return bad.iter().any(|b| said.starts_with(b)).then(|| device(rest, &[')']));
+        let bad = ["Internal error", "Corruption", "Metadata corruption", "Metadata CRC error", "metadata I/O error", "log I/O error"];
+        // "Log I/O Error (0x2) detected at ... Shutting down filesystem.", but not when a user asked for it.
+        let shut = (said.contains("hutting down filesystem") || said.contains("shut down due to log error")) && !said.starts_with("User initiated");
+        return (shut || bad.iter().any(|b| said.starts_with(b))).then(|| device(rest, &[')']));
     }
-    let starts = ["EXT4-fs error (device ", "BTRFS error (device ", "BTRFS: error (device ", "BTRFS critical (device "];
     // Btrfs can add its state: "(device sda1 state E)".
-    starts.iter().find_map(|s| message.strip_prefix(s)).map(|rest| device(rest, &[')', ' ']))
+    const ENDS: [char; 2] = [')', ' '];
+    if let Some(rest) = message.strip_prefix("BTRFS error (device ") {
+        return BTRFS_DAMAGE.iter().any(|b| rest.contains(b)).then(|| device(rest, &ENDS));
+    }
+    let starts = ["EXT4-fs error (device ", "BTRFS: error (device ", "BTRFS critical (device "];
+    starts.iter().find_map(|s| message.strip_prefix(s)).map(|rest| device(rest, &ENDS))
 }
 
 /// Whether a hardware error was corrected; `None` for any other message.
@@ -244,12 +263,35 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// The name of a unit. That of a mount is its folder, written by systemd with "-" for "/" and `\x2d`
+/// for a byte: it is said as the folder, which is a path for the privacy levels too.
+fn unit_name(unit: &str) -> String {
+    let Some(mut rest) = [".mount", ".automount", ".swap"].iter().find_map(|s| unit.strip_suffix(s)) else {
+        return unit.into();
+    };
+    if rest == "-" || rest.is_empty() {
+        return if rest.is_empty() { unit.into() } else { "/".into() };
+    }
+    let mut path = vec![b'/'];
+    while let Some(c) = rest.chars().next() {
+        let byte = rest.strip_prefix("\\x").and_then(|r| r.get(..2)).and_then(|h| u8::from_str_radix(h, 16).ok());
+        match byte {
+            Some(b) => path.push(b),
+            None if c == '-' => path.push(b'/'),
+            None => path.extend(c.to_string().bytes()),
+        }
+        rest = &rest[if byte.is_some() { 4 } else { c.len_utf8() }..];
+    }
+    String::from_utf8_lossy(&path).into_owned()
+}
+
 /// What an entry means (rule 270).
 pub fn judge(e: &Entry) -> Judged {
     let message = e.get("MESSAGE");
     let (from_kernel, by) = (e.get("_TRANSPORT") == "kernel", e.get("SYSLOG_IDENTIFIER"));
     let mut data = vec![("Priority".to_string(), e.get("PRIORITY").to_string())];
     let mut forgeable = false;
+    let unit;
     let (rule, subject): (&'static Rule, Option<&str>) = if from_kernel && by == "kernel" {
         data.push(("Message".into(), shorten(message.trim(), MAX_VALUE)));
         if let Some(disk) = io_error(message) {
@@ -267,7 +309,8 @@ pub fn judge(e: &Entry) -> Judged {
         return found(&JOURNAL_UNCLEAN, String::new(), e.time, data, false);
     } else if e.get("MESSAGE_ID") == UNIT_FAILED && e.get("_PID") == "1" {
         data.push(("UnitResult".into(), shorten(e.get("UNIT_RESULT"), MAX_VALUE)));
-        (&UNIT, Some(e.get("UNIT")))
+        unit = unit_name(e.get("UNIT"));
+        (&UNIT, Some(unit.as_str()))
     } else if e.get("MESSAGE_ID") == COREDUMP {
         let signal = [e.get("COREDUMP_SIGNAL_NAME"), e.get("COREDUMP_SIGNAL")].into_iter().find(|s| !s.is_empty()).unwrap_or("");
         data.push(("Signal".into(), shorten(signal, MAX_VALUE)));
@@ -319,6 +362,11 @@ const OWN_ONLY: &str = "only the entries of this account could be read; members 
 const IN_MEMORY: &str = "this system keeps its journal only until the next restart";
 const IGNORED: &str = "some journal files could not be read";
 
+/// Whether a line is an entry. "-- Boot ... --" and "-- No entries --" are printed also as JSON.
+pub fn is_entry(line: &str) -> bool {
+    !line.is_empty() && !line.starts_with("-- ")
+}
+
 /// What a run of `journalctl` means (rule 271). Pure; `persistent`: there is a [`PERSISTENT`].
 pub fn answer(run: std::io::Result<Printed>, persistent: bool) -> Result<Raw, Failure> {
     let not_readable = |why: String| Err(Failure::NotReadable(why));
@@ -338,8 +386,7 @@ pub fn answer(run: std::io::Result<Printed>, persistent: bool) -> Result<Raw, Fa
     let mut raw = Raw { capped: p.more || p.lines.len() > MAX_ENTRIES, ..Raw::default() };
     raw.lines = p.lines;
     raw.lines.truncate(MAX_ENTRIES);
-    // "-- No entries --" and the like, which some versions print also as JSON.
-    raw.lines.retain(|l| !l.is_empty() && !l.starts_with("-- "));
+    raw.lines.retain(|l| is_entry(l));
     let failed = (!p.more && !p.timed_out && p.code != Some(0)).then(|| p.code.map_or("the read failed".to_string(), |c| format!("journalctl ended with error {c}")));
     if raw.lines.is_empty() {
         if p.timed_out {

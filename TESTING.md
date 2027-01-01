@@ -1130,17 +1130,20 @@ out at the top of its file:
     process 1, and a crash is marked as one any program could have written unless a unit of
     `systemd-coredump` wrote it.
   - Kernel messages count by their beginning only: an I/O, medium, timeout or protection error of a
-    disk (not floppy or optical), an error of ext4, Btrfs or XFS, a machine check or a memory error
+    disk (not floppy or optical), an error of ext4, Btrfs or XFS (not a wrong
+    mount option), a machine check or a memory error
     (corrected or not), and a program ended for want of memory (not at a container's own limit). The
     formats were checked against the sources of the kernel and systemd, named at the top of the file.
   - An entry without the name its rule needs is skipped and counted, any other is "not judged".
   - Known limits: the kernel leaves out repeated messages, so a count is a count of entries. Crashes are
-    seen only where `systemd-coredump` records them. Unexpected restarts are not found.
+    seen only where `systemd-coredump` records them. Unexpected restarts are not found. A journal that
+    was not closed is found from systemd 250 on. One memory error on AMD can be two entries.
 - Rule 271, what of the journal was not read: no `journalctl` is "not available on this system"; no
   journal, no right to open it, a failure or no answer in 60 seconds is "not readable" with the reason.
   An account that sees only its own entries, a journal kept in memory only and a journal file that was
   ignored make the source read in part, and how far back it reaches is then not said. At most 5000
-  entries of the last 7 days, newest first.
+  entries of the last 7 days, newest first. Known limits: an entry with a wrong clock can hide older
+  ones, and what journald deleted for want of room is not noticed.
 - Rule 59, the user's folder and name (`src/findings/privacy.rs`):
   - Each finding lists the user-profile folders in its subject, text and data: `C:\Users\<name>` or
     `C:\Documents and Settings\<name>` with any drive or device prefix, `.` segments and `Public\..`

@@ -71,12 +71,13 @@ fn errors_of_a_file_system() {
     is("EXT4-fs error (device dm-0) in ext4_reserve_inode_write:5792: Corrupt filesystem", &FILE_SYSTEM, "dm-0");
     is("BTRFS error (device nvme0n1p2): bad tree block start", &FILE_SYSTEM, "nvme0n1p2");
     is("BTRFS error (device nvme0n1p2 state EA): bad tree block start", &FILE_SYSTEM, "nvme0n1p2");
+    is("BTRFS error (device sdb): bdev /dev/sdb errs: wr 0, rd 1, flush 0, corrupt 0, gen 0", &FILE_SYSTEM, "sdb");
     is("BTRFS: error (device sdc1) in btrfs_commit:1: errno=-5 IO failure", &FILE_SYSTEM, "sdc1");
     is("BTRFS critical (device sdc1): corrupt leaf", &FILE_SYSTEM, "sdc1");
-    for what in ["Internal error xfs_trans_cancel at line 1", "Corruption detected. Unmount and run xfs_repair", "Corruption of in-memory data detected", "Metadata corruption detected at xfs_agf", "Metadata CRC error detected at xfs_agf", "metadata I/O error in \"xfs_imap\" at daddr 0x1 len 1 error 5"] {
+    for what in ["Internal error xfs_trans_cancel at line 1", "Corruption detected. Unmount and run xfs_repair", "Corruption of in-memory data detected", "Metadata corruption detected at xfs_agf", "Metadata CRC error detected at xfs_agf", "Log I/O Error (0x2) detected at a+0x1 (fs/xfs/a.c:1).  Shutting down filesystem.", "Metadata I/O Error (0x1) detected at a+0x1 (fs/xfs/a.c:1).  Shutting down filesystem.", "Block device removal (0x20) detected at a+0x1 (fs/xfs/a.c:1).  Shutting down filesystem.", "I/O Error Detected. Shutting down filesystem", "log I/O error -5", "Filesystem has been shut down due to log error (0x2).", "metadata I/O error in \"xfs_imap\" at daddr 0x1 len 1 error 5"] {
         is(&format!("XFS (sda2): {what}"), &FILE_SYSTEM, "sda2");
     }
-    for other in ["EXT4-fs warning (device sda1): made up", "EXT4-fs (sda1): mounted filesystem", "BTRFS warning (device sda1): made up", "BTRFS info (device sda1): made up", "XFS (sda2): Ending clean mount", "XFS (sda2)", "FAT-fs (sdb1): Volume was not properly unmounted"] {
+    for other in ["EXT4-fs warning (device sda1): made up", "EXT4-fs (sda1): mounted filesystem", "BTRFS warning (device sda1): made up", "BTRFS info (device sda1): made up", "XFS (sda2): Ending clean mount", "XFS (sda2): User initiated shutdown received. Shutting down filesystem", "BTRFS error (device sda1): 'x' is not a valid subvolume", "BTRFS error (device sda1): cannot disable free-space-tree", "XFS (sda2)", "FAT-fs (sdb1): Volume was not properly unmounted"] {
         assert_eq!(said(other), None, "{other}");
     }
     assert_eq!(said("EXT4-fs error (device ): x").unwrap().0, "unusable");
@@ -134,13 +135,30 @@ fn a_journal_that_was_not_closed() {
 
 #[test]
 fn a_unit_that_failed_is_said_by_systemd_itself() {
-    let f = findings(vec![unit("example.service", "1"), unit("example.service", "1"), unit("other.mount", "1")]);
-    assert_eq!(f.iter().map(|f| (f.text.as_str(), f.forgeable)).collect::<Vec<_>>(), [("The system unit \u{201c}example.service\u{201d} failed twice", false), ("The system unit \u{201c}other.mount\u{201d} failed once", false)]);
+    let f = findings(vec![unit("example.service", "1"), unit("example.service", "1"), unit("other.socket", "1")]);
+    assert_eq!(f.iter().map(|f| (f.text.as_str(), f.forgeable)).collect::<Vec<_>>(), [("The system unit \u{201c}example.service\u{201d} failed twice", false), ("The system unit \u{201c}other.socket\u{201d} failed once", false)]);
     assert!(f[0].data.contains(&("UnitResult".into(), "exit-code".into())));
     let r = read(vec![unit("example.service", "1234")]);
     assert_eq!((r.observations.len(), r.unjudged), (0, 1), "systemd of a user, or a program that says so");
     let r = read(vec![unit("", "1")]);
     assert_eq!((r.observations.len(), r.skipped), (0, 1));
+}
+
+#[test]
+fn a_mount_is_named_by_its_folder() {
+    for (unit, name) in [
+        ("home-alex-My\\x20Files.mount", "/home/alex/My Files"),
+        ("home-alex\\x2db-x.automount", "/home/alex-b/x"),
+        ("dev-sda2.swap", "/dev/sda2"),
+        ("mnt-\\xc3\\xa4.mount", "/mnt/\u{e4}"),
+        ("mnt-\\xzz\u{e4}\\x.mount", "/mnt/\\xzz\u{e4}\\x"),
+        ("-.mount", "/"),
+        (".mount", ".mount"),
+        ("a-b.service", "a-b.service"),
+    ] {
+        assert_eq!(unit_name(unit), name, "{unit}");
+    }
+    assert_eq!(findings(vec![unit("home-alex-Files.mount", "1")])[0].text, "The system unit \u{201c}/home/alex/Files\u{201d} failed once");
 }
 
 #[test]

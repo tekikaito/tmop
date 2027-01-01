@@ -468,7 +468,12 @@ fn conclusion(report: &Report, r: &Range, now: i64, complete: bool, f: &Found) -
         (0, 0, false) => parts.push(Text::fixed("Nothing was found in what was read, which does not mean that there are no problems.")),
         _ => {
             parts.push(counted(f.recorded, "{} problem recorded in this time range.", "{} problems recorded in this time range."));
-            parts.push(counted(f.now, "{} problem as the computer is now, whatever the range (see as_it_is_now).", "{} problems as the computer is now, whatever the range (see as_it_is_now)."));
+            // Without such a source, 0 would be said of what nobody looked at.
+            parts.push(if report.sources.iter().any(is_now_only) {
+                counted(f.now, "{} problem as the computer is now, whatever the range (see as_it_is_now).", "{} problems as the computer is now, whatever the range (see as_it_is_now).")
+            } else {
+                Text::fixed(NOTHING_OF_NOW)
+            });
         }
     }
     if f.after_clock > 0 {
@@ -495,6 +500,7 @@ fn conclusion(report: &Report, r: &Range, now: i64, complete: bool, f: &Found) -
     Text::joined(&parts, " ")
 }
 
+const NOTHING_OF_NOW: &str = "How devices and drives are now was not looked at.";
 const NOW_EXPLAINED: &str = "How devices and drives are at the time of this read. The time range of the question does not apply: this does not say how they were in that range.";
 const CUT: &str = "showing {} of {} findings, the worst first; narrow the time range or raise min_severity";
 const NOW_CUT: &str = "showing {} of {} findings, the worst first; raise min_severity or limit";
