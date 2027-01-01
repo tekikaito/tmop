@@ -2872,7 +2872,7 @@ fn action_menu(ui: &mut egui::Ui, lang: Lang, r: &ProcessRow, caps: &process::Pr
 }
 
 /// Why the Network column has no figures; `None` while the counters run.
-fn net_reason_text(lang: Lang, s: &process::netio::State) -> Option<String> {
+pub(super) fn net_reason_text(lang: Lang, s: &process::netio::State) -> Option<String> {
     use process::netio::State;
     Some(match s {
         State::Running => return None,

@@ -139,7 +139,7 @@ mod tests {
         assert_eq!(axis_top(hist.hard_faults.max()), 4000.0);
         let smooth = crate::ui::Smooth::default();
         let fd = FrameData { snap: &snap, taken: &snap, age: Default::default(), hist: &hist, rows: &[], smooth: &smooth, pal, lang: crate::i18n::Lang::En, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting: Default::default(), gpus_separated: false, disks_separated: false };
-        let pc = PlotCtx { lang: crate::i18n::Lang::En, pal: &pal, smooth: true, bloom: 0.0, regions: 1, px_per_update: 16.0, interval: one, phase: 0.0, glide: false, clock: hist.sample_clock(), old: None };
+        let pc = PlotCtx { lang: crate::i18n::Lang::En, pal: &pal, timeline: None, smooth: true, bloom: 0.0, regions: 1, px_per_update: 16.0, interval: one, phase: 0.0, glide: false, clock: hist.sample_clock(), old: None };
         let mut heights = Vec::new();
         for i in 0..3 {
             let mut input = egui::RawInput::default();

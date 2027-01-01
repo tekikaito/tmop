@@ -104,7 +104,7 @@ impl Run {
 
     fn frame(&mut self, events: Vec<Event>) -> Vec<Seen> {
         let time = Some(self.ctx.input(|i| i.time) + 0.1);
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(self.width, 1400.0))), time, max_texture_side: Some(4096), events, ..Default::default() };
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(self.width, 2000.0))), time, max_texture_side: Some(4096), events, ..Default::default() };
         let mut hist = History::new(60);
         hist.push(&self.snap);
         let smooth = Smooth::default();
