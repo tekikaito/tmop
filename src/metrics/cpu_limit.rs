@@ -18,6 +18,9 @@
 use std::path::Path;
 use std::time::Duration;
 
+/// In a history: held, and the system gives no figure for it. No performance limit that counts as held is this high.
+pub const NO_FIGURE: f32 = 100.0;
+
 /// What one sample says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CpuLimit {
@@ -45,9 +48,15 @@ impl CpuLimit {
         }
     }
 
-    /// The value for a history: 1 held, 0 not, NaN when it is not told.
+    /// The value for a history: the limit in whole per cent while held, or [`NO_FIGURE`] where the system gives none; 0 not held, NaN
+    /// when it is not told.
     pub fn graph(limit: Option<&Self>) -> f32 {
-        limit.and_then(Self::held).map_or(f32::NAN, |h| if h { 1.0 } else { 0.0 })
+        match (limit, limit.and_then(Self::held)) {
+            (_, None) => f32::NAN,
+            (_, Some(false)) => 0.0,
+            (Some(CpuLimit::Performance { pct, .. }), _) => pct.round().max(1.0) as f32,
+            _ => NO_FIGURE,
+        }
     }
 }
 
@@ -175,7 +184,10 @@ mod tests {
         let held = CpuLimit::performance(Some(50.0), None);
         let free = CpuLimit::performance(Some(100.0), None);
         let first = Throttle::default().update(counts(&[(0, 1, 1)]), Duration::ZERO);
-        assert_eq!((CpuLimit::graph(held.as_ref()), CpuLimit::graph(free.as_ref())), (1.0, 0.0));
+        assert_eq!((CpuLimit::graph(held.as_ref()), CpuLimit::graph(free.as_ref())), (50.0, 0.0));
+        let heat = CpuLimit::Throttle { core: Some(2), package: None, rose: Some(true) };
+        assert_eq!(CpuLimit::graph(Some(&heat)), NO_FIGURE);
+        assert_eq!(CpuLimit::graph(CpuLimit::performance(Some(99.4), None).as_ref()), 99.0);
         assert!(CpuLimit::graph(None).is_nan() && CpuLimit::graph(first.as_ref()).is_nan());
     }
 }

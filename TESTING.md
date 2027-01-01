@@ -560,8 +560,10 @@ cargo test --locked --lib -- metrics::reading dump:: pro::recorder pro::power al
   as a number and decide nothing, as their meaning is not documented. Counts read more than 4.25 s apart (a pause, a sleep) are not compared, as
   the rise may be long past. The frequency limit is shown only below the maximum clock, which Windows gives where there is no limit. Nothing is concluded from a low clock or a high temperature.
 - **Rule 269, where the mark is** (`src/ui/power_page/limit.rs`): in the clock history a held sample covers the time since the sample
-  before it, but no gap. The mark moves with the traces, is at least 3 points wide, stays inside the graph and never lies over another mark. While a
-  sample is late, the trace is held up to the edge and the mark is not: nothing was reported for that time yet. In the CPU details the line is there only
+  before it, but no gap. The mark is a thin line below the graph, in a red that has 3:1 on the card of
+  every built-in palette. It moves with the traces, is at least 4 points wide, stays within the graph's width and never lies over another mark. While a
+  sample is late, the trace is held up to the edge and the mark is not: nothing was reported for that time yet. At the pointer a mark says how far
+  the CPU was held and when; on Linux only when it was counted, as the system gives no length. In the CPU details the line is there only
   where the system reports a limit.
 
 ```sh

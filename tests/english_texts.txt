@@ -2067,6 +2067,8 @@ Base # GHz · core #
 CLOCK
 CLOCK HISTORY · # S
 CPU PACKAGE POWER (EST.)
+CPU limited to #%
+CPU throttled by heat
 CURRENT
 Calm.made
 Charging # W
@@ -2121,6 +2123,8 @@ System cooling policy
 The active plan is read from powercfg; switch plans in Windows settings.
 Wake for network access
 clocks, battery and the active power plan
+counted between # s and # s ago
+for the last # s
 full in # min (est.)
 limited to #% · # GHz
 made up

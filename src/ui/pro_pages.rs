@@ -204,8 +204,6 @@ pub(super) enum Swatch {
     Dashed(Color32),
     /// A 2 x 12 px tick: an event marker.
     Tick(Color32),
-    /// A 14 x 12 px block: a stretch of time marked behind the traces.
-    Area(Color32),
 }
 
 /// Width [`swatch_legend`] needs.
@@ -228,9 +226,6 @@ pub(super) fn swatch_legend(p: &egui::Painter, pal: &Palette, pos: egui::Pos2, i
             Swatch::Dashed(c) => p.extend(Shape::dashed_line(&[pos2(x, pos.y), pos2(x + 14.0, pos.y)], Stroke::new(1.5_f32, c), 3.0, 2.0)),
             Swatch::Tick(c) => {
                 p.rect_filled(Rect::from_min_size(pos2(x + 6.0, pos.y - 6.0), vec2(2.0, 12.0)), 1.0, c);
-            }
-            Swatch::Area(c) => {
-                p.rect_filled(Rect::from_min_size(pos2(x, pos.y - 6.0), vec2(14.0, 12.0)), 1.0, c);
             }
         }
         let r = p.text(pos2(x + 22.0, pos.y), Align2::LEFT_CENTER, text, theme::ui(12.0), pal.text_dim);

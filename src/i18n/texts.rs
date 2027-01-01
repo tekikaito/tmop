@@ -1589,6 +1589,13 @@ texts! {
     clock_throttled = "throttled by heat";
     clock_limit_about_windows = "Marked as limited: the times when Windows reported a performance limit below 100% for the CPU. Windows does not say in a documented way whether the power plan, heat or a power limit is behind it. A limit the processor sets by itself may not show here.";
     clock_limit_about_linux = "Marked as limited: the times when the Linux kernel counted a new thermal throttle event of the CPU. TMOP reads the count, which rises when throttling begins, so a longer stretch may be marked only at its start.";
+    limit_mark(limit) = "CPU limited to {limit}";
+    limit_mark_heat = "CPU throttled by heat";
+    limit_mark_for(length, from, to) = "for {length}, from {from} to {to} ago";
+    limit_mark_since(from) = "for the last {from}";
+    limit_mark_several(from, to) = "several times, between {from} and {to} ago";
+    limit_mark_counted(from, to) = "counted between {from} and {to} ago";
+    limit_mark_at(at) = "reported {at} ago";
     clock_average = "Average";
     core_at(core, clock) = "Core {core}: {clock}";
     core_number(core) = "core {core}";

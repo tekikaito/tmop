@@ -223,10 +223,6 @@ impl App {
         let right = limit::now(lang, fd.snap.cpu.limit.as_ref()).map(|l| format!("{l} \u{b7} {clock}")).map(|t| fd.age.before(lang, &t));
         let right = right.filter(|t| header_fits(&p, rect.width(), &title, t)).unwrap_or_else(|| fd.age.before(lang, &clock));
         let content = section_card(&p, rect, &pal, &title, &right);
-        // By the sample as taken: what the marks mean does not change when it is too old to show.
-        if let Some(l) = &fd.taken.cpu.limit {
-            ui.interact(rect, ui.scope_id().with("clock-history-card"), Sense::hover()).on_hover_text(limit::about(lang, l));
-        }
         let graph = Rect::from_min_max(pos2(content.left() + 38.0, content.top() + 4.0), pos2(content.right(), content.bottom() - 28.0));
         if n < 2 || graph.height() < 20.0 {
             empty_state(&p, content, &pal, tr!(lang, collecting_samples));
@@ -265,12 +261,11 @@ impl App {
             g.clock = fd.hist.sample_clock();
             draw_graph(&p, graph, &g);
         };
-        // The times the system reported the CPU as held back (#220), behind the traces.
+        // The times the system reported the CPU as held back (#220), as a thin line below the graph, which leaves the traces free.
         let marks = limit::marks(&fd.hist.cpu_limit.values, fd.hist.sample_clock(), graph, px, (fd.phase, fd.glide));
-        // Fainter on a dark card, where the same share of red stands out far more.
-        let wash = with_alpha(st.danger, if pal.dark { 0.05 } else { 0.3 });
+        let red = limit::colour(&pal);
         for m in &marks {
-            p.rect_filled(*m, 0.0, wash);
+            p.rect_filled(limit::line(m), 2.0, red);
         }
         if base > 0.0 {
             widgets::baseline(&p, graph, base / top, pal.text_faint);
@@ -286,13 +281,30 @@ impl App {
         }
         if !marks.is_empty() {
             // First, as it is what to look at.
-            legend.insert(0, (tr!(lang, clock_limited), Swatch::Area(wash)));
+            legend.insert(0, (tr!(lang, clock_limited), Swatch::Line(red)));
         }
         // Where not all entries fit, the last go: the base clock is on a tile of the page too.
         while legend.len() > 1 && swatch_legend_width(&p, &legend) > graph.width() {
             legend.pop();
         }
         swatch_legend(&p, &pal, pos2(graph.left(), content.bottom() - 8.0), &legend);
+        // At a mark what it stands for, elsewhere what the marks are based on. By the sample as taken: that does not change when it
+        // is too old to show.
+        if let Some(l) = &fd.taken.cpu.limit {
+            let card = ui.interact(rect, ui.scope_id().with("clock-history-card"), Sense::hover());
+            let step = fd.hist.sample_clock().map(|c| c.step()).or_else(|| self.interval().map(|d| d.as_secs_f32())).unwrap_or(1.0);
+            let since = fd.hist.taken.map_or(0.0, |t| t.elapsed().as_secs_f32());
+            let here = card.hover_pos().and_then(|pos| limit::at(&marks, pos)).map(|m| limit::hint(lang, m, step, since));
+            card.on_hover_ui_at_pointer(|ui| match here {
+                Some((what, when)) => {
+                    ui.strong(what);
+                    ui.label(when);
+                }
+                None => {
+                    ui.label(limit::about(lang, l));
+                }
+            });
+        }
     }
 
     /// One bar per logical processor (the fastest in orange) with a sparse axis below.
