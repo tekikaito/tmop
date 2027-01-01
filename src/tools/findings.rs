@@ -211,6 +211,14 @@ const REASONS: &[&str] = &[
     "the health check of the drive (SMART) is switched off",
     "some health values could not be read",
     "the figures are more than a day old (the drive sleeps or does not answer)",
+    "the reports of your own programs could not be read",
+    "the reports of the system and of other accounts could not be read; administrators can read them",
+    "log did not answer in {} s",
+    "log ended with error {}",
+    "there were more entries than TMOP reads, and the newest are missing",
+    "diskutil did not answer in {} s",
+    "diskutil ended with error {}",
+    "macOS listed no drive",
     "the busctl of this system is too old (systemd {} or newer is needed)",
     super::live::NOT_WATCHED,
 ];
@@ -307,8 +315,8 @@ fn is_now_only(s: &SourceStatus) -> bool {
 
 /// Whether the source with this id gives [`Findings::as_it_is_now`], and not what was recorded.
 pub(crate) fn of_now(id: &str) -> bool {
-    use crate::findings::{devices, drives};
-    [devices::SOURCE, drives::SOURCE].iter().any(|s| s.id == id)
+    use crate::findings::{devices, drives, macos};
+    [devices::SOURCE, drives::SOURCE, macos::thermal::SOURCE].iter().any(|s| s.id == id)
 }
 
 /// Whether the range is meant to reach up to now ([`UP_TO_NOW`]).
@@ -525,7 +533,7 @@ fn conclusion(report: &Report, r: &Range, now: i64, complete: bool, f: &Found) -
     Text::joined(&parts, " ")
 }
 
-const NOTHING_OF_NOW: &str = "How devices and drives are now was not looked at.";
+const NOTHING_OF_NOW: &str = "How this computer is now was not looked at.";
 const NOW_EXPLAINED: &str = "How devices and drives are at the time of this read. The time range of the question does not apply: this does not say how they were in that range.";
 const CUT: &str = "showing {} of {} findings, the worst first; narrow the time range or raise min_severity";
 const NOW_CUT: &str = "showing {} of {} findings, the worst first; raise min_severity or limit";

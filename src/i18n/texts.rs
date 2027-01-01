@@ -388,6 +388,7 @@ texts! {
     problems_age_days[n] = "read {n} day ago" | "read {n} days ago";
     problems_hint = "Problems Windows recorded (disk and file system errors, crashes, unexpected shutdowns), devices with a problem, a CPU held below its limit and drive health";
     problems_hint_linux = "Problems the system journal recorded (disk, file system and hardware errors, crashes, failed units) and the health of the drives";
+    problems_hint_macos = "Problems macOS recorded (crashes, disk errors), and how the drives and the temperature are";
     problems_hint_unavailable = "Problems the system recorded: not available on this system yet";
     problems_read_at(time) = "Read at {time}";
 
@@ -3325,6 +3326,10 @@ texts! {
     found_journal_unclean[n] = "The system journal was found damaged or not closed once, as after a power cut or a crash" | "The system journal was found damaged or not closed {n} times, as after a power cut or a crash";
     found_unit_failed(name)[n] = "The system unit \u{201c}{name}\u{201d} failed once" | "The system unit \u{201c}{name}\u{201d} failed {n} times";
     found_program_crash(name)[n] = "The journal records a crash of \u{201c}{name}\u{201d} once" | "The journal records a crash of \u{201c}{name}\u{201d} {n} times";
+    found_mac_crash(name)[n] = "macOS wrote a crash report for \u{201c}{name}\u{201d} once" | "macOS wrote a crash report for \u{201c}{name}\u{201d} {n} times";
+    found_mac_panic[n] = "macOS stopped because of an error in its kernel once" | "macOS stopped because of an error in its kernel {n} times";
+    found_mac_hot = "The Mac is hot, and macOS slows it down";
+    found_mac_very_hot = "The Mac is much too hot, and macOS slows it down a lot";
     found_disk(number) = "Disk {number}";
     found_disk_model(number, model) = "Disk {number} (\u{201c}{model}\u{201d})";
     found_with_detail(finding, detail) = "{finding}: {detail}";
@@ -3397,6 +3402,9 @@ texts! {
     finds_cpu = "CPU clock under load (while TMOP runs)";
     finds_drives = "Drive health";
     finds_journal = "System journal (systemd)";
+    finds_mac_reports = "Crash reports (macOS)";
+    finds_mac_log = "System log (macOS)";
+    finds_mac_thermal = "Temperature of the Mac";
     unread_windows_still = "Windows still has not answered an earlier read, so nothing was asked again";
     unread_drive_still = "one drive still has not answered an earlier read, so nothing was asked again";
     unread_windows_time(seconds) = "Windows did not answer in {seconds} s";
@@ -3453,8 +3461,22 @@ texts! {
     unread_smart_off = "the health check of the drive (SMART) is switched off";
     unread_udisks_stale = "the figures are more than a day old (the drive sleeps or does not answer)";
     unread_busctl_old = "the busctl of this system is too old (systemd 240 or newer is needed)";
+    unread_reports_own = "the reports of your own programs could not be read";
+    unread_reports_all = "the reports of the system and of other accounts could not be read; administrators can read them";
+    unread_log_time_mac(seconds) = "log did not answer in {seconds} s";
+    unread_log_code(code) = "log ended with error {code}";
+    unread_log_start(error) = "could not start log: {error}";
+    unread_log_more = "there were more entries than TMOP reads, and the newest are missing";
+    unread_diskutil_time(seconds) = "diskutil did not answer in {seconds} s";
+    unread_diskutil_code(code) = "diskutil ended with error {code}";
+    unread_diskutil_start(error) = "could not start diskutil: {error}";
+    unread_mac_no_drive = "macOS listed no drive";
     unread_some_values = "some health values could not be read";
     watched_cpu(time, busy) = "watched {time}, busy {busy}";
+    heat_normal = "the temperature is normal";
+    heat_raised = "the temperature is slightly raised";
+    heat_high = "the temperature is high";
+    heat_critical = "the temperature is critical";
     watched_seconds(seconds) = "{seconds} s";
     watched_minutes(minutes) = "{minutes} min";
     watched_hours(hours) = "{hours} h";

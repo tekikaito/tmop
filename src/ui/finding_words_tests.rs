@@ -49,8 +49,8 @@ fn subjects(rule: &str) -> &'static [&'static str] {
         r if r.starts_with("F-disk-") => DISKS,
         r if r.starts_with("F-drive-") => DRIVES,
         r if r.starts_with("F-cpu-") => &["", cpulimit::ON_BATTERY],
-        r if r.starts_with("F-hardware-") || r.starts_with("F-kernel-hardware-") || r == "F-journal-unclean" => &[""],
-        r if journal::RULES.iter().any(|j| j.id == r) => &NAMES[1..],
+        r if r.starts_with("F-hardware-") || r.starts_with("F-kernel-hardware-") || r == "F-journal-unclean" || ["F-mac-panic", "F-mac-hot", "F-mac-very-hot"].contains(&r) => &[""],
+        r if r == "F-mac-crash" || journal::RULES.iter().any(|j| j.id == r) => &NAMES[1..],
         _ => NAMES,
     }
 }
@@ -246,6 +246,26 @@ fn every_reason_is_said_in_german() {
     all.extend(some.iter().map(|d| of(udisks::report(std::slice::from_ref(d), 0))));
     all.push(of(udisks::report(&some, 0)));
     all.push(of(udisks::report(&[(udisks::Drive { name: "sda".into(), model: String::new(), kind: Kind::Ata(Ata { at_limit: Some(0), bad_sectors: Some(0), ..on }) }, None)], 1_000_000)));
+    // Those of macOS.
+    {
+        use macos::{drives, log, reports};
+        let folder = |own, denied: bool| reports::Folder { own, files: if denied { Err(std::io::ErrorKind::PermissionDenied) } else { Ok(reports::Files::default()) } };
+        for (a, b) in [(true, true), (true, false), (false, true)] {
+            all.push(of(reports::report(&[folder(true, a), folder(false, b)], 0)));
+        }
+        let ran = |lines: usize, more, timed_out, code, messages: &str| Ok(crate::findings::program::Printed { lines: vec!["{}".into(); lines], more, timed_out, code, messages: messages.into() });
+        for run in [Err(std::io::Error::other("message.made")), ran(0, false, true, None, ""), ran(0, false, false, Some(64), ""), ran(0, false, false, None, ""), ran(0, false, false, Some(1), "Operation not permitted"), ran(1, false, true, None, ""), ran(1, true, false, None, "")] {
+            all.push(of(log::report(run, 0)));
+        }
+        for run in [Err(std::io::Error::other("message.made")), ran(0, false, true, None, ""), ran(0, false, false, Some(1), ""), ran(0, false, false, None, ""), ran(0, false, false, Some(0), "")] {
+            let mut run = Some(run);
+            all.push(of(drives::read_all(0, |_| drives::answer(run.take().unwrap()))));
+        }
+        all.push(of(drives::read_all(0, |_| Ok("<plist><dict><key>WholeDisks</key><array/></dict></plist>".into()))));
+    }
+    for (state, said) in [(0, "Die Temperatur ist normal"), (1, "Die Temperatur ist leicht erh\u{f6}ht"), (2, "Die Temperatur ist hoch"), (3, "Die Temperatur ist kritisch")] {
+        assert_eq!(scope(Lang::De, &macos::thermal::report(state, 0).scope.unwrap()), said);
+    }
     // The CPU's source.
     all.push(cpulimit::judged(None).unwrap_err().into());
     all.push("more than 64 processors".into());
@@ -278,8 +298,8 @@ fn every_reason_is_said_in_german() {
 #[test]
 fn every_source_has_a_name() {
     let ids: Vec<SourceId> = crate::findings::default_sources().iter().map(|s| s.id()).collect();
-    assert_eq!(ids.len(), if cfg!(target_os = "linux") { 2 } else { 5 });
-    let ids = ids.into_iter().chain([journal::SOURCE, drives::SOURCE]);
+    assert_eq!(ids.len(), if cfg!(target_os = "linux") { 2 } else if cfg!(target_os = "macos") { 4 } else { 5 });
+    let ids = ids.into_iter().chain([journal::SOURCE, drives::SOURCE, macos::reports::SOURCE, macos::log::SOURCE, macos::thermal::SOURCE]);
     for s in ids {
         assert_eq!(source(Lang::En, &s), s.name);
         assert_ne!(source(Lang::De, &s), s.name);
