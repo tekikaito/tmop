@@ -27,6 +27,11 @@ on:
 permissions:
   contents: read
 
+# As in ci.yml: only a newer commit in the same pull request cancels a run.
+concurrency:
+  group: nix-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   nix:
     name: Nix build (${{ matrix.system }})

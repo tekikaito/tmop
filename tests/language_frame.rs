@@ -3,8 +3,8 @@
 //! language that puts marks around each text finds what the pages say without the table, in menus and tooltips too (rule 265).
 //! The readings and the programs are made up.
 //!
-//! One test in a file of its own: it points this process at a scratch folder, a Docker host nobody listens on and a pipe name
-//! of its own, before the app reads any of them.
+//! One test in a file of its own, which starts itself once for each part of the pages: each process points itself at a scratch
+//! folder, a Docker host nobody listens on and a pipe name of its own, before the app reads any of them.
 
 use eframe::egui::{self, epaint::ClippedShape, pos2, Event, Rect, Shape};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1653,6 +1653,8 @@ fn files_stay_english(run: &mut Run, home: &Path) {
     run.app.page = Page::Settings;
     run.page.clear();
     let mut files = Vec::new();
+    // The app has recorded this PC since it started.
+    run.app.recorder = Default::default();
     let alerts = run.app.settings.alerts.clone();
     (run.app.settings.alerts.cpu_enabled, run.app.settings.alerts.cpu_above, run.app.settings.alerts.temperature_enabled) = (true, 77, true);
     for language in ["en", "de"] {
@@ -1700,11 +1702,11 @@ fn files_stay_english(run: &mut Run, home: &Path) {
 /// What the English pages say is what the file in the repository says (rule 266), so no English text changes by accident, as when
 /// a label takes the text of another one. The texts are those drawn above: each page at rest and with the pointer everywhere, the
 /// second in the language with marks, whose words are English. Figures are `#`. Only on Windows, as the pages differ by system.
-fn english_is_unchanged(run: &Run) {
+fn english_is_unchanged(english: &BTreeMap<String, BTreeSet<String>>) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/english_texts.txt");
     assert_eq!(["C:\\\u{2026}made", "C:\u{2026}made", "D\u{2026}made", "ro\u{2026}made"].map(as_in_the_file), ["PATH", "PATH", "PATH", "ro\u{2026}made"]);
     let host = tmop::platform::hostname().filter(|h| !h.is_empty()).map(|h| as_in_the_file(&h)).unwrap_or_else(|| "\0".into());
-    let now: BTreeMap<&str, BTreeSet<String>> = run.english.iter().map(|(page, texts)| (page.as_str(), texts.iter().filter(|t| !t.contains(&host)).cloned().collect())).collect();
+    let now: BTreeMap<&str, BTreeSet<String>> = english.iter().map(|(page, texts)| (page.as_str(), texts.iter().filter(|t| !t.contains(&host)).cloned().collect())).collect();
     let file = std::fs::read_to_string(&path).unwrap_or_default().replace('\r', "");
     let (mut then, mut page) = (BTreeMap::<&str, BTreeSet<&str>>::new(), "");
     for line in file.lines().filter(|l| !l.is_empty() && !l.starts_with("// ")) {
@@ -2499,6 +2501,7 @@ fn the_docker_details(run: &mut Run) {
     use tmop::docker::model::StatsSample;
     use tmop::engine::manager::Status as OwnEngine;
     use tmop::ui::docker::{DockerUi, Tab};
+    run.page = "docker".into();
     let readings = full_snapshot();
     let backend = run.app.docker.backend.take();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
@@ -2710,6 +2713,8 @@ fn the_disk_space_page(run: &mut Run, home: &Path) {
     let blocked = |i| Assessed { target: target(i), verdict: Verdict::Blocked("Windows system folder (resolves to Q:\\up.made)".into()) };
     let allowed = |i| Assessed { target: target(i), verdict: Verdict::Allowed };
     let mut ask: Openers = Vec::new();
+    // While this is there, the rules are being read; it is taken away when the question is closed.
+    let reading = std::rc::Rc::new(std::cell::RefCell::new(None::<std::sync::mpsc::Sender<()>>));
     for mode in [Mode::Recycle, Mode::Permanent] {
         for (has_bin, bin_capped, recycle_only) in [(true, true, false), (true, false, false), (false, true, false), (false, false, true)] {
             for (name, assessed) in [("checking", None), ("allowed", Some(vec![allowed(1)])), ("warned", Some(vec![warned(1), warned(2), blocked(3)]))] {
@@ -2717,13 +2722,16 @@ fn the_disk_space_page(run: &mut Run, home: &Path) {
                     continue;
                 }
                 let targets = vec![target(1), target(2), target(3)];
+                let reading = reading.clone();
                 ask.push((format!("delete {mode:?} {has_bin} {bin_capped} {recycle_only} {name}"), Box::new(move |run| {
                     // While it is being checked the rules are on their way, so that no check begins.
                     if assessed.is_none() {
-                        run.app.pro.del.rules.start(|| {
-                            std::thread::sleep(Duration::from_millis(1500));
+                        let (open, closed) = std::sync::mpsc::channel();
+                        run.app.pro.del.rules.start(move || {
+                            let _ = closed.recv();
                             Ok(Default::default())
                         });
+                        *reading.borrow_mut() = Some(open);
                     }
                     run.app.pro.del.pending = Some(PendingDelete { id: 1, targets: targets.clone(), mode, ack: false, has_bin, bin_capped, assessed: assessed.clone(), epoch, recycle_only, look: Default::default() });
                 })));
@@ -2757,6 +2765,7 @@ fn the_disk_space_page(run: &mut Run, home: &Path) {
                 let drawn: Vec<Drawn> = run.settled(size).into_iter().filter(|d| !behind.contains(&d.text)).collect();
                 let pro = &mut run.app.pro;
                 (pro.del.pending, pro.clean.pending, pro.del.result, pro.disk_confirm_stop) = (None, None, None, false);
+                reading.borrow_mut().take();
                 run.settled(size);
                 assert!(!drawn.is_empty() && !run.app.pro.del.job.is_loading(), "{name} did not open");
                 drawn
@@ -2786,43 +2795,113 @@ fn the_disk_space_page(run: &mut Run, home: &Path) {
     finished(wrong, all, &["Speicherplatz", "Analysieren", "Kandidaten", "Mit Unterordnern", "Typen", "Als Administrator neu starten", "AUFR\u{c4}UMKANDIDATEN", "Unbedenklich entfernbar", "Erst pr\u{fc}fen", "Eigene Entscheidung", "Nichts gefunden", "Zuerst scannen", "gerade eben"]);
 }
 
-#[test]
-fn the_pages_speak_german() {
-    let home = private_env();
+/// A group of pages and what draws them.
+type Page0 = fn(&mut Run, &Path);
+
+/// Everything the test looks at, in parts that take about the same time. Each part runs in a process and an app of its own, all
+/// at the same time: one after the other they took 13 minutes on a CI runner. The order within a part matters where a page shows
+/// what an earlier one left, like the selected process in the one with old values.
+const PARTS: &[&[(&str, Page0)]] = &[
+    &[
+        ("the_setting", |run, _| the_setting(run)),
+        ("the_sidebar", |run, _| the_sidebar(run)),
+        ("the_bars", |run, _| the_bars(run)),
+        ("the_popout", |run, _| the_popout(run)),
+        ("the_appearance_section", |run, _| the_appearance_section(run)),
+        ("the_other_sections", |run, _| the_other_sections(run)),
+        ("the_summary", |run, _| the_summary(run)),
+        ("the_summary_everywhere", |run, _| the_summary_everywhere(run)),
+        ("the_docker_details", |run, _| the_docker_details(run)),
+        ("the_language_changes_while_tmop_runs", |run, _| the_language_changes_while_tmop_runs(run)),
+        ("files_stay_english", files_stay_english),
+    ],
+    &[
+        ("the_first_table", |run, _| the_first_table(run)),
+        ("the_processes", |run, _| the_processes(run)),
+        ("the_process_dialogs", |run, _| the_process_dialogs(run)),
+        ("the_performance_page", |run, _| the_performance_page(run)),
+        ("the_connections_page", |run, _| the_connections_page(run)),
+        ("the_power_page", |run, _| the_power_page(run)),
+        ("old_values", |run, _| old_values(run)),
+        ("the_compact_mode", |run, _| the_compact_mode(run)),
+        ("the_recorder_page", |run, _| the_recorder_page(run)),
+    ],
+    &[
+        ("the_findings_page", |run, _| the_findings_page(run)),
+        ("the_apps_page", |run, _| the_apps_page(run)),
+        ("the_benchmarks_page", |run, _| the_benchmarks_page(run)),
+        ("the_inventory_pages", |run, _| the_inventory_pages(run)),
+        ("the_drivers_page", |run, _| the_drivers_page(run)),
+        ("the_docker_page", |run, _| the_docker_page(run)),
+    ],
+    &[
+        ("the_disk_space_page", the_disk_space_page),
+    ],
+];
+
+/// Set in the process of a part: the number of the part, and the file it writes its English texts to.
+const PART: &str = "TMOP_TEST_LANGUAGE_PART";
+const PART_ENGLISH: &str = "TMOP_TEST_LANGUAGE_ENGLISH";
+
+fn new_run(home: &TempDir) -> Run {
+    assert!(home.is_dir(), "the app reads its folders when it starts");
     let ctx = egui::Context::default();
     let app = new_app(&ctx);
     assert_eq!(app.lang(), Lang::En, "the default");
     let mut run = Run { ctx, app, icons: Vec::new(), copied: Vec::new(), lang: Lang::En, page: String::new(), age: Age::Now, margin: MARGIN, english: BTreeMap::new() };
     run.settled(SIZES[1]);
-    the_setting(&mut run);
-    the_sidebar(&mut run);
-    the_bars(&mut run);
-    the_popout(&mut run);
-    the_appearance_section(&mut run);
-    the_other_sections(&mut run);
-    the_summary(&mut run);
-    the_summary_everywhere(&mut run);
-    the_first_table(&mut run);
-    the_processes(&mut run);
-    the_process_dialogs(&mut run);
-    the_performance_page(&mut run);
-    the_connections_page(&mut run);
-    the_power_page(&mut run);
-    old_values(&mut run);
-    the_compact_mode(&mut run);
-    the_recorder_page(&mut run);
-    the_findings_page(&mut run);
-    the_apps_page(&mut run);
-    the_benchmarks_page(&mut run);
-    the_inventory_pages(&mut run);
-    the_drivers_page(&mut run);
-    the_docker_page(&mut run);
-    the_docker_details(&mut run);
-    the_disk_space_page(&mut run, home.path());
-    the_language_changes_while_tmop_runs(&mut run);
-    files_stay_english(&mut run, home.path());
+    run
+}
+
+/// One part, in its own process.
+fn a_part(part: usize, english: &Path) {
+    let home = private_env();
+    let mut run = new_run(&home);
+    if part > 0 {
+        // What the appearance section, in the first part, leaves.
+        run.app.settings.appearance.theme = "dark".into();
+    }
+    for (name, look) in PARTS[part] {
+        let began = std::time::Instant::now();
+        look(&mut run, home.path());
+        println!("{name}: {:.1} s", began.elapsed().as_secs_f32());
+    }
     nothing_opened(&mut run);
+    std::fs::write(english, serde_json::to_vec(&run.english).unwrap()).unwrap();
+}
+
+#[test]
+fn the_pages_speak_german() {
+    if let Some(part) = std::env::var_os(PART) {
+        return a_part(part.to_str().unwrap().parse().unwrap(), Path::new(&std::env::var_os(PART_ENGLISH).unwrap()));
+    }
+    let dir = TempDir::new("language-parts");
+    let file = |part: usize| dir.join(format!("{part}.json"));
+    let parts: Vec<_> = (0..PARTS.len())
+        .map(|part| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            c.args(["the_pages_speak_german", "--exact", "--nocapture"]).env(PART, part.to_string()).env(PART_ENGLISH, file(part));
+            std::thread::spawn(move || c.output().unwrap())
+        })
+        .collect();
+    // All of them are waited for, so that one that fails leaves no other behind and every failure is shown.
+    let done: Vec<_> = parts.into_iter().map(|p| p.join().unwrap()).collect();
+    let mut failed = Vec::new();
+    let mut english = BTreeMap::<String, BTreeSet<String>>::new();
+    for (part, out) in done.iter().enumerate() {
+        println!("part {part}:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        // A part that ran nothing would pass too, but it writes no file.
+        match std::fs::read(file(part)) {
+            Ok(texts) if out.status.success() => {
+                for (page, texts) in serde_json::from_slice::<BTreeMap<String, BTreeSet<String>>>(&texts).unwrap() {
+                    english.entry(page).or_default().extend(texts);
+                }
+            }
+            _ => failed.push(part),
+        }
+    }
+    assert!(failed.is_empty(), "these parts failed, see above: {failed:?}");
     if cfg!(windows) {
-        english_is_unchanged(&run);
+        english_is_unchanged(&english);
     }
 }

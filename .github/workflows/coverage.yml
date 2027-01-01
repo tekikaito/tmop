@@ -2,12 +2,10 @@ name: Coverage
 
 # Report only (#240): how much of the code the tests reach, per module and per OS. It has no
 # target and never gates a pull request; the tests themselves are gated by the CI workflow. Runs
-# on pushes to main and on pull requests that touch code, tests or build inputs.
+# on pushes to main that touch code, tests or build inputs, and by hand for any branch.
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'tests/**', 'engine/**', 'build.rs', 'Cargo.toml', 'Cargo.lock', 'scripts/coverage-summary.ps1', '.github/workflows/coverage.yml']
-  pull_request:
     paths: ['src/**', 'tests/**', 'engine/**', 'build.rs', 'Cargo.toml', 'Cargo.lock', 'scripts/coverage-summary.ps1', '.github/workflows/coverage.yml']
   workflow_dispatch:
 
