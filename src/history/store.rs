@@ -459,7 +459,7 @@ pub struct Status {
 }
 
 enum Cmd {
-    Row(Row),
+    Row(Box<Row>),
     Delete,
     /// The settings changed.
     Wake,
@@ -597,7 +597,7 @@ impl Handle {
             }
             if let Some(row) = agg.push(clock(), snap, procs) {
                 drop(agg);
-                let _ = tx.send(Cmd::Row(row));
+                let _ = tx.send(Cmd::Row(Box::new(row)));
             }
         }
     }
@@ -629,7 +629,7 @@ impl Handle {
 
     #[cfg(test)]
     fn send_row(&self, row: Row) {
-        let _ = self.tx.send(Cmd::Row(row));
+        let _ = self.tx.send(Cmd::Row(Box::new(row)));
     }
 
     /// Stops the writer thread and waits for it (tests; TMOP itself only drops the handle).

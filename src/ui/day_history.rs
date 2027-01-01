@@ -4,7 +4,8 @@
 //!
 //! * **Rule 313, a cell says what was recorded.** It has one of five steps of colour for the highest minute
 //!   of its hour; an hour without rows is hatched ("TMOP was not running"), one whose rows have no
-//!   reading for what is shown is an empty frame, and one that has not begun is blank. None of
+//!   reading for what is shown is an empty frame, and one that has not ended or that the clock left out is
+//!   blank. None of
 //!   them has the colour of a low figure.
 
 use super::inventory_words::weekday;
@@ -21,7 +22,7 @@ use crate::pro::Loader;
 use crate::process::format_bytes;
 use crate::tr;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The views of the *History* page, in the order of its switch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -95,9 +96,10 @@ impl Metric {
         }
     }
 
-    /// The step of `v`, 0 to 4, by the whole figure that is shown.
-    fn step(self, v: f32) -> usize {
-        self.steps().iter().filter(|s| v.round() > **s).count()
+    /// The step of `v`, 0 to 4, by the whole figure that is shown: of a temperature that in °F, where that is set.
+    fn step(self, v: f32, fahrenheit: bool) -> usize {
+        let shown = |v: f32| if fahrenheit && self == Metric::Temperature { super::to_fahrenheit(v) } else { v }.round();
+        self.steps().iter().filter(|s| shown(v) > shown(**s)).count()
     }
 }
 
@@ -120,6 +122,23 @@ pub struct DayHistory {
     pub days: Loader<Days>,
     /// The hour the user chose; without one the newest is shown.
     pub selected: Option<(Day, u8)>,
+    asked: Option<Asked>,
+}
+
+/// When the days were asked for, and what the history was like then.
+#[derive(Clone, Copy)]
+struct Asked {
+    at: Instant,
+    days: u32,
+    bytes: u64,
+}
+
+impl Asked {
+    /// Whether the days read then are no longer those of now: a minute is over, more or fewer are to be shown, or a part
+    /// was deleted.
+    fn is_over(&self, days: u32, bytes: u64) -> bool {
+        self.at.elapsed() > MAX_AGE || self.days != days || bytes < self.bytes
+    }
 }
 
 /// What a cell of the grid stands for.
@@ -129,13 +148,14 @@ enum Is {
     /// Rows, but none with a reading.
     NoReading,
     NotRunning,
-    Ahead,
+    /// An hour of which nothing can be said.
+    Blank,
 }
 
-fn cell_is(days: &Days, metric: Metric, day: Day, hour: u8) -> Is {
+fn cell_is(days: &Days, metric: Metric, day: Day, hour: u8, fahrenheit: bool) -> Is {
     match days.hour(day, hour) {
-        Some(h) => metric.of(h).map_or(Is::NoReading, |v| Is::Step(metric.step(v), v)),
-        None if days.is_ahead(day, hour) => Is::Ahead,
+        Some(h) => metric.of(h).map_or(Is::NoReading, |v| Is::Step(metric.step(v, fahrenheit), v)),
+        None if days.is_blank(day, hour) => Is::Blank,
         None => Is::NotRunning,
     }
 }
@@ -208,7 +228,7 @@ fn paint(p: &egui::Painter, r: Rect, is: Is, color: Color32, pal: &Palette) {
             p.rect_stroke(r, radius, Stroke::new(1.0_f32, theme::mix(pal.card, pal.text, 0.25)), StrokeKind::Inside);
         }
         Is::NotRunning => hatch(p, r, theme::mix(pal.card, pal.text, 0.13)),
-        Is::Ahead => {}
+        Is::Blank => {}
     }
 }
 
@@ -369,7 +389,9 @@ impl App {
         let config = Config::from_settings(&self.settings.history);
         let state = &mut self.pro.day_history;
         state.days.poll();
-        if state.days.stale(MAX_AGE) {
+        let over = state.asked.is_some_and(|a| a.is_over(days::shown(&config), status.bytes));
+        if !state.days.is_loading() && (over || state.days.stale(MAX_AGE)) {
+            state.asked = Some(Asked { at: Instant::now(), days: days::shown(&config), bytes: status.bytes });
             let dir = status.dir.clone();
             state.days.start(move || days::read(&dir, &config));
         }
@@ -430,7 +452,9 @@ impl App {
         let name_w = names.iter().map(|n| widgets::text_width(&p, n, theme::semibold(12.5))).fold(0.0, f32::max) + 12.0;
         let hours_top = at.bottom() + 10.0;
         let color = fd.metric(metric.key());
-        let missing = days.days.iter().any(|(d, _)| (0..24).any(|h| cell_is(days, metric, *d, h) == Is::NoReading));
+        let fahrenheit = self.settings.fahrenheit();
+        let is = |day: Day, hour: u8| cell_is(days, metric, day, hour, fahrenheit);
+        let missing = days.days.iter().any(|(d, _)| (0..24).any(|h| is(*d, h) == Is::NoReading));
         let legend = self.grid_legend(lang, metric, missing);
         let legend_w = (content.width() - name_w).max(120.0);
         let legend_rows = legend_lines(&p, &legend, legend_w);
@@ -447,7 +471,7 @@ impl App {
             p.text(pos2(content.left(), grid.cell(row, 0).center().y), Align2::LEFT_CENTER, name, if on { theme::semibold(12.5) } else { name_font.clone() }, if on { pal.text } else { pal.text_dim });
             for hour in 0..24u8 {
                 let r = grid.cell(row, usize::from(hour));
-                paint(&p, r, cell_is(days, metric, *day, hour), color, &pal);
+                paint(&p, r, is(*day, hour), color, &pal);
                 if (*day, hour) == selected {
                     p.rect_stroke(r.expand(1.0), 4.0, Stroke::new(2.0_f32, pal.text), StrokeKind::Outside);
                 }
@@ -464,13 +488,14 @@ impl App {
         }
 
         let response = ui.interact(grid.at, ui.scope_id().with("day-grid"), Sense::click());
-        let here = response.hover_pos().and_then(|pos| grid.hit(pos)).map(|(row, hour)| (days.days[row].0, hour as u8)).filter(|(d, h)| !days.is_ahead(*d, *h));
+        let here = response.hover_pos().and_then(|pos| grid.hit(pos)).map(|(row, hour)| (days.days[row].0, hour as u8)).filter(|(d, h)| is(*d, *h) != Is::Blank);
         let mut chosen = None;
         if let Some((day, hour)) = here {
             chosen = response.clicked().then_some((day, hour));
-            let what = match cell_is(days, metric, day, hour) {
+            let what = match is(day, hour) {
                 Is::Step(_, v) => format!("{} {}", metric.label(lang), self.metric_text(metric, v)),
                 Is::NoReading => tr!(lang, no_reading).into(),
+                _ if days.in_part => tr!(lang, days_no_lines).into(),
                 _ => tr!(lang, days_not_running).into(),
             };
             response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_ui_at_pointer(|ui| {
@@ -512,7 +537,7 @@ impl App {
                 match days.hour(day, hour) {
                     Some(h) => self.hour_rows(&mut panel, fd, h, hour),
                     None => {
-                        let galley = p.layout(tr!(lang, days_empty_hour).to_string(), theme::ui(13.0), pal.text_dim, panel.w);
+                        let galley = p.layout(if days.in_part { tr!(lang, days_unread_hour) } else { tr!(lang, days_empty_hour) }.to_string(), theme::ui(13.0), pal.text_dim, panel.w);
                         let (p, r) = panel.row(galley.size().y);
                         p.galley(r.min, galley, pal.text_dim);
                     }
@@ -617,21 +642,33 @@ mod tests {
 
     fn days(hours: &[(Day, u8, Hour)], now: u8) -> Days {
         let of = |d: Day, h: u8| hours.iter().find(|(day, hour, _)| (*day, *hour) == (d, h)).map(|(_, _, h)| h.clone());
-        Days { now: Local { day: TODAY, hour: now, minute: 0 }, days: (TODAY - 13..=TODAY).map(|d| (d, (0..24).map(|h| of(d, h)).collect())).collect(), in_part: false }
+        Days { now: Local { day: TODAY, hour: now, minute: 0 }, days: (TODAY - 13..=TODAY).map(|d| (d, (0..24).map(|h| of(d, h)).collect())).collect(), skipped: vec![(TODAY - 2, 2)], in_part: false }
     }
 
     /// Rule 313: what is not known never looks like a low figure.
     #[test]
     fn a_cell_says_what_was_recorded() {
         let d = days(&[(TODAY, 3, Hour { cpu_busiest_pct: Some(0.0), ..Default::default() })], 5);
-        assert_eq!(cell_is(&d, Metric::Cpu, TODAY, 3), Is::Step(0, 0.0));
-        assert_eq!(cell_is(&d, Metric::Temperature, TODAY, 3), Is::NoReading);
-        assert_eq!(cell_is(&d, Metric::Cpu, TODAY, 5), Is::NotRunning, "the hour that runs");
-        assert_eq!(cell_is(&d, Metric::Cpu, TODAY, 6), Is::Ahead);
-        assert_eq!(cell_is(&d, Metric::Cpu, TODAY - 1, 23), Is::NotRunning);
+        let is = |metric, day, hour| cell_is(&d, metric, day, hour, false);
+        assert_eq!(is(Metric::Cpu, TODAY, 3), Is::Step(0, 0.0));
+        assert_eq!(is(Metric::Temperature, TODAY, 3), Is::NoReading);
+        assert_eq!(is(Metric::Cpu, TODAY, 5), Is::Blank, "the first row of the hour that runs is not written yet");
+        assert_eq!(is(Metric::Cpu, TODAY, 6), Is::Blank);
+        assert_eq!(is(Metric::Cpu, TODAY, 4), Is::NotRunning);
+        assert_eq!(is(Metric::Cpu, TODAY - 2, 2), Is::Blank, "the clock left it out");
+        assert_eq!(is(Metric::Cpu, TODAY - 1, 23), Is::NotRunning);
         // By the figure as it is shown: 20.4 is "20%", so "up to 20%".
-        assert_eq!([0.0, 20.0, 20.4, 20.6, 40.0, 80.0, 81.0, 100.0].map(|v| Metric::Cpu.step(v)), [0, 0, 0, 1, 1, 3, 4, 4]);
-        assert_eq!([49.0, 51.0, 80.0, 95.0].map(|v| Metric::Temperature.step(v)), [0, 1, 3, 4]);
+        assert_eq!([0.0, 20.0, 20.4, 20.6, 40.0, 80.0, 81.0, 100.0].map(|v| Metric::Cpu.step(v, true)), [0, 0, 0, 1, 1, 3, 4, 4]);
+        assert_eq!([49.0, 51.0, 80.0, 95.0].map(|v| Metric::Temperature.step(v, false)), [0, 1, 3, 4]);
+        // 50.4 °C is "50 °C" and "123 °F", and the first step goes to "50 °C" and "122 °F".
+        assert_eq!([false, true].map(|f| Metric::Temperature.step(50.4, f)), [0, 1]);
+    }
+
+    /// A deleted history is read again at once, and so is one with other days to keep.
+    #[test]
+    fn when_the_days_are_read_again() {
+        let asked = Asked { at: Instant::now(), days: 14, bytes: 500 };
+        assert_eq!([(14, 500), (14, 900), (14, 0), (7, 500)].map(|(d, b)| asked.is_over(d, b)), [false, false, true, true]);
     }
 
     #[test]

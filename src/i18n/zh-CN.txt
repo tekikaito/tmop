@@ -1935,9 +1935,11 @@ days_up_to #f6ba = 不超过 {value}
 days_over #49ed = 超过 {value}
 days_not_running #2fb1 = TMOP 未运行
 days_row #372d = {weekday} {day} 日
-days_date #148e = {month}{day} 日，{weekday}
+days_date #148e = {month}{day} 日{weekday}
 days_hour #2c8f = {from}:00 至 {to}:00
 days_empty_hour #5b7a = 这一小时没有记录：TMOP 未运行，或历史记录已关闭。
+days_unread_hour #b0bd = 这一小时没有可读的记录。部分历史记录的行或文件无法读取；或 TMOP 未运行，或历史记录已关闭。
+days_no_lines #32d9 = 没有可读的记录
 days_avg_peak #9e08 = 平均 {avg} · 峰值 {peak}
 days_top_cpu #44fa = CPU 占用最多的程序
 days_top_memory #9e05 = 内存占用最多的程序
@@ -1946,7 +1948,7 @@ days_memory_most #040e = 最高 {used} / {total}
 days_gpu #fb91 = GPU 使用率
 days_average #87b4 = 平均 {value}
 days_held #58d3 = CPU 受限
-days_held_about #fdc3 = 系统报告 CPU 受到限制的分钟数。系统不提供原因。
+days_held_about #36de = 系统至少报告过一次 CPU 受限的分钟数。TMOP 不记录原因。
 
 # ---- Startup apps
 

@@ -1996,6 +1996,8 @@ days_row #372d = {weekday} {day}.
 days_date #148e = {weekday}, {day}. {month}
 days_hour #2c8f = {from} bis {to} Uhr
 days_empty_hour #5b7a = Zu dieser Stunde gibt es keine Zeilen: TMOP lief nicht, oder der Verlauf war ausgeschaltet.
+days_unread_hour #b0bd = Zu dieser Stunde gibt es keine lesbaren Zeilen. Einige Zeilen oder Dateien des Verlaufs waren nicht lesbar; oder TMOP lief nicht, oder der Verlauf war ausgeschaltet.
+days_no_lines #32d9 = Keine lesbaren Zeilen
 days_avg_peak #9e08 = Ø {avg} · Spitze {peak}
 days_top_cpu #44fa = Aktivstes Programm nach CPU
 days_top_memory #9e05 = Aktivstes Programm nach Arbeitsspeicher
@@ -2004,7 +2006,7 @@ days_memory_most #040e = höchstens {used} / {total}
 days_gpu #fb91 = GPU-Auslastung
 days_average #87b4 = Ø {value}
 days_held #58d3 = CPU begrenzt
-days_held_about #fdc3 = Minuten, in denen das System gemeldet hat, dass es die CPU begrenzt. Einen Grund nennt es nicht.
+days_held_about #36de = Minuten, in denen das System mindestens einmal gemeldet hat, dass es die CPU begrenzt. Einen Grund hält TMOP nicht fest.
 
 # ---- Startup apps
 

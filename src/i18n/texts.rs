@@ -1971,6 +1971,8 @@ texts! {
     days_date(weekday, day, month) = "{weekday}, {day} {month}";
     days_hour(from, to) = "{from}:00 to {to}:00";
     days_empty_hour = "There are no lines for this hour: TMOP was not running, or the history was switched off.";
+    days_unread_hour = "There are no readable lines for this hour. Some lines or files of the history could not be read; or TMOP was not running, or the history was switched off.";
+    days_no_lines = "No readable lines";
     days_avg_peak(avg, peak) = "avg {avg} \u{b7} peak {peak}";
     days_top_cpu = "Busiest program by CPU";
     days_top_memory = "Busiest program by memory";
@@ -1979,7 +1981,7 @@ texts! {
     days_gpu = "GPU use";
     days_average(value) = "avg {value}";
     days_held = "CPU held back";
-    days_held_about = "Minutes in which the system reported that it held the CPU back. It gives no reason.";
+    days_held_about = "Minutes in which the system reported at least once that it held the CPU back. TMOP does not record a reason.";
 
     // ---- Startup apps -----------------------------------------------------------------------------------------------------
 

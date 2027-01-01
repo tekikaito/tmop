@@ -1420,7 +1420,7 @@ fn two_weeks() -> tmop::history::days::Days {
             minutes,
         })
     };
-    Days { now: Local { day: today, hour: 21, minute: 42 }, days: (today - 13..=today).map(|d| (d, (0..24).map(|h| hour(d, h)).collect())).collect(), in_part: false }
+    Days { now: Local { day: today, hour: 21, minute: 42 }, days: (today - 13..=today).map(|d| (d, (0..24).map(|h| hour(d, h)).collect())).collect(), skipped: Vec::new(), in_part: false }
 }
 
 /// The day history of *History*: the grid, each figure it can show, an hour with and without rows, and what is said instead.
@@ -1438,8 +1438,9 @@ fn the_day_history(run: &mut Run, _: &Path) {
     let states = [
         ("newest hour", Ok(full.clone()), Metric::Cpu, None),
         ("an evening", Ok(full.clone()), Metric::Memory, Some((today - 2, 20))),
-        ("no temperatures", Ok(partly), Metric::Temperature, Some((today - 10, 16))),
+        ("no temperatures", Ok(partly.clone()), Metric::Temperature, Some((today - 10, 16))),
         ("an hour without rows", Ok(full), Metric::Temperature, Some((today - 1, 3))),
+        ("an unread hour", Ok(partly), Metric::Cpu, Some((today - 1, 3))),
         ("nothing yet", Ok(none), Metric::Cpu, None),
         ("failed", Err("made up".to_string()), Metric::Cpu, None),
     ];
@@ -1466,6 +1467,8 @@ fn the_day_history(run: &mut Run, _: &Path) {
             assert_eq!(run.app.pro.day_history.selected, Some((today - 1, 15)));
             let drawn = frame(run, Lang::En, size, Vec::new());
             find(&drawn, "15:00 to 16:00");
+            // The other view has programs of this computer: neither drawn nor written down.
+            run.app.pro.inv.history.apps.clear();
             for events in clicking(egui::PointerButton::Primary, find(&drawn, "Apps").ink.center()) {
                 frame(run, Lang::En, size, events);
             }

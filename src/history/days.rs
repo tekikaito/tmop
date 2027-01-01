@@ -6,7 +6,7 @@
 //! clock that comes twice (the end of summer time) is one hour of 120 minutes.
 
 use super::{civil, day_from_civil, Config, Day, Row};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The days shown, today among them.
 pub const DAYS: u32 = 14;
@@ -86,6 +86,8 @@ pub struct Days {
     pub now: Local,
     /// A day per entry, oldest first, today last; the hours of each from 0 to 23.
     pub days: Vec<(Day, Vec<Option<Hour>>)>,
+    /// The hours the local clock left out (the start of summer time).
+    pub skipped: Vec<(Day, u8)>,
     /// Some of the files or lines could not be read.
     pub in_part: bool,
 }
@@ -100,9 +102,10 @@ impl Days {
         self.days.iter().rev().find_map(|(d, hours)| hours.iter().rposition(Option::is_some).map(|h| (*d, h as u8)))
     }
 
-    /// Whether the hour has not begun yet.
-    pub fn is_ahead(&self, day: Day, hour: u8) -> bool {
-        (day, hour) > (self.now.day, self.now.hour)
+    /// Whether an hour without rows says nothing: it has not ended yet (the first row of an hour is
+    /// written a minute after it begins), or the clock left it out.
+    pub fn is_blank(&self, day: Day, hour: u8) -> bool {
+        self.hour(day, hour).is_none() && ((day, hour) >= (self.now.day, self.now.hour) || self.skipped.contains(&(day, hour)))
     }
 }
 
@@ -113,7 +116,7 @@ fn highest(of: impl IntoIterator<Item = Option<f32>>) -> Option<f32> {
 /// The average of the figures that are there, each counted as often as it was sampled.
 fn average(of: impl Iterator<Item = (Option<f32>, u32)>) -> Option<f32> {
     let (sum, n) = of.filter_map(|(v, n)| v.map(|v| (f64::from(v) * f64::from(n), f64::from(n)))).fold((0.0, 0.0), |(s, c), (v, n)| (s + v, c + n));
-    (n > 0.0).then(|| (sum / n) as f32)
+    (n > 0.0).then_some((sum / n) as f32)
 }
 
 /// The name that is there most often; of equals the one seen first.
@@ -160,12 +163,16 @@ pub fn by_hour(rows: Vec<Row>, now: Local, days: u32, local: impl Fn(i64) -> Opt
         }
     }
     let days = (first..=now.day).map(|d| (d, (0..24).map(|h| of.get(&(d, h)).map(|rows| hour(rows))).collect())).collect();
-    Days { now, days, in_part: false }
+    // Clocks are changed by half an hour or more, so each hour there was has one of these times.
+    let there: HashSet<(Day, u8)> = ((first - 1) * 48..(now.day + 2) * 48).filter_map(|n| local(n * 1800)).map(|l| (l.day, l.hour)).collect();
+    let skipped = (first..=now.day).flat_map(|d| (0..24).map(move |h| (d, h))).filter(|h| !there.contains(h)).collect();
+    Days { now, days, skipped, in_part: false }
 }
 
-/// How many days there are to show: [`DAYS`], or fewer where the settings keep fewer.
+/// How many days there are to show: [`DAYS`], or fewer where the settings keep fewer. The files are of days
+/// in UTC: of the local day before the last one to keep, a part may be deleted already.
 pub fn shown(config: &Config) -> u32 {
-    DAYS.min(config.keep_days.saturating_add(1))
+    config.keep_days.clamp(1, DAYS)
 }
 
 /// Reads the days from the history folder `dir`; not on the UI thread. The error is that of the folder.
@@ -226,7 +233,7 @@ mod tests {
         assert_eq!((h.mem_max_pct, h.max_c(), h.gpu_avg_pct, h.held, &h.top_cpu, h.length()), (None, None, None, None, &None, 60));
         assert_eq!(d.newest(), Some((DAY, 1)));
         assert!(d.hour(DAY, 2).is_none() && d.hour(DAY + 1, 0).is_none() && d.hour(DAY, 99).is_none());
-        assert!(!d.is_ahead(DAY, 5) && d.is_ahead(DAY, 6) && !d.is_ahead(DAY - 1, 23));
+        assert!(!d.is_blank(DAY, 4) && d.is_blank(DAY, 5) && d.is_blank(DAY, 6) && !d.is_blank(DAY - 1, 22) && d.skipped.is_empty());
         assert_eq!(by_hour(Vec::new(), now, 14, utc).newest(), None);
     }
 
@@ -257,6 +264,11 @@ mod tests {
         let h = d.hour(DAY, 2).unwrap();
         assert_eq!((h.minutes.iter().map(|m| m.at).collect::<Vec<_>>(), h.length()), (vec![0, 90], 120));
         assert_eq!(d.hour(DAY, 3).unwrap().minutes[0].at, 0);
+        // The start of summer time: 02:00 to 03:00 is not there.
+        let on = T0 + 2 * 3600;
+        let d = by_hour(vec![row(on, Some(1.0))], utc(T0 + 3600 * 9).unwrap(), 2, |t| utc(if t < on { t } else { t + 3600 }));
+        assert_eq!((d.skipped.as_slice(), d.newest()), (&[(DAY, 2)][..], Some((DAY, 3))));
+        assert!(d.is_blank(DAY, 2) && !d.is_blank(DAY, 1));
         let half = by_hour(vec![row(T0 + 1800, Some(1.0))], utc(T0 + 3600).unwrap(), 1, |t| utc(t + 1800));
         assert_eq!(half.hour(DAY, 1).unwrap().minutes[0].at, 0);
         assert!(by_hour(vec![row(T0, Some(1.0))], utc(T0).unwrap(), 1, |_| None).newest().is_none());
@@ -267,16 +279,17 @@ mod tests {
         assert_eq!([weekday(DAY), weekday(DAY + 3), weekday(0), weekday(-4)], [4, 0, 4, 0]);
         assert_eq!(month_and_day(DAY), (12, 25));
         let keep = |keep_days| shown(&Config { enabled: true, keep_days });
-        assert_eq!([keep(1), keep(7), keep(13), keep(14), keep(90)], [2, 8, 14, 14, 14]);
+        assert_eq!([keep(1), keep(7), keep(13), keep(14), keep(90)], [1, 7, 13, 14, 14]);
     }
 
     /// The real conversion agrees with the clock of this computer.
     #[test]
     fn local_time_of_now() {
-        let before = crate::platform::local_time();
-        let got = crate::platform::local_time_at(crate::findings::now_secs()).unwrap();
-        let after = crate::platform::local_time();
-        assert!((before.0, before.1, before.2, before.3, before.4) <= (got.0, got.1, got.2, got.3, got.4) && got <= after, "{before:?} {got:?} {after:?}");
+        // The two clocks may be a tick apart where a second begins.
+        let now = crate::findings::now_secs();
+        let shown = crate::platform::local_time();
+        let near: Vec<_> = (now - 2..now + 30).filter_map(crate::platform::local_time_at).collect();
+        assert!(near.contains(&shown), "{shown:?} {near:?}");
         assert!(local(T0).is_some_and(|l| (l.day - DAY).abs() <= 1));
     }
 

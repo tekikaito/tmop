@@ -463,7 +463,7 @@ impl Bucket {
         self.cpu_temp.add(s.thermal.cpu.as_ref().map(|c| f64::from(c.1)));
         let gpu = s.thermal.gpu.iter().filter(|g| g.kind == crate::metrics::GpuTempKind::Gpu && !g.held).map(|g| g.c).fold(None, |m: Option<f32>, c| Some(m.map_or(c, |m| m.max(c))));
         self.gpu_temp.add(gpu.map(f64::from));
-        self.gpu.add(s.gpu.utilization().value().map(f64::from));
+        self.gpu.add(s.gpu.utilization().value().filter(|_| !s.gpu.utilization_held()).map(f64::from));
         if let Some(held) = s.cpu.limit.as_ref().and_then(|l| l.held()) {
             self.held_told += 1;
             self.held += u32::from(held);
@@ -676,6 +676,12 @@ mod tests {
         assert_eq!((row.gpu_avg_pct, row.gpu_max_pct, row.cpu_held_samples), (None, None, None));
         let row = agg.take().unwrap();
         assert_eq!((row.gpu_avg_pct, row.cpu_held_samples, row.game), (Some(0.0), Some(0), None));
+        // The last reading of an idle GPU, repeated, is not one of this sample (rule 44).
+        let mut s = snap(1, None);
+        s.gpu.utilization_pct = Some(7.0);
+        s.gpu.adapters = vec![crate::metrics::GpuAdapter { utilization_pct: Some(7.0), read: crate::metrics::GpuRead::Held, ..Default::default() }];
+        agg.push(T0 + 180, &s, &[]);
+        assert_eq!(agg.take().unwrap().gpu_avg_pct, None);
     }
 
     /// Rule 87 for processes: the name only, a process without a figure is never named, the
