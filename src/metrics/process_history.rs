@@ -2,14 +2,14 @@
 //! history of its own for each GPU engine, GPU memory and temperature sensor. After pull request #212 by Galygious.
 
 use super::{is_gap, GpuTempKind, Series, Snapshot};
-use crate::process::{netio, ProcessRow};
+use crate::process::ProcessRow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
 /// Processes a ranking shows.
 pub const VISIBLE_PROCESSES: usize = 12;
-/// Samples whose rankings are kept, however long the graphs are: bounds the memory to a few MB.
+/// Samples whose rankings are kept, however long the graphs are: bounds the memory to about 10 MB.
 pub const RANKED_SAMPLES: usize = 1800;
 
 #[derive(Clone, Debug)]
@@ -24,17 +24,18 @@ pub struct RankedProcess {
 /// The processes with the highest value first; only values above 0.
 pub type Ranking = Vec<RankedProcess>;
 
+/// Each is `None` where no process had a reading in the sample: that is no "nothing used it".
 #[derive(Debug, Default)]
 pub struct ProcessRankings {
-    pub cpu: Ranking,
-    pub memory: Ranking,
-    /// `None` without a comparable sample before it.
+    pub cpu: Option<Ranking>,
+    pub memory: Option<Ranking>,
+    /// `None` also without a comparable sample before it.
     pub memory_growth: Option<Ranking>,
-    pub read: Ranking,
-    pub write: Ranking,
-    /// (receive, send); `None` while the per-process network counters did not run.
-    pub network: Option<(Ranking, Ranking)>,
-    pub gpu: Ranking,
+    pub read: Option<Ranking>,
+    pub write: Option<Ranking>,
+    pub receive: Option<Ranking>,
+    pub send: Option<Ranking>,
+    pub gpu: Option<Ranking>,
     /// By [`super::GpuAdapter::id`].
     pub gpu_adapters: Vec<(String, GpuRankings)>,
 }
@@ -50,7 +51,8 @@ pub struct GpuRankings {
 /// Makes the rankings of each sample, on the sampler's thread.
 #[derive(Default)]
 pub struct RankingSampler {
-    previous_memory: HashMap<(u32, i64), u64>,
+    /// `None`: the process was there, its memory was not read.
+    previous_memory: HashMap<(u32, i64), Option<u64>>,
     names: HashMap<(u32, i64), Arc<str>>,
     last: Option<(f64, Option<Duration>)>,
 }
@@ -66,32 +68,44 @@ impl RankingSampler {
         }
         let cpu = self.rank(rows, |r| r.cpu_pct.map(f64::from));
         let memory = self.rank(rows, |r| r.private_working_set.map(|b| b as f64));
-        let memory_growth = (!gap && !before.is_empty()).then(|| {
+        let memory_growth = (!gap && !before.is_empty()).then_some(()).and_then(|()| {
             self.rank(rows, |r| {
                 let now = r.private_working_set.filter(|_| r.create_time != 0)?;
-                Some(now.saturating_sub(before.get(&(r.pid, r.create_time)).copied().unwrap_or(0)) as f64)
+                // All of it for a process that was not there before.
+                Some(now.saturating_sub(before.get(&(r.pid, r.create_time)).copied().unwrap_or(Some(0))?) as f64)
             })
         });
-        self.previous_memory = rows.iter().filter(|r| r.pid != 0 && r.create_time != 0).filter_map(|r| Some(((r.pid, r.create_time), r.private_working_set?))).collect();
+        self.previous_memory = rows.iter().filter(|r| r.pid != 0 && r.create_time != 0).map(|r| ((r.pid, r.create_time), r.private_working_set)).collect();
         let read = self.rank(rows, |r| r.read_bps);
         let write = self.rank(rows, |r| r.write_bps);
-        let network = matches!(netio::state(), netio::State::Running).then(|| (self.rank(rows, |r| r.net_recv_bps), self.rank(rows, |r| r.net_send_bps)));
+        let receive = self.rank(rows, |r| r.net_recv_bps);
+        let send = self.rank(rows, |r| r.net_send_bps);
         let gpu = self.rank(rows, |r| r.gpu_pct.map(f64::from));
+        let memory_read = snap.gpu.processes.iter().any(|p| p.dedicated.is_some());
         let mut gpu_adapters = Vec::new();
         for a in &snap.gpu.adapters {
             let procs: HashMap<u32, _> = snap.gpu.processes.iter().filter(|p| p.gpu_id == a.id).map(|p| (p.pid, p)).collect();
-            let utilization = a.utilization_pct.is_some().then(|| self.rank(rows, |r| Some(procs.get(&r.pid)?.utilization_pct as f64)));
-            let dedicated = procs.values().any(|p| p.dedicated.is_some()).then(|| self.rank(rows, |r| Some(procs.get(&r.pid)?.dedicated? as f64)));
+            let utilization = a.utilization_pct.is_some().then(|| self.rank(rows, |r| Some(procs.get(&r.pid)?.utilization_pct as f64)).unwrap_or_default());
+            let dedicated = memory_read.then(|| self.rank(rows, |r| Some(procs.get(&r.pid)?.dedicated? as f64)).unwrap_or_default());
             gpu_adapters.push((a.id.clone(), GpuRankings { utilization, dedicated }));
         }
         // Names of processes that are gone are still held by the samples that show them.
         let live: std::collections::HashSet<(u32, i64)> = rows.iter().map(|r| (r.pid, r.create_time)).collect();
         self.names.retain(|k, _| live.contains(k));
-        Some(Arc::new(ProcessRankings { cpu, memory, memory_growth, read, write, network, gpu, gpu_adapters }))
+        Some(Arc::new(ProcessRankings { cpu, memory, memory_growth, read, write, receive, send, gpu, gpu_adapters }))
     }
 
-    fn rank(&mut self, rows: &[ProcessRow], value: impl Fn(&ProcessRow) -> Option<f64>) -> Ranking {
-        let mut top: Vec<(&ProcessRow, f64)> = rows.iter().filter(|r| r.pid != 0).filter_map(|r| value(r).filter(|v| v.is_finite() && *v > 0.0).map(|v| (r, v))).collect();
+    /// `None` when `value` gives no reading for any process.
+    fn rank(&mut self, rows: &[ProcessRow], value: impl Fn(&ProcessRow) -> Option<f64>) -> Option<Ranking> {
+        let mut any = false;
+        let mut top: Vec<(&ProcessRow, f64)> = Vec::new();
+        for r in rows.iter().filter(|r| r.pid != 0) {
+            let Some(v) = value(r).filter(|v| v.is_finite()) else { continue };
+            any = true;
+            if v > 0.0 {
+                top.push((r, v));
+            }
+        }
         let order = |a: &(&ProcessRow, f64), b: &(&ProcessRow, f64)| b.1.total_cmp(&a.1).then_with(|| a.0.pid.cmp(&b.0.pid));
         // One to spare, so the page can leave TMOP itself out.
         let limit = VISIBLE_PROCESSES + 1;
@@ -100,12 +114,15 @@ impl RankingSampler {
             top.truncate(limit);
         }
         top.sort_unstable_by(order);
-        top.into_iter()
-            .map(|(r, value)| {
-                let name = self.names.entry((r.pid, r.create_time)).or_insert_with(|| r.name.as_str().into()).clone();
-                RankedProcess { pid: r.pid, create_time: r.create_time, name, value }
-            })
-            .collect()
+        let ranked = top.into_iter().map(|(r, value)| {
+            let name = self.names.entry((r.pid, r.create_time)).or_insert_with(|| r.name.as_str().into());
+            // A process can take another name (exec).
+            if **name != *r.name {
+                *name = r.name.as_str().into();
+            }
+            RankedProcess { pid: r.pid, create_time: r.create_time, name: name.clone(), value }
+        });
+        any.then(|| ranked.collect())
     }
 }
 
@@ -175,6 +192,9 @@ impl Linked {
                 s.push(a.and_then(|a| a.engines.iter().find(|e| e.0 == *name)).map_or(f32::NAN, |e| e.1));
             }
         }
+        // An id that is gone with its last reading (a driver that restarted names its GPU anew) goes too.
+        let empty = |s: &Series| s.values.iter().all(|v| !v.is_finite());
+        self.gpus.retain(|id, p| snap.gpu.adapters.iter().any(|a| a.id == *id) || !(empty(&p.dedicated) && empty(&p.shared) && p.engines.values().all(empty)));
         let now = sensors(snap);
         for (id, what, _) in &now {
             self.sensors.entry(id.clone()).or_insert_with(|| SensorHistory { what: what.clone(), values: Series::new(capacity) }).what.clone_from(what);
@@ -182,6 +202,7 @@ impl Linked {
         for (id, s) in &mut self.sensors {
             s.values.push(now.iter().find(|n| n.0 == *id).map_or(f32::NAN, |n| n.2));
         }
+        self.sensors.retain(|id, s| now.iter().any(|n| n.0 == *id) || !empty(&s.values));
     }
 
     pub(super) fn resize(&mut self, capacity: usize) {
@@ -244,7 +265,7 @@ mod tests {
         sample(2.0, &[process(10, 300, "replacement", 0.0, 300), process(20, 200, "steady", 1.0, 1010)]);
         sample(10.0, &[process(20, 200, "steady", 1.0, 1200)]);
         let spike = h.linked.rankings_at(2).unwrap();
-        assert_eq!((&*spike.cpu[0].name, &*spike.memory[0].name), ("worker", "steady"));
+        assert_eq!((&*spike.cpu.as_ref().unwrap()[0].name, &*spike.memory.as_ref().unwrap()[0].name), ("worker", "steady"));
         let growth = &spike.memory_growth.as_ref().unwrap()[0];
         assert_eq!((&*growth.name, growth.value), ("worker", 500.0));
         let next = &h.linked.rankings_at(1).unwrap().memory_growth.as_ref().unwrap()[0];
@@ -255,7 +276,8 @@ mod tests {
         assert!(h.linked.rankings_at(2).is_none());
         h.push(&Snapshot::default());
         assert!(h.linked.rankings_at(0).is_none(), "a sample without processes borrows none");
-        assert_eq!(&*h.linked.rankings_at(1).unwrap().cpu[0].name, "steady");
+        assert_eq!(&*h.linked.rankings_at(1).unwrap().cpu.as_ref().unwrap()[0].name, "steady");
+        assert!(h.linked.rankings_at(1).unwrap().read.is_none(), "rates nobody read are not 'nothing'");
     }
 
     #[test]

@@ -1348,6 +1348,7 @@ linked_none #b300 = 没有测得数值
 linked_not_recorded #1943 = 此时刻没有记录
 linked_no_comparison #8880 = 没有可比较的上一次采样
 linked_one_gpu #0ece = 分开显示 GPU 后可见
+linked_open_activity #004e = 展开 GPU 活动后才会记录
 linked_show #ac22 = 在“进程”中显示
 linked_cpu #17f7 = 各进程的 CPU
 linked_memory #8e7d = 各进程的内存

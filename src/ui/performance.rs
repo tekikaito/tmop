@@ -289,6 +289,7 @@ impl App {
                 self.pro.power.start(crate::pro::power::read);
             }
         }
+        linked::Timeline::new(fd.hist, self.device).begin(ui);
         // Averaged and in the calm order the Summary's top consumers use, sparklines included.
         let groups = self.summary.steady.update(fd.snap.seq, app_groups(fd.rows, fd.show_self));
         self.update_top_spark(&groups, fd.hist, fd.snap.seq);
@@ -1194,7 +1195,7 @@ impl App {
         if let Some(s) = picked {
             // The processes of the selected sample in place of the apps of the last minute.
             let area = kit::section_card(&p, right, &pal, tr!(lang, linked_cpu), linked::picked_text(fd, picked));
-            let rows = fd.hist.linked.rankings_at(s.age).map(|r| &r.cpu);
+            let rows = fd.hist.linked.rankings_at(s.age).and_then(|r| r.cpu.as_ref());
             let none = if rows.is_some() { tr!(lang, linked_none) } else { tr!(lang, linked_not_recorded) };
             linked::ranked_rows(ui, fd, area, "cpu", rows, none, 20.0, &|v| cpu_text(v as f32), act);
             return if wide { h } else { h + GAP + right_natural };
@@ -1496,7 +1497,8 @@ fn plot(ui: &mut egui::Ui, cx: &PlotCtx<'_>, id: &str, x: f32, y: f32, w: f32, h
     let chart = ui.scope_id().with(("plot", id));
     // Only hovers, so a right-click still opens the menu of the card behind it.
     let resp = ui.interact(gr, chart, Sense::hover());
-    let pointer = resp.hover_pos().filter(|_| !lines.is_empty());
+    let (pointer, clicked) = linked::pointer_on(ui, &resp);
+    let pointer = pointer.filter(|_| !lines.is_empty());
     // The sample whose point is nearest the pointer, where draw_graph put it this frame
     // (shifted by the glide; by time, or one update apart).
     let at = graph_map::Placement { clock, axis, offset: graph_map::glide_offset(cx.phase, cx.glide, n) };
@@ -1504,7 +1506,6 @@ fn plot(ui: &mut egui::Ui, cx: &PlotCtx<'_>, id: &str, x: f32, y: f32, w: f32, h
     let beyond = pointer.map_or(0.0, |pos| at.offset - axis.age_at(gr.right() - pos.x));
     let edge = cx.late().zip(clock).filter(|_| n >= 2 && beyond > 0.5);
     let hit = pointer.filter(|_| edge.is_none()).and_then(|pos| graph_map::hover(&at, n, pos.x)).map(|h| h.age);
-    let clicked = hit.is_some() && ui.input(|i| i.pointer.primary_clicked());
     let picked = match cx.timeline {
         Some(t) => t.select(ui, chart, gr, hit, clicked),
         None => hit.map(|age| linked::Picked { age, pinned: false }),

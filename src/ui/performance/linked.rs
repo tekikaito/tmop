@@ -2,7 +2,7 @@
 //! it, Esc lets go), the processes of that sample beside them, and small charts for the parts of a device. After pull
 //! request #212 by Galygious.
 
-use super::{at, gpu_memory, value_at, words, Act, PlotCtx, GAP, THERMAL_MAX_C};
+use super::{gpu_memory, value_at, words, Act, PlotCtx, GAP, THERMAL_MAX_C};
 use crate::metrics::process_history::{GpuRankings, Measured, Ranking, VISIBLE_PROCESSES};
 use crate::metrics::reading::{pct0, NONE_TEXT};
 use crate::i18n::Lang;
@@ -39,6 +39,9 @@ struct Hovered {
 #[derive(Clone, Copy, Default)]
 struct Selection {
     pin: Option<u64>,
+    /// A menu was open, or a text field had the keyboard, when the frame began: a click or Esc that closes it does no more.
+    menu: bool,
+    typing: bool,
     hover: Option<Hovered>,
 }
 
@@ -70,6 +73,21 @@ impl Timeline {
         Some(Picked { age: self.age(h.sample)?, pinned: false })
     }
 
+    /// Once in each frame, before anything of the page is drawn: Esc lets go of the held sample on every device.
+    pub fn begin(self, ui: &egui::Ui) {
+        let ctx = ui.ctx();
+        let (menu, typing) = (egui::Popup::is_any_open(ctx), ctx.egui_wants_keyboard_input());
+        let esc = processes::key_once(ctx, egui::Key::Escape) && table::keys_free(ctx);
+        ui.data_mut(|d| {
+            let s: &mut Selection = d.get_temp_mut_or_default(Self::id());
+            // egui takes the keyboard from a field on Esc before the frame starts.
+            let clear = esc && !s.typing;
+            // A held sample that left the history holds nothing.
+            s.pin = s.pin.filter(|n| !clear && self.age(*n).is_some());
+            (s.menu, s.typing) = (menu, typing);
+        });
+    }
+
     /// The sample selected by any chart.
     pub fn current(self, ui: &egui::Ui) -> Option<Picked> {
         let pointer = ui.input(|i| i.pointer.hover_pos());
@@ -80,7 +98,6 @@ impl Timeline {
     pub fn select(self, ui: &egui::Ui, chart: egui::Id, area: Rect, hit: Option<usize>, clicked: bool) -> Option<Picked> {
         let frame = ui.ctx().cumulative_frame_nr();
         let pointer = ui.input(|i| i.pointer.hover_pos());
-        let clear = processes::key_once(ui.ctx(), egui::Key::Escape) && table::keys_free(ui.ctx());
         let (before, after) = ui.data_mut(|d| {
             let mut s: Selection = d.get_temp(Self::id()).unwrap_or_default();
             let before = self.resolve(s, frame, pointer);
@@ -90,12 +107,9 @@ impl Timeline {
                 None if s.hover.is_some_and(|h| h.chart == chart) => s.hover = None,
                 None => {}
             }
-            s.pin = match sample.filter(|_| clicked) {
-                _ if clear => None,
-                Some(n) => (s.pin != Some(n)).then_some(n),
-                // A held sample that left the history holds nothing.
-                None => s.pin.filter(|n| self.age(*n).is_some()),
-            };
+            if let Some(n) = sample.filter(|_| clicked && !s.menu) {
+                s.pin = (s.pin != Some(n)).then_some(n);
+            }
             d.insert_temp(Self::id(), s);
             (before, self.resolve(s, frame, pointer))
         });
@@ -137,14 +151,22 @@ pub(super) fn spark_cursor(p: &egui::Painter, fd: &FrameData<'_>, rect: Rect, li
     cursor(p, &fd.pal, rect, place.axis.x_of(u + place.offset).min(rect.right()), age, lines);
 }
 
+/// Where the pointer is on a chart, and whether it clicks there. The chart only hovers, so that a right-click opens the menu
+/// of the card behind it; that card takes the click, and egui calls nothing else hovered in the frame of a click.
+pub(super) fn pointer_on(ui: &egui::Ui, chart: &egui::Response) -> (Option<Pos2>, bool) {
+    let clicked = chart.contains_pointer() && ui.input(|i| i.pointer.primary_clicked());
+    (chart.hover_pos().or_else(|| ui.input(|i| i.pointer.interact_pos()).filter(|_| clicked)), clicked)
+}
+
 /// A sparkline a sample can be selected on.
 pub(super) fn spark_chart(ui: &egui::Ui, fd: &FrameData<'_>, timeline: Option<Timeline>, id: egui::Id, rect: Rect, line: (&Series, Color32, (f32, f32)), fill: f32) {
     let p = ui.painter();
     widgets::sparkline_timed(p, rect, &[line], fill, false, fd.hist.sample_clock());
     let Some(t) = timeline else { return };
     let resp = ui.interact(rect, id, Sense::hover());
-    let hit = resp.hover_pos().and_then(|pos| graph_map::hover(&spark_placement(fd, rect, line.0), line.0.values.len(), pos.x)).map(|h| h.age);
-    if let Some(picked) = t.select(ui, id, rect, hit, hit.is_some() && ui.input(|i| i.pointer.primary_clicked())) {
+    let (pointer, clicked) = pointer_on(ui, &resp);
+    let hit = pointer.and_then(|pos| graph_map::hover(&spark_placement(fd, rect, line.0), line.0.values.len(), pos.x)).map(|h| h.age);
+    if let Some(picked) = t.select(ui, id, rect, hit, clicked) {
         spark_cursor(p, fd, rect, &[line], picked.age);
     }
 }
@@ -183,38 +205,40 @@ pub(super) fn processes(ui: &egui::Ui, fd: &FrameData<'_>, device: Device, gpu: 
         Device::Memory => (
             tr!(lang, linked_memory),
             [
-                Group { title: tr!(lang, linked_memory_most), rows: sample.map(|s| &s.memory), none: unread, text: &bytes },
+                Group { title: tr!(lang, linked_memory_most), rows: sample.and_then(|s| s.memory.as_ref()), none: unread, text: &bytes },
                 Group { title: tr!(lang, linked_memory_growth), rows: sample.and_then(|s| s.memory_growth.as_ref()), none: tr!(lang, linked_no_comparison), text: &more },
             ],
         ),
         Device::Gpu => {
             let card: Option<&GpuRankings> = gpu.zip(sample).and_then(|(a, s)| s.gpu_adapters.iter().find(|g| g.0 == a.id)).map(|g| &g.1);
-            let used = if gpu.is_some() { card.and_then(|c| c.utilization.as_ref()) } else { sample.map(|s| &s.gpu) };
+            let used = if gpu.is_some() { card.and_then(|c| c.utilization.as_ref()) } else { sample.and_then(|s| s.gpu.as_ref()) };
+            // Read only while the page shows it (`gpu_detail_shown`).
+            let memory = if gpu.is_none() { tr!(lang, linked_one_gpu) } else if crate::metrics::gpu_detail() { unread } else { tr!(lang, linked_open_activity) };
             (
                 tr!(lang, linked_gpu),
                 [
                     Group { title: tr!(lang, utilization), rows: used, none: unread, text: &share },
-                    Group { title: tr!(lang, dedicated_memory), rows: card.and_then(|c| c.dedicated.as_ref()), none: if gpu.is_some() { unread } else { tr!(lang, linked_one_gpu) }, text: &bytes },
+                    Group { title: tr!(lang, dedicated_memory), rows: card.and_then(|c| c.dedicated.as_ref()), none: memory, text: &bytes },
                 ],
             )
         }
         Device::Network => {
-            let net = sample.and_then(|s| s.network.as_ref());
-            (tr!(lang, linked_network), [Group { title: tr!(lang, receive), rows: net.map(|n| &n.0), none: unread, text: &rate }, Group { title: tr!(lang, send_rate), rows: net.map(|n| &n.1), none: unread, text: &rate }])
+            (tr!(lang, linked_network), [Group { title: tr!(lang, receive), rows: sample.and_then(|s| s.receive.as_ref()), none: unread, text: &rate }, Group { title: tr!(lang, send_rate), rows: sample.and_then(|s| s.send.as_ref()), none: unread, text: &rate }])
         }
         Device::Thermal => (
             tr!(lang, linked_thermal),
-            [Group { title: "CPU", rows: sample.map(|s| &s.cpu), none: unread, text: &share }, Group { title: "GPU", rows: sample.map(|s| &s.gpu), none: unread, text: &share }],
+            [Group { title: "CPU", rows: sample.and_then(|s| s.cpu.as_ref()), none: unread, text: &share }, Group { title: "GPU", rows: sample.and_then(|s| s.gpu.as_ref()), none: unread, text: &share }],
         ),
         _ => (
             tr!(lang, linked_disk),
-            [Group { title: &read, rows: sample.map(|s| &s.read), none: unread, text: &rate }, Group { title: &write, rows: sample.map(|s| &s.write), none: unread, text: &rate }],
+            [Group { title: &read, rows: sample.and_then(|s| s.read.as_ref()), none: unread, text: &rate }, Group { title: &write, rows: sample.and_then(|s| s.write.as_ref()), none: unread, text: &rate }],
         ),
     };
     let p = ui.painter();
+    // Why there are no network figures now, in the words of the Processes page: a card of its own height.
+    let why = (device == Device::Network && groups[0].rows.is_none()).then(|| processes::net_reason_text(lang, &crate::process::netio::state())).flatten();
+    let rect = if why.is_some() { rect.with_max_y(rect.top() + 120.0) } else { rect };
     let mut area = kit::section_card(p, rect, &fd.pal, title, "");
-    // Why there are no network figures now, in the words of the Processes page.
-    let why = (device == Device::Network && picked.is_none() && groups[0].rows.is_none()).then(|| processes::net_reason_text(lang, &crate::process::netio::state())).flatten();
     if let Some(why) = why {
         widgets::text_wrapped(p, area.min, &why, theme::ui(12.0), fd.pal.text_dim, area.width(), 4);
         return bottom.max(rect.bottom());
@@ -263,7 +287,7 @@ pub(super) fn ranked_rows(ui: &egui::Ui, fd: &FrameData<'_>, area: Rect, group: 
         }
         if live {
             resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!(fd.lang, linked_show));
-        } else {
+        } else if r.create_time != 0 {
             resp.on_hover_text(tr!(fd.lang, compact_exited));
         }
         let value = p.text(pos2(area.right(), y), Align2::RIGHT_CENTER, text(r.value), theme::mono(11.0), fd.value_pal().text);
@@ -286,7 +310,8 @@ pub(super) fn gpu_charts(ui: &egui::Ui, fd: &FrameData<'_>, pc: &PlotCtx<'_>, at
     let mut engines: Vec<Mini<'_>> = parts.engines.iter().filter(|(n, s)| ALWAYS.contains(&n.as_str()) || s.max() > 0.0).map(|(n, series)| Mini { id: n, label: n.clone(), series, top: 100.0 }).collect();
     engines.sort_by_key(|m| ALWAYS.iter().position(|n| *n == m.id).unwrap_or(ALWAYS.len()));
     let top = |s: &Series, total: Option<u64>| (total.unwrap_or(0) as f32).max(s.max()).max(1.0);
-    let memory: Vec<Mini<'_>> = [(tr!(fd.lang, dedicated_memory), "dedicated", &parts.dedicated, a.dedicated_used, a.dedicated_total), (tr!(fd.lang, shared_memory), "shared", &parts.shared, a.shared_used, a.shared_total)]
+    let shared = if a.unified { tr!(fd.lang, unified_memory) } else { tr!(fd.lang, shared_memory) };
+    let memory: Vec<Mini<'_>> = [(tr!(fd.lang, dedicated_memory), "dedicated", &parts.dedicated, a.dedicated_used, a.dedicated_total), (shared, "shared", &parts.shared, a.shared_used, a.shared_total)]
         .into_iter()
         .filter(|m| gpu_memory(fd.lang, m.3, m.4).is_some())
         .map(|(label, id, series, _, total)| Mini { id, label: label.to_string(), series, top: top(series, total) })
@@ -315,7 +340,7 @@ fn sensor_label(lang: Lang, what: &Measured) -> String {
 /// A small chart for each temperature sensor. Returns the height.
 pub(super) fn sensor_charts(ui: &egui::Ui, fd: &FrameData<'_>, pc: &PlotCtx<'_>, pos: Pos2, w: f32, temp: &dyn Fn(f32) -> String) -> f32 {
     let charts: Vec<Mini<'_>> = fd.hist.linked.sensors.iter().filter(|(_, s)| s.values.values.iter().any(|v| v.is_finite())).map(|(id, s)| Mini { id, label: sensor_label(fd.lang, &s.what), series: &s.values, top: THERMAL_MAX_C }).collect();
-    mini_charts(ui, fd, pc, pos, w, 3, &charts, fd.metric("thermal"), &|s, age| Some(at(s, age)).filter(|v| v.is_finite()).map_or_else(|| NONE_TEXT.to_string(), temp))
+    mini_charts(ui, fd, pc, pos, w, 3, &charts, fd.metric("thermal"), &|s, age| value_at(s, age).text(temp))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -366,7 +391,8 @@ mod tests {
         ctx.run_ui(egui::RawInput::default(), |ui| assert_eq!(Timeline::new(&h, Device::Disk).current(ui), held(3))).drop_without_applying_deltas();
         let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
         ctx.run_ui(egui::RawInput { events: vec![esc], ..Default::default() }, |ui| {
-            assert_eq!(Timeline::new(&h, Device::Thermal).select(ui, id, area, None, false), None);
+            Timeline::new(&h, Device::Docker).begin(ui);
+            assert_eq!(Timeline::new(&h, Device::Thermal).current(ui), None);
         })
         .drop_without_applying_deltas();
         // One that left the history is not replaced by another.

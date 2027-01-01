@@ -1378,6 +1378,7 @@ texts! {
     linked_not_recorded = "Not recorded for this moment";
     linked_no_comparison = "No earlier sample to compare with";
     linked_one_gpu = "Show the GPUs separately to see it";
+    linked_open_activity = "Recorded while GPU activity is open";
     linked_show = "Show in Processes";
     linked_cpu = "CPU by process";
     linked_memory = "Memory by process";
