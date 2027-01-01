@@ -80,11 +80,12 @@ curl -fsSL https://tmop.dev/install.sh | sh
 - **See what you may be able to remove:** after a complete scan, the *Candidates* view in *Disk Space* lists possible leftovers of removed apps (Windows), old installers and archives, large files not touched for a year and, when you press *Compare*, duplicates. Each item has a reason and a level (*Safe to remove*, *Check first*, *Your decision*), and nothing is ticked for you. *Compare* reads the contents of files of the same size on this PC; it stores, logs and sends nothing of them, and leaves out keys, wallets, password databases, mail stores and cloud files. Items only ever go to the Recycle Bin / Trash, and each is checked once more right before it goes.
 - **Get back what you cleaned up:** the *Recent* view in *Disk Space* lists what TMOP removed in the last 30 days, one row for each time you pressed the button, and what of it is still in the Recycle Bin / Trash. *Restore* puts a whole row or a single item back to its old place. Nothing is overwritten: if there is something with the same name by now, the item stays in the bin and TMOP says so. What was deleted permanently is listed too, but cannot come back. On macOS the list is there, and the Finder puts the items back.
 - **Watch how much power the CPU draws:** *Power & Freq* shows a *CPU package power (est.)* graph in watts under the clock history, on the same time axis, so you can see when the clock drops along with the power. It is the processor's own estimate (RAPL), as the system reports it, so its title says "(est.)"; where the system reports none, the card is not there (see the table below).
+- **Look back at the last two weeks:** *History → Day history* shows every hour of up to 14 days as a cell, coloured by CPU, memory or temperature. Click an hour to see its curves, the programs that were busiest most of the time, and in how many minutes the system reported the CPU as held back. An hour without readings is hatched, never shown as a low figure.
 - **See when the CPU is held back:** *Power & Freq* marks the times in the clock history when the system reported a limit: on Windows a performance limit below 100 %, on Linux (Intel CPUs) a new thermal throttle event. *Performance → CPU* shows the figures as the system gives them (on Linux the highest throttle count of any logical CPU since the system started). TMOP marks only what the system reports, so no mark does not prove that nothing held the CPU back; on AMD CPUs under Linux and on macOS there is nothing to read.
 - **See which programs drain the CPU's power:** on *Processes*, open *Columns* and tick *Power (est.)*. It is an estimate in watts, shown where the CPU package power is (see the table below): the CPU's power above its idle level, split between the programs by CPU time. With *Group by app* an app's row adds up its processes. Hover the column header for the CPU package figure of the moment and the part no program was given (*system idle / not attributed*). See *Good to know* for how it is worked out and what it leaves out.
 - **Check your laptop battery's health:** *Power & Freq* shows a *Battery health (est.)* tile with the full charge against the design capacity (in percent and Wh) and the cycle count, where the system reports them. The health is an estimate (the full charge is what the battery's fuel gauge has learned), and so is the time left or to full under *Power source* ("1 h 30 min left (est.)").
 - **See problems your PC recorded:** the *Recorded problems* link at the top of *Summary* opens the *Findings* page, with things such as disk errors and crashes, and on Windows unexpected restarts, from the last 7 days. [More about Findings](#findings-problems-your-pc-recorded).
-- **Get a report after a game (Windows, off by default):** switch on *Settings → Modules → Reports about games*. After at least 10 minutes in a game that fills the screen, *Summary* shows a card with the peaks, the temperatures and how often the system held the CPU back, and the *Games* view of *App history* keeps every evening as long as the history does. TMOP takes a program for a game when it fills the screen and uses the graphics card; if it is wrong, press *Not a game*. It does not open the game's process and measures no frame rate.
+- **Get a report after a game (Windows, off by default):** switch on *Settings → Modules → Reports about games*. After at least 10 minutes in a game that fills the screen, *Summary* shows a card with the peaks, the temperatures and how often the system held the CPU back, and *History → Games* keeps every evening as long as the history does. TMOP takes a program for a game when it fills the screen and uses the graphics card; if it is wrong, press *Not a game*. It does not open the game's process and measures no frame rate.
 - **See which programs start with your computer, which apps are installed** and a lot more in the
   menu on the left.
 - **Open the small desktop monitor** with the *Popout* button at the bottom left.
@@ -140,12 +141,13 @@ an assistant that uses a model on the internet sends what it read from TMOP ther
 [Let your own assistant read TMOP](#let-your-own-assistant-read-tmop)).
 
 TMOP keeps a history of readings on your computer, one line per minute: CPU, memory,
-temperatures, each disk's activity and speed with its name and drive letters, and the names of two
+GPU use, whether the system held the CPU back, temperatures, each disk's activity and speed with its name and drive letters, and the names of two
 programs (the busiest by CPU and the largest by memory; never their command lines). It lives in
 the `history` folder in TMOP's data folder (Windows: `%LOCALAPPDATA%\TMOP\history`, Linux:
 `~/.local/share/tmop/history`, macOS: `~/Library/Application Support/TMOP/history`), one file per
 day. It takes a few hundred kB a day and never more than 64 MiB. By default a day's file is
-deleted after 14 days (so up to 15 files exist), once TMOP has run for ten minutes. TMOP never
+deleted after 14 days (so up to 15 files exist), once TMOP has run for ten minutes. *History → Day
+history* shows it on this computer. TMOP never
 sends it anywhere; an assistant you connect with `TMOP --mcp` can read it. In *Settings → History*
 you can choose the days, delete it all at once, or switch it
 off: then no open TMOP writes new lines, and what is there is still deleted after the days to keep.
@@ -354,7 +356,7 @@ table shows what differs. Where a system can't provide something, TMOP hides it,
 | Processes: *Send signal* (one chosen signal) | — | ✔ | ✔ |
 | Processes: efficiency mode | ✔ | ✔ as idle scheduling | ✔ as *Background priority* |
 | Processes: other users' processes | ✔ as administrator | End or renice asks for your password (pkexec) | Some details need root |
-| Users, App history, System info, Benchmarks, Flight Recorder | ✔ | ✔ | ✔ |
+| Users, History (by day and by app), System info, Benchmarks, Flight Recorder | ✔ | ✔ | ✔ |
 | Startup apps: list | ✔ | Autostart entries and user services | Launch agents and daemons (no Login Items) |
 | Startup apps: *Enable* / *Disable* (the system's own switch; nothing is deleted) | ✔ (all-users entries need administrator) | Autostart entries, with `Hidden=true` (not systemd units) | With `launchctl` (daemons need root; applies from the next login) |
 | Services | ✔ | systemd units of the system and your own user units (`systemctl --user`, *Scope* column) | launchd jobs |

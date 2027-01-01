@@ -108,6 +108,19 @@ pub fn fullscreen_app() -> Option<u32> {
     }
 }
 
+/// [`local_time`] at `unix` seconds since 1970, with the summer time of that day; `None` for a time
+/// Windows does not convert.
+pub fn local_time_at(unix: i64) -> Option<(u16, u16, u16, u16, u16, u16)> {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    let ticks = u64::try_from(unix.checked_add(11_644_473_600)?.checked_mul(10_000_000)?).ok()?;
+    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let (mut utc, mut t) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    // SAFETY: both only read their input and write the out-struct.
+    unsafe { FileTimeToSystemTime(&ft, &mut utc).and_then(|_| SystemTimeToTzSpecificLocalTime(None, &utc, &mut t)) }.ok()?;
+    Some((t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond))
+}
+
 /// `%COMPUTERNAME%` (else `%HOSTNAME%`).
 pub fn hostname() -> Option<String> {
     ["COMPUTERNAME", "HOSTNAME"].iter().find_map(|n| std::env::var(n).ok().filter(|v| !v.trim().is_empty()))

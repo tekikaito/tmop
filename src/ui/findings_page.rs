@@ -287,7 +287,7 @@ pub fn wants_read(has_result: bool, loading: bool, refresh: bool) -> bool {
 }
 
 /// The short name of month `m` (1-12).
-fn month(lang: Lang, m: u32) -> &'static str {
+pub(super) fn month(lang: Lang, m: u32) -> &'static str {
     match m {
         1 => tr!(lang, month_1),
         2 => tr!(lang, month_2),

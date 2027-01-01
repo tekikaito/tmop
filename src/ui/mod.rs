@@ -13,6 +13,7 @@ pub mod connections_page;
 pub mod csv;
 mod candidate_words;
 mod cut_icons;
+pub mod day_history;
 pub mod decor;
 pub mod disk_candidates;
 pub mod disk_cleanup;
@@ -207,7 +208,7 @@ impl Page {
             Page::Processes => tr!(lang, nav_processes),
             Page::Docker => tr!(lang, nav_docker),
             Page::SystemInfo => tr!(lang, nav_system_info),
-            Page::AppHistory => tr!(lang, nav_app_history),
+            Page::AppHistory => tr!(lang, rail_app_history),
             Page::StartupApps => tr!(lang, nav_startup_apps),
             Page::Users => tr!(lang, nav_users),
             Page::Services => tr!(lang, nav_services),
@@ -1951,7 +1952,7 @@ impl App {
                 Page::Settings => self.settings_page(ui, &fd),
                 Page::Benchmarks => self.benchmarks_page(ui, &fd),
                 Page::SystemInfo => self.system_info_page(ui, &fd),
-                Page::AppHistory => self.app_history_page(ui, &fd),
+                Page::AppHistory => self.history_page(ui, &fd),
                 Page::StartupApps => self.startup_page(ui, &fd),
                 Page::Users => self.users_page(ui, &fd),
                 Page::Services => self.services_page(ui, &fd),

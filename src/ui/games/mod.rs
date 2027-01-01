@@ -28,8 +28,6 @@ pub struct GamesState {
     asked: Option<u64>,
     /// The session the page shows, by its program and start; the newest without one.
     selected: Option<(String, i64)>,
-    /// The History page shows the games, not the apps.
-    pub open: bool,
 }
 
 impl App {
@@ -61,7 +59,7 @@ impl App {
 
     /// Shows the *Games* view of the History page.
     fn open_games(&mut self) {
-        self.games.open = true;
+        self.pro.day_history.view = super::day_history::HistoryView::Games;
         self.page = Page::AppHistory;
     }
 

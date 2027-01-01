@@ -728,7 +728,7 @@ texts! {
 
     // ---- Settings, History ------------------------------------------------------------------------------------------------
 
-    history_hint = "One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.";
+    history_hint = "One line per minute on this PC: CPU, memory and GPU use, whether the system held the CPU back, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.";
     history_keep = "Keep a history of readings";
     history_days = "Days to keep";
     days[n] = "{n} day" | "{n} days";
@@ -1965,6 +1965,7 @@ texts! {
     game_held_now = "CPU limited";
     game_last(name) = "Last played: {name}";
     game_open = "Open the report";
+    game_in_days = "Show in Day history";
     game_hide = "Hide";
     game_is_none = "Not a game";
     game_is_none_ask = "Not a game?";
@@ -1989,6 +1990,38 @@ texts! {
     history_launches = "Launches";
     history_running = "Running";
     history_collecting = "Collecting\u{2026}";
+
+    // ---- Day history ------------------------------------------------------------------------------------------------------
+
+    nav_day_history = "Day history";
+    days_about = "one line per minute";
+    days_stay = "stays on this PC";
+    days_off = "switched off";
+    days_in_part = "part of it could not be read";
+    days_reading = "Reading the history\u{2026}";
+    days_none = "No history yet.\nTMOP writes one line per minute while it runs, and the first hour appears here after a minute or two.";
+    days_none_off = "The history is switched off.\nIt can be switched on in the settings: Keep a history of readings.";
+    days_cpu = "CPU \u{b7} busiest minute of each hour";
+    days_memory = "Memory \u{b7} highest in each hour";
+    days_temperature = "Temperature \u{b7} highest in each hour";
+    days_up_to(value) = "up to {value}";
+    days_over(value) = "over {value}";
+    days_not_running = "TMOP was not running";
+    days_row(weekday, day) = "{weekday} {day}";
+    days_date(weekday, day, month) = "{weekday}, {day} {month}";
+    days_hour(from, to) = "{from}:00 to {to}:00";
+    days_empty_hour = "There are no lines for this hour: TMOP was not running, or the history was switched off.";
+    days_unread_hour = "There are no readable lines for this hour. Some lines or files of the history could not be read; or TMOP was not running, or the history was switched off.";
+    days_no_lines = "No readable lines";
+    days_avg_peak(avg, peak) = "avg {avg} \u{b7} peak {peak}";
+    days_top_cpu = "Busiest program by CPU";
+    days_top_memory = "Busiest program by memory";
+    days_minutes(n, of) = "{n} of {of} min";
+    days_memory_most(used, total) = "at most {used} / {total}";
+    days_gpu = "GPU use";
+    days_average(value) = "avg {value}";
+    days_held = "CPU held back";
+    days_held_about = "Minutes in which the system reported at least once that it held the CPU back. TMOP does not record a reason.";
 
     // ---- Startup apps -----------------------------------------------------------------------------------------------------
 

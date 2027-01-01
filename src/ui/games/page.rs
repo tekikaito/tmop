@@ -7,6 +7,7 @@ use crate::games::{name, same_exe};
 use crate::i18n::Lang;
 use crate::tr;
 use crate::ui::power_page::limit;
+use crate::ui::day_history::HistoryView;
 use crate::ui::pro_pages::{page_layout, toolbar};
 use crate::ui::theme::{self, Palette};
 use crate::ui::widgets::{self, Button, ButtonSize, ScrollArea029 as _};
@@ -21,18 +22,10 @@ const LABELS: f32 = 42.0;
 /// The line of a limited CPU and the times below the curves.
 const BELOW: f32 = 34.0;
 
-/// The views of the History page.
-fn views(lang: Lang) -> [&'static str; 2] {
-    [tr!(lang, games_title), tr!(lang, apps)]
-}
-
-/// The width of their switch.
-pub(crate) fn switch_width(ui: &egui::Ui, lang: Lang) -> f32 {
-    4.0 + views(lang).iter().map(|l| widgets::text_width(ui.painter(), l, theme::semibold(13.0)) + 24.0).sum::<f32>()
-}
-
 /// What was clicked.
 enum Click {
+    /// The hour this began in, in the day history.
+    Day(i64),
     Show(String, i64),
     Game(String, bool),
 }
@@ -41,18 +34,11 @@ impl App {
     /// The History page while it shows the games.
     pub(crate) fn games_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
         let (pal, lang) = (fd.pal, fd.lang);
-        let need = switch_width(ui, lang);
+        let need = self.history_switch_width(ui.painter(), lang);
         let body = self.page_title_beside(ui, &pal, tr!(lang, games_title), tr!(lang, games_subtitle), need);
         let (tools, area) = page_layout(body, need);
-        toolbar(ui, tools, |ui| self.history_switch(ui, &pal, lang));
+        toolbar(ui, tools, |ui| self.history_switch(ui, lang, &pal));
         self.games_view(ui, fd, area);
-    }
-
-    /// The switch between the views of the History page.
-    pub(crate) fn history_switch(&mut self, ui: &mut egui::Ui, pal: &Palette, lang: Lang) {
-        if let Some(i) = widgets::segmented(ui, &views(lang), usize::from(!self.games.open), pal, false) {
-            self.games.open = i == 0;
-        }
     }
 
     /// Draws the view into `area`, the page below its title.
@@ -86,6 +72,11 @@ impl App {
         match click {
             Some(Click::Show(exe, start)) => self.games.selected = Some((exe, start)),
             Some(Click::Game(exe, game)) => self.say_game(&exe, game),
+            Some(Click::Day(start)) => {
+                let (day, min) = local(start);
+                self.pro.day_history.selected = Some((day, (min / 60) as u8));
+                self.pro.day_history.view = HistoryView::Days;
+            }
             None => {}
         }
     }
@@ -175,9 +166,14 @@ impl App {
                     *click = Some(Click::Game(s.game.exe.clone(), false));
                 }
                 let room = w - bw - 16.0;
+                let day = tr!(lang, game_in_days);
+                let day_w = widgets::text_width(&p, day, theme::ui(12.5));
                 widgets::text_fit(&p, top, Align2::LEFT_TOP, name(&s.game), theme::light(26.0), pal.text, room);
                 let sub = format!("{} \u{b7} {}", when(lang, s, goes_on, today), s.game.exe);
-                crate::ui::elide::text_fit_parts(&p, top + vec2(0.0, 38.0), Align2::LEFT_TOP, &sub, theme::ui(12.5), pal.text_faint, room);
+                crate::ui::elide::text_fit_parts(&p, top + vec2(0.0, 38.0), Align2::LEFT_TOP, &sub, theme::ui(12.5), pal.text_faint, w - day_w - 20.0);
+                if link(ui, "day", pos2(top.x + w, top.y + 52.0), Align2::RIGHT_CENTER, day, 12.5, &pal).0 {
+                    *click = Some(Click::Day(s.start));
+                }
 
                 let mut y = top.y + 74.0;
                 let figures = figures(self, fd, s);

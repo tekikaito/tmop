@@ -35,6 +35,13 @@ pub fn local_time() -> (u16, u16, u16, u16, u16, u16) {
     (1970, 1, 1, ((s / 3600) % 24) as u16, ((s / 60) % 60) as u16, (s % 60) as u16)
 }
 
+/// UTC, as [`local_time`].
+pub fn local_time_at(unix: i64) -> Option<(u16, u16, u16, u16, u16, u16)> {
+    let (y, m, d) = crate::history::civil(unix.div_euclid(86_400));
+    let s = unix.rem_euclid(86_400);
+    Some((u16::try_from(y).ok()?, m as u16, d as u16, (s / 3600) as u16, (s / 60 % 60) as u16, (s % 60) as u16))
+}
+
 pub fn hostname() -> Option<String> {
     std::env::var("HOSTNAME").ok().filter(|v| !v.trim().is_empty())
 }

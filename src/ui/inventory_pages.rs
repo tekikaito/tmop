@@ -480,17 +480,12 @@ impl App {
     pub fn app_history_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
         let pal = fd.pal;
         let lang = fd.lang;
-        let switch = self.games_on();
-        if switch && self.games.open {
-            return self.games_page(ui, fd);
-        }
-        let body = self.page_title(ui, &pal, Page::AppHistory.title(lang), &subtitle(&[tr!(lang, history_about).into(), Page::AppHistory.shortcut().into()]));
+        let need = words::toolbar_width(ui.painter(), words::HISTORY_FRAME, &[tr!(lang, reset)]) + self.history_switch_width(ui.painter(), lang) + 8.0;
+        let body = self.page_title_beside(ui, &pal, tr!(lang, nav_app_history), &subtitle(&[tr!(lang, history_about).into(), Page::AppHistory.shortcut().into()]), need);
         let mut reset = false;
-        let (tools, area) = page_layout(body, words::toolbar_width(ui.painter(), words::HISTORY_FRAME, &[tr!(lang, reset)]) + if switch { super::games::page::switch_width(ui, lang) + 8.0 } else { 0.0 });
+        let (tools, area) = page_layout(body, need);
         toolbar(ui, tools, |ui| {
-            if switch {
-                self.history_switch(ui, &pal, lang);
-            }
+            self.history_switch(ui, lang, &pal);
             reset = Button::new(tr!(lang, reset)).show(ui, &pal).clicked();
             widgets::search_box(ui, &mut self.pro.inv.history_table.filter, tr!(lang, history_filter), 200.0, &pal);
         });

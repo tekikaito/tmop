@@ -421,7 +421,7 @@ fn arguments_in_another_order_are_meant() {
     // The Chinese ones are looked through in the same way.
     const CHINESE: &[&str] = &[
         // "{all} of them, {n}": the whole comes first. So do the month of a day and what a mode is switched on for.
-        "clean_up_question", "done_mode_on", "done_mode_off", "root_mode_off", "day_and_time",
+        "clean_up_question", "done_mode_on", "done_mode_off", "root_mode_off", "day_and_time", "days_date",
         // These say {bin} once more or once less.
         "goes_to_bin_later", "items_moved", "recent_part", "recent_back", "del_is_bin", "del_bin_not_emptied",
         "panel_some_candidates", "panel_some_findings", "read_not_read", "read_in_part", "read_short", "panel_from_warning",

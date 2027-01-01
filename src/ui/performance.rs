@@ -1566,16 +1566,25 @@ fn legend_row(p: &egui::Painter, pal: &Palette, x: f32, cy: f32, items: &[(&str,
 }
 
 /// Columns of a [`dl`] `w` px wide: as many as keep every column at least 100 px and as wide as
-/// the widest label (`label_ws`), so one heading never runs into the next.
-fn dl_columns(w: f32, label_ws: &[f32]) -> usize {
-    let min_col = label_ws.iter().copied().fold(100.0_f32, f32::max).ceil();
-    (((w + 12.0) / (min_col + 12.0)).floor() as usize).clamp(1, label_ws.len().max(1))
+/// the widest fact (`fact_ws`, heading or value), so no heading runs into the next and no value
+/// is cut off.
+fn dl_columns(w: f32, fact_ws: &[f32]) -> usize {
+    let min_col = fact_ws.iter().copied().fold(100.0_f32, f32::max).ceil();
+    (((w + 12.0) / (min_col + 12.0)).floor() as usize).clamp(1, fact_ws.len().max(1))
 }
 
-/// The number of columns [`dl`] lays `items` out in, `w` wide.
+/// The number of columns [`dl`] lays `items` out in, `w` wide. The facts stay in their place while
+/// a figure changes: every digit is measured as the same one, and in "used / total" the used part
+/// gets at least the room of the total, also when it is a dash.
 fn dl_layout(p: &egui::Painter, w: f32, items: &[(String, String)]) -> usize {
-    let label_ws: Vec<f32> = items.iter().map(|(k, _)| widgets::tracked_width(p, &k.to_uppercase(), theme::ui(11.0), 0.12)).collect();
-    dl_columns(w, &label_ws)
+    let value_w = |v: &str| widgets::text_width(p, &v.replace(|c: char| c.is_ascii_digit(), "0"), theme::light(17.0));
+    let fact_w = |(k, v): &(String, String)| {
+        let heading = widgets::tracked_width(p, &k.to_uppercase(), theme::ui(11.0), 0.12);
+        let full = v.split_once(" / ").map_or(0.0, |(_, total)| value_w(&format!("{total} / {total}")));
+        heading.max(value_w(v)).max(full)
+    };
+    let fact_ws: Vec<f32> = items.iter().map(fact_w).collect();
+    dl_columns(w, &fact_ws)
 }
 
 /// Where [`dl`] at (`x`, `y`), `w` wide in `cols` columns, puts fact `i`: its heading and value.
@@ -2565,6 +2574,34 @@ mod tests {
         assert_eq!(8 / default, 1, "the hard faults start the second row");
         assert_eq!(wide, 9, "one row");
         assert_eq!((cell.left(), cell.top()), (dl_cell(0.0, 0.0, card(1320.0), default, 7).right() + 12.0, 62.0));
+    }
+
+    /// A value wider than every heading widens the columns (#491): "15.2 GB / 35.6 GB" under
+    /// "Committed" was cut off in English and Chinese. Another figure, or none, does not move the facts.
+    #[test]
+    fn facts_columns_leave_room_for_the_widest_value() {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx, None);
+        let facts = |committed: &str| -> Vec<(String, String)> {
+            [("In use", "12.3 GB"), ("Available", "19.4 GB"), ("Committed", committed), ("Cached", "8.1 GB"), ("Speed", "6000 MT/s"), ("Page file", "4.0 GB")]
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .to_vec()
+        };
+        ctx.run_ui(egui::RawInput::default(), |root| {
+            let p = root.ctx().layer_painter(egui::LayerId::background());
+            for w in (300..1300).step_by(10) {
+                let w = w as f32;
+                let items = facts("15.2 GB / 35.6 GB");
+                let cols = dl_layout(&p, w, &items);
+                for (i, (_, v)) in items.iter().enumerate() {
+                    assert!(widgets::text_width(&p, v, theme::light(17.0)) <= dl_cell(0.0, 0.0, w, cols, i).width(), "{v} is cut off at {w} px in {cols} columns");
+                }
+                for other in ["11.1 GB / 35.6 GB", "9.8 GB / 35.6 GB", "\u{2014} / 35.6 GB"] {
+                    assert_eq!(dl_layout(&p, w, &facts(other)), cols, "{other} at {w} px");
+                }
+            }
+        })
+        .drop_without_applying_deltas();
     }
 
     /// The "Cached" fact's hover text (#313): only when the cache as read is larger than the

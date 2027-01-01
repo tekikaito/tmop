@@ -1385,6 +1385,102 @@ fn same_csv(run: &mut Run, titles: (&str, &str), frame: &mut Page1<'_>) -> Strin
     en
 }
 
+/// Two weeks of made-up hours, up to Thursday, 31 December 2026, 21:42.
+fn two_weeks() -> tmop::history::days::Days {
+    use tmop::history::days::{Days, Hour, Local, Minute, Top};
+    let today = tmop::history::day_from_civil(2026, 12, 31).unwrap();
+    let hour = |day: i64, hour: u8| -> Option<Hour> {
+        let back = today - day;
+        let game = hour >= 19 && back % 3 != 1;
+        if back > 11 || (back == 0 && hour > 21) || hour < 8 || (hour < 15 && day % 7 == 2) || (hour > 21 && back % 2 == 1) {
+            return None;
+        }
+        // No program reads the temperatures on the first days.
+        let warm = back < 8;
+        let load = if game { 62.0 } else { 6.0 + ((day * 7 + i64::from(hour) * 5) % 31) as f32 };
+        let last = if back == 0 && hour == 21 { 42 } else { 60 };
+        let wave = |m: u16, by: f32| (f32::from(m) * by + f32::from(hour)).sin();
+        let minutes: Vec<Minute> = (0..last).filter(|m| !(23..27).contains(m) || back != 2).map(|at| Minute { at, cpu_pct: Some((load + 14.0 * wave(at, 0.4) + 6.0 * wave(at, 1.7)).clamp(1.0, 99.0)), cpu_c: warm.then(|| 42.0 + load * 0.5 + 4.0 * wave(at, 0.2)), gpu_c: warm.then(|| if game { 72.0 } else { 44.0 } + 3.0 * wave(at, 0.13)) }).collect();
+        let top = |of: fn(&Minute) -> Option<f32>| minutes.iter().filter_map(of).reduce(f32::max);
+        let all = minutes.len() as u32;
+        let used = if game { 21 * GB } else { 11 * GB + u64::from(hour) * GB / 4 };
+        Some(Hour {
+            cpu_avg_pct: Some(load),
+            cpu_max_pct: Some((load + 30.0).min(100.0)),
+            cpu_busiest_pct: top(|m| m.cpu_pct),
+            mem_max: Some(used),
+            mem_total: Some(32 * GB),
+            mem_max_pct: Some(used as f32 * 100.0 / (32 * GB) as f32),
+            cpu_max_c: top(|m| m.cpu_c),
+            gpu_max_c: top(|m| m.gpu_c),
+            gpu_avg_pct: warm.then_some(if game { 88.0 } else { 4.0 }),
+            held: warm.then_some((if game { 12 } else { 0 }, all)),
+            top_cpu: Some(Top { name: if game { "game.made" } else { "browser.made" }.into(), minutes: all - 9 }),
+            top_mem: Some(Top { name: if game { "game.made" } else { "editor.made" }.into(), minutes: all }),
+            minutes,
+        })
+    };
+    Days { now: Local { day: today, hour: 21, minute: 42 }, days: (today - 13..=today).map(|d| (d, (0..24).map(|h| hour(d, h)).collect())).collect(), skipped: Vec::new(), in_part: false }
+}
+
+/// The day history of *History*: the grid, each figure it can show, an hour with and without rows, and what is said instead.
+fn the_day_history(run: &mut Run, _: &Path) {
+    use tmop::ui::day_history::{HistoryView, Metric};
+    let (snap, rows) = (full_snapshot(), programs());
+    let full = two_weeks();
+    let today = full.now.day;
+    let mut none = full.clone();
+    none.days.iter_mut().for_each(|(_, hours)| hours.iter_mut().for_each(|h| *h = None));
+    let mut partly = full.clone();
+    partly.in_part = true;
+    let own = |t: &str| t.contains(".made") || t == "made up" || t.split(|c: char| !c.is_alphanumeric()).all(|w| w.chars().all(|c| c.is_ascii_digit()) || matches!(w, "CPU" | "GPU" | "GB" | "min" | "C" | "Ctrl"));
+    let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
+    let states = [
+        ("newest hour", Ok(full.clone()), Metric::Cpu, None),
+        ("an evening", Ok(full.clone()), Metric::Memory, Some((today - 2, 20))),
+        ("no temperatures", Ok(partly.clone()), Metric::Temperature, Some((today - 10, 16))),
+        ("an hour without rows", Ok(full), Metric::Temperature, Some((today - 1, 3))),
+        ("an unread hour", Ok(partly), Metric::Cpu, Some((today - 1, 3))),
+        ("nothing yet", Ok(none), Metric::Cpu, None),
+        ("failed", Err("made up".to_string()), Metric::Cpu, None),
+    ];
+    assert_eq!(run.app.pro.day_history.view, HistoryView::Days, "what the page opens with");
+    for (name, data, metric, selected) in states {
+        let state = &mut run.app.pro.day_history;
+        (state.metric, state.selected) = (metric, selected);
+        let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
+            load(&mut run.app.pro.day_history.days, &data);
+            plain(run, lang, size, events, &snap, &rows, |app, ui, fd| app.history_page(ui, fd))
+        };
+        let what = format!("day history, {name}");
+        let mut look = Look { what: &what, own: &own, table: false, wrong: &mut wrong, all: &mut all };
+        look.at_rest(run, &PAGE_SIZES, &mut frame);
+        look.with_the_pointer(run, (1366.0, 1000.0), 0, &mut frame);
+        if name == "newest hour" {
+            // A click on a cell shows its hour; one on the other view of the page shows that.
+            let size = (1366.0, 1000.0);
+            let drawn = frame(run, Lang::En, size, Vec::new());
+            let (at, column) = (find(&drawn, "Yesterday").ink.center(), find(&drawn, "15").ink.center());
+            for events in clicking(egui::PointerButton::Primary, pos2(column.x, at.y)) {
+                frame(run, Lang::En, size, events);
+            }
+            assert_eq!(run.app.pro.day_history.selected, Some((today - 1, 15)));
+            let drawn = frame(run, Lang::En, size, Vec::new());
+            find(&drawn, "15:00 to 16:00");
+            // The other view has programs of this computer: neither drawn nor written down.
+            run.app.pro.inv.history.apps.clear();
+            for events in clicking(egui::PointerButton::Primary, find(&drawn, "Apps").ink.center()) {
+                frame(run, Lang::En, size, events);
+            }
+            assert_eq!(run.app.pro.day_history.view, HistoryView::Apps);
+            find(&frame(run, Lang::En, size, Vec::new()), "App history");
+            run.app.pro.day_history.view = HistoryView::Days;
+        }
+    }
+    run.app.pro.day_history = Default::default();
+    finished(wrong, all, &["Tagesverlauf", "CPU \u{b7} ST\u{c4}RKSTE MINUTE JE STUNDE", "DO, 31. DEZ", "21 bis 22 Uhr", "Gestern", "TMOP lief nicht", "Kein Messwert", "\u{d8} 62% \u{b7} Spitze 92%", "CPU begrenzt", "12 von 56 min"]);
+}
+
 fn finished(wrong: Vec<String>, all: BTreeSet<String>, wanted: &[&str]) {
     assert_eq!(wrong, Vec::<String>::new());
     for want in wanted {
@@ -1933,6 +2029,7 @@ fn the_benchmarks_page(run: &mut Run) {
 fn the_games(run: &mut Run) {
     use tmop::games::sessions::{Minute, Session};
     use tmop::history::GameRow;
+    use tmop::ui::day_history::HistoryView;
     let mut snap = full_snapshot();
     snap.uptime = Some(Duration::from_secs(90_000));
     // Noon on a day long gone, so that no text depends on today: an evening with everything, one of a PC that tells
@@ -1961,10 +2058,11 @@ fn the_games(run: &mut Run) {
     let own = |t: &str| t.contains(".made") || t.contains("made up") || t.split(|c: char| !c.is_alphabetic()).all(|w| matches!(w, "" | "CPU" | "GPU" | "GB" | "C" | "Apps" | "Min" | "von"));
     let (mut wrong, mut all) = (Vec::new(), BTreeSet::new());
     run.app.settings.games.enabled = true;
-    run.app.games.open = true;
+    run.app.pro.day_history.view = HistoryView::Games;
     // The page asks once for what is in the (empty) history; from then on it shows what is put there.
-    while run.app.games.sessions.ok().is_none() {
-        plain(run, Lang::En, PAGE_SIZES[1], Vec::new(), &snap, &[], |app, ui, fd| app.app_history_page(ui, fd));
+    run.page = "games".into();
+    plain(run, Lang::En, PAGE_SIZES[1], Vec::new(), &snap, &[], |app, ui, fd| app.history_page(ui, fd));
+    while !run.app.games.sessions.poll() {
         std::thread::sleep(Duration::from_millis(5));
     }
     for (name, data) in [("played", Ok(played.clone())), ("little", Ok(vec![played[1].clone()])), ("never held back", Ok(vec![played[2].clone()])), ("none", Ok(Vec::new())), ("no history", Ok(Vec::new())), ("failed", Err("made up".to_string()))] {
@@ -1973,9 +2071,8 @@ fn the_games(run: &mut Run) {
         let mut frame = |run: &mut Run, lang: Lang, size: (f32, f32), events: Vec<Event>| {
             load(&mut run.app.games.sessions, &data);
             // A click of the pointer that goes everywhere leaves the page as it was.
-            run.app.games.open = true;
-            run.app.page = Page::AppHistory;
-            plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.app_history_page(ui, fd))
+            run.app.pro.day_history.view = HistoryView::Games;
+            plain(run, lang, size, events, &snap, &[], |app, ui, fd| app.history_page(ui, fd))
         };
         let what = format!("games, {name}");
         let mut look = Look { what: &what, own: &own, table: false, wrong: &mut wrong, all: &mut all };
@@ -2002,10 +2099,12 @@ fn the_games(run: &mut Run) {
     run.app.settings.games = Default::default();
     let off = run.summary(Lang::De, SIZES[5], &calm);
     assert!(!off.iter().any(|d| d.text.contains("Starlight")), "the card is there while the module is off");
-    let page = plain(run, Lang::De, PAGE_SIZES[4], Vec::new(), &snap, &[], |app, ui, fd| app.app_history_page(ui, fd));
+    // The day history needs no file of this test: it says that it reads.
+    run.page = "games, off".into();
+    let page = plain(run, Lang::De, PAGE_SIZES[4], Vec::new(), &snap, &[], |app, ui, fd| app.history_page(ui, fd));
     assert!(!page.iter().any(|d| d.text == "Spiele" || d.text.contains("Starlight")), "the view is there while the module is off");
-    run.app.games.open = false;
-    finished(wrong, all, &["Spiele", "GESPIELT", "Kein Spiel", "Kein Spiel?", "Starlight Drifters.made", "Zuletzt gespielt: Starlight Drifters.made", "CPU begrenzt: 2 Mal, zusammen 21 Min.", "CPU nicht begrenzt", "2 Programme ausgenommen", "Ausblenden"]);
+    run.app.pro.day_history = Default::default();
+    finished(wrong, all, &["Spiele", "GESPIELT", "Kein Spiel", "Kein Spiel?", "Starlight Drifters.made", "Zuletzt gespielt: Starlight Drifters.made", "CPU begrenzt: 2 Mal, zusammen 21 Min.", "CPU nicht begrenzt", "2 Programme ausgenommen", "Ausblenden", "Im Tagesverlauf ansehen", "Tagesverlauf"]);
 }
 
 /// System Info, App history, Startup apps, Users and Services, with what this system says and what the others do.
@@ -2977,6 +3076,7 @@ const PARTS: &[&[(&str, Page0)]] = &[
         ("the_benchmarks_page", |run, _| the_benchmarks_page(run)),
         ("the_inventory_pages", |run, _| the_inventory_pages(run)),
         ("the_games", |run, _| the_games(run)),
+        ("the_day_history", the_day_history),
         ("the_drivers_page", |run, _| the_drivers_page(run)),
         ("the_docker_page", |run, _| the_docker_page(run)),
     ],
