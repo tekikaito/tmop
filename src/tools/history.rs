@@ -392,6 +392,11 @@ fn combine(start: i64, g: &[Row]) -> (Row, usize) {
         top_cpu: top_cpu.cloned(),
         top_mem: top_mem.cloned(),
         disks: disks.iter().map(disk).collect(),
+        // Not given to an assistant.
+        gpu_avg_pct: None,
+        gpu_max_pct: None,
+        cpu_held_samples: None,
+        game: None,
     };
     (row, left_out)
 }
