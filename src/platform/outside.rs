@@ -137,6 +137,7 @@ pub(crate) mod tests {
         ("src/docker/stack.rs", 2, "hidden: docker compose"),
         ("src/engine/winreg.rs", 2, "gate: the permission prompt; hidden: the engine's relay"),
         ("src/engine/wsl.rs", 2, "hidden: wsl"),
+        ("src/findings/journal/system.rs", 1, "hidden: journalctl"),
         ("src/launch.rs", 2, "gate: Run new task"),
         ("src/platform/linux.rs", 2, "gate: the file manager"),
         ("src/platform/macos.rs", 2, "gate: the file manager"),
