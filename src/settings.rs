@@ -161,7 +161,7 @@ pub struct Appearance {
     /// `system` (built-in Dark or Light, following Windows) or a palette id (`dark`, `nord`,
     /// a custom `.tmoptheme` id; see [`crate::palette`]).
     pub theme: String,
-    /// Front-facing line icons on the sidebar and the summary cards instead of the isometric ones.
+    /// Front-facing line icons on the sidebar and the summary cards instead of the usual ones.
     /// Optional: older files load without it (off).
     pub flat_icons: bool,
     /// The drawings of a decorated theme ([`crate::ui::decor`]); other themes have none. Optional: older files load
@@ -1216,7 +1216,7 @@ mod tests {
         assert!(!crate::platform::transparency::wanted(Os::Windows, w.background_transparency, w.background_opacity));
     }
 
-    /// `appearance.flatIcons` is new (no migration): an older file loads with the isometric icons, the
+    /// `appearance.flatIcons` is new (no migration): an older file loads with the usual icons, the
     /// key is known once written and it survives a save and load.
     #[test]
     fn flat_icons_is_off_until_set() {
