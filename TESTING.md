@@ -1027,6 +1027,15 @@ Palette files are read as before; rules 137 to 139 apply to them too. Property t
   of a combined Docker log) have 4.5:1, on a dark one 3:1. The share bar of *App history* has 3:1 on its
   card on both (#474).
   `marks_are_seen_on_every_built_in_palette` goes through them, so a new palette is checked too.
+- 310. The tint of a new or exited process is never stronger than the text allows: the largest alpha, up to 61 of 255, at
+  which the palette's text has 4.5:1 on the row (`Palette::mark_wash`), or up to 8 where that is less, so it is still seen on Nord. The quiet texts of
+  such a row (the PID, "+n", a dash, the user) are moved towards the text colour until they have the contrast there that they have on a plain
+  row, or 4.5:1 where that is more (`Palette::on_washes`). `mark_tints_follow_the_palette` checks every built-in palette, plain and
+  nested rows, while the tint fades; on Nord, and on nested rows, the text itself is the limit: at least 3:1, and on a nested row of Nord,
+  where the text has little more than that without a tint, three quarters of what it has there.
+- 311. The drawing of a resource card on Summary is 48 px beside the figure, or 24 px in the corner above the unit where the
+  texts need the room, and is left out only where neither fits (`card_drawing`). For the network, whose figure changes its width with every
+  sample, the room is that of a wide figure, so the drawing does not come and go.
 
 ## Reader fixtures
 

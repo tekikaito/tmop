@@ -705,6 +705,10 @@ pub const MIN_CONTRAST: f32 = 4.5;
 pub const MUTED_CONTRAST: f32 = 3.0;
 /// Alpha of the accent wash of the hottest heat-map cell, where the text allows it.
 const HEAT_ALPHA: f32 = 0.18;
+/// Alpha of the wash of a new or exited process at its strongest, where the text allows it.
+const MARK_ALPHA: f32 = 0.24;
+/// The alpha (of 255) such a wash may have where the text allows less: below it the row looks unmarked.
+const MARK_SEEN: u8 = 8;
 /// Share of `text` washed over a light card for [`Palette::well`].
 const WELL_WASH_LIGHT: f32 = 0.05;
 
@@ -911,6 +915,43 @@ impl Palette {
         } else {
             self.text_table()
         }
+    }
+
+    /// The wash of a new or exited process over its row: `c`, at `share` (0..1) of the strongest
+    /// it gets there ([`mark_cap`], rule 310). `nested` is what the row is washed with below.
+    pub fn mark_wash(&self, c: Color32, share: f32, nested: Color32) -> Color32 {
+        // As in [`Palette::heat_cap`]: every cell of a marked row asks, for one of four washes.
+        type Key = (Palette, Color32, Color32);
+        thread_local!(static LAST: std::cell::Cell<[Option<(Key, u8)>; 4]> = const { std::cell::Cell::new([None; 4]) });
+        let key = (*self, c, nested);
+        let mut last = LAST.get();
+        let cap = match last.iter().flatten().find(|(k, _)| *k == key) {
+            Some((_, cap)) => *cap,
+            None => {
+                let cap = mark_cap(self, c, nested);
+                last.rotate_right(1);
+                last[0] = Some((key, cap));
+                LAST.set(last);
+                cap
+            }
+        };
+        accent_wash(c, unit(share) * f32::from(cap) / 255.0)
+    }
+
+    /// The palette for the texts of a row painted over with `washes`: faint and dim text are moved
+    /// towards `text` as far as it takes to read as on a plain row (rule 310).
+    pub fn on_washes(&self, washes: &[Color32]) -> Palette {
+        Palette { text_dim: self.ink_on(self.text_dim, washes), text_faint: self.ink_on(self.text_faint, washes), ..*self }
+    }
+
+    /// `preferred` on a table row painted over with `washes`, moved towards `text` until it has the
+    /// contrast there that it has on the plain row, or 4.5:1 where that is more; `text` where no
+    /// step has that.
+    pub fn ink_on(&self, preferred: Color32, washes: &[Color32]) -> Color32 {
+        let row = self.table_row();
+        let behind = washes.iter().fold(row, |u, w| over(*w, u));
+        let least = contrast(preferred, row).min(MIN_CONTRAST);
+        (0..16u8).map(|i| mix(preferred, self.text, f32::from(i) / 16.0)).find(|c| contrast(*c, behind) >= least).unwrap_or(self.text)
     }
 
     /// The colour for text that would be `preferred`, on `behind` (opaque). `preferred` where it
@@ -1250,6 +1291,21 @@ fn heat_cap(pal: &Palette) -> u8 {
     };
     let full = (HEAT_ALPHA * 255.0).round() as u8;
     (1..=full).take_while(|&a| reads(a)).last().unwrap_or(0)
+}
+
+/// The largest alpha, up to [`MARK_ALPHA`], at which `c` washed over a table row leaves
+/// [`Palette::text`] 4.5:1 on it. Where that is next to nothing (a palette whose text has little
+/// more on the bare row, as Nord), up to [`MARK_SEEN`], so the mark is still seen: as far as the text
+/// has 3:1, or three quarters of what it has without the mark where that is less.
+fn mark_cap(pal: &Palette, c: Color32, nested: Color32) -> u8 {
+    let row = over(nested, pal.table_row());
+    let full = (MARK_ALPHA * 255.0).round() as u8;
+    let strongest = |most: u8, least: f32| (1..=most).take_while(|&a| contrast(pal.text, over(accent_wash(c, f32::from(a) / 255.0), row)) >= least).last().unwrap_or(0);
+    let cap = strongest(full, MIN_CONTRAST);
+    if cap >= MARK_SEEN {
+        return cap;
+    }
+    cap.max(strongest(MARK_SEEN, MUTED_CONTRAST.min(contrast(pal.text, row) * 0.75)))
 }
 
 /// [`with_alpha`] without rounding the colour to the steps of the alpha byte first, so a capped
@@ -1615,12 +1671,12 @@ mod tests {
     }
 
     /// The washes a table row can have below and above the heat fill: none, a nested row, and
-    /// the new and exited marks at their strongest and while they fade.
+    /// the new and exited marks at their strongest and while they fade (rule 310).
     pub(super) fn heat_rows(pal: &Palette) -> Vec<(Color32, Color32)> {
         let st = status(pal);
         let none = Color32::TRANSPARENT;
-        let marks = [none, with_alpha(st.ok, 0.24), with_alpha(st.ok, 0.06), with_alpha(st.danger, 0.24), with_alpha(st.danger, 0.08)];
-        [none, with_alpha(pal.text, 0.025)].iter().flat_map(|&n| marks.map(|m| (n, m))).collect()
+        let marks = [(st.ok, 0.0), (st.ok, 1.0), (st.ok, 0.25), (st.danger, 1.0), (st.danger, 1.0 / 3.0)];
+        [none, with_alpha(pal.text, 0.025)].iter().flat_map(|&n| marks.map(|(c, share)| (n, pal.mark_wash(c, share, n)))).collect()
     }
 
     /// Rule 137 for one heat cell: what is short on it, if anything.

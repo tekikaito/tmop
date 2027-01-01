@@ -830,11 +830,12 @@ fn selection_key<'a>(ctx: &egui::Context, live: &'a [ProcessRow], entries: &[Ent
 }
 
 /// The row tint of a highlight: the palette's status green for a new process, its red for an
-/// exited one, fading with the time left.
-fn mark_tint(m: Mark, st: &theme::Status) -> Color32 {
+/// exited one, fading with the time left and never stronger than the text allows (rule 310).
+/// `nested` is what the row is washed with below.
+fn mark_tint(m: Mark, pal: &Palette, st: &theme::Status, nested: Color32) -> Color32 {
     match m {
-        Mark::New(left) => with_alpha(st.ok, 0.24 * left),
-        Mark::Exited(left) => with_alpha(st.danger, 0.08 + 0.16 * left),
+        Mark::New(left) => pal.mark_wash(st.ok, left, nested),
+        Mark::Exited(left) => pal.mark_wash(st.danger, (1.0 + 2.0 * left) / 3.0, nested),
     }
 }
 
@@ -2453,7 +2454,7 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, lang: Lan
     // A nested row of an app group (tree rows are full rows at every depth).
     let child = cx.depth > 0 && !cx.tree;
     let nested = if child { with_alpha(pal.text, NESTED_WASH) } else { Color32::TRANSPARENT };
-    let mark = cx.mark.map_or(Color32::TRANSPARENT, |m| mark_tint(m, &cx.st));
+    let mark = cx.mark.map_or(Color32::TRANSPARENT, |m| mark_tint(m, pal, &cx.st, nested));
     // Limited so the text of the cell keeps its contrast (rule 137).
     let fill = if !cx.selected && heat > HEAT_SHOWN { pal.heat_fill(heat, nested, mark, if cx.dim { pal.text_faint } else { pal.text_table() }) } else { Color32::TRANSPARENT };
     {
@@ -2479,13 +2480,17 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, lang: Lan
                 p.rect_filled(rect, 0.0, fill);
             }
         }
-        if let Some(m) = cx.mark {
-            p.rect_filled(rect, 0.0, mark_tint(m, &cx.st));
+        if mark != Color32::TRANSPARENT {
+            p.rect_filled(rect, 0.0, mark);
         }
     }
     if filler {
         return false;
     }
+    // On a marked row the quiet texts, the PID first of all, are as readable as on any other (rule 310).
+    let washes = if cx.selected { [pal.selected_row(), Color32::TRANSPARENT, mark] } else { [nested, fill, mark] };
+    let marked = (mark != Color32::TRANSPARENT).then(|| pal.on_washes(&washes));
+    let pal = marked.as_ref().unwrap_or(pal);
     let mono = c.numeric() && !pc.is_trend();
     let font = if mono { theme::mono(12.0) } else { theme::ui(13.0) };
     let dimmed = matches!(c, Column::User | Column::Priority | Column::Architecture | Column::CommandLine | Column::Path | Column::Description);
@@ -2601,7 +2606,7 @@ fn cell_ui(ui: &mut egui::Ui, r: &ProcessRow, pc: PCol, pal: &Palette, lang: Lan
             ui.painter().text(pos2(rect.left() + 10.0, cy), Align2::LEFT_CENTER, text, font, color);
         }
         PCol::Data(Column::Status) if cx.exited => {
-            ui.painter().with_clip_rect(rect).text(pos2(rect.left() + 10.0, cy), Align2::LEFT_CENTER, tr!(lang, status_exited), theme::ui(13.0), cx.st.danger_text);
+            ui.painter().with_clip_rect(rect).text(pos2(rect.left() + 10.0, cy), Align2::LEFT_CENTER, tr!(lang, status_exited), theme::ui(13.0), pal.ink_on(cx.st.danger_text, &washes));
         }
         PCol::Data(Column::Status) => {
             let p = ui.painter().with_clip_rect(rect);
@@ -3819,21 +3824,38 @@ mod tests {
     }
 
     /// The tints are the palette's status green and red, faded by the time left, on every
-    /// built-in palette.
+    /// built-in palette. Rule 310: the texts of a marked row read as on any other row.
     #[test]
     fn mark_tints_follow_the_palette() {
         for pal in crate::palette::built_in().into_iter().map(|p| p.palette) {
             let st = theme::status(&pal);
-            let (new, gone) = (mark_tint(Mark::New(1.0), &st), mark_tint(Mark::Exited(1.0), &st));
+            let none = Color32::TRANSPARENT;
+            let (new, gone) = (mark_tint(Mark::New(1.0), &pal, &st, none), mark_tint(Mark::Exited(1.0), &pal, &st, none));
             assert!(new.a() > 0 && gone.a() > 0);
             let same_hue = |a: Color32, b: Color32| {
                 let (a, b) = (egui::ecolor::Rgba::from(with_alpha(a, 1.0)), egui::ecolor::Rgba::from(with_alpha(b, 1.0)));
                 (a.r() - b.r()).abs() < 0.02 && (a.g() - b.g()).abs() < 0.02 && (a.b() - b.b()).abs() < 0.02
             };
             assert!(same_hue(new, st.ok) && same_hue(gone, st.danger));
-            assert_eq!(mark_tint(Mark::New(0.0), &st).a(), 0, "a new mark fades out");
-            assert!(mark_tint(Mark::Exited(0.0), &st).a() > 0, "an exited row stays red until it goes");
-            assert!(mark_tint(Mark::New(0.5), &st).a() < new.a());
+            assert_eq!(mark_tint(Mark::New(0.0), &pal, &st, none).a(), 0, "a new mark fades out");
+            assert!(mark_tint(Mark::Exited(0.0), &pal, &st, none).a() > 0, "an exited row stays red until it goes");
+            assert!(mark_tint(Mark::New(0.5), &pal, &st, none).a() < new.a());
+            for nested in [none, with_alpha(pal.text, NESTED_WASH)] {
+                for m in (0..=10).map(|i| i as f32 / 10.0).flat_map(|left| [Mark::New(left), Mark::Exited(left)]) {
+                    let washes = [nested, none, mark_tint(m, &pal, &st, nested)];
+                    let behind = washes.iter().fold(pal.table_row(), |u, w| over(*w, u));
+                    let inks = pal.on_washes(&washes);
+                    let bare = |c: Color32| theme::contrast(c, pal.table_row()).min(theme::MIN_CONTRAST);
+                    for (what, ink, was) in [("PID", inks.text_faint, pal.text_faint), ("dim", inks.text_dim, pal.text_dim), ("table", inks.text_table(), pal.text_table()), ("name", pal.text, pal.text)] {
+                        // Where the text itself has little more than 4.5:1 on a plain row (Nord) it is the limit.
+                        let (has, best) = (theme::contrast(ink, behind), theme::contrast(pal.text, behind));
+                        assert!(has + 0.005 >= bare(was).min(best * 0.97), "{what} {nested:?} {m:?} on {behind:?} is {has:.2}:1, {:.2} on a plain row", bare(was));
+                        // A nested row of Nord leaves the text too little for that before any tint; 0.01 for rounding.
+                        let least = theme::MUTED_CONTRAST.min(theme::contrast(pal.text, over(nested, pal.table_row())) * 0.74);
+                        assert!(has >= least, "{what} {nested:?} {m:?} on {behind:?} is {has:.2}:1");
+                    }
+                }
+            }
         }
     }
 

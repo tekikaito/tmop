@@ -570,9 +570,14 @@ impl App {
             if !c.value.1.is_empty() {
                 end = p.text(pos2(num.right() + 3.0, num.bottom() - 7.0), Align2::LEFT_BOTTOM, &c.value.1, theme::ui(16.0), pal.text_faint).right();
             }
-            let icon = Rect::from_min_size(pos2(r.right() - 20.0 - 48.0, r.top() + 22.0), vec2(48.0, 48.0));
-            // The label is beside the drawing too, and long in some languages.
-            if end.max(label.right()) + 8.0 < icon.left() {
+            // The network's figure changes its width with every sample: the place for the drawing is
+            // that beside a wide one, so it does not come and go (rule 311).
+            let mut figure = num.right();
+            if c.device == Device::Network {
+                figure = figure.max(tx + widgets::text_width(&p, "888.8", theme::light(30.0)));
+                end = end.max(figure + 3.0 + widgets::text_width(&p, "MB/s", theme::ui(16.0)));
+            }
+            if let Some(icon) = card_drawing(r, label.right(), figure, end) {
                 let flat = super::flat_icons::for_hardware(c.hardware);
                 if let Some(glyph) = flat.filter(|_| self.settings.appearance.flat_icons) {
                     super::flat_icons::draw(&p, icon, glyph, pal.text_rail());
@@ -1535,6 +1540,19 @@ fn marker(p: &egui::Painter, c: Pos2, level: Level, color: Color32) {
         Level::Critical => {
             p.rect_filled(Rect::from_center_size(c, vec2(7.0, 7.0)), 1.0, color);
         }
+    }
+}
+
+/// Where the drawing of the resource card `card` goes (rule 311), by the right edges of its label, of
+/// its figure and of the unit after that: beside them in full size, else small in the corner above
+/// the unit, else nowhere.
+fn card_drawing(card: Rect, label: f32, figure: f32, unit: f32) -> Option<Rect> {
+    let at = |size: f32, top: f32| Rect::from_min_size(pos2(card.right() - 20.0 - size, card.top() + top), vec2(size, size));
+    let (full, small) = (at(48.0, 22.0), at(24.0, 18.0));
+    if label.max(unit) + 8.0 < full.left() {
+        Some(full)
+    } else {
+        (label.max(figure) + 6.0 < small.left()).then_some(small)
     }
 }
 
@@ -2538,6 +2556,23 @@ mod tests {
     }
 
     /// Rule 228: a label of a card is set closer before anything of it is cut, and never leaves its room.
+    /// Rule 311: full size beside the texts, small above the unit, and never on the label or the figure.
+    #[test]
+    fn a_card_keeps_its_drawing_beside_a_wide_figure() {
+        let card = Rect::from_min_size(pos2(100.0, 50.0), vec2(230.0, RESOURCE_CARD_H));
+        let size = |label: f32, figure: f32, unit: f32| card_drawing(card, 100.0 + label, 100.0 + figure, 100.0 + unit).map(|r| r.width());
+        assert_eq!(size(120.0, 120.0, 140.0), Some(48.0));
+        assert_eq!(size(120.0, 146.0, 185.0), Some(24.0), "a wide figure");
+        assert_eq!(size(170.0, 120.0, 140.0), Some(24.0), "a long label");
+        assert_eq!(size(190.0, 120.0, 140.0), None);
+        assert_eq!(size(120.0, 190.0, 220.0), None);
+        for (label, figure, unit) in (80..230).flat_map(|l| (80..230).map(move |f| (l as f32, f as f32, f as f32 + 40.0))) {
+            if let Some(r) = card_drawing(card, 100.0 + label, 100.0 + figure, 100.0 + unit) {
+                assert!(r.left() > 100.0 + label.max(figure) && card.contains_rect(r));
+            }
+        }
+    }
+
     #[test]
     fn a_long_label_stays_in_its_room() {
         let ctx = egui::Context::default();
