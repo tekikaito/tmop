@@ -1040,6 +1040,24 @@ impl Palette {
         }
     }
 
+    /// `c`, one of the same pastels, for a broad area on a card. On a light palette it gets a
+    /// stronger colour, then a darker one, only until it has [`MUTED_CONTRAST`]; the hue stays (#474).
+    pub fn category_area(&self, c: Color32) -> Color32 {
+        if self.dark {
+            return self.category(c);
+        }
+        let [r, g, b, _] = c.to_array();
+        let (most, least) = (f32::from(r.max(g).max(b)), f32::from(r.min(g).min(b)));
+        // The weakest channel goes down to a quarter of the strongest at most.
+        let full = if most > least { (most * 0.75 / (most - least)).max(1.0) } else { 1.0 };
+        let strong = |t: f32| {
+            let v = |x: u8| (most - (most - f32::from(x)) * (1.0 + (full - 1.0) * t)).round() as u8;
+            Color32::from_rgb(v(r), v(g), v(b))
+        };
+        let steps = || (0..=100u8).map(|k| f32::from(k) / 100.0);
+        steps().map(strong).chain(steps().map(|t| dim(strong(1.0), 1.0 - t))).find(|s| contrast(*s, self.card) >= MUTED_CONTRAST).unwrap_or(c)
+    }
+
     /// The colour of a UDP socket's dot, which has no state to show.
     pub fn udp(&self) -> Color32 {
         darken_for(self, PURPLE)
@@ -1733,6 +1751,11 @@ mod tests {
                     need(&format!("category {i}"), *c, behind, least);
                 }
                 assert!(!categories[..i].contains(c), "{}: category {i} has a colour of its own", p.id);
+            }
+            let shares = crate::ui::kit::share_colors(&pal);
+            for (i, c) in shares.iter().enumerate() {
+                need(&format!("share {i}"), *c, pal.card, MUTED_CONTRAST);
+                assert!(!shares[..i].contains(c), "{}: share {i} has a colour of its own", p.id);
             }
             need("the UDP dot", pal.udp(), pal.table_row(), MUTED_CONTRAST);
             need("a process without an icon", pal.text_faint, pal.table_row(), MUTED_CONTRAST);
