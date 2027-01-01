@@ -731,6 +731,7 @@ update_copied #d50c = 已复制更新命令：请粘贴到终端中
 update_how_command #51a8 = 如果是用安装命令安装的，在终端中再次运行该命令即可更新。否则请从发布页面下载新版本。
 update_how_homebrew #6892 = TMOP 是通过 Homebrew 安装的。要更新，请在终端中运行：
 update_how_scoop #391c = TMOP 是通过 Scoop 安装的。要更新，请在终端中运行：
+update_how_winget #77bd = TMOP 是通过 winget 安装的。winget 可能要过几天才会提供新版本。要更新，请退出 TMOP，然后在终端中运行：
 update_how_package #27f4 = TMOP 是从 .deb 或 .rpm 包安装的。要更新，请从发布页面下载新的 .deb 或 .rpm，并用包管理器安装。采用这种安装方式时，TMOP 不会替换自己的文件。
 update_how_nix #ed30 = TMOP 从 Nix store 运行。要更新，如果 TMOP 是所用 flake 的 input，请运行 `nix flake update tmop`，否则请运行 `nix run github:{repo} --refresh`。采用这种安装方式时，TMOP 不会替换自己的文件。
 
