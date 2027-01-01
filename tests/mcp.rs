@@ -202,6 +202,8 @@ fn a_client_calls_every_tool_of_the_built_program() {
     if cfg!(target_os = "linux") {
         assert_eq!(ids, ["systemd-journal", "drive-health"]);
         assert!(["read", "read in part", "not readable", "not available on this system"].contains(&sources[0]["state"].as_str().unwrap()), "{}", sources[0]["state"]);
+    } else if cfg!(target_os = "macos") {
+        assert_eq!(ids, ["macos-crash-reports", "macos-log", "drive-health", "macos-thermal-state"]);
     } else {
         assert_eq!(ids, ["windows-event-log/system", "windows-event-log/application", "windows-devices", "cpu-limit", "drive-health"]);
         assert_eq!(sources[3]["state"], "not readable");

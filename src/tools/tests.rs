@@ -547,7 +547,7 @@ fn the_journal_alone_says_nothing_of_now_and_no_folder() {
         let mut fake = Fake::seeded();
         fake.reports = vec![journal::report(journal::answer(Ok(Printed { lines: vec![line.clone()], code: Some(0), ..Default::default() }), true), NOW), SourceReport::without(drives::SOURCE, SourceState::NotReadable("access denied".into()), 0)];
         let v = call_at(fake, level, "list_findings", json!({})).unwrap();
-        assert_eq!(v["conclusion"], "1 problem recorded in this time range. How devices and drives are now was not looked at. 1 of 2 sources was not read.");
+        assert_eq!(v["conclusion"], "1 problem recorded in this time range. How this computer is now was not looked at. 1 of 2 sources was not read.");
         assert_eq!(v["as_it_is_now"]["findings"]["reading"], "not readable");
         assert_eq!(v.to_string().contains("Secret"), level == Privacy::Paths, "{v}");
     }
