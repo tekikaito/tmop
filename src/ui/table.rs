@@ -793,7 +793,7 @@ pub fn show_with_menu(
                                         Some(t) => {
                                             p.image(t, ic, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                                         }
-                                        None => super::summary::proc_icon(p, ic.shrink(2.0), false),
+                                        None => super::summary::proc_icon(p, ic.shrink(2.0), pal.text_faint, false),
                                     }
                                     x += 22.0;
                                 }

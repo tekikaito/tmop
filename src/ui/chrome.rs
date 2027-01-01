@@ -499,7 +499,7 @@ impl App {
             let lcd_pal = pal.lcd();
             p.rect_filled(lcd, 3.0, lcd_pal.bg);
             p.rect_stroke(lcd, 3.0, Stroke::new(1.0_f32, lcd_pal.rim), egui::StrokeKind::Outside);
-            let lit = if rec { Color32::from_rgb(0xFF, 0x6A, 0x6A) } else { lcd_pal.lit };
+            let lit = if rec { pal.record_digits() } else { lcd_pal.lit };
             widgets::seven_segment(p, pos2(lcd.left() + 7.0, lcd.top() + 3.5), &clock, h, lit, lcd_pal.unlit, if rec { self.bloom() } else { 0.0 });
             let lap = pos2(lcd.left() - 18.0, r.center().y);
             p.circle_filled(lap, 3.5, pal.control_stroke);
@@ -512,13 +512,16 @@ impl App {
             let ball = pos2(stop.left() - 26.0, r.center().y);
             let rec_resp = ui.interact(Rect::from_center_size(ball, vec2(22.0, 22.0)), ui.scope_id().with("status-rec"), Sense::click());
             let p = ui.painter();
-            let base = if rec { Color32::from_rgb(0xE0, 0x20, 0x20) } else { Color32::from_rgb(0x6A, 0x18, 0x18) };
+            let (base, ring) = if rec { (pal.record_ball(), None) } else { pal.record_ball_idle() };
             if rec && self.bloom() > 0.0 {
                 p.circle_filled(ball, 13.0, theme::with_alpha(base, 0.22 * self.bloom()));
             }
             p.circle_filled(ball, 8.0, theme::dim(base, 0.75));
             p.circle_filled(ball + vec2(-1.0, -1.0), 6.5, base);
             p.circle_filled(ball + vec2(-2.5, -2.5), 2.5, theme::with_alpha(Color32::WHITE, if rec { 0.45 } else { 0.18 }));
+            if let Some(ring) = ring {
+                p.circle_stroke(ball, 8.0, Stroke::new(1.0_f32, ring));
+            }
             if rec_resp.hovered() {
                 p.circle_stroke(ball, 9.5, Stroke::new(1.0_f32, pal.text_dim));
             }

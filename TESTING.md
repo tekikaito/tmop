@@ -1016,6 +1016,14 @@ Palette files are read as before; rules 137 to 139 apply to them too. Property t
   `tests/graph_marker_frame.rs` draws the real window without a window, with a made-up Docker
   engine: the graphs of a container's Stats tab have the marker in that colour, dark and light,
   and the Performance page's graphs have none.
+- 280. Marks that had one fixed colour take it from the palette, or keep it only where it is seen
+  (#416). Against what is behind them in every built-in palette: 3:1 for the record ball (at rest the
+  dark red gets a ring of `textFaint` where it is not seen alone), the knob of a toggle on its track,
+  a UDP socket's dot, the symbol of a process without an icon and the later traces of a graph
+  without colour keying; 4.5:1 for the recorder's red digits, the letter of a stand-in app icon and
+  the first neutral trace. The record ball stays red. The hover of the window's close button is the same
+  red everywhere, with a white cross that has 3:1 on it.
+  `marks_are_seen_on_every_built_in_palette` goes through them, so a new palette is checked too.
 
 ## Reader fixtures
 

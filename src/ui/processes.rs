@@ -2075,7 +2075,7 @@ impl App {
                     } else if c.is_listen() {
                         st.info
                     } else if c.proto == Proto::Udp {
-                        theme::PURPLE
+                        pal.udp()
                     } else {
                         st.warn
                     };
@@ -4028,7 +4028,7 @@ mod tests {
                 let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(width, 36.0));
                 for (s, range) in [(&proc.sel_cpu, (0.0, 30.0)), (&proc.sel_mem, auto_range(proc.sel_mem.as_ref().unwrap(), 1.0)), (&proc.sel_disk, (0.0, 5e5)), (&proc.sel_gpu, (0.0, 5.0))] {
                     let s = s.as_ref().unwrap();
-                    // The glide, smooth, plain and neutral flags the sparklines read are global, but
+                    // The glide, smooth and plain flags the sparklines read are global, but
                     // only a frame of the real app (`App::update_inner`) sets them and no test runs
                     // one, so both draws see the same flags even with tests running in parallel.
                     let draw = |timed: bool| {
