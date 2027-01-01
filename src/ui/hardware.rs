@@ -1,6 +1,6 @@
 //! Hardware line set: thin front views of the machine's parts (CPU, memory module, drive, graphics card, network, battery,
 //! NPU, mainboard), each with one bright corner like the lit part of the other icons (#411), and the large isometric drawings
-//! of a device taken apart. The isometric transform also draws some icons of [`super::widgets::draw_icon`].
+//! of a device taken apart.
 
 use super::theme::{with_alpha, Palette};
 use super::widgets;
@@ -31,85 +31,6 @@ impl Hardware {
             Hardware::CpuExploded => (200.0, 240.0),
             _ => (48.0, 48.0),
         }
-    }
-}
-
-/// Isometric drawing surface: local coordinates (x, y) land at
-/// `origin + ((x - y) * kx, (x + y) * ky) * scale`, the SVG matrix `(kx ky -kx ky)`.
-pub(super) struct Iso<'a> {
-    pub p: &'a Painter,
-    pub origin: Pos2,
-    pub kx: f32,
-    pub ky: f32,
-    pub scale: f32,
-    pub width: f32,
-    pub color: Color32,
-}
-
-impl Iso<'_> {
-    pub fn pt(&self, x: f32, y: f32) -> Pos2 {
-        pos2(self.origin.x + (x - y) * self.kx * self.scale, self.origin.y + (x + y) * self.ky * self.scale)
-    }
-
-    fn stroke(&self, alpha: f32) -> Stroke {
-        Stroke::new(self.width, with_alpha(self.color, alpha))
-    }
-
-    fn fill(&self, pts: Vec<Pos2>, fill: f32) {
-        if fill > 0.0 {
-            self.p.add(Shape::convex_polygon(pts, with_alpha(self.color, fill), Stroke::NONE));
-        }
-    }
-
-    /// Open or closed polyline through local points, stroked at `alpha`, closed shapes also filled at `fill`.
-    pub fn poly(&self, pts: &[(f32, f32)], closed: bool, alpha: f32, fill: f32) {
-        let pts: Vec<Pos2> = pts.iter().map(|&(x, y)| self.pt(x, y)).collect();
-        if closed {
-            self.fill(pts.clone(), fill);
-            self.p.add(Shape::closed_line(pts, self.stroke(alpha)));
-        } else {
-            self.p.add(Shape::line(pts, self.stroke(alpha)));
-        }
-    }
-
-    pub fn rect(&self, x: f32, y: f32, w: f32, h: f32, alpha: f32, fill: f32) {
-        self.poly(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h)], true, alpha, fill);
-    }
-
-    pub fn circle(&self, cx: f32, cy: f32, r: f32, alpha: f32, fill: f32) {
-        self.ellipse(cx, cy, r, r, alpha, fill);
-    }
-
-    /// Ellipse with radii (`rx`, `ry`) in local coordinates.
-    pub fn ellipse(&self, cx: f32, cy: f32, rx: f32, ry: f32, alpha: f32, fill: f32) {
-        let pts: Vec<(f32, f32)> = (0..32).map(|i| {
-            let a = std::f32::consts::TAU * i as f32 / 32.0;
-            (cx + rx * a.cos(), cy + ry * a.sin())
-        }).collect();
-        self.poly(&pts, true, alpha, fill);
-    }
-
-    /// A filled dot of radius `r` (SVG `fill="currentColor"` circles).
-    pub fn dot(&self, cx: f32, cy: f32, r: f32, alpha: f32) {
-        let pts: Vec<Pos2> = (0..12).map(|i| {
-            let a = std::f32::consts::TAU * i as f32 / 12.0;
-            self.pt(cx + r * a.cos(), cy + r * a.sin())
-        }).collect();
-        self.p.add(Shape::convex_polygon(pts, with_alpha(self.color, alpha), Stroke::NONE));
-    }
-
-    pub fn seg(&self, x1: f32, y1: f32, x2: f32, y2: f32, alpha: f32) {
-        self.p.line_segment([self.pt(x1, y1), self.pt(x2, y2)], self.stroke(alpha));
-    }
-
-    /// Elliptical arc of the circle (cx, cy, r) from `a0` to `a1` degrees.
-    pub fn arc(&self, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, alpha: f32) {
-        let n = 24;
-        let pts: Vec<Pos2> = (0..=n).map(|i| {
-            let a = (a0 + (a1 - a0) * i as f32 / n as f32).to_radians();
-            self.pt(cx + r * a.cos(), cy + r * a.sin())
-        }).collect();
-        self.p.add(Shape::line(pts, self.stroke(alpha)));
     }
 }
 
@@ -660,17 +581,5 @@ mod tests {
             assert!(now[0] >= -1e-3 && now[3] <= LAYERS[3] + 1e-3, "{now:?}");
             before = now;
         }
-    }
-
-    /// The iso transform: local (0, 0) lands at the origin, x moves right and down, y left and down.
-    #[test]
-    fn iso_axes() {
-        let ctx = egui::Context::default();
-        let p = Painter::new(ctx, egui::LayerId::background(), Rect::EVERYTHING);
-        let g = Iso { p: &p, origin: pos2(72.0, 10.0), kx: 1.04, ky: 0.6, scale: 1.0, width: 1.2, color: Color32::WHITE };
-        assert_eq!(g.pt(0.0, 0.0), pos2(72.0, 10.0));
-        let (x, y) = (g.pt(10.0, 0.0), g.pt(0.0, 10.0));
-        assert!(x.x > 72.0 && x.y > 10.0 && y.x < 72.0 && y.y > 10.0);
-        assert!((x.x - 72.0 + (y.x - 72.0)).abs() < 1e-4, "x and y mirror each other");
     }
 }

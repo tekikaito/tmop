@@ -594,7 +594,7 @@ pub fn draw(ui: &mut egui::Ui, rect: Rect, skin: &Skin, fd: &FrameData<'_>, opac
             let badge = Rect::from_min_size(pos2(x, hc - 11.5), vec2(23.0, 23.0));
             let br = m.badge_corner_radius.unwrap_or(3.0);
             painter.rect_stroke(badge, br, Stroke::new(1.0_f32, p.badge_stroke), egui::StrokeKind::Outside);
-            draw_icon(&painter, badge.shrink2(vec2(3.5, 6.0)), Icon::Pulse, p.title);
+            draw_icon(&painter, badge.shrink(3.5), Icon::Pulse, p.title);
             x = badge.right() + 10.0;
         }
     }

@@ -649,7 +649,9 @@ pub fn dialog_header(ui: &mut egui::Ui, pal: &Palette, icon: Option<(Icon, Color
         if let Some((icon, color)) = icon {
             let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
             ui.painter().rect_filled(r, 8.0, with_alpha(color, 0.14));
-            widgets::draw_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(glyph, glyph)), icon, color);
+            // The thin lines of a part of the machine need more room than a cut drawing.
+            let glyph = if super::cut_icons::part(icon).is_some() { (side * 2.0 / 3.0).round() } else { glyph };
+            super::cut_icons::draw(ui.painter(), Rect::from_center_size(r.center(), vec2(glyph, glyph)), icon, color, pal.text);
         }
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;

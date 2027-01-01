@@ -865,7 +865,7 @@ impl App {
             }
             widgets::search_box(ui, &mut self.pro.inv.services_table.filter, tr!(lang, svc_filter), 200.0, &pal);
             if let Some(pid) = self.pro.inv.services_pid {
-                if widgets::button(ui, &format!("PID {pid}  \u{d7}"), &pal, None).on_hover_text(tr!(lang, svc_only_pid)).clicked() {
+                if widgets::button(ui, &format!("PID {pid}"), &pal, Some(Icon::Close)).on_hover_text(tr!(lang, svc_only_pid)).clicked() {
                     self.pro.inv.services_pid = None;
                 }
             }
