@@ -140,7 +140,7 @@ wayland-client = { version = "0.31", default-features = false }
 # features add no crate.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSFileManager", "NSLocale", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSFileManager", "NSLocale", "NSProcessInfo", "NSString", "NSURL"] }
 
 [dev-dependencies]
 # Property tests of the time and rate core (src/metrics/props.rs, #241). Without the default

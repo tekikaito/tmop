@@ -1087,7 +1087,7 @@ cargo test --locked --lib -- windecode   # the decoders, their fixtures and rule
 ## Findings (#336)
 
 Findings are short facts about real problems the PC recorded, each with a severity, a source, a
-first and last time and a count (`src/findings/`). Rules 57-59, 91-97, 270 and 271, each written
+first and last time and a count (`src/findings/`). Rules 57-59, 91-97 and 270-277, each written
 out at the top of its file:
 
 - Rule 57, the core (`src/findings/mod.rs`):
@@ -1168,6 +1168,26 @@ out at the top of its file:
   ignored make the source read in part, and how far back it reaches is then not said. At most 5000
   entries of the last 7 days, newest first. Known limits: an entry with a wrong clock can hide older
   ones, and what journald deleted for want of room is not noticed.
+- Rule 272, drive health on Linux (`src/findings/udisks/mod.rs`), from what UDisks2 last read:
+  - An NVMe drive is judged by rule 96, from the warnings and figures UDisks2 tells. An answer that
+    cannot be a drive's is no reading (temperature, or spare, threshold and life used all 0).
+  - SATA: error when the drive says it is about to fail; warning from the first value at its maker's
+    limit, and from the first bad sector. The data says how many minutes ago UDisks2 read it.
+- Rule 273, what was not read there: no `busctl` is "not available on this system"; no UDisks2
+  that runs (TMOP does not start it), a `busctl` without JSON, no system bus, no right to ask, or no answer in 10 seconds is "not readable" with the reason. A drive
+  without figures (SMART off or missing, not read yet, NVMe with UDisks2 before 2.10, USB and other
+  kinds) or with figures older than a day is named with its reason, and the others are read. The serial number in the answer is dropped.
+- Rules 274-277, macOS (`src/findings/macos/`):
+  - 274, crash reports: a crash of a program is a warning, a kernel panic critical, at the time of the
+    next start. Other kinds are read and not shown. One from the user's own folder is marked as one
+    any program could have written, and a kernel panic there is "not judged". `Retired` is read too. A folder that may not be opened makes the source read in part.
+  - 275, system log: the kernel's "disk2s1: I/O error." and three more such messages, of the last day.
+    Without administrator rights it is "not readable", also when the answer is empty instead of an
+    error: an empty one counts only when the log shows this account any other entry. After 60 seconds it is read in part.
+  - 276, drives: an error when the SMART status is "Failing" or "About to Fail". "Not Supported" is named as a kind TMOP
+    cannot read, any other word is no reading. All answers together may take 20 seconds.
+  - 277, heat: the thermal state "serious" is a warning, "critical" an error, as it is now. A Mac that
+    cannot tell says "nominal", so the page says only that macOS reports no heat problem.
 - Rule 59, the user's folder and name (`src/findings/privacy.rs`):
   - Each finding lists the user-profile folders in its subject, text and data: `C:\Users\<name>` or
     `C:\Documents and Settings\<name>` with any drive or device prefix, `.` segments and `Public\..`
@@ -1254,6 +1274,15 @@ a property test for any message. On Linux a live test reads the real journal and
 to decode, printing nothing it read. It cannot show an entry of each rule, and no test ran on a PC
 that had such an error.
 
+Rules 272 and 273 are tested with made-up answers in the shape `busctl --json=short` prints, and with
+the list of the drives cut at every length. A live test asks the real UDisks2 where there is one. No test ran
+against a real drive's figures.
+
+Rules 274-277 are tested with made-up reports, log entries and property lists. On macOS a live test
+asks the real sources and prints counts and states, no findings. The words of the kernel were checked against Apple's
+published sources; the forms of the reports and of `diskutil` are not published, so they rest on
+made-up examples. No test ran on a Mac with such a problem.
+
 The Event Log decoder and its rules are tested with made-up XML in the shape `EvtRender` writes
 (`src/findings/eventlog/tests.rs`); no event of a real PC is in the repository. On Windows two
 tests call the real API. One reads the last day of both channels and requires every event to decode
@@ -1265,7 +1294,7 @@ yet" off Windows, the age of an old read), when a read starts, and the local tim
 the link get what they show only from functions that poll the loader.
 
 ```sh
-cargo test --locked --lib -- findings   # rules 57-59, 91-97, 270, 271 and the Findings page
+cargo test --locked --lib -- findings   # rules 57-59, 91-97, 270-277 and the Findings page
 ```
 
 ## History over days (#338)

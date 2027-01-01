@@ -49,9 +49,11 @@ pub mod devices;
 pub mod drives;
 pub mod eventlog;
 pub mod journal;
+pub mod macos;
 pub mod privacy;
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // only the Linux sources start a program
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))] // only their sources start a program
 pub(crate) mod program;
+pub mod udisks;
 
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -486,7 +488,10 @@ pub fn collect(sources: &[Box<dyn Source>], now: i64) -> Read {
 /// The sources TMOP reads on this system. One that only another system has is not in the list, so it is not "not read".
 pub fn default_sources() -> Vec<Box<dyn Source>> {
     if cfg!(target_os = "linux") {
-        return vec![Box::new(journal::Journal)];
+        return vec![Box::new(journal::Journal), Box::new(udisks::DriveHealth)];
+    }
+    if cfg!(target_os = "macos") {
+        return macos::sources();
     }
     let mut all = eventlog::sources();
     all.push(Box::new(Timed::new(devices::Devices, devices::HANGS, &devices::RUNNING)));
@@ -802,7 +807,13 @@ mod tests {
     fn the_default_sources_are_all_there() {
         let ids: Vec<&str> = default_sources().iter().map(|s| s.id().id).collect();
         if cfg!(target_os = "linux") {
-            assert_eq!(ids, ["systemd-journal"]);
+            assert_eq!(ids, ["systemd-journal", "drive-health"]);
+            return;
+        }
+        let mac: Vec<&str> = macos::sources().iter().map(|s| s.id().id).collect();
+        assert_eq!(mac, ["macos-crash-reports", "macos-log", "drive-health", "macos-thermal-state"]);
+        if cfg!(target_os = "macos") {
+            assert_eq!(ids, mac);
             return;
         }
         assert_eq!(ids, ["windows-event-log/system", "windows-event-log/application", "windows-devices", "cpu-limit", "drive-health"]);

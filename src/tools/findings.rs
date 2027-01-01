@@ -157,6 +157,9 @@ const NUMBERS: &[&str] = &[
     "AvailableSpareThresholdPercent",
     "PercentageUsed",
     "MediaErrors",
+    "ValuesAtLimit",
+    "BadSectors",
+    "MinutesSinceReading",
     "Seconds",
     "Priority",
     "AverageClockPercentOfBase",
@@ -198,6 +201,26 @@ const REASONS: &[&str] = &[
     "this system keeps no journal",
     "journalctl did not answer in {} s",
     "journalctl ended with error {}",
+    "it needs the service UDisks{}, which is not running",
+    "UDisks{} did not answer in {} s",
+    "UDisks{} has not read the health yet",
+    "reading an NVMe drive needs UDisks{} {}.{} or newer",
+    "UDisks{} listed no drive",
+    "the system bus (D-Bus) could not be reached",
+    "busctl ended with error {}",
+    "the health check of the drive (SMART) is switched off",
+    "some health values could not be read",
+    "the figures are more than a day old (the drive sleeps or does not answer)",
+    "not all reports of your own programs could be read",
+    "not all reports of the system and of other accounts could be read; administrators can read them",
+    "log did not answer in {} s",
+    "log ended with error {}",
+    "there were more entries than TMOP reads, and the newest are missing",
+    "log showed this account no entry at all; administrators can read it",
+    "diskutil did not answer in {} s",
+    "diskutil ended with error {}",
+    "macOS listed no drive",
+    "the busctl of this system is too old (systemd {} or newer is needed)",
     super::live::NOT_WATCHED,
 ];
 
@@ -224,23 +247,29 @@ pub(super) fn shape(s: &str) -> Option<(String, Vec<u64>)> {
     Some((shape, numbers))
 }
 
-/// The drives a reason is about ("Disk 3: ", "Disks 0, 2: ") and what follows them.
-fn drives(part: &str) -> Option<(Vec<Text>, &str)> {
+/// The drives a reason is about ("Disk 3: ", "Disks 0, 2: ") and what follows them. The kernel's names on
+/// Linux ("Disk sda: ") are only counted, and only when `unnamed` asks for it.
+fn drives(part: &str, unnamed: bool) -> Option<(Vec<Text>, &str)> {
     let (list, why) = part.split_once(": ")?;
     let (word, list) = match list.strip_prefix("Disks ") {
         Some(l) => ("Disks ", l),
         None => ("Disk ", list.strip_prefix("Disk ")?),
     };
     let numbers: Option<Vec<Text>> = list.split(", ").map(|n| n.parse::<u64>().ok().filter(|_| n.bytes().all(|b| b.is_ascii_digit())).map(|n| Text::filled("{}", &[n]))).collect();
-    Some((vec![Text::fixed(word), Text::joined(&numbers?, ", "), Text::fixed(": ")], why))
+    let Some(numbers) = numbers else {
+        let names = list.split(", ").filter(|n| *n == "?" || crate::findings::udisks::is_kernel_name(n)).count();
+        let all = unnamed && names == list.split(", ").count();
+        return all.then(|| (vec![counted(count(names), "{} disk: ", "{} disks: ")], why));
+    };
+    Some((vec![Text::fixed(word), Text::joined(&numbers, ", "), Text::fixed(": ")], why))
 }
 
 /// A reason of [`REASONS`], also several with a `·` between them, with the drives they are about in
 /// front and [`PROGRESS`] behind, written again from TMOP's own words; `None` for any other.
-fn own_reason(reason: &str) -> Option<Text> {
+fn own_reason(reason: &str, unnamed: bool) -> Option<Text> {
     let mut parts = Vec::new();
     for part in reason.split(" \u{b7} ") {
-        let (mut words, why) = drives(part).unwrap_or((Vec::new(), part));
+        let (mut words, why) = drives(part, unnamed).unwrap_or((Vec::new(), part));
         let (shape, numbers) = shape(why)?;
         let known = |s: &str| REASONS.iter().find(|r| **r == s).copied();
         let (template, progress) = match known(&shape) {
@@ -255,10 +284,15 @@ fn own_reason(reason: &str) -> Option<Text> {
     Some(Text::joined(&parts, " \u{b7} "))
 }
 
+/// [`own_reason`], at `numbers` without the names of disks.
+fn said_reason(why: &str, g: &Gate) -> Option<Text> {
+    own_reason(why, false).or_else(|| own_reason(why, true).filter(|_| g.privacy == Privacy::Numbers))
+}
+
 /// A reason at the level in force: TMOP's own words at every level; one that is not known to be
 /// free of names is withheld at `numbers`.
 pub(super) fn reason(why: &str, g: &Gate) -> Figure<Text> {
-    match own_reason(why) {
+    match said_reason(why, g) {
         Some(t) => Figure::known(t),
         None if why.trim().is_empty() => Figure::not_readable(),
         None => g.sentence(why),
@@ -282,8 +316,8 @@ fn is_now_only(s: &SourceStatus) -> bool {
 
 /// Whether the source with this id gives [`Findings::as_it_is_now`], and not what was recorded.
 pub(crate) fn of_now(id: &str) -> bool {
-    use crate::findings::{devices, drives};
-    [devices::SOURCE, drives::SOURCE].iter().any(|s| s.id == id)
+    use crate::findings::{devices, drives, macos};
+    [devices::SOURCE, drives::SOURCE, macos::thermal::SOURCE].iter().any(|s| s.id == id)
 }
 
 /// Whether the range is meant to reach up to now ([`UP_TO_NOW`]).
@@ -331,7 +365,7 @@ pub(super) fn state_of(s: &SourceStatus, g: &Gate) -> (&'static str, Option<Figu
             if s.skipped > 0 {
                 parts.push(Text::filled("{} records could not be read or decoded", &[u64::from(s.skipped)]));
             }
-            let own = s.stopped.as_deref().map(|w| (own_reason(w), w));
+            let own = s.stopped.as_deref().map(|w| (said_reason(w, g), w));
             match own {
                 Some((Some(t), _)) => {
                     parts.push(t);
@@ -469,7 +503,7 @@ fn conclusion(report: &Report, r: &Range, now: i64, complete: bool, f: &Found) -
         _ => {
             parts.push(counted(f.recorded, "{} problem recorded in this time range.", "{} problems recorded in this time range."));
             // Without such a source, 0 would be said of what nobody looked at.
-            parts.push(if report.sources.iter().any(is_now_only) {
+            parts.push(if report.sources.iter().any(|s| is_now_only(s) && s.state == SourceState::Readable) {
                 counted(f.now, "{} problem as the computer is now, whatever the range (see as_it_is_now).", "{} problems as the computer is now, whatever the range (see as_it_is_now).")
             } else {
                 Text::fixed(NOTHING_OF_NOW)
@@ -500,8 +534,8 @@ fn conclusion(report: &Report, r: &Range, now: i64, complete: bool, f: &Found) -
     Text::joined(&parts, " ")
 }
 
-const NOTHING_OF_NOW: &str = "How devices and drives are now was not looked at.";
-const NOW_EXPLAINED: &str = "How devices and drives are at the time of this read. The time range of the question does not apply: this does not say how they were in that range.";
+const NOTHING_OF_NOW: &str = "How this computer is now was not looked at.";
+const NOW_EXPLAINED: &str = "How this computer is at the time of this read. The time range of the question does not apply: this does not say how it was in that range.";
 const CUT: &str = "showing {} of {} findings, the worst first; narrow the time range or raise min_severity";
 const NOW_CUT: &str = "showing {} of {} findings, the worst first; raise min_severity or limit";
 const FIRST_TOO_LARGE: &str = "the first of {} findings alone is larger than this server sends in one list, so none is shown";

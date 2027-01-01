@@ -57,7 +57,7 @@ pub struct View<'a> {
     pub loading: bool,
     /// The read failed as a whole (the worker's error).
     pub error: Option<&'a str>,
-    /// This system has a source TMOP can read (Windows, Linux); elsewhere "not available on this system yet".
+    /// This system has a source TMOP can read (Windows, Linux, macOS); elsewhere "not available on this system yet".
     pub available: bool,
     /// The time now, seconds since 1970 UTC: how old the read is.
     pub now: i64,
@@ -95,7 +95,7 @@ pub fn polled_link(lang: Lang, load: &mut Loader<Read>, now: i64, offset: i64) -
 }
 
 /// Whether this system has a source TMOP can read.
-pub const AVAILABLE: bool = cfg!(any(windows, target_os = "linux"));
+pub const AVAILABLE: bool = cfg!(any(windows, target_os = "linux", target_os = "macos"));
 
 /// The subtitle: what is being done, or how many findings over how many days, the sources read in
 /// part or not at all, the records not judged, and when it was read (rule 57).
@@ -139,6 +139,7 @@ fn looked_at(lang: Lang, s: &SourceStatus) -> String {
     match s.source {
         crate::findings::devices::SOURCE => tr!(lang, read_devices, n = s.examined),
         crate::findings::drives::SOURCE => tr!(lang, read_drives, n = s.examined),
+        crate::findings::macos::log::SOURCE => tr!(lang, read_records_day, n = s.examined),
         _ => tr!(lang, read_records, n = s.examined),
     }
 }
@@ -268,7 +269,12 @@ pub fn summary_link(lang: Lang, v: View<'_>) -> String {
 
 /// The tooltip of the Summary link: what the findings are, and when they were read.
 pub fn link_tooltip(lang: Lang, v: View<'_>, offset: i64) -> String {
-    let what = if v.available && cfg!(target_os = "linux") { tr!(lang, problems_hint_linux) } else if v.available { tr!(lang, problems_hint) } else { tr!(lang, problems_hint_unavailable) };
+    let what = match v.available {
+        false => tr!(lang, problems_hint_unavailable),
+        _ if cfg!(target_os = "linux") => tr!(lang, problems_hint_linux),
+        _ if cfg!(target_os = "macos") => tr!(lang, problems_hint_macos),
+        _ => tr!(lang, problems_hint),
+    };
     match v.report {
         Some(r) if v.available && !v.loading => format!("{what}\n{}", tr!(lang, problems_read_at, time = clock(lang, r.read_at, offset))),
         _ => what.to_string(),
@@ -826,7 +832,11 @@ mod tests {
             let o = t.report(T, 0.0).observations.remove(0);
             finding(o.rule, &o.subject, &o.detail.unwrap());
         }
-        for rule in crate::findings::journal::RULES {
+        for (rule, detail) in crate::findings::udisks::judge_ata(&crate::findings::udisks::Ata { failing: true, at_limit: Some(200), bad_sectors: Some(0xffff), ..Default::default() }) {
+            finding(rule, &format!("Disk nvme10n1 ({})", quoted(&name[..40])), &if detail.is_empty() { detail } else { format!(": {detail}") });
+        }
+        use crate::findings::macos;
+        for rule in crate::findings::journal::RULES.into_iter().chain([&macos::reports::CRASH, &macos::reports::PANIC, &macos::thermal::HOT, &macos::thermal::VERY_HOT]) {
             finding(rule, name, "");
         }
         out
@@ -970,7 +980,7 @@ mod tests {
     #[test]
     fn the_link_tooltip_says_when_it_was_read() {
         let ok = report(&[SourceState::Readable], 0);
-        let what = if cfg!(target_os = "linux") { "Problems the system journal recorded (disk, file system and hardware errors, crashes, failed units)" } else { "Problems Windows recorded (disk and file system errors, crashes, unexpected shutdowns), devices with a problem, a CPU held below its limit and drive health" };
+        let what = if cfg!(target_os = "linux") { "Problems the system journal recorded (disk, file system and hardware errors, crashes, failed units) and the health of the drives" } else if cfg!(target_os = "macos") { "Problems macOS recorded (crashes, disk errors), and how the drives and the temperature are" } else { "Problems Windows recorded (disk and file system errors, crashes, unexpected shutdowns), devices with a problem, a CPU held below its limit and drive health" };
         assert_eq!(link_tooltip(Lang::En, v(Some(&ok)), 0), format!("{what}\nRead at 24 Dec 18:02"));
         assert!(!link_tooltip(Lang::En, v(None), 0).contains("Read at"));
     }
