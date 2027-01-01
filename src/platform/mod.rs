@@ -23,6 +23,7 @@ pub mod caps;
 pub mod desktop;
 pub mod languages;
 pub mod outside;
+pub mod snap;
 pub mod transparency;
 pub mod xdg;
 

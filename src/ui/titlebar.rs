@@ -5,6 +5,7 @@
 
 use crate::tr;
 use crate::i18n::Lang;
+use crate::platform::snap;
 use super::cut_icons;
 use super::theme::Palette;
 use super::widgets::Icon;
@@ -88,6 +89,14 @@ pub fn drag_area(ui: &mut egui::Ui, rect: Rect) {
     }
 }
 
+/// The part of the maximize button at `rect` where Windows 11 offers its snap layouts, in pixels:
+/// without the band along the window's edge, which resizes it.
+fn snap_place(ctx: &egui::Context, rect: Rect) -> snap::Place {
+    let band = if filled(ctx) { 0.0 } else { EDGE };
+    let r = rect.intersect(ctx.content_rect().shrink(band)) * ctx.pixels_per_point();
+    [r.left(), r.top(), r.right(), r.bottom()].map(|v| v.round() as i32)
+}
+
 /// Minimize, maximize (restore) and close at the right of the header, ending at `right` and
 /// centred on `cy`, with a rule left of them. Returns the x left of the rule.
 pub fn window_buttons(ui: &mut egui::Ui, right: f32, cy: f32, pal: &Palette, lang: Lang) -> f32 {
@@ -131,7 +140,13 @@ pub fn buttons(ui: &mut egui::Ui, right: f32, cy: f32, size: f32, pal: &Palette,
             WindowButton::Maximize => tr!(lang, window_maximize),
             WindowButton::Close => tr!(lang, close),
         };
-        if resp.on_hover_text(tip).clicked() {
+        // The snap layouts open where the hint would be, and say the same.
+        let hint = kind != WindowButton::Maximize || !snap::installed();
+        if kind == WindowButton::Maximize {
+            snap::show_button(Some(snap_place(ui.ctx(), rect)));
+        }
+        let resp = if hint { resp.on_hover_text(tip) } else { resp };
+        if resp.clicked() {
             ui.ctx().send_viewport_cmd(match kind {
                 WindowButton::Minimize => ViewportCommand::Minimized(true),
                 WindowButton::Maximize => ViewportCommand::Maximized(!maximized),
@@ -188,6 +203,21 @@ mod tests {
         assert_eq!(at(2.0, 590.0), Some(SouthWest));
         assert_eq!(at(400.0, EDGE), None, "the band ends at EDGE");
         assert_eq!(at(-1.0, 300.0), None, "outside");
+    }
+
+    /// The snap layouts belong to the button, not to the window's edge beside it: in the compact
+    /// mode the button reaches into the band that resizes the window.
+    #[test]
+    fn the_snap_layouts_leave_the_edge_alone() {
+        let ctx = egui::Context::default();
+        let button = Rect::from_min_size(pos2(300.0, 3.0), vec2(26.0, 26.0));
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))), ..Default::default() };
+        ctx.set_zoom_factor(1.5);
+        for _ in 0..2 {
+            ctx.run_ui(input.clone(), |_| {}).drop_without_applying_deltas();
+        }
+        assert_eq!(ctx.pixels_per_point(), 1.5);
+        assert_eq!(snap_place(&ctx, button), [450, 8, 489, 44]);
     }
 
     /// The header pieces and the frame lay out in a frame, maximized or not.
