@@ -945,6 +945,11 @@ objects, and the details of a container a small HTTP server of the test. No test
 `engine::wsl` and `docker::stack` refuse outside the program itself (`platform::outside::is_program`), and tests check it for both.
 `tests/language_output.rs` runs the built program with German settings.
 
+`tests/language_frame.rs` starts itself once for each entry of its `PARTS`, all at the same time, and puts the English texts of all parts
+together for rule 266. A new page goes into the part that is done first; the output has the seconds of each page. To run one part alone,
+set `TMOP_TEST_LANGUAGE_PART` to its number and `TMOP_TEST_LANGUAGE_ENGLISH` to a file for its English texts. On x86_64 CI builds the tests
+with light optimization (`CARGO_PROFILE_DEV_OPT_LEVEL=1`), which makes this test about three times as fast; the same variable works locally.
+
 ```sh
 cargo test --locked --lib -- i18n:: rail_labels_fit
 cargo test --locked --doc -- i18n
@@ -2034,7 +2039,7 @@ JSON file or the report.
 ## Measuring coverage
 
 CI measures it (`.github/workflows/coverage.yml`): the same tests as `cargo test --locked`, on
-Windows and Linux, on pushes to main and on pull requests that touch code. It is report only: it
+Windows and Linux, on pushes to main that touch code, and by hand for any branch. It is report only: it
 has no target and never fails a pull request, not even when the coverage tooling itself fails (a
 download error, say): the job stays green and its summary and a warning say that coverage was not
 measured in that run. The job summary has line coverage per module, and

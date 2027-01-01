@@ -70,6 +70,32 @@ fn page_frame(ctx: &egui::Context, app: &mut App, size: Vec2, events: Vec<Event>
     (seen, under)
 }
 
+/// Draws the page until it has what it reads from the computer. Until then it is a short page that says it is reading.
+fn loaded(ctx: &egui::Context, app: &mut App, size: Vec2) {
+    let began = Instant::now();
+    loop {
+        // The first frame asks for it, the next ones take it.
+        page_frame(ctx, app, size, Vec::new());
+        let (pro, inv) = (&app.pro, &app.pro.inv);
+        let waiting = match app.page {
+            Page::SystemInfo => inv.sysinfo.is_loading(),
+            Page::StartupApps => inv.startup.is_loading(),
+            Page::Services => inv.services.is_loading(),
+            Page::Performance | Page::PowerFreq => pro.power.is_loading(),
+            Page::Processes | Page::Connections => pro.conns.is_loading(),
+            Page::InstalledApps => pro.apps.is_loading(),
+            Page::Drivers => pro.drivers.is_loading(),
+            Page::DiskSpace => pro.volumes.is_loading(),
+            _ => false,
+        };
+        if !waiting {
+            return;
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "{:?} is still reading", app.page);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Turns the wheel over the page, and gives where what lies under the pointer ends once at rest.
 fn wheel(ctx: &egui::Context, app: &mut App, size: Vec2, y: f32) -> f32 {
     // The second place is for pages whose tools take two rows.
@@ -147,6 +173,7 @@ fn the_search_field_stays_while_the_figures_change() {
     let caps = app.caps;
     for page in Page::NAV.into_iter().chain([Page::Settings]).filter(|p| p.supported(&caps)) {
         app.page = page;
+        loaded(&ctx, &mut app, vec2(1320.0, 800.0));
         header(&ctx, &mut app, 1320.0, [Some(9.0); 4]);
         let (seen, _) = page_frame(&ctx, &mut app, vec2(1320.0, 800.0), Vec::new());
         let (left, right) = (seen.left() - tmop::ui::RAIL_W, 1320.0 - seen.right());
@@ -167,6 +194,7 @@ fn the_search_field_stays_while_the_figures_change() {
     // Docker is hidden here, and Summary stands in for it.
     for page in Page::NAV.into_iter().chain([Page::Settings]).filter(|p| p.supported(&caps) && *p != Page::Docker) {
         app.page = page;
+        loaded(&ctx, &mut app, size);
         let mut nearest = f32::INFINITY;
         for turn in [20_000.0, -45.0, -45.0] {
             nearest = nearest.min(bar - wheel(&ctx, &mut app, size, turn));
