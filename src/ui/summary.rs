@@ -570,9 +570,7 @@ impl App {
             if !c.value.1.is_empty() {
                 end = p.text(pos2(num.right() + 3.0, num.bottom() - 7.0), Align2::LEFT_BOTTOM, &c.value.1, theme::ui(16.0), pal.text_faint).right();
             }
-            let icon = Rect::from_min_size(pos2(r.right() - 20.0 - 48.0, r.top() + 22.0), vec2(48.0, 48.0));
-            // The label is beside the drawing too, and long in some languages.
-            if end.max(label.right()) + 8.0 < icon.left() {
+            if let Some(icon) = card_drawing(r, label.right(), end.max(tx + figure_room(&p, c.device))) {
                 let flat = super::flat_icons::for_hardware(c.hardware);
                 if let Some(glyph) = flat.filter(|_| self.settings.appearance.flat_icons) {
                     super::flat_icons::draw(&p, icon, glyph, pal.text_rail());
@@ -1536,6 +1534,26 @@ fn marker(p: &egui::Painter, c: Pos2, level: Level, color: Color32) {
             p.rect_filled(Rect::from_center_size(c, vec2(7.0, 7.0)), 1.0, color);
         }
     }
+}
+
+/// Where the drawing of the resource card `card` goes (rule 311), by the right edges of its label and
+/// of its figure with the unit: beside them in full size, else small in the corner above the figure,
+/// else, where the label reaches that, nowhere.
+fn card_drawing(card: Rect, label: f32, figure: f32) -> Option<Rect> {
+    let at = |size: f32, top: f32| Rect::from_min_size(pos2(card.right() - 20.0 - size, card.top() + top), vec2(size, size));
+    let (full, small) = (at(48.0, 22.0), at(24.0, 16.0));
+    if label.max(figure) + 8.0 < full.left() {
+        Some(full)
+    } else {
+        (label + 6.0 < small.left()).then_some(small)
+    }
+}
+
+/// The room kept for the figure of a resource card and its unit, whatever it shows at the moment, so the
+/// drawing does not change with every sample: the widest rate, and a share of two digits.
+fn figure_room(p: &egui::Painter, device: Device) -> f32 {
+    let (figure, unit) = if device == Device::Network { ("4444.4", "MB/s") } else { ("44", "%") };
+    widgets::text_width(p, figure, theme::light(30.0)) + 3.0 + widgets::text_width(p, unit, theme::ui(16.0))
 }
 
 /// The spaced capitals of a card's title, no wider than `width`: with less space between the letters where they need it (a
@@ -2535,6 +2553,40 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), 7, "every bottleneck at both levels, and none: {seen:?}");
+    }
+
+    /// Rule 311: full size beside the texts, small above the figure, and never on the label.
+    #[test]
+    fn a_card_keeps_its_drawing_beside_a_wide_figure() {
+        let card = Rect::from_min_size(pos2(100.0, 50.0), vec2(230.0, RESOURCE_CARD_H));
+        let size = |label: f32, figure: f32| card_drawing(card, 100.0 + label, 100.0 + figure).map(|r| r.width());
+        assert_eq!(size(120.0, 140.0), Some(48.0));
+        assert_eq!(size(120.0, 220.0), Some(24.0), "a wide figure");
+        assert_eq!(size(170.0, 140.0), Some(24.0), "a long label");
+        assert_eq!(size(190.0, 140.0), None);
+    }
+
+    /// Rule 311: no network rate, and no share of up to two digits, changes the drawing, whatever
+    /// the width of the card; and the small one ends above the figure.
+    #[test]
+    fn a_card_drawing_does_not_follow_the_figure() {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx, None);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter();
+            let rates = [0.0, 1.0, 999.0, 1023.0, 1024.0, 45465.6].into_iter().chain((0..=40).map(|i| 1024.0 * (1000.0 + i as f64 * 0.6)));
+            let rates = rates.map(|r| (Device::Network, split_unit(&format_rate(r))));
+            let shares = (0..100).map(|v| (Device::Cpu, (v.to_string(), "%".to_string())));
+            for (device, (figure, unit)) in rates.chain(shares) {
+                let wide = widgets::text_width(p, &figure, theme::light(30.0)) + 3.0 + widgets::text_width(p, &unit, theme::ui(16.0));
+                let room = figure_room(p, device);
+                assert!(wide <= room, "{figure} {unit} is {wide} wide, the room {room}");
+            }
+            let figure = p.layout_no_wrap("4".into(), theme::light(30.0), Color32::WHITE);
+            let small = card_drawing(Rect::from_min_size(Pos2::ZERO, vec2(200.0, RESOURCE_CARD_H)), 90.0, 300.0).unwrap();
+            assert!(small.bottom() <= 34.0 + figure.mesh_bounds.top(), "{small:?} {:?}", figure.mesh_bounds);
+        })
+        .drop_without_applying_deltas();
     }
 
     /// Rule 228: a label of a card is set closer before anything of it is cut, and never leaves its room.
