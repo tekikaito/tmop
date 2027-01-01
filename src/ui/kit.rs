@@ -229,19 +229,37 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-/// The categorical colours of treemap cells, share bars and legends, in the design's order.
-pub fn category_color(i: usize) -> Color32 {
-    const C: [Color32; 8] = [
-        Color32::from_rgb(0x5E, 0xEA, 0xD4),
-        Color32::from_rgb(0x8B, 0x9C, 0xFF),
-        Color32::from_rgb(0xC9, 0xA6, 0xFF),
-        Color32::from_rgb(0xFF, 0xB4, 0xC8),
-        Color32::from_rgb(0xF5, 0xB8, 0x6B),
-        Color32::from_rgb(0x6E, 0xE7, 0xA8),
-        Color32::from_rgb(0xE8, 0xEC, 0xF5),
-        Color32::from_rgb(0xFF, 0x7A, 0x8A),
-    ];
-    C[i % C.len()]
+/// The colours that tell categories apart, in the design's order, as they are on dark palettes.
+const CATEGORIES: [Color32; 8] = [
+    Color32::from_rgb(0x5E, 0xEA, 0xD4),
+    Color32::from_rgb(0x8B, 0x9C, 0xFF),
+    Color32::from_rgb(0xC9, 0xA6, 0xFF),
+    Color32::from_rgb(0xFF, 0xB4, 0xC8),
+    Color32::from_rgb(0xF5, 0xB8, 0x6B),
+    Color32::from_rgb(0x6E, 0xE7, 0xA8),
+    Color32::from_rgb(0xE8, 0xEC, 0xF5),
+    Color32::from_rgb(0xFF, 0x7A, 0x8A),
+];
+
+/// The categorical colours of treemap cells, disk lists and log sources on `pal`.
+pub fn category_color(pal: &Palette, i: usize) -> Color32 {
+    // Asked for every cell and log line of a frame, so the last palette's colours are kept.
+    thread_local!(static LAST: std::cell::Cell<Option<(Palette, [Color32; 8])>> = const { std::cell::Cell::new(None) });
+    let of = match LAST.get() {
+        Some((p, of)) if p == *pal => of,
+        _ => {
+            let of = CATEGORIES.map(|c| pal.category(c));
+            LAST.set(Some((*pal, of)));
+            of
+        }
+    };
+    of[i % of.len()]
+}
+
+/// The first five categorical colours for a share bar on a card and its legend: broad areas, so
+/// on a light palette they are brighter than [`category_color`].
+pub fn share_colors(pal: &Palette) -> [Color32; 5] {
+    std::array::from_fn(|i| pal.category_area(CATEGORIES[i]))
 }
 
 // ---------------------------------------------------------------------------

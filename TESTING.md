@@ -1023,6 +1023,9 @@ Palette files are read as before; rules 137 to 139 apply to them too. Property t
   without colour keying; 4.5:1 for the recorder's red digits, the letter of a stand-in app icon and
   the first neutral trace. The record ball stays red. The hover of the window's close button is the same
   red everywhere, with a white cross that has 3:1 on it.
+  On a light palette the colours that tell categories apart (disk lists and treemap, the containers
+  of a combined Docker log) have 4.5:1, on a dark one 3:1. The share bar of *App history* has 3:1 on its
+  card on both (#474).
   `marks_are_seen_on_every_built_in_palette` goes through them, so a new palette is checked too.
 
 ## Reader fixtures

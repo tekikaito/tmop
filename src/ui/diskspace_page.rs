@@ -295,7 +295,7 @@ impl App {
             let (fill, stroke) = if is_rest {
                 (pal.raise(if hovered { 0.10 } else { 0.06 }), pal.raise(0.12))
             } else {
-                let c = theme::darken_for(&pal, kit::category_color(i));
+                let c = kit::category_color(&pal, i);
                 (with_alpha(c, if hovered { 0.30 } else { 0.20 }), with_alpha(c, 0.5))
             };
             p.rect_filled(r, 2.0, fill);
@@ -401,7 +401,7 @@ impl App {
                     if del.sel.rows.contains(&i) {
                         super::disk_delete::paint_selected(ui.painter(), r, &pal);
                     }
-                    disk_row(ui.painter(), r, &pal, &n.name, false, n.size, n.size as f32 / total, kit::category_color(i), !narrow, None, None);
+                    disk_row(ui.painter(), r, &pal, &n.name, false, n.size, n.size as f32 / total, kit::category_color(&pal, i), !narrow, None, None);
                     if resp.clicked() && del.on_click(ui, i) && !n.children.is_empty() {
                         go = Some(c);
                     }
@@ -596,7 +596,7 @@ impl App {
                 let all: u64 = t.extensions.iter().map(|e| e.1).sum::<u64>().max(1);
                 disk_list(ui, list, "disk-types", &pal, DISK_ROW_H, t.extensions.len(), |ui, i, r, _| {
                     let (ext, bytes, files) = &t.extensions[i];
-                    disk_row(ui.painter(), r, &pal, &format!(".{ext}  ({})", tr!(lang, files_count, n = *files)), false, *bytes, *bytes as f32 / all as f32, kit::category_color(i), !narrow, None, None);
+                    disk_row(ui.painter(), r, &pal, &format!(".{ext}  ({})", tr!(lang, files_count, n = *files)), false, *bytes, *bytes as f32 / all as f32, kit::category_color(&pal, i), !narrow, None, None);
                 });
             }
         }
