@@ -1221,11 +1221,6 @@ fn the_performance_page(run: &mut Run) {
     run.app.caps.thermal = true;
     let details = tmop::pro::inventory::CpuDetails { sockets: 1, cores: 8, logical: 16, virtualization: Some(true), fast_startup: Some(false), ..Default::default() };
     run.app.pro.cpu_details = Some(details);
-    run.app.pro.power.start(|| Err("made up".to_string()));
-    while run.app.pro.power.is_loading() {
-        run.app.pro.power.poll();
-        std::thread::sleep(Duration::from_millis(2));
-    }
     run.app.perf.thermal_peak = Some((71.0, "14:03".into()));
     // A Docker engine with two containers.
     run.app.docker.last_status = EngineStatus::Connected;
@@ -1249,6 +1244,8 @@ fn the_performance_page(run: &mut Run) {
             // What was clicked does not matter here: each frame shows the same.
             run.app.device = device;
             run.app.settings.window.gpu_activity_expanded = activity;
+            // Kept fresh: after a minute the page would read the power plan of this computer.
+            load(&mut run.app.pro.power, &Err("made up".to_string()));
             let fd = FrameData { snap, taken: snap, age: Age::Now, hist: &hist, rows: &rows, smooth: &smooth, pal: tmop::ui::theme::DARK, lang, metric_colors: Default::default(), bloom: 0.0, phase: 0.0, glide: false, time: 0.0, show_self: false, lasting, gpus_separated: separate, disks_separated: separate };
             run.lang = lang;
             run.page(size, events, |app, ui| app.performance_page(ui, &fd))
