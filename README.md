@@ -667,7 +667,8 @@ keep working.
 Simplified Chinese is **experimental**: nobody who speaks it has read all the texts yet. Corrections are welcome, as an issue
 or a pull request; the word list is in [docs/translating/chinese-glossary.md](docs/translating/chinese-glossary.md). It needs an
 installed font with Chinese characters, which Windows and macOS have; on Linux for example Noto Sans CJK. Without one TMOP stays
-in English and says so in *Settings*.
+in English and says so in *Settings*. Chosen by mistake? *Back to English* and *Zurück zu Deutsch* are at the top of the settings page
+(the gear at the bottom left).
 
 ## See-through background
 
