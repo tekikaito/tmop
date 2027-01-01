@@ -51,9 +51,9 @@ impl RecentUi {
         self.results.clear();
     }
 
-    /// Takes in what the workers finished and reads the list again when it is old. True while one works.
-    fn poll(&mut self) -> bool {
-        self.list.poll();
+    /// Takes in what a press of Restore did; true while one is at work. Nothing is removed in that time: an emptied bin would
+    /// take what is still to come back.
+    pub fn restoring(&mut self) -> bool {
         if self.job.poll() {
             self.running = None;
             self.stale = true;
@@ -61,6 +61,13 @@ impl RecentUi {
                 self.results.extend(results.into_iter().map(|(path, r)| ((started, path), r)));
             }
         }
+        self.job.is_loading()
+    }
+
+    /// Reads the list again when it is old. True while a worker is busy.
+    fn poll(&mut self) -> bool {
+        self.list.poll();
+        self.restoring();
         if !self.list.is_loading() && !self.job.is_loading() && (self.stale || self.list.stale(LIST_MAX_AGE)) {
             self.stale = false;
             self.list.start(recent::load);
@@ -101,7 +108,7 @@ fn now<'a>(started: i64, item: &'a Item, results: &'a HashMap<(i64, PathBuf), Re
             None => Now::InBin(h),
         },
         State::Restored => Now::Back,
-        State::Gone => Now::Gone,
+        State::Gone | State::There => Now::Gone,
         State::Permanent => Now::Permanent,
         State::Unknown => Now::Unknown,
     }
@@ -138,8 +145,10 @@ fn run_end(items: &[Now<'_>]) -> End {
 fn run_line(lang: Lang, run: &Run, items: &[Now<'_>]) -> String {
     let back = items.iter().filter(|n| **n == Now::Back).count() as u64;
     let here = items.iter().filter(|n| matches!(n, Now::InBin(_) | Now::Stayed(..))).count() as u64;
+    // All that went to the bin, also what is no longer there.
+    let went = items.iter().filter(|n| **n != Now::Permanent).count() as u64;
     if back > 0 {
-        return tr!(lang, recent_back, done = back.to_string(), n = back + here);
+        return tr!(lang, recent_back, done = back.to_string(), n = went);
     }
     if here > 0 && here < items.len() as u64 {
         return tr!(lang, recent_part, size = format_bytes(run.in_bin() as f64), total = format_bytes(run.total() as f64));

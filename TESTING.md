@@ -787,10 +787,12 @@ Disk Space's Recent view lists what TMOP removed in the last 30 days and puts ba
   lines never share one item. The records are decoded without trusting them (`decode_record`): cut at any length they
   give nothing, never a panic.
 - Rule 302: a bin that was not read is "not readable", never "no longer there" and never 0. On macOS TMOP does not list the
-  Trash, so the view shows the list and says that the Finder puts items back.
+  Trash, so the view shows the list and says that the Finder puts items back. Known limit: a drive that is not connected is
+  recognised by its missing letter on Windows and below `/media`, `/run/media` and `/mnt` on Linux, not by its identity.
 - Rule 303: putting back never overwrites. The move itself fails when something has the name, so there is no gap between a
-  look and the move. A missing folder is made again; the record must still be the one that was listed; a path that is relative,
-  has `..` in it or is protected by the delete check is refused. Nothing moves without a click, and each try is in the log.
+  look and the move (on Linux there is one on file systems without `RENAME_NOREPLACE`). A missing folder is made again; the record must still be the one that was listed; a path that is relative,
+  has `..` in it or is protected by the delete check is refused. That check stops system
+  places, not every folder of a program: the row shows the old place. Nothing is removed while something is put back. Nothing moves without a click, and each try is in the log.
 - Rule 304: the tests use made-up bins in temporary folders. The round trip through the real bin runs on the CI machines
   only, with one file of its own. `tests/recent_frame.rs` presses *Restore* in the real app, without a window.
 

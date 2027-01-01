@@ -944,7 +944,8 @@ fn run_with_log(targets: Vec<Target>, mode: Mode, log: Option<(&Path, &Job)>, ru
         .map_err(|e| if bin_only { bin_only_reason(&e) } else { e });
         if let Some((f, job)) = log_file.as_mut() {
             use std::io::Write;
-            let _ = writeln!(f, "{}", super::recent::job_line(&super::display_stamp(), mode, job, t.size, &result, &t.path));
+            // In one piece, so that no other line gets into it.
+            let _ = f.write_all((super::recent::job_line(&super::display_stamp(), mode, job, t.size, &result, &t.path) + "\n").as_bytes());
         }
         match result {
             Ok(()) => {

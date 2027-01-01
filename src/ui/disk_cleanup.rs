@@ -781,6 +781,10 @@ impl App {
             self.status = tr!(self.lang(), delete_running).into();
             return;
         }
+        if self.pro.recent.restoring() {
+            self.status = tr!(self.lang(), recent_restoring).into();
+            return;
+        }
         let Some(p) = self.pro.clean.pending.take() else { return };
         let Some(a) = p.assessed else { return };
         let groups: Vec<Cleaned> = p

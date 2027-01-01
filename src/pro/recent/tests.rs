@@ -265,6 +265,38 @@ fn items_go_back_and_nothing_is_overwritten() {
     assert_eq!(out[2].1, Ok(()));
 }
 
+/// Rule 303: the bin was emptied and something else got the same name in it: that is not what was listed, and it stays.
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn another_item_with_the_same_name_in_the_bin_stays() {
+    let d = TempDir::new("recent-again");
+    let base = std::fs::canonicalize(d.path()).map(diskdelete::strip_verbatim).unwrap();
+    let (a, b) = (base.join("a").join("made"), base.join("b").join("made"));
+    let listed = bin_with(&base, &[(&a, true)]).remove(0);
+    std::fs::remove_dir_all(&listed.item).unwrap();
+    std::fs::remove_file(&listed.record).unwrap();
+    let other = bin_with(&base, &[(&b, true)]).remove(0);
+    assert_eq!((&other.item, &other.record), (&listed.item, &listed.record));
+    assert_eq!(put_back(&listed, &Rules::default()), Err(format!("no longer in the {}", crate::platform::trash_word())));
+    assert!(other.item.exists() && other.record.exists() && !a.exists());
+    // The same place at another time is another item too.
+    assert!(put_back(&Held { deleted: other.deleted - 60, ..other.clone() }, &Rules::default()).is_err());
+    assert_eq!(put_back(&other, &Rules::default()), Ok(()));
+    assert!(b.join("inside").exists());
+}
+
+/// What was put back in the file manager is not lost.
+#[test]
+fn an_item_at_its_old_place_is_not_lost() {
+    let d = TempDir::new("recent-there");
+    std::fs::write(d.join("a"), b"x").unwrap();
+    let item = |n: &str| Item { what: What::Path(d.join(n)), size: 5, count: 1, state: State::Gone };
+    let mut runs = [Run { started: 0, origin: None, items: vec![item("a"), item("b")] }];
+    look_at_old_places(&mut runs);
+    assert_eq!(runs[0].items.iter().map(|i| i.state.clone()).collect::<Vec<_>>(), [State::There, State::Gone]);
+    assert_eq!(runs[0].lost(), 5);
+}
+
 /// A folder that went after something in it comes back first.
 #[cfg(any(windows, target_os = "linux"))]
 #[test]

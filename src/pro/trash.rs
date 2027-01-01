@@ -911,9 +911,26 @@ pub(super) mod fdo {
     /// An item of a Trash: old path, date, where it is now, its record.
     pub type Listed = (PathBuf, String, PathBuf, PathBuf);
 
+    /// The path, as it stands there, and the date in the `.trashinfo` record at `path`.
+    fn record(path: &Path) -> Option<(PathBuf, String)> {
+        use std::io::Read;
+        // Only a file: a pipe with such a name would never answer.
+        if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+            return None;
+        }
+        let mut text = String::new();
+        std::fs::File::open(path).and_then(|f| f.take(1 << 17).read_to_string(&mut text)).ok()?;
+        super::parse_trashinfo(&text).map(|(path, date)| (PathBuf::from(OsString::from_vec(path)), date))
+    }
+
+    /// The date in the record at `path`, when it is the record of `original`. In the Trash of a volume the path in the record
+    /// begins at the top of the volume. A name in the Trash is used again once it is free.
+    pub fn date_of(path: &Path, original: &Path) -> Option<String> {
+        record(path).filter(|(p, _)| !p.as_os_str().is_empty() && original.ends_with(p)).map(|(_, date)| date)
+    }
+
     /// What the Trash folder `loc` holds, and whether all of it could be read.
     pub fn list(loc: &Loc) -> std::io::Result<(Vec<Listed>, bool)> {
-        use std::io::Read;
         let (files, info) = (loc.dir.join("files"), loc.dir.join("info"));
         let (mut items, mut whole) = (Vec::new(), true);
         let entries = match std::fs::read_dir(&info) {
@@ -928,13 +945,9 @@ pub(super) mod fdo {
             };
             let name = e.file_name();
             let Some(entry) = name.as_bytes().strip_suffix(INFO_EXT.as_bytes()) else { continue };
-            let mut text = String::new();
-            // Only a file: a pipe with such a name would never answer.
-            let read = e.file_type().is_ok_and(|t| t.is_file()) && std::fs::File::open(e.path()).and_then(|f| f.take(1 << 17).read_to_string(&mut text)).is_ok();
             let item = files.join(OsStr::from_bytes(entry));
-            match super::parse_trashinfo(&text).filter(|_| read) {
+            match record(&e.path()) {
                 Some((path, date)) => {
-                    let path = PathBuf::from(OsString::from_vec(path));
                     let original = loc.topdir.as_ref().map_or(path.clone(), |t| t.join(&path));
                     if original.is_absolute() && std::fs::symlink_metadata(&item).is_ok() {
                         items.push((original, date, item, e.path()));

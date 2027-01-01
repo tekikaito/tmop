@@ -405,6 +405,8 @@ pub enum State {
     InBin(Held),
     /// The bin was emptied, or the item was taken out of it elsewhere.
     Gone,
+    /// Not in the bin, but there is something at its old place: put back elsewhere, or made anew. Not counted as lost.
+    There,
     /// Never went to the bin.
     Permanent,
     /// Put back by TMOP.
@@ -554,7 +556,17 @@ pub fn load() -> Result<Vec<Run>, String> {
     let since = now_secs() - DAYS * 86_400;
     let entries: Vec<Entry> = parse(&read_log(&diskdelete::default_log())?).into_iter().filter(|e| e.at >= since).collect();
     let paths: Vec<&Path> = entries.iter().filter(|e| e.act == Act::Recycled).map(|e| Path::new(&e.path)).collect();
-    Ok(runs(&entries, &read_bins(&paths), since))
+    let mut runs = runs(&entries, &read_bins(&paths), since);
+    look_at_old_places(&mut runs);
+    Ok(runs)
+}
+
+fn look_at_old_places(runs: &mut [Run]) {
+    for i in runs.iter_mut().flat_map(|r| &mut r.items).filter(|i| i.state == State::Gone) {
+        if matches!(&i.what, What::Path(p) if std::fs::symlink_metadata(exact(p)).is_ok()) {
+            i.state = State::There;
+        }
+    }
 }
 
 // ---------------------------------------------------------------- putting back
@@ -577,7 +589,7 @@ fn restore_with(started: i64, items: Vec<(Held, u64)>, log: Option<&Path>, rules
         let result = put_back(&held, rules);
         if let Some(f) = file.as_mut() {
             use std::io::Write;
-            let _ = writeln!(f, "{}", diskdelete::log_fields(&super::display_stamp(), &format!("restore {}", stamp(started)), size, &result, &held.original));
+            let _ = f.write_all((diskdelete::log_fields(&super::display_stamp(), &format!("restore {}", stamp(started)), size, &result, &held.original) + "\n").as_bytes());
         }
         out.push((held.original, result));
     }
@@ -641,10 +653,14 @@ fn same_record(held: &Held) -> bool {
     {
         windows_bin::read_record(&held.record).is_ok_and(|now| now.as_ref() == Some(held))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     {
-        // The name of a record is not used again while it is there.
-        std::fs::symlink_metadata(&held.record).is_ok()
+        super::trash::fdo::date_of(&held.record, &held.original).and_then(|d| secs(&d)) == Some(held.deleted)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = held;
+        false
     }
 }
 

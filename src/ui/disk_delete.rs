@@ -716,6 +716,10 @@ impl App {
             self.status = tr!(self.lang(), delete_running).into();
             return;
         }
+        if self.pro.recent.restoring() {
+            self.status = tr!(self.lang(), recent_restoring).into();
+            return;
+        }
         let Some(p) = self.pro.del.pending.take() else { return };
         let epoch = p.epoch;
         let Some(job) = p.move_job() else { return };
