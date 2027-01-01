@@ -16,6 +16,18 @@ pub fn local_time() -> (u16, u16, u16, u16, u16, u16) {
     ((tm.tm_year + 1900) as u16, (tm.tm_mon + 1) as u16, tm.tm_mday as u16, tm.tm_hour as u16, tm.tm_min as u16, tm.tm_sec.min(59) as u16)
 }
 
+/// [`local_time`] at `unix` seconds since 1970, with the summer time of that day; `None` for a time
+/// that has none.
+pub fn local_time_at(unix: i64) -> Option<(u16, u16, u16, u16, u16, u16)> {
+    let t = libc::time_t::try_from(unix).ok()?;
+    // SAFETY: as in [`local_time`].
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        return None;
+    }
+    Some((u16::try_from(tm.tm_year.checked_add(1900)?).ok()?, (tm.tm_mon + 1) as u16, tm.tm_mday as u16, tm.tm_hour as u16, tm.tm_min as u16, tm.tm_sec.min(59) as u16))
+}
+
 /// The host name from `gethostname` alone, never from the environment.
 pub fn system_hostname() -> Option<String> {
     let mut buf = [0u8; 256];

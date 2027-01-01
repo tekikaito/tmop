@@ -654,7 +654,7 @@ docker_show_hint #3e31 = 未找到 Docker。该页面可设置 TMOP 自带的 Do
 
 # ---- Settings, History
 
-history_hint #0dad = 在此电脑上每分钟记录一行：CPU、内存、每个磁盘、温度，以及 CPU 占用最多和内存占用最多的程序名称。TMOP 不会将其发送到任何地方；通过 TMOP --mcp 连接的助手可以读取。关闭：不再写入新行；已有内容仍会在超过保留天数后删除，或用“删除历史记录”立即删除。关闭对所有已打开的 TMOP 都有效；之后每个 TMOP 都保持关闭，直到在其中重新开启。
+history_hint #53e0 = 在此电脑上每分钟记录一行：CPU、内存和 GPU 使用率、系统是否限制了 CPU、每个磁盘、温度，以及 CPU 占用最多和内存占用最多的程序名称。TMOP 不会将其发送到任何地方；通过 TMOP --mcp 连接的助手可以读取。关闭：不再写入新行；已有内容仍会在超过保留天数后删除，或用“删除历史记录”立即删除。关闭对所有已打开的 TMOP 都有效；之后每个 TMOP 都保持关闭，直到在其中重新开启。
 history_keep #deb9 = 保留读数的历史记录
 history_days #b128 = 保留天数
 days.other #14af = {n} 天
@@ -1919,6 +1919,34 @@ history_peak #9dcc = 内存峰值
 history_launches #d605 = 启动次数
 history_running #7942 = 正在运行
 history_collecting #4a4a = 正在收集…
+
+nav_day_history #c31a = 每日历史
+days_about #7569 = 每分钟一行
+days_stay #7558 = 保留在此电脑上
+days_off #b36b = 已关闭
+days_in_part #a2f4 = 部分内容无法读取
+days_reading #7753 = 正在读取历史记录…
+days_none #cf63 = 尚无历史记录。\nTMOP 运行时每分钟写入一行；一两分钟后，第一个小时会显示在这里。
+days_none_off #42e3 = 历史记录已关闭。\n可在设置中通过“保留读数的历史记录”开启。
+days_cpu #d763 = CPU · 每小时最繁忙的一分钟
+days_memory #96c8 = 内存 · 每小时最高值
+days_temperature #e600 = 温度 · 每小时最高值
+days_up_to #f6ba = 不超过 {value}
+days_over #49ed = 超过 {value}
+days_not_running #2fb1 = TMOP 未运行
+days_row #372d = {weekday} {day} 日
+days_date #148e = {month}{day} 日，{weekday}
+days_hour #2c8f = {from}:00 至 {to}:00
+days_empty_hour #5b7a = 这一小时没有记录：TMOP 未运行，或历史记录已关闭。
+days_avg_peak #9e08 = 平均 {avg} · 峰值 {peak}
+days_top_cpu #44fa = CPU 占用最多的程序
+days_top_memory #9e05 = 内存占用最多的程序
+days_minutes #35b8 = {n} / {of} 分钟
+days_memory_most #040e = 最高 {used} / {total}
+days_gpu #fb91 = GPU 使用率
+days_average #87b4 = 平均 {value}
+days_held #58d3 = CPU 受限
+days_held_about #fdc3 = 系统报告 CPU 受到限制的分钟数。系统不提供原因。
 
 # ---- Startup apps
 

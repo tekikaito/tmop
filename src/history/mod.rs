@@ -42,6 +42,7 @@
 //!   may read, and "Delete history" removes the day files from any TMOP: a writer opens a file
 //!   only for one append, so a deleted file is just started again.
 
+pub mod days;
 pub mod format;
 pub mod store;
 

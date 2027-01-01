@@ -480,10 +480,12 @@ impl App {
     pub fn app_history_page(&mut self, ui: &mut egui::Ui, fd: &FrameData<'_>) {
         let pal = fd.pal;
         let lang = fd.lang;
-        let body = self.page_title(ui, &pal, Page::AppHistory.title(lang), &subtitle(&[tr!(lang, history_about).into(), Page::AppHistory.shortcut().into()]));
+        let need = words::toolbar_width(ui.painter(), words::HISTORY_FRAME, &[tr!(lang, reset)]) + Self::history_switch_width(ui.painter(), lang) + 8.0;
+        let body = self.page_title_beside(ui, &pal, tr!(lang, nav_app_history), &subtitle(&[tr!(lang, history_about).into(), Page::AppHistory.shortcut().into()]), need);
         let mut reset = false;
-        let (tools, area) = page_layout(body, words::toolbar_width(ui.painter(), words::HISTORY_FRAME, &[tr!(lang, reset)]));
+        let (tools, area) = page_layout(body, need);
         toolbar(ui, tools, |ui| {
+            self.history_switch(ui, lang, &pal);
             reset = Button::new(tr!(lang, reset)).show(ui, &pal).clicked();
             widgets::search_box(ui, &mut self.pro.inv.history_table.filter, tr!(lang, history_filter), 200.0, &pal);
         });
