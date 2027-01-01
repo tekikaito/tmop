@@ -337,6 +337,12 @@ fn a_record_cannot_choose_a_protected_place() {
         let h = Held { original: to, ..held.clone() };
         #[cfg(windows)]
         std::fs::write(&h.record, record(2, &h.original.display().to_string(), 134_000_000_000_000_000)).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            let text = std::fs::read_to_string(&h.record).unwrap();
+            let lines: Vec<String> = text.lines().map(|l| if l.starts_with("Path=") { format!("Path={}", h.original.display()) } else { l.into() }).collect();
+            std::fs::write(&h.record, lines.join("\n") + "\n").unwrap();
+        }
         let why = put_back(&h, &rules).unwrap_err();
         assert!(h.item.exists(), "{why}");
         why
