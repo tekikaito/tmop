@@ -387,6 +387,7 @@ texts! {
     problems_age_hours(hours) = "read {hours} h ago";
     problems_age_days[n] = "read {n} day ago" | "read {n} days ago";
     problems_hint = "Problems Windows recorded (disk and file system errors, crashes, unexpected shutdowns), devices with a problem, a CPU held below its limit and drive health";
+    problems_hint_linux = "Problems the system journal recorded (disk, file system and hardware errors, crashes, failed units)";
     problems_hint_unavailable = "Problems the system recorded: not available on this system yet";
     problems_read_at(time) = "Read at {time}";
 
@@ -3312,6 +3313,14 @@ texts! {
     found_drive_worn_out(disk) = "{disk} has used up its rated life";
     found_cpu_held[n] = "The CPU ran below its base clock while it was busy once" | "The CPU ran below its base clock while it was busy {n} times";
     found_cpu_held_battery[n] = "The CPU ran below its base clock while it was busy on battery once" | "The CPU ran below its base clock while it was busy on battery {n} times";
+    found_kernel_io(name)[n] = "The kernel logged an error while reading or writing the disk \u{201c}{name}\u{201d} once" | "The kernel logged an error while reading or writing the disk \u{201c}{name}\u{201d} {n} times";
+    found_kernel_file_system(name)[n] = "The file system on \u{201c}{name}\u{201d} reported an error once" | "The file system on \u{201c}{name}\u{201d} reported an error {n} times";
+    found_kernel_hardware[n] = "The kernel logged a hardware error once" | "The kernel logged a hardware error {n} times";
+    found_kernel_corrected[n] = "The kernel logged a corrected hardware error once" | "The kernel logged a corrected hardware error {n} times";
+    found_out_of_memory(name)[n] = "The computer ran out of memory and the kernel ended \u{201c}{name}\u{201d} once" | "The computer ran out of memory and the kernel ended \u{201c}{name}\u{201d} {n} times";
+    found_journal_unclean[n] = "The system journal was found damaged or not closed once, as after a power cut or a crash" | "The system journal was found damaged or not closed {n} times, as after a power cut or a crash";
+    found_unit_failed(name)[n] = "The system unit \u{201c}{name}\u{201d} failed once" | "The system unit \u{201c}{name}\u{201d} failed {n} times";
+    found_program_crash(name)[n] = "The journal records a crash of \u{201c}{name}\u{201d} once" | "The journal records a crash of \u{201c}{name}\u{201d} {n} times";
     found_disk(number) = "Disk {number}";
     found_disk_model(number, model) = "Disk {number} (\u{201c}{model}\u{201d})";
     found_with_detail(finding, detail) = "{finding}: {detail}";
@@ -3381,6 +3390,7 @@ texts! {
     finds_devices = "Devices (Device Manager)";
     finds_cpu = "CPU clock under load (while TMOP runs)";
     finds_drives = "Drive health";
+    finds_journal = "System journal (systemd)";
     unread_windows_still = "Windows still has not answered an earlier read, so nothing was asked again";
     unread_drive_still = "one drive still has not answered an earlier read, so nothing was asked again";
     unread_windows_time(seconds) = "Windows did not answer in {seconds} s";
@@ -3419,6 +3429,13 @@ texts! {
     unread_paused(time) = "nothing watched for the last {time} (TMOP was paused or the PC asleep)";
     unread_gap(time) = "not watched for {time} in between (pauses, sleep or samples without a reading)";
     unread_never_busy(seconds) = "the CPU was never busy for {seconds} s without a break, which is not long enough to judge";
+    unread_own_only = "only the entries of this account could be read; members of the group systemd-journal can read all";
+    unread_in_memory = "this system keeps its journal only until the next restart";
+    unread_ignored = "some journal files could not be read";
+    unread_no_journal = "this system keeps no journal";
+    unread_journal_time(seconds) = "journalctl did not answer in {seconds} s";
+    unread_journal_code(code) = "journalctl ended with error {code}";
+    unread_journal_start(error) = "could not start journalctl: {error}";
     watched_cpu(time, busy) = "watched {time}, busy {busy}";
     watched_seconds(seconds) = "{seconds} s";
     watched_minutes(minutes) = "{minutes} min";

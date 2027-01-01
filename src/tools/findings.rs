@@ -158,6 +158,7 @@ const NUMBERS: &[&str] = &[
     "PercentageUsed",
     "MediaErrors",
     "Seconds",
+    "Priority",
     "AverageClockPercentOfBase",
     "BusyProcessorsPercent",
 ];
@@ -191,6 +192,12 @@ const REASONS: &[&str] = &[
     "no reading (the drive's answer is not plausible)",
     "its available spare could not be read",
     "its media errors could not be read",
+    "only the entries of this account could be read; members of the group systemd-journal can read all",
+    "this system keeps its journal only until the next restart",
+    "some journal files could not be read",
+    "this system keeps no journal",
+    "journalctl did not answer in {} s",
+    "journalctl ended with error {}",
     super::live::NOT_WATCHED,
 ];
 

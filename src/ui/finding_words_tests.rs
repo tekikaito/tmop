@@ -49,7 +49,8 @@ fn subjects(rule: &str) -> &'static [&'static str] {
         r if r.starts_with("F-disk-") => DISKS,
         r if r.starts_with("F-drive-") => DRIVES,
         r if r.starts_with("F-cpu-") => &["", cpulimit::ON_BATTERY],
-        r if r.starts_with("F-hardware-") => &[""],
+        r if r.starts_with("F-hardware-") || r.starts_with("F-kernel-hardware-") || r == "F-journal-unclean" => &[""],
+        r if journal::RULES.iter().any(|j| j.id == r) => &NAMES[1..],
         _ => NAMES,
     }
 }
@@ -63,7 +64,7 @@ fn every_rule_has_words() {
     assert_eq!(ids, known);
     assert_eq!(known.len(), RULES.len());
     // Nor is one made in another way than with its id written down.
-    assert_eq!(sources.matches("rule!($name, $id,").count() + sources.matches("id: $id,").count(), 3, "the two macros");
+    assert_eq!(sources.matches("rule!($name, $id,").count() + sources.matches("id: $id,").count(), 4, "the macros");
 }
 
 #[test]
@@ -226,6 +227,12 @@ fn every_reason_is_said_in_german() {
     // The parts of a log that make no sense ([`drives::report`]).
     all.extend(["Disk 0: its available spare could not be read \u{b7} Disks 0, 1: its media errors could not be read".to_string()]);
     all.extend(["Windows still has not answered an earlier read, so nothing was asked again", "one drive still has not answered an earlier read, so nothing was asked again", "Windows did not answer in 10 s", "one drive did not answer in 10 s, and the others were not read because of it", "could not start a thread: message.made", "the read failed"].map(String::from));
+    // The journal's.
+    let ran = |lines: usize, timed_out, code, messages: &str| Ok(crate::findings::program::Printed { lines: vec!["{}".into(); lines], timed_out, code, messages: messages.into(), ..Default::default() });
+    let hint = "You are currently not seeing messages from the system";
+    for run in [Err(std::io::Error::other("message.made")), ran(0, false, Some(1), "due to insufficient permissions"), ran(0, false, Some(0), "No journal files were found."), ran(0, true, None, ""), ran(0, false, Some(1), ""), ran(1, true, None, hint), ran(2, true, None, hint), ran(1, false, Some(1), "ignoring file")] {
+        all.push(of(journal::report(journal::answer(run, false), 0)));
+    }
     // The CPU's source.
     all.push(cpulimit::judged(None).unwrap_err().into());
     all.push("more than 64 processors".into());
@@ -258,7 +265,8 @@ fn every_reason_is_said_in_german() {
 #[test]
 fn every_source_has_a_name() {
     let ids: Vec<SourceId> = crate::findings::default_sources().iter().map(|s| s.id()).collect();
-    assert_eq!(ids.len(), 5);
+    assert_eq!(ids.len(), if cfg!(target_os = "linux") { 1 } else { 5 });
+    let ids = ids.into_iter().chain([journal::SOURCE, drives::SOURCE]);
     for s in ids {
         assert_eq!(source(Lang::En, &s), s.name);
         assert_ne!(source(Lang::De, &s), s.name);

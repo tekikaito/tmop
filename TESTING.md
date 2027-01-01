@@ -1063,8 +1063,8 @@ cargo test --locked --lib -- windecode   # the decoders, their fixtures and rule
 ## Findings (#336)
 
 Findings are short facts about real problems the PC recorded, each with a severity, a source, a
-first and last time and a count (`src/findings/`). Rules 57-59 and 91-97, each written out at the top
-of its file:
+first and last time and a count (`src/findings/`). Rules 57-59, 91-97, 270 and 271, each written
+out at the top of its file:
 
 - Rule 57, the core (`src/findings/mod.rs`):
   - A source that was not read is "not readable" with the reason, or "not available on this system
@@ -1124,6 +1124,23 @@ of its file:
     System field twice or not a number. System fields count only at `Event/System`. An event of a
     row whose data Windows could not write out, and a 41 without a readable stop code, are skipped
     too. The computer name and user id of an event are not kept.
+- Rule 270, what an entry of the systemd journal says (`src/findings/journal/mod.rs`, Linux):
+  - Who wrote an entry is decided by the fields journald sets itself, never by its text: kernel
+    messages need the transport and the name journald gives to the kernel alone, a failed unit needs
+    process 1, and a crash is marked as one any program could have written unless a unit of
+    `systemd-coredump` wrote it.
+  - Kernel messages count by their beginning only: an I/O, medium, timeout or protection error of a
+    disk (not floppy or optical), an error of ext4, Btrfs or XFS, a machine check or a memory error
+    (corrected or not), and a program ended for want of memory (not at a container's own limit). The
+    formats were checked against the sources of the kernel and systemd, named at the top of the file.
+  - An entry without the name its rule needs is skipped and counted, any other is "not judged".
+  - Known limits: the kernel leaves out repeated messages, so a count is a count of entries. Crashes are
+    seen only where `systemd-coredump` records them. Unexpected restarts are not found.
+- Rule 271, what of the journal was not read: no `journalctl` is "not available on this system"; no
+  journal, no right to open it, a failure or no answer in 60 seconds is "not readable" with the reason.
+  An account that sees only its own entries, a journal kept in memory only and a journal file that was
+  ignored make the source read in part, and how far back it reaches is then not said. At most 5000
+  entries of the last 7 days, newest first.
 - Rule 59, the user's folder and name (`src/findings/privacy.rs`):
   - Each finding lists the user-profile folders in its subject, text and data: `C:\Users\<name>` or
     `C:\Documents and Settings\<name>` with any drive or device prefix, `.` segments and `Public\..`
@@ -1205,6 +1222,11 @@ sides, plus property tests for any bytes and samples. On Windows live tests list
 the real drives (printing only counts) and compare the layouts with the Windows headers. No live test
 can show a device with a problem, a throttled CPU or a worn drive.
 
+Rules 270 and 271 are tested with made-up entries in the shape `journalctl --output=json` writes, plus
+a property test for any message. On Linux a live test reads the real journal and requires every entry
+to decode, printing nothing it read. It cannot show an entry of each rule, and no test ran on a PC
+that had such an error.
+
 The Event Log decoder and its rules are tested with made-up XML in the shape `EvtRender` writes
 (`src/findings/eventlog/tests.rs`); no event of a real PC is in the repository. On Windows two
 tests call the real API. One reads the last day of both channels and requires every event to decode
@@ -1216,7 +1238,7 @@ yet" off Windows, the age of an old read), when a read starts, and the local tim
 the link get what they show only from functions that poll the loader.
 
 ```sh
-cargo test --locked --lib -- findings   # rules 57-59 and 91-97 and the Findings page
+cargo test --locked --lib -- findings   # rules 57-59, 91-97, 270, 271 and the Findings page
 ```
 
 ## History over days (#338)

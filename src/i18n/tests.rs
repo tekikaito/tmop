@@ -425,11 +425,13 @@ fn arguments_in_another_order_are_meant() {
         // These say {bin} once more or once less.
         "goes_to_bin_later", "items_moved", "del_is_bin", "del_bin_not_emptied",
         "panel_some_candidates", "panel_some_findings", "read_not_read", "read_in_part", "read_short", "panel_from_warning",
+        // "{n} times an error of the disk {name}".
+        "found_kernel_io",
     ];
     // "belegt mit 3 Prozessen 2 GB Arbeitsspeicher": the number of processes comes first. "Images: 3 entfernt": what was removed.
     const MEANT: &[&str] = &["doing_memory_across", "doing_cpu_across", "doing_disk_across", "alert_above", "said_pruned_size", "said_pruned",
         // "{n}-mal ein Absturz von X": how often comes first. "75 Sekunden lang bei 50 %": so does how long.
-        "found_blue_screen_code", "found_file_system", "found_app_crash", "measured_plan_state", "measured_plan_clock", "measured_system_limit", "measured_no_cause"];
+        "found_blue_screen_code", "found_file_system", "found_app_crash", "found_kernel_io", "found_program_crash", "measured_plan_state", "measured_plan_clock", "measured_system_limit", "measured_no_cause"];
     let order = |t: &str| split(t).unwrap().into_iter().filter_map(|p| if let Part::Arg(a) = p { Some(a.to_string()) } else { None }).collect::<Vec<_>>();
     for (lang, meant) in [(Lang::De, MEANT), (Lang::ZhCn, CHINESE)] {
         let c = Catalog::read(lang.file().unwrap(), TABLE, lang.forms());

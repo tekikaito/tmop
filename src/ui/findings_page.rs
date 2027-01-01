@@ -57,7 +57,7 @@ pub struct View<'a> {
     pub loading: bool,
     /// The read failed as a whole (the worker's error).
     pub error: Option<&'a str>,
-    /// This system has a source TMOP can read (Windows); elsewhere "not available on this system yet".
+    /// This system has a source TMOP can read (Windows, Linux); elsewhere "not available on this system yet".
     pub available: bool,
     /// The time now, seconds since 1970 UTC: how old the read is.
     pub now: i64,
@@ -95,7 +95,7 @@ pub fn polled_link(lang: Lang, load: &mut Loader<Read>, now: i64, offset: i64) -
 }
 
 /// Whether this system has a source TMOP can read.
-pub const AVAILABLE: bool = cfg!(windows);
+pub const AVAILABLE: bool = cfg!(any(windows, target_os = "linux"));
 
 /// The subtitle: what is being done, or how many findings over how many days, the sources read in
 /// part or not at all, the records not judged, and when it was read (rule 57).
@@ -268,7 +268,7 @@ pub fn summary_link(lang: Lang, v: View<'_>) -> String {
 
 /// The tooltip of the Summary link: what the findings are, and when they were read.
 pub fn link_tooltip(lang: Lang, v: View<'_>, offset: i64) -> String {
-    let what = if v.available { tr!(lang, problems_hint) } else { tr!(lang, problems_hint_unavailable) };
+    let what = if v.available && cfg!(target_os = "linux") { tr!(lang, problems_hint_linux) } else if v.available { tr!(lang, problems_hint) } else { tr!(lang, problems_hint_unavailable) };
     match v.report {
         Some(r) if v.available && !v.loading => format!("{what}\n{}", tr!(lang, problems_read_at, time = clock(lang, r.read_at, offset))),
         _ => what.to_string(),
@@ -826,6 +826,9 @@ mod tests {
             let o = t.report(T, 0.0).observations.remove(0);
             finding(o.rule, &o.subject, &o.detail.unwrap());
         }
+        for rule in crate::findings::journal::RULES {
+            finding(rule, name, "");
+        }
         out
     }
 
@@ -967,7 +970,8 @@ mod tests {
     #[test]
     fn the_link_tooltip_says_when_it_was_read() {
         let ok = report(&[SourceState::Readable], 0);
-        assert_eq!(link_tooltip(Lang::En, v(Some(&ok)), 0), "Problems Windows recorded (disk and file system errors, crashes, unexpected shutdowns), devices with a problem, a CPU held below its limit and drive health\nRead at 24 Dec 18:02");
+        let what = if cfg!(target_os = "linux") { "Problems the system journal recorded (disk, file system and hardware errors, crashes, failed units)" } else { "Problems Windows recorded (disk and file system errors, crashes, unexpected shutdowns), devices with a problem, a CPU held below its limit and drive health" };
+        assert_eq!(link_tooltip(Lang::En, v(Some(&ok)), 0), format!("{what}\nRead at 24 Dec 18:02"));
         assert!(!link_tooltip(Lang::En, v(None), 0).contains("Read at"));
     }
 

@@ -273,7 +273,7 @@ pub fn infos() -> Vec<ToolInfo> {
             NAMES[1],
             "Recorded problems",
             "Lists problems this computer recorded, each with its evidence, a count and its first and last time: on Windows disk errors, crashes, unexpected restarts and failed services from the Event Log of the last 7 days, \
-             and devices with a problem and NVMe drive health. The result has two lists and both matter: as_it_is_now, with the last two: how they are at the time of the read, not in the time range asked for; and findings, with what was recorded in that range. Tell the person about both. Not read: the CPU's clock over time (only an open TMOP window watches it), SATA drive health, and on Linux and macOS any source yet. \
+             and devices with a problem and NVMe drive health; on Linux disk, file system, memory and hardware errors, crashes and failed units from the systemd journal of the last 7 days. The result has two lists and both matter: as_it_is_now, with devices and drives: how they are at the time of the read, not in the time range asked for; and findings, with what was recorded in that range. Tell the person about both. Not read: the CPU's clock over time (only an open TMOP window watches it), SATA drive health, on Linux drive health, and on macOS any source yet. \
              Always look at sources and conclusion: a source that was not read, or only in part, says so with the reason, and an empty list is never proof that there are no problems. It can take a minute or more."
                 .into(),
             json!({
