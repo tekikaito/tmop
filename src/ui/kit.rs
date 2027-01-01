@@ -229,8 +229,9 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     }
 }
 
-/// The categorical colours of treemap cells, share bars and legends, in the design's order.
-pub fn category_color(i: usize) -> Color32 {
+/// The categorical colours of treemap cells, share bars, legends and log sources, in the design's
+/// order, on `pal`.
+pub fn category_color(pal: &Palette, i: usize) -> Color32 {
     const C: [Color32; 8] = [
         Color32::from_rgb(0x5E, 0xEA, 0xD4),
         Color32::from_rgb(0x8B, 0x9C, 0xFF),
@@ -241,7 +242,17 @@ pub fn category_color(i: usize) -> Color32 {
         Color32::from_rgb(0xE8, 0xEC, 0xF5),
         Color32::from_rgb(0xFF, 0x7A, 0x8A),
     ];
-    C[i % C.len()]
+    // Asked for every cell and log line of a frame, so the last palette's colours are kept.
+    thread_local!(static LAST: std::cell::Cell<Option<(Palette, [Color32; 8])>> = const { std::cell::Cell::new(None) });
+    let of = match LAST.get() {
+        Some((p, of)) if p == *pal => of,
+        _ => {
+            let of = C.map(|c| pal.category(c));
+            LAST.set(Some((*pal, of)));
+            of
+        }
+    };
+    of[i % of.len()]
 }
 
 // ---------------------------------------------------------------------------

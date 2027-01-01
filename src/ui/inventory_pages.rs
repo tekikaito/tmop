@@ -522,12 +522,12 @@ impl App {
             if ranked.is_empty() {
                 widgets::bar(&p, bar, 0.0, pal.accent);
             } else {
-                let mut parts: Vec<(f32, Color32)> = ranked.iter().take(5).enumerate().map(|(i, e)| (time(e) as f32, category_color(i))).collect();
+                let mut parts: Vec<(f32, Color32)> = ranked.iter().take(5).enumerate().map(|(i, e)| (time(e) as f32, category_color(&pal, i))).collect();
                 let top5: u64 = ranked.iter().take(5).map(|e| time(e)).sum();
                 parts.push((total_cpu.saturating_sub(top5) as f32, pal.raise(0.18)));
                 widgets::share_bar(&p, bar, &parts, 2.0);
                 let pct = |t: u64| t as f64 * 100.0 / total_cpu.max(1) as f64;
-                let mut labels: Vec<(String, Color32)> = ranked.iter().take(5).enumerate().map(|(i, e)| (format!("{} {:.0}%", clip_name(&e.name), pct(time(e))), category_color(i))).collect();
+                let mut labels: Vec<(String, Color32)> = ranked.iter().take(5).enumerate().map(|(i, e)| (format!("{} {:.0}%", clip_name(&e.name), pct(time(e))), category_color(&pal, i))).collect();
                 if total_cpu > top5 {
                     labels.push((tr!(lang, history_others, share = format!("{:.0}%", pct(total_cpu - top5))), pal.raise(0.18)));
                 }
