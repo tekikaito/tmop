@@ -1,5 +1,5 @@
 //! TMOP's read-only tools for an assistant (#341): the snapshot, the findings, the history, the
-//! busiest processes, the clean-up candidates and the drives and devices, as a [`ToolRegistry`] that `TMOP --mcp` serves.
+//! busiest processes, the clean-up candidates, the drives and devices and the lists of its pages, as a [`ToolRegistry`] that `TMOP --mcp` serves.
 //!
 //! The registry ([`Tools`]) takes its data through the small trait [`Data`], so the tests use
 //! made-up data; [`live::Live`] is the one that reads this PC. What a tool does with the data is
@@ -33,11 +33,13 @@
 //! - **Rules 116 and 117, the clean-up candidates** ([`cleanup`]), from the file of rule 115
 //!   ([`crate::pro::candidates::saved`]); whether an item is still there, from [`presence`].
 //! - **Rule 118, drives and devices** ([`hardware`]).
+//! - **Rules 290 to 292, the lists of the pages** ([`lists`]).
 
 pub mod cleanup;
 pub mod findings;
 pub mod hardware;
 pub mod history;
+pub mod lists;
 pub mod live;
 pub mod presence;
 pub mod time;
@@ -51,7 +53,12 @@ use crate::findings::SourceReport;
 use crate::mcp::{Cancel, ToolAnnotations, ToolInfo, ToolRegistry};
 use crate::metrics::Snapshot;
 use crate::pro::candidates::saved::LastScan;
+use crate::pro::apps::App;
 use crate::pro::candidates::Level;
+use crate::pro::connections::Conn;
+use crate::pro::drivers::{Kind, Service};
+use crate::pro::inventory::StartupApp;
+use crate::pro::power::PowerInfo;
 use crate::process::ProcessRow;
 use crate::snapshot::{output, Document, Gate, Identity, Privacy, Safe, Text};
 use serde_json::{json, Map, Value};
@@ -87,7 +94,16 @@ pub trait Data: Send + Sync {
     fn disk(&self, root: &Path, cancel: &Cancel) -> Box<dyn presence::Disk>;
     /// What the readers of drives and devices give; `None` when `cancel` was raised.
     fn hardware(&self, cancel: &Cancel) -> Option<hardware::Read>;
+    // The lists of the pages, each `None` when `cancel` was raised and an error when it could not be read.
+    fn services(&self, kind: Kind, cancel: &Cancel) -> Option<Result<Vec<Service>, String>>;
+    fn startup(&self, cancel: &Cancel) -> Option<Result<Vec<StartupApp>, String>>;
+    fn installed(&self, cancel: &Cancel) -> Option<Result<Vec<App>, String>>;
+    fn connections(&self, cancel: &Cancel) -> Option<Connected>;
+    fn power(&self, cancel: &Cancel) -> Option<Result<PowerInfo, String>>;
 }
+
+/// The connections, and the processes for their names.
+pub type Connected = (Result<Vec<Conn>, String>, Vec<ProcessRow>);
 
 /// The gate at `privacy`; `None` when names would be let through and what to replace in them is not known (rule 80).
 pub fn gate(privacy: Privacy, id: &Identity) -> Option<Gate<'_>> {
@@ -102,7 +118,21 @@ pub struct Tools<D> {
 }
 
 /// The tools' names, in the order they are listed.
-pub const NAMES: [&str; 6] = ["get_snapshot", "list_findings", "get_history", "get_busiest_processes", "get_cleanup_candidates", "get_drives_and_devices"];
+pub const NAMES: [&str; 13] = [
+    "get_snapshot",
+    "list_findings",
+    "get_history",
+    "get_busiest_processes",
+    "get_cleanup_candidates",
+    "get_drives_and_devices",
+    "list_processes",
+    "list_services",
+    "list_drivers",
+    "list_startup_apps",
+    "list_installed_apps",
+    "list_connections",
+    "get_power_settings",
+];
 
 impl<D: Data> Tools<D> {
     /// The tools at `privacy`; `id` says what is replaced in names (not used at `numbers`).
@@ -164,6 +194,29 @@ impl<D: Data> Tools<D> {
         let read = self.data.hardware(cancel).ok_or_else(|| ToolError::new(CANCELLED))?;
         finish(&hardware::build(read, now, &gate))
     }
+
+    /// One of the lists of the pages ([`lists`]). The arguments are checked before anything is read.
+    fn list(&self, name: &str, args: &Map<String, Value>, cancel: &Cancel) -> Result<Map<String, Value>, ToolError> {
+        fn read<T>(from: Option<T>) -> Result<T, ToolError> {
+            from.ok_or_else(|| ToolError::new(CANCELLED))
+        }
+        let gate = self.gate()?;
+        let ask = lists::Ask::from_args(args, &gate)?;
+        let (d, now) = (&self.data, self.data.now());
+        match name {
+            "list_processes" => finish(&lists::processes(&read(d.sample(cancel))?.1, &ask, now, &gate)),
+            "list_services" => finish(&lists::services(read(d.services(Kind::Services, cancel))?, &ask, now, &gate)),
+            "list_drivers" => finish(&lists::drivers(read(d.services(Kind::Drivers, cancel))?, &ask, now, &gate)),
+            "list_startup_apps" => finish(&lists::startup(read(d.startup(cancel))?, &ask, now, &gate)),
+            "list_installed_apps" => finish(&lists::installed(read(d.installed(cancel))?, &ask, now, &gate)),
+            "list_connections" => {
+                let (all, processes) = read(d.connections(cancel))?;
+                finish(&lists::connections(all, &processes, &ask, now, &gate))
+            }
+            "get_power_settings" => finish(&lists::power(read(d.power(cancel))?, now, &gate)),
+            _ => Err(ToolError::new("There is no such tool")),
+        }
+    }
 }
 
 impl<D: Data> ToolRegistry for Tools<D> {
@@ -179,7 +232,7 @@ impl<D: Data> ToolRegistry for Tools<D> {
             "get_busiest_processes" => self.busiest(arguments, cancel),
             "get_cleanup_candidates" => self.cleanup(arguments, cancel),
             "get_drives_and_devices" => self.hardware(cancel),
-            _ => Err(ToolError::new("There is no such tool")),
+            _ => self.list(name, arguments, cancel),
         }
     }
 }
@@ -250,6 +303,8 @@ pub fn infos() -> Vec<ToolInfo> {
     let at = |what: &str| json!({"type": "string", "description": format!("{what}, as a date and time with its zone, such as 2026-01-31T18:00:00Z or 2026-01-31T20:00:00+02:00.")});
     let minutes = |what: &str, min: i64| json!({"type": "integer", "minimum": min, "maximum": time::MAX_RANGE_MINUTES, "description": what});
     let rows = |what: &str, default: usize, most: usize| json!({"type": "integer", "minimum": 1, "maximum": most, "description": format!("The most {what} to return (default {default}).")});
+    let search = |what: &str| json!({"type": "string", "description": format!("Only {what} whose name contains this, as the names are shown here; capital letters do not matter. Not available at the privacy level numbers.")});
+    let which = |what: &str, words: &[&str]| json!({"type": "string", "enum": words, "description": format!("Which {what} to list (default all).")});
     let last = "The last so many minutes up to now, in place of from and to.";
     let tool = |name: &str, title: &str, description: String, properties: Value| ToolInfo {
         name: name.into(),
@@ -331,6 +386,68 @@ pub fn infos() -> Vec<ToolInfo> {
             "Drives and devices now",
             "Reads how this computer's drives and devices are now (Windows only): every drive with what it reports about its own health (NVMe drives; the health of SATA and USB drives is not read, and each such drive says so), and the devices with a problem code in Device Manager. \
              \"not readable\" comes with the reason and never means that a drive or device is fine. Serial numbers are never given. For what was recorded in the past, such as disk errors, use list_findings. It can take up to 20 seconds."
+                .into(),
+            json!({}),
+        ),
+        tool(
+            NAMES[6],
+            "Processes now",
+            "Lists the processes as they are now, measured over about a second and sorted by what you choose: CPU, memory, reads and writes, graphics, threads or handles; also how many of a program's processes are suspended or (on Windows only) not responding. \
+             Processes of one name are one row with their sums unless each is true. A program that is not in the list may be below the cut: see total and note. \
+             Does not give command lines, window titles or accounts, and nothing of the past (see get_busiest_processes)."
+                .into(),
+            json!({
+                "sort_by": {"type": "string", "enum": lists::SORTS, "description": "What to sort by, the highest first (default cpu)."},
+                "each": {"type": "boolean", "description": "true: each process in a row of its own, with its id (default false)."},
+                "name_contains": search("programs"),
+                "limit": rows("rows", lists::DEFAULT_ROWS, lists::MAX_ROWS),
+            }),
+        ),
+        tool(
+            NAMES[7],
+            "Services",
+            "Lists the services of this computer with their state and how they are started. A service that starts automatically and is not running is often fine: many stop by themselves when they have nothing to do. \
+             Does not give the program behind a service or its command line, and does not say why one stopped: for services that failed use list_findings."
+                .into(),
+            json!({"which": which("services", &lists::WHICH[..3]), "name_contains": search("services"), "limit": rows("services", lists::DEFAULT_ROWS, lists::MAX_ROWS)}),
+        ),
+        tool(
+            NAMES[8],
+            "Drivers",
+            "Lists the drivers (on Linux the kernel modules, on macOS the kernel extensions) with their state, how they are started, who made them and their version. \
+             One whose maker could not be read is not among not_from_the_system_maker. It does not know whether a newer version exists, and an old version is not a problem by itself. For devices that do not work use get_drives_and_devices."
+                .into(),
+            json!({"which": which("drivers", &lists::WHICH), "name_contains": search("drivers, or makers,"), "limit": rows("drivers", lists::DEFAULT_ROWS, lists::MAX_ROWS)}),
+        ),
+        tool(
+            NAMES[9],
+            "Startup apps",
+            "Lists the programs that start when the person signs in (on macOS also those that start with the system): name, maker, whether the entry is switched on and where it is registered. \
+             Does not give the command an entry runs, and does not measure how much an entry slows the start down. Services and scheduled tasks are not in this list (see list_services)."
+                .into(),
+            json!({"name_contains": search("entries, or makers,"), "limit": rows("entries", lists::DEFAULT_ROWS, lists::MAX_ROWS)}),
+        ),
+        tool(
+            NAMES[10],
+            "Installed apps",
+            "Lists the installed apps, the newest first: name, version, maker, the day they were installed and their size, as their installers registered them. Many apps do not register a day or a size, and on macOS there is no size; those without a day come last. \
+             Useful for what changed before a problem began. Does not say whether an app is used, and does not give folders."
+                .into(),
+            json!({"name_contains": search("apps, or makers,"), "limit": rows("apps", lists::DEFAULT_ROWS, lists::MAX_ROWS)}),
+        ),
+        tool(
+            NAMES[11],
+            "Network connections now",
+            "Lists which process has how many network connections now, by state and port, and whether the other end is on this computer, in the local network or in the internet. \
+             Never gives an address or the name of the other computer, and does not measure how much data goes over a connection. For the speed of the network use get_snapshot."
+                .into(),
+            json!({"name_contains": search("processes"), "limit": rows("rows", lists::DEFAULT_ROWS, lists::MAX_ROWS)}),
+        ),
+        tool(
+            NAMES[12],
+            "Power settings",
+            "Reads the active power plan and its settings that matter for speed and sleep, such as the lowest and highest processor state, whether the computer is on mains or battery, and the battery with its charge and health. \
+             A highest processor state below 100 % makes the processor slower on purpose. It does not change anything, and does not say how fast the processor runs now (see get_snapshot)."
                 .into(),
             json!({}),
         ),

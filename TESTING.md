@@ -1447,7 +1447,8 @@ The tools take their data through the small trait `Data`. The tests implement it
 (a user, a computer, programs and folders that do not exist); `live.rs` implements it for the PC with
 calls and no decision. Rules 109-113 are written out at the top of `src/tools/mod.rs`, rule 114 at
 the top of `src/mcp/start.rs`, rule 115 at the top of `src/pro/candidates/saved.rs`, rules 116 and 117
-at the top of `src/tools/cleanup.rs` and rule 118 at the top of `src/tools/hardware.rs`.
+at the top of `src/tools/cleanup.rs`, rule 118 at the top of `src/tools/hardware.rs` and rules 290 to
+292 at the top of `src/tools/lists.rs`.
 
 - **Rule 109, one privacy level**, fixed when the process starts. No tool has an argument for it; one
   passed all the same is refused by the schema, and changes nothing even past the schema. Every
@@ -1479,6 +1480,10 @@ at the top of `src/tools/cleanup.rs` and rule 118 at the top of `src/tools/hardw
   | Drives and devices: disk number, kind, health, problem codes and their meaning | yes | yes | yes |
   | Drives and devices: model, device name, class | withheld | replaced; a device name or class that is a path is withheld | replaced |
   | Drives: serial number, firmware; devices: instance id | never read | never read | never read |
+  | Lists of the pages: figures, states, ways of starting, ports, process ids, where a connection goes | yes | yes | yes |
+  | Lists of the pages: names, makers, versions, install day, the place of a startup entry, the power plan | withheld | replaced; withheld when it is a path | replaced |
+  | Lists of the pages: program paths of processes | withheld | withheld | replaced |
+  | Lists of the pages: command of a startup entry, path of a service or an app, network addresses, accounts | never given | never given | never given |
 
   "Replaced" is rule 81 (user name, profile folder, computer name, serials), for findings after
   rule 59 (also other people's profile folders). Their limits hold here too. `\Device\HarddiskVolume3`
@@ -1602,6 +1607,20 @@ at the top of `src/tools/cleanup.rs` and rule 118 at the top of `src/tools/hardw
 - **Rule 118, drives and devices.** Every drive is listed, also a healthy one and one whose health was
   not read, with its own reason; a list Windows did not give or ended early says so. The read has the
   time limit of the Findings page and shares its guard, so a drive that hangs is not asked twice.
+- **Rule 290, a list of the pages says how it stands** (processes, services, drivers, startup apps,
+  installed apps, connections, power settings). One that could not be read is not readable with the
+  reason and never empty. The total counts what the arguments chose, before the cut. A sum over the
+  processes of a program is "at least" when one of them has no reading. Where a reader passes over a
+  part it could not read, `may_miss` says that entries can be missing. What only one system says (a
+  program that does not respond) is not readable on the others, and a connection without a known
+  owner has no process id, not 0.
+- **Rule 291, what is in no list at any level:** command lines, window titles, accounts and network
+  addresses. A systemd unit made from a template shows no instance (`sshd@<instance>.service`) and no
+  description, because both can hold an address or an account. The other end of a connection is its port and whether it is on this computer, in the
+  local network or in the internet.
+- **Rule 292, a search sees only what is shown.** `name_contains` is compared with the names as the
+  level shows them, so it finds no replaced, withheld or cut-off text. At `numbers` it is a tool error,
+  and the rows are not in the order of the names.
 
 `tests/mcp.rs` starts the built program with folders of its own, calls every tool, checks that every
 line on standard output is JSON-RPC, that each level is the one in force, that the off marker and a
@@ -1609,7 +1628,7 @@ damaged settings file are said, and that no file in the data folder was added, r
 written. One of its two seeded candidates is not on the disk and has to be missing from the list.
 Where the user name or the computer name cannot be read, the tests that need names skip with a
 `skipped` line in the log (group `identity`). The first four tools were tried once with a real client
-(Claude Code on Windows); the two of rules 115 to 118 have not been.
+(Claude Code on Windows); the others have not been.
 
 ```sh
 cargo test --locked --lib -- mcp:: tools::

@@ -693,7 +693,7 @@ mod wording {
 
     /// (file, spelling, how many times, why it stays). The count makes an exception cover the
     /// occurrences it was written for, not every later one in the same file.
-    const ALLOWED: [(&str, &str, usize, &str); 14] = [
+    const ALLOWED: [(&str, &str, usize, &str); 16] = [
         ("src/metrics/reading.rs", "\"\\u{2014}\"", 1, "the definition of NONE_TEXT"),
         ("src/metrics/reading.rs", "n/a", 1, "the definition of NONE_PLAIN"),
         ("src/i18n/texts.rs", "n/a", 1, "the Docker panel's host and engine, reworded with #269"),
@@ -707,6 +707,8 @@ mod wording {
         ("src/ui/inventory_words/tests.rs", "\"Unknown\"", 1, "the same state in the list of the test"),
         ("src/pro/inventory.rs", "\"Unknown\"", 1, "the firmware type Windows reports as unknown"),
         ("src/pro/power.rs", "\"Unknown\"", 1, "a boost policy value without a name"),
+        ("src/tools/lists.rs", "\"Unknown\"", 1, "matches the start type of the readers above, which is then not readable"),
+        ("src/tools/lists_tests.rs", "\"Unknown\"", 1, "the same start type in the list of the test"),
         ("src/i18n/texts.rs", "not reported", 2, "the one sentence of a card whose figures this system never gives"),
     ];
 

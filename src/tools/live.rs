@@ -8,14 +8,18 @@
 use super::hardware;
 use super::history::{recording, Read};
 use super::presence::{Disk, Looks};
-use super::Data;
+use super::{Connected, Data};
 use crate::findings::devices::Raw;
 use crate::findings::drives::RawDrive;
 use crate::findings::{self, cpulimit, devices, drives, Asked, SourceReport, SourceState};
 use crate::history::{store, Config};
 use crate::mcp::Cancel;
 use crate::metrics::{Collector, Snapshot};
+use crate::pro::apps::App;
 use crate::pro::candidates::saved::{self, LastScan};
+use crate::pro::drivers::{Kind, Service};
+use crate::pro::inventory::{self, StartupApp};
+use crate::pro::power::PowerInfo;
 use crate::process::ProcessRow;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -86,6 +90,35 @@ impl Data for Live {
     fn hardware(&self, cancel: &Cancel) -> Option<hardware::Read> {
         both(cancel, drives::ask, devices::ask)
     }
+
+    fn services(&self, kind: Kind, cancel: &Cancel) -> Option<Result<Vec<Service>, String>> {
+        unless(cancel, || crate::pro::drivers::read(kind))
+    }
+
+    fn startup(&self, cancel: &Cancel) -> Option<Result<Vec<StartupApp>, String>> {
+        unless(cancel, || inventory::startup_readable().and_then(|()| inventory::startup_apps()))
+    }
+
+    fn installed(&self, cancel: &Cancel) -> Option<Result<Vec<App>, String>> {
+        unless(cancel, crate::pro::apps::read)
+    }
+
+    fn connections(&self, cancel: &Cancel) -> Option<Connected> {
+        let all = unless(cancel, crate::pro::connections::read)?;
+        unless(cancel, || Collector::new().collect().1).map(|processes| (all, processes))
+    }
+
+    fn power(&self, cancel: &Cancel) -> Option<Result<PowerInfo, String>> {
+        unless(cancel, crate::pro::power::read)
+    }
+}
+
+/// What `read` gives; `None` when `cancel` was raised before or meanwhile.
+fn unless<T>(cancel: &Cancel, read: impl FnOnce() -> T) -> Option<T> {
+    let going = || (!cancel.is_cancelled()).then_some(());
+    going()?;
+    let got = read();
+    going().map(|()| got)
 }
 
 /// Asks for the drives and then the devices, `cancel` before each and at the end.

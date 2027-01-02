@@ -50,6 +50,23 @@ impl Data for Any {
         let drives = self.0.iter().map(|s| drives::RawDrive { number: 0, descriptor: Ok([&[0; 16][..], &[36, 0, 0, 0], &[0; 16], s.as_bytes()].concat()), health: Some(Ok(s.clone().into_bytes())) }).collect();
         Some(hardware::Read { drives: Asked::Answered(Ok(drives)), devices: Asked::Answered(Ok(Raw { devices, ..Raw::default() })) })
     }
+    fn services(&self, _: Kind, _: &Cancel) -> Option<Result<Vec<Service>, String>> {
+        Some(Ok(self.0.iter().map(|s| Service { name: s.clone(), display: s.clone(), start: s.clone(), company: s.clone(), version: s.clone(), ..Default::default() }).collect()))
+    }
+    fn startup(&self, _: &Cancel) -> Option<Result<Vec<StartupApp>, String>> {
+        Some(Ok(self.0.iter().map(|s| StartupApp { name: s.clone(), location: s.clone(), publisher: s.clone(), ..Default::default() }).collect()))
+    }
+    fn installed(&self, _: &Cancel) -> Option<Result<Vec<App>, String>> {
+        Some(Ok(self.0.iter().map(|s| App { name: s.clone(), version: s.clone(), publisher: s.clone(), install_date: s.clone(), ..Default::default() }).collect()))
+    }
+    fn connections(&self, cancel: &Cancel) -> Option<Connected> {
+        Some((Err(self.0.concat()), self.sample(cancel)?.1))
+    }
+    fn power(&self, _: &Cancel) -> Option<Result<PowerInfo, String>> {
+        use crate::pro::power::{PolicyRow, PolicyValue, Setting};
+        let policy = self.0.iter().map(|s| PolicyRow { setting: Setting::MaxState, ac: PolicyValue::Figure(s.clone()), dc: PolicyValue::Empty }).collect();
+        Some(Ok(PowerInfo { scheme_name: self.0.concat(), policy, ..Default::default() }))
+    }
 }
 
 fn no_pc_text(v: &Value) -> bool {
