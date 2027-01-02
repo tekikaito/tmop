@@ -74,6 +74,7 @@ pub struct ProState {
     pub rec_dir_text: String,
     pub rec_limit: usize,
     pub inv: super::inventory_pages::InventoryState,
+    pub day_history: super::day_history::DayHistory,
     pub cpu_details: Option<crate::pro::inventory::CpuDetails>,
     /// The Findings page's read (#336), shared with the Summary hero's link.
     pub findings: Loader<crate::findings::Read>,

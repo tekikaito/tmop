@@ -42,6 +42,7 @@
 //!   may read, and "Delete history" removes the day files from any TMOP: a writer opens a file
 //!   only for one append, so a deleted file is just started again.
 
+pub mod days;
 pub mod format;
 pub mod store;
 
@@ -105,6 +106,24 @@ pub struct Row {
     pub top_mem: Option<TopMem>,
     /// The physical disks, in the order the system lists them.
     pub disks: Vec<DiskRow>,
+    /// GPU utilisation (%), the busiest GPU's as on the pages, average and peak. This and what
+    /// follows is in the files since 0.33.
+    pub gpu_avg_pct: Option<f32>,
+    pub gpu_max_pct: Option<f32>,
+    /// In how many of the samples the system reported the CPU as held back
+    /// ([`crate::metrics::cpu_limit`], rule 268); `None` when no sample told. It does not say why.
+    pub cpu_held_samples: Option<u32>,
+    /// The game that ran in the interval.
+    pub game: Option<GameRow>,
+}
+
+/// A game in a row.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct GameRow {
+    /// The file name of its program.
+    pub exe: String,
+    /// Its name as the program file gives it, never a window title; empty when it gives none.
+    pub title: String,
 }
 
 /// The busiest process by CPU in a row: its name only.
@@ -388,6 +407,10 @@ struct Bucket {
     temp: Acc,
     cpu_temp: Acc,
     gpu_temp: Acc,
+    gpu: Acc,
+    /// Samples that told whether the CPU is held back, and those that said it is.
+    held_told: u32,
+    held: u32,
     disks: Vec<DiskAcc>,
     procs: HashMap<u32, ProcAcc>,
 }
@@ -440,6 +463,11 @@ impl Bucket {
         self.cpu_temp.add(s.thermal.cpu.as_ref().map(|c| f64::from(c.1)));
         let gpu = s.thermal.gpu.iter().filter(|g| g.kind == crate::metrics::GpuTempKind::Gpu && !g.held).map(|g| g.c).fold(None, |m: Option<f32>, c| Some(m.map_or(c, |m| m.max(c))));
         self.gpu_temp.add(gpu.map(f64::from));
+        self.gpu.add(s.gpu.utilization().value().filter(|_| !s.gpu.utilization_held()).map(f64::from));
+        if let Some(held) = s.cpu.limit.as_ref().and_then(|l| l.held()) {
+            self.held_told += 1;
+            self.held += u32::from(held);
+        }
         for d in &s.disk.drives {
             let i = match self.disks.iter().position(|a| a.id == d.id) {
                 Some(i) => i,
@@ -516,6 +544,10 @@ impl Bucket {
                     temp_max_c: f32_of(d.temp.max),
                 })
                 .collect(),
+            gpu_avg_pct: f32_of(self.gpu.avg()),
+            gpu_max_pct: f32_of(self.gpu.max),
+            cpu_held_samples: (self.held_told > 0).then_some(self.held),
+            game: None,
         }
     }
 }
@@ -621,6 +653,35 @@ mod tests {
         assert_eq!((row.disks[0].active_avg_pct, row.disks[0].active_max_pct, row.disks[0].read_avg_bps), (Some(20.0), Some(30.0), Some(100.0)));
         assert_eq!((row.disks[1].active_avg_pct, row.disks[1].read_avg_bps, row.disks[1].write_avg_bps), (None, None, Some(0.0)));
         assert_eq!(row.disks[0].temp_max_c, None);
+    }
+
+    /// Rule 87 for the GPU and the CPU held back: only samples that told count, and "never held" is a
+    /// 0 only when one did.
+    #[test]
+    fn the_gpu_and_the_cpu_held_back() {
+        use crate::metrics::cpu_limit::CpuLimit;
+        let mut agg = Aggregator::default();
+        let mut add = |t: i64, gpu: Option<f32>, limit: Option<f64>| {
+            let mut s = snap(1, None);
+            s.gpu.utilization_pct = gpu;
+            s.cpu.limit = CpuLimit::performance(limit, None);
+            agg.push(T0 + t, &s, &[])
+        };
+        add(0, Some(20.0), Some(100.0));
+        add(1, None, None);
+        add(2, Some(60.0), Some(70.0));
+        let row = add(60, None, None).unwrap();
+        assert_eq!((row.gpu_avg_pct, row.gpu_max_pct, row.cpu_held_samples, row.samples), (Some(40.0), Some(60.0), Some(1), 3));
+        let row = add(120, Some(0.0), Some(100.0)).unwrap();
+        assert_eq!((row.gpu_avg_pct, row.gpu_max_pct, row.cpu_held_samples), (None, None, None));
+        let row = agg.take().unwrap();
+        assert_eq!((row.gpu_avg_pct, row.cpu_held_samples, row.game), (Some(0.0), Some(0), None));
+        // The last reading of an idle GPU, repeated, is not one of this sample (rule 44).
+        let mut s = snap(1, None);
+        s.gpu.utilization_pct = Some(7.0);
+        s.gpu.adapters = vec![crate::metrics::GpuAdapter { utilization_pct: Some(7.0), read: crate::metrics::GpuRead::Held, ..Default::default() }];
+        agg.push(T0 + 180, &s, &[]);
+        assert_eq!(agg.take().unwrap().gpu_avg_pct, None);
     }
 
     /// Rule 87 for processes: the name only, a process without a figure is never named, the

@@ -459,7 +459,7 @@ pub struct Status {
 }
 
 enum Cmd {
-    Row(Row),
+    Row(Box<Row>),
     Delete,
     /// The settings changed.
     Wake,
@@ -597,7 +597,7 @@ impl Handle {
             }
             if let Some(row) = agg.push(clock(), snap, procs) {
                 drop(agg);
-                let _ = tx.send(Cmd::Row(row));
+                let _ = tx.send(Cmd::Row(Box::new(row)));
             }
         }
     }
@@ -629,7 +629,7 @@ impl Handle {
 
     #[cfg(test)]
     fn send_row(&self, row: Row) {
-        let _ = self.tx.send(Cmd::Row(row));
+        let _ = self.tx.send(Cmd::Row(Box::new(row)));
     }
 
     /// Stops the writer thread and waits for it (tests; TMOP itself only drops the handle).
@@ -920,7 +920,7 @@ mod tests {
         names.sort();
         assert_eq!(names, ["2025-12-24.tmh", "2025-12-25.tmh", "2025-12-26.tmh"]);
         let text = std::fs::read_to_string(dir.join("2025-12-25.tmh")).unwrap();
-        assert!(text.starts_with("# tmop-history 1\n") && text.lines().count() == 3, "{text}");
+        assert!(text.starts_with("# tmop-history 2\n") && text.lines().count() == 3, "{text}");
         let starts = |from, to| read_range_in(&dir, from, to).iter().map(|r| r.start).collect::<Vec<_>>();
         assert_eq!(starts(T0, T0 + 120), [T0, T0 + 60]);
         assert_eq!(starts(T0 - 3600, T0 + 1), [T0 - 60, T0]);

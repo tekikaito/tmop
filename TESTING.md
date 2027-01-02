@@ -946,7 +946,7 @@ into the program: `src/i18n/de.txt` and `src/i18n/zh-CN.txt`. `src/i18n/file.rs`
 `docs/translating/german-glossary.md` and `docs/translating/chinese-glossary.md`. Simplified Chinese has all texts and is marked as
 experimental, as nobody who speaks it has read them all. German so far: the sidebar, the header and the status bar, the popout, the compact mode, the menu of the icon in the
 notification area, the menu of a table's header, all sections of the *Settings*, the notifications of the alerts, the *Summary* page, the
-*Processes* page with its details, menus and dialogs, the *Performance* page with *GPU activity*, the *Connections* page, the *Power & Freq* page, the *Flight Recorder* page, the *Findings* page, the *Installed Apps* page, the *Benchmarks* page, the *System Info*, *App history*, *Startup apps*, *Users* and *Services* pages with the questions before a service is stopped, the *Drivers* page, and the *Disk Space* page with *Clean up*, *Candidates* and the questions before something is deleted, the assistant's panels on *Findings* and *Candidates* without what is sent to the model and what it answers, and the *Docker* page without what the engine, a container or Compose says itself.
+*Processes* page with its details, menus and dialogs, the *Performance* page with *GPU activity*, the *Connections* page, the *Power & Freq* page, the *Flight Recorder* page, the *Findings* page, the *Installed Apps* page, the *Benchmarks* page, the *System Info*, *History* (both views), *Startup apps*, *Users* and *Services* pages with the questions before a service is stopped, the *Drivers* page, and the *Disk Space* page with *Clean up*, *Candidates* and the questions before something is deleted, the assistant's panels on *Findings* and *Candidates* without what is sent to the model and what it answers, and the *Docker* page without what the engine, a container or Compose says itself.
 
 - **Rule 223, a text is a whole sentence.** Every language has its own sentence with its own order of the arguments and its
   own plural forms; nothing is glued from parts. Entries that each stand for themselves may be listed side by side, divided by a dot
@@ -1389,10 +1389,18 @@ of `src/history/mod.rs`) continue the numbered list.
   Tested with two stores (also with the folder deleted under the first) and with two writer
   threads on one scratch folder, waiting for what the threads report.
 
+- **Rule 312, an hour says only what its rows say** (`src/history/days.rs`): the days and hours are those of
+  the local clock, an hour without rows is none, and a figure no row has is none. What is shown for the CPU
+  is the highest average of a minute, as nearly every hour has a sample near 100%. `by_hour` is fed made-up
+  rows and a made-up clock, also one that goes back an hour; `read` reads a scratch folder.
+- **Rule 313, a cell says what was recorded** (`src/ui/day_history.rs`): an hour without rows, one without a
+  reading, one that has not begun and a low figure all look different. The page itself is drawn by
+  `tests/language_frame.rs`, where a click on a cell shows its hour.
+
 The tests added for the review findings of #346 were each checked to fail with their fix taken out.
 
 ```sh
-cargo test --locked --lib -- history:: settings:: ui::settings_page
+cargo test --locked --lib -- history:: settings:: ui::settings_page ui::day_history
 ```
 
 ## MCP server (#341)

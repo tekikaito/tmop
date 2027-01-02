@@ -670,7 +670,7 @@ docker_show_hint #3e31 = Es wurde kein Docker gefunden. Die Seite richtet eine e
 
 # ---- Settings, History
 
-history_hint #0dad = Eine Zeile pro Minute auf diesem PC: CPU, Arbeitsspeicher, jeder Datenträger, Temperaturen und die Namen des aktivsten Programms nach CPU und nach Arbeitsspeicher. TMOP sendet sie nirgendwohin; ein mit TMOP --mcp verbundener Assistent kann sie lesen. Aus: keine neuen Zeilen; Vorhandenes wird weiterhin nach den eingestellten Tagen gelöscht oder sofort mit „Verlauf löschen“. Aus gilt für jedes geöffnete TMOP; jedes davon bleibt dann aus, bis der Verlauf dort eingeschaltet wird.
+history_hint #53e0 = Eine Zeile pro Minute auf diesem PC: CPU-, Arbeitsspeicher- und GPU-Auslastung, ob das System die CPU begrenzt hat, jeder Datenträger, Temperaturen und die Namen des aktivsten Programms nach CPU und nach Arbeitsspeicher. TMOP sendet sie nirgendwohin; ein mit TMOP --mcp verbundener Assistent kann sie lesen. Aus: keine neuen Zeilen; Vorhandenes wird weiterhin nach den eingestellten Tagen gelöscht oder sofort mit „Verlauf löschen“. Aus gilt für jedes geöffnete TMOP; jedes davon bleibt dann aus, bis der Verlauf dort eingeschaltet wird.
 history_keep #deb9 = Messwerte im Verlauf speichern
 history_days #b128 = Aufbewahrung in Tagen
 days.one #14af = {n} Tag
@@ -1977,6 +1977,36 @@ history_peak #9dcc = Max. RAM
 history_launches #d605 = Starts
 history_running #7942 = Aktiv
 history_collecting #4a4a = Wird erfasst…
+
+nav_day_history #c31a = Tagesverlauf
+days_about #7569 = eine Zeile pro Minute
+days_stay #7558 = bleibt auf diesem PC
+days_off #b36b = ausgeschaltet
+days_in_part #a2f4 = ein Teil war nicht lesbar
+days_reading #7753 = Verlauf wird gelesen…
+days_none #cf63 = Noch kein Verlauf.\nTMOP schreibt eine Zeile pro Minute, solange es läuft; die erste Stunde erscheint hier nach ein bis zwei Minuten.
+days_none_off #42e3 = Der Verlauf ist ausgeschaltet.\nEinschalten lässt er sich in den Einstellungen mit „Messwerte im Verlauf speichern“.
+days_cpu #d763 = CPU · stärkste Minute je Stunde
+days_memory #96c8 = Arbeitsspeicher · Höchstwert je Stunde
+days_temperature #e600 = Temperatur · Höchstwert je Stunde
+days_up_to #f6ba = bis {value}
+days_over #49ed = über {value}
+days_not_running #2fb1 = TMOP lief nicht
+days_row #372d = {weekday} {day}.
+days_date #148e = {weekday}, {day}. {month}
+days_hour #2c8f = {from} bis {to} Uhr
+days_empty_hour #5b7a = Zu dieser Stunde gibt es keine Zeilen: TMOP lief nicht, oder der Verlauf war ausgeschaltet.
+days_unread_hour #b0bd = Zu dieser Stunde gibt es keine lesbaren Zeilen. Einige Zeilen oder Dateien des Verlaufs waren nicht lesbar; oder TMOP lief nicht, oder der Verlauf war ausgeschaltet.
+days_no_lines #32d9 = Keine lesbaren Zeilen
+days_avg_peak #9e08 = Ø {avg} · Spitze {peak}
+days_top_cpu #44fa = Aktivstes Programm nach CPU
+days_top_memory #9e05 = Aktivstes Programm nach Arbeitsspeicher
+days_minutes #35b8 = {n} von {of} min
+days_memory_most #040e = höchstens {used} / {total}
+days_gpu #fb91 = GPU-Auslastung
+days_average #87b4 = Ø {value}
+days_held #58d3 = CPU begrenzt
+days_held_about #36de = Minuten, in denen das System mindestens einmal gemeldet hat, dass es die CPU begrenzt. Einen Grund hält TMOP nicht fest.
 
 # ---- Startup apps
 

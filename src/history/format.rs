@@ -1,11 +1,11 @@
 //! The line format of the history's day files, and its pure encoder and decoder (rule 88).
 //!
-//! A day file is UTF-8 text. It starts with the line `# tmop-history 1`; every other line is one
-//! [`Row`], written as 18 fields separated by a tab and ended by `\n`:
+//! A day file is UTF-8 text. It starts with the line `# tmop-history 2`; every other line is one
+//! [`Row`], written as 22 fields separated by a tab and ended by `\n`:
 //!
 //! | # | Field | Unit |
 //! |--:|---|---|
-//! | 0 | format version, `1` | |
+//! | 0 | format version, `2` | |
 //! | 1 | start of the interval | seconds since 1970, UTC |
 //! | 2 | length of the interval | seconds |
 //! | 3 | samples the row was made from | count |
@@ -17,23 +17,30 @@
 //! | 12, 13 | busiest process by CPU: name, average share | %, one decimal |
 //! | 14, 15 | busiest process by memory: name, peak private working set | bytes |
 //! | 16 | the disks, `;` between disks | see below |
-//! | 17 | check sum of the line before its last tab: FNV-1a 32, 8 lower-case hex digits | |
+//! | 17, 18 | GPU utilisation, average and peak | %, one decimal |
+//! | 19 | samples in which the system reported the CPU as held back | count, at most field 3 |
+//! | 20 | the game that ran, `exe|title` (the title may be empty) | |
+//! | 21 | check sum of the line before its last tab: FNV-1a 32, 8 lower-case hex digits | |
 //!
 //! A disk is `id|title|active average|active peak|read average|write average|temperature peak`
 //! (%, %, bytes/s, bytes/s, °C). An empty field is no reading: never written as 0, and read back
 //! as no reading. Names have tabs, line ends, `;`, `|` and control characters replaced by a
 //! space and are cut to [`MAX_NAME`] characters.
 //!
+//! Version 1 (up to 0.32) has no fields 17 to 20: the check sum is its field 17. Its lines still
+//! read, with no reading for what it did not have. Each line says its version itself, so a day file
+//! can have lines of both (the day of the update). A TMOP up to 0.32 skips the lines of version 2.
+//!
 //! Lines starting with `#` are comments. A line that is not complete (no `\n` after it: the
 //! write was cut short), longer than [`MAX_LINE`], not UTF-8, of another version, with a wrong
 //! check sum or with a field that does not read (a count that is not one, NaN, an infinite or
 //! negative figure, more than [`MAX_DISKS`] disks) is skipped; the lines around it still read.
 
-use super::{DiskRow, Row, TopCpu, TopMem};
+use super::{DiskRow, GameRow, Row, TopCpu, TopMem};
 use std::fmt::Write as _;
 
 /// The first line of a day file.
-pub const HEADER: &str = "# tmop-history 1";
+pub const HEADER: &str = "# tmop-history 2";
 /// The longest line read; longer ones are skipped (a writer never writes one: [`encode`] keeps
 /// to [`MAX_NAME`] and [`MAX_DISKS`]).
 pub const MAX_LINE: usize = 16 * 1024;
@@ -41,9 +48,12 @@ pub const MAX_LINE: usize = 16 * 1024;
 pub const MAX_NAME: usize = 64;
 /// Disks kept per row.
 pub const MAX_DISKS: usize = 16;
-/// The version in field 0.
-const VERSION: &str = "1";
-const FIELDS: usize = 18;
+/// The version in field 0, and the fields of its lines.
+const VERSION: &str = "2";
+const FIELDS: usize = 22;
+/// The version up to 0.32, still read.
+const VERSION_1: &str = "1";
+const FIELDS_1: usize = 18;
 
 /// FNV-1a, 32 bits: finds a line changed or cut on disk. Not a defence against someone who
 /// writes the files on purpose, which needs none: the history is the user's own.
@@ -98,9 +108,10 @@ pub fn encode(row: &Row) -> String {
         })
         .take(MAX_DISKS)
         .collect();
+    let game = row.game.as_ref().map(|g| (clean_name(&g.exe), clean_name(&g.title))).filter(|(exe, _)| !exe.is_empty());
     let _ = write!(
         s,
-        "{VERSION}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{cpu_name}\t{cpu_pct}\t{mem_name}\t{mem_bytes}\t{}",
+        "{VERSION}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{cpu_name}\t{cpu_pct}\t{mem_name}\t{mem_bytes}\t{}\t{}\t{}\t{}\t{}",
         row.start,
         row.span_secs,
         row.samples,
@@ -113,6 +124,10 @@ pub fn encode(row: &Row) -> String {
         dec1(row.cpu_temp_max_c),
         dec1(row.gpu_temp_max_c),
         disks.join(";"),
+        dec1(row.gpu_avg_pct),
+        dec1(row.gpu_max_pct),
+        opt(row.cpu_held_samples, |n| n.min(row.samples).to_string()),
+        opt(game, |(exe, title)| format!("{exe}|{title}")),
     );
     let sum = checksum(s.as_bytes());
     let _ = writeln!(s, "\t{sum:08x}");
@@ -161,6 +176,15 @@ fn decode_disk(s: &str) -> Option<DiskRow> {
     })
 }
 
+/// `exe|title`; empty is no game.
+fn decode_game(s: &str) -> Option<Option<GameRow>> {
+    if s.is_empty() {
+        return Some(None);
+    }
+    let (exe, title) = s.split_once('|')?;
+    (!exe.is_empty() && !title.contains('|')).then(|| Some(GameRow { exe: exe.to_string(), title: title.to_string() }))
+}
+
 /// The row of one complete line (without its `\n`; a trailing `\r` is allowed). `None` for a
 /// comment, an empty line and anything rule 88 skips. Never panics.
 pub fn decode_line(line: &str) -> Option<Row> {
@@ -174,12 +198,18 @@ pub fn decode_line(line: &str) -> Option<Row> {
         return None;
     }
     let f: Vec<&str> = body.split('\t').collect();
-    if f.len() != FIELDS - 1 || f[0] != VERSION {
-        return None;
-    }
+    let extra: [&str; 4] = match (f[0], f.len() + 1) {
+        (VERSION, FIELDS) => [f[17], f[18], f[19], f[20]],
+        (VERSION_1, FIELDS_1) => [""; 4],
+        _ => return None,
+    };
     let span_secs: u32 = f[2].parse().ok()?;
     let samples: u32 = f[3].parse().ok()?;
     if span_secs == 0 || samples == 0 {
+        return None;
+    }
+    let cpu_held_samples = cell::<u32>(extra[2])?;
+    if cpu_held_samples.is_some_and(|n| n > samples) {
         return None;
     }
     let top_cpu = match (f[12], amount::<f32>(f[13])?) {
@@ -216,6 +246,10 @@ pub fn decode_line(line: &str) -> Option<Row> {
         top_cpu,
         top_mem,
         disks,
+        gpu_avg_pct: amount(extra[0])?,
+        gpu_max_pct: amount(extra[1])?,
+        cpu_held_samples,
+        game: decode_game(extra[3])?,
     })
 }
 
@@ -269,6 +303,10 @@ pub(crate) mod tests {
                 DiskRow { id: "0".into(), title: "Disk 0 (C:)".into(), active_avg_pct: Some(3.2), active_max_pct: Some(40.0), read_avg_bps: Some(1_048_576.0), write_avg_bps: Some(524_288.0), temp_max_c: Some(41.0) },
                 DiskRow { id: "1".into(), title: "Disk 1 (D:)".into(), active_avg_pct: Some(0.0), active_max_pct: Some(0.5), read_avg_bps: Some(0.0), write_avg_bps: Some(4096.0), temp_max_c: None },
             ],
+            gpu_avg_pct: Some(71.4),
+            gpu_max_pct: Some(99.0),
+            cpu_held_samples: Some(12),
+            game: Some(GameRow { exe: "starride.exe".into(), title: "Star Ride".into() }),
         }
     }
 
@@ -292,12 +330,14 @@ pub(crate) mod tests {
         let line = encode(&empty());
         let fields: Vec<&str> = line.trim_end().split('\t').collect();
         assert_eq!(fields.len(), FIELDS);
-        assert!(fields[4..17].iter().all(|f| f.is_empty()), "{fields:?}");
+        assert!(fields[4..FIELDS - 1].iter().all(|f| f.is_empty()), "{fields:?}");
         let mut row = full();
         row.disks[0].read_avg_bps = None;
         let back = decode_line(encode(&row).trim_end()).unwrap();
         assert_eq!(back.disks[0].read_avg_bps, None);
         assert_eq!(back.disks[1].read_avg_bps, Some(0.0), "a measured 0 stays 0");
+        row.cpu_held_samples = Some(0);
+        assert_eq!(decode_line(encode(&row).trim_end()).unwrap().cpu_held_samples, Some(0), "never held is not the same as not told");
     }
 
     /// The line of a typical row: two disks, every figure read. Kept here so a change of the
@@ -305,8 +345,8 @@ pub(crate) mod tests {
     #[test]
     fn a_typical_line_is_small() {
         let line = encode(&full());
-        assert!(line.len() < 260, "{} bytes: {line}", line.len());
-        assert!(line.len() * 1440 < 400_000);
+        assert!(line.len() < 300, "{} bytes: {line}", line.len());
+        assert!(line.len() * 1440 < 432_000);
     }
 
     #[test]
@@ -347,6 +387,50 @@ pub(crate) mod tests {
         }
     }
 
+    /// `line` with field `i` changed, and the check sum that fits it.
+    fn with_field(line: &str, i: usize, change: impl Fn(&str) -> String) -> String {
+        let mut f: Vec<String> = line.trim_end().split('\t').map(str::to_string).collect();
+        f.pop();
+        f[i] = change(&f[i]);
+        let body = f.join("\t");
+        format!("{body}\t{:08x}", checksum(body.as_bytes()))
+    }
+
+    /// A line as TMOP 0.32 wrote it, check sum included, still reads, in a file with newer lines too.
+    /// What it did not have is no reading.
+    #[test]
+    fn a_line_of_version_1_still_reads() {
+        let old = "1\t1766620800\t60\t60\t12.3\t87.5\t8000000000\t8100000000\t16000000000\t61.0\t61.0\t48.5\tbuilder.exe\t9.5\teditor.exe\t1200000000\t0|Disk 0 (C:)|3.2|40.0|1048576|524288|41.0;1|Disk 1 (D:)|0.0|0.5|0|4096|";
+        let old = format!("{old}\t{:08x}", checksum(old.as_bytes()));
+        let want = Row { gpu_avg_pct: None, gpu_max_pct: None, cpu_held_samples: None, game: None, ..full() };
+        assert_eq!(decode_line(&old), Some(want.clone()));
+        let file = format!("# tmop-history 1\n{old}\n{}", encode(&full()));
+        assert_eq!(decode_counted(file.as_bytes()), (vec![want, full()], 0));
+        // The version and the number of fields go together.
+        assert_eq!(decode_line(&with_field(&old, 0, |_| "2".into())), None);
+        assert_eq!(decode_line(&with_field(&encode(&full()), 0, |_| "1".into())), None);
+    }
+
+    /// The fields of version 2: a game needs the name of its program, its title can be missing, and
+    /// the CPU is not held back in more samples than there were.
+    #[test]
+    fn the_game_and_the_held_samples() {
+        let game = |exe: &str, title: &str| decode_line(encode(&Row { game: Some(GameRow { exe: exe.into(), title: title.into() }), ..full() }).trim_end()).unwrap().game;
+        assert_eq!(game("a|b;c.exe", "One\tTwo|3"), Some(GameRow { exe: "a b c.exe".into(), title: "One Two 3".into() }));
+        assert_eq!(game("a.exe", ""), Some(GameRow { exe: "a.exe".into(), title: String::new() }));
+        assert_eq!(game(" ", "No program"), None);
+        let line = encode(&full());
+        for bad in ["|Title", "a.exe", "a.exe|b|c"] {
+            assert_eq!(decode_line(&with_field(&line, 20, |_| bad.into())), None, "{bad}");
+        }
+        for bad in ["61", "-1", "1.5"] {
+            assert_eq!(decode_line(&with_field(&line, 19, |_| bad.into())), None, "{bad}");
+        }
+        assert!(decode_line(&with_field(&line, 19, |_| "60".into())).is_some());
+        assert_eq!(decode_line(&with_field(&line, 17, |_| "NaN".into())), None);
+        assert_eq!(decode_line(encode(&Row { cpu_held_samples: Some(99), ..full() }).trim_end()).unwrap().cpu_held_samples, Some(60));
+    }
+
     /// Rule 88 on damaged lines: a changed byte, a cut, a wrong version, a missing field, junk.
     #[test]
     fn damaged_lines_are_skipped() {
@@ -354,8 +438,8 @@ pub(crate) mod tests {
         let good = good.trim_end();
         let flipped = good.replacen("12.3", "12.4", 1);
         let cut = &good[..good.len() / 2];
-        let v2 = {
-            let body = good.rsplit_once('\t').unwrap().0.replacen('1', "2", 1);
+        let v3 = {
+            let body = good.rsplit_once('\t').unwrap().0.replacen('2', "3", 1);
             format!("{body}\t{:08x}", checksum(body.as_bytes()))
         };
         let short = {
@@ -373,12 +457,9 @@ pub(crate) mod tests {
             let mut row = full();
             let d = row.disks[0].clone();
             row.disks = vec![d; MAX_DISKS];
-            let line = encode(&row);
-            let (body, _) = line.trim_end().rsplit_once('\t').unwrap();
-            let body = format!("{body};9|t||||||");
-            format!("{body}\t{:08x}", checksum(body.as_bytes()))
+            with_field(&encode(&row), 16, |f| format!("{f};9|t|||||"))
         };
-        for bad in ["", "#", "# tmop-history 1", "garbage", "\t", "1\t\t\t\t", &flipped, cut, &v2, &short, zero_span.trim_end(), &half_top, &many_disks] {
+        for bad in ["", "#", "# tmop-history 1", HEADER, "garbage", "\t", "1\t\t\t\t", &flipped, cut, &v3, &short, zero_span.trim_end(), &half_top, &many_disks] {
             assert_eq!(decode_line(bad), None, "{bad:?}");
         }
         assert_eq!(decode_line(&"x".repeat(MAX_LINE * 4)), None);

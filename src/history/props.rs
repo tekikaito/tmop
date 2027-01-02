@@ -2,7 +2,7 @@
 //! `scripts/property-tests.sh` with the other `props` modules.
 
 use super::format::{decode_file, decode_line, encode, MAX_DISKS};
-use super::{plan_prune, select, DayFile, DiskRow, Row, TopCpu, TopMem};
+use super::{plan_prune, select, DayFile, DiskRow, GameRow, Row, TopCpu, TopMem};
 use proptest::prelude::*;
 
 /// A figure as the format keeps it: one decimal.
@@ -34,8 +34,9 @@ fn row() -> impl Strategy<Value = Row> {
         (temp(), temp(), temp()),
         (proptest::option::of((name(), dec1().prop_map(|v| v.unwrap_or(0.0)))), proptest::option::of((name(), any::<u64>()))),
         proptest::collection::vec(disk(), 0..=MAX_DISKS),
+        (dec1(), dec1(), proptest::option::of(any::<u32>()), proptest::option::of((name(), proptest::option::of(name())))),
     )
-        .prop_map(|((start, span_secs, samples, cpu_avg_pct, cpu_max_pct), (mem_used_avg, mem_used_max, mem_total), (temp_max_c, cpu_temp_max_c, gpu_temp_max_c), (tc, tm), disks)| Row {
+        .prop_map(|((start, span_secs, samples, cpu_avg_pct, cpu_max_pct), (mem_used_avg, mem_used_max, mem_total), (temp_max_c, cpu_temp_max_c, gpu_temp_max_c), (tc, tm), disks, (gpu_avg_pct, gpu_max_pct, held, game))| Row {
             start,
             span_secs,
             samples,
@@ -50,6 +51,10 @@ fn row() -> impl Strategy<Value = Row> {
             top_cpu: tc.map(|(name, avg_pct)| TopCpu { name, avg_pct }),
             top_mem: tm.map(|(name, max_bytes)| TopMem { name, max_bytes }),
             disks,
+            gpu_avg_pct,
+            gpu_max_pct,
+            cpu_held_samples: held.map(|n| n % (samples + 1)),
+            game: game.map(|(exe, title)| GameRow { exe, title: title.unwrap_or_default() }),
         })
 }
 

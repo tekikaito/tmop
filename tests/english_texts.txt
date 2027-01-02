@@ -8,11 +8,13 @@
 # applications
 # total
 App history
+Apps
 BUSIEST
 CPU TIME
 CPU TIME ↓
 Collecting…
 Copy table as CSV
+Day history
 Filter by name
 I/O
 IMAGE PATH
@@ -287,6 +289,81 @@ mail.made
 mail.made holds # connections to # external endpoints — most apps use #–#.
 studio.made
 ↓# MB/s ↑# MB/s
+
+== day history
+# applications
+# of # min
+# to #
+# °C
+App history
+Apps
+BUSIEST
+BUSIEST PROGRAM BY CPU
+BUSIEST PROGRAM BY MEMORY
+CPU
+CPU # °C · GPU # °C
+CPU TIME
+CPU held back
+CPU °
+CPU · BUSIEST MINUTE OF EACH HOUR
+Collecting…
+Day #
+Day history
+Filter by name
+Fri, # Mon · # to #
+GPU use
+GPU °
+I/O
+MEMORY · HIGHEST IN EACH HOUR
+MON, # DEC
+Memory
+Minutes in which the system reported at least once that it held the CPU back. TMOP does not record a reason.
+Mon, # Mon · # to #
+No history yet.\nTMOP writes one line per minute while it runs, and the first hour appears here after a minute or two.
+No readable lines
+No reading
+OBSERVED
+Reset
+SHARE OF CPU TIME
+Sat, # Mon · # to #
+Sun, # Mon · # to #
+TEMPERATURE · HIGHEST IN EACH HOUR
+THU, # DEC
+TMOP was not running
+TUE, # DEC
+Temperature
+There are no lines for this hour: TMOP was not running, or the history was switched off.
+There are no readable lines for this hour. Some lines or files of the history could not be read; or TMOP was not running, or the history was switched off.
+Thermals
+Thu, # Mon · # to #
+Today
+Tue, # Mon · # to #
+WED, # DEC
+Wed, # Mon · # to #
+Yesterday
+at most # GB / # GB
+avg #%
+avg #% · peak #%
+browser.made
+editor.made
+game.made
+made up
+one line per minute · # days
+one line per minute · # days · stays on this PC
+one line per minute · # days · stays on this PC · Ctrl+#
+over # °C
+over #%
+part of it could not be read
+part of it could not be read · one line per minute
+part of it could not be read · one line per minute · # days
+part of it could not be read · one line per minute · # days · stays on this PC
+part of it could not be read · one line per minute · # days · stays on this PC · Ctrl+#
+read + written by apps
+resource use since TMOP started · Ctrl+#
+since TMOP started
+up to # °C
+up to #%
+— total
 
 == disk space
 # B
@@ -632,7 +709,7 @@ Off
 Off by default. When TMOP starts, and while it keeps running (also in the notification area), at most once a day it asks GitHub for the newest release and shows what's new. Nothing else is sent.
 Old installers and archives
 On disk: # B
-One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
+One line per minute on this PC: CPU, memory and GPU use, whether the system held the CPU back, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
 Open TMOP instead of Windows Task Manager
 Open settings folder
 Other options
@@ -2507,7 +2584,7 @@ OTHER OPTIONS
 Off
 Off by default. When TMOP starts, and while it keeps running (also in the notification area), at most once a day it asks GitHub for the newest release and shows what's new. Nothing else is sent.
 On disk: # B
-One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
+One line per minute on this PC: CPU, memory and GPU use, whether the system held the CPU back, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
 Open TMOP instead of Windows Task Manager
 Open TMOP instead of Windows Task Manager?
 Open settings folder
@@ -2865,7 +2942,7 @@ OTHER OPTIONS
 Off
 Off by default. When TMOP starts, and while it keeps running (also in the notification area), at most once a day it asks GitHub for the newest release and shows what's new. Nothing else is sent.
 On disk: # B
-One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
+One line per minute on this PC: CPU, memory and GPU use, whether the system held the CPU back, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
 Open TMOP instead of Windows Task Manager
 Open settings folder
 Other options
@@ -3034,7 +3111,7 @@ OTHER OPTIONS
 Off
 Off by default. When TMOP starts, and while it keeps running (also in the notification area), at most once a day it asks GitHub for the newest release and shows what's new. Nothing else is sent.
 On disk: # B
-One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
+One line per minute on this PC: CPU, memory and GPU use, whether the system held the CPU back, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
 Open TMOP instead of Windows Task Manager
 Open settings folder
 Other options
@@ -3225,7 +3302,7 @@ Ocean
 Off
 Off by default. When TMOP starts, and while it keeps running (also in the notification area), at most once a day it asks GitHub for the newest release and shows what's new. Nothing else is sent.
 On disk: # B
-One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
+One line per minute on this PC: CPU, memory and GPU use, whether the system held the CPU back, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
 Open TMOP instead of Windows Task Manager
 Open settings folder
 Other options
@@ -3330,7 +3407,6 @@ Accent colour
 Address
 Alerts
 Always on top
-App history  Ctrl+#
 Appearance
 Apps
 Ask before applying Efficiency mode
@@ -3387,6 +3463,7 @@ High frequency visuals
 Highlight duration
 Highlight new and exited processes
 History
+History  Ctrl+#
 History multiplier
 How much history is kept. With Compress older history on, the live part on the right of the Performance and Docker graphs tracks the grid # and older time is compressed progressively; with it off the Performance graphs fit the whole history.
 Import
@@ -3420,7 +3497,7 @@ OTHER OPTIONS
 Off
 Off by default. When TMOP starts, and while it keeps running (also in the notification area), at most once a day it asks GitHub for the newest release and shows what's new. Nothing else is sent.
 On disk: # B
-One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
+One line per minute on this PC: CPU, memory and GPU use, whether the system held the CPU back, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
 Open TMOP instead of Windows Task Manager
 Open settings folder
 Open the popout
@@ -3643,7 +3720,7 @@ Off
 Off by default. When TMOP starts, and while it keeps running (also in the notification area), at most once a day it asks GitHub for the newest release and shows what's new. Nothing else is sent.
 Ollama
 On disk: # B
-One line per minute on this PC: CPU, memory, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
+One line per minute on this PC: CPU, memory and GPU use, whether the system held the CPU back, each disk, temperatures and the names of the busiest program by CPU and by memory. TMOP sends it nowhere; an assistant you connect with TMOP --mcp can read it. Off: no new lines; what is there is still deleted after the days to keep, or now with Delete history. Off counts for every open TMOP; each of them then stays off until it is switched on there.
 Open TMOP instead of Windows Task Manager
 Open settings folder
 Other options

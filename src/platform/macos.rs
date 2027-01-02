@@ -1,7 +1,7 @@
 //! macOS backend of [`crate::platform`]: `~/Library/Application Support`, Finder via `open`.
 
 use super::unix::spawn_reaped;
-pub use super::unix::{account, account_named, hide_console, home, hostname, is_elevated, local_time, system_hostname};
+pub use super::unix::{account, account_named, hide_console, home, hostname, is_elevated, local_time, local_time_at, system_hostname};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
