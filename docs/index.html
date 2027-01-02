@@ -237,6 +237,17 @@
           </ul>
         </div>
         <div class="way">
+          <h3>Or install with winget</h3>
+          <p>It is part of Windows 11 and current Windows 10. Paste this into <b>PowerShell</b>:</p>
+          <div class="term">
+            <div class="cmd"><code data-p="PS&gt;">winget install tekikaito.TMOP</code><button type="button" class="copy" data-copy="winget install tekikaito.TMOP">Copy</button></div>
+          </div>
+          <ul>
+            <li><code>winget upgrade tekikaito.TMOP</code> keeps it up to date</li>
+            <li>It can take some days until winget has a new version</li>
+          </ul>
+        </div>
+        <div class="way">
           <h3>Or install with Scoop</h3>
           <p>If you use <a href="https://scoop.sh">Scoop</a>, paste these into <b>PowerShell</b>:</p>
           <div class="term">
@@ -245,10 +256,10 @@
           </div>
           <ul>
             <li><code>scoop update tmop</code> keeps it up to date</li>
-            <li>Use either Scoop or the command above, not both: each installs its own copy</li>
+            <li>Use only one of these ways: each installs its own copy</li>
           </ul>
         </div>
-        <div class="way">
+        <div class="way wide">
           <h3>Replace Windows Task Manager</h3>
           <p>In TMOP's <i>Settings</i>, under <i>Task Manager</i>, turn on <b>Open TMOP instead of Windows Task Manager</b>.</p>
           <p>From then on <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Esc</kbd>, <i>Task Manager</i> in the taskbar menu and <code>taskmgr</code> all open TMOP. The real Task Manager stays one click away under <i>File</i>.</p>
@@ -439,6 +450,7 @@
       <div class="a">
         <p data-only="windows"><b>Windows:</b> if you used the PowerShell command, run it again. Otherwise download the newest version here and replace your old TMOP.exe with it.</p>
         <p data-only="linux macos"><b>Linux and macOS:</b> if you used the install command, run it again. Otherwise download the newest version here and replace the old <span data-only="linux">AppImage</span><span data-only="macos">TMOP in <i>Applications</i></span> with it.</p>
+        <p data-only="windows"><b>Installed with winget:</b> exit TMOP and run <code>winget upgrade tekikaito.TMOP</code>. It can take some days until winget has a new version.</p>
         <p data-only="windows"><b>Installed with Scoop:</b> run <code>scoop update tmop</code>.</p>
         <p data-only="linux"><b>Installed with Nix, or from a .deb or .rpm:</b> TMOP does not replace its own files. For Nix use <code>nix flake update tmop</code>; for a package, download the new one from the release page.</p>
         <p data-only="macos"><b>Installed with Homebrew:</b> run <code>brew upgrade <span class="nb">--cask</span> tmop</code> (or just <code>brew upgrade</code>).</p>
@@ -450,6 +462,7 @@
       <div class="a">
         <div data-only="windows">
           <p><b>Windows</b>, installed with the PowerShell command: remove it in <i>Settings → Apps → Installed apps</i>. It also gives Ctrl+Shift+Esc back to Windows Task Manager.</p>
+          <p><b>Installed with winget:</b> if TMOP opens instead of Task Manager, turn that off in TMOP's <i>Settings</i> first. Then exit TMOP and run <code>winget uninstall tekikaito.TMOP</code>.</p>
           <p><b>Installed with Scoop:</b> run <code>scoop uninstall tmop</code>.</p>
           <p>Downloaded by hand: if TMOP opens instead of Task Manager, turn that off in TMOP's <i>Settings</i> first. Then delete TMOP.exe.</p>
           <p>To also remove your settings, delete the folder <code>%LOCALAPPDATA%\TMOP</code> (paste it into File Explorer's address bar).</p>
